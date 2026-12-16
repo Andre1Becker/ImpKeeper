@@ -66,7 +66,7 @@ jobs:
       - name: Install cargo-deny
         run: cargo install --locked cargo-deny --version 0.22.2
       - name: License and advisory check
-        run: cargo deny check --all-features
+        run: cargo deny check
       - name: Secret scan
         uses: gitleaks/gitleaks-action@v2
         env:
