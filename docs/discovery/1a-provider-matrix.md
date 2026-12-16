@@ -151,7 +151,7 @@ Inspected on 2026-12-16 at `/mnt/daten-4/Sourcecode/TokenAppMobile` (Android/Kot
 
 ## Shortlist: two eligible generative routes
 
-Selected for the MVP path subject to the owner's authorized accounts and explicit cost ceilings (no account or live call has been verified in WP00):
+Selected for the MVP path subject to the owner's authorized accounts and explicit cost ceilings (no account or live call has been verified in WP00). **Owner confirmation 2026-12-16:** both routes below are authorized as the two MVP generative routes; all available accounts may be used for later live smoke tests once separately authorized, but an explicit cost ceiling remains to be recorded before any live test/spend.
 
 1. **OpenAI — official routes** (Responses API):
    - **API key** (self-serve, pay-as-you-go), and/or
@@ -166,7 +166,7 @@ Selected for the MVP path subject to the owner's authorized accounts and explici
 
 ## Open questions and required follow-up
 
-1. **Owner eligibility and cost ceilings:** which authorized OpenAI and Anthropic accounts exist, what are the monthly ceilings, and are live smoke tests authorized? (WP00 does not authorize them.)
+1. **Owner eligibility and cost ceilings:** owner confirmed (2026-12-16) that all available accounts may be used once live smoke tests are separately authorized; an explicit cost ceiling (per month or total) is still missing and must be recorded before any live test/spend. (WP00 does not authorize live calls.)
 2. **OpenAI route choice:** implement the official SIWC OSS token-sharing flow in addition to API keys? It requires per-user dynamic registration, stable host ID, scope validation and plan-usage-only Responses constraints; confirm eligibility of the owner's account and whether the project qualifies as open-source/local. The partner plugin flow remains limited-trial. Experimental harness-emulation mode is permitted opt-in per ADR 0009.
 3. **Google AI Ultra pilot:** SynapBench is not in the seven-app list; API key remains default. Google AI Ultra plan connect is available only if Google explicitly lists SynapBench; experimental Antigravity/Cloud Code harness OAuth is permitted opt-in per ADR 0009 with provider-block risk.
 4. **Anthropic CLI option:** decide whether an optional unmodified Claude Code CLI integration is in scope; otherwise API key default. Experimental harness OAuth is permitted opt-in per ADR 0009; never commit embedded client secrets or copy another app's credentials into the repo.

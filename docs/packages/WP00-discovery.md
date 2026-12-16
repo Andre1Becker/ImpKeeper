@@ -39,6 +39,18 @@ Recorded 2026-12-16 before execution, using the owner's recommended defaults (cl
 
 ## Result
 
+### 2026-12-16 — owner review of discovery and prototypes
+
+Owner answers recorded during the review request:
+
+- **1a–1c drafts and 2a–2f fixture results:** confirmed as the basis for the WP00 decision review (item 3).
+- **Budget defaults:** confirmed unchanged (~6 agent-hours, €0, no live accounts or credentials).
+- **MVP generative routes:** both shortlisted routes are authorized as the two eligible generative routes — **OpenAI official API key / SIWC OSS** and **Anthropic official API key** (experimental routes remain opt-in per ADR 0009; no live calls are authorized by WP00).
+- **Live smoke accounts:** all accounts that are available may be used once live testing is separately authorized; an **explicit cost ceiling is still missing** and must be recorded before any live test/spend.
+- WP00 remains **in progress** pending the item 3 decision review; no WP01+ implementation is authorized, and no live accounts, credentials, paid calls or remote deployment are authorized by this confirmation.
+
+Next: execute WP00 item 3 (compare Round 2 direction with observed results, record exceptions/trade-offs/ADRs, obtain acceptance).
+
 ### 2026-12-16 — prototype items 2a–2f completed (fixture evidence)
 
 Contracts were recorded in [2-prototype-contracts.md](../discovery/2-prototype-contracts.md) before implementation. All six prototypes ran locally with synthetic fixtures only and published commands, observed results and limits under `spikes/`; summary in [2-prototype-results.md](../discovery/2-prototype-results.md):

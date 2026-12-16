@@ -35,4 +35,4 @@ A partial dependency permits integration only against a reviewed contract, never
 
 ## Immediate next step
 
-Owner review of the WP00 discovery drafts and prototype results (1a–1c, 2a–2f), followed by the WP00 decision review (item 3) comparing the Round 2 direction with observed evidence. WP00 remains in progress; no implementation package is authorized.
+Run the WP00 decision review (item 3): compare the Round 2 direction with the owner-confirmed 1a–2f evidence and record exceptions/trade-offs as ADRs. WP00 remains in progress; no implementation package is authorized. Before any live smoke test, record an explicit cost ceiling (all available accounts are permitted for later live tests).
