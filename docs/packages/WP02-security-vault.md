@@ -1,6 +1,6 @@
 # WP02 — Policy, vault, broker and remote boundary
 
-- Status: in progress — implementation and local acceptance checks complete 2026-12-16; awaiting remote CI and owner review
+- Status: in progress — implementation, local acceptance checks and remote CI (run 49887301812) complete 2026-12-16; awaiting owner review
 - Dependencies: WP00 (complete, accepted 2026-12-16); WP01 (complete, accepted 2026-12-16; implementation relies on the reviewed [foundation contracts](../contracts/foundation-contracts.md))
 - Reviewer: owner (Andre1Becker) for gate B; independent review required for vault cryptography, sandbox enforcement and the remote boundary before any control is claimed as release-ready (Round 4 Q40/Q46, ADR 0010, WP15)
 
@@ -84,9 +84,10 @@ Proposed 2026-12-16, accepted by the owner 2026-12-16 before execution:
   - Reproducible fixture: `synapbench security-fixture --dir target/ci-wp02 --audit-db target/ci-wp02/audit.db` → `{"audit_entries":8,"canary_findings":0,"checks":11,"ok":true}`; `audit-verify` → `{"entries":9,"head_hash":"6545b20e...","valid":true}`.
   - Negative gate checks: canary in a scanned file → `scan-canaries` exit 1 with path-only finding; tampered audit row after dropping trigger → `audit-verify` exit 1 (`audit chain integrity check failed at seq 1`); Landlock disabled via test hook → sandbox worker exit 2 with visible refusal and no probe output; native probe exit 0 with all 11 checks true.
   - Docs-link test passes for the new contracts/ADR links.
+- **Remote CI evidence (2026-12-16):** GitHub Actions run [49887301812](https://github.com/Andre1Becker/SynapBench/actions/runs/49887301812) on commit `ae81781` completed with conclusion `success`; jobs `commit-policy` and `checks` both `success` (fmt, clippy, 86 tests including the native sandbox worker and remote TLS fixture, release build, migration/replay, new WP02 security-fixture and audit-verify steps, live-call guard, cargo-deny, gitleaks).
 - **Evidence class:** local Linux host (kernel 7.3.6-17-omarchy with Landlock+seccomp) fixture/tool evidence with generated certificates, synthetic canaries, loopback/Unix sockets and a fake clock. No live provider, account, credential, paid call, remote deployment or real second-device evidence was used. The remote HTTP server is a minimal HTTP/1.1 fixture boundary; the desktop-session vault provider and Secret Service/TPM integration remain a trait boundary; browser isolation is fixture-level and real Playwright worker integration remains WP04.
 - **Budget/usage:** estimated roughly 2 hours wall-clock (no session timer recorded), cost €0, within the ~10 agent-hour cap. Token usage is not exposed by this runtime and was not estimated.
 - **Risks / carry-forward:** independent review of vault cryptography, sandbox enforcement and the remote boundary remains a WP15 gate (Round 4 Q40/Q46; security-contracts limits recorded); `ring` TLS provider is deprecated upstream for lacking post-quantum suites (recorded in ADR 0014); same-UID host attackers and local-admin audit tampering remain accepted residuals (R-02, R-08); full provider/credential lifecycle (OAuth refresh/revocation) remains WP03/WP06; model-driven injection/MCP/browser worker end-to-end attacks remain WP04.
-- **Status:** WP02 remains **in progress** pending remote CI and owner review of results; no live accounts, credentials, spending or schedules are authorized.
+- **Status:** WP02 remains **in progress** pending owner review of results; no live accounts, credentials, spending or schedules are authorized.
 
-Next: push the branch, watch the remote CI run including the new security fixture/audit steps, record the run ID/commit/conclusions here, then request owner review for gate B integration (WP03 follows).
+Next: owner review of WP02 results for gate B; afterwards brief WP03 provider adapters and WP12 mockups in the agreed order.
