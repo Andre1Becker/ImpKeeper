@@ -1,6 +1,6 @@
 # WP02 — Policy, vault, broker and remote boundary
 
-- Status: in progress — implementation, local acceptance checks and remote CI (run 49887301812) complete 2026-12-16; awaiting owner review
+- Status: complete — implementation, local acceptance checks and remote CI (runs 49887301812 and 49887870849) complete; owner accepted the results on 2026-12-16
 - Dependencies: WP00 (complete, accepted 2026-12-16); WP01 (complete, accepted 2026-12-16; implementation relies on the reviewed [foundation contracts](../contracts/foundation-contracts.md))
 - Reviewer: owner (Andre1Becker) for gate B; independent review required for vault cryptography, sandbox enforcement and the remote boundary before any control is claimed as release-ready (Round 4 Q40/Q46, ADR 0010, WP15)
 
@@ -67,6 +67,7 @@ Proposed 2026-12-16, accepted by the owner 2026-12-16 before execution:
 ### 2026-12-16 — implementation and local acceptance checks complete (awaiting remote CI and owner review)
 
 - **Owner decision:** accepted the WP02 scope and proposed budget (~10 agent-hours, €0, local fixtures only, no live accounts/credentials/calls) on 2026-12-16 and confirmed WP01 close-out.
+- **Owner review (close-out):** accepted the WP02 results and closed the package on 2026-12-16; the follow-up docs CI run [49887870849](https://github.com/Andre1Becker/SynapBench/actions/runs/49887870849) on `f3b7814` also completed `success` (both jobs).
 - **Changes:** added `crates/synapbench-security` (policy, approvals, vault, broker, audit, project paths, browser fixture, scanner/diagnostics, remote boundary, sandbox library + `synapbench-sandbox-worker` binary), migration `migrations/0002_security.sql` with append-only audit triggers, `docs/contracts/security-contracts.md`, [ADR 0014](../adr/0014-wp02-vault-and-audit.md), CLI commands `audit-verify`, `security-fixture`, `scan-canaries`, CI fixture/audit step, and redaction encoded-variant coverage in `synapbench-core`. `DB_SCHEMA_VERSION` is 2; event/API/cursor versions remain 1.
 - **Implemented contracts (all exercised by tests):**
   - **Policy/approvals:** fixed precedence (cross-project, missing isolation, budget, project narrowing, profile preset, default deny); Observer/Assistant/Developer/Operator/Autonomous/Custom presets never bypass isolation or budget; model/untrusted text cannot change a decision or construct `OwnerPrincipal`; approvals hash the exact operation/target/parameters/credential scope/risk, invalidate on material change/withdraw/expiry, require fresh reauth within 120 s for R3/R4, treat pending/timeout/ambiguous as no consent, and atomically consume one-time approvals under a race.
@@ -88,6 +89,6 @@ Proposed 2026-12-16, accepted by the owner 2026-12-16 before execution:
 - **Evidence class:** local Linux host (kernel 7.3.6-17-omarchy with Landlock+seccomp) fixture/tool evidence with generated certificates, synthetic canaries, loopback/Unix sockets and a fake clock. No live provider, account, credential, paid call, remote deployment or real second-device evidence was used. The remote HTTP server is a minimal HTTP/1.1 fixture boundary; the desktop-session vault provider and Secret Service/TPM integration remain a trait boundary; browser isolation is fixture-level and real Playwright worker integration remains WP04.
 - **Budget/usage:** estimated roughly 2 hours wall-clock (no session timer recorded), cost €0, within the ~10 agent-hour cap. Token usage is not exposed by this runtime and was not estimated.
 - **Risks / carry-forward:** independent review of vault cryptography, sandbox enforcement and the remote boundary remains a WP15 gate (Round 4 Q40/Q46; security-contracts limits recorded); `ring` TLS provider is deprecated upstream for lacking post-quantum suites (recorded in ADR 0014); same-UID host attackers and local-admin audit tampering remain accepted residuals (R-02, R-08); full provider/credential lifecycle (OAuth refresh/revocation) remains WP03/WP06; model-driven injection/MCP/browser worker end-to-end attacks remain WP04.
-- **Status:** WP02 remains **in progress** pending owner review of results; no live accounts, credentials, spending or schedules are authorized.
+- **Status:** complete. Owner review accepted the WP02 results on 2026-12-16 after local gates, 86 passing tests and passing remote CI runs; no live accounts, credentials, spending or schedules were authorized or used.
 
-Next: owner review of WP02 results for gate B; afterwards brief WP03 provider adapters and WP12 mockups in the agreed order.
+Next: brief WP03 provider adapters (gate B integration against the reviewed foundation and security contracts) and WP12 mockups in the agreed order; live smoke tests still require a recorded cost ceiling and separate authorization.
