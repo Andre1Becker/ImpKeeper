@@ -1,6 +1,6 @@
 # Work package briefs
 
-Create `WPxx-<slug>.md` here when a package starts and keep it updated at completion. This page is the template; [WP00](WP00-discovery.md) and [WP01](WP01-foundation.md) are complete (owner accepted 2026-12-16), and [WP02](WP02-security-vault.md) is complete (owner accepted 2026-12-16; 86 tests and remote CI run 49887301812 passed).
+Create `WPxx-<slug>.md` here when a package starts and keep it updated at completion. This page is the template; [WP00](WP00-discovery.md), [WP01](WP01-foundation.md) and [WP02](WP02-security-vault.md) are complete (owner accepted 2026-12-16; WP02 recorded 86 tests and remote CI run 49887301812 passed), and [WP03](WP03-provider-adapters.md) is planned with its brief awaiting owner acceptance of scope and budget.
 
 ## Template
 
