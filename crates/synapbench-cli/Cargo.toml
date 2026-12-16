@@ -14,8 +14,7 @@ synapbench-core = { path = "../synapbench-core", version = "0.1.0" }
 synapbench-storage = { path = "../synapbench-storage", version = "0.1.0" }
 synapbench-security = { path = "../synapbench-security", version = "0.1.0" }
 synapbench-providers = { path = "../synapbench-providers", version = "0.1.0" }
+synapbench-runtime = { path = "../synapbench-runtime", version = "0.1.0" }
 clap.workspace = true
 serde_json.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true

@@ -1,0 +1,7 @@
+data: {"id":"wp04-citation-turn","choices":[{"delta":{"content":"{\"test\":\"rejects_empty_name\","}}]}
+
+data: {"choices":[{"delta":{"content":"\"file\":\"src/validation.rs\",\"line\":27}"}}]}
+
+data: {"choices":[{"finish_reason":"stop"}]}
+
+data: [DONE]

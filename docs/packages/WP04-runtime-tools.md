@@ -1,6 +1,6 @@
 # WP04 — Runtime and tools
 
-- Status: planned — awaiting owner acceptance of scope and budget; implementation has not started
+- Status: in progress — owner approved the proposed scope and budget; starting the read-only slice
 - Dependencies: WP01 [foundation contracts](../contracts/foundation-contracts.md), WP02 [security contracts](../contracts/security-contracts.md), WP03 [provider contracts](../contracts/provider-contracts.md) (all complete)
 - Reviewer: owner for scope and close-out; independent review of the tool dispatch and data-flow boundary before close-out
 
@@ -41,4 +41,12 @@ Proposed cap: up to 4 agent-hours for the first read-only slice and 16 agent-hou
 
 ## Result
 
-No implementation or acceptance run yet.
+### First slice — local fixture evidence
+
+- Implemented the [read-only runtime contract](../contracts/runtime-contracts.md). The release CLI command `synapbench runtime-fixture` parses two offline SSE responses with the WP03 adapter, dispatches one policy-allowed read of a saved report and verifies the returned citation: `rejects_empty_name` at `src/validation.rs:27`.
+- `synapbench runtime-fixture --scenario cross-project` returned `tool_denied`, no report read, no continuation and no project B canary in the captured requests or exported result. The event projection contains only fixed labels; this is not durable task history or a general filesystem sandbox.
+- `cargo test --locked -p synapbench-cli --test runtime_fixture`: 7 passed. The CLI tests cover the citation and structured continuation, cross-project and explicit same-project WP02 denial, absent/mismatched evidence, malformed/incomplete/trailing events, oversized tool and report inputs, provider rate limit/quota/timeout and cooperative cancellation before start, during streaming and after the read. The refusal oracles check both raw output streams for distinct synthetic canaries. No retry or fallback is dispatched.
+- Two independent reviews of the initial slice found a wire `tool_calls` vs normalized `tool_use` mismatch and gaps in policy, redaction and input-limit coverage. The offline WP03 adapter test reproduced the mismatch before the fix; the corrected run and the added negative cases pass.
+- `cargo test --workspace --all-targets --locked`: 122 passed, 0 failed, 0 ignored. Format, strict Clippy, release build and the default live-call guard passed. Local `cargo deny check` passed with installed cargo-deny 0.20.2; pinned remote CI and Gitleaks have not been verified for this slice.
+- €0 external spend; no live calls or real accounts. Agent-hours and tokens were not independently measured.
+- WP04 remains in progress. This local evidence does not establish worker/tool deadlines, cancellation of a blocked worker, credential or approval revalidation, MCP, browser/shell/file operations, full dry runs, WP05 integration or remote CI.

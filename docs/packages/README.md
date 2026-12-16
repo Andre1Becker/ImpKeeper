@@ -2,7 +2,7 @@
 
 Create `WPxx-<slug>.md` here when a package starts and keep it updated at completion. This page is the template; [WP00](WP00-discovery.md), [WP01](WP01-foundation.md), [WP02](WP02-security-vault.md) and [WP03](WP03-provider-adapters.md) are complete (owner accepted 2026-12-16; WP02 recorded 86 tests and remote CI run 49887301812; WP03 recorded 115 tests and remote CI runs 49893055787 and 49893578241).
 
-[WP04 — Runtime and tools](WP04-runtime-tools.md) is planned; its brief awaits owner acceptance before implementation.
+[WP04 — Runtime and tools](WP04-runtime-tools.md) is in progress.
 
 ## Template
 

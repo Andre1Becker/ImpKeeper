@@ -1,0 +1,7 @@
+data: {"id":"wp04-tool-turn","choices":[{"delta":{"tool_calls":[{"index":0,"id":"report-1","function":{"name":"read_test_report","arguments":"{\"project\":"}}]}}]}
+
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"project-a\"}"}}]}}]}
+
+data: {"choices":[{"finish_reason":"tool_calls"}]}
+
+data: [DONE]

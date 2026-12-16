@@ -1184,6 +1184,7 @@ dependencies = [
  "serde_json",
  "synapbench-core",
  "synapbench-providers",
+ "synapbench-runtime",
  "synapbench-security",
  "synapbench-storage",
  "tempfile",
@@ -1227,6 +1228,16 @@ dependencies = [
  "synapbench-storage",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "synapbench-runtime"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "synapbench-providers",
+ "synapbench-security",
 ]
 
 [[package]]

@@ -11,6 +11,7 @@ use synapbench_security::scanner::SecretScanner;
 use synapbench_storage::{Database, ReplayOutcome};
 
 mod provider_fixture;
+mod runtime_fixture;
 mod security_fixture;
 
 #[derive(Debug, Parser)]
@@ -58,6 +59,11 @@ enum Command {
         dir: PathBuf,
         #[arg(long)]
         audit_db: PathBuf,
+    },
+    /// Run the offline WP04 read-only runtime fixture.
+    RuntimeFixture {
+        #[arg(long, value_enum, default_value = "citation")]
+        scenario: runtime_fixture::Scenario,
     },
     /// Fail when any canary value appears under a directory.
     ScanCanaries {
@@ -148,6 +154,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Command::ProviderFixture { dir, audit_db } => {
             let result = provider_fixture::run_provider_fixture(&dir, &audit_db)?;
             println!("{}", serde_json::to_string(&result)?);
+        }
+        Command::RuntimeFixture { scenario } => {
+            println!("{}", runtime_fixture::run(scenario)?);
         }
         Command::ScanCanaries { dir, canary } => {
             let scanner = SecretScanner::new([canary])?;

@@ -4,7 +4,7 @@
 
 For provider scope and consent, follow [Round 3](round-3-decisions.md). Experimental routes are in scope for investigation even without official support. The MVP still needs two authorized generative routes. Interface behavior follows [Round 9](round-9-decisions.md).
 
-[WP04 — Runtime and tools](packages/WP04-runtime-tools.md) is planned and awaits owner acceptance of scope and budget. Its first read-only fixture is not the full gate B or MVP demonstration.
+[WP04 — Runtime and tools](packages/WP04-runtime-tools.md) is in progress on the approved fixture-only scope and budget. Its first read-only fixture is not the full gate B or MVP demonstration.
 
 ## MVP acceptance scenario — recover a coding task remotely
 
