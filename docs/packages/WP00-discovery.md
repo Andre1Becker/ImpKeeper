@@ -43,7 +43,7 @@ Recorded 2026-12-16 before execution, using the owner's recommended defaults (cl
 
 Completed first-pass deliverables under `docs/discovery/`:
 
-- [1a Provider matrix](../discovery/1a-provider-matrix.md): eleven routes covered with dated primary sources; OpenAI API key and Anthropic API key shortlisted as the two eligible generative MVP routes; ChatGPT plan usage is partner-gated; Gemini account sign-in route marked experimental and prohibited absent authorization.
+- [1a Provider matrix](../discovery/1a-provider-matrix.md): eleven routes covered with dated primary sources; OpenAI official API key/SIWC open-source token-sharing and Anthropic API key shortlisted as the two eligible generative MVP routes; Google AI Ultra plan pilot restricted to seven listed agents; harness-emulation OAuth evidenced by local TokenAppMobile but classified experimental/unofficial.
 - [1b Reuse and license matrix](../discovery/1b-reuse-license-matrix.md): eight reference projects with pinned revisions, licenses, obligations, recommendations and six blocked/uncertain reuse items.
 - [1c Threat model](../discovery/1c-threat-model.md): nine trust boundaries, 14 assets, 55 risks with controls and fail-closed negative tests, synthetic fixture catalogue F1–F8, package coverage and 12 residual risks.
 
