@@ -39,4 +39,16 @@ Recorded 2026-12-16 before execution, using the owner's recommended defaults (cl
 
 ## Result
 
-In progress — see `docs/discovery/` for deliverables. To be completed at gate A.
+### 2026-12-16 — items 1a–1c drafted
+
+Completed first-pass deliverables under `docs/discovery/`:
+
+- [1a Provider matrix](../discovery/1a-provider-matrix.md): eleven routes covered with dated primary sources; OpenAI API key and Anthropic API key shortlisted as the two eligible generative MVP routes; ChatGPT plan usage is partner-gated; Gemini account sign-in route marked experimental and prohibited absent authorization.
+- [1b Reuse and license matrix](../discovery/1b-reuse-license-matrix.md): eight reference projects with pinned revisions, licenses, obligations, recommendations and six blocked/uncertain reuse items.
+- [1c Threat model](../discovery/1c-threat-model.md): nine trust boundaries, 14 assets, 55 risks with controls and fail-closed negative tests, synthetic fixture catalogue F1–F8, package coverage and 12 residual risks.
+
+Evidence method: documentation and public primary-source review only; no live accounts, credentials or paid calls. Actual usage roughly 20 minutes wall-clock and public web queries, well inside the ~6 agent-hour cap. No measurements beyond source retrieval were produced; cost remained €0.
+
+Status: awaiting owner review before prototypes 2a–2f. Open question for the owner: confirm authorized OpenAI/Anthropic accounts and cost ceilings before any live smoke test, and confirm/correct the budget defaults recorded above.
+
+Next: review 1a–1c, then run prototypes 2a–2f constrained by the 1c controls and fixture catalogue, followed by decision review item 3.

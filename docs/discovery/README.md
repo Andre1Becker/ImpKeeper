@@ -10,7 +10,7 @@ All findings here are sourced public evidence or local disposable prototype resu
 
 ## Index
 
-- [1a Provider matrix](1a-provider-matrix.md)
-- [1b Reuse and license matrix](1b-reuse-license-matrix.md)
-- [1c Threat model](1c-threat-model.md)
-- 2a–2f prototypes: pending
+- [1a Provider matrix](1a-provider-matrix.md) — drafted 2026-12-16, awaiting owner review
+- [1b Reuse and license matrix](1b-reuse-license-matrix.md) — drafted 2026-12-16, awaiting owner review
+- [1c Threat model](1c-threat-model.md) — drafted 2026-12-16, awaiting owner review
+- 2a–2f prototypes: pending (constrained by 1a–1c findings)
