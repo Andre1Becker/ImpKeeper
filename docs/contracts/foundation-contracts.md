@@ -8,7 +8,7 @@ Separate version constants live in `synapbench-core` (Round 10 Q178):
 
 | Contract | Constant | Current | Policy |
 |---|---|---|---|
-| SQLite schema | `DB_SCHEMA_VERSION` | 2 | Forward-only SQL migrations in `migrations/`, each applied once in a transaction and recorded in `schema_migrations`; unsupported downgrade requires a backup restore (WP02/WP15). Version 2 was added by WP02 `0002_security.sql` (audit log); the event/API/cursor versions are unchanged. |
+| SQLite schema | `DB_SCHEMA_VERSION` | 3 | Forward-only SQL migrations in `migrations/`, each applied once in a transaction and recorded in `schema_migrations`; unsupported downgrade requires a backup restore (WP02/WP15). Version 2 was added by WP02 `0002_security.sql` (audit log); version 3 was added by WP03 `0003_provider_catalog.sql` (provider catalog, consent, notifications, account routes, project provider constraints); event/API/cursor versions are unchanged. |
 | Stored event envelope/payload | `EVENT_SCHEMA_VERSION` | 1 | Additive fields within a major version; breaking changes bump the version with a documented deprecation window. |
 | REST/JSON API | `API_SCHEMA_VERSION` | 1 | Versioned OpenAPI/typed contract; breaking changes bump with a documented deprecation window. |
 | Replay cursor | `CURSOR_VERSION` | 1 | Version prefix in the cursor string; unknown versions are rejected (`UnsupportedVersion`). |
@@ -87,7 +87,8 @@ Journal states: `prepared → dispatched → confirmed | rejected | uncertain | 
 - `crates/synapbench-core`: contracts and deterministic primitives (no network calls).
 - `crates/synapbench-storage`: SQLite migrations, atomic state/events, replay, FTS5, journal/recovery, fixture receiver.
 - `crates/synapbench-security`: WP02 policy, approvals, vault, broker, audit chain, paths/browser fixture, scanner, remote boundary and sandbox (see [security contracts](security-contracts.md)).
-- `crates/synapbench-cli`: `synapbench` binary with `migrate`, `replay`, `assert-live-calls-disabled`, `audit-verify`, `security-fixture`, `scan-canaries`.
+- `crates/synapbench-providers`: WP03 provider adapters, capability registry/consent, decision contracts, fixture transport/server (see [provider contracts](provider-contracts.md)).
+- `crates/synapbench-cli`: `synapbench` binary with `migrate`, `replay`, `assert-live-calls-disabled`, `audit-verify`, `security-fixture`, `provider-fixture`, `scan-canaries`.
 - `crates/synapbench-fixture`: synthetic fixture binary (`demo`, `crash-after-effect`, `recover`).
-- `migrations/0001_foundation.sql`: foundation schema; `migrations/0002_security.sql`: append-only audit log (WP02).
+- `migrations/0001_foundation.sql`: foundation schema; `migrations/0002_security.sql`: append-only audit log (WP02); `migrations/0003_provider_catalog.sql`: provider catalog/consent tables (WP03).
 - TypeScript workspace setup is deferred to WP12 because no real TypeScript package exists yet (avoids empty scaffolding per Round 2 Q14).

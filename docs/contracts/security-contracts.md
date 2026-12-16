@@ -6,7 +6,7 @@
 
 | Contract | Constant | Current | Notes |
 |---|---|---|---|
-| SQLite schema | `DB_SCHEMA_VERSION` | 2 | `0002_security.sql` adds the append-only `audit_log` table and triggers. Forward-only; downgrade requires a backup restore. |
+| SQLite schema | `DB_SCHEMA_VERSION` | 3 | Version 3 was added by WP03 `0003_provider_catalog.sql` (provider catalog/consent/route/constraint tables); `0002_security.sql` adds the append-only `audit_log` table and triggers. Forward-only; downgrade requires a backup restore. |
 | Vault file format | `VAULT_FORMAT_VERSION` | 1 | JSON envelope with `SYNAPBENCH-VAULT` magic; unknown versions are rejected before decryption. |
 | Vault backup format | `BACKUP_FORMAT_VERSION` | 1 | Encrypted envelope with `SYNAPBENCH-VAULT-BACKUP` magic, checksum and independent recovery KDF. |
 | Audit schema | `AUDIT_SCHEMA_VERSION` | 1 | Hash-chain material and entry `schema_version`. |

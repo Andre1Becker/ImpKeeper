@@ -35,8 +35,8 @@ fn migrate_and_replay_round_trip_through_cli() {
 
     let out = run(&["migrate", "--db", db_arg]);
     let value = json_stdout(&out);
-    assert_eq!(value["schema_version"], 2);
-    assert_eq!(value["applied"].as_array().expect("applied").len(), 2);
+    assert_eq!(value["schema_version"], 3);
+    assert_eq!(value["applied"].as_array().expect("applied").len(), 3);
 
     let out = run(&["migrate", "--db", db_arg]);
     let value = json_stdout(&out);
@@ -178,6 +178,64 @@ fn default_environment_rejects_live_provider_calls() {
         !out.status.success(),
         "authorized live calls must fail CI guard"
     );
+}
+
+#[test]
+fn provider_fixture_roundtrip_and_canary_gate() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture_dir = dir.path().join("wp03");
+    let audit_db = fixture_dir.join("audit.db");
+    let out = run(&[
+        "provider-fixture",
+        "--dir",
+        fixture_dir.to_str().unwrap(),
+        "--audit-db",
+        audit_db.to_str().unwrap(),
+    ]);
+    let value = json_stdout(&out);
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["adapters"], 11);
+    assert_eq!(value["notifications"], 11);
+    assert_eq!(value["dedup_notifications"], 0);
+    assert_eq!(value["requests"], 11);
+    assert_eq!(value["canary_findings"], 0);
+    assert!(value["checks"].as_u64().unwrap() >= 15);
+    assert!(value["audit_entries"].as_u64().unwrap() >= 10);
+
+    let out = run(&["audit-verify", "--db", audit_db.to_str().unwrap()]);
+    let value = json_stdout(&out);
+    assert_eq!(value["valid"], true);
+
+    let out = run(&[
+        "scan-canaries",
+        "--dir",
+        fixture_dir.to_str().unwrap(),
+        "--canary",
+        "CANARY_PROVIDER_KEY_WP03_5E1A",
+    ]);
+    let value = json_stdout(&out);
+    assert_eq!(value["clean"], true);
+    assert_eq!(value["findings"].as_array().unwrap().len(), 0);
+
+    let dirty = dir.path().join("dirty-provider");
+    std::fs::create_dir_all(&dirty).unwrap();
+    std::fs::write(
+        dirty.join("leak.log"),
+        "Authorization: Bearer CANARY_PROVIDER_KEY_WP03_5E1A",
+    )
+    .unwrap();
+    let out = run(&[
+        "scan-canaries",
+        "--dir",
+        dirty.to_str().unwrap(),
+        "--canary",
+        "CANARY_PROVIDER_KEY_WP03_5E1A",
+    ]);
+    assert!(
+        !out.status.success(),
+        "provider canary scan gate must fail closed"
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("leak.log"));
 }
 
 #[test]

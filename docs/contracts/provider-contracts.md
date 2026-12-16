@@ -1,0 +1,123 @@
+# SynapBench provider contracts (WP03)
+
+**Status:** version 1 contracts for the provider adapter layer, created 2026-12-16. They extend the [foundation contracts](foundation-contracts.md) and [security contracts](security-contracts.md) for WP04+ integration. Changes require a recorded version bump or an ADR.
+
+## Contract and format versions
+
+| Contract | Constant | Current | Notes |
+|---|---|---|---|
+| SQLite schema | `DB_SCHEMA_VERSION` | 3 | `0003_provider_catalog.sql` adds catalog snapshots, model consent, notifications, experimental account routes and project provider constraints. Forward-only; upgrade from schema version 2 preserves all WP01/WP02 tables. |
+| Provider adapter/event contract | `PROVIDER_CONTRACT_VERSION` | 1 | Normalized request, stream events, error kinds, usage labels and fixture framing. |
+| Catalog capability snapshot format | versioned in `capabilities_json` (`ModelCapabilities`) | 1 | Provenance-labelled capability record; additive fields within version 1. |
+| Event/API/cursor versions | unchanged | 1 | See foundation contracts. |
+
+## Normalized request, stream and error contract
+
+`ProviderRequest` fields:
+
+```
+project_id, task_id, model_id, model_version, messages[role, content],
+tools[name, description, schema]?, response_format?, modalities?, max_output_tokens?,
+stream, effort?, metadata?
+```
+
+Rules:
+
+- Credential references are opaque handles; adapters never accept or store secret values. The client resolves credentials through a `CredentialSource` (WP02 broker or a fixture canary source) only after policy/consent gates.
+- Bounds fail closed before any credential or network access: non-empty messages, each message ≤ 1 MiB, ≤ 128 tools, tool schemas/calls ≤ 64 KiB, response bodies ≤ 4 MiB.
+- Streaming is required in this version (`stream = false` is refused with `RequestValidationError::StreamingRequired`); non-streaming response parsing remains a carry-forward.
+- Streams emit ordered normalized events and exactly one terminal event (`done` or `error`):
+  - `text_delta { text }`
+  - `reasoning_delta { text }` — content is never persisted; `persistable_payload()` emits only `{type: "reasoning_delta", present: true}` and usage counters.
+  - `tool_call { id, name, arguments_json }` — arguments accumulated, size-bounded and parsed as JSON before emission; incomplete/invalid arguments produce `malformed`, never a tool call.
+  - `usage { input_tokens, output_tokens, total_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, source, cost }` — counters may be `null`; `source` ∈ `reported`, `calculated`, `estimated`, `unknown`; `total_tokens` derived from input+output is labelled `calculated`; missing usage is `unknown` (never zero-filled); `cost` is `null` in WP03 (pricing/cost accounting belongs to WP06/WP10).
+  - `done { stop_reason, provider_request_id }` — `stop_reason` ∈ `stop`, `tool_use`, `length`, `content_filter` or a provider value passed through.
+  - `error { kind, retry_after_s, reset_at, sanitized_message }` — kinds `rate_limited`, `quota_exhausted`, `auth_expired`, `auth_revoked`, `malformed`, `disconnected`, `timeout`, `cancelled`, `invalid_request`, `server_error`. `sanitized_message` is a fixed string per kind; raw provider bodies, auth headers and credential values are never forwarded.
+- Cancellation (`ProviderClient::call_with_cancel`) is checked before credentials/transport (zero outbound requests) and between stream lines. Cancellation returns a terminal `cancelled` error without `done`; partial text is not confirmed. The `cancelled` kind extends the WP00 2b prototype set additively for Round 3 Q23 cancellation normalization.
+- HTTP 429 without reset information maps to `rate_limited` with `retry_after_s = null` and `reset_at = null`. Only authoritative reset headers are used (`anthropic-ratelimit-*-reset` RFC 3339 or explicit epoch `x-ratelimit-reset-at`); ambiguous numeric headers are ignored. Malformed chunks, partial streams without terminal markers, disconnects and timeouts end in a terminal error, never `done`.
+
+## Adapters and routes
+
+| Provider (`ProviderKind`) | Wire family | Default endpoint | Auth | Route |
+|---|---|---|---|---|
+| OpenAI | Responses API SSE | `https://api.openai.com/v1/responses` | `Authorization: Bearer` | official (MVP pair) |
+| Anthropic | Messages SSE | `https://api.anthropic.com/v1/messages` (`anthropic-version: 2023-06-01`) | `x-api-key` | official (MVP pair) |
+| Gemini | `generateContent` stream SSE | `https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse` | `x-goog-api-key` | official API key |
+| Mistral | OpenAI Chat Completions SSE | `https://api.mistral.ai/v1/chat/completions` | `Authorization: Bearer` | official API key |
+| Kimi | OpenAI Chat Completions SSE | `https://api.moonshot.ai/v1/chat/completions` | `Authorization: Bearer` | official API key |
+| DeepSeek | OpenAI Chat Completions SSE | `https://api.deepseek.com/chat/completions` | `Authorization: Bearer` | official API key; JSON object mode only (`JsonSchema` refused) |
+| Ollama local | `/api/chat` NDJSON | `http://localhost:11434/api/chat` | none | local, no credential |
+| OpenAI-compatible | OpenAI Chat Completions SSE | configured base URL + `/v1/chat/completions` | `Authorization: Bearer` | endpoint-defined; all capabilities start `unknown` and must be declared/probed |
+| Gemini experimental | Gemini stream SSE profile | configured base URL + `/v1beta/models/{model}:streamGenerateContent?alt=sse` | `Authorization: Bearer` | experimental, per-account opt-in + visible label; permission status recorded as prohibited for third-party use without written authorization (ADR 0009) |
+
+Request-shape details (all fixture-verified in `provider-contracts` tests):
+
+- OpenAI Responses: `input`, `reasoning.effort`, `text.format` (`json_object`/`json_schema`), flat function tools.
+- OpenAI Chat family (Mistral/Kimi/DeepSeek/compatible): `messages`, `stream_options.include_usage`, `reasoning_effort`, `response_format`, nested function tools.
+- Anthropic: system messages lifted to `system`, `max_tokens`, `tools.input_schema`, `output_config.effort` and `output_config.format`.
+- Gemini: `contents`, `generationConfig` (`maxOutputTokens`, `responseMimeType`/`responseSchema`, `thinkingConfig.thinkingLevel`), `tools.functionDeclarations`.
+- Ollama: `messages`, `options.num_predict`, `think`, `tools`, `format` (JSON schema or `json`).
+- Effort mapping: Minimal/Low/Medium/High/ExtraHigh map to lowercase wire values when the model capability snapshot declares the level and the provider maps it; `Adaptive` sends no override. The fixture table is labelled `advertised` provenance until live verification (WP03/MVP carry-forward).
+
+## Capability registry, provenance and model consent
+
+SQLite tables added by `migrations/0003_provider_catalog.sql`:
+
+- `provider_catalog_snapshots(provider, account_id, model_id, model_version, source, fetched_at, capabilities_json)` — immutable refresh records; latest per `(provider, account, model, version)` is the current catalog.
+- `model_consent(provider, account_id, model_id, model_version, decision ∈ {enabled, not_now, declined}, decided_at)` — persisted per-model decisions.
+- `model_notifications(provider, account_id, model_id, model_version, first_notified_at)` — dedupe state for discovery notifications.
+- `provider_account_routes(provider, account_id, route_class ∈ {official, experimental}, experimental_opt_in, permission_status, recorded_at)` — experimental opt-in and provider-permission provenance.
+- `project_provider_constraints(project_id, local_only, allowed_providers_json, pinned_model_id, pinned_model_version, spending_limit_eur, updated_at)` — hard project constraints; spending enforcement/reservations remain WP06.
+
+Capability semantics:
+
+- `ModelCapabilities` carries `streaming`, `tools`, `structured_outputs ∈ {none, json_object, json_schema}`, `modalities`, `effort_levels`, context/output limits, caching, usage/quota reporting, price snapshot fields, `experimental`, lifecycle and a per-field provenance map with `documented`, `advertised`, `tested`, `observed`, `overridden`, `unknown`.
+- `merge_probed` applies only fields explicitly labelled by a probe; they become `observed` (or `tested` if the probe says so). Unprobed fields keep their declared value and provenance.
+- A failed catalog refresh returns `failed_reason` and `catalog_count` of the previous catalog; it never clears or replaces stored snapshots. Snapshot identity includes `model_version`, so a new version is a new model requiring a new decision.
+- Discovery/refresh never grants consent. Repeated refreshes deduplicate notifications; `Not now` and `Declined` persist across refresh/restart and suppress re-notification; later `Enabled` is allowed explicitly. Unapproved models are refused with `ConsentRequired` before credential access or network I/O. Enabling a model writes only the consent row; project constraints, pins, allowed providers, local-only flag and spending limit remain unchanged.
+
+Runtime gates in the provider client (before credentials/transport):
+
+1. Request bounds and capability validation (streaming/tools/structured output/modalities/effort/max output).
+2. Experimental route requires both adapter opt-in and persisted per-account opt-in (`ExperimentalOptInRequired`).
+3. Project constraints: `local_only` denies external providers; `allowed_providers` narrows; a pinned model/version mismatch returns `PinnedModelMismatch`.
+4. Model consent (`ConsentRequired`).
+5. Credential-state precheck (`expired` → `auth_expired`, `revoked` → `auth_revoked` terminal events with zero outbound requests).
+6. Cancellation check.
+7. Endpoint build, credential injection, transport, parse.
+
+## Auth, credential injection and fixture transport
+
+- `CredentialSource` exposes secret bytes only inside the request-builder closure. `BrokerCredentialSource` delegates to the WP02 `Broker::request_credential` with the exact target (host, port, path, resolved IP) and maps broker waits/denials/redaction failures fail-closed (`waiting_for_credential` is not a retry loop).
+- Broker bridge framing: the HTTP response body crosses the broker closure as UTF-8 text (`body_text`) so the broker redactor scans and redacts secret echoes before normalized parsing. Binary or non-UTF-8 bodies are not supported by this fixture bridge; provider API/SSE payloads are text JSON. This closes the byte-array bypass found during WP03 testing (see ADR 0015).
+- `FixtureHttpTransport` permits only `http://` loopback hosts (`127.0.0.1`, `localhost`, `[::1]`); any other host or `https://` is refused before opening a socket (`LiveCallsDisabled`). Real TLS/OAuth transport and live refresh remain gated on the recorded cost ceiling and separate owner authorization.
+- Credential expiry/revocation prechecks and HTTP 401/403 classification return sanitized normalized errors; no account switch, pooling or paid-route substitution is implemented in WP03.
+- The loopback fixture server (`FixtureServer`) is scripted and captures request method/path/headers/body for assertions. Tests use synthetic canaries only.
+
+## Decision-model contracts (Laya and Jev)
+
+- `DecisionAdapter::laya()` uses `https://api.laya.studio`, `x-api-key`; `DecisionAdapter::jev()` uses `https://api.typesafe.ai`, `Authorization: Bearer`. Both post a typed `{state, questions[]}` request to `/v1/systemone`; providers remain distinct adapters/configuration, not a shared generative route.
+- Question types: `choice {id, prompt, choices}`, `score {id, prompt}`, `noul {id, prompt}`, `box {id, prompt}`; 1–32 questions, unique non-empty ids, non-empty choices.
+- Response parsing requires model identity (`model_version` or `model`), answers matching every question exactly once, choice values within options, finite scores in `[0,1]`, boolean `noul`, four finite `box` coordinates; usage input tokens are labelled `reported` or `unknown`. Malformed/out-of-range responses and provider errors/outages return `FallbackToRules { kind, visible_reason }` (no silent generative substitution).
+- `DecisionAnswer`, `DecisionResult` and `DecisionOutcome` expose `effect() == DecisionEffect::None`: scores/decisions are advice and can never create approvals, grants, permissions or policy changes.
+- `DecisionClient` applies the same project constraints and model consent gates before credential access; expired/revoked credentials return an explicit rule fallback.
+
+## Retry and health primitives
+
+- `BackoffPolicy::delay_ms(attempt, random)` performs bounded exponential backoff with deterministic jitter from injected randomness; attempts at/above `max_attempts` return `None`; no wall-clock sleep occurs in the primitive.
+- `CircuitBreaker` counts only transient failures (`rate_limited`, `disconnected`, `timeout`, `server_error`), opens for a configured duration using the injected clock, transitions to half-open after expiry and closes on success. Routing/scheduling decisions using these primitives remain WP06.
+
+## CLI and CI checks
+
+- `synapbench provider-fixture --dir <dir> --audit-db <db>` — runs the reproducible WP03 fixture: 11 routes via loopback fixture server and WP02 broker/vault/audit, catalog refresh (11 notifications, repeated refresh 0, failed refresh preserves catalog), consent gating before calls, experimental Gemini opt-in, credential expiry/revocation precheck, canary redaction and secret-free audit chain. Prints `{"ok":true,"checks":21,"adapters":11,"notifications":11,"dedup_notifications":0,"catalog_count":11,"requests":11,"audit_entries":24,"canary_findings":0}` (values shown from the local run; audit entries grow with fixture steps).
+- CI runs `provider-fixture` and `audit-verify` after the WP02 security fixture; the existing `scan-canaries`, live-call guard, cargo-deny and Gitleaks gates remain in place. A canary in a scanned file fails `scan-canaries` with exit 1.
+
+## Layout additions
+
+- `crates/synapbench-providers`: `contract` (normalized types), `adapters` (request builders/parsers/error classification), `capability` (registry/provenance/consent/constraints), `client` (gates, credential sources, broker bridge), `decision` (Laya/Jev typed adapters), `backoff` (backoff/circuit breaker), `transport` (loopback fixture HTTP client), `fixture_server` (scripted loopback server).
+- `migrations/0003_provider_catalog.sql`: catalog/consent/notification/route/constraint tables.
+- `crates/synapbench-cli/src/provider_fixture.rs`: reproducible provider fixture used by CI and tests.
+
+## Evidence limits (carry-forward)
+
+All WP03 evidence is local fixture/documented-shape evidence: no live provider, account, credential, paid call, TLS connection, OAuth refresh or remote deployment was used. Wire shapes follow the WP00 provider matrix and 2b prototype; real wire formats, quota/billing payloads, auth refresh/revocation, context/output limits, pricing snapshots and provider-block behavior still require live smoke tests under an explicit cost ceiling and separate owner authorization. Independent review of the provider/auth boundary remains a WP15 gate. Non-streaming responses, real TLS transport, actual spend reservations/failover routing (WP06), UI notifications (WP12/WP13) and model-driven tool approval (WP04) remain out of scope.

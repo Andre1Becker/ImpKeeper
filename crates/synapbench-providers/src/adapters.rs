@@ -1,0 +1,1749 @@
+use std::collections::BTreeMap;
+
+use serde_json::{Value, json};
+use thiserror::Error;
+
+use crate::capability::ModelCapabilities;
+use crate::contract::{
+    Effort, ErrorKind, MAX_TEXT_BYTES, MAX_TOOL_ARGUMENTS_BYTES, Message, Modality,
+    NormalizedEvent, ProviderKind, ProviderRequest, ResponseFormat, Role, RouteClass, UsageSource,
+};
+use crate::transport::{HttpRequest, HttpResponse, TransportError, split_base_url};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WireFamily {
+    OpenAiResponses,
+    OpenAiChat,
+    AnthropicMessages,
+    GeminiGenerateContent,
+    OllamaChat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthStyle {
+    None,
+    Bearer,
+    XApiKey,
+    XGoogApiKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+    pub path: String,
+}
+
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+pub enum AdapterError {
+    #[error("invalid base URL")]
+    InvalidBaseUrl,
+    #[error("missing provider credential")]
+    MissingCredential,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProviderAdapter {
+    kind: ProviderKind,
+    family: WireFamily,
+    base_url: String,
+    auth_style: AuthStyle,
+    extra_headers: Vec<(String, String)>,
+    route_class: RouteClass,
+    experimental_notice: Option<String>,
+    permission_status: String,
+    experimental_opt_in: bool,
+}
+
+impl ProviderAdapter {
+    fn new(kind: ProviderKind, family: WireFamily, base_url: &str, auth_style: AuthStyle) -> Self {
+        Self {
+            kind,
+            family,
+            base_url: base_url.to_string(),
+            auth_style,
+            extra_headers: Vec::new(),
+            route_class: RouteClass::Official,
+            experimental_notice: None,
+            permission_status: "official_api_route".into(),
+            experimental_opt_in: false,
+        }
+    }
+
+    pub fn openai() -> Self {
+        Self::new(
+            ProviderKind::OpenAi,
+            WireFamily::OpenAiResponses,
+            "https://api.openai.com",
+            AuthStyle::Bearer,
+        )
+    }
+
+    pub fn anthropic() -> Self {
+        let mut adapter = Self::new(
+            ProviderKind::Anthropic,
+            WireFamily::AnthropicMessages,
+            "https://api.anthropic.com",
+            AuthStyle::XApiKey,
+        );
+        adapter
+            .extra_headers
+            .push(("anthropic-version".into(), "2023-06-01".into()));
+        adapter
+    }
+
+    pub fn gemini() -> Self {
+        Self::new(
+            ProviderKind::Gemini,
+            WireFamily::GeminiGenerateContent,
+            "https://generativelanguage.googleapis.com",
+            AuthStyle::XGoogApiKey,
+        )
+    }
+
+    pub fn mistral() -> Self {
+        Self::new(
+            ProviderKind::Mistral,
+            WireFamily::OpenAiChat,
+            "https://api.mistral.ai",
+            AuthStyle::Bearer,
+        )
+    }
+
+    pub fn kimi() -> Self {
+        Self::new(
+            ProviderKind::Kimi,
+            WireFamily::OpenAiChat,
+            "https://api.moonshot.ai",
+            AuthStyle::Bearer,
+        )
+    }
+
+    pub fn deepseek() -> Self {
+        Self::new(
+            ProviderKind::DeepSeek,
+            WireFamily::OpenAiChat,
+            "https://api.deepseek.com",
+            AuthStyle::Bearer,
+        )
+    }
+
+    pub fn ollama_local() -> Self {
+        Self::new(
+            ProviderKind::OllamaLocal,
+            WireFamily::OllamaChat,
+            "http://localhost:11434",
+            AuthStyle::None,
+        )
+    }
+
+    pub fn openai_compatible(base_url: impl Into<String>) -> Self {
+        let mut adapter = Self::new(
+            ProviderKind::OpenAiCompatible,
+            WireFamily::OpenAiChat,
+            &base_url.into(),
+            AuthStyle::Bearer,
+        );
+        adapter.permission_status = "endpoint_defined_permissions".into();
+        adapter
+    }
+
+    pub fn gemini_experimental() -> Self {
+        Self {
+            kind: ProviderKind::GeminiExperimental,
+            family: WireFamily::GeminiGenerateContent,
+            base_url: "https://cloudcode-pa.googleapis.com".into(),
+            auth_style: AuthStyle::Bearer,
+            extra_headers: Vec::new(),
+            route_class: RouteClass::Experimental,
+            experimental_notice: Some(
+                "experimental Gemini account route: per-account opt-in; provider terms may prohibit third-party use and may block the route (ADR 0009)"
+                    .into(),
+            ),
+            permission_status:
+                "reported_by_owner; provider terms prohibit third-party account emulation without written authorization"
+                    .into(),
+            experimental_opt_in: false,
+        }
+    }
+
+    pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into();
+        self
+    }
+
+    pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.extra_headers.push((name.into(), value.into()));
+        self
+    }
+
+    pub fn with_experimental_opt_in(mut self, opt_in: bool) -> Self {
+        self.experimental_opt_in = opt_in;
+        self
+    }
+
+    pub fn kind(&self) -> ProviderKind {
+        self.kind
+    }
+
+    pub fn family(&self) -> WireFamily {
+        self.family
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    pub fn auth_style(&self) -> AuthStyle {
+        self.auth_style
+    }
+
+    pub fn requires_credential(&self) -> bool {
+        self.auth_style != AuthStyle::None
+    }
+
+    pub fn route_class(&self) -> RouteClass {
+        self.route_class
+    }
+
+    pub fn experimental_notice(&self) -> Option<&str> {
+        self.experimental_notice.as_deref()
+    }
+
+    pub fn permission_status(&self) -> &str {
+        &self.permission_status
+    }
+
+    pub fn experimental_opt_in(&self) -> bool {
+        self.experimental_opt_in
+    }
+
+    pub fn supports_route(&self) -> bool {
+        self.route_class != RouteClass::Experimental || self.experimental_opt_in
+    }
+
+    pub fn endpoint(&self, model_id: &str) -> Result<Endpoint, AdapterError> {
+        let (scheme, host, port, prefix) =
+            split_base_url(&self.base_url).map_err(|_| AdapterError::InvalidBaseUrl)?;
+        let raw_path = match self.family {
+            WireFamily::OpenAiResponses => "/v1/responses".to_string(),
+            WireFamily::OpenAiChat => {
+                if self.kind == ProviderKind::DeepSeek {
+                    "/chat/completions".to_string()
+                } else {
+                    "/v1/chat/completions".to_string()
+                }
+            }
+            WireFamily::AnthropicMessages => "/v1/messages".to_string(),
+            WireFamily::GeminiGenerateContent => {
+                format!("/v1beta/models/{model_id}:streamGenerateContent?alt=sse")
+            }
+            WireFamily::OllamaChat => "/api/chat".to_string(),
+        };
+        let path = if prefix.is_empty() {
+            raw_path
+        } else {
+            format!("{prefix}{raw_path}")
+        };
+        Ok(Endpoint {
+            scheme,
+            host,
+            port,
+            path,
+        })
+    }
+
+    pub fn build_http_request(
+        &self,
+        request: &ProviderRequest,
+        secret: Option<&str>,
+    ) -> Result<HttpRequest, AdapterError> {
+        let endpoint = self.endpoint(&request.model_id)?;
+        let body = serde_json::to_vec(&self.build_body(request))
+            .map_err(|_| AdapterError::InvalidBaseUrl)?;
+        let mut http = HttpRequest::post(endpoint.host, endpoint.port, endpoint.path, body);
+        http.scheme = endpoint.scheme;
+        for (name, value) in &self.extra_headers {
+            http.headers.push((name.clone(), value.clone()));
+        }
+        match self.auth_style {
+            AuthStyle::None => {}
+            AuthStyle::Bearer => {
+                let secret = secret.ok_or(AdapterError::MissingCredential)?;
+                http.headers
+                    .push(("Authorization".into(), format!("Bearer {secret}")));
+            }
+            AuthStyle::XApiKey => {
+                let secret = secret.ok_or(AdapterError::MissingCredential)?;
+                http.headers.push(("x-api-key".into(), secret.to_string()));
+            }
+            AuthStyle::XGoogApiKey => {
+                let secret = secret.ok_or(AdapterError::MissingCredential)?;
+                http.headers
+                    .push(("x-goog-api-key".into(), secret.to_string()));
+            }
+        }
+        Ok(http)
+    }
+
+    fn build_body(&self, request: &ProviderRequest) -> Value {
+        let effort = request.effort.and_then(Effort::wire_override);
+        match self.family {
+            WireFamily::OpenAiResponses => {
+                let mut body = json!({
+                    "model": request.model_id,
+                    "stream": true,
+                    "input": request.messages.iter().map(|m| json!({
+                        "role": role_name(m.role),
+                        "content": m.content,
+                    })).collect::<Vec<_>>(),
+                });
+                if let Some(max) = request.max_output_tokens {
+                    body["max_output_tokens"] = json!(max);
+                }
+                if let Some(effort) = effort {
+                    body["reasoning"] = json!({"effort": effort});
+                }
+                if !request.tools.is_empty() {
+                    body["tools"] = Value::Array(
+                        request
+                            .tools
+                            .iter()
+                            .map(|tool| {
+                                json!({
+                                    "type": "function",
+                                    "name": tool.name,
+                                    "description": tool.description,
+                                    "parameters": tool.schema,
+                                })
+                            })
+                            .collect(),
+                    );
+                }
+                match &request.response_format {
+                    ResponseFormat::Text => {}
+                    ResponseFormat::JsonObject => {
+                        body["text"] = json!({"format": {"type": "json_object"}});
+                    }
+                    ResponseFormat::JsonSchema { name, schema } => {
+                        body["text"] = json!({
+                            "format": {
+                                "type": "json_schema",
+                                "name": name,
+                                "schema": schema,
+                                "strict": true,
+                            }
+                        });
+                    }
+                }
+                body
+            }
+            WireFamily::OpenAiChat => {
+                let mut body = json!({
+                    "model": request.model_id,
+                    "stream": true,
+                    "stream_options": {"include_usage": true},
+                    "messages": request.messages.iter().map(|m| json!({
+                        "role": role_name(m.role),
+                        "content": m.content,
+                    })).collect::<Vec<_>>(),
+                });
+                if let Some(max) = request.max_output_tokens {
+                    body["max_tokens"] = json!(max);
+                }
+                if let Some(effort) = effort {
+                    body["reasoning_effort"] = json!(effort);
+                }
+                if !request.tools.is_empty() {
+                    body["tools"] = Value::Array(
+                        request
+                            .tools
+                            .iter()
+                            .map(|tool| {
+                                json!({
+                                    "type": "function",
+                                    "function": {
+                                        "name": tool.name,
+                                        "description": tool.description,
+                                        "parameters": tool.schema,
+                                    }
+                                })
+                            })
+                            .collect(),
+                    );
+                }
+                match &request.response_format {
+                    ResponseFormat::Text => {}
+                    ResponseFormat::JsonObject => {
+                        body["response_format"] = json!({"type": "json_object"});
+                    }
+                    ResponseFormat::JsonSchema { name, schema } => {
+                        body["response_format"] = json!({
+                            "type": "json_schema",
+                            "json_schema": {
+                                "name": name,
+                                "schema": schema,
+                                "strict": true,
+                            }
+                        });
+                    }
+                }
+                body
+            }
+            WireFamily::AnthropicMessages => {
+                let system_parts = request
+                    .messages
+                    .iter()
+                    .filter(|m| m.role == Role::System)
+                    .map(|m| m.content.clone())
+                    .collect::<Vec<_>>();
+                let messages = request
+                    .messages
+                    .iter()
+                    .filter(|m| m.role != Role::System)
+                    .map(|m| {
+                        json!({
+                            "role": match m.role {
+                                Role::Assistant => "assistant",
+                                _ => "user",
+                            },
+                            "content": m.content,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                let mut body = json!({
+                    "model": request.model_id,
+                    "max_tokens": request.max_output_tokens.unwrap_or(1024),
+                    "stream": true,
+                    "messages": messages,
+                });
+                if !system_parts.is_empty() {
+                    body["system"] = json!(system_parts.join("\n"));
+                }
+                if !request.tools.is_empty() {
+                    body["tools"] = Value::Array(
+                        request
+                            .tools
+                            .iter()
+                            .map(|tool| {
+                                json!({
+                                    "name": tool.name,
+                                    "description": tool.description,
+                                    "input_schema": tool.schema,
+                                })
+                            })
+                            .collect(),
+                    );
+                }
+                let mut output_config = serde_json::Map::new();
+                if let Some(effort) = effort {
+                    output_config.insert("effort".into(), json!(effort));
+                }
+                match &request.response_format {
+                    ResponseFormat::Text => {}
+                    ResponseFormat::JsonObject => {
+                        output_config.insert("format".into(), json!({"type": "json_object"}));
+                    }
+                    ResponseFormat::JsonSchema { name, schema } => {
+                        output_config.insert(
+                            "format".into(),
+                            json!({"type": "json_schema", "name": name, "schema": schema}),
+                        );
+                    }
+                }
+                if !output_config.is_empty() {
+                    body["output_config"] = Value::Object(output_config);
+                }
+                body
+            }
+            WireFamily::GeminiGenerateContent => {
+                let contents = request
+                    .messages
+                    .iter()
+                    .map(|m| {
+                        json!({
+                            "role": if m.role == Role::Assistant { "model" } else { "user" },
+                            "parts": [{"text": m.content}],
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                let mut generation_config = serde_json::Map::new();
+                if let Some(max) = request.max_output_tokens {
+                    generation_config.insert("maxOutputTokens".into(), json!(max));
+                }
+                if let Some(effort) = effort {
+                    generation_config
+                        .insert("thinkingConfig".into(), json!({"thinkingLevel": effort}));
+                }
+                match &request.response_format {
+                    ResponseFormat::Text => {}
+                    ResponseFormat::JsonObject => {
+                        generation_config
+                            .insert("responseMimeType".into(), json!("application/json"));
+                    }
+                    ResponseFormat::JsonSchema { schema, .. } => {
+                        generation_config
+                            .insert("responseMimeType".into(), json!("application/json"));
+                        generation_config.insert("responseSchema".into(), schema.clone());
+                    }
+                }
+                let mut body = json!({"contents": contents});
+                if !generation_config.is_empty() {
+                    body["generationConfig"] = Value::Object(generation_config);
+                }
+                if !request.tools.is_empty() {
+                    body["tools"] = json!([{
+                        "functionDeclarations": request.tools.iter().map(|tool| json!({
+                            "name": tool.name,
+                            "description": tool.description,
+                            "parameters": tool.schema,
+                        })).collect::<Vec<_>>()
+                    }]);
+                }
+                body
+            }
+            WireFamily::OllamaChat => {
+                let mut body = json!({
+                    "model": request.model_id,
+                    "stream": true,
+                    "messages": request.messages.iter().map(|m| json!({
+                        "role": role_name(m.role),
+                        "content": m.content,
+                    })).collect::<Vec<_>>(),
+                });
+                if let Some(max) = request.max_output_tokens {
+                    body["options"] = json!({"num_predict": max});
+                }
+                if let Some(effort) = effort {
+                    body["think"] = json!(effort);
+                }
+                if !request.tools.is_empty() {
+                    body["tools"] = Value::Array(
+                        request
+                            .tools
+                            .iter()
+                            .map(|tool| {
+                                json!({
+                                    "type": "function",
+                                    "function": {
+                                        "name": tool.name,
+                                        "description": tool.description,
+                                        "parameters": tool.schema,
+                                    }
+                                })
+                            })
+                            .collect(),
+                    );
+                }
+                match &request.response_format {
+                    ResponseFormat::Text => {}
+                    ResponseFormat::JsonObject => body["format"] = json!("json"),
+                    ResponseFormat::JsonSchema { schema, .. } => body["format"] = schema.clone(),
+                }
+                body
+            }
+        }
+    }
+
+    pub fn parse_response(&self, response: &HttpResponse) -> Vec<NormalizedEvent> {
+        self.parse_response_cancellable(response, &|| false)
+    }
+
+    /// Parse a provider response while checking the caller's cancellation
+    /// signal between stream lines. Cancellation terminates with one
+    /// `cancelled` error event and never emits `done`.
+    pub fn parse_response_cancellable(
+        &self,
+        response: &HttpResponse,
+        cancel: &dyn Fn() -> bool,
+    ) -> Vec<NormalizedEvent> {
+        if !(200..300).contains(&response.status) {
+            return vec![classify_http_error(
+                response.status,
+                &response.headers,
+                &response.body,
+            )];
+        }
+        let body = response.body_text_lossy();
+        let mut collector = Collector::default();
+        match self.family {
+            WireFamily::OpenAiResponses => parse_openai_responses(&body, &mut collector, cancel),
+            WireFamily::OpenAiChat => parse_openai_chat(&body, &mut collector, cancel),
+            WireFamily::AnthropicMessages => parse_anthropic(&body, &mut collector, cancel),
+            WireFamily::GeminiGenerateContent => parse_gemini(&body, &mut collector, cancel),
+            WireFamily::OllamaChat => parse_ollama(&body, &mut collector, cancel),
+        }
+        if !collector.terminal {
+            if cancel() {
+                collector.fail(ErrorKind::Cancelled);
+            } else {
+                collector.fail(ErrorKind::Disconnected);
+            }
+        }
+        collector.events
+    }
+}
+
+fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::System => "system",
+        Role::User => "user",
+        Role::Assistant => "assistant",
+        Role::Tool => "tool",
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct UsageFields {
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    total_tokens: Option<u64>,
+    cache_read_tokens: Option<u64>,
+    cache_write_tokens: Option<u64>,
+    reasoning_tokens: Option<u64>,
+}
+
+impl UsageFields {
+    fn is_empty(&self) -> bool {
+        self.input_tokens.is_none()
+            && self.output_tokens.is_none()
+            && self.total_tokens.is_none()
+            && self.cache_read_tokens.is_none()
+            && self.cache_write_tokens.is_none()
+            && self.reasoning_tokens.is_none()
+    }
+
+    fn merge(&mut self, other: &UsageFields) -> bool {
+        let mut any = false;
+        for (target, source) in [
+            (&mut self.input_tokens, other.input_tokens),
+            (&mut self.output_tokens, other.output_tokens),
+            (&mut self.total_tokens, other.total_tokens),
+            (&mut self.cache_read_tokens, other.cache_read_tokens),
+            (&mut self.cache_write_tokens, other.cache_write_tokens),
+            (&mut self.reasoning_tokens, other.reasoning_tokens),
+        ] {
+            if let Some(value) = source {
+                *target = Some(value);
+                any = true;
+            }
+        }
+        any
+    }
+}
+
+#[derive(Debug, Default)]
+struct PartialTool {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+#[derive(Debug, Default)]
+struct Collector {
+    events: Vec<NormalizedEvent>,
+    tools: BTreeMap<usize, PartialTool>,
+    usage: UsageFields,
+    usage_reported: bool,
+    text_bytes: usize,
+    tool_calls_emitted: bool,
+    provider_request_id: Option<String>,
+    stop_reason: Option<String>,
+    terminal: bool,
+    failed: bool,
+}
+
+impl Collector {
+    fn fail(&mut self, kind: ErrorKind) {
+        if self.failed || self.terminal {
+            return;
+        }
+        self.events.push(NormalizedEvent::error(kind, None, None));
+        self.failed = true;
+        self.terminal = true;
+    }
+
+    fn fail_with(&mut self, event: NormalizedEvent) {
+        if self.failed || self.terminal {
+            return;
+        }
+        self.events.push(event);
+        self.failed = true;
+        self.terminal = true;
+    }
+
+    fn push_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.text_bytes = self.text_bytes.saturating_add(text.len());
+        if self.text_bytes > MAX_TEXT_BYTES {
+            self.fail(ErrorKind::Malformed);
+            return;
+        }
+        self.events.push(NormalizedEvent::TextDelta {
+            text: text.to_string(),
+        });
+    }
+
+    fn push_reasoning(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.text_bytes = self.text_bytes.saturating_add(text.len());
+        if self.text_bytes > MAX_TEXT_BYTES {
+            self.fail(ErrorKind::Malformed);
+            return;
+        }
+        self.events.push(NormalizedEvent::ReasoningDelta {
+            text: text.to_string(),
+        });
+    }
+
+    fn merge_usage(&mut self, usage: UsageFields) {
+        if self.usage.merge(&usage) {
+            self.usage_reported = true;
+        }
+    }
+
+    fn tool_entry(&mut self, index: usize) -> &mut PartialTool {
+        self.tools.entry(index).or_default()
+    }
+
+    fn push_tool_direct(&mut self, id: String, name: String, arguments: Value) {
+        match serde_json::to_vec(&arguments) {
+            Ok(bytes) if bytes.len() > MAX_TOOL_ARGUMENTS_BYTES => {
+                self.fail(ErrorKind::Malformed);
+            }
+            Ok(_) if name.is_empty() => {
+                self.fail(ErrorKind::Malformed);
+            }
+            _ => {
+                self.tool_calls_emitted = true;
+                self.events.push(NormalizedEvent::ToolCall {
+                    id,
+                    name,
+                    arguments_json: arguments,
+                });
+            }
+        }
+    }
+
+    fn finish_tools(&mut self) {
+        if self.tools.is_empty() {
+            return;
+        }
+        let tools = std::mem::take(&mut self.tools);
+        for (index, tool) in tools {
+            if tool.name.is_empty() {
+                self.fail(ErrorKind::Malformed);
+                return;
+            }
+            let raw = if tool.arguments.trim().is_empty() {
+                "{}"
+            } else {
+                tool.arguments.as_str()
+            };
+            if raw.len() > MAX_TOOL_ARGUMENTS_BYTES {
+                self.fail(ErrorKind::Malformed);
+                return;
+            }
+            let parsed: Value = match serde_json::from_str(raw) {
+                Ok(value) => value,
+                Err(_) => {
+                    self.fail(ErrorKind::Malformed);
+                    return;
+                }
+            };
+            let id = if tool.id.is_empty() {
+                format!("tool-{}", index + 1)
+            } else {
+                tool.id
+            };
+            self.events.push(NormalizedEvent::ToolCall {
+                id,
+                name: tool.name,
+                arguments_json: parsed,
+            });
+        }
+    }
+
+    fn usage_event(&self) -> NormalizedEvent {
+        let mut fields = self.usage.clone();
+        let mut derived = false;
+        if fields.total_tokens.is_none()
+            && let (Some(input), Some(output)) = (fields.input_tokens, fields.output_tokens)
+        {
+            fields.total_tokens = Some(input.saturating_add(output));
+            derived = true;
+        }
+        let source = if !self.usage_reported && fields.is_empty() {
+            UsageSource::Unknown
+        } else if derived {
+            UsageSource::Calculated
+        } else {
+            UsageSource::Reported
+        };
+        NormalizedEvent::Usage {
+            input_tokens: fields.input_tokens,
+            output_tokens: fields.output_tokens,
+            total_tokens: fields.total_tokens,
+            cache_read_tokens: fields.cache_read_tokens,
+            cache_write_tokens: fields.cache_write_tokens,
+            reasoning_tokens: fields.reasoning_tokens,
+            source,
+            cost: None,
+        }
+    }
+
+    fn finish_success(&mut self, stop_reason: String) {
+        if self.terminal || self.failed {
+            return;
+        }
+        let had_tool_calls = !self.tools.is_empty() || self.tool_calls_emitted;
+        self.finish_tools();
+        if self.terminal || self.failed {
+            return;
+        }
+        let usage = self.usage_event();
+        self.events.push(usage);
+        let stop_reason = if had_tool_calls && stop_reason == "stop" {
+            "tool_use".to_string()
+        } else {
+            stop_reason
+        };
+        self.events.push(NormalizedEvent::Done {
+            stop_reason,
+            provider_request_id: self.provider_request_id.clone(),
+        });
+        self.terminal = true;
+    }
+}
+
+fn parse_openai_chat(body: &str, collector: &mut Collector, cancel: &dyn Fn() -> bool) {
+    let mut saw_done = false;
+    for line in body.lines() {
+        if collector.terminal {
+            break;
+        }
+        if cancel() {
+            collector.fail(ErrorKind::Cancelled);
+            break;
+        }
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(':') || line.starts_with("event:") {
+            continue;
+        }
+        let Some(payload) = line.strip_prefix("data:") else {
+            continue;
+        };
+        let payload = payload.trim();
+        if payload == "[DONE]" {
+            saw_done = true;
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(payload) else {
+            collector.fail(ErrorKind::Malformed);
+            break;
+        };
+        if value.get("error").is_some() {
+            collector.fail_with(error_event_from_payload(&value, None, None));
+            break;
+        }
+        if let Some(id) = value.get("id").and_then(Value::as_str) {
+            collector.provider_request_id = Some(id.to_string());
+        }
+        collector.merge_usage(openai_chat_usage(&value));
+        if let Some(choices) = value.get("choices").and_then(Value::as_array) {
+            for choice in choices {
+                if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
+                    collector.stop_reason = Some(map_openai_stop(reason));
+                }
+                if let Some(delta) = choice.get("delta") {
+                    if let Some(text) = delta.get("content").and_then(Value::as_str) {
+                        collector.push_text(text);
+                    }
+                    if let Some(text) = delta
+                        .get("reasoning_content")
+                        .or_else(|| delta.get("reasoning"))
+                        .and_then(Value::as_str)
+                    {
+                        collector.push_reasoning(text);
+                    }
+                    if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {
+                        for (position, call) in tool_calls.iter().enumerate() {
+                            let index = call
+                                .get("index")
+                                .and_then(Value::as_u64)
+                                .map(|v| v as usize)
+                                .unwrap_or(position);
+                            let entry = collector.tool_entry(index);
+                            if let Some(id) = call.get("id").and_then(Value::as_str)
+                                && !id.is_empty()
+                            {
+                                entry.id = id.to_string();
+                            }
+                            if let Some(function) = call.get("function") {
+                                if let Some(name) = function.get("name").and_then(Value::as_str)
+                                    && !name.is_empty()
+                                {
+                                    entry.name = name.to_string();
+                                }
+                                if let Some(arguments) =
+                                    function.get("arguments").and_then(Value::as_str)
+                                {
+                                    if entry.arguments.len() + arguments.len()
+                                        > MAX_TOOL_ARGUMENTS_BYTES
+                                    {
+                                        collector.fail(ErrorKind::Malformed);
+                                        break;
+                                    }
+                                    entry.arguments.push_str(arguments);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if collector.terminal || collector.failed {
+        return;
+    }
+    if !saw_done {
+        collector.fail(ErrorKind::Disconnected);
+        return;
+    }
+    let stop = collector
+        .stop_reason
+        .clone()
+        .unwrap_or_else(|| "stop".into());
+    collector.finish_success(stop);
+}
+
+fn parse_openai_responses(body: &str, collector: &mut Collector, cancel: &dyn Fn() -> bool) {
+    let mut completed = false;
+    let mut event_name = String::new();
+    for line in body.lines() {
+        if collector.terminal {
+            break;
+        }
+        if cancel() {
+            collector.fail(ErrorKind::Cancelled);
+            break;
+        }
+        let line = line.trim();
+        if line.is_empty() {
+            event_name.clear();
+            continue;
+        }
+        if let Some(name) = line.strip_prefix("event:") {
+            event_name = name.trim().to_string();
+            continue;
+        }
+        let Some(payload) = line.strip_prefix("data:") else {
+            continue;
+        };
+        let payload = payload.trim();
+        if payload == "[DONE]" {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(payload) else {
+            collector.fail(ErrorKind::Malformed);
+            break;
+        };
+        let kind = value
+            .get("type")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| event_name.clone());
+        match kind.as_str() {
+            "response.output_text.delta" => {
+                if let Some(delta) = value.get("delta").and_then(Value::as_str) {
+                    collector.push_text(delta);
+                }
+            }
+            "response.reasoning_summary_text.delta" => {
+                if let Some(delta) = value.get("delta").and_then(Value::as_str) {
+                    collector.push_reasoning(delta);
+                }
+            }
+            "response.output_item.added" => {
+                if let Some(item) = value.get("item")
+                    && item.get("type").and_then(Value::as_str) == Some("function_call")
+                {
+                    let index = value
+                        .get("output_index")
+                        .and_then(Value::as_u64)
+                        .map(|v| v as usize)
+                        .unwrap_or(0);
+                    let entry = collector.tool_entry(index);
+                    entry.id = item
+                        .get("call_id")
+                        .or_else(|| item.get("id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    entry.name = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                }
+            }
+            "response.function_call_arguments.delta" => {
+                let index = value
+                    .get("output_index")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize)
+                    .unwrap_or(0);
+                if let Some(delta) = value.get("delta").and_then(Value::as_str) {
+                    let entry = collector.tool_entry(index);
+                    if entry.arguments.len() + delta.len() > MAX_TOOL_ARGUMENTS_BYTES {
+                        collector.fail(ErrorKind::Malformed);
+                    } else {
+                        entry.arguments.push_str(delta);
+                    }
+                }
+            }
+            "response.function_call_arguments.done" => {
+                let index = value
+                    .get("output_index")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize)
+                    .unwrap_or(0);
+                if let Some(arguments) = value.get("arguments").and_then(Value::as_str) {
+                    collector.tool_entry(index).arguments = arguments.to_string();
+                }
+            }
+            "response.completed" | "response.incomplete" => {
+                if let Some(response) = value.get("response") {
+                    if let Some(id) = response.get("id").and_then(Value::as_str) {
+                        collector.provider_request_id = Some(id.to_string());
+                    }
+                    collector.merge_usage(openai_responses_usage(response.get("usage")));
+                    let stop = match kind.as_str() {
+                        "response.incomplete" => "length".to_string(),
+                        _ => response
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .map(|status| match status {
+                                "completed" => "stop".to_string(),
+                                "incomplete" => "length".to_string(),
+                                other => other.to_string(),
+                            })
+                            .unwrap_or_else(|| "stop".into()),
+                    };
+                    collector.stop_reason = Some(stop);
+                    completed = true;
+                }
+            }
+            "response.failed" => {
+                let event = value
+                    .get("response")
+                    .and_then(|response| response.get("error"))
+                    .map(|error| {
+                        let code = error
+                            .get("code")
+                            .and_then(Value::as_str)
+                            .unwrap_or("server_error");
+                        classify_error_code(code, None, None)
+                    })
+                    .unwrap_or_else(|| NormalizedEvent::error(ErrorKind::ServerError, None, None));
+                collector.fail_with(event);
+            }
+            "error" => {
+                let event = error_event_from_payload(&value, None, None);
+                collector.fail_with(event);
+            }
+            _ => {}
+        }
+    }
+    if collector.terminal || collector.failed {
+        return;
+    }
+    if !completed {
+        collector.fail(ErrorKind::Disconnected);
+        return;
+    }
+    let stop = collector
+        .stop_reason
+        .clone()
+        .unwrap_or_else(|| "stop".into());
+    collector.finish_success(stop);
+}
+
+fn parse_anthropic(body: &str, collector: &mut Collector, cancel: &dyn Fn() -> bool) {
+    let mut saw_stop = false;
+    for line in body.lines() {
+        if collector.terminal {
+            break;
+        }
+        if cancel() {
+            collector.fail(ErrorKind::Cancelled);
+            break;
+        }
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(':') || line.starts_with("event:") {
+            continue;
+        }
+        let Some(payload) = line.strip_prefix("data:") else {
+            continue;
+        };
+        let payload = payload.trim();
+        if payload.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(payload) else {
+            collector.fail(ErrorKind::Malformed);
+            break;
+        };
+        match value.get("type").and_then(Value::as_str).unwrap_or("") {
+            "message_start" => {
+                if let Some(message) = value.get("message") {
+                    if let Some(id) = message.get("id").and_then(Value::as_str) {
+                        collector.provider_request_id = Some(id.to_string());
+                    }
+                    collector.merge_usage(anthropic_usage(message.get("usage")));
+                }
+            }
+            "content_block_start" => {
+                let index = value
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize)
+                    .unwrap_or(0);
+                if let Some(block) = value.get("content_block") {
+                    match block.get("type").and_then(Value::as_str).unwrap_or("") {
+                        "tool_use" => {
+                            let entry = collector.tool_entry(index);
+                            entry.id = block
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            entry.name = block
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                        }
+                        "text" => {
+                            if let Some(text) = block.get("text").and_then(Value::as_str) {
+                                collector.push_text(text);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "content_block_delta" => {
+                let index = value
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize)
+                    .unwrap_or(0);
+                if let Some(delta) = value.get("delta") {
+                    match delta.get("type").and_then(Value::as_str).unwrap_or("") {
+                        "text_delta" => {
+                            if let Some(text) = delta.get("text").and_then(Value::as_str) {
+                                collector.push_text(text);
+                            }
+                        }
+                        "thinking_delta" => {
+                            if let Some(text) = delta.get("thinking").and_then(Value::as_str) {
+                                collector.push_reasoning(text);
+                            }
+                        }
+                        "input_json_delta" => {
+                            if let Some(chunk) = delta.get("partial_json").and_then(Value::as_str) {
+                                let entry = collector.tool_entry(index);
+                                if entry.arguments.len() + chunk.len() > MAX_TOOL_ARGUMENTS_BYTES {
+                                    collector.fail(ErrorKind::Malformed);
+                                } else {
+                                    entry.arguments.push_str(chunk);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "message_delta" => {
+                if let Some(stop) = value.pointer("/delta/stop_reason").and_then(Value::as_str) {
+                    collector.stop_reason = Some(map_anthropic_stop(stop));
+                }
+                collector.merge_usage(anthropic_usage(value.get("usage")));
+            }
+            "message_stop" => {
+                saw_stop = true;
+            }
+            "error" => {
+                let event = error_event_from_payload(&value, None, None);
+                collector.fail_with(event);
+            }
+            _ => {}
+        }
+    }
+    if collector.terminal || collector.failed {
+        return;
+    }
+    if !saw_stop {
+        collector.fail(ErrorKind::Disconnected);
+        return;
+    }
+    let stop = collector
+        .stop_reason
+        .clone()
+        .unwrap_or_else(|| "stop".into());
+    collector.finish_success(stop);
+}
+
+fn parse_gemini(body: &str, collector: &mut Collector, cancel: &dyn Fn() -> bool) {
+    let mut finish_seen = false;
+    let mut tool_counter = 0usize;
+    for line in body.lines() {
+        if collector.terminal {
+            break;
+        }
+        if cancel() {
+            collector.fail(ErrorKind::Cancelled);
+            break;
+        }
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(':') || line.starts_with("event:") {
+            continue;
+        }
+        let Some(payload) = line.strip_prefix("data:") else {
+            continue;
+        };
+        let payload = payload.trim();
+        if payload.is_empty() || payload == "[DONE]" {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(payload) else {
+            collector.fail(ErrorKind::Malformed);
+            break;
+        };
+        if value.get("error").is_some() {
+            collector.fail_with(error_event_from_payload(&value, None, None));
+            break;
+        }
+        if let Some(id) = value.get("responseId").and_then(Value::as_str) {
+            collector.provider_request_id = Some(id.to_string());
+        }
+        if let Some(usage) = value.get("usageMetadata") {
+            collector.merge_usage(gemini_usage(usage));
+        }
+        if let Some(candidates) = value.get("candidates").and_then(Value::as_array) {
+            for candidate in candidates {
+                if let Some(parts) = candidate
+                    .pointer("/content/parts")
+                    .and_then(Value::as_array)
+                {
+                    for part in parts {
+                        if let Some(text) = part.get("text").and_then(Value::as_str) {
+                            if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                                collector.push_reasoning(text);
+                            } else {
+                                collector.push_text(text);
+                            }
+                        }
+                        if let Some(call) = part.get("functionCall") {
+                            tool_counter += 1;
+                            let name = call
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let id = call
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                                .unwrap_or_else(|| format!("gemini-tool-{tool_counter}"));
+                            let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
+                            collector.push_tool_direct(id, name, args);
+                        }
+                    }
+                }
+                if let Some(reason) = candidate.get("finishReason").and_then(Value::as_str) {
+                    collector.stop_reason = Some(map_gemini_stop(reason));
+                    finish_seen = true;
+                }
+            }
+        }
+    }
+    if collector.terminal || collector.failed {
+        return;
+    }
+    if !finish_seen {
+        collector.fail(ErrorKind::Disconnected);
+        return;
+    }
+    let stop = collector
+        .stop_reason
+        .clone()
+        .unwrap_or_else(|| "stop".into());
+    collector.finish_success(stop);
+}
+
+fn parse_ollama(body: &str, collector: &mut Collector, cancel: &dyn Fn() -> bool) {
+    let mut saw_done = false;
+    let mut tool_counter = 0usize;
+    for line in body.lines() {
+        if collector.terminal {
+            break;
+        }
+        if cancel() {
+            collector.fail(ErrorKind::Cancelled);
+            break;
+        }
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            collector.fail(ErrorKind::Malformed);
+            break;
+        };
+        if let Some(error) = value.get("error").and_then(Value::as_str) {
+            let lower = error.to_ascii_lowercase();
+            let kind = if lower.contains("not found") || lower.contains("does not exist") {
+                ErrorKind::InvalidRequest
+            } else {
+                ErrorKind::ServerError
+            };
+            collector.fail(kind);
+            break;
+        }
+        if let Some(message) = value.get("message") {
+            if let Some(text) = message.get("content").and_then(Value::as_str) {
+                collector.push_text(text);
+            }
+            if let Some(thinking) = message.get("thinking").and_then(Value::as_str) {
+                collector.push_reasoning(thinking);
+            }
+            if let Some(tool_calls) = message.get("tool_calls").and_then(Value::as_array) {
+                for call in tool_calls {
+                    tool_counter += 1;
+                    let Some(function) = call.get("function") else {
+                        collector.fail(ErrorKind::Malformed);
+                        break;
+                    };
+                    let name = function
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let args = match function.get("arguments") {
+                        Some(Value::String(raw)) => match serde_json::from_str::<Value>(raw) {
+                            Ok(value) => value,
+                            Err(_) => {
+                                collector.fail(ErrorKind::Malformed);
+                                break;
+                            }
+                        },
+                        Some(value) => value.clone(),
+                        None => json!({}),
+                    };
+                    let id = call
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("ollama-tool-{tool_counter}"));
+                    collector.push_tool_direct(id, name, args);
+                }
+            }
+        }
+        if value.get("done").and_then(Value::as_bool) == Some(true) {
+            collector.stop_reason = Some(
+                value
+                    .get("done_reason")
+                    .and_then(Value::as_str)
+                    .map(map_ollama_stop)
+                    .unwrap_or_else(|| "stop".into()),
+            );
+            let usage = UsageFields {
+                input_tokens: value.get("prompt_eval_count").and_then(Value::as_u64),
+                output_tokens: value.get("eval_count").and_then(Value::as_u64),
+                total_tokens: None,
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+                reasoning_tokens: None,
+            };
+            collector.merge_usage(usage);
+            saw_done = true;
+        }
+    }
+    if collector.terminal || collector.failed {
+        return;
+    }
+    if !saw_done {
+        collector.fail(ErrorKind::Disconnected);
+        return;
+    }
+    let stop = collector
+        .stop_reason
+        .clone()
+        .unwrap_or_else(|| "stop".into());
+    collector.finish_success(stop);
+}
+
+fn openai_chat_usage(value: &Value) -> UsageFields {
+    let Some(usage) = value.get("usage").filter(|usage| !usage.is_null()) else {
+        return UsageFields::default();
+    };
+    let _ = value;
+    UsageFields {
+        input_tokens: usage.get("prompt_tokens").and_then(Value::as_u64),
+        output_tokens: usage.get("completion_tokens").and_then(Value::as_u64),
+        total_tokens: usage.get("total_tokens").and_then(Value::as_u64),
+        cache_read_tokens: usage
+            .pointer("/prompt_tokens_details/cached_tokens")
+            .or_else(|| usage.get("prompt_cache_hit_tokens"))
+            .and_then(Value::as_u64),
+        cache_write_tokens: None,
+        reasoning_tokens: usage
+            .pointer("/completion_tokens_details/reasoning_tokens")
+            .and_then(Value::as_u64),
+    }
+}
+
+fn openai_responses_usage(usage: Option<&Value>) -> UsageFields {
+    let Some(usage) = usage else {
+        return UsageFields::default();
+    };
+    UsageFields {
+        input_tokens: usage.get("input_tokens").and_then(Value::as_u64),
+        output_tokens: usage.get("output_tokens").and_then(Value::as_u64),
+        total_tokens: usage.get("total_tokens").and_then(Value::as_u64),
+        cache_read_tokens: usage
+            .pointer("/input_tokens_details/cached_tokens")
+            .and_then(Value::as_u64),
+        cache_write_tokens: None,
+        reasoning_tokens: usage
+            .pointer("/output_tokens_details/reasoning_tokens")
+            .and_then(Value::as_u64),
+    }
+}
+
+fn anthropic_usage(usage: Option<&Value>) -> UsageFields {
+    let Some(usage) = usage else {
+        return UsageFields::default();
+    };
+    UsageFields {
+        input_tokens: usage.get("input_tokens").and_then(Value::as_u64),
+        output_tokens: usage.get("output_tokens").and_then(Value::as_u64),
+        total_tokens: None,
+        cache_read_tokens: usage.get("cache_read_input_tokens").and_then(Value::as_u64),
+        cache_write_tokens: usage
+            .get("cache_creation_input_tokens")
+            .and_then(Value::as_u64),
+        reasoning_tokens: None,
+    }
+}
+
+fn gemini_usage(usage: &Value) -> UsageFields {
+    UsageFields {
+        input_tokens: usage.get("promptTokenCount").and_then(Value::as_u64),
+        output_tokens: usage.get("candidatesTokenCount").and_then(Value::as_u64),
+        total_tokens: usage.get("totalTokenCount").and_then(Value::as_u64),
+        cache_read_tokens: usage.get("cachedContentTokenCount").and_then(Value::as_u64),
+        cache_write_tokens: None,
+        reasoning_tokens: usage.get("thoughtsTokenCount").and_then(Value::as_u64),
+    }
+}
+
+fn map_openai_stop(reason: &str) -> String {
+    match reason {
+        "stop" => "stop".into(),
+        "length" => "length".into(),
+        "tool_calls" | "function_call" => "tool_use".into(),
+        "content_filter" => "content_filter".into(),
+        other => other.to_string(),
+    }
+}
+
+fn map_anthropic_stop(reason: &str) -> String {
+    match reason {
+        "end_turn" | "stop_sequence" => "stop".into(),
+        "tool_use" => "tool_use".into(),
+        "max_tokens" => "length".into(),
+        "refusal" => "content_filter".into(),
+        other => other.to_string(),
+    }
+}
+
+fn map_gemini_stop(reason: &str) -> String {
+    match reason {
+        "STOP" => "stop".into(),
+        "MAX_TOKENS" => "length".into(),
+        "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII" => {
+            "content_filter".into()
+        }
+        other => other.to_ascii_lowercase(),
+    }
+}
+
+fn map_ollama_stop(reason: &str) -> String {
+    match reason {
+        "stop" => "stop".into(),
+        "length" => "length".into(),
+        other => other.to_string(),
+    }
+}
+
+fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+fn extract_error_code(value: &Value) -> Option<String> {
+    if let Some(error) = value.get("error")
+        && let Some(object) = error.as_object()
+    {
+        for key in ["code", "type", "status"] {
+            if let Some(item) = object.get(key) {
+                if let Some(text) = item.as_str() {
+                    return Some(text.to_string());
+                }
+                if let Some(number) = item.as_u64() {
+                    return Some(number.to_string());
+                }
+            }
+        }
+    }
+    for key in ["code", "type"] {
+        if let Some(text) = value.get(key).and_then(Value::as_str) {
+            return Some(text.to_string());
+        }
+    }
+    None
+}
+
+/// Parse an error code and optional HTTP status/headers into a normalized
+/// sanitized error event.
+pub fn classify_error_code(
+    code: &str,
+    status: Option<u16>,
+    headers: Option<&[(String, String)]>,
+) -> NormalizedEvent {
+    let lower = code.to_ascii_lowercase();
+    let retry_after_s = headers.and_then(parse_retry_after);
+    let reset_at = headers.and_then(parse_authoritative_reset);
+    let kind = if matches!(
+        lower.as_str(),
+        "insufficient_quota"
+            | "billing_error"
+            | "quota_exhausted"
+            | "credit_balance_too_low"
+            | "enforced_spend_limit_reached"
+            | "credit_balance_exhausted"
+    ) {
+        ErrorKind::QuotaExhausted
+    } else if matches!(
+        lower.as_str(),
+        "permission_error"
+            | "account_deactivated"
+            | "api_key_revoked"
+            | "auth_revoked"
+            | "revoked"
+            | "forbidden"
+    ) {
+        ErrorKind::AuthRevoked
+    } else if matches!(
+        lower.as_str(),
+        "invalid_api_key"
+            | "authentication_error"
+            | "unauthenticated"
+            | "expired_token"
+            | "auth_expired"
+            | "token_expired"
+    ) {
+        ErrorKind::AuthExpired
+    } else if matches!(
+        lower.as_str(),
+        "rate_limit_exceeded" | "rate_limit_error" | "rate_limited" | "too_many_requests"
+    ) {
+        ErrorKind::RateLimited
+    } else if matches!(
+        lower.as_str(),
+        "invalid_request_error" | "invalid_request" | "not_found_error" | "model_not_found"
+    ) {
+        ErrorKind::InvalidRequest
+    } else if matches!(lower.as_str(), "timeout" | "request_timeout") {
+        ErrorKind::Timeout
+    } else if matches!(
+        lower.as_str(),
+        "server_error" | "internal_error" | "overloaded_error" | "service_unavailable"
+    ) {
+        ErrorKind::ServerError
+    } else {
+        match status {
+            Some(402) => ErrorKind::QuotaExhausted,
+            Some(401) => ErrorKind::AuthExpired,
+            Some(403) => ErrorKind::AuthRevoked,
+            Some(400 | 404 | 405 | 409 | 422) => ErrorKind::InvalidRequest,
+            Some(408) => ErrorKind::Timeout,
+            Some(429) => ErrorKind::RateLimited,
+            Some(code) if code >= 500 => ErrorKind::ServerError,
+            _ => ErrorKind::ServerError,
+        }
+    };
+    let retry_after_s = if matches!(
+        kind,
+        ErrorKind::RateLimited | ErrorKind::Timeout | ErrorKind::ServerError
+    ) {
+        retry_after_s
+    } else {
+        None
+    };
+    let reset_at = if matches!(
+        kind,
+        ErrorKind::RateLimited | ErrorKind::QuotaExhausted | ErrorKind::ServerError
+    ) {
+        reset_at
+    } else {
+        None
+    };
+    NormalizedEvent::error(kind, retry_after_s, reset_at)
+}
+
+fn error_event_from_payload(
+    value: &Value,
+    status: Option<u16>,
+    headers: Option<&[(String, String)]>,
+) -> NormalizedEvent {
+    let code = extract_error_code(value).unwrap_or_else(|| "server_error".into());
+    classify_error_code(&code, status, headers)
+}
+
+pub fn classify_http_error(
+    status: u16,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> NormalizedEvent {
+    let code = serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|value| extract_error_code(&value));
+    match code {
+        Some(code) => classify_error_code(&code, Some(status), Some(headers)),
+        None => classify_error_code("", Some(status), Some(headers)),
+    }
+}
+
+pub fn parse_retry_after(headers: &[(String, String)]) -> Option<u64> {
+    let raw = header_value(headers, "retry-after")?;
+    let value = raw.trim().parse::<f64>().ok()?;
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    Some(value.ceil() as u64)
+}
+
+/// Only authoritative reset headers are used: RFC 3339 timestamps from
+/// Anthropic rate-limit headers or explicit epoch values from
+/// `x-ratelimit-reset-at`. Unknown-unit headers are ignored, never guessed.
+pub fn parse_authoritative_reset(headers: &[(String, String)]) -> Option<i64> {
+    for name in [
+        "anthropic-ratelimit-tokens-reset",
+        "anthropic-ratelimit-requests-reset",
+        "anthropic-ratelimit-input-tokens-reset",
+        "anthropic-ratelimit-output-tokens-reset",
+    ] {
+        if let Some(raw) = header_value(headers, name)
+            && let Ok(timestamp) = raw.trim().parse::<jiff::Timestamp>()
+        {
+            return Some(timestamp.as_second());
+        }
+    }
+    if let Some(raw) = header_value(headers, "x-ratelimit-reset-at")
+        && let Ok(epoch) = raw.trim().parse::<i64>()
+        && epoch >= 1_000_000_000
+    {
+        return Some(epoch);
+    }
+    None
+}
+
+/// Declared capability defaults used by adapters in tests and fixtures.
+pub fn declared_capabilities(adapter: &ProviderAdapter) -> ModelCapabilities {
+    ModelCapabilities::fixture_for(adapter.kind())
+}
+
+/// Helper for tests: build the exact wire body for a request without any
+/// secret material.
+pub fn request_body_preview(adapter: &ProviderAdapter, request: &ProviderRequest) -> Value {
+    adapter.build_body(request)
+}
+
+/// Bounded declaration for modality names in diagnostics.
+pub fn modality_name(modality: Modality) -> &'static str {
+    match modality {
+        Modality::Text => "text",
+        Modality::Image => "image",
+        Modality::Audio => "audio",
+        Modality::Video => "video",
+    }
+}
+
+/// Bounded declaration for message role in diagnostics.
+pub fn message_role_name(message: &Message) -> &'static str {
+    role_name(message.role)
+}
+
+/// Helper used by fixtures and clients to construct a minimal request.
+pub fn sample_request(model_id: &str, model_version: &str) -> ProviderRequest {
+    ProviderRequest {
+        project_id: "project-a".into(),
+        task_id: "task-fixture".into(),
+        model_id: model_id.into(),
+        model_version: model_version.into(),
+        messages: vec![Message {
+            role: Role::User,
+            content: "Fixture prompt".into(),
+        }],
+        tools: Vec::new(),
+        response_format: ResponseFormat::Text,
+        modalities: vec![Modality::Text],
+        max_output_tokens: Some(256),
+        stream: true,
+        effort: Some(Effort::Medium),
+        metadata: BTreeMap::new(),
+    }
+}
+
+/// Model id used by fixture catalogs for an adapter kind.
+pub fn fixture_model_id(kind: ProviderKind) -> (&'static str, &'static str) {
+    match kind {
+        ProviderKind::OpenAi => ("gpt-fixture", "2026-01"),
+        ProviderKind::Anthropic => ("claude-fixture", "2026-01"),
+        ProviderKind::Gemini => ("gemini-fixture", "2026-01"),
+        ProviderKind::Mistral => ("mistral-fixture", "2026-01"),
+        ProviderKind::Kimi => ("kimi-fixture", "2026-01"),
+        ProviderKind::DeepSeek => ("deepseek-fixture", "2026-01"),
+        ProviderKind::OllamaLocal => ("ollama-fixture", "local"),
+        ProviderKind::OpenAiCompatible => ("compatible-fixture", "1"),
+        ProviderKind::GeminiExperimental => ("gemini-account-fixture", "experimental"),
+        ProviderKind::Laya => ("laya-fixture", "1"),
+        ProviderKind::Jev => ("jev-1.14.0", "1.14.0"),
+    }
+}
+
+pub fn normalized_error_event(kind: ErrorKind) -> NormalizedEvent {
+    NormalizedEvent::error(kind, None, None)
+}
+
+pub fn classify_transport_error(error: &TransportError) -> Option<NormalizedEvent> {
+    match error {
+        TransportError::Timeout => Some(NormalizedEvent::error(ErrorKind::Timeout, None, None)),
+        TransportError::Io(_) => Some(NormalizedEvent::error(ErrorKind::Disconnected, None, None)),
+        TransportError::ResponseTooLarge => {
+            Some(NormalizedEvent::error(ErrorKind::Malformed, None, None))
+        }
+        TransportError::LiveCallsDisabled(_) | TransportError::InvalidBaseUrl => None,
+    }
+}

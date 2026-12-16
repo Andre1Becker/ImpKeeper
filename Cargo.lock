@@ -1183,6 +1183,7 @@ dependencies = [
  "clap",
  "serde_json",
  "synapbench-core",
+ "synapbench-providers",
  "synapbench-security",
  "synapbench-storage",
  "tempfile",
@@ -1211,6 +1212,21 @@ dependencies = [
  "synapbench-core",
  "synapbench-storage",
  "tempfile",
+]
+
+[[package]]
+name = "synapbench-providers"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "synapbench-core",
+ "synapbench-security",
+ "synapbench-storage",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

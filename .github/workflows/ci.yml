@@ -55,6 +55,10 @@ jobs:
         run: |
           cargo run --locked -p synapbench-cli -- security-fixture --dir target/ci-wp02 --audit-db target/ci-wp02/audit.db
           cargo run --locked -p synapbench-cli -- audit-verify --db target/ci-wp02/audit.db
+      - name: Reproduce WP03 provider fixture and verify audit
+        run: |
+          cargo run --locked -p synapbench-cli -- provider-fixture --dir target/ci-wp03 --audit-db target/ci-wp03/audit.db
+          cargo run --locked -p synapbench-cli -- audit-verify --db target/ci-wp03/audit.db
       - name: Default CI rejects live provider calls
         run: |
           unset SYNAPBENCH_ALLOW_LIVE_CALLS SYNAPBENCH_COST_CEILING_EUR

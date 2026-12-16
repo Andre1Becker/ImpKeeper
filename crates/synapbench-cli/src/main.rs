@@ -10,6 +10,7 @@ use synapbench_security::audit::AuditLog;
 use synapbench_security::scanner::SecretScanner;
 use synapbench_storage::{Database, ReplayOutcome};
 
+mod provider_fixture;
 mod security_fixture;
 
 #[derive(Debug, Parser)]
@@ -46,6 +47,13 @@ enum Command {
     },
     /// Run the reproducible WP02 policy/vault/broker/audit fixture.
     SecurityFixture {
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long)]
+        audit_db: PathBuf,
+    },
+    /// Run the reproducible WP03 provider adapter/catalog/consent fixture.
+    ProviderFixture {
         #[arg(long)]
         dir: PathBuf,
         #[arg(long)]
@@ -135,6 +143,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::SecurityFixture { dir, audit_db } => {
             let result = security_fixture::run_security_fixture(&dir, &audit_db)?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
+        Command::ProviderFixture { dir, audit_db } => {
+            let result = provider_fixture::run_provider_fixture(&dir, &audit_db)?;
             println!("{}", serde_json::to_string(&result)?);
         }
         Command::ScanCanaries { dir, canary } => {
