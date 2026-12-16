@@ -25,7 +25,7 @@ Allowed files and directories (create only where the package delivers real, test
 
 Allowed tools: local Rust toolchain (`cargo`, `rustc`, `rustfmt`, `clippy`), local SQLite tooling, local `cargo-deny`, local secret scanner, local Git/file tools, pinned package-registry dependencies needed to build tested components, Linux fixtures available on the host (unprivileged namespaces, Landlock, seccomp, cgroups/loopback sockets as available), generated test certificates and local loopback/Unix sockets. No live provider calls, real accounts, credentials, paid services, remote deployment, telemetry or schedules. Default CI and tests remain live-call-free.
 
-Public contracts to agree before parallel work (recorded in [docs/contracts/security-contracts.md](../contracts/security-contracts.md)):
+Public contracts to agree before parallel work (to be recorded in `docs/contracts/security-contracts.md`, version 1, when execution starts):
 
 - Policy model: risk tiers R0–R4, profiles (Observer/Assistant/Developer/Operator/Autonomous/Custom as policy presets that never bypass isolation/security/budget), fixed precedence security policy > project/global rules > user/task instructions, decision object (allow/ask/deny) with reason, and confirmation that model/classifier text never creates authority (ADR 0003, Round 4 Q38/Q44/Q45/Q52).
 - Approvals: immutable request hash binding project, task, tool, operation, target, parameters, credential scope and risk; invalidation on material change or expiry; reading ≠ consent; unanswered/ambiguous = deny; R3/R4 high-assurance reauth; stored grant/approval visibility and revocation (Q44, UI-07).
