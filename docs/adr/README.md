@@ -10,3 +10,4 @@
 | [0006](0006-optimization-authority.md) | Separate runtime choices from persistent changes |
 | [0007](0007-extension-lifecycle.md) | Separate extension installation, activation and execution |
 | [0008](0008-workspace-presets.md) | One interface with selectable workspace presets |
+| [0009](0009-experimental-harness-oauth.md) | Allow opt-in experimental harness-emulation OAuth with accepted terms risk |
