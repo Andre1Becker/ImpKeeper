@@ -63,11 +63,10 @@ jobs:
         run: |
           unset SYNAPBENCH_ALLOW_LIVE_CALLS SYNAPBENCH_COST_CEILING_EUR
           cargo run --locked -p synapbench-cli -- assert-live-calls-disabled
+      - name: Install cargo-deny
+        run: cargo install --locked cargo-deny --version 0.22.2
       - name: License and advisory check
-        uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          command: check
-          arguments: --all-features
+        run: cargo deny check --all-features
       - name: Secret scan
         uses: gitleaks/gitleaks-action@v2
         env:
