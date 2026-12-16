@@ -1,0 +1,222 @@
+[
+  {
+    "scenario": "A_crash_before_checkpoint_commit",
+    "crash_at": "before_checkpoint_commit",
+    "crashed_rc": 17,
+    "crashed": true,
+    "recovery_results": [
+      "resumed:completed"
+    ],
+    "events": [
+      "task.created",
+      "step.completed",
+      "effect.prepared",
+      "effect.dispatched",
+      "effect.confirmed",
+      "task.completed"
+    ],
+    "integrity": {
+      "event_count": 6,
+      "seq_contiguous": true,
+      "checkpoint_event_exists": true,
+      "state_projection": "completed",
+      "task_status": "completed",
+      "state_events_agree": true,
+      "task_version": 2,
+      "checkpoint_step": "done"
+    },
+    "receiver": {
+      "effect_rows": 1,
+      "dispatch_attempts": 1
+    }
+  },
+  {
+    "scenario": "B_crash_after_checkpoint_commit",
+    "crash_at": "after_checkpoint_commit",
+    "crashed_rc": 17,
+    "crashed": true,
+    "recovery_results": [
+      "resumed:completed"
+    ],
+    "events": [
+      "task.created",
+      "step.completed",
+      "effect.prepared",
+      "effect.dispatched",
+      "effect.confirmed",
+      "task.completed"
+    ],
+    "integrity": {
+      "event_count": 6,
+      "seq_contiguous": true,
+      "checkpoint_event_exists": true,
+      "state_projection": "completed",
+      "task_status": "completed",
+      "state_events_agree": true,
+      "task_version": 2,
+      "checkpoint_step": "done"
+    },
+    "receiver": {
+      "effect_rows": 1,
+      "dispatch_attempts": 1
+    }
+  },
+  {
+    "scenario": "C_crash_after_prepare",
+    "crash_at": "after_prepare",
+    "crashed_rc": 17,
+    "crashed": true,
+    "recovery_results": [
+      "prepared_dispatched_once"
+    ],
+    "events": [
+      "task.created",
+      "step.completed",
+      "effect.prepared",
+      "effect.confirmed",
+      "task.completed"
+    ],
+    "integrity": {
+      "event_count": 5,
+      "seq_contiguous": true,
+      "checkpoint_event_exists": true,
+      "state_projection": "completed",
+      "task_status": "completed",
+      "state_events_agree": true,
+      "task_version": 2,
+      "checkpoint_step": "done"
+    },
+    "receiver": {
+      "effect_rows": 1,
+      "dispatch_attempts": 1
+    }
+  },
+  {
+    "scenario": "D_crash_before_dispatch_call",
+    "crash_at": "before_dispatch_call",
+    "crashed_rc": 17,
+    "crashed": true,
+    "recovery_results": [
+      "absent_redispatch_idempotent"
+    ],
+    "events": [
+      "task.created",
+      "step.completed",
+      "effect.prepared",
+      "effect.dispatched",
+      "effect.confirmed",
+      "task.completed"
+    ],
+    "integrity": {
+      "event_count": 6,
+      "seq_contiguous": true,
+      "checkpoint_event_exists": true,
+      "state_projection": "completed",
+      "task_status": "completed",
+      "state_events_agree": true,
+      "task_version": 2,
+      "checkpoint_step": "done"
+    },
+    "receiver": {
+      "effect_rows": 1,
+      "dispatch_attempts": 1
+    }
+  },
+  {
+    "scenario": "E_crash_after_dispatch_readback_present",
+    "crash_at": "after_dispatch_before_confirm",
+    "crashed_rc": 17,
+    "crashed": true,
+    "recovery_results": [
+      "reconciled_present_no_redispatch"
+    ],
+    "events": [
+      "task.created",
+      "step.completed",
+      "effect.prepared",
+      "effect.dispatched",
+      "effect.confirmed",
+      "task.completed"
+    ],
+    "integrity": {
+      "event_count": 6,
+      "seq_contiguous": true,
+      "checkpoint_event_exists": true,
+      "state_projection": "completed",
+      "task_status": "completed",
+      "state_events_agree": true,
+      "task_version": 2,
+      "checkpoint_step": "done"
+    },
+    "receiver": {
+      "effect_rows": 1,
+      "dispatch_attempts": 1
+    }
+  },
+  {
+    "scenario": "F_crash_after_dispatch_readback_unavailable",
+    "crash_at": "after_dispatch_before_confirm",
+    "crashed_rc": 17,
+    "crashed": true,
+    "recovery_results": [
+      "waiting_owner_decision",
+      "owner_confirmed_no_redispatch"
+    ],
+    "events": [
+      "task.created",
+      "step.completed",
+      "effect.prepared",
+      "effect.dispatched",
+      "effect.uncertain",
+      "effect.confirmed",
+      "task.completed"
+    ],
+    "integrity": {
+      "event_count": 7,
+      "seq_contiguous": true,
+      "checkpoint_event_exists": true,
+      "state_projection": "completed",
+      "task_status": "completed",
+      "state_events_agree": true,
+      "task_version": 3,
+      "checkpoint_step": "done"
+    },
+    "receiver": {
+      "effect_rows": 1,
+      "dispatch_attempts": 1
+    }
+  },
+  {
+    "scenario": "G_readback_unavailable_owner_retry",
+    "crash_at": "after_dispatch_before_confirm",
+    "crashed_rc": 17,
+    "crashed": true,
+    "recovery_results": [
+      "waiting_owner_decision",
+      "owner_retry_idempotent"
+    ],
+    "events": [
+      "task.created",
+      "step.completed",
+      "effect.prepared",
+      "effect.dispatched",
+      "effect.uncertain",
+      "effect.confirmed",
+      "task.completed"
+    ],
+    "integrity": {
+      "event_count": 7,
+      "seq_contiguous": true,
+      "checkpoint_event_exists": true,
+      "state_projection": "completed",
+      "task_status": "completed",
+      "state_events_agree": true,
+      "task_version": 3,
+      "checkpoint_step": "done"
+    },
+    "receiver": {
+      "effect_rows": 1,
+      "dispatch_attempts": 2
+    }
+  }
+]

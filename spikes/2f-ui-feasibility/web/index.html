@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>SynapBench 2f UI feasibility fixture</title>
+  </head>
+  <body>
+    <main id="app">
+      <h1>2f UI feasibility fixture</h1>
+      <p id="status">running…</p>
+      <section id="stream-section"><h2>Stream</h2><pre id="stream"></pre></section>
+      <section><h2>Long virtualized list</h2><div id="vlist" style="height: 240px; overflow: auto; border: 1px solid #888"></div></section>
+      <section><h2>Editors / highlighting / diff</h2><div id="highlight"></div><div id="diff"></div><div id="editors" style="display:flex; gap:8px"></div></section>
+      <section><h2>Terminal</h2><div id="terminal"></div></section>
+      <section><h2>Resize layout target</h2><div id="resize-target" style="display:flex; gap:8px"><div class="pane">A</div><div class="pane">B</div><div class="pane">C</div></div></section>
+    </main>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

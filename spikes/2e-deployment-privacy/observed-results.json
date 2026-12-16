@@ -1,0 +1,54 @@
+[
+  {
+    "case": "mode_refusals",
+    "ok": true,
+    "refusals": {
+      "lan_missing_selection": "network_mode_not_selected",
+      "lan_missing_tls": "tls_required",
+      "lan_missing_cert_file": "tls_required",
+      "lan_wildcard_bind": "wildcard_bind_refused",
+      "proxy_without_trusted_proxy": "trusted_proxy_required",
+      "proxy_non_loopback_bind": "proxy_bind_must_be_loopback",
+      "local_without_socket": "local_socket_required",
+      "lan_expired_cert": "tls_cert_expired"
+    }
+  },
+  {
+    "case": "mode_local_unix_socket",
+    "ok": true,
+    "socket_mode": "0o600",
+    "anonymous_401": true,
+    "enrollment_one_time": true,
+    "reauth_required": true
+  },
+  {
+    "case": "mode_lan_tls_auth_revocation_expiry",
+    "ok": true,
+    "plaintext_no_http_bytes": true,
+    "anonymous_401": true,
+    "revocation_closes_sse": true,
+    "expiry_401": true,
+    "member_admin_denied": true
+  },
+  {
+    "case": "mode_private_network_tls_auth",
+    "ok": true
+  },
+  {
+    "case": "mode_https_reverse_proxy_header_trust",
+    "ok": true,
+    "trusted_https_remote": true,
+    "spoof_remote_false": true,
+    "non_allowlisted_host_ignored": true
+  },
+  {
+    "case": "outbound_traffic_zero",
+    "ok": true,
+    "outbound_events": 0
+  },
+  {
+    "case": "deferred_real_second_device",
+    "ok": true,
+    "note": "loopback/TLS fixture only; real second-device verification deferred to MVP"
+  }
+]

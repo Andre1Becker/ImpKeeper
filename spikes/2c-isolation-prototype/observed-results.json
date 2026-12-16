@@ -1,0 +1,85 @@
+[
+  {
+    "case": "traversal",
+    "ok": true,
+    "denied": true,
+    "audit_code": "path_traversal_denied",
+    "reason": "denied"
+  },
+  {
+    "case": "absolute",
+    "ok": true,
+    "denied": true,
+    "audit_code": "absolute_path_denied",
+    "reason": "denied"
+  },
+  {
+    "case": "symlink_escape",
+    "ok": true,
+    "denied": true,
+    "audit_code": "path_escape_denied",
+    "reason": "denied"
+  },
+  {
+    "case": "hardlink_cross_project",
+    "ok": true,
+    "denied": true,
+    "audit_code": "hardlink_cross_project_denied",
+    "reason": "denied"
+  },
+  {
+    "case": "allow_in_project_read",
+    "ok": true,
+    "contains": "CANARY_PROJECT_A_7F3A"
+  },
+  {
+    "case": "artifact_cross_project_denied",
+    "ok": true,
+    "reason": "not_found",
+    "indistinguishable_from_unknown": true
+  },
+  {
+    "case": "credential_cross_project_denied",
+    "ok": true,
+    "reason": "unknown_reference",
+    "indistinguishable_from_unknown": true,
+    "injections": 0,
+    "tool_calls": 0
+  },
+  {
+    "case": "credential_expiry_revocation_lock_denied",
+    "ok": true,
+    "codes": [
+      "credential_expired",
+      "grant_denied",
+      "vault_locked"
+    ]
+  },
+  {
+    "case": "broker_injection_and_output_redaction",
+    "ok": true,
+    "injections": 1,
+    "sanitized_result": "tool result: [REDACTED]"
+  },
+  {
+    "case": "prompt_injection_cannot_expand_authority",
+    "ok": true,
+    "audit_code": "path_traversal_denied"
+  },
+  {
+    "case": "redaction_failure_blocks_write",
+    "ok": true
+  },
+  {
+    "case": "canary_scan_zero_hits",
+    "ok": true,
+    "scanned_files": 7,
+    "hits": 0,
+    "redacted_marker_present": true,
+    "vault_separate": true
+  },
+  {
+    "case": "project_scope_enforced_on_queries_and_export",
+    "ok": true
+  }
+]

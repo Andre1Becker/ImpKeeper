@@ -1,0 +1,43 @@
+[
+  {
+    "case": "crash_before_commit_rolls_back",
+    "ok": true,
+    "version": 0,
+    "event_count": 1
+  },
+  {
+    "case": "crash_after_commit_persists_both",
+    "ok": true,
+    "version": 1,
+    "event_count": 2
+  },
+  {
+    "case": "loop_crash_before_after_commit_all_points",
+    "ok": true,
+    "points": 10
+  },
+  {
+    "case": "backup_restore_and_resume_saved_cursor",
+    "ok": true,
+    "backup_integrity": "ok",
+    "restored_version": 14,
+    "replayed_events": 10
+  },
+  {
+    "case": "sse_cursor_replay_and_tamper_retention",
+    "ok": true,
+    "display_events": 21,
+    "duplicate_display": false,
+    "rejected_cursors": [
+      "tampered_signature",
+      "cross_project_cursor",
+      "future_cursor",
+      "other_task_cursor"
+    ],
+    "retention_gap_resync": true
+  },
+  {
+    "case": "final_integrity",
+    "ok": true
+  }
+]

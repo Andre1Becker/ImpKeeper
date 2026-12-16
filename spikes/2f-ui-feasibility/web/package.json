@@ -1,0 +1,20 @@
+{
+  "name": "synapbench-2f-ui-spike",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite"
+  },
+  "dependencies": {
+    "@codemirror/lang-javascript": "^6.2.2",
+    "@xterm/xterm": "^5.5.0",
+    "codemirror": "^6.0.1",
+    "monaco-editor": "^0.52.2"
+  },
+  "devDependencies": {
+    "playwright-core": "1.65.2",
+    "vite": "^6.0.0"
+  }
+}

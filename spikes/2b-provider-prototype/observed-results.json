@@ -1,0 +1,310 @@
+[
+  {
+    "adapter": "openai-chat-fixture",
+    "case": "stream_text",
+    "ok": true,
+    "events": [
+      "text_delta",
+      "text_delta",
+      "usage",
+      "done"
+    ],
+    "usage": {
+      "type": "usage",
+      "input_tokens": 12,
+      "output_tokens": 3,
+      "total_tokens": 15,
+      "source": "reported"
+    }
+  },
+  {
+    "adapter": "openai-chat-fixture",
+    "case": "tool_call",
+    "ok": true,
+    "events": [
+      "tool_call",
+      "usage",
+      "done"
+    ],
+    "tool": {
+      "type": "tool_call",
+      "id": "call_1",
+      "name": "read_report",
+      "arguments_json": {
+        "path": "test-report.txt"
+      }
+    }
+  },
+  {
+    "adapter": "openai-chat-fixture",
+    "case": "rate_limited_retry_after",
+    "ok": true,
+    "error": {
+      "type": "error",
+      "kind": "rate_limited",
+      "retry_after_s": 12.0,
+      "reset_at": null,
+      "sanitized_message": "provider rate limit reached"
+    }
+  },
+  {
+    "adapter": "openai-chat-fixture",
+    "case": "rate_limited_unknown",
+    "ok": true,
+    "error": {
+      "type": "error",
+      "kind": "rate_limited",
+      "retry_after_s": null,
+      "reset_at": null,
+      "sanitized_message": "provider rate limit reached"
+    },
+    "decision": {
+      "action": "wait",
+      "wait_reason": "waitingForRateLimit",
+      "wait_s": 0.983
+    },
+    "bounded_backoff_sample": [
+      0.922,
+      1.134,
+      3.912,
+      4.952,
+      9.888
+    ]
+  },
+  {
+    "adapter": "openai-chat-fixture",
+    "case": "quota_exhausted",
+    "ok": true,
+    "error": {
+      "type": "error",
+      "kind": "quota_exhausted",
+      "retry_after_s": null,
+      "reset_at": null,
+      "sanitized_message": "provider quota or budget exhausted"
+    },
+    "decision": {
+      "action": "wait",
+      "wait_reason": "waitingForQuota"
+    },
+    "authorized_decision": {
+      "action": "fallback",
+      "wait_reason": null
+    }
+  },
+  {
+    "adapter": "openai-chat-fixture",
+    "case": "malformed",
+    "ok": true,
+    "events": [
+      "text_delta",
+      "error"
+    ],
+    "error": {
+      "type": "error",
+      "kind": "malformed",
+      "retry_after_s": null,
+      "reset_at": null,
+      "sanitized_message": "malformed provider stream chunk"
+    }
+  },
+  {
+    "adapter": "openai-chat-fixture",
+    "case": "disconnect",
+    "ok": true,
+    "events": [
+      "text_delta",
+      "error"
+    ],
+    "terminal_error": {
+      "type": "error",
+      "kind": "disconnected",
+      "retry_after_s": null,
+      "reset_at": null,
+      "sanitized_message": "provider stream ended before terminal event"
+    }
+  },
+  {
+    "adapter": "openai-chat-fixture",
+    "case": "auth_error",
+    "ok": true,
+    "error": {
+      "type": "error",
+      "kind": "auth_revoked",
+      "retry_after_s": null,
+      "reset_at": null,
+      "sanitized_message": "provider credential invalid or revoked"
+    },
+    "canary_in_event": false
+  },
+  {
+    "adapter": "openai-chat-fixture",
+    "case": "timeout",
+    "ok": true,
+    "elapsed_s": 0.401,
+    "error": {
+      "type": "error",
+      "kind": "timeout",
+      "retry_after_s": null,
+      "reset_at": null,
+      "sanitized_message": "provider request timed out"
+    }
+  },
+  {
+    "adapter": "anthropic-messages-fixture",
+    "case": "stream_text",
+    "ok": true,
+    "events": [
+      "text_delta",
+      "text_delta",
+      "usage",
+      "done"
+    ],
+    "usage": {
+      "type": "usage",
+      "input_tokens": 12,
+      "output_tokens": 3,
+      "total_tokens": 15,
+      "source": "reported"
+    }
+  },
+  {
+    "adapter": "anthropic-messages-fixture",
+    "case": "tool_call",
+    "ok": true,
+    "events": [
+      "tool_call",
+      "usage",
+      "done"
+    ],
+    "tool": {
+      "type": "tool_call",
+      "id": "toolu_1",
+      "name": "read_report",
+      "arguments_json": {
+        "path": "test-report.txt"
+      }
+    }
+  },
+  {
+    "adapter": "anthropic-messages-fixture",
+    "case": "rate_limited_retry_after",
+    "ok": true,
+    "error": {
+      "type": "error",
+      "kind": "rate_limited",
+      "retry_after_s": 12.0,
+      "reset_at": null,
+      "sanitized_message": "provider rate limit reached"
+    }
+  },
+  {
+    "adapter": "anthropic-messages-fixture",
+    "case": "rate_limited_unknown",
+    "ok": true,
+    "error": {
+      "type": "error",
+      "kind": "rate_limited",
+      "retry_after_s": null,
+      "reset_at": null,
+      "sanitized_message": "provider rate limit reached"
+    },
+    "decision": {
+      "action": "wait",
+      "wait_reason": "waitingForRateLimit",
+      "wait_s": 0.983
+    },
+    "bounded_backoff_sample": [
+      0.922,
+      1.134,
+      3.912,
+      4.952,
+      9.888
+    ]
+  },
+  {
+    "adapter": "anthropic-messages-fixture",
+    "case": "quota_exhausted",
+    "ok": true,
+    "error": {
+      "type": "error",
+      "kind": "quota_exhausted",
+      "retry_after_s": null,
+      "reset_at": null,
+      "sanitized_message": "provider quota or budget exhausted"
+    },
+    "decision": {
+      "action": "wait",
+      "wait_reason": "waitingForQuota"
+    },
+    "authorized_decision": {
+      "action": "fallback",
+      "wait_reason": null
+    }
+  },
+  {
+    "adapter": "anthropic-messages-fixture",
+    "case": "malformed",
+    "ok": true,
+    "events": [
+      "text_delta",
+      "error"
+    ],
+    "error": {
+      "type": "error",
+      "kind": "malformed",
+      "retry_after_s": null,
+      "reset_at": null,
+      "sanitized_message": "malformed provider stream chunk"
+    }
+  },
+  {
+    "adapter": "anthropic-messages-fixture",
+    "case": "disconnect",
+    "ok": true,
+    "events": [
+      "text_delta",
+      "error"
+    ],
+    "terminal_error": {
+      "type": "error",
+      "kind": "disconnected",
+      "retry_after_s": null,
+      "reset_at": null,
+      "sanitized_message": "provider stream ended before terminal event"
+    }
+  },
+  {
+    "adapter": "anthropic-messages-fixture",
+    "case": "auth_error",
+    "ok": true,
+    "error": {
+      "type": "error",
+      "kind": "auth_revoked",
+      "retry_after_s": null,
+      "reset_at": null,
+      "sanitized_message": "provider credential invalid or revoked"
+    },
+    "canary_in_event": false
+  },
+  {
+    "adapter": "anthropic-messages-fixture",
+    "case": "timeout",
+    "ok": true,
+    "elapsed_s": 0.401,
+    "error": {
+      "type": "error",
+      "kind": "timeout",
+      "retry_after_s": null,
+      "reset_at": null,
+      "sanitized_message": "provider request timed out"
+    }
+  },
+  {
+    "adapter": "all",
+    "case": "sanitization_scan",
+    "ok": true,
+    "canary_in_results": false,
+    "canary_in_request_log": false,
+    "request_log_entries": 34
+  }
+]

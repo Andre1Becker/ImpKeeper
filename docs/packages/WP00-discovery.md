@@ -39,6 +39,23 @@ Recorded 2026-12-16 before execution, using the owner's recommended defaults (cl
 
 ## Result
 
+### 2026-12-16 — prototype items 2a–2f completed (fixture evidence)
+
+Contracts were recorded in [2-prototype-contracts.md](../discovery/2-prototype-contracts.md) before implementation. All six prototypes ran locally with synthetic fixtures only and published commands, observed results and limits under `spikes/`; summary in [2-prototype-results.md](../discovery/2-prototype-results.md):
+
+- **2a Recovery** (`spikes/2a-recovery-prototype/`): 7/7 scenarios passed; atomic checkpoint+event rollback/commit, journal prepared/dispatched/confirm crash points, single effect row, read-back reconciliation, `uncertain`/owner decision with zero automatic retries.
+- **2b Provider** (`spikes/2b-provider-prototype/`): 19/19 checks; OpenAI-style and Anthropic-style fixture adapters normalized streaming, tool call, 429 with/without reset, quota exhaustion, malformed, disconnect, auth canary sanitization and timeout; paid fallback denied.
+- **2c Isolation** (`spikes/2c-isolation-prototype/`): 13/13 checks; traversal/absolute/symlink/hardlink/foreign artifact/credential denials, broker injection/expiry/revocation/lock, fail-closed redaction, zero canary hits in DB/WAL/export/log.
+- **2d Storage/replay** (`spikes/2d-storage-replay/`): 6 check groups; 12 crash points around commit, integrity/WAL, online backup/restore, signed cursor replay without gaps/duplicates, tampered/cross-project/future rejection, retention resync.
+- **2e Deployment/privacy** (`spikes/2e-deployment-privacy/`): 7 checks across local, LAN, private-network and HTTPS-reverse-proxy modes; startup refusals, unix socket `0600`, TLS, one-time enrollment, revocation closing SSE, fake-clock expiry, critical reauth, proxy-header trust and zero outbound connections. Real second-device verification remains deferred to the MVP per the work plan.
+- **2f UI feasibility** (`spikes/2f-ui-feasibility/`): same Vite fixture in Chromium 159 and real Tauri 2/WebKitGTK 2.54.3 debug build, 3 runs each, zero errors; virtualized 20k list, highlighting, diff, resize, shortcuts, xterm and Monaco vs CodeMirror timings recorded (e.g. Monaco mount 42.5/62 ms, setValue 3.9/8 ms; xterm 2k lines 27/55 ms). Caveats: debug/compositing-disabled Tauri, synthetic input, bundle per editor not isolated.
+
+Evidence method: local disposable fixtures, loopback TLS test certs, fake clock/IDs and generated assets; no live accounts, credentials, paid calls or remote deployment. Actual usage roughly one hour of wall-clock work (including dependency/build setup) against the ~6 agent-hour cap; cost €0. Measurements above are fixture-only timings on this host, not product benchmarks.
+
+Status: **awaiting owner review of 1a–1c and 2a–2f, then decision review item 3.** Open questions for the owner: confirm/correct 1a–1c findings, confirm authorized OpenAI/Anthropic accounts and cost ceilings before any live smoke test, and confirm or correct the recorded budget defaults. No WP01+ work is authorized.
+
+Next: owner review, then item 3 decision review (compare Round 2 direction with observed results, record ADR exceptions/trade-offs).
+
 ### 2026-12-16 — items 1a–1c drafted
 
 Completed first-pass deliverables under `docs/discovery/`:

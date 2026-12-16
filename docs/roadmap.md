@@ -35,4 +35,4 @@ A partial dependency permits integration only against a reviewed contract, never
 
 ## Immediate next step
 
-Agree the WP00 discovery budget and permitted isolated test environment, then execute WP00 only. Status of every work package remains "not started".
+Owner review of the WP00 discovery drafts and prototype results (1a–1c, 2a–2f), followed by the WP00 decision review (item 3) comparing the Round 2 direction with observed evidence. WP00 remains in progress; no implementation package is authorized.

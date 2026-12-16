@@ -13,4 +13,7 @@ All findings here are sourced public evidence or local disposable prototype resu
 - [1a Provider matrix](1a-provider-matrix.md) — drafted 2026-12-16, awaiting owner review
 - [1b Reuse and license matrix](1b-reuse-license-matrix.md) — drafted 2026-12-16, awaiting owner review
 - [1c Threat model](1c-threat-model.md) — drafted 2026-12-16, awaiting owner review
-- 2a–2f prototypes: pending (constrained by 1a–1c findings)
+- [2 Prototype interface contracts](2-prototype-contracts.md) — agreed before 2a–2f
+- [2 Prototype results 2a–2f](2-prototype-results.md) — fixture prototypes completed 2026-12-16, awaiting owner review
+  - 2a recovery (`spikes/2a-recovery-prototype/`), 2b provider (`spikes/2b-provider-prototype/`), 2c isolation (`spikes/2c-isolation-prototype/`), 2d storage/replay (`spikes/2d-storage-replay/`), 2e deployment/privacy (`spikes/2e-deployment-privacy/`), 2f UI feasibility (`spikes/2f-ui-feasibility/`)
+- 3 Decision review: pending (owner review of 1a–2f first)

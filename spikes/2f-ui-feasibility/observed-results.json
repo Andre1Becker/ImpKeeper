@@ -1,0 +1,585 @@
+{
+  "runs": {
+    "chromium": [
+      {
+        "host": "chromium",
+        "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+        "hardware_concurrency": 16,
+        "metrics": {
+          "stream": {
+            "ttft_ms": 43.1,
+            "total_ms": 1232.7,
+            "chunks": 400,
+            "chars": 3490,
+            "raf_frames": 75,
+            "max_frame_gap_ms": 16.8
+          },
+          "virtual_list": {
+            "rows_total": 20000,
+            "window_rows": 16,
+            "dom_nodes_in_list": 18,
+            "updates": 100,
+            "avg_update_ms": 0.18,
+            "p95_update_ms": 0.3,
+            "max_update_ms": 0.3
+          },
+          "highlight_naive": {
+            "ms": 10.8,
+            "spans": 2534,
+            "dom_nodes": 2535
+          },
+          "diff_render": {
+            "lines": 1000,
+            "ms": 11,
+            "dom_nodes": 1001
+          },
+          "monaco": {
+            "mount_ms": 42.5,
+            "set_value_ms": 4.1,
+            "lines": 800,
+            "dom_nodes": 34
+          },
+          "codemirror": {
+            "mount_ms": 19,
+            "set_value_ms": 24.8,
+            "lines": 800,
+            "dom_nodes": 266
+          },
+          "resize_layout": {
+            "iterations": 20,
+            "avg_resize_layout_ms": 0.06,
+            "max_resize_layout_ms": 0.3
+          },
+          "shortcuts": {
+            "palette_opened": true,
+            "esc_cancelled_task": false
+          },
+          "terminal_xterm": {
+            "lines": 2000,
+            "bytes": 188890,
+            "write_ms": 27.1,
+            "buffer_lines": 1030,
+            "dom_nodes": 48
+          }
+        },
+        "memory": {
+          "used_js_heap_mb": 26.1
+        },
+        "page_errors": [],
+        "console_errors": []
+      },
+      {
+        "host": "chromium",
+        "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+        "hardware_concurrency": 16,
+        "metrics": {
+          "stream": {
+            "ttft_ms": 42.6,
+            "total_ms": 1233.3,
+            "chunks": 400,
+            "chars": 3490,
+            "raf_frames": 75,
+            "max_frame_gap_ms": 16.8
+          },
+          "virtual_list": {
+            "rows_total": 20000,
+            "window_rows": 16,
+            "dom_nodes_in_list": 18,
+            "updates": 100,
+            "avg_update_ms": 0.18,
+            "p95_update_ms": 0.3,
+            "max_update_ms": 0.3
+          },
+          "highlight_naive": {
+            "ms": 11,
+            "spans": 2534,
+            "dom_nodes": 2535
+          },
+          "diff_render": {
+            "lines": 1000,
+            "ms": 10.8,
+            "dom_nodes": 1001
+          },
+          "monaco": {
+            "mount_ms": 42.7,
+            "set_value_ms": 3.9,
+            "lines": 800,
+            "dom_nodes": 34
+          },
+          "codemirror": {
+            "mount_ms": 18.2,
+            "set_value_ms": 22.2,
+            "lines": 800,
+            "dom_nodes": 266
+          },
+          "resize_layout": {
+            "iterations": 20,
+            "avg_resize_layout_ms": 0.06,
+            "max_resize_layout_ms": 0.3
+          },
+          "shortcuts": {
+            "palette_opened": true,
+            "esc_cancelled_task": false
+          },
+          "terminal_xterm": {
+            "lines": 2000,
+            "bytes": 188890,
+            "write_ms": 26.8,
+            "buffer_lines": 1030,
+            "dom_nodes": 48
+          }
+        },
+        "memory": {
+          "used_js_heap_mb": 26
+        },
+        "page_errors": [],
+        "console_errors": []
+      },
+      {
+        "host": "chromium",
+        "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+        "hardware_concurrency": 16,
+        "metrics": {
+          "stream": {
+            "ttft_ms": 42.2,
+            "total_ms": 1232.6,
+            "chunks": 400,
+            "chars": 3490,
+            "raf_frames": 74,
+            "max_frame_gap_ms": 16.8
+          },
+          "virtual_list": {
+            "rows_total": 20000,
+            "window_rows": 16,
+            "dom_nodes_in_list": 18,
+            "updates": 100,
+            "avg_update_ms": 0.19,
+            "p95_update_ms": 0.3,
+            "max_update_ms": 0.4
+          },
+          "highlight_naive": {
+            "ms": 11.4,
+            "spans": 2534,
+            "dom_nodes": 2535
+          },
+          "diff_render": {
+            "lines": 1000,
+            "ms": 10.3,
+            "dom_nodes": 1001
+          },
+          "monaco": {
+            "mount_ms": 41.5,
+            "set_value_ms": 3.9,
+            "lines": 800,
+            "dom_nodes": 34
+          },
+          "codemirror": {
+            "mount_ms": 18.4,
+            "set_value_ms": 22.1,
+            "lines": 800,
+            "dom_nodes": 266
+          },
+          "resize_layout": {
+            "iterations": 20,
+            "avg_resize_layout_ms": 0.06,
+            "max_resize_layout_ms": 0.3
+          },
+          "shortcuts": {
+            "palette_opened": true,
+            "esc_cancelled_task": false
+          },
+          "terminal_xterm": {
+            "lines": 2000,
+            "bytes": 188890,
+            "write_ms": 27.7,
+            "buffer_lines": 1030,
+            "dom_nodes": 48
+          }
+        },
+        "memory": {
+          "used_js_heap_mb": 26
+        },
+        "page_errors": [],
+        "console_errors": []
+      }
+    ],
+    "tauri-webkitgtk": [
+      {
+        "host": "tauri-webkitgtk",
+        "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+        "hardware_concurrency": 8,
+        "metrics": {
+          "stream": {
+            "ttft_ms": 8,
+            "total_ms": 1240,
+            "chunks": 400,
+            "chars": 3490,
+            "raf_frames": 76,
+            "max_frame_gap_ms": 20
+          },
+          "virtual_list": {
+            "rows_total": 20000,
+            "window_rows": 16,
+            "dom_nodes_in_list": 18,
+            "updates": 100,
+            "avg_update_ms": 0.48,
+            "p95_update_ms": 1,
+            "max_update_ms": 1
+          },
+          "highlight_naive": {
+            "ms": 17,
+            "spans": 2534,
+            "dom_nodes": 2535
+          },
+          "diff_render": {
+            "lines": 1000,
+            "ms": 21,
+            "dom_nodes": 1001
+          },
+          "monaco": {
+            "mount_ms": 62,
+            "set_value_ms": 8,
+            "lines": 800,
+            "dom_nodes": 34
+          },
+          "codemirror": {
+            "mount_ms": 22,
+            "set_value_ms": 60,
+            "lines": 800,
+            "dom_nodes": 266
+          },
+          "resize_layout": {
+            "iterations": 20,
+            "avg_resize_layout_ms": 0.15,
+            "max_resize_layout_ms": 1
+          },
+          "shortcuts": {
+            "palette_opened": true,
+            "esc_cancelled_task": false
+          },
+          "terminal_xterm": {
+            "lines": 2000,
+            "bytes": 188890,
+            "write_ms": 54,
+            "buffer_lines": 1030,
+            "dom_nodes": 48
+          }
+        },
+        "memory": null,
+        "page_errors": []
+      },
+      {
+        "host": "tauri-webkitgtk",
+        "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+        "hardware_concurrency": 8,
+        "metrics": {
+          "stream": {
+            "ttft_ms": 7,
+            "total_ms": 1239,
+            "chunks": 400,
+            "chars": 3490,
+            "raf_frames": 76,
+            "max_frame_gap_ms": 21
+          },
+          "virtual_list": {
+            "rows_total": 20000,
+            "window_rows": 16,
+            "dom_nodes_in_list": 18,
+            "updates": 100,
+            "avg_update_ms": 0.5,
+            "p95_update_ms": 1,
+            "max_update_ms": 2
+          },
+          "highlight_naive": {
+            "ms": 17,
+            "spans": 2534,
+            "dom_nodes": 2535
+          },
+          "diff_render": {
+            "lines": 1000,
+            "ms": 22,
+            "dom_nodes": 1001
+          },
+          "monaco": {
+            "mount_ms": 66,
+            "set_value_ms": 8,
+            "lines": 800,
+            "dom_nodes": 34
+          },
+          "codemirror": {
+            "mount_ms": 22,
+            "set_value_ms": 60,
+            "lines": 800,
+            "dom_nodes": 266
+          },
+          "resize_layout": {
+            "iterations": 20,
+            "avg_resize_layout_ms": 0.15,
+            "max_resize_layout_ms": 1
+          },
+          "shortcuts": {
+            "palette_opened": true,
+            "esc_cancelled_task": false
+          },
+          "terminal_xterm": {
+            "lines": 2000,
+            "bytes": 188890,
+            "write_ms": 55,
+            "buffer_lines": 1030,
+            "dom_nodes": 48
+          }
+        },
+        "memory": null,
+        "page_errors": []
+      },
+      {
+        "host": "tauri-webkitgtk",
+        "user_agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+        "hardware_concurrency": 8,
+        "metrics": {
+          "stream": {
+            "ttft_ms": 7,
+            "total_ms": 1239,
+            "chunks": 400,
+            "chars": 3490,
+            "raf_frames": 76,
+            "max_frame_gap_ms": 18
+          },
+          "virtual_list": {
+            "rows_total": 20000,
+            "window_rows": 16,
+            "dom_nodes_in_list": 18,
+            "updates": 100,
+            "avg_update_ms": 0.49,
+            "p95_update_ms": 1,
+            "max_update_ms": 1
+          },
+          "highlight_naive": {
+            "ms": 17,
+            "spans": 2534,
+            "dom_nodes": 2535
+          },
+          "diff_render": {
+            "lines": 1000,
+            "ms": 21,
+            "dom_nodes": 1001
+          },
+          "monaco": {
+            "mount_ms": 62,
+            "set_value_ms": 8,
+            "lines": 800,
+            "dom_nodes": 34
+          },
+          "codemirror": {
+            "mount_ms": 23,
+            "set_value_ms": 62,
+            "lines": 800,
+            "dom_nodes": 266
+          },
+          "resize_layout": {
+            "iterations": 20,
+            "avg_resize_layout_ms": 0.15,
+            "max_resize_layout_ms": 1
+          },
+          "shortcuts": {
+            "palette_opened": true,
+            "esc_cancelled_task": false
+          },
+          "terminal_xterm": {
+            "lines": 2000,
+            "bytes": 188890,
+            "write_ms": 57,
+            "buffer_lines": 1030,
+            "dom_nodes": 48
+          }
+        },
+        "memory": null,
+        "page_errors": []
+      }
+    ]
+  },
+  "medians": {
+    "chromium": {
+      "codemirror.dom_nodes": 266,
+      "codemirror.lines": 800,
+      "codemirror.mount_ms": 18.4,
+      "codemirror.set_value_ms": 22.2,
+      "diff_render.dom_nodes": 1001,
+      "diff_render.lines": 1000,
+      "diff_render.ms": 10.8,
+      "highlight_naive.dom_nodes": 2535,
+      "highlight_naive.ms": 11,
+      "highlight_naive.spans": 2534,
+      "monaco.dom_nodes": 34,
+      "monaco.lines": 800,
+      "monaco.mount_ms": 42.5,
+      "monaco.set_value_ms": 3.9,
+      "resize_layout.avg_resize_layout_ms": 0.06,
+      "resize_layout.iterations": 20,
+      "resize_layout.max_resize_layout_ms": 0.3,
+      "stream.chars": 3490,
+      "stream.chunks": 400,
+      "stream.max_frame_gap_ms": 16.8,
+      "stream.raf_frames": 75,
+      "stream.total_ms": 1232.7,
+      "stream.ttft_ms": 42.6,
+      "terminal_xterm.buffer_lines": 1030,
+      "terminal_xterm.bytes": 188890,
+      "terminal_xterm.dom_nodes": 48,
+      "terminal_xterm.lines": 2000,
+      "terminal_xterm.write_ms": 27.1,
+      "virtual_list.avg_update_ms": 0.18,
+      "virtual_list.dom_nodes_in_list": 18,
+      "virtual_list.max_update_ms": 0.3,
+      "virtual_list.p95_update_ms": 0.3,
+      "virtual_list.rows_total": 20000,
+      "virtual_list.updates": 100,
+      "virtual_list.window_rows": 16
+    },
+    "tauri-webkitgtk": {
+      "codemirror.dom_nodes": 266,
+      "codemirror.lines": 800,
+      "codemirror.mount_ms": 22,
+      "codemirror.set_value_ms": 60,
+      "diff_render.dom_nodes": 1001,
+      "diff_render.lines": 1000,
+      "diff_render.ms": 21,
+      "highlight_naive.dom_nodes": 2535,
+      "highlight_naive.ms": 17,
+      "highlight_naive.spans": 2534,
+      "monaco.dom_nodes": 34,
+      "monaco.lines": 800,
+      "monaco.mount_ms": 62,
+      "monaco.set_value_ms": 8,
+      "resize_layout.avg_resize_layout_ms": 0.15,
+      "resize_layout.iterations": 20,
+      "resize_layout.max_resize_layout_ms": 1,
+      "stream.chars": 3490,
+      "stream.chunks": 400,
+      "stream.max_frame_gap_ms": 20,
+      "stream.raf_frames": 76,
+      "stream.total_ms": 1239,
+      "stream.ttft_ms": 7,
+      "terminal_xterm.buffer_lines": 1030,
+      "terminal_xterm.bytes": 188890,
+      "terminal_xterm.dom_nodes": 48,
+      "terminal_xterm.lines": 2000,
+      "terminal_xterm.write_ms": 55,
+      "virtual_list.avg_update_ms": 0.49,
+      "virtual_list.dom_nodes_in_list": 18,
+      "virtual_list.max_update_ms": 1,
+      "virtual_list.p95_update_ms": 1,
+      "virtual_list.rows_total": 20000,
+      "virtual_list.updates": 100,
+      "virtual_list.window_rows": 16
+    }
+  },
+  "comparison": {
+    "stream.ttft_ms": {
+      "chromium": 42.6,
+      "tauri_webkitgtk": 7,
+      "ratio_webkit_over_chromium": 0.16
+    },
+    "stream.total_ms": {
+      "chromium": 1232.7,
+      "tauri_webkitgtk": 1239,
+      "ratio_webkit_over_chromium": 1.01
+    },
+    "stream.max_frame_gap_ms": {
+      "chromium": 16.8,
+      "tauri_webkitgtk": 20,
+      "ratio_webkit_over_chromium": 1.19
+    },
+    "virtual_list.avg_update_ms": {
+      "chromium": 0.18,
+      "tauri_webkitgtk": 0.49,
+      "ratio_webkit_over_chromium": 2.72
+    },
+    "virtual_list.p95_update_ms": {
+      "chromium": 0.3,
+      "tauri_webkitgtk": 1,
+      "ratio_webkit_over_chromium": 3.33
+    },
+    "virtual_list.dom_nodes_in_list": {
+      "chromium": 18,
+      "tauri_webkitgtk": 18,
+      "ratio_webkit_over_chromium": 1.0
+    },
+    "highlight_naive.ms": {
+      "chromium": 11,
+      "tauri_webkitgtk": 17,
+      "ratio_webkit_over_chromium": 1.55
+    },
+    "diff_render.ms": {
+      "chromium": 10.8,
+      "tauri_webkitgtk": 21,
+      "ratio_webkit_over_chromium": 1.94
+    },
+    "monaco.mount_ms": {
+      "chromium": 42.5,
+      "tauri_webkitgtk": 62,
+      "ratio_webkit_over_chromium": 1.46
+    },
+    "monaco.set_value_ms": {
+      "chromium": 3.9,
+      "tauri_webkitgtk": 8,
+      "ratio_webkit_over_chromium": 2.05
+    },
+    "monaco.dom_nodes": {
+      "chromium": 34,
+      "tauri_webkitgtk": 34,
+      "ratio_webkit_over_chromium": 1.0
+    },
+    "codemirror.mount_ms": {
+      "chromium": 18.4,
+      "tauri_webkitgtk": 22,
+      "ratio_webkit_over_chromium": 1.2
+    },
+    "codemirror.set_value_ms": {
+      "chromium": 22.2,
+      "tauri_webkitgtk": 60,
+      "ratio_webkit_over_chromium": 2.7
+    },
+    "codemirror.dom_nodes": {
+      "chromium": 266,
+      "tauri_webkitgtk": 266,
+      "ratio_webkit_over_chromium": 1.0
+    },
+    "resize_layout.avg_resize_layout_ms": {
+      "chromium": 0.06,
+      "tauri_webkitgtk": 0.15,
+      "ratio_webkit_over_chromium": 2.5
+    },
+    "resize_layout.max_resize_layout_ms": {
+      "chromium": 0.3,
+      "tauri_webkitgtk": 1,
+      "ratio_webkit_over_chromium": 3.33
+    },
+    "terminal_xterm.write_ms": {
+      "chromium": 27.1,
+      "tauri_webkitgtk": 55,
+      "ratio_webkit_over_chromium": 2.03
+    },
+    "terminal_xterm.buffer_lines": {
+      "chromium": 1030,
+      "tauri_webkitgtk": 1030,
+      "ratio_webkit_over_chromium": 1.0
+    }
+  },
+  "engines": {
+    "chromium": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+    "tauri-webkitgtk": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15"
+  },
+  "page_errors_all_runs": {
+    "chromium": [
+      [],
+      [],
+      []
+    ],
+    "tauri-webkitgtk": [
+      [],
+      [],
+      []
+    ]
+  }
+}
