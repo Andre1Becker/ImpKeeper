@@ -1,0 +1,5 @@
+# Require fail-closed Linux worker isolation without a container dependency
+
+Status: accepted in the [WP00 decision review](../discovery/3-decision-review.md) by the owner on 2026-12-16.
+
+Workers that run shell commands, edit files, build code, drive a browser or execute plugin, MCP and infrastructure operations must run in separate processes confined by Linux OS mechanisms (candidate set: namespaces, Bubblewrap, Landlock, seccomp, cgroups v2 and systemd controls), with separate profiles per worker class. If a required isolation capability is unavailable, the affected worker refuses to start with a visible reason rather than running with reduced isolation; no container runtime or daemon is a mandatory dependency. WP00's 2c prototype validated only the in-process policy, path and redaction boundary: OS sandboxing, TOCTOU-safe path resolution, credential isolation and capability-removal refusal are unverified and remain blocking WP02 gates with independent review. The trade-off is that affected tool profiles stay unavailable on hosts that cannot provide the required isolation mechanisms.

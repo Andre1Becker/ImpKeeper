@@ -1,6 +1,6 @@
 # 2 — WP00 prototype results (2a–2f)
 
-**Status:** completed fixture prototypes, 2026-12-16 · Owner-confirmed as basis for item 3 on 2026-12-16 · **Evidence class:** local disposable fixtures only; **not** live provider/device/remote evidence. Item 3 (decision review) remains open before any WP01 work.
+**Status:** completed fixture prototypes, 2026-12-16 · Owner-confirmed as basis for item 3 on 2026-12-16 · Item 3 decision review accepted 2026-12-16, WP00 complete · **Evidence class:** local disposable fixtures only; **not** live provider/device/remote evidence. WP01 is not started until its brief exists.
 
 Contracts agreed before the prototypes: [2-prototype-contracts.md](2-prototype-contracts.md). Runnable code and raw observed output: [`spikes/`](../../spikes/README.md). All prototypes used the synthetic fixtures and controls from the [1c threat model](1c-threat-model.md); no credentials, live accounts, paid calls or remote deployment were used.
 
@@ -25,7 +25,7 @@ Contracts agreed before the prototypes: [2-prototype-contracts.md](2-prototype-c
 
 ## Open items before WP01
 
-1. **Item 3 decision review:** compare the Round 2 direction (Rust core, SQLite/WAL + atomic state/events, normalized provider adapter, Tauri 2 + React/TypeScript, policy/redaction boundary) against observed results; record exceptions/trade-offs in ADRs. No exception has been decided by these prototypes so far; the main open questions are provider/account authorization and cost ceilings (WP00 brief) and final editor choice (Monaco vs CodeMirror) at WP12.
+1. **Item 3 decision review:** accepted by the owner on 2026-12-16 — [3-decision-review.md](3-decision-review.md) compares the Round 2 direction with observed results and records exceptions/trade-offs in ADRs 0010–0013. No Round 2 stack element was rejected; the main remaining open questions are provider/account cost ceilings (WP00 brief) and final editor choice (Monaco vs CodeMirror) at WP12.
 2. **Already confirmed by owner (2026-12-16):** 1a–2f are accepted as the basis for item 3; budget defaults (~6 agent-hours, €0, no live accounts/credentials) remain in force; both OpenAI official API key/SIWC OSS and Anthropic official API key are authorized as the two MVP generative routes.
 3. **Before live smoke tests:** all available accounts may be used, but an explicit cost ceiling (per month or total) must still be recorded; live calls require separate authorization and WP00 itself authorizes no spend.
-4. No implementation package (WP01+) is authorized until the WP00 decision review is accepted.
+4. Discovery is complete (WP00 accepted 2026-12-16). No implementation package (WP01+) is authorized until its own brief is created and accepted; live smoke tests still require the explicit cost ceiling and separate authorization.

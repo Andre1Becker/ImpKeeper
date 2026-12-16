@@ -1,6 +1,6 @@
 # WP00 — Discovery and ADRs
 
-- Status: in progress
+- Status: complete — owner accepted item 3 decision review and ADRs 0010–0013 on 2026-12-16; WP01 not started
 - Dependencies: none
 - Reviewer: owner (Andre1Becker) for gate A; independent review before stack confirmation
 
@@ -38,6 +38,29 @@ Recorded 2026-12-16 before execution, using the owner's recommended defaults (cl
 - Actual usage will be recorded per package in the Result section; estimates are labelled separately.
 
 ## Result
+
+### 2026-12-16 — owner accepted item 3 decision review; WP00 complete
+
+- **Owner decision:** accepted [3-decision-review.md](../discovery/3-decision-review.md) and ADRs [0010](../adr/0010-worker-isolation-fail-closed.md)–[0013](../adr/0013-third-party-reuse-boundaries.md) as recorded in the review request.
+- **Stack:** Round 2 direction confirmed for WP01 briefing; no stack element was rejected. Exceptions/trade-offs live in ADRs 0010–0013 (fail-closed Linux worker isolation without containers; Rust/SQLite core with optional workers and system WebKitGTK for desktop; release resource measurements before desktop footprint claims; reuse limited to licence-clear, runtime-fit components).
+- **WP00 acceptance:** items 1a–1c, 2a–2f and 3 are complete; WP00 is marked complete. This closes discovery only — WP01+ remains unauthorized until its brief exists, and no live accounts, credentials, paid calls or remote deployment are authorized.
+- **Open carry-forward:** explicit live-test cost ceiling before any live smoke/spend; WP01 brief and CI gates; WP02 OS sandbox/vault/remote gates; WP12 UI stack/editor/resource gates.
+- **Usage:** under 30 minutes wall-clock for the decision review and acceptance; €0; within the confirmed ~6 agent-hour discovery cap.
+
+Next: create the WP01 brief from the template, then start WP01 in dependency order. Before any live smoke test, record an explicit cost ceiling.
+
+### 2026-12-16 — item 3 decision review drafted (awaiting owner acceptance)
+
+Compared the [Round 2 direction](../round-2-decisions.md) Q12–Q21 with the owner-confirmed 1a–1c findings and 2a–2f fixture results in [3-decision-review.md](../discovery/3-decision-review.md):
+
+- **Verdict:** no Round 2 stack element was rejected. Q16 atomic state/events, Q18 setup-mode refusals/enrollment/revocation and the core of Q21 privacy behavior are validated in fixture scope; Q12 Rust core, Q13 OS worker isolation, Q17 real remote device/TLS chain, Q19 proposed React UI stack and release resource measurements remain unverified gates.
+- **Exceptions/trade-offs recorded as proposed ADRs (effective on owner acceptance):** [ADR 0010](../adr/0010-worker-isolation-fail-closed.md) fail-closed Linux worker isolation without a container dependency; [ADR 0011](../adr/0011-runtime-dependency-budget.md) mandatory runtime dependency boundaries (Rust/SQLite core, WebKitGTK desktop, build/test/optional workers not mandatory); [ADR 0012](../adr/0012-ui-resource-measurement.md) release resource measurement before desktop footprint claims and deferred editor choice; [ADR 0013](../adr/0013-third-party-reuse-boundaries.md) reuse limited to licence-clear, runtime-fit components with blocked items excluded.
+- **Checks run:** re-ran spikes 2a–2e before writing: 7/7, 19/19, 13/13, 6/6 groups and 7/7 passed, reproducing committed `observed-results.json`. 2f was not re-run (Wayland/Tauri build environment); its recorded 2026-12-16 fixture run remains the source.
+- **Usage:** under 30 minutes wall-clock for this review; cost €0; still within the confirmed ~6 agent-hour discovery cap.
+- **Blockers:** owner acceptance of item 3 (including ADRs 0010–0013) is required before WP00 completion and WP01 briefing. An explicit cost ceiling is still required before any live smoke test/spend.
+- **Status:** WP00 remains **in progress**; no WP01+ implementation is authorized.
+
+Next: owner acceptance/corrections of the item 3 decision review, then WP01 briefing and record of an explicit live-test cost ceiling.
 
 ### 2026-12-16 — owner review of discovery and prototypes
 

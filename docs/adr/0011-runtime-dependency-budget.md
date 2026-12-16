@@ -1,0 +1,5 @@
+# Keep mandatory runtime dependencies confined to Rust, SQLite and the host desktop toolkit
+
+Status: accepted in the [WP00 decision review](../discovery/3-decision-review.md) by the owner on 2026-12-16.
+
+The headless service, API and CLI stay a Rust + SQLite runtime with no mandatory Node.js, Python, container runtime, external database, cloud account, hosted sync or analytics dependency. The Tauri 2 desktop shell requires the host's Linux/WebKitGTK runtime (2f exercised WebKitGTK 2.54.3) and is therefore Linux-first; the equivalent browser UI remains the portable fallback. Node/npm, Cargo and Python are build, test and prototype tools only: the WP00 spikes are disposable Python fixtures, not a precedent for core code; Playwright browser workers and the Laya worker remain optional components that must not block a basic installation; any new mandatory dependency requires an explicit decision. The trade-off is accepting a system WebKitGTK dependency for the desktop package while keeping optional worker integrations outside the default install path.

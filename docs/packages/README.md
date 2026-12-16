@@ -1,6 +1,6 @@
 # Work package briefs
 
-Create `WPxx-<slug>.md` here when a package starts and keep it updated at completion. This page is the template; no package has started.
+Create `WPxx-<slug>.md` here when a package starts and keep it updated at completion. This page is the template; [WP00](WP00-discovery.md) is complete and no implementation package has started.
 
 ## Template
 

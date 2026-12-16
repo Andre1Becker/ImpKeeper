@@ -16,4 +16,4 @@ All findings here are sourced public evidence or local disposable prototype resu
 - [2 Prototype interface contracts](2-prototype-contracts.md) — agreed before 2a–2f
 - [2 Prototype results 2a–2f](2-prototype-results.md) — fixture prototypes completed 2026-12-16; owner-confirmed as basis for item 3
   - 2a recovery (`spikes/2a-recovery-prototype/`), 2b provider (`spikes/2b-provider-prototype/`), 2c isolation (`spikes/2c-isolation-prototype/`), 2d storage/replay (`spikes/2d-storage-replay/`), 2e deployment/privacy (`spikes/2e-deployment-privacy/`), 2f UI feasibility (`spikes/2f-ui-feasibility/`)
-- 3 Decision review: next (owner review passed 2026-12-16)
+- [3 Decision review](3-decision-review.md) — accepted by the owner 2026-12-16 (ADRs 0010–0013 accepted); WP00 complete

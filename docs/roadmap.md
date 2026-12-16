@@ -1,6 +1,6 @@
 # SynapBench implementation roadmap
 
-All ten interview rounds are decided; see the [work plan](work-plan.md) for acceptance checks and the individual [round records](round-1-decisions.md). This page is the consolidated program view. No package has started, and nothing here authorizes implementation, live accounts, spending or schedules.
+All ten interview rounds are decided; see the [work plan](work-plan.md) for acceptance checks and the individual [round records](round-1-decisions.md). This page is the consolidated program view. WP00 discovery is complete (owner accepted the item 3 decision review on 2026-12-16); no implementation package has started, and nothing here authorizes implementation, live accounts, spending or schedules.
 
 ## Phases
 
@@ -35,4 +35,4 @@ A partial dependency permits integration only against a reviewed contract, never
 
 ## Immediate next step
 
-Run the WP00 decision review (item 3): compare the Round 2 direction with the owner-confirmed 1a–2f evidence and record exceptions/trade-offs as ADRs. WP00 remains in progress; no implementation package is authorized. Before any live smoke test, record an explicit cost ceiling (all available accounts are permitted for later live tests).
+WP00 is complete: the owner accepted the [item 3 decision review](discovery/3-decision-review.md) on 2026-12-16, retaining the Round 2 direction with exceptions/trade-offs recorded in ADRs 0010–0013. Next: create the WP01 brief from the [template](packages/README.md) with scope, allowed files/tools, budget and acceptance tests before starting work. WP01+ remains unauthorized until its brief exists; nothing authorizes live accounts, spending or schedules. Before any live smoke test, record an explicit cost ceiling (all available accounts are permitted for later live tests).

@@ -11,3 +11,7 @@
 | [0007](0007-extension-lifecycle.md) | Separate extension installation, activation and execution |
 | [0008](0008-workspace-presets.md) | One interface with selectable workspace presets |
 | [0009](0009-experimental-harness-oauth.md) | Allow opt-in experimental harness-emulation OAuth with accepted terms risk |
+| [0010](0010-worker-isolation-fail-closed.md) | Require fail-closed Linux worker isolation without a container dependency |
+| [0011](0011-runtime-dependency-budget.md) | Keep mandatory runtime dependencies confined to Rust, SQLite and the desktop toolkit |
+| [0012](0012-ui-resource-measurement.md) | Measure release UI resource use before claiming the desktop shell fits |
+| [0013](0013-third-party-reuse-boundaries.md) | Bound third-party reuse to licence-clear, runtime-fit components |
