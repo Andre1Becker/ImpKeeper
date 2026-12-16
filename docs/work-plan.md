@@ -1,6 +1,6 @@
 # SynapBench work plan
 
-**Plan status: all ten interview rounds decided; WP00 discovery accepted 2026-12-16; WP01 complete (owner accepted 2026-12-16); WP02 in progress (brief and budget accepted 2026-12-16).** See the [consolidated roadmap](roadmap.md), [Round 1](round-1-decisions.md) for scope and [Round 2](round-2-decisions.md) for the architecture direction and Apache-2.0 license. This plan sequences the [project brief](agent-harness-project-brief.md); its full acceptance criteria still apply as amended by the round decisions. Nothing here authorizes implementation, live account use or spending.
+**Plan status: all ten interview rounds decided; WP00 discovery accepted 2026-12-16; WP01 complete (owner accepted 2026-12-16); WP02 in progress (brief and budget accepted 2026-12-16; local implementation and gates complete, awaiting remote CI and owner review).** See the [consolidated roadmap](roadmap.md), [Round 1](round-1-decisions.md) for scope and [Round 2](round-2-decisions.md) for the architecture direction and Apache-2.0 license. This plan sequences the [project brief](agent-harness-project-brief.md); its full acceptance criteria still apply as amended by the round decisions. Nothing here authorizes implementation, live account use or spending.
 
 For provider scope and consent, follow [Round 3](round-3-decisions.md). Experimental routes are in scope for investigation even without official support. The MVP still needs two authorized generative routes. Interface behavior follows [Round 9](round-9-decisions.md).
 

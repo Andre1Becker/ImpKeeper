@@ -85,7 +85,7 @@ impl TargetRule {
     }
 
     fn matches(&self, target: &BrokerTarget) -> bool {
-        if target.host_header.to_ascii_lowercase() != target.host.to_ascii_lowercase() {
+        if !target.host_header.eq_ignore_ascii_case(&target.host) {
             return false;
         }
         self.allowed_hosts
@@ -154,6 +154,8 @@ struct GrantState {
     next_id: u64,
 }
 
+type WorkerFn<'a> = &'a mut dyn FnMut(&[u8]) -> Result<Vec<u8>, String>;
+
 pub struct Broker {
     vault: Mutex<Vault>,
     grants: Mutex<GrantState>,
@@ -215,7 +217,7 @@ impl Broker {
         Ok(())
     }
 
-    pub fn add_grant(mut grant: Grant) -> Result<Grant, BrokerError> {
+    pub fn add_grant(grant: Grant) -> Result<Grant, BrokerError> {
         grant.target.validate()?;
         if grant.id.is_empty() {
             return Err(BrokerError::GrantDenied);
@@ -360,7 +362,7 @@ impl Broker {
     pub fn request_credential(
         &self,
         req: &CredentialRequest,
-        worker: &mut dyn FnMut(&[u8]) -> Result<Vec<u8>, String>,
+        worker: WorkerFn<'_>,
     ) -> Result<BrokerResponse, BrokerError> {
         let now = self.clock.now_unix_seconds();
 
@@ -531,6 +533,44 @@ impl Broker {
             credential_version,
             target_host: req.target.host.clone(),
         })
+    }
+
+    /// Rotate a credential value; the next use reports the new version and
+    /// never reuses a cached old value.
+    pub fn rotate_credential(
+        &self,
+        project_id: &str,
+        credential_ref: &str,
+        new_value: &[u8],
+    ) -> Result<u32, BrokerError> {
+        let version = self.vault.lock().expect("vault lock").rotate_secret(
+            project_id,
+            credential_ref,
+            new_value,
+        )?;
+        self.audit
+            .append(AuditInput {
+                project_id: Some(project_id.to_string()),
+                actor: "owner".into(),
+                action: AuditAction::VaultRotated,
+                target: credential_ref.to_string(),
+                outcome: "rotated".into(),
+                detail: serde_json::json!({"credential_ref": credential_ref, "credential_version": version}),
+            })
+            .map_err(audit_fail)?;
+        Ok(version)
+    }
+
+    /// Automated TOTP requires a specific workflow approval (VLT-07): without a
+    /// matching workflow grant the request stays denied.
+    pub fn totp_workflow_allowed(
+        grant_workflow: Option<&str>,
+        requested_workflow: Option<&str>,
+    ) -> bool {
+        matches!(
+            (grant_workflow, requested_workflow),
+            (Some(granted), Some(requested)) if granted == requested
+        )
     }
 
     /// Validate a redirect target against the grant's target rule without
@@ -872,11 +912,18 @@ mod tests {
             "api.allowed.test",
             "127.0.0.1"
         ));
-        assert!(
-            Broker::evaluate_http_fixture(&grants, &target, "api.allowed.test", "10.0.0.9")
-                == false
-        );
-        assert!(Broker::evaluate_http_fixture(&grants, &target, "evil.test", "127.0.0.1") == false);
+        assert!(!Broker::evaluate_http_fixture(
+            &grants,
+            &target,
+            "api.allowed.test",
+            "10.0.0.9"
+        ));
+        assert!(!Broker::evaluate_http_fixture(
+            &grants,
+            &target,
+            "evil.test",
+            "127.0.0.1"
+        ));
     }
 
     #[test]
@@ -981,5 +1028,44 @@ mod tests {
             vault.get_secret("project-a", "two"),
             Err(VaultError::ScopeDenied)
         ));
+    }
+
+    #[test]
+    fn rotation_updates_version_and_automated_totp_needs_matching_workflow() {
+        let f = fixture();
+        f.broker.unlock_vault(b"owner-pass").unwrap();
+        f.broker
+            .store_grant(grant("provider-key", "project-a", "grant-a"))
+            .unwrap();
+        let first = f
+            .broker
+            .request_credential(&request("project-a", "provider-key"), &mut |secret| {
+                Ok(secret.to_vec())
+            })
+            .unwrap();
+        assert_eq!(first.credential_version, 1);
+        let version = f
+            .broker
+            .rotate_credential("project-a", "provider-key", CANARY_A.as_bytes())
+            .unwrap();
+        assert_eq!(version, 2);
+        let mut g = grant("provider-key", "project-a", "grant-b");
+        g.one_time = false;
+        f.broker.store_grant(g).unwrap();
+        let second = f
+            .broker
+            .request_credential(&request("project-a", "provider-key"), &mut |secret| {
+                assert_eq!(secret, CANARY_A.as_bytes());
+                Ok(secret.to_vec())
+            })
+            .unwrap();
+        assert_eq!(second.credential_version, 2);
+        assert_eq!(second.sanitized_output, "[REDACTED]");
+        assert!(!Broker::totp_workflow_allowed(None, Some("login")));
+        assert!(!Broker::totp_workflow_allowed(
+            Some("other-workflow"),
+            Some("login")
+        ));
+        assert!(Broker::totp_workflow_allowed(Some("login"), Some("login")));
     }
 }

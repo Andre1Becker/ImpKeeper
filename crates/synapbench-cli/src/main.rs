@@ -6,7 +6,11 @@ use serde_json::json;
 use synapbench_core::clock::SystemClock;
 use synapbench_core::ids::SystemRandom;
 use synapbench_core::live::LiveCallPolicy;
+use synapbench_security::audit::AuditLog;
+use synapbench_security::scanner::SecretScanner;
 use synapbench_storage::{Database, ReplayOutcome};
+
+mod security_fixture;
 
 #[derive(Debug, Parser)]
 #[command(name = "synapbench", version, about = "SynapBench foundation CLI")]
@@ -35,6 +39,25 @@ enum Command {
     },
     /// Fail unless live provider calls are disabled in this environment.
     AssertLiveCallsDisabled,
+    /// Verify the append-only audit hash chain.
+    AuditVerify {
+        #[arg(long)]
+        db: PathBuf,
+    },
+    /// Run the reproducible WP02 policy/vault/broker/audit fixture.
+    SecurityFixture {
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long)]
+        audit_db: PathBuf,
+    },
+    /// Fail when any canary value appears under a directory.
+    ScanCanaries {
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long)]
+        canary: String,
+    },
 }
 
 fn main() -> ExitCode {
@@ -95,6 +118,38 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }))?
                     );
                 }
+            }
+        }
+        Command::AuditVerify { db } => {
+            let clock = SystemClock;
+            let audit = AuditLog::open(&db, std::sync::Arc::new(clock))?;
+            let entries = audit.verify_chain()?;
+            println!(
+                "{}",
+                serde_json::to_string(&json!({
+                    "valid": true,
+                    "entries": entries.len(),
+                    "head_hash": audit.head_hash()?
+                }))?
+            );
+        }
+        Command::SecurityFixture { dir, audit_db } => {
+            let result = security_fixture::run_security_fixture(&dir, &audit_db)?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
+        Command::ScanCanaries { dir, canary } => {
+            let scanner = SecretScanner::new([canary])?;
+            let report = scanner.scan_dir(&dir)?;
+            println!(
+                "{}",
+                serde_json::to_string(&json!({
+                    "clean": report.is_clean(),
+                    "files_scanned": report.files_scanned,
+                    "findings": report.findings.iter().map(|p| p.display().to_string()).collect::<Vec<_>>()
+                }))?
+            );
+            if !report.is_clean() {
+                return Err("canary found: scan gate fails closed".into());
             }
         }
         Command::AssertLiveCallsDisabled => {

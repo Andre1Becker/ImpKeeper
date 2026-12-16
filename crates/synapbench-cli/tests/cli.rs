@@ -179,3 +179,52 @@ fn default_environment_rejects_live_provider_calls() {
         "authorized live calls must fail CI guard"
     );
 }
+
+#[test]
+fn security_fixture_audit_verify_and_canary_gate_roundtrip() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture_dir = dir.path().join("wp02");
+    let audit_db = fixture_dir.join("audit.db");
+    let out = run(&[
+        "security-fixture",
+        "--dir",
+        fixture_dir.to_str().unwrap(),
+        "--audit-db",
+        audit_db.to_str().unwrap(),
+    ]);
+    let value = json_stdout(&out);
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["canary_findings"], 0);
+    assert!(value["checks"].as_u64().unwrap() >= 10);
+
+    let out = run(&["audit-verify", "--db", audit_db.to_str().unwrap()]);
+    let value = json_stdout(&out);
+    assert_eq!(value["valid"], true);
+    assert!(value["entries"].as_u64().unwrap() >= 7);
+
+    let runtime = fixture_dir.join("runtime");
+    let out = run(&[
+        "scan-canaries",
+        "--dir",
+        runtime.to_str().unwrap(),
+        "--canary",
+        "CANARY_SECRET_B_9C4E",
+    ]);
+    let value = json_stdout(&out);
+    assert_eq!(value["clean"], true);
+    assert_eq!(value["findings"].as_array().unwrap().len(), 0);
+
+    // Negative gate check: a raw canary in a file fails the scan command.
+    let dirty = dir.path().join("dirty");
+    std::fs::create_dir_all(&dirty).unwrap();
+    std::fs::write(dirty.join("leak.log"), "token CANARY_SECRET_B_9C4E").unwrap();
+    let out = run(&[
+        "scan-canaries",
+        "--dir",
+        dirty.to_str().unwrap(),
+        "--canary",
+        "CANARY_SECRET_B_9C4E",
+    ]);
+    assert!(!out.status.success(), "canary scan gate must fail closed");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("leak.log"));
+}

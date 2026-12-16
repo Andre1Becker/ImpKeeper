@@ -81,18 +81,8 @@ const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1 << 0;
 const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
 // Landlock ABI v1 filesystem access rights.
 const ACCESS_EXECUTE: u64 = 1 << 0;
-const ACCESS_WRITE_FILE: u64 = 1 << 1;
 const ACCESS_READ_FILE: u64 = 1 << 2;
 const ACCESS_READ_DIR: u64 = 1 << 3;
-const ACCESS_REMOVE_DIR: u64 = 1 << 4;
-const ACCESS_REMOVE_FILE: u64 = 1 << 5;
-const ACCESS_MAKE_CHAR: u64 = 1 << 6;
-const ACCESS_MAKE_DIR: u64 = 1 << 7;
-const ACCESS_MAKE_REG: u64 = 1 << 8;
-const ACCESS_MAKE_SOCK: u64 = 1 << 9;
-const ACCESS_MAKE_FIFO: u64 = 1 << 10;
-const ACCESS_MAKE_BLOCK: u64 = 1 << 11;
-const ACCESS_MAKE_SYM: u64 = 1 << 12;
 const ACCESS_ALL_V1: u64 = (1 << 13) - 1;
 
 #[repr(C)]
@@ -324,13 +314,14 @@ fn denied_syscalls() -> Vec<libc::c_long> {
 }
 
 fn apply_seccomp() -> Result<(), SandboxError> {
-    let mut filter: Vec<libc::sock_filter> = Vec::new();
-    // Verify architecture is x86_64, otherwise kill the process.
-    filter.push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 4));
-    filter.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0));
-    filter.push(bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS));
-    // Load syscall number.
-    filter.push(bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 0));
+    // Verify architecture is x86_64, otherwise kill the process; then load
+    // the syscall number.
+    let mut filter: Vec<libc::sock_filter> = vec![
+        bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 4),
+        bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0),
+        bpf_stmt(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+        bpf_stmt(BPF_LD | BPF_W | BPF_ABS, 0),
+    ];
     for nr in denied_syscalls() {
         filter.push(bpf_jump(BPF_JMP | BPF_JEQ | BPF_K, nr as u32, 0, 1));
         filter.push(bpf_stmt(

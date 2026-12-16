@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use synapbench_core::redaction::PayloadRedactor;
+use synapbench_core::redaction::{PayloadRedactor, Redactor};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -122,6 +122,37 @@ pub fn guarded_export(
     Ok(bytes)
 }
 
+static LAST_PANIC: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Install a panic hook that redacts registered secrets before anything is
+/// written to stderr or captured as a diagnostic trace (SVC-04).
+pub fn install_redacting_panic_hook(redactor: Redactor) {
+    std::panic::set_hook(Box::new(move |info| {
+        let sanitized = redactor.redact_str(&info.to_string());
+        *LAST_PANIC.lock().expect("panic message lock") = Some(sanitized.clone());
+        eprintln!("panic: {sanitized}");
+    }));
+}
+
+pub fn last_sanitized_panic_message() -> Option<String> {
+    LAST_PANIC.lock().expect("panic message lock").clone()
+}
+
+/// Build a diagnostic bundle from labelled parts (auth header, prompt, tool
+/// output, environment, trace). Redaction runs first and the scanner gate
+/// rejects the bundle if any secret survives (SVC-04).
+pub fn build_diagnostic_bundle(
+    parts: &[(&str, &str)],
+    redactor: &dyn PayloadRedactor,
+    scanner: &SecretScanner,
+) -> Result<Vec<u8>, ScannerError> {
+    let mut map = serde_json::Map::new();
+    for (label, value) in parts {
+        map.insert((*label).to_string(), Value::String((*value).to_string()));
+    }
+    guarded_export(&Value::Object(map), redactor, scanner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,7 +201,7 @@ mod tests {
         let good_redactor = Redactor::new([SECRET]).unwrap();
         let ok = guarded_export(&payload, &good_redactor, &scanner).unwrap();
         assert!(!String::from_utf8_lossy(&ok).contains(SECRET));
-        assert!(scanner.scan_bytes(&ok) == false);
+        assert!(!scanner.scan_bytes(&ok));
     }
 
     #[test]

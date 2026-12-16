@@ -15,3 +15,4 @@
 | [0011](0011-runtime-dependency-budget.md) | Keep mandatory runtime dependencies confined to Rust, SQLite and the desktop toolkit |
 | [0012](0012-ui-resource-measurement.md) | Measure release UI resource use before claiming the desktop shell fits |
 | [0013](0013-third-party-reuse-boundaries.md) | Bound third-party reuse to licence-clear, runtime-fit components |
+| [0014](0014-wp02-vault-and-audit.md) | Use XChaCha20-Poly1305 with Argon2id and a hash-chained audit log for WP02 |

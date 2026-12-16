@@ -22,7 +22,6 @@ argon2 = "0.6"
 zeroize = { version = "1", features = ["derive"] }
 libc = "0.2"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-rustls-pemfile = "2"
 rcgen = "0.14"
 x509-parser = "0.18"
 
