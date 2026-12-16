@@ -1,6 +1,6 @@
 # WP01 — Foundation
 
-- Status: in progress — local acceptance checks and first remote CI run passed 2026-12-16; awaiting owner review
+- Status: complete — owner accepted the WP01 results on 2026-12-16 after local acceptance checks and remote CI run 49877647937 passed
 - Dependencies: WP00 (complete, accepted 2026-12-16); WP10 event schema starts alongside this package; WP12 mockups may start after WP00 per the [roadmap](../roadmap.md)
 - Reviewer: owner (Andre1Becker) for gate A; independent review for the event/migration contracts and CI gates before sign-off
 
@@ -81,6 +81,7 @@ Proposed 2026-12-16, pending owner acceptance before execution:
 - **Remote CI evidence (2026-12-16, first run):** GitHub Actions run [49877647937](https://github.com/Andre1Becker/SynapBench/actions/runs/49877647937) on commit `c13ba37` completed with conclusion `success`; jobs `commit-policy` and `checks` both `success` (fmt, clippy, tests, release build, migration/replay reproduction, live-call guard, cargo-deny, gitleaks).
 - **Budget/usage:** roughly 25 minutes wall-clock including environment setup, local tool download and remote CI wait; cost €0; within the ~6 agent-hour cap. Token usage is not exposed by this runtime and was not estimated.
 - **Risks / carry-forward:** owner review of WP01 results is still pending before closing the package; cursor-signing key currently lives in SQLite `metadata` (vault-backed key management is WP02); `synapbench-fixture` intentionally has no `--version`; OS sandbox/vault/remote boundary remain WP02 gates; UI stack/React validation remains WP12.
-- **Status:** WP01 remains **in progress** pending owner review of the results; no live accounts, credentials, spending or schedules are authorized.
+- **Status:** complete. Owner review accepted the WP01 results on 2026-12-16 (local gates, 23 tests, remote CI run 49877647937 on `c13ba37`); gate A foundation is closed.
+- **Owner decision (close-out):** the owner accepted the WP01 scope and budget on 2026-12-16, and accepted the recorded results as complete on 2026-12-16.
 
-Next: owner review of WP01 results and package close-out on acceptance; afterwards brief WP02 (policy and vault) and WP12 mockups in the agreed order.
+Next: WP02 (policy and vault) brief created from the template; implementation begins after owner acceptance of its scope and budget. WP12 mockups remain in the agreed order.

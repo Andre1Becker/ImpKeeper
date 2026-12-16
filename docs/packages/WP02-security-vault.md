@@ -1,7 +1,7 @@
 # WP02 — Policy, vault, broker and remote boundary
 
-- Status: planned — brief created 2026-12-16; awaiting owner acceptance of scope and budget before execution
-- Dependencies: WP00 (complete, accepted 2026-12-16); WP01 contracts/workspace (implementation, local gates and first run CI passed 2026-12-16; still in progress pending owner review — WP02 integrates only against the reviewed [foundation contracts](../contracts/foundation-contracts.md) and does not close WP01)
+- Status: in progress — scope and budget accepted by the owner 2026-12-16; implementation started
+- Dependencies: WP00 (complete, accepted 2026-12-16); WP01 (complete, accepted 2026-12-16; implementation relies on the reviewed [foundation contracts](../contracts/foundation-contracts.md))
 - Reviewer: owner (Andre1Becker) for gate B; independent review required for vault cryptography, sandbox enforcement and the remote boundary before any control is claimed as release-ready (Round 4 Q40/Q46, ADR 0010, WP15)
 
 ## Objective and non-goals
@@ -55,7 +55,7 @@ Mapped to the [work plan](../work-plan.md), [threat model](../discovery/1c-threa
 
 ## Budget
 
-Proposed 2026-12-16, pending owner acceptance before execution:
+Proposed 2026-12-16, accepted by the owner 2026-12-16 before execution:
 
 - Time: cap of about 10 agent-hours for the package (implementation, fixtures/tests, gates, documentation). If the cap is approached, report remaining acceptance tests as open rather than claiming package completion.
 - Cost: €0; no paid calls, no live provider accounts, no real credentials, no remote deployment.
