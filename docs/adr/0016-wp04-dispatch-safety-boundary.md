@@ -1,0 +1,13 @@
+# Gate WP04 tool dispatch on revalidated approval, credential grants and an injected-clock deadline
+
+Status: recorded in WP04 runtime-safety slice, 2026-12-16; independent review of the dispatch/data-flow boundary remains a WP04 close-out gate.
+
+WP04 keeps the read-only fixture but moves the security checks to dispatch time. A complete provider tool call is evaluated against WP02 policy with caller/target project and isolation flags, then an optional approval binding is revalidated against its exact scope hash, then an optional credential reference is resolved through the WP02 broker closure. Denials and waits export fixed labels only. The single tool job runs in a named thread with a start signal; the runtime checks cancellation and an absolute deadline from an injected clock at the start boundary, cancels the worker handle, wakes a blocked fixture worker through `ToolContext::wait_for_cancel`, and discards any bytes on timeout or cancellation.
+
+Trade-offs and consequences:
+
+- **In-process fixture worker:** cancellation is cooperative through `ToolContext`. A worker that never observes the token cannot be preemptively killed from inside the process. This keeps the slice deterministic and dependency-free, but process-isolated workers with fail-closed sandbox profiles, kill/cleanup deadlines and bounded results remain the later WP04 worker-boundary slice.
+- **Injected clock deadline:** the deadline is an absolute unix second compared through the same injected clock used for approval/expiry decisions; a deadline without a clock fails closed. Fixture tests advance a fixed clock deterministically instead of sleeping, so no wall-clock sleep drives timeout, approval or grant expiry tests.
+- **Broker behind a closure:** the runtime accepts only a closure returning allowed/denied/waiting and never sees secret bytes. This keeps the policy dispatch boundary independent of vault details, while the CLI fixture wiring proves the foreign-reference, revoked-grant and locked-vault behavior through the real WP02 broker.
+- **No automatic retry or fallback:** approval pending, locked-vault waiting, malformed provider responses, timeout and cancellation end the run with one fixed outcome; no continuation or second dispatch follows. Provider choice and quota reservations remain WP06, and durable reconciliation remains WP05.
+- **Approval consumed before credential wait:** approval revalidation follows the WP02 broker order and consumes a one-time approval before the locked-vault check. A later credential wait therefore does not restore consumed approval; callers needing retry must re-approve, which fails closed.

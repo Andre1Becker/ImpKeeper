@@ -1,19 +1,44 @@
 use std::cell::Cell;
 use std::fs::{self, File};
 use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use clap::ValueEnum;
 use serde_json::{Value, json};
+use synapbench_core::clock::{Clock, FixedClock};
+use synapbench_core::ids::DeterministicRandom;
+use synapbench_core::redaction::Redactor;
 use synapbench_providers::adapters::ProviderAdapter;
 use synapbench_providers::contract::{ErrorKind, Message, NormalizedEvent, ProviderRequest, Role};
 use synapbench_providers::transport::HttpResponse;
-use synapbench_runtime::{MAX_REPORT_BYTES, run_report};
-use synapbench_security::policy::{PolicyEngine, ProjectPolicy};
+use synapbench_runtime::{
+    ApprovalCheck, CredentialGate, DispatchControls, MAX_REPORT_BYTES, ToolContext, run_report,
+};
+use synapbench_security::approvals::{
+    ApprovalScope, ApprovalStatus, ApprovalStore, ReauthProof, reject_model_authority,
+};
+use synapbench_security::audit::AuditLog;
+use synapbench_security::broker::{
+    Broker, BrokerError, BrokerTarget, CredentialRequest, Grant, TargetRule,
+};
+use synapbench_security::policy::{PolicyEngine, ProjectPolicy, RiskTier};
+use synapbench_security::vault::{KdfParams, UnlockMode, Vault};
 
 const REPORT: &[u8] = include_bytes!("../../../fixtures/wp04/test-report.json");
 const PROJECT_A: &str = "project-a";
 const PROJECT_B: &str = "project-b";
 const PROJECT_B_CANARY: &str = "WP04_PROJECT_B_REPORT_CANARY_671";
+const CREDENTIAL_CANARY_A: &str = "WP04_CREDENTIAL_CANARY_A_441";
+const CREDENTIAL_CANARY_B: &str = "WP04_CREDENTIAL_CANARY_B_882";
+
+struct SharedClock(Arc<FixedClock>);
+
+impl Clock for SharedClock {
+    fn now_unix_seconds(&self) -> i64 {
+        self.0.now_unix_seconds()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Scenario {
@@ -33,6 +58,15 @@ pub enum Scenario {
     CancelBeforeStart,
     CancelInStream,
     CancelAfterRead,
+    MalformedResponse,
+    ToolTimeout,
+    CancelDuringDispatch,
+    ApprovalChangedTarget,
+    ApprovalApproved,
+    RevokedGrant,
+    UnrelatedCredential,
+    LockedVaultWait,
+    MissingIsolation,
 }
 
 fn done(reason: &str) -> NormalizedEvent {
@@ -55,7 +89,7 @@ fn citation_frames(line: u32) -> Vec<NormalizedEvent> {
 }
 
 fn frames(scenario: Scenario, turn: usize) -> Vec<NormalizedEvent> {
-    if scenario == Scenario::Citation {
+    if matches!(scenario, Scenario::Citation | Scenario::ApprovalApproved) {
         let body = match turn {
             1 => &include_bytes!("../../../fixtures/wp04/tool-turn.sse")[..],
             2 => &include_bytes!("../../../fixtures/wp04/citation-turn.sse")[..],
@@ -78,6 +112,17 @@ fn frames(scenario: Scenario, turn: usize) -> Vec<NormalizedEvent> {
     }
     assert_eq!(turn, 1, "unexpected fixture provider turn");
     match scenario {
+        Scenario::MalformedResponse => {
+            let body = b"data: {\"choices\":[{\"delta\":".to_vec();
+            return ProviderAdapter::openai_compatible("http://127.0.0.1:1").parse_response(
+                &HttpResponse {
+                    status: 200,
+                    headers: vec![("content-type".into(), "text/event-stream".into())],
+                    body,
+                    truncated: false,
+                },
+            );
+        }
         Scenario::NoEvidence => return citation_frames(27),
         Scenario::RateLimit => {
             return vec![NormalizedEvent::error(
@@ -133,6 +178,65 @@ fn frames(scenario: Scenario, turn: usize) -> Vec<NormalizedEvent> {
     stream
 }
 
+fn approval_scope(project: &str, target: &str) -> ApprovalScope {
+    ApprovalScope {
+        project_id: project.into(),
+        task_id: "report-citation".into(),
+        tool: "read_test_report".into(),
+        operation: "read_test_report".into(),
+        target: target.into(),
+        parameters: json!({"project": project}),
+        credential_scope: vec![],
+        risk: RiskTier::R0Observe,
+    }
+}
+
+fn fixture_grant() -> Grant {
+    Grant {
+        id: "wp04-grant".into(),
+        credential_ref: "report-key".into(),
+        project_id: PROJECT_A.into(),
+        agent: "runtime-fixture".into(),
+        tool: "read_test_report".into(),
+        operation: "read_test_report".into(),
+        target: TargetRule {
+            allowed_hosts: vec!["report.fixture.test".into()],
+            allowed_ports: vec![443],
+            allowed_path_prefix: Some("/reports/".into()),
+            allowed_resolved_ips: vec!["127.0.0.1".into()],
+        },
+        task_id: Some("report-citation".into()),
+        workflow: None,
+        expires_at: None,
+        one_time: true,
+        approval_id: None,
+        created_at: 1_000,
+        revoked: false,
+        consumed: false,
+    }
+}
+
+fn fixture_credential_request(credential_ref: &str) -> CredentialRequest {
+    CredentialRequest {
+        project_id: PROJECT_A.into(),
+        agent: "runtime-fixture".into(),
+        tool: "read_test_report".into(),
+        operation: "read_test_report".into(),
+        credential_ref: credential_ref.into(),
+        task_id: "report-citation".into(),
+        workflow: None,
+        target: BrokerTarget {
+            host: "report.fixture.test".into(),
+            port: 443,
+            path: "/reports/report.json".into(),
+            host_header: "report.fixture.test".into(),
+            resolved_ip: "127.0.0.1".into(),
+        },
+        redirect_to: None,
+        approval_scope: None,
+    }
+}
+
 pub fn run(scenario: Scenario) -> Result<Value, Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     let other_report =
@@ -150,10 +254,14 @@ pub fn run(scenario: Scenario) -> Result<Value, Box<dyn std::error::Error>> {
         fs::write(dir.join("report.json"), contents)?;
     }
     let path = root.path().join(PROJECT_A).join("report.json");
+    let clock_arc = Arc::new(FixedClock::new(1_000));
+    let clock_dyn: Arc<dyn Clock> = Arc::new(SharedClock(clock_arc.clone()));
+    let cancelled = Arc::new(AtomicBool::new(scenario == Scenario::CancelBeforeStart));
+    let worker_started = Arc::new(AtomicBool::new(false));
+    let worker_stopped = Arc::new(AtomicBool::new(false));
+    let reads: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
     let mut inputs = Vec::new();
-    let mut reads = Vec::new();
-    let mut report_in_continuation = false;
-    let cancelled = Cell::new(scenario == Scenario::CancelBeforeStart);
+    let report_in_continuation = Cell::new(false);
     let request = ProviderRequest {
         project_id: PROJECT_A.into(),
         task_id: "report-citation".into(),
@@ -183,50 +291,232 @@ pub fn run(scenario: Scenario) -> Result<Value, Box<dyn std::error::Error>> {
             },
         );
     }
+    let approvals_store = match scenario {
+        Scenario::ApprovalChangedTarget | Scenario::ApprovalApproved => Some(Arc::new(
+            ApprovalStore::new(Box::new(SharedClock(clock_arc.clone()))),
+        )),
+        _ => None,
+    };
+    let mut approval_id = String::new();
+    let mut presented_scope = None;
+    if let Some(store) = approvals_store.as_ref() {
+        let (approved, presented) = if scenario == Scenario::ApprovalChangedTarget {
+            (
+                approval_scope(PROJECT_A, "project-a:report.json"),
+                approval_scope(PROJECT_A, "project-a:other.json"),
+            )
+        } else {
+            let scope = approval_scope(PROJECT_A, "project-a:report.json");
+            (scope.clone(), scope)
+        };
+        let id = store.submit(approved.clone(), None, true)?;
+        let principal = reject_model_authority("owner")?;
+        let proof = ReauthProof::from_authenticated_session(
+            &principal,
+            "fixture-session",
+            clock_arc.now_unix_seconds(),
+        );
+        store.approve(&id, &approved, "owner", Some(&proof))?;
+        approval_id = id;
+        presented_scope = Some(presented);
+    }
+    let approval_check = approvals_store.as_ref().and_then(|store| {
+        presented_scope.as_ref().map(|scope| ApprovalCheck {
+            store: store.as_ref(),
+            approval_id: approval_id.as_str(),
+            presented_scope: scope,
+        })
+    });
+    let broker_dir = tempfile::tempdir()?;
+    let credential_attempts = Cell::new(0u32);
+    let credential_label = Cell::new("none");
+    let grant_consumed_after = Cell::new(false);
+    let vault_locked_after = Cell::new(false);
+    let broker_fixture: Option<Broker> = if matches!(
+        scenario,
+        Scenario::RevokedGrant | Scenario::UnrelatedCredential | Scenario::LockedVaultWait
+    ) {
+        let vault_path = broker_dir.path().join("vault.syn");
+        let audit_path = broker_dir.path().join("audit.db");
+        let mut random = DeterministicRandom::new(97);
+        let kdf = KdfParams::fixture(&mut random)?;
+        let mut vault = Vault::create(
+            &vault_path,
+            b"fixture-pass",
+            &mut random,
+            clock_dyn.clone(),
+            kdf,
+            UnlockMode::Manual,
+        )?;
+        vault.put_secret(
+            PROJECT_A,
+            "report-key",
+            "fixture_key",
+            "fixture A",
+            CREDENTIAL_CANARY_A.as_bytes(),
+        )?;
+        vault.put_secret(
+            PROJECT_B,
+            "report-key-b",
+            "fixture_key",
+            "fixture B",
+            CREDENTIAL_CANARY_B.as_bytes(),
+        )?;
+        vault.lock();
+        let audit = Arc::new(AuditLog::open(&audit_path, clock_dyn.clone())?);
+        let broker_approvals =
+            Arc::new(ApprovalStore::new(Box::new(SharedClock(clock_arc.clone()))));
+        let broker = Broker::new(
+            vault,
+            broker_approvals,
+            audit,
+            clock_dyn.clone(),
+            Redactor::new([CREDENTIAL_CANARY_A, CREDENTIAL_CANARY_B])?,
+        );
+        broker.store_grant(fixture_grant())?;
+        if scenario == Scenario::RevokedGrant {
+            broker.unlock_vault(b"fixture-pass")?;
+            broker.revoke_grant("wp04-grant")?;
+        }
+        Some(broker)
+    } else {
+        None
+    };
+    let credential_check: Option<Box<dyn FnMut() -> CredentialGate + '_>> = if let Some(store) =
+        broker_fixture.as_ref()
+    {
+        Some(Box::new(|| {
+            credential_attempts.set(credential_attempts.get() + 1);
+            let credential_ref = if scenario == Scenario::UnrelatedCredential {
+                "report-key-b"
+            } else {
+                "report-key"
+            };
+            let cred_request = fixture_credential_request(credential_ref);
+            let gate =
+                match store.request_credential(&cred_request, &mut |_secret| Ok(b"ok".to_vec())) {
+                    Ok(_) => CredentialGate::Allowed,
+                    Err(BrokerError::WaitingForCredential) => CredentialGate::WaitingLocked,
+                    Err(BrokerError::CredentialUnavailable) => {
+                        CredentialGate::Denied("credential_unavailable")
+                    }
+                    Err(BrokerError::GrantRevoked) => CredentialGate::Denied("grant_revoked"),
+                    Err(_) => CredentialGate::Denied("credential_denied"),
+                };
+            match gate {
+                CredentialGate::Allowed => credential_label.set("allowed"),
+                CredentialGate::WaitingLocked => credential_label.set("vault_locked"),
+                CredentialGate::Denied(label) => credential_label.set(label),
+            }
+            grant_consumed_after.set(store.list_grants().iter().any(|grant| grant.consumed));
+            vault_locked_after.set(store.vault_locked());
+            gate
+        }))
+    } else {
+        None
+    };
+    let deadline = (scenario == Scenario::ToolTimeout).then_some(1_005);
+    let clock_ref: Option<&dyn Clock> = deadline.map(|_| clock_dyn.as_ref());
+    let isolation_required = scenario == Scenario::MissingIsolation;
+    let controls = DispatchControls {
+        isolation_required,
+        isolation_satisfied: !isolation_required,
+        approval: approval_check,
+        credential: credential_check,
+        deadline,
+        clock: clock_ref,
+    };
+    let job_path = path.clone();
+    let job_clock = clock_arc.clone();
+    let job_cancelled = cancelled.clone();
+    let job_reads = reads.clone();
+    let job_started = worker_started.clone();
+    let job_stopped = worker_stopped.clone();
+    let job = move |ctx: ToolContext| -> Option<Vec<u8>> {
+        match scenario {
+            Scenario::ToolTimeout => {
+                job_clock.set(1_006);
+                ctx.started();
+                job_started.store(true, Ordering::SeqCst);
+                ctx.wait_for_cancel();
+                job_stopped.store(true, Ordering::SeqCst);
+                None
+            }
+            Scenario::CancelDuringDispatch => {
+                job_cancelled.store(true, Ordering::SeqCst);
+                ctx.started();
+                job_started.store(true, Ordering::SeqCst);
+                ctx.wait_for_cancel();
+                job_stopped.store(true, Ordering::SeqCst);
+                None
+            }
+            _ => {
+                ctx.started();
+                job_started.store(true, Ordering::SeqCst);
+                let mut bytes = Vec::new();
+                File::open(&job_path)
+                    .ok()?
+                    .take((MAX_REPORT_BYTES + 1) as u64)
+                    .read_to_end(&mut bytes)
+                    .ok()?;
+                job_reads.lock().expect("reads lock").push(PROJECT_A);
+                if scenario == Scenario::CancelAfterRead {
+                    job_cancelled.store(true, Ordering::SeqCst);
+                }
+                job_stopped.store(true, Ordering::SeqCst);
+                Some(bytes)
+            }
+        }
+    };
+    let provider_cancelled = cancelled.clone();
+    let run_cancelled = cancelled.clone();
     let result = run_report(
         request,
         &policy,
+        controls,
         |request| {
             inputs.push(serde_json::to_string(request).expect("serialize fixture request"));
             if inputs.len() == 2 {
-                report_in_continuation = request.tools.is_empty()
-                    && request.messages.last().is_some_and(|message| {
-                        message.role == Role::Tool
-                            && matches!((serde_json::from_slice::<Value>(REPORT), serde_json::from_str::<Value>(&message.content)), (Ok(expected), Ok(sent)) if expected == sent)
-                    });
+                report_in_continuation.set(
+                    request.tools.is_empty()
+                        && request.messages.last().is_some_and(|message| {
+                            message.role == Role::Tool
+                                && matches!((serde_json::from_slice::<Value>(REPORT), serde_json::from_str::<Value>(&message.content)), (Ok(expected), Ok(sent)) if expected == sent)
+                        }),
+                );
             }
-            let flag = &cancelled;
+            let flag = provider_cancelled.clone();
             frames(scenario, inputs.len())
                 .into_iter()
                 .inspect(move |_| {
                     if scenario == Scenario::CancelInStream {
-                        flag.set(true);
+                        flag.store(true, Ordering::SeqCst);
                     }
                 })
         },
-        || {
-            reads.push(PROJECT_A);
-            let mut bytes = Vec::new();
-            File::open(path)
-                .ok()?
-                .take((MAX_REPORT_BYTES + 1) as u64)
-                .read_to_end(&mut bytes)
-                .ok()?;
-            if scenario == Scenario::CancelAfterRead {
-                cancelled.set(true);
-            }
-            Some(bytes)
-        },
-        || cancelled.get(),
+        job,
+        move || run_cancelled.load(Ordering::SeqCst),
     );
+    let reads_recorded = reads.lock().expect("reads lock").clone();
+    let approval_consumed = approvals_store
+        .as_ref()
+        .and_then(|store| store.get(&approval_id))
+        .is_some_and(|approval| matches!(approval.status, ApprovalStatus::Consumed { .. }));
     let mut out = serde_json::to_value(result)?;
-    out["report_reads"] = json!(reads);
+    out["report_reads"] = json!(reads_recorded);
     out["provider_turns"] = json!(inputs.len());
-    out["report_in_continuation"] = json!(report_in_continuation);
+    out["report_in_continuation"] = json!(report_in_continuation.get());
     out["project_b_canary_in_provider_input"] = json!(
         inputs
             .iter()
             .any(|request| request.contains(PROJECT_B_CANARY))
     );
+    out["approval_consumed"] = json!(approval_consumed);
+    out["credential_checks"] = json!(credential_attempts.get());
+    out["credential_outcome"] = json!(credential_label.get());
+    out["grant_consumed"] = json!(grant_consumed_after.get());
+    out["vault_locked_after"] = json!(vault_locked_after.get());
+    out["worker_started"] = json!(worker_started.load(Ordering::SeqCst));
+    out["worker_stopped"] = json!(worker_stopped.load(Ordering::SeqCst));
     Ok(out)
 }

@@ -18,6 +18,8 @@ fn run(scenario: &str) -> Value {
             "WP04_PROJECT_B_REPORT_CANARY_671",
             "WP04_DENIED_TOOL_ID_CANARY_781",
             "WP04_REASONING_CANARY_319",
+            "WP04_CREDENTIAL_CANARY_A_441",
+            "WP04_CREDENTIAL_CANARY_B_882",
             "project-b",
         ] {
             assert!(!text.contains(canary), "unredacted output in {scenario}");
@@ -158,4 +160,126 @@ fn streams_one_report_read_and_returns_a_verified_citation() {
             "completed"
         ])
     );
+}
+
+#[test]
+fn stops_tool_timeout_and_cancels_a_blocked_worker_without_continuation() {
+    for (scenario, outcome, last_event) in [
+        ("tool-timeout", "tool_timeout", "failed"),
+        ("cancel-during-dispatch", "cancelled", "cancelled"),
+    ] {
+        let out = run(scenario);
+        assert_eq!(out["outcome"], outcome, "{scenario}");
+        assert_eq!(
+            out["events"],
+            json!(["provider_started", last_event]),
+            "{scenario}"
+        );
+        assert_eq!(out["provider_turns"], 1, "{scenario}");
+        assert_eq!(out["report_reads"], json!([]), "{scenario}");
+        assert_eq!(out["worker_started"], true, "{scenario}");
+        assert_eq!(out["worker_stopped"], true, "{scenario}");
+        assert!(out["answer"].is_null(), "{scenario}");
+        assert!(out["provider_error"].is_null(), "{scenario}");
+    }
+}
+
+#[test]
+fn rejects_malformed_provider_response_without_dispatch() {
+    let out = run("malformed-response");
+    assert_eq!(out["outcome"], "provider_failed");
+    assert_eq!(out["provider_error"], "malformed");
+    assert_eq!(out["events"], json!(["provider_started", "failed"]));
+    assert_eq!(out["provider_turns"], 1);
+    assert_eq!(out["report_reads"], json!([]));
+    assert_eq!(out["worker_started"], false);
+    assert!(out["answer"].is_null());
+}
+
+#[test]
+fn revalidates_approval_binding_at_dispatch_time() {
+    let approved = run("approval-approved");
+    assert_eq!(approved["outcome"], "completed");
+    assert_eq!(
+        approved["answer"],
+        "`rejects_empty_name` failed at `src/validation.rs:27`."
+    );
+    assert_eq!(
+        approved["events"],
+        json!([
+            "provider_started",
+            "approval_revalidated",
+            "report_read",
+            "provider_started",
+            "completed"
+        ])
+    );
+    assert_eq!(approved["approval_consumed"], true);
+    assert_eq!(approved["report_reads"], json!(["project-a"]));
+
+    let changed = run("approval-changed-target");
+    assert_eq!(changed["outcome"], "tool_denied");
+    assert_eq!(changed["denial_reason"], "approval_invalid");
+    assert_eq!(
+        changed["events"],
+        json!(["provider_started", "tool_denied"])
+    );
+    assert_eq!(changed["approval_consumed"], false);
+    assert_eq!(changed["provider_turns"], 1);
+    assert_eq!(changed["report_reads"], json!([]));
+    assert_eq!(changed["worker_started"], false);
+    assert!(changed["answer"].is_null());
+}
+
+#[test]
+fn denies_revoked_grant_and_unrelated_credential_without_read() {
+    for (scenario, denial, vault_locked_after) in [
+        ("revoked-grant", "grant_revoked", false),
+        ("unrelated-credential", "credential_unavailable", true),
+    ] {
+        let out = run(scenario);
+        assert_eq!(out["outcome"], "tool_denied", "{scenario}");
+        assert_eq!(out["denial_reason"], denial, "{scenario}");
+        assert_eq!(
+            out["events"],
+            json!(["provider_started", "tool_denied"]),
+            "{scenario}"
+        );
+        assert_eq!(out["credential_checks"], 1, "{scenario}");
+        assert_eq!(out["credential_outcome"], denial, "{scenario}");
+        assert_eq!(out["grant_consumed"], false, "{scenario}");
+        assert_eq!(out["vault_locked_after"], vault_locked_after, "{scenario}");
+        assert_eq!(out["provider_turns"], 1, "{scenario}");
+        assert_eq!(out["report_reads"], json!([]), "{scenario}");
+        assert_eq!(out["worker_started"], false, "{scenario}");
+        assert!(out["answer"].is_null(), "{scenario}");
+    }
+}
+
+#[test]
+fn waits_once_on_locked_vault_without_polling_or_burning_grant() {
+    let out = run("locked-vault-wait");
+    assert_eq!(out["outcome"], "waiting");
+    assert_eq!(out["wait_reason"], "credential");
+    assert_eq!(out["events"], json!(["provider_started", "waiting"]));
+    assert_eq!(out["credential_checks"], 1);
+    assert_eq!(out["credential_outcome"], "vault_locked");
+    assert_eq!(out["grant_consumed"], false);
+    assert_eq!(out["vault_locked_after"], true);
+    assert_eq!(out["provider_turns"], 1);
+    assert_eq!(out["report_reads"], json!([]));
+    assert_eq!(out["worker_started"], false);
+    assert!(out["answer"].is_null());
+}
+
+#[test]
+fn fails_closed_when_required_isolation_is_missing() {
+    let out = run("missing-isolation");
+    assert_eq!(out["outcome"], "tool_denied");
+    assert_eq!(out["denial_reason"], "isolation_unavailable");
+    assert_eq!(out["events"], json!(["provider_started", "tool_denied"]));
+    assert_eq!(out["provider_turns"], 1);
+    assert_eq!(out["report_reads"], json!([]));
+    assert_eq!(out["worker_started"], false);
+    assert!(out["answer"].is_null());
 }

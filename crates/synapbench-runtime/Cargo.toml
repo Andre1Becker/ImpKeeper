@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+synapbench-core = { path = "../synapbench-core", version = "0.1.0" }
 synapbench-providers = { path = "../synapbench-providers", version = "0.1.0" }
 synapbench-security = { path = "../synapbench-security", version = "0.1.0" }
 serde.workspace = true

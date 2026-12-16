@@ -17,3 +17,4 @@
 | [0013](0013-third-party-reuse-boundaries.md) | Bound third-party reuse to licence-clear, runtime-fit components |
 | [0014](0014-wp02-vault-and-audit.md) | Use XChaCha20-Poly1305 with Argon2id and a hash-chained audit log for WP02 |
 | [0015](0015-wp03-provider-contract.md) | Gate provider calls through fixture transports, persisted consent and advice-only decision routes |
+| [0016](0016-wp04-dispatch-safety-boundary.md) | Gate WP04 tool dispatch on revalidated approval, credential grants and an injected-clock deadline |

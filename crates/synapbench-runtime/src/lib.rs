@@ -1,10 +1,18 @@
 //! Bounded, read-only report runs over WP03 normalized provider events.
 //! No transport, filesystem path selection or credential access is granted here.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use synapbench_core::clock::Clock;
 use synapbench_providers::contract::{
     ErrorKind, Message, NormalizedEvent, ProviderRequest, Role, ToolSpec,
+};
+use synapbench_security::approvals::{
+    ApprovalError, ApprovalOutcome, ApprovalScope, ApprovalStore,
 };
 use synapbench_security::policy::{Decision, PolicyEngine, PolicyRequest, Profile, RiskTier};
 
@@ -24,6 +32,7 @@ pub enum Outcome {
     Cancelled,
     Waiting,
     ProviderFailed,
+    ToolTimeout,
 }
 
 #[derive(Debug, Serialize)]
@@ -37,6 +46,161 @@ pub struct RunResult {
     pub retry_after_s: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reset_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub denial_reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait_reason: Option<&'static str>,
+}
+
+/// Revalidation binding for an approval-bound tool dispatch.
+pub struct ApprovalCheck<'a> {
+    pub store: &'a ApprovalStore,
+    pub approval_id: &'a str,
+    pub presented_scope: &'a ApprovalScope,
+}
+
+/// Result of the runtime-held credential boundary. The runtime never reads a
+/// credential value; the fixture caller resolves references through WP02.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialGate {
+    Allowed,
+    Denied(&'static str),
+    WaitingLocked,
+}
+
+/// Dispatch-time controls. Isolation flags are fixture capabilities here; this
+/// slice proves fail-closed policy wiring, not a filesystem sandbox.
+#[derive(Default)]
+pub struct DispatchControls<'a> {
+    pub isolation_required: bool,
+    pub isolation_satisfied: bool,
+    pub approval: Option<ApprovalCheck<'a>>,
+    pub credential: Option<Box<dyn FnMut() -> CredentialGate + 'a>>,
+    /// Absolute unix-second deadline for the single tool dispatch.
+    pub deadline: Option<i64>,
+    pub clock: Option<&'a dyn Clock>,
+}
+
+struct CancelState {
+    cancelled: bool,
+}
+
+/// Worker-side handle for start notification and cooperative cancellation.
+/// A blocked fixture worker waits in `wait_for_cancel` and is woken when the
+/// runtime deadline expires or cancellation is observed at dispatch.
+#[derive(Clone)]
+pub struct ToolContext {
+    state: Arc<(Mutex<CancelState>, Condvar)>,
+    started_tx: mpsc::Sender<()>,
+    started: Arc<AtomicBool>,
+}
+
+impl ToolContext {
+    pub fn started(&self) {
+        if !self.started.swap(true, Ordering::SeqCst) {
+            let _ = self.started_tx.send(());
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.state.0.lock().expect("tool cancel lock").cancelled
+    }
+
+    pub fn wait_for_cancel(&self) {
+        let (lock, ready) = &*self.state;
+        let mut guard = lock.lock().expect("tool cancel lock");
+        while !guard.cancelled {
+            guard = ready.wait(guard).expect("tool cancel wait");
+        }
+    }
+}
+
+struct CancelHandle(Arc<(Mutex<CancelState>, Condvar)>);
+
+impl CancelHandle {
+    fn cancel(&self) {
+        let (lock, ready) = &*self.0;
+        lock.lock().expect("tool cancel lock").cancelled = true;
+        ready.notify_all();
+    }
+}
+
+enum ToolRun {
+    Ready(Vec<u8>),
+    Unavailable,
+    Cancelled,
+    TimedOut,
+}
+
+fn deadline_expired(deadline: Option<i64>, clock: Option<&dyn Clock>) -> bool {
+    match (deadline, clock) {
+        (Some(deadline), Some(clock)) => clock.now_unix_seconds() >= deadline,
+        (Some(_), None) => true, // fail closed when a deadline has no trusted clock
+        (None, _) => false,
+    }
+}
+
+fn execute_tool(
+    deadline: Option<i64>,
+    clock: Option<&dyn Clock>,
+    cancelled: &impl Fn() -> bool,
+    job: impl FnOnce(ToolContext) -> Option<Vec<u8>> + Send + 'static,
+) -> ToolRun {
+    if cancelled() {
+        return ToolRun::Cancelled;
+    }
+    if deadline_expired(deadline, clock) {
+        return ToolRun::TimedOut;
+    }
+    let state = Arc::new((Mutex::new(CancelState { cancelled: false }), Condvar::new()));
+    let handle = CancelHandle(Arc::clone(&state));
+    let (started_tx, started_rx) = mpsc::channel();
+    let (result_tx, result_rx) = mpsc::channel();
+    let ctx = ToolContext {
+        state: Arc::clone(&state),
+        started_tx,
+        started: Arc::new(AtomicBool::new(false)),
+    };
+    let spawned = std::thread::Builder::new()
+        .name("synapbench-tool".into())
+        .spawn(move || {
+            let outcome = catch_unwind(AssertUnwindSafe(|| job(ctx))).unwrap_or(None);
+            let _ = result_tx.send(outcome);
+        });
+    if spawned.is_err() {
+        return ToolRun::Unavailable;
+    }
+    if started_rx.recv().is_ok() {
+        if cancelled() {
+            handle.cancel();
+            let _ = result_rx.recv();
+            return ToolRun::Cancelled;
+        }
+        if deadline_expired(deadline, clock) {
+            handle.cancel();
+            let _ = result_rx.recv();
+            return ToolRun::TimedOut;
+        }
+    }
+    let outcome = result_rx.recv().ok().flatten();
+    if cancelled() {
+        return ToolRun::Cancelled;
+    }
+    match outcome {
+        Some(bytes) => ToolRun::Ready(bytes),
+        None => ToolRun::Unavailable,
+    }
+}
+
+fn policy_denial_reason(reason: &str) -> &'static str {
+    match reason {
+        "cross_project_denied" => "cross_project",
+        "isolation_unavailable" => "isolation_unavailable",
+        "budget_exhausted" => "budget_exhausted",
+        "denied_by_project_policy" => "project_policy_denied",
+        "observer_is_read_only" => "observer_read_only",
+        _ => "policy_denied",
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,7 +253,10 @@ struct TargetProject(String);
 
 #[derive(Debug)]
 enum Failure {
-    Runtime(Outcome),
+    Runtime {
+        outcome: Outcome,
+        reason: Option<&'static str>,
+    },
     Provider {
         kind: ErrorKind,
         retry_after_s: Option<u64>,
@@ -97,9 +264,28 @@ enum Failure {
     },
 }
 
+impl Failure {
+    fn deny(reason: &'static str) -> Self {
+        Self::Runtime {
+            outcome: Outcome::ToolDenied,
+            reason: Some(reason),
+        }
+    }
+
+    fn wait(reason: &'static str) -> Self {
+        Self::Runtime {
+            outcome: Outcome::Waiting,
+            reason: Some(reason),
+        }
+    }
+}
+
 impl From<Outcome> for Failure {
     fn from(outcome: Outcome) -> Self {
-        Self::Runtime(outcome)
+        Self::Runtime {
+            outcome,
+            reason: None,
+        }
     }
 }
 
@@ -171,14 +357,16 @@ fn receive(
     }
 }
 
-/// The trusted caller owns the route and binds `read_report` to an exact report
-/// before calling. The model never supplies a path or arguments to that reader.
-/// Cancellation is cooperative; this function cannot preempt a blocked adapter.
+/// The trusted caller owns the route and binds the single report reader to an
+/// exact report before calling. The model never supplies a path or arguments to
+/// that reader. Cancellation is cooperative via `ToolContext::wait_for_cancel`;
+/// process-isolated preemption belongs to the worker boundary slice.
 pub fn run_report<I: IntoIterator<Item = NormalizedEvent>>(
     mut request: ProviderRequest,
     policy: &PolicyEngine,
+    mut controls: DispatchControls<'_>,
     mut provider: impl FnMut(&ProviderRequest) -> I,
-    read_report: impl FnOnce() -> Option<Vec<u8>>,
+    job: impl FnOnce(ToolContext) -> Option<Vec<u8>> + Send + 'static,
     cancelled: impl Fn() -> bool,
 ) -> RunResult {
     let mut events = Vec::new();
@@ -208,18 +396,47 @@ pub fn run_report<I: IntoIterator<Item = NormalizedEvent>>(
             operation: TOOL.into(),
             caller_project: request.project_id.clone(),
             target_project,
-            isolation_required: false, // Only the trusted, bound fixture reader is available.
-            isolation_satisfied: false,
+            isolation_required: controls.isolation_required,
+            isolation_satisfied: controls.isolation_satisfied,
             budget_exhausted: false,
             untrusted_context: None,
         });
-        if !matches!(decision, Decision::Allow { .. }) {
-            return Err(Outcome::ToolDenied.into());
+        match decision {
+            Decision::Allow { .. } => {}
+            Decision::Deny { reason } => {
+                return Err(Failure::deny(policy_denial_reason(&reason)));
+            }
+            Decision::Ask { .. } => return Err(Failure::deny("approval_required")),
+        }
+        if let Some(check) = controls.approval.as_ref() {
+            match check
+                .store
+                .revalidate(check.approval_id, check.presented_scope)
+            {
+                Ok(ApprovalOutcome::Approved { .. }) => events.push("approval_revalidated"),
+                Ok(ApprovalOutcome::AwaitingDecision) => return Err(Failure::wait("approval")),
+                Err(ApprovalError::AlreadyConsumed) => {
+                    return Err(Failure::deny("approval_consumed"));
+                }
+                Err(_) => return Err(Failure::deny("approval_invalid")),
+            }
+        }
+        if let Some(check) = controls.credential.as_mut() {
+            match check() {
+                CredentialGate::Allowed => events.push("credential_allowed"),
+                CredentialGate::WaitingLocked => return Err(Failure::wait("credential")),
+                CredentialGate::Denied(reason) => return Err(Failure::deny(reason)),
+            }
         }
         if cancelled() {
             return Err(Outcome::Cancelled.into());
         }
-        let bytes = read_report().ok_or(Outcome::ReportUnavailable)?;
+        let bytes = match execute_tool(controls.deadline, controls.clock, &cancelled, job) {
+            ToolRun::Ready(bytes) => bytes,
+            ToolRun::Cancelled => return Err(Outcome::Cancelled.into()),
+            ToolRun::TimedOut => return Err(Outcome::ToolTimeout.into()),
+            ToolRun::Unavailable => return Err(Outcome::ReportUnavailable.into()),
+        };
         let report = Citation::parse(&bytes).ok_or(Outcome::ReportUnavailable)?;
         events.push("report_read");
         if cancelled() {
@@ -242,15 +459,28 @@ pub fn run_report<I: IntoIterator<Item = NormalizedEvent>>(
             report.test, report.file, report.line
         ))
     })();
-    let (outcome, answer, provider_error, terminal) = match work {
-        Ok(answer) => (Outcome::Completed, Some(answer), None, "completed"),
-        Err(Failure::Runtime(outcome)) => {
+    let (outcome, answer, provider_error, denial_reason, wait_reason, terminal) = match work {
+        Ok(answer) => (
+            Outcome::Completed,
+            Some(answer),
+            None,
+            None,
+            None,
+            "completed",
+        ),
+        Err(Failure::Runtime { outcome, reason }) => {
             let terminal = match outcome {
                 Outcome::ToolDenied => "tool_denied",
                 Outcome::Cancelled => "cancelled",
+                Outcome::Waiting => "waiting",
                 _ => "failed",
             };
-            (outcome, None, None, terminal)
+            let (denial, wait) = match outcome {
+                Outcome::ToolDenied => (reason, None),
+                Outcome::Waiting => (None, reason),
+                _ => (None, None),
+            };
+            (outcome, None, None, denial, wait, terminal)
         }
         Err(Failure::Provider {
             kind,
@@ -269,6 +499,8 @@ pub fn run_report<I: IntoIterator<Item = NormalizedEvent>>(
                 outcome,
                 None,
                 Some((kind, retry_after_s, reset_at)),
+                None,
+                None,
                 terminal,
             )
         }
@@ -285,5 +517,7 @@ pub fn run_report<I: IntoIterator<Item = NormalizedEvent>>(
         provider_error,
         retry_after_s,
         reset_at,
+        denial_reason,
+        wait_reason,
     }
 }
