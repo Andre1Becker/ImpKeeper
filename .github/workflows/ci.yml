@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  commit-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check DCO and Conventional Commits
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            scripts/check-commits.sh "origin/${{ github.base_ref }}..HEAD"
+          else
+            before="${{ github.event.before }}"
+            if [ "$before" = "0000000000000000000000000000000000000000" ]; then
+              scripts/check-commits.sh "HEAD~1..HEAD"
+            else
+              scripts/check-commits.sh "$before..${{ github.event.after }}"
+            fi
+          fi
+
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Tests
+        run: cargo test --workspace --all-targets --locked
+      - name: Build (release)
+        run: cargo build --workspace --release --locked
+      - name: Reproduce migration and event replay
+        run: |
+          cargo run --locked -p synapbench-cli -- migrate --db target/ci-foundation.sqlite
+          cargo run --locked -p synapbench-fixture -- demo --db target/ci-demo.sqlite
+      - name: Default CI rejects live provider calls
+        run: |
+          unset SYNAPBENCH_ALLOW_LIVE_CALLS SYNAPBENCH_COST_CEILING_EUR
+          cargo run --locked -p synapbench-cli -- assert-live-calls-disabled
+      - name: License and advisory check
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+          arguments: --all-features
+      - name: Secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml

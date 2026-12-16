@@ -1,0 +1,181 @@
+use std::process::{Command, Output};
+
+use serde_json::Value;
+use synapbench_core::clock::FixedClock;
+use synapbench_core::event::{EventType, NewEvent};
+use synapbench_core::ids::DeterministicRandom;
+use synapbench_core::redaction::Redactor;
+use synapbench_core::task::TaskStatus;
+use synapbench_storage::{Database, ReplayOutcome, Transition};
+
+const NOW: i64 = 1_767_225_600;
+
+fn cli() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_synapbench"))
+}
+
+fn run(args: &[&str]) -> Output {
+    cli().args(args).output().expect("run cli")
+}
+
+fn json_stdout(output: &Output) -> Value {
+    assert!(
+        output.status.success(),
+        "cli failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("json stdout")
+}
+
+#[test]
+fn migrate_and_replay_round_trip_through_cli() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("cli.sqlite");
+    let db_arg = db_path.to_str().expect("path");
+
+    let out = run(&["migrate", "--db", db_arg]);
+    let value = json_stdout(&out);
+    assert_eq!(value["schema_version"], 1);
+    assert_eq!(value["applied"].as_array().expect("applied").len(), 1);
+
+    let out = run(&["migrate", "--db", db_arg]);
+    let value = json_stdout(&out);
+    assert_eq!(value["applied"].as_array().expect("applied").len(), 0);
+
+    // Seed deterministic events through the library, then replay via CLI.
+    let clock = FixedClock::new(NOW);
+    let mut random = DeterministicRandom::new(21);
+    let redactor = Redactor::empty();
+    let mut db = Database::open_migrated(&db_path, &clock, &mut random).expect("open");
+    let first = db
+        .create_task("project-a", "task-1", &clock, &redactor)
+        .expect("create");
+    db.transition_task(
+        &Transition {
+            project_id: "project-a",
+            task_id: "task-1",
+            expected_version: 1,
+            new_status: TaskStatus::Running,
+            wait_reason: None,
+            step: Some(1),
+            events: vec![NewEvent::new(
+                EventType::TaskStatusChanged,
+                serde_json::json!({"note": "second"}),
+            )],
+        },
+        &clock,
+        &redactor,
+    )
+    .expect("transition");
+    db.save_checkpoint(
+        "project-a",
+        "task-1",
+        1,
+        &serde_json::json!({"progress": 1}),
+        &clock,
+        &redactor,
+    )
+    .expect("checkpoint");
+    let secret = db.cursor_secret().expect("secret");
+    let cursor = synapbench_core::cursor::encode_cursor(&secret, "project-a", "task-1", first.seq)
+        .expect("cursor");
+
+    let out = run(&[
+        "replay",
+        "--db",
+        db_arg,
+        "--project",
+        "project-a",
+        "--task",
+        "task-1",
+        "--cursor",
+        &cursor,
+    ]);
+    let value = json_stdout(&out);
+    let events = value["events"].as_array().expect("events array");
+    assert_eq!(events.len(), 2);
+    let seqs: Vec<i64> = events
+        .iter()
+        .map(|event| event["seq"].as_i64().expect("seq"))
+        .collect();
+    assert!(seqs.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(value["next_cursor"].is_string());
+
+    // Replay from the returned cursor yields no duplicate display.
+    let next_cursor = value["next_cursor"].as_str().expect("cursor string");
+    let out = run(&[
+        "replay",
+        "--db",
+        db_arg,
+        "--project",
+        "project-a",
+        "--task",
+        "task-1",
+        "--cursor",
+        next_cursor,
+    ]);
+    let value = json_stdout(&out);
+    assert_eq!(value["events"].as_array().expect("events").len(), 0);
+
+    // Full replay without a cursor and verify raw SQLite state matches replay.
+    let out = run(&[
+        "replay",
+        "--db",
+        db_arg,
+        "--project",
+        "project-a",
+        "--task",
+        "task-1",
+    ]);
+    let value = json_stdout(&out);
+    let all_events = value["events"].as_array().expect("events");
+    assert_eq!(all_events.len(), 3);
+    let last_state_version = all_events
+        .last()
+        .expect("last")
+        .get("state_version")
+        .and_then(Value::as_u64)
+        .expect("state_version");
+    let task = match db.replay("project-a", "task-1", None).expect("replay") {
+        ReplayOutcome::Events(page) => page,
+        ReplayOutcome::ResyncRequired { .. } => panic!("unexpected resync"),
+    };
+    assert_eq!(task.events.len(), all_events.len());
+    assert_eq!(
+        db.get_task("project-a", "task-1").expect("task").version,
+        last_state_version as u32
+    );
+}
+
+#[test]
+fn default_environment_rejects_live_provider_calls() {
+    let out = cli()
+        .arg("assert-live-calls-disabled")
+        .env_remove("SYNAPBENCH_ALLOW_LIVE_CALLS")
+        .env_remove("SYNAPBENCH_COST_CEILING_EUR")
+        .output()
+        .expect("run guard");
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("live calls disabled"));
+
+    // Explicitly enabling live calls without a ceiling still fails closed.
+    let out = cli()
+        .arg("assert-live-calls-disabled")
+        .env("SYNAPBENCH_ALLOW_LIVE_CALLS", "1")
+        .env_remove("SYNAPBENCH_COST_CEILING_EUR")
+        .output()
+        .expect("run guard");
+    assert!(out.status.success(), "missing ceiling must stay denied");
+
+    // A fully authorized environment is rejected by the default-CI guard.
+    let out = cli()
+        .arg("assert-live-calls-disabled")
+        .env("SYNAPBENCH_ALLOW_LIVE_CALLS", "1")
+        .env("SYNAPBENCH_COST_CEILING_EUR", "5")
+        .output()
+        .expect("run guard");
+    assert!(
+        !out.status.success(),
+        "authorized live calls must fail CI guard"
+    );
+}

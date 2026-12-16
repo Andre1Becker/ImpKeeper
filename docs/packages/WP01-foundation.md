@@ -1,6 +1,6 @@
 # WP01 — Foundation
 
-- Status: planned — brief created 2026-12-16, awaiting owner acceptance of scope and budget before work starts
+- Status: in progress — owner accepted scope and budget on 2026-12-16; local acceptance checks passed 2026-12-16, awaiting owner review and first CI run after push
 - Dependencies: WP00 (complete, accepted 2026-12-16); WP10 event schema starts alongside this package; WP12 mockups may start after WP00 per the [roadmap](../roadmap.md)
 - Reviewer: owner (Andre1Becker) for gate A; independent review for the event/migration contracts and CI gates before sign-off
 
@@ -61,4 +61,25 @@ Proposed 2026-12-16, pending owner acceptance before execution:
 
 ## Result
 
-Not started. Brief created 2026-12-16 from the [template](README.md); status remains planned until the owner accepts the scope and budget. No implementation, live accounts, credentials, spending or schedules are authorized by this brief alone.
+### 2026-12-16 — implementation and local acceptance checks complete (awaiting owner review / first CI run)
+
+- **Owner decision:** accepted the WP01 scope and proposed budget (~6 agent-hours, €0, local-only, no live accounts/credentials/calls) on 2026-12-16 and authorized implementation.
+- **Changes:** created the Rust workspace (`crates/synapbench-core`, `crates/synapbench-storage`, `crates/synapbench-cli`, `crates/synapbench-fixture`), pinned toolchain (`rust-toolchain.toml`, Rust 1.98.1), SQLite migration `migrations/0001_foundation.sql` with FTS5, versioned public contracts in [docs/contracts/foundation-contracts.md](../contracts/foundation-contracts.md), CI workflow `.github/workflows/ci.yml`, `deny.toml` (Q184 licence allowlist), `.gitleaks.toml` (narrow synthetic-canary allowlist), `scripts/check-commits.sh`, CLI `migrate`/`replay`/`assert-live-calls-disabled` and synthetic fixture binary `demo`/`crash-after-effect`/`recover`.
+- **Implemented contracts:** atomic state+event transaction with optimistic version check (ADR 0002), signed HMAC-SHA256 replay cursors bound to project/task with tampered/cross-project/cross-task/future rejection and retention-floor resync, FTS5 project-scoped search, redaction before persistence with fail-closed transaction rollback, journal states with recovery (read-back applied → reconciled without dispatch; not-applied → retry under same key; unavailable/ambiguous → `uncertain`/`reconciling` with zero retries), injected clock/IDs/randomness, live-call guard.
+- **TypeScript workspace:** deferred to WP12 because no real TypeScript package exists yet (Round 2 Q14 no empty scaffolding); recorded in the contracts document.
+- **Tests actually run (`cargo test --workspace --all-targets --locked`): 23 passed, 0 failed** — 10 core unit tests (cursor, redaction, live guard, deterministic IDs/clock including Europe/Berlin DST transitions), 1 docs-link test (all relative Markdown links resolve), 7 storage integration tests (migration/FTS5, atomic commit/rollback, replay/cursors, secret-canary scan of DB/WAL/exports, journal recovery, withheld read-back, not-applied retry), 2 CLI tests (migrate/replay round-trip, default live-call guard), 3 fixture tests (demo, crash-after-effect recovery, withheld read-back).
+- **Other gates actually run:**
+  - `cargo fmt --all -- --check`: pass; `cargo clippy --workspace --all-targets --all-features -- -D warnings`: pass.
+  - `cargo build --workspace --release --locked`: pass; release binary sizes measured at 3,526,768 bytes (`synapbench`) and 3,653,656 bytes (`synapbench-fixture`) — build evidence only, not product footprint claims.
+  - `cargo deny check`: advisories ok, bans ok, licenses ok, sources ok.
+  - Gitleaks 8.30.1 with `.gitleaks.toml`: 12 commits scanned, no leaks found.
+  - Reproducible migration/replay (scratch DB paths): fresh `synapbench migrate` → `{"applied":[{"name":"0001_foundation","version":1}],"schema_version":1}`; repeat → `{"applied":[],"schema_version":1}`; `synapbench-fixture demo` → `result: ok`, 4 events, `replay_after_cursor: 0`, `fts_hits: 1`, task `completed`.
+  - Crash/recovery: `crash-after-effect` exit 86 after remote effect; `recover --readback authoritative` → `confirmed_from_read_back`, journal `reconciled`, `applied_count: 1`, `total_effects: 1`; repeat → `skipped_final`, `applied_count: 1` (no duplicate effect, no second dispatch).
+  - Live-call guard: default environment prints `live calls disabled`; fully authorized test environment makes `assert-live-calls-disabled` exit 1 as required.
+  - Negative gate checks (temporary files, then cleaned up): failing lint exit 101; failing test exit 101; licence violation (temporary MIT-only allowlist) exit 4; seeded AWS-like key in `config.py` caught by Gitleaks exit 1. Commit policy: current commit passes; temp repo with non-Conventional subject and missing DCO exits 1; valid Conventional + DCO commit passes.
+- **Evidence class:** local workspace/fixture/tool output only. The GitHub Actions workflow has not executed remotely yet (branch not pushed); default CI makes no live provider calls, and no live provider/account/credential/spend was used. The DST test uses `jiff` with the host zoneinfo database; `chrono`/`chrono-tz` were removed after `cargo-deny` flagged them unmaintained (RUSTSEC-2026-0543/0555).
+- **Budget/usage:** roughly 20 minutes wall-clock including environment setup and local tool download; cost €0; within the ~6 agent-hour cap. Token usage is not exposed by this runtime and was not estimated.
+- **Risks / carry-forward:** remote CI execution still needs the push and first run; cursor-signing key currently lives in SQLite `metadata` (vault-backed key management is WP02); `synapbench-fixture` intentionally has no `--version`; OS sandbox/vault/remote boundary remain WP02 gates; UI stack/React validation remains WP12.
+- **Status:** WP01 remains **in progress** pending owner review of the results and the first remote CI run; no live accounts, credentials, spending or schedules are authorized.
+
+Next: push the branch and observe the first CI run, then owner review of WP01 results; afterwards brief WP02 (policy and vault) and WP12 mockups in the agreed order.

@@ -1,0 +1,1193 @@
+use std::path::Path;
+use std::str::FromStr;
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use synapbench_core::EVENT_SCHEMA_VERSION;
+use synapbench_core::clock::Clock;
+use synapbench_core::cursor::{decode_cursor, encode_cursor, verify_binding};
+use synapbench_core::event::{EventEnvelope, EventType, NewEvent};
+use synapbench_core::ids::RandomSource;
+use synapbench_core::redaction::PayloadRedactor;
+use synapbench_core::task::TaskStatus;
+
+use crate::error::StorageError;
+use crate::migrations::{self, AppliedMigration};
+use crate::receiver::{EffectReceiver, ReadBack};
+
+type TaskRow = (String, String, String, i64, i64, Option<String>, i64);
+type JournalRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    i64,
+);
+
+/// Input for persisting an effect intent before dispatch.
+#[derive(Debug, Clone, Copy)]
+pub struct NewEffect<'a> {
+    pub project_id: &'a str,
+    pub task_id: &'a str,
+    pub idem_key: &'a str,
+    pub effect_id: &'a str,
+    pub payload: &'a Value,
+}
+
+/// Runtime database handle. `open` configures SQLite; `migrate` applies
+/// versioned migrations explicitly; `open_migrated` does both and loads or
+/// creates the cursor-signing key.
+pub struct Database {
+    conn: Connection,
+    cursor_secret: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Task {
+    pub task_id: String,
+    pub project_id: String,
+    pub status: TaskStatus,
+    pub step: i64,
+    pub version: u32,
+    pub wait_reason: Option<String>,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Transition<'a> {
+    pub project_id: &'a str,
+    pub task_id: &'a str,
+    pub expected_version: u32,
+    pub new_status: TaskStatus,
+    pub wait_reason: Option<&'a str>,
+    pub step: Option<i64>,
+    pub events: Vec<NewEvent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checkpoint {
+    pub task_id: String,
+    pub project_id: String,
+    pub step: i64,
+    pub state: Value,
+    pub event_seq: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JournalState {
+    Prepared,
+    Dispatched,
+    Confirmed,
+    Rejected,
+    Uncertain,
+    Reconciled,
+    Compensated,
+}
+
+impl JournalState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Prepared => "prepared",
+            Self::Dispatched => "dispatched",
+            Self::Confirmed => "confirmed",
+            Self::Rejected => "rejected",
+            Self::Uncertain => "uncertain",
+            Self::Reconciled => "reconciled",
+            Self::Compensated => "compensated",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalEntry {
+    pub idem_key: String,
+    pub task_id: String,
+    pub project_id: String,
+    pub effect_id: String,
+    pub state: JournalState,
+    pub payload: Value,
+    pub receipt: Option<Value>,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReplayPage {
+    pub events: Vec<EventEnvelope>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplayOutcome {
+    Events(ReplayPage),
+    ResyncRequired { cursor_seq: i64, min_seq: i64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum RecoveryOutcome {
+    ConfirmedFromReadBack { idem_key: String },
+    RetriedConfirmed { idem_key: String },
+    MarkedUncertain { idem_key: String, reason: String },
+    SkippedPrepared { idem_key: String },
+    SkippedUncertain { idem_key: String },
+    SkippedFinal { idem_key: String },
+}
+
+impl Database {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, StorageError> {
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        Ok(Self {
+            conn,
+            cursor_secret: None,
+        })
+    }
+
+    pub fn migrate(&mut self, clock: &dyn Clock) -> Result<Vec<AppliedMigration>, StorageError> {
+        migrations::apply(&mut self.conn, clock)
+    }
+
+    pub fn open_migrated(
+        path: impl AsRef<Path>,
+        clock: &dyn Clock,
+        random: &mut dyn RandomSource,
+    ) -> Result<Self, StorageError> {
+        let mut db = Self::open(path)?;
+        db.migrate(clock)?;
+        db.load_or_create_cursor_secret(random)?;
+        Ok(db)
+    }
+
+    pub fn schema_version(&self) -> Result<i64, StorageError> {
+        migrations::current_version(&self.conn)
+    }
+
+    pub fn cursor_secret(&self) -> Result<Vec<u8>, StorageError> {
+        self.cursor_secret
+            .clone()
+            .ok_or(StorageError::MissingCursorSecret)
+    }
+
+    fn load_or_create_cursor_secret(
+        &mut self,
+        random: &mut dyn RandomSource,
+    ) -> Result<(), StorageError> {
+        let existing: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM metadata WHERE key = 'cursor_secret_hex'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let secret = match existing {
+            Some(hex) => hex_decode(&hex)?,
+            None => {
+                let mut bytes = [0u8; 32];
+                random.fill(&mut bytes)?;
+                let encoded = hex_encode(&bytes);
+                self.conn.execute(
+                    "INSERT INTO metadata (key, value) VALUES ('cursor_secret_hex', ?1)",
+                    params![encoded],
+                )?;
+                bytes.to_vec()
+            }
+        };
+        self.cursor_secret = Some(secret);
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Tasks and atomic state + event transitions
+    // ------------------------------------------------------------------
+
+    pub fn create_task(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<EventEnvelope, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM tasks WHERE task_id = ?1",
+                params![task_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_some() {
+            return Err(StorageError::TaskAlreadyExists {
+                task_id: task_id.to_string(),
+            });
+        }
+        let now = clock.now_unix_seconds();
+        tx.execute(
+            "INSERT INTO tasks
+                (task_id, project_id, status, step, version, wait_reason, updated_at)
+             VALUES (?1, ?2, ?3, 0, 1, NULL, ?4)",
+            params![task_id, project_id, TaskStatus::Queued.as_str(), now],
+        )?;
+        let payload = json!({"project_id": project_id, "task_id": task_id});
+        let event = insert_event_tx(
+            &tx,
+            project_id,
+            task_id,
+            EventType::TaskCreated,
+            payload,
+            1,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        Ok(event)
+    }
+
+    pub fn get_task(&self, project_id: &str, task_id: &str) -> Result<Task, StorageError> {
+        load_task(&self.conn, project_id, task_id)
+    }
+
+    pub fn transition_task(
+        &mut self,
+        transition: &Transition<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Vec<EventEnvelope>, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = load_task(&tx, transition.project_id, transition.task_id)?;
+        if task.version != transition.expected_version {
+            return Err(StorageError::VersionConflict {
+                task_id: task.task_id.clone(),
+                expected: transition.expected_version,
+                found: task.version,
+            });
+        }
+        let new_version = task.version + 1;
+        let now = clock.now_unix_seconds();
+        let step = transition.step.unwrap_or(task.step);
+        tx.execute(
+            "UPDATE tasks
+             SET status = ?1, wait_reason = ?2, step = ?3, version = ?4, updated_at = ?5
+             WHERE task_id = ?6",
+            params![
+                transition.new_status.as_str(),
+                transition.wait_reason,
+                step,
+                i64::from(new_version),
+                now,
+                transition.task_id
+            ],
+        )?;
+        let mut events = Vec::with_capacity(transition.events.len());
+        for new_event in &transition.events {
+            events.push(insert_event_tx(
+                &tx,
+                transition.project_id,
+                transition.task_id,
+                new_event.event_type,
+                new_event.payload.clone(),
+                new_version,
+                now,
+                redactor,
+            )?);
+        }
+        tx.commit()?;
+        Ok(events)
+    }
+
+    pub fn save_checkpoint(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        step: i64,
+        state: &Value,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<(Checkpoint, EventEnvelope), StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = load_task(&tx, project_id, task_id)?;
+        let new_version = task.version + 1;
+        let now = clock.now_unix_seconds();
+        let redacted_state = redactor.redact(state)?;
+        let state_json = serde_json::to_string(&redacted_state)?;
+        tx.execute(
+            "UPDATE tasks
+             SET step = ?1, version = ?2, updated_at = ?3
+             WHERE task_id = ?4",
+            params![step, i64::from(new_version), now, task_id],
+        )?;
+        let event = insert_event_tx(
+            &tx,
+            project_id,
+            task_id,
+            EventType::CheckpointSaved,
+            json!({"step": step}),
+            new_version,
+            now,
+            redactor,
+        )?;
+        tx.execute(
+            "INSERT INTO checkpoints
+                (task_id, project_id, step, state_json, event_seq, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(task_id) DO UPDATE SET
+                project_id = excluded.project_id,
+                step = excluded.step,
+                state_json = excluded.state_json,
+                event_seq = excluded.event_seq,
+                updated_at = excluded.updated_at",
+            params![task_id, project_id, step, state_json, event.seq, now],
+        )?;
+        tx.commit()?;
+        let checkpoint = Checkpoint {
+            task_id: task_id.to_string(),
+            project_id: project_id.to_string(),
+            step,
+            state: redacted_state,
+            event_seq: event.seq,
+            updated_at: now,
+        };
+        Ok((checkpoint, event))
+    }
+
+    // ------------------------------------------------------------------
+    // Replay, retention and FTS5 search
+    // ------------------------------------------------------------------
+
+    pub fn replay(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        cursor: Option<&str>,
+    ) -> Result<ReplayOutcome, StorageError> {
+        let secret = self
+            .cursor_secret
+            .as_deref()
+            .ok_or(StorageError::MissingCursorSecret)?;
+        let cursor_seq = match cursor {
+            None => 0,
+            Some(raw) => {
+                let claims = decode_cursor(secret, raw)?;
+                verify_binding(&claims, project_id, task_id)?;
+                claims.seq
+            }
+        };
+        // Verify project/task ownership before serving any events.
+        let _task = load_task(&self.conn, project_id, task_id)?;
+
+        let max_seq: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0)
+             FROM events WHERE project_id = ?1 AND task_id = ?2",
+            params![project_id, task_id],
+            |row| row.get(0),
+        )?;
+        if cursor_seq > max_seq {
+            return Err(StorageError::FutureCursor {
+                cursor_seq,
+                max_seq,
+            });
+        }
+
+        let floor: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT min_seq FROM retention_floor
+                 WHERE project_id = ?1 AND task_id = ?2",
+                params![project_id, task_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(min_seq) = floor
+            && cursor_seq < min_seq.saturating_sub(1)
+        {
+            return Ok(ReplayOutcome::ResyncRequired {
+                cursor_seq,
+                min_seq,
+            });
+        }
+
+        let events = select_events_after(&self.conn, project_id, task_id, cursor_seq)?;
+        let next_cursor = match events.last() {
+            Some(last) => Some(encode_cursor(secret, project_id, task_id, last.seq)?),
+            None => cursor.map(str::to_string),
+        };
+        Ok(ReplayOutcome::Events(ReplayPage {
+            events,
+            next_cursor,
+        }))
+    }
+
+    /// Deletes task events before `min_seq` together with their FTS rows and
+    /// records the retention floor so older cursors return explicit resync.
+    pub fn prune_events_before(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        min_seq: i64,
+    ) -> Result<usize, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let _task = load_task(&tx, project_id, task_id)?;
+        tx.execute(
+            "DELETE FROM events_fts WHERE rowid IN (
+                SELECT seq FROM events
+                WHERE project_id = ?1 AND task_id = ?2 AND seq < ?3
+             )",
+            params![project_id, task_id, min_seq],
+        )?;
+        let deleted = tx.execute(
+            "DELETE FROM events
+             WHERE project_id = ?1 AND task_id = ?2 AND seq < ?3",
+            params![project_id, task_id, min_seq],
+        )?;
+        tx.execute(
+            "INSERT INTO retention_floor (project_id, task_id, min_seq)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(project_id, task_id) DO UPDATE SET
+                min_seq = MAX(min_seq, excluded.min_seq)",
+            params![project_id, task_id, min_seq],
+        )?;
+        tx.commit()?;
+        Ok(deleted)
+    }
+
+    pub fn search_events(
+        &self,
+        project_id: &str,
+        query: &str,
+    ) -> Result<Vec<EventEnvelope>, StorageError> {
+        // Escape the caller-supplied text as a single FTS5 phrase so hyphens and
+        // operators in identifiers cannot produce query syntax errors.
+        let escaped = query.replace('"', "\"\"");
+        let fts_query = format!("\"{escaped}\"");
+        let mut stmt = self.conn.prepare(
+            "SELECT e.seq, e.project_id, e.task_id, e.type, e.payload_json,
+                    e.state_version, e.created_at, e.schema_version
+             FROM events_fts
+             JOIN events e ON e.seq = events_fts.rowid
+             WHERE events_fts MATCH ?1 AND e.project_id = ?2
+             ORDER BY e.seq",
+        )?;
+        let rows = stmt.query_map(params![fts_query, project_id], map_event_row)?;
+        let events = rows.collect::<Result<Vec<_>, _>>()?;
+        Ok(events)
+    }
+
+    // ------------------------------------------------------------------
+    // Effect journal and reconciliation
+    // ------------------------------------------------------------------
+
+    pub fn get_journal(&self, idem_key: &str) -> Result<JournalEntry, StorageError> {
+        load_journal(&self.conn, idem_key)?.ok_or_else(|| StorageError::JournalNotFound {
+            idem_key: idem_key.to_string(),
+        })
+    }
+
+    pub fn prepare_effect(
+        &mut self,
+        effect: &NewEffect<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<JournalEntry, StorageError> {
+        let NewEffect {
+            project_id,
+            task_id,
+            idem_key,
+            effect_id,
+            payload,
+        } = *effect;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = load_task(&tx, project_id, task_id)?;
+        if let Some(existing) = load_journal(&tx, idem_key)? {
+            if existing.project_id == project_id
+                && existing.task_id == task_id
+                && existing.effect_id == effect_id
+            {
+                tx.commit()?;
+                return Ok(existing);
+            }
+            return Err(StorageError::JournalConflict {
+                idem_key: idem_key.to_string(),
+            });
+        }
+        let redacted_payload = redactor.redact(payload)?;
+        let payload_json = serde_json::to_string(&redacted_payload)?;
+        let now = clock.now_unix_seconds();
+        tx.execute(
+            "INSERT INTO journal
+                (idem_key, task_id, project_id, effect_id, state, payload_json,
+                 receipt_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 'prepared', ?5, NULL, ?6)",
+            params![idem_key, task_id, project_id, effect_id, payload_json, now],
+        )?;
+        insert_event_tx(
+            &tx,
+            project_id,
+            task_id,
+            EventType::EffectPrepared,
+            json!({"idem_key": idem_key, "effect_id": effect_id}),
+            task.version,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        Ok(JournalEntry {
+            idem_key: idem_key.to_string(),
+            task_id: task_id.to_string(),
+            project_id: project_id.to_string(),
+            effect_id: effect_id.to_string(),
+            state: JournalState::Prepared,
+            payload: redacted_payload,
+            receipt: None,
+            updated_at: now,
+        })
+    }
+
+    pub fn mark_dispatched(
+        &mut self,
+        idem_key: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<JournalEntry, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut entry =
+            load_journal(&tx, idem_key)?.ok_or_else(|| StorageError::JournalNotFound {
+                idem_key: idem_key.to_string(),
+            })?;
+        if entry.state == JournalState::Dispatched {
+            tx.commit()?;
+            return Ok(entry);
+        }
+        if entry.state != JournalState::Prepared {
+            return Err(invalid_transition(&entry, "dispatched"));
+        }
+        let task = load_task(&tx, &entry.project_id, &entry.task_id)?;
+        let now = clock.now_unix_seconds();
+        tx.execute(
+            "UPDATE journal SET state = 'dispatched', updated_at = ?1 WHERE idem_key = ?2",
+            params![now, idem_key],
+        )?;
+        insert_event_tx(
+            &tx,
+            &entry.project_id,
+            &entry.task_id,
+            EventType::EffectDispatched,
+            json!({"idem_key": idem_key, "effect_id": entry.effect_id}),
+            task.version,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        entry.state = JournalState::Dispatched;
+        entry.updated_at = now;
+        Ok(entry)
+    }
+
+    pub fn confirm_effect(
+        &mut self,
+        idem_key: &str,
+        receipt: &Value,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<JournalEntry, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut entry =
+            load_journal(&tx, idem_key)?.ok_or_else(|| StorageError::JournalNotFound {
+                idem_key: idem_key.to_string(),
+            })?;
+        if entry.state == JournalState::Confirmed {
+            tx.commit()?;
+            return Ok(entry);
+        }
+        if entry.state != JournalState::Dispatched {
+            return Err(invalid_transition(&entry, "confirmed"));
+        }
+        let task = load_task(&tx, &entry.project_id, &entry.task_id)?;
+        let redacted_receipt = redactor.redact(receipt)?;
+        let receipt_json = serde_json::to_string(&redacted_receipt)?;
+        let now = clock.now_unix_seconds();
+        tx.execute(
+            "UPDATE journal
+             SET state = 'confirmed', receipt_json = ?1, updated_at = ?2
+             WHERE idem_key = ?3",
+            params![receipt_json, now, idem_key],
+        )?;
+        insert_event_tx(
+            &tx,
+            &entry.project_id,
+            &entry.task_id,
+            EventType::EffectConfirmed,
+            json!({"idem_key": idem_key, "effect_id": entry.effect_id}),
+            task.version,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        entry.state = JournalState::Confirmed;
+        entry.receipt = Some(redacted_receipt);
+        entry.updated_at = now;
+        Ok(entry)
+    }
+
+    pub fn reject_effect(
+        &mut self,
+        idem_key: &str,
+        reason: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<JournalEntry, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut entry =
+            load_journal(&tx, idem_key)?.ok_or_else(|| StorageError::JournalNotFound {
+                idem_key: idem_key.to_string(),
+            })?;
+        if entry.state == JournalState::Rejected {
+            tx.commit()?;
+            return Ok(entry);
+        }
+        if !matches!(
+            entry.state,
+            JournalState::Prepared | JournalState::Dispatched
+        ) {
+            return Err(invalid_transition(&entry, "rejected"));
+        }
+        let task = load_task(&tx, &entry.project_id, &entry.task_id)?;
+        let now = clock.now_unix_seconds();
+        tx.execute(
+            "UPDATE journal SET state = 'rejected', updated_at = ?1 WHERE idem_key = ?2",
+            params![now, idem_key],
+        )?;
+        insert_event_tx(
+            &tx,
+            &entry.project_id,
+            &entry.task_id,
+            EventType::EffectRejected,
+            json!({"idem_key": idem_key, "effect_id": entry.effect_id, "reason": reason}),
+            task.version,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        entry.state = JournalState::Rejected;
+        entry.updated_at = now;
+        Ok(entry)
+    }
+
+    /// Marks an uncertain dispatched effect and moves the task to
+    /// `reconciling`. No automatic retry happens after this point.
+    pub fn mark_effect_uncertain(
+        &mut self,
+        idem_key: &str,
+        reason: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<JournalEntry, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut entry =
+            load_journal(&tx, idem_key)?.ok_or_else(|| StorageError::JournalNotFound {
+                idem_key: idem_key.to_string(),
+            })?;
+        if entry.state == JournalState::Uncertain {
+            tx.commit()?;
+            return Ok(entry);
+        }
+        if entry.state != JournalState::Dispatched {
+            return Err(invalid_transition(&entry, "uncertain"));
+        }
+        let task = load_task(&tx, &entry.project_id, &entry.task_id)?;
+        let new_version = task.version + 1;
+        let now = clock.now_unix_seconds();
+        tx.execute(
+            "UPDATE tasks
+             SET status = ?1, wait_reason = 'reconciliation_required',
+                 version = ?2, updated_at = ?3
+             WHERE task_id = ?4",
+            params![
+                TaskStatus::Reconciling.as_str(),
+                i64::from(new_version),
+                now,
+                entry.task_id
+            ],
+        )?;
+        tx.execute(
+            "UPDATE journal SET state = 'uncertain', updated_at = ?1 WHERE idem_key = ?2",
+            params![now, idem_key],
+        )?;
+        insert_event_tx(
+            &tx,
+            &entry.project_id,
+            &entry.task_id,
+            EventType::TaskStatusChanged,
+            json!({
+                "from": task.status.as_str(),
+                "to": TaskStatus::Reconciling.as_str(),
+                "reason": reason
+            }),
+            new_version,
+            now,
+            redactor,
+        )?;
+        insert_event_tx(
+            &tx,
+            &entry.project_id,
+            &entry.task_id,
+            EventType::EffectUncertain,
+            json!({
+                "idem_key": idem_key,
+                "effect_id": entry.effect_id,
+                "reason": reason
+            }),
+            new_version,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        entry.state = JournalState::Uncertain;
+        entry.updated_at = now;
+        Ok(entry)
+    }
+
+    fn reconcile_from_read_back(
+        &mut self,
+        entry: &JournalEntry,
+        receipt: &Value,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<(), StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current =
+            load_journal(&tx, &entry.idem_key)?.ok_or_else(|| StorageError::JournalNotFound {
+                idem_key: entry.idem_key.clone(),
+            })?;
+        if current.state == JournalState::Reconciled {
+            tx.commit()?;
+            return Ok(());
+        }
+        if current.state != JournalState::Dispatched {
+            return Err(invalid_transition(&current, "reconciled"));
+        }
+        let task = load_task(&tx, &current.project_id, &current.task_id)?;
+        let redacted_receipt = redactor.redact(receipt)?;
+        let receipt_json = serde_json::to_string(&redacted_receipt)?;
+        let now = clock.now_unix_seconds();
+        tx.execute(
+            "UPDATE journal
+             SET state = 'reconciled', receipt_json = ?1, updated_at = ?2
+             WHERE idem_key = ?3",
+            params![receipt_json, now, current.idem_key],
+        )?;
+        insert_event_tx(
+            &tx,
+            &current.project_id,
+            &current.task_id,
+            EventType::EffectReconciled,
+            json!({
+                "idem_key": current.idem_key,
+                "effect_id": current.effect_id,
+                "resolution": "applied"
+            }),
+            task.version,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Recovery pass for one task. `prepared` rows are left for the normal
+    /// path, `dispatched` rows reconcile against authoritative read-back, retry
+    /// only under the same idempotency key when definitively not applied, and
+    /// stop in `uncertain`/`reconciling` with zero retries when read-back is
+    /// unavailable or ambiguous. `uncertain` rows are never retried.
+    pub fn recover_task(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        receiver: &mut dyn EffectReceiver,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Vec<RecoveryOutcome>, StorageError> {
+        let _task = load_task(&self.conn, project_id, task_id)?;
+        let entries = {
+            let mut stmt = self.conn.prepare(
+                "SELECT idem_key, task_id, project_id, effect_id, state,
+                        payload_json, receipt_json, updated_at
+                 FROM journal
+                 WHERE project_id = ?1 AND task_id = ?2
+                 ORDER BY idem_key",
+            )?;
+            let rows = stmt.query_map(params![project_id, task_id], map_journal_row)?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let mut outcomes = Vec::new();
+        for entry in entries {
+            match entry.state {
+                JournalState::Prepared => outcomes.push(RecoveryOutcome::SkippedPrepared {
+                    idem_key: entry.idem_key.clone(),
+                }),
+                JournalState::Dispatched => match receiver.read_back(&entry.idem_key) {
+                    ReadBack::Applied { receipt } => {
+                        self.reconcile_from_read_back(&entry, &receipt, clock, redactor)?;
+                        outcomes.push(RecoveryOutcome::ConfirmedFromReadBack {
+                            idem_key: entry.idem_key.clone(),
+                        });
+                    }
+                    ReadBack::NotApplied => {
+                        let payload_json = serde_json::to_string(&entry.payload)?;
+                        match receiver.dispatch(&entry.idem_key, &entry.effect_id, &payload_json) {
+                            Ok(receipt) => {
+                                self.confirm_effect(&entry.idem_key, &receipt, clock, redactor)?;
+                                outcomes.push(RecoveryOutcome::RetriedConfirmed {
+                                    idem_key: entry.idem_key.clone(),
+                                });
+                            }
+                            Err(_) => {
+                                self.mark_effect_uncertain(
+                                    &entry.idem_key,
+                                    "dispatch_retry_failed",
+                                    clock,
+                                    redactor,
+                                )?;
+                                outcomes.push(RecoveryOutcome::MarkedUncertain {
+                                    idem_key: entry.idem_key.clone(),
+                                    reason: "dispatch_retry_failed".to_string(),
+                                });
+                            }
+                        }
+                    }
+                    ReadBack::Unavailable => {
+                        self.mark_effect_uncertain(
+                            &entry.idem_key,
+                            "read_back_unavailable",
+                            clock,
+                            redactor,
+                        )?;
+                        outcomes.push(RecoveryOutcome::MarkedUncertain {
+                            idem_key: entry.idem_key.clone(),
+                            reason: "read_back_unavailable".to_string(),
+                        });
+                    }
+                    ReadBack::Ambiguous => {
+                        self.mark_effect_uncertain(
+                            &entry.idem_key,
+                            "read_back_ambiguous",
+                            clock,
+                            redactor,
+                        )?;
+                        outcomes.push(RecoveryOutcome::MarkedUncertain {
+                            idem_key: entry.idem_key.clone(),
+                            reason: "read_back_ambiguous".to_string(),
+                        });
+                    }
+                },
+                JournalState::Uncertain => outcomes.push(RecoveryOutcome::SkippedUncertain {
+                    idem_key: entry.idem_key.clone(),
+                }),
+                JournalState::Confirmed
+                | JournalState::Reconciled
+                | JournalState::Rejected
+                | JournalState::Compensated => outcomes.push(RecoveryOutcome::SkippedFinal {
+                    idem_key: entry.idem_key.clone(),
+                }),
+            }
+        }
+        Ok(outcomes)
+    }
+}
+
+fn invalid_transition(entry: &JournalEntry, to: &str) -> StorageError {
+    StorageError::InvalidJournalTransition {
+        idem_key: entry.idem_key.clone(),
+        from: entry.state.as_str().to_string(),
+        to: to.to_string(),
+    }
+}
+
+fn load_task(conn: &Connection, project_id: &str, task_id: &str) -> Result<Task, StorageError> {
+    let row: Option<TaskRow> = conn
+        .query_row(
+            "SELECT task_id, project_id, status, step, version, wait_reason, updated_at
+             FROM tasks WHERE task_id = ?1",
+            params![task_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((task_id, found_project, status, step, version, wait_reason, updated_at)) = row else {
+        return Err(StorageError::TaskNotFound {
+            task_id: task_id.to_string(),
+        });
+    };
+    if found_project != project_id {
+        return Err(StorageError::ProjectMismatch {
+            task_id,
+            expected: project_id.to_string(),
+            actual: found_project,
+        });
+    }
+    let status =
+        TaskStatus::from_str(&status).map_err(|err| StorageError::UnknownTaskStatus(err.0))?;
+    Ok(Task {
+        task_id,
+        project_id: found_project,
+        status,
+        step,
+        version: u32::try_from(version)
+            .map_err(|_| StorageError::UnknownTaskStatus(format!("invalid version {version}")))?,
+        wait_reason,
+        updated_at,
+    })
+}
+
+fn load_journal(conn: &Connection, idem_key: &str) -> Result<Option<JournalEntry>, StorageError> {
+    let row: Option<JournalRow> = conn
+        .query_row(
+            "SELECT idem_key, task_id, project_id, effect_id, state,
+                    payload_json, receipt_json, updated_at
+             FROM journal WHERE idem_key = ?1",
+            params![idem_key],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                ))
+            },
+        )
+        .optional()?;
+    row.map(map_journal_tuple).transpose()
+}
+
+fn map_journal_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JournalEntry> {
+    let state_text: String = row.get(4)?;
+    let state = journal_state_from_str(&state_text).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(err))
+    })?;
+    let payload_json: String = row.get(5)?;
+    let payload: Value = serde_json::from_str(&payload_json).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(err))
+    })?;
+    let receipt_json: Option<String> = row.get(6)?;
+    let receipt = receipt_json
+        .map(|text| serde_json::from_str(&text))
+        .transpose()
+        .map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(6, rusqlite::types::Type::Text, Box::new(err))
+        })?;
+    Ok(JournalEntry {
+        idem_key: row.get(0)?,
+        task_id: row.get(1)?,
+        project_id: row.get(2)?,
+        effect_id: row.get(3)?,
+        state,
+        payload,
+        receipt,
+        updated_at: row.get(7)?,
+    })
+}
+
+fn journal_state_from_str(state: &str) -> Result<JournalState, StorageError> {
+    match state {
+        "prepared" => Ok(JournalState::Prepared),
+        "dispatched" => Ok(JournalState::Dispatched),
+        "confirmed" => Ok(JournalState::Confirmed),
+        "rejected" => Ok(JournalState::Rejected),
+        "uncertain" => Ok(JournalState::Uncertain),
+        "reconciled" => Ok(JournalState::Reconciled),
+        "compensated" => Ok(JournalState::Compensated),
+        other => Err(StorageError::UnknownJournalState(other.to_string())),
+    }
+}
+
+fn map_journal_tuple(tuple: JournalRow) -> Result<JournalEntry, StorageError> {
+    let (idem_key, task_id, project_id, effect_id, state, payload_json, receipt_json, updated_at) =
+        tuple;
+    let state = journal_state_from_str(&state)?;
+    Ok(JournalEntry {
+        idem_key,
+        task_id,
+        project_id,
+        effect_id,
+        state,
+        payload: serde_json::from_str(&payload_json)?,
+        receipt: receipt_json
+            .map(|text| serde_json::from_str(&text))
+            .transpose()?,
+        updated_at,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_event_tx(
+    tx: &Transaction<'_>,
+    project_id: &str,
+    task_id: &str,
+    event_type: EventType,
+    payload: Value,
+    state_version: u32,
+    created_at: i64,
+    redactor: &dyn PayloadRedactor,
+) -> Result<EventEnvelope, StorageError> {
+    let redacted = redactor.redact(&payload)?;
+    let payload_json = serde_json::to_string(&redacted)?;
+    tx.execute(
+        "INSERT INTO events
+            (project_id, task_id, type, payload_json, state_version, created_at, schema_version)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            project_id,
+            task_id,
+            event_type.as_str(),
+            payload_json,
+            i64::from(state_version),
+            created_at,
+            i64::from(EVENT_SCHEMA_VERSION)
+        ],
+    )?;
+    let seq = tx.last_insert_rowid();
+    tx.execute(
+        "INSERT INTO events_fts (rowid, project_id, task_id, event_type, text)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![seq, project_id, task_id, event_type.as_str(), payload_json],
+    )?;
+    Ok(EventEnvelope::new(
+        seq,
+        project_id,
+        task_id,
+        event_type,
+        redacted,
+        state_version,
+        created_at,
+    ))
+}
+
+fn select_events_after(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+    after_seq: i64,
+) -> Result<Vec<EventEnvelope>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT seq, project_id, task_id, type, payload_json,
+                state_version, created_at, schema_version
+         FROM events
+         WHERE project_id = ?1 AND task_id = ?2 AND seq > ?3
+         ORDER BY seq ASC",
+    )?;
+    let rows = stmt.query_map(params![project_id, task_id, after_seq], map_event_row)?;
+    let events = rows.collect::<Result<Vec<_>, _>>()?;
+    Ok(events)
+}
+
+fn map_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EventEnvelope> {
+    let type_text: String = row.get(3)?;
+    let event_type = match EventType::from_str(&type_text) {
+        Ok(kind) => kind,
+        Err(err) => {
+            return Err(rusqlite::Error::FromSqlConversionFailure(
+                3,
+                rusqlite::types::Type::Text,
+                Box::new(err),
+            ));
+        }
+    };
+    let payload_json: String = row.get(4)?;
+    let payload: Value = match serde_json::from_str(&payload_json) {
+        Ok(value) => value,
+        Err(err) => {
+            return Err(rusqlite::Error::FromSqlConversionFailure(
+                4,
+                rusqlite::types::Type::Text,
+                Box::new(err),
+            ));
+        }
+    };
+    let state_version: i64 = row.get(5)?;
+    let created_at: i64 = row.get(6)?;
+    let schema_version: i64 = row.get(7)?;
+    Ok(EventEnvelope {
+        seq: row.get(0)?,
+        project_id: row.get(1)?,
+        task_id: row.get(2)?,
+        event_type,
+        payload,
+        state_version: state_version as u32,
+        created_at,
+        schema_version: schema_version as u32,
+    })
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn hex_decode(text: &str) -> Result<Vec<u8>, StorageError> {
+    if !text.len().is_multiple_of(2) {
+        return Err(StorageError::MissingCursorSecret);
+    }
+    let mut out = Vec::with_capacity(text.len() / 2);
+    for pair in text.as_bytes().as_chunks::<2>().0 {
+        let hi = hex_digit(pair[0])?;
+        let lo = hex_digit(pair[1])?;
+        out.push((hi << 4) | lo);
+    }
+    Ok(out)
+}
+
+fn hex_digit(byte: u8) -> Result<u8, StorageError> {
+    match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        b'A'..=b'F' => Ok(byte - b'A' + 10),
+        _ => Err(StorageError::MissingCursorSecret),
+    }
+}

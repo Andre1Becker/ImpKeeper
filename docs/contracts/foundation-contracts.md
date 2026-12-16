@@ -1,0 +1,92 @@
+# SynapBench foundation contracts (WP01)
+
+**Status:** version 1 contracts for the foundation package, created 2026-12-16. These are reviewed contracts for later WP02+ integration, not a complete product API. Changes require a recorded version bump or an ADR.
+
+## Schema and contract versions
+
+Separate version constants live in `synapbench-core` (Round 10 Q178):
+
+| Contract | Constant | Current | Policy |
+|---|---|---|---|
+| SQLite schema | `DB_SCHEMA_VERSION` | 1 | Forward-only SQL migrations in `migrations/`, each applied once in a transaction and recorded in `schema_migrations`; unsupported downgrade requires a backup restore (WP02/WP15). |
+| Stored event envelope/payload | `EVENT_SCHEMA_VERSION` | 1 | Additive fields within a major version; breaking changes bump the version with a documented deprecation window. |
+| REST/JSON API | `API_SCHEMA_VERSION` | 1 | Versioned OpenAPI/typed contract; breaking changes bump with a documented deprecation window. |
+| Replay cursor | `CURSOR_VERSION` | 1 | Version prefix in the cursor string; unknown versions are rejected (`UnsupportedVersion`). |
+
+`synapbench-storage` asserts during tests that the latest migration version equals `DB_SCHEMA_VERSION`.
+
+## Event envelope and replay
+
+Events are redacted, append-only rows in `events` with an FTS5 mirror in `events_fts`. Each event has:
+
+```
+{
+  "seq": 12,                 // monotonic per database, replay cursor anchor
+  "project_id": "project-a",
+  "task_id": "task-1",
+  "type": "task_status_changed", // snake_case EventType
+  "payload": { ... },        // redacted before persistence
+  "state_version": 3,        // task state version at the event
+  "created_at": 1767225600,  // injected clock, Unix seconds UTC
+  "schema_version": 1
+}
+```
+
+Invariants:
+
+- A task state change and its event rows commit in the same SQLite transaction (ADR 0002). A failure or simulated crash before commit leaves neither; after commit both. Optimistic concurrency rejects a stale `expected_version`.
+- Checkpoints store progress/evidence and the event sequence in the same transaction as their `checkpoint_saved` event; they never store authority.
+- `replay(project, task, cursor)` returns events with `seq > cursor.seq` in ascending order, with no gaps within the task stream and no duplicates. The returned `next_cursor` is signed.
+- Cursors are HMAC-SHA256 signed and bound to `(project_id, task_id, seq)`. Tampered, cross-project, cross-task, malformed and future cursors are rejected. The cursor-signing key is stored in `metadata` for the foundation fixture; vault-backed key management is WP02 work.
+- When a retention floor makes the gap between cursor and retained events explicit, replay returns `ResyncRequired` instead of silently skipping events.
+- `search_events(project, query)` quotes caller text as an FTS5 phrase and filters by project so another project's records cannot match.
+
+## Event types and task states
+
+Current `EventType` values: `task_created`, `task_status_changed`, `checkpoint_saved`, `effect_prepared`, `effect_dispatched`, `effect_confirmed`, `effect_rejected`, `effect_uncertain`, `effect_reconciled`, `effect_compensated`.
+
+Current `TaskStatus` values: `queued`, `running`, `waiting_for_approval`, `waiting_for_quota`, `paused`, `reconciling`, `completed`, `failed`, `cancelled`, `blocked`.
+
+Reasoning content is never stored as event content; only presence/usage counters may be added later (Round 10 Q190).
+
+## Effect journal and recovery contract
+
+Journal states: `prepared → dispatched → confirmed | rejected | uncertain | reconciled | compensated`.
+
+- Intent is persisted (`prepared`) before dispatch; `dispatched` is persisted before calling the external effect so a crash after the remote effect leaves a recoverable `dispatched` row. `idem_key` is stable across retries and the receiver deduplicates on it.
+- `recover_task` behavior:
+  - `prepared`: left for the normal path (`SkippedPrepared`).
+  - `dispatched` + `ReadBack::Applied`: mark `reconciled` and append `effect_reconciled` without dispatch (`ConfirmedFromReadBack`).
+  - `dispatched` + `ReadBack::NotApplied`: retry only under the same `idem_key`, then confirm (`RetriedConfirmed`).
+  - `dispatched` + `ReadBack::Unavailable | Ambiguous`: mark `uncertain`, move the task to `reconciling` with `wait_reason = reconciliation_required`, and make zero automatic retries (`MarkedUncertain`).
+  - `uncertain` and final states: skipped; an uncertain effect waits for an owner reconciliation path (WP05).
+- The fixture receiver lives in a separate SQLite database (`effect_receiver`) with `applied_count` to prove a single effect across a crash.
+
+## Deterministic test interfaces
+
+- `Clock` (`SystemClock`, `FixedClock`) is injected into storage and clocks; tests use fixed instants including explicit Europe/Berlin DST transitions and never sleep.
+- `IdGenerator` and `RandomSource` are injected; deterministic implementations are used in fixtures. System randomness reads `/dev/urandom`.
+- `PayloadRedactor` / `Redactor` redacts registered secrets before persistence; a failing redactor aborts the surrounding transaction (fail-closed). Fixtures verify canaries are absent from SQLite files, WAL/SHM and replay exports.
+
+## Live provider call guard and CI gates
+
+- `LiveCallPolicy` denies live provider calls unless `SYNAPBENCH_ALLOW_LIVE_CALLS=1` and a positive finite `SYNAPBENCH_COST_CEILING_EUR` are set. Default CI runs `synapbench assert-live-calls-disabled`, which fails if an environment accidentally authorizes live calls (Round 10 Q170/Q187).
+- Defined CI checks (`.github/workflows/ci.yml`):
+  1. Conventional Commit subject + DCO `Signed-off-by` check on the pushed/PR range (`scripts/check-commits.sh`).
+  2. `cargo fmt --all -- --check`
+  3. `cargo clippy --workspace --all-targets --all-features -- -D warnings`
+  4. `cargo test --workspace --all-targets --locked` (includes migration/FTS5, atomic transaction, replay/cursor, crash/recovery, redaction-canary, deterministic time/DST, docs-link and live-call-guard tests)
+  5. `cargo build --workspace --release --locked`
+  6. Reproducible migration and replay: `synapbench migrate`, `synapbench-fixture demo`
+  7. Live-call guard (`assert-live-calls-disabled`)
+  8. `cargo-deny check` with `deny.toml` (licence allowlist from Q184, advisories, wildcards, sources)
+  9. Gitleaks secret scan with `.gitleaks.toml`
+
+## Layout
+
+- `crates/synapbench-core`: contracts and deterministic primitives (no network calls).
+- `crates/synapbench-storage`: SQLite migrations, atomic state/events, replay, FTS5, journal/recovery, fixture receiver.
+- `crates/synapbench-cli`: `synapbench` binary with `migrate`, `replay`, `assert-live-calls-disabled`.
+- `crates/synapbench-fixture`: synthetic fixture binary (`demo`, `crash-after-effect`, `recover`).
+- `migrations/0001_foundation.sql`: foundation schema.
+- TypeScript workspace setup is deferred to WP12 because no real TypeScript package exists yet (avoids empty scaffolding per Round 2 Q14).

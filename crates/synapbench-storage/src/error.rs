@@ -1,0 +1,56 @@
+use synapbench_core::cursor::CursorError;
+use synapbench_core::ids::RandomError;
+use synapbench_core::redaction::RedactionError;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum StorageError {
+    #[error("sqlite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("json error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("cursor error: {0}")]
+    Cursor(#[from] CursorError),
+    #[error("redaction error: {0}")]
+    Redaction(#[from] RedactionError),
+    #[error("randomness error: {0}")]
+    Random(#[from] RandomError),
+    #[error("unknown event type: {0}")]
+    UnknownEventType(String),
+    #[error("unknown task status: {0}")]
+    UnknownTaskStatus(String),
+    #[error("unknown journal state: {0}")]
+    UnknownJournalState(String),
+    #[error("task {task_id} not found")]
+    TaskNotFound { task_id: String },
+    #[error("task {task_id} belongs to project {expected}, not {actual}")]
+    ProjectMismatch {
+        task_id: String,
+        expected: String,
+        actual: String,
+    },
+    #[error("task {task_id} already exists")]
+    TaskAlreadyExists { task_id: String },
+    #[error("version conflict for task {task_id}: expected {expected}, found {found}")]
+    VersionConflict {
+        task_id: String,
+        expected: u32,
+        found: u32,
+    },
+    #[error("journal entry {idem_key} not found")]
+    JournalNotFound { idem_key: String },
+    #[error("invalid journal transition for {idem_key}: {from} -> {to}")]
+    InvalidJournalTransition {
+        idem_key: String,
+        from: String,
+        to: String,
+    },
+    #[error("conflicting journal entry for idempotency key {idem_key}")]
+    JournalConflict { idem_key: String },
+    #[error("cursor secret is missing; open the database with open_migrated")]
+    MissingCursorSecret,
+    #[error("cursor sequence {cursor_seq} is ahead of the latest sequence {max_seq}")]
+    FutureCursor { cursor_seq: i64, max_seq: i64 },
+    #[error("fixture receiver error: {0}")]
+    Receiver(String),
+}

@@ -1,0 +1,11 @@
+title = "SynapBench gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic canary fixtures and documented example text; no real credentials live in the repository"
+regexes = [
+  '''CANARY_[A-Za-z0-9_]+''',
+  '''^corrupt/downgrade$''',
+]

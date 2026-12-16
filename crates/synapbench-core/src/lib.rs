@@ -1,0 +1,22 @@
+//! Core contracts and primitives for the SynapBench foundation.
+//!
+//! These types are versioned public contracts for storage, API and telemetry
+//! work. They intentionally contain no provider-specific behaviour and make no
+//! network calls.
+
+pub mod clock;
+pub mod cursor;
+pub mod event;
+pub mod ids;
+pub mod live;
+pub mod redaction;
+pub mod task;
+
+/// Version of the stored event envelope and payload contract.
+pub const EVENT_SCHEMA_VERSION: u32 = 1;
+/// Version of the SQLite schema owned by the storage crate.
+pub const DB_SCHEMA_VERSION: u32 = 1;
+/// Version of the external REST/JSON API contract.
+pub const API_SCHEMA_VERSION: u32 = 1;
+/// Version prefix for signed replay cursors.
+pub const CURSOR_VERSION: u8 = 1;

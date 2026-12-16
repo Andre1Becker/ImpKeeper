@@ -1,0 +1,126 @@
+use std::fmt;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use thiserror::Error;
+
+use crate::EVENT_SCHEMA_VERSION;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventType {
+    TaskCreated,
+    TaskStatusChanged,
+    CheckpointSaved,
+    EffectPrepared,
+    EffectDispatched,
+    EffectConfirmed,
+    EffectRejected,
+    EffectUncertain,
+    EffectReconciled,
+    EffectCompensated,
+}
+
+impl EventType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TaskCreated => "task_created",
+            Self::TaskStatusChanged => "task_status_changed",
+            Self::CheckpointSaved => "checkpoint_saved",
+            Self::EffectPrepared => "effect_prepared",
+            Self::EffectDispatched => "effect_dispatched",
+            Self::EffectConfirmed => "effect_confirmed",
+            Self::EffectRejected => "effect_rejected",
+            Self::EffectUncertain => "effect_uncertain",
+            Self::EffectReconciled => "effect_reconciled",
+            Self::EffectCompensated => "effect_compensated",
+        }
+    }
+}
+
+impl fmt::Display for EventType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("unknown event type: {0}")]
+pub struct UnknownEventType(pub String);
+
+impl FromStr for EventType {
+    type Err = UnknownEventType;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "task_created" => Ok(Self::TaskCreated),
+            "task_status_changed" => Ok(Self::TaskStatusChanged),
+            "checkpoint_saved" => Ok(Self::CheckpointSaved),
+            "effect_prepared" => Ok(Self::EffectPrepared),
+            "effect_dispatched" => Ok(Self::EffectDispatched),
+            "effect_confirmed" => Ok(Self::EffectConfirmed),
+            "effect_rejected" => Ok(Self::EffectRejected),
+            "effect_uncertain" => Ok(Self::EffectUncertain),
+            "effect_reconciled" => Ok(Self::EffectReconciled),
+            "effect_compensated" => Ok(Self::EffectCompensated),
+            other => Err(UnknownEventType(other.to_string())),
+        }
+    }
+}
+
+/// A new append-only event before redaction, persistence and sequence
+/// assignment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewEvent {
+    #[serde(rename = "type")]
+    pub event_type: EventType,
+    pub payload: Value,
+}
+
+impl NewEvent {
+    pub fn new(event_type: EventType, payload: Value) -> Self {
+        Self {
+            event_type,
+            payload,
+        }
+    }
+}
+
+/// Persisted, redacted event envelope. `seq` is monotonic per database and
+/// used as the replay cursor anchor; `schema_version` versions the contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventEnvelope {
+    pub seq: i64,
+    pub project_id: String,
+    pub task_id: String,
+    #[serde(rename = "type")]
+    pub event_type: EventType,
+    pub payload: Value,
+    pub state_version: u32,
+    pub created_at: i64,
+    pub schema_version: u32,
+}
+
+impl EventEnvelope {
+    pub fn new(
+        seq: i64,
+        project_id: impl Into<String>,
+        task_id: impl Into<String>,
+        event_type: EventType,
+        payload: Value,
+        state_version: u32,
+        created_at: i64,
+    ) -> Self {
+        Self {
+            seq,
+            project_id: project_id.into(),
+            task_id: task_id.into(),
+            event_type,
+            payload,
+            state_version,
+            created_at,
+            schema_version: EVENT_SCHEMA_VERSION,
+        }
+    }
+}
