@@ -6,7 +6,7 @@
 
 *Tasks that outlive models, sessions and limits.*
 
-> **Status: planning — WP00 discovery in progress.** No implementation package has started yet. This repository currently contains the project brief, decision records, architecture decision records (ADRs), WP00 discovery drafts and disposable prototype code.
+> Project status, phases and gates are tracked in the [roadmap](docs/roadmap.md) and [work plan](docs/work-plan.md).
 
 ## What is SynapBench?
 
@@ -27,9 +27,9 @@ The primary optimization target is **outcome quality and resource use per succes
 - **Cautious self-optimization.** Proposals for persistent behavior changes require evidence, regression tests and a rollback path; `Suggest` is the default and nothing applies automatically ([ADR 0006](docs/adr/0006-optimization-authority.md)).
 - **Extensible without diluting authority.** Skills, plugins, MCP, hooks and workflow templates are separate extensions; installation, activation and execution are distinct steps ([ADR 0007](docs/adr/0007-extension-lifecycle.md)).
 
-## Planned capabilities
+## Capabilities
 
-The following is the target design. Each capability is validated by WP00 discovery and prototypes before binding implementation decisions.
+The following describes the target design; the [project brief](docs/agent-harness-project-brief.md) and decision records hold the detailed requirements.
 
 - **Providers and routing.** Anthropic, OpenAI, Mistral, Gemini, Kimi and DeepSeek, plus optional Ollama and configurable compatible endpoints. Officially supported API key and OAuth flows only, multiple accounts per provider, normalized streaming/tool-call/usage/error contracts, dynamic capability registry, configurable budgets, quota-aware routing, automatic failover across authorized routes and checkpointed waits at unknown reset times. Paid API fallback only with explicit authorization; provider limits are never bypassed.
 - **Persistent tasks and orchestration.** Queue, task state machine (`queued`, `running`, `waitingForApproval`, `waitingForQuota`, `retrying`, `paused`, `completed`, `failed`, `cancelled`), attempts, sessions, subagents with separate context budgets, scheduler, event triggers, checkpoints, restart/resume, pause/cancel/steer and idempotent recovery.
@@ -65,26 +65,24 @@ flowchart TD
   SO --> OR
 ```
 
-**Proposed stack — pending WP00 confirmation:** Rust (Tokio, Axum) for the runtime, API, CLI and desktop backend; SQLite with WAL, migrations, tested backups and FTS5; Tauri 2 with a shared React/TypeScript UI (Vite, Tailwind, Radix, Motion, TanStack Query, Zustand); versioned REST/JSON + OpenAPI with SSE for live events; `systemd --user` with config in `~/.config/synapbench/` and data in `~/.local/share/synapbench/`; one modular monorepo with browser, shell, plugin and MCP execution isolated in separate processes. Python is permitted only for justified optional workers, never as a core dependency.
+**Proposed stack:** Rust (Tokio, Axum) for the runtime, API, CLI and desktop backend; SQLite with WAL, migrations, tested backups and FTS5; Tauri 2 with a shared React/TypeScript UI (Vite, Tailwind, Radix, Motion, TanStack Query, Zustand); versioned REST/JSON + OpenAPI with SSE for live events; `systemd --user` with config in `~/.config/synapbench/` and data in `~/.local/share/synapbench/`; one modular monorepo with browser, shell, plugin and MCP execution isolated in separate processes. Python is permitted only for justified optional workers, never as a core dependency.
 
-## Roadmap and status
+## Roadmap
 
-See the [roadmap](docs/roadmap.md) and [work plan](docs/work-plan.md) for the full program, acceptance checks and gates. All ten planning rounds are decided; no package has started.
+Current status, acceptance checks and gates live in the [roadmap](docs/roadmap.md) and [work plan](docs/work-plan.md). The program is organized into these phases:
 
-| Phase | Work packages | Status |
-|---|---|---|
-| Discovery | WP00 provider/license/threat discovery, ADRs, storage/recovery/isolation/provider/UI prototypes | In progress |
-| Foundation | WP01 workspace/contracts/CI, WP10 event schema, WP12 UI mockups | Not started |
-| Security and runtime | WP02 policy and vault, WP03 provider adapters, WP04 runtime and tools | Not started |
-| Orchestration | WP05 orchestrator, WP06 quota and failover, WP07 context engine | Not started |
-| MVP demonstration | Selected WP02–WP10, WP12 and WP13 slices | Not started |
-| Product completion | WP08 knowledge/memory, WP09 extensions, WP10 analytics, WP11 adaptive router, WP13 live UI | Not started |
-| Optimization | WP14 self-optimization (Suggest default) | Not started |
-| Release | WP15 integration, packaging, upgrade/restore, independent reviews | Not started |
+| Phase | Work packages |
+|---|---|
+| Discovery | WP00 provider/license/threat discovery, ADRs, storage/recovery/isolation/provider/UI prototypes |
+| Foundation | WP01 workspace/contracts/CI, WP10 event schema, WP12 UI mockups |
+| Security and runtime | WP02 policy and vault, WP03 provider adapters, WP04 runtime and tools |
+| Orchestration | WP05 orchestrator, WP06 quota and failover, WP07 context engine |
+| MVP demonstration | Selected WP02–WP10, WP12 and WP13 slices |
+| Product completion | WP08 knowledge/memory, WP09 extensions, WP10 analytics, WP11 adaptive router, WP13 live UI |
+| Optimization | WP14 self-optimization (Suggest default) |
+| Release | WP15 integration, packaging, upgrade/restore, independent reviews |
 
 **MVP gate:** a complete coding task must survive a restart, fail over from provider A to provider B on a simulated quota error without repeating completed effects, be reconnected from a second device over TLS with event replay, deny cross-project access and unauthorized clients, and produce a usage report — with authorized live smoke evidence for both providers, not fixtures alone.
-
-WP00 has drafted the [provider matrix](docs/discovery/1a-provider-matrix.md), [reuse and license matrix](docs/discovery/1b-reuse-license-matrix.md) and [threat model](docs/discovery/1c-threat-model.md), all awaiting owner review. Prototypes 2a–2f and the decision review follow.
 
 ## Repository layout
 
@@ -93,11 +91,11 @@ WP00 has drafted the [provider matrix](docs/discovery/1a-provider-matrix.md), [r
 | [`docs/agent-harness-project-brief.md`](docs/agent-harness-project-brief.md) | Original requirements and target architecture |
 | [`docs/roadmap.md`](docs/roadmap.md) | Consolidated phases, gates and risks |
 | [`docs/work-plan.md`](docs/work-plan.md) | Acceptance checks, MVP scenario, delivery sequence |
-| [`docs/round-*-decisions.md`](docs/round-1-decisions.md) | Records of the ten planning rounds |
+| [`docs/round-*-decisions.md`](docs/round-1-decisions.md) | Planning round decision records |
 | [`docs/adr/`](docs/adr/README.md) | Architectural decision records |
-| [`docs/discovery/`](docs/discovery/README.md) | WP00 evidence: provider matrix, reuse/licenses, threat model |
+| [`docs/discovery/`](docs/discovery/README.md) | Discovery evidence: provider matrix, reuse/licenses, threat model |
 | [`docs/packages/`](docs/packages/README.md) | Work package briefs |
-| [`spikes/`](spikes/) | Disposable WP00 prototype experiments |
+| [`spikes/`](spikes/) | Disposable prototype experiments |
 | [`Assets/`](Assets/Info.md) | Brand assets (app icon, hero banner) |
 | [`GLOSSARY.md`](GLOSSARY.md) | Shared domain vocabulary |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Contribution rules |
@@ -105,7 +103,7 @@ WP00 has drafted the [provider matrix](docs/discovery/1a-provider-matrix.md), [r
 
 ## Contributing
 
-SynapBench is in planning. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [work plan](docs/work-plan.md) before opening a change; discuss changes to scope, security boundaries or public interfaces first.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [work plan](docs/work-plan.md) before opening a change; discuss changes to scope, security boundaries or public interfaces first.
 
 - Write in English and keep each change focused.
 - Provide reproducible checks and actual results; distinguish simulated behavior from live tests and state untested risks.
@@ -113,7 +111,7 @@ SynapBench is in planning. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [work
 - Identify third-party material with its source, license and required notices.
 - Use Conventional Commits with a DCO `Signed-off-by` trailer (following [Round 10](docs/round-10-decisions.md)); contributions are licensed under Apache-2.0.
 
-Please do not report security vulnerabilities in public issues. A private disclosure process is planned; until it is published, avoid posting credentials or exploitable details publicly.
+Please do not report security vulnerabilities in public issues; avoid posting credentials or exploitable details publicly.
 
 ## License
 
