@@ -1,6 +1,6 @@
 # WP03 — Provider adapters, capability registry and model consent
 
-- Status: in progress — scope and budget accepted by the owner 2026-12-16; implementation, local acceptance checks and negative gates complete; awaiting remote CI and owner review
+- Status: in progress — scope and budget accepted by the owner 2026-12-16; implementation, local acceptance checks, negative gates and remote CI run 49893055787 complete; awaiting owner review
 - Dependencies: WP00 (complete, accepted 2026-12-16; [provider matrix](../discovery/1a-provider-matrix.md), [2b prototype](../discovery/2-prototype-results.md)); WP01 (complete, accepted 2026-12-16; [foundation contracts](../contracts/foundation-contracts.md)); WP02 (complete, accepted 2026-12-16; [security contracts](../contracts/security-contracts.md) — vault, broker, audit and policy primitives)
 - Reviewer: owner (Andre1Becker) for gate B; independent review of the provider/auth boundary and credential handling remains a WP15 gate (Round 3, ADR 0009)
 
@@ -89,9 +89,10 @@ Proposed 2026-12-16, pending owner acceptance before execution:
   - Live-call guard: default environment prints `live calls disabled`.
   - Negative gate checks (covered by tests): canary in a file fails `scan-canaries` exit 1 with path-only finding; consent/experimental/pin/unsupported-feature denials make zero HTTP requests; malformed/partial/timeout/cancelled streams never emit `done`; canary echo redacted and absent from audit/export; audit tamper/canary gate remains from WP02.
   - Docs-link test passes for the new contracts/ADR links.
+- **Remote CI evidence (2026-12-16):** GitHub Actions run [49893055787](https://github.com/Andre1Becker/SynapBench/actions/runs/49893055787) on commit `1745836` completed with conclusion `success`; jobs `commit-policy` and `checks` both `success` (fmt, clippy, 115 tests, release build, migration/replay, WP02 security fixture/audit, WP03 provider fixture/audit, live-call guard, cargo-deny, gitleaks).
 - **Evidence class:** local Linux host fixture/tool evidence with synthetic canary `CANARY_PROVIDER_KEY_WP03_5E1A`, loopback fixture HTTP servers, generated fixture bodies from documented provider shapes, WP02 vault/broker/audit and a fake clock. No live provider, account, credential, TLS connection, OAuth refresh, paid call, remote deployment or telemetry was used. Non-streaming responses, real TLS transport and live refresh remain unimplemented carry-forward.
 - **Budget/usage:** estimated roughly 2 hours wall-clock (no session timer recorded), cost €0, within the ~12 agent-hour cap. Token usage is not exposed by this runtime and was not estimated.
 - **Risks / carry-forward:** live wire formats, quota/billing payloads, auth refresh/revocation, context/output limits, pricing snapshots and provider-block behavior still require live smoke tests under an explicit recorded cost ceiling and separate owner authorization; fixture effort wire mapping (including ExtraHigh/Adaptive) and ambiguous numeric reset headers are not live-verified; non-streaming parsing and real TLS transport remain open; independent review of the provider/auth boundary remains a WP15 gate; quota/budget reservations, failover and spending enforcement are WP06/WP11; UI notifications are WP12/WP13; model-driven tool approval is WP04.
-- **Status:** in progress. Local acceptance checks, negative gates, 115 passing tests and the reproducible provider fixture are complete; remote CI and owner review are pending.
+- **Status:** in progress. Local acceptance checks, negative gates, 115 passing tests, the reproducible provider fixture and remote CI run 49893055787 are complete; owner review is pending.
 
-Next: push the WP03 implementation branch, watch remote CI to completion and record the run; after owner review, brief WP04 (agent loop and first read-only tool) or WP12 mockups in the agreed order.
+Next: owner review and close-out of WP03; after acceptance, brief WP04 (agent loop and first read-only tool) or WP12 mockups in the agreed order.
