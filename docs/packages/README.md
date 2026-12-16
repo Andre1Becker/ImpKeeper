@@ -1,6 +1,6 @@
 # Work package briefs
 
-Create `WPxx-<slug>.md` here when a package starts and keep it updated at completion. This page is the template; [WP00](WP00-discovery.md) is complete and [WP01](WP01-foundation.md) is in progress with local acceptance checks passed, awaiting owner review and the first CI run.
+Create `WPxx-<slug>.md` here when a package starts and keep it updated at completion. This page is the template; [WP00](WP00-discovery.md) is complete and [WP01](WP01-foundation.md) is in progress with local acceptance checks and the first remote CI run passed, awaiting owner review.
 
 ## Template
 

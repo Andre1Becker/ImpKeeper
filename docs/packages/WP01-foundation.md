@@ -1,6 +1,6 @@
 # WP01 — Foundation
 
-- Status: in progress — owner accepted scope and budget on 2026-12-16; local acceptance checks passed 2026-12-16, awaiting owner review and first CI run after push
+- Status: in progress — local acceptance checks and first remote CI run passed 2026-12-16; awaiting owner review
 - Dependencies: WP00 (complete, accepted 2026-12-16); WP10 event schema starts alongside this package; WP12 mockups may start after WP00 per the [roadmap](../roadmap.md)
 - Reviewer: owner (Andre1Becker) for gate A; independent review for the event/migration contracts and CI gates before sign-off
 
@@ -77,9 +77,10 @@ Proposed 2026-12-16, pending owner acceptance before execution:
   - Crash/recovery: `crash-after-effect` exit 86 after remote effect; `recover --readback authoritative` → `confirmed_from_read_back`, journal `reconciled`, `applied_count: 1`, `total_effects: 1`; repeat → `skipped_final`, `applied_count: 1` (no duplicate effect, no second dispatch).
   - Live-call guard: default environment prints `live calls disabled`; fully authorized test environment makes `assert-live-calls-disabled` exit 1 as required.
   - Negative gate checks (temporary files, then cleaned up): failing lint exit 101; failing test exit 101; licence violation (temporary MIT-only allowlist) exit 4; seeded AWS-like key in `config.py` caught by Gitleaks exit 1. Commit policy: current commit passes; temp repo with non-Conventional subject and missing DCO exits 1; valid Conventional + DCO commit passes.
-- **Evidence class:** local workspace/fixture/tool output only. The GitHub Actions workflow has not executed remotely yet (branch not pushed); default CI makes no live provider calls, and no live provider/account/credential/spend was used. The DST test uses `jiff` with the host zoneinfo database; `chrono`/`chrono-tz` were removed after `cargo-deny` flagged them unmaintained (RUSTSEC-2026-0543/0555).
-- **Budget/usage:** roughly 20 minutes wall-clock including environment setup and local tool download; cost €0; within the ~6 agent-hour cap. Token usage is not exposed by this runtime and was not estimated.
-- **Risks / carry-forward:** remote CI execution still needs the push and first run; cursor-signing key currently lives in SQLite `metadata` (vault-backed key management is WP02); `synapbench-fixture` intentionally has no `--version`; OS sandbox/vault/remote boundary remain WP02 gates; UI stack/React validation remains WP12.
-- **Status:** WP01 remains **in progress** pending owner review of the results and the first remote CI run; no live accounts, credentials, spending or schedules are authorized.
+- **Evidence class:** local workspace/fixture/tool output plus the first remote CI run recorded below; default CI makes no live provider calls, and no live provider/account/credential/spend was used. The DST test uses `jiff` with the host zoneinfo database; `chrono`/`chrono-tz` were removed after `cargo-deny` flagged them unmaintained (RUSTSEC-2026-0543/0555).
+- **Remote CI evidence (2026-12-16, first run):** GitHub Actions run [49877647937](https://github.com/Andre1Becker/SynapBench/actions/runs/49877647937) on commit `c13ba37` completed with conclusion `success`; jobs `commit-policy` and `checks` both `success` (fmt, clippy, tests, release build, migration/replay reproduction, live-call guard, cargo-deny, gitleaks).
+- **Budget/usage:** roughly 25 minutes wall-clock including environment setup, local tool download and remote CI wait; cost €0; within the ~6 agent-hour cap. Token usage is not exposed by this runtime and was not estimated.
+- **Risks / carry-forward:** owner review of WP01 results is still pending before closing the package; cursor-signing key currently lives in SQLite `metadata` (vault-backed key management is WP02); `synapbench-fixture` intentionally has no `--version`; OS sandbox/vault/remote boundary remain WP02 gates; UI stack/React validation remains WP12.
+- **Status:** WP01 remains **in progress** pending owner review of the results; no live accounts, credentials, spending or schedules are authorized.
 
-Next: push the branch and observe the first CI run, then owner review of WP01 results; afterwards brief WP02 (policy and vault) and WP12 mockups in the agreed order.
+Next: owner review of WP01 results and package close-out on acceptance; afterwards brief WP02 (policy and vault) and WP12 mockups in the agreed order.
