@@ -4,10 +4,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+default-run = "synapbench"
 
 [[bin]]
 name = "synapbench"
 path = "src/main.rs"
+
+[[bin]]
+name = "synapbench-report-worker"
+path = "src/bin/report_worker.rs"
 
 [dependencies]
 synapbench-core = { path = "../synapbench-core", version = "0.1.0" }

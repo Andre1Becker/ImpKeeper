@@ -1,6 +1,8 @@
 use std::cell::Cell;
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Read;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -13,7 +15,8 @@ use synapbench_providers::adapters::ProviderAdapter;
 use synapbench_providers::contract::{ErrorKind, Message, NormalizedEvent, ProviderRequest, Role};
 use synapbench_providers::transport::HttpResponse;
 use synapbench_runtime::{
-    ApprovalCheck, CredentialGate, DispatchControls, MAX_REPORT_BYTES, ToolContext, run_report,
+    ApprovalCheck, CredentialGate, DispatchControls, MAX_REPORT_BYTES, ProcessSpec, ToolContext,
+    ToolJob, run_report,
 };
 use synapbench_security::approvals::{
     ApprovalScope, ApprovalStatus, ApprovalStore, ReauthProof, reject_model_authority,
@@ -67,6 +70,19 @@ pub enum Scenario {
     UnrelatedCredential,
     LockedVaultWait,
     MissingIsolation,
+    ProcessRead,
+    ProcessTimeout,
+    ProcessCancelDuringDispatch,
+    ProcessOutsideEscape,
+    ProcessOversizedReport,
+    ProcessStartupTimeout,
+    ProcessOversizedStdout,
+}
+
+fn report_worker_binary() -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let exe = std::env::current_exe()?;
+    let dir = exe.parent().ok_or("missing binary directory")?;
+    Ok(dir.join("synapbench-report-worker"))
 }
 
 fn done(reason: &str) -> NormalizedEvent {
@@ -89,7 +105,10 @@ fn citation_frames(line: u32) -> Vec<NormalizedEvent> {
 }
 
 fn frames(scenario: Scenario, turn: usize) -> Vec<NormalizedEvent> {
-    if matches!(scenario, Scenario::Citation | Scenario::ApprovalApproved) {
+    if matches!(
+        scenario,
+        Scenario::Citation | Scenario::ApprovalApproved | Scenario::ProcessRead
+    ) {
         let body = match turn {
             1 => &include_bytes!("../../../fixtures/wp04/tool-turn.sse")[..],
             2 => &include_bytes!("../../../fixtures/wp04/citation-turn.sse")[..],
@@ -242,7 +261,10 @@ pub fn run(scenario: Scenario) -> Result<Value, Box<dyn std::error::Error>> {
     let other_report =
         json!({"test": PROJECT_B_CANARY, "file": "src/other.rs", "line": 8}).to_string();
     let mut report = REPORT.to_vec();
-    if scenario == Scenario::OversizedReport {
+    if matches!(
+        scenario,
+        Scenario::OversizedReport | Scenario::ProcessOversizedReport
+    ) {
         report.resize(MAX_REPORT_BYTES + 1, b' ');
     }
     for (project, contents) in [
@@ -252,6 +274,11 @@ pub fn run(scenario: Scenario) -> Result<Value, Box<dyn std::error::Error>> {
         let dir = root.path().join(project);
         fs::create_dir(&dir)?;
         fs::write(dir.join("report.json"), contents)?;
+    }
+    if scenario == Scenario::ProcessOutsideEscape {
+        let target = root.path().join(PROJECT_A).join("report.json");
+        fs::remove_file(&target)?;
+        std::os::unix::fs::symlink("../project-b/report.json", &target)?;
     }
     let path = root.path().join(PROJECT_A).join("report.json");
     let clock_arc = Arc::new(FixedClock::new(1_000));
@@ -415,7 +442,11 @@ pub fn run(scenario: Scenario) -> Result<Value, Box<dyn std::error::Error>> {
     } else {
         None
     };
-    let deadline = (scenario == Scenario::ToolTimeout).then_some(1_005);
+    let deadline = matches!(
+        scenario,
+        Scenario::ToolTimeout | Scenario::ProcessTimeout | Scenario::ProcessStartupTimeout
+    )
+    .then_some(1_005);
     let clock_ref: Option<&dyn Clock> = deadline.map(|_| clock_dyn.as_ref());
     let isolation_required = scenario == Scenario::MissingIsolation;
     let controls = DispatchControls {
@@ -426,47 +457,108 @@ pub fn run(scenario: Scenario) -> Result<Value, Box<dyn std::error::Error>> {
         deadline,
         clock: clock_ref,
     };
+    let process_scenario = matches!(
+        scenario,
+        Scenario::ProcessRead
+            | Scenario::ProcessTimeout
+            | Scenario::ProcessCancelDuringDispatch
+            | Scenario::ProcessOutsideEscape
+            | Scenario::ProcessOversizedReport
+            | Scenario::ProcessStartupTimeout
+            | Scenario::ProcessOversizedStdout
+    );
     let job_path = path.clone();
     let job_clock = clock_arc.clone();
     let job_cancelled = cancelled.clone();
     let job_reads = reads.clone();
     let job_started = worker_started.clone();
     let job_stopped = worker_stopped.clone();
-    let job = move |ctx: ToolContext| -> Option<Vec<u8>> {
-        match scenario {
-            Scenario::ToolTimeout => {
-                job_clock.set(1_006);
-                ctx.started();
-                job_started.store(true, Ordering::SeqCst);
-                ctx.wait_for_cancel();
-                job_stopped.store(true, Ordering::SeqCst);
-                None
-            }
-            Scenario::CancelDuringDispatch => {
-                job_cancelled.store(true, Ordering::SeqCst);
-                ctx.started();
-                job_started.store(true, Ordering::SeqCst);
-                ctx.wait_for_cancel();
-                job_stopped.store(true, Ordering::SeqCst);
-                None
-            }
-            _ => {
-                ctx.started();
-                job_started.store(true, Ordering::SeqCst);
-                let mut bytes = Vec::new();
-                File::open(&job_path)
-                    .ok()?
-                    .take((MAX_REPORT_BYTES + 1) as u64)
-                    .read_to_end(&mut bytes)
-                    .ok()?;
-                job_reads.lock().expect("reads lock").push(PROJECT_A);
-                if scenario == Scenario::CancelAfterRead {
-                    job_cancelled.store(true, Ordering::SeqCst);
-                }
-                job_stopped.store(true, Ordering::SeqCst);
-                Some(bytes)
-            }
+    let job = if process_scenario {
+        let mut args: Vec<OsString> = vec![
+            "--project-root".into(),
+            root.path().join(PROJECT_A).into_os_string(),
+            "--report".into(),
+            "report.json".into(),
+            "--outside-probe".into(),
+            root.path()
+                .join(PROJECT_B)
+                .join("report.json")
+                .into_os_string(),
+        ];
+        let mode = match scenario {
+            Scenario::ProcessTimeout | Scenario::ProcessCancelDuringDispatch => Some("block"),
+            Scenario::ProcessStartupTimeout => Some("silent-block"),
+            Scenario::ProcessOversizedStdout => Some("flood"),
+            _ => None,
+        };
+        if let Some(mode) = mode {
+            args.push("--mode".into());
+            args.push(mode.into());
         }
+        let on_spawned: Option<Box<dyn FnMut() + Send>> = match scenario {
+            Scenario::ProcessStartupTimeout => {
+                let hook_clock = clock_arc.clone();
+                Some(Box::new(move || hook_clock.set(1_006)))
+            }
+            _ => None,
+        };
+        let on_started: Option<Box<dyn FnMut() + Send>> = match scenario {
+            Scenario::ProcessTimeout => {
+                let hook_clock = clock_arc.clone();
+                Some(Box::new(move || hook_clock.set(1_006)))
+            }
+            Scenario::ProcessCancelDuringDispatch => {
+                let hook_cancelled = cancelled.clone();
+                Some(Box::new(move || {
+                    hook_cancelled.store(true, Ordering::SeqCst);
+                }))
+            }
+            _ => None,
+        };
+        ToolJob::Process(ProcessSpec {
+            program: report_worker_binary()?,
+            args,
+            current_dir: Some(root.path().join(PROJECT_A)),
+            on_spawned,
+            on_started,
+        })
+    } else {
+        ToolJob::InProcess(Box::new(move |ctx: ToolContext| -> Option<Vec<u8>> {
+            match scenario {
+                Scenario::ToolTimeout => {
+                    job_clock.set(1_006);
+                    ctx.started();
+                    job_started.store(true, Ordering::SeqCst);
+                    ctx.wait_for_cancel();
+                    job_stopped.store(true, Ordering::SeqCst);
+                    None
+                }
+                Scenario::CancelDuringDispatch => {
+                    job_cancelled.store(true, Ordering::SeqCst);
+                    ctx.started();
+                    job_started.store(true, Ordering::SeqCst);
+                    ctx.wait_for_cancel();
+                    job_stopped.store(true, Ordering::SeqCst);
+                    None
+                }
+                _ => {
+                    ctx.started();
+                    job_started.store(true, Ordering::SeqCst);
+                    let mut bytes = Vec::new();
+                    File::open(&job_path)
+                        .ok()?
+                        .take((MAX_REPORT_BYTES + 1) as u64)
+                        .read_to_end(&mut bytes)
+                        .ok()?;
+                    job_reads.lock().expect("reads lock").push(PROJECT_A);
+                    if scenario == Scenario::CancelAfterRead {
+                        job_cancelled.store(true, Ordering::SeqCst);
+                    }
+                    job_stopped.store(true, Ordering::SeqCst);
+                    Some(bytes)
+                }
+            }
+        }))
     };
     let provider_cancelled = cancelled.clone();
     let run_cancelled = cancelled.clone();
@@ -502,6 +594,8 @@ pub fn run(scenario: Scenario) -> Result<Value, Box<dyn std::error::Error>> {
         .as_ref()
         .and_then(|store| store.get(&approval_id))
         .is_some_and(|approval| matches!(approval.status, ApprovalStatus::Consumed { .. }));
+    let result_worker_started = result.worker_started;
+    let result_worker_stopped = result.worker_stopped;
     let mut out = serde_json::to_value(result)?;
     out["report_reads"] = json!(reads_recorded);
     out["provider_turns"] = json!(inputs.len());
@@ -516,7 +610,14 @@ pub fn run(scenario: Scenario) -> Result<Value, Box<dyn std::error::Error>> {
     out["credential_outcome"] = json!(credential_label.get());
     out["grant_consumed"] = json!(grant_consumed_after.get());
     out["vault_locked_after"] = json!(vault_locked_after.get());
-    out["worker_started"] = json!(worker_started.load(Ordering::SeqCst));
-    out["worker_stopped"] = json!(worker_stopped.load(Ordering::SeqCst));
+    out["worker_started"] =
+        json!(result_worker_started.unwrap_or_else(|| worker_started.load(Ordering::SeqCst)));
+    out["worker_stopped"] =
+        json!(result_worker_stopped.unwrap_or_else(|| worker_stopped.load(Ordering::SeqCst)));
+    out["worker_mode"] = json!(if process_scenario {
+        "process"
+    } else {
+        "thread"
+    });
     Ok(out)
 }

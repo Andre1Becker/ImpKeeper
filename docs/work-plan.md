@@ -4,7 +4,7 @@
 
 For provider scope and consent, follow [Round 3](round-3-decisions.md). Experimental routes are in scope for investigation even without official support. The MVP still needs two authorized generative routes. Interface behavior follows [Round 9](round-9-decisions.md).
 
-[WP04 — Runtime and tools](packages/WP04-runtime-tools.md) is in progress on the approved fixture-only scope and budget. Its first read-only fixture and runtime-safety slice (approval/credential/isolation dispatch gates and deadline/cancellation fixture evidence) has local gate evidence plus passing remote CI (run 49904863863 on `535d146`); MCP, process-isolated workers, browser/shell/file tools, full dry runs and WP05 integration remain open, and none of this is full gate B or the MVP demonstration.
+[WP04 — Runtime and tools](packages/WP04-runtime-tools.md) is in progress on the approved fixture-only scope and budget. Its first read-only fixture, runtime-safety and process-worker slices (dispatch gates, deadline/cancellation fixture evidence and a sandboxed report-worker process with kill deadlines) have local gate evidence; the first two slices have passing remote CI (run 49905222653 on `e7e61d7`); MCP, browser/shell/file tools, a worker pool, full dry runs and WP05 integration remain open, and none of this is full gate B or the MVP demonstration.
 
 ## MVP acceptance scenario — recover a coding task remotely
 

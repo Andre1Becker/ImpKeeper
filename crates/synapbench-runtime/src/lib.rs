@@ -1,9 +1,15 @@
 //! Bounded, read-only report runs over WP03 normalized provider events.
 //! No transport, filesystem path selection or credential access is granted here.
 
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -50,6 +56,35 @@ pub struct RunResult {
     pub denial_reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wait_reason: Option<&'static str>,
+    /// Process-worker lifecycle observed by the supervisor; `None` for the
+    /// in-process fixture job whose caller owns its lifecycle flags.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_started: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_stopped: Option<bool>,
+}
+
+/// Process-isolated worker job. The parent clears the environment, closes
+/// stderr, bounds stdout to `MAX_REPORT_BYTES` after the `started` handshake
+/// line and kills the child on deadline or cancellation.
+pub struct ProcessSpec {
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
+    /// Worker working directory; the fixture sets the project root.
+    pub current_dir: Option<PathBuf>,
+    /// Fixture hook invoked once immediately after spawning, before waiting for
+    /// the `started` handshake.
+    pub on_spawned: Option<Box<dyn FnMut() + Send>>,
+    /// Fixture hook invoked once after the `started` handshake and before the
+    /// supervisor re-checks cancellation and the deadline.
+    pub on_started: Option<Box<dyn FnMut() + Send>>,
+}
+
+/// The single tool job runs either on a named task thread or as an isolated
+/// child process.
+pub enum ToolJob {
+    InProcess(Box<dyn FnOnce(ToolContext) -> Option<Vec<u8>> + Send + 'static>),
+    Process(ProcessSpec),
 }
 
 /// Revalidation binding for an approval-bound tool dispatch.
@@ -190,6 +225,196 @@ fn execute_tool(
         Some(bytes) => ToolRun::Ready(bytes),
         None => ToolRun::Unavailable,
     }
+}
+
+enum ProcessMessage {
+    Started,
+    Finished(Option<Vec<u8>>),
+}
+
+const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(5);
+const MAX_HANDSHAKE_BYTES: u64 = 32;
+
+fn wait_state(
+    deadline: Option<i64>,
+    clock: Option<&dyn Clock>,
+    cancelled: &impl Fn() -> bool,
+) -> Option<ToolRun> {
+    if cancelled() {
+        Some(ToolRun::Cancelled)
+    } else if deadline_expired(deadline, clock) {
+        Some(ToolRun::TimedOut)
+    } else {
+        None
+    }
+}
+
+fn kill_and_reap(child: &mut Child) -> bool {
+    let _ = child.kill();
+    child.wait().is_ok()
+}
+
+fn recv_process(
+    rx: &mpsc::Receiver<ProcessMessage>,
+    deadline: Option<i64>,
+    clock: Option<&dyn Clock>,
+    cancelled: &impl Fn() -> bool,
+) -> Result<ProcessMessage, ToolRun> {
+    loop {
+        if let Some(state) = wait_state(deadline, clock, cancelled) {
+            return Err(state);
+        }
+        match rx.recv_timeout(PROCESS_POLL_INTERVAL) {
+            Ok(message) => return Ok(message),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Ok(ProcessMessage::Finished(None));
+            }
+        }
+    }
+}
+
+fn wait_child_exit(
+    child: &mut Child,
+    deadline: Option<i64>,
+    clock: Option<&dyn Clock>,
+    cancelled: &impl Fn() -> bool,
+) -> Result<bool, ToolRun> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status.success()),
+            Ok(None) => {
+                if let Some(state) = wait_state(deadline, clock, cancelled) {
+                    return Err(state);
+                }
+                std::thread::sleep(PROCESS_POLL_INTERVAL);
+            }
+            Err(_) => return Ok(false),
+        }
+    }
+}
+
+fn execute_process(
+    deadline: Option<i64>,
+    clock: Option<&dyn Clock>,
+    cancelled: &impl Fn() -> bool,
+    mut spec: ProcessSpec,
+) -> (ToolRun, bool, bool) {
+    if cancelled() {
+        return (ToolRun::Cancelled, false, false);
+    }
+    if deadline_expired(deadline, clock) {
+        return (ToolRun::TimedOut, false, false);
+    }
+    let mut command = Command::new(&spec.program);
+    command
+        .args(&spec.args)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(dir) = &spec.current_dir {
+        command.current_dir(dir);
+    }
+    let Ok(mut child) = command.spawn() else {
+        return (ToolRun::Unavailable, false, false);
+    };
+    let Some(stdout) = child.stdout.take() else {
+        let stopped = kill_and_reap(&mut child);
+        return (ToolRun::Unavailable, false, stopped);
+    };
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::Builder::new()
+        .name("synapbench-worker-stdout".into())
+        .spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut header = Vec::new();
+            let read = (&mut reader)
+                .take(MAX_HANDSHAKE_BYTES)
+                .read_until(b'\n', &mut header);
+            let line = header.strip_suffix(b"\n").unwrap_or(&header);
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            let started = read.is_ok_and(|read| read > 0) && line == b"started";
+            if !started || tx.send(ProcessMessage::Started).is_err() {
+                let _ = tx.send(ProcessMessage::Finished(None));
+                return;
+            }
+            let mut payload = Vec::new();
+            let ok = reader
+                .take((MAX_REPORT_BYTES + 1) as u64)
+                .read_to_end(&mut payload)
+                .is_ok();
+            let payload = (ok && payload.len() <= MAX_REPORT_BYTES).then_some(payload);
+            let _ = tx.send(ProcessMessage::Finished(payload));
+        });
+    if reader.is_err() {
+        let stopped = kill_and_reap(&mut child);
+        return (ToolRun::Unavailable, false, stopped);
+    }
+    if let Some(hook) = spec.on_spawned.as_mut() {
+        hook();
+    }
+    let started = match recv_process(&rx, deadline, clock, cancelled) {
+        Ok(ProcessMessage::Started) => true,
+        Ok(ProcessMessage::Finished(_)) => false,
+        Err(state) => {
+            let stopped = kill_and_reap(&mut child);
+            if let Ok(reader) = reader {
+                let _ = reader.join();
+            }
+            return (state, false, stopped);
+        }
+    };
+    if !started {
+        let stopped = kill_and_reap(&mut child);
+        if let Ok(reader) = reader {
+            let _ = reader.join();
+        }
+        return (ToolRun::Unavailable, false, stopped);
+    }
+    if let Some(hook) = spec.on_started.as_mut() {
+        hook();
+    }
+    if let Some(state) = wait_state(deadline, clock, cancelled) {
+        let stopped = kill_and_reap(&mut child);
+        if let Ok(reader) = reader {
+            let _ = reader.join();
+        }
+        return (state, true, stopped);
+    }
+    let message = match recv_process(&rx, deadline, clock, cancelled) {
+        Ok(message) => message,
+        Err(state) => {
+            let stopped = kill_and_reap(&mut child);
+            if let Ok(reader) = reader {
+                let _ = reader.join();
+            }
+            return (state, true, stopped);
+        }
+    };
+    let (state, stopped) = match message {
+        ProcessMessage::Finished(Some(bytes)) => {
+            match wait_child_exit(&mut child, deadline, clock, cancelled) {
+                Ok(success) => {
+                    if cancelled() {
+                        (ToolRun::Cancelled, true)
+                    } else if success {
+                        (ToolRun::Ready(bytes), true)
+                    } else {
+                        (ToolRun::Unavailable, true)
+                    }
+                }
+                Err(state) => (state, kill_and_reap(&mut child)),
+            }
+        }
+        ProcessMessage::Finished(None) | ProcessMessage::Started => {
+            (ToolRun::Unavailable, kill_and_reap(&mut child))
+        }
+    };
+    if let Ok(reader) = reader {
+        let _ = reader.join();
+    }
+    (state, true, stopped)
 }
 
 fn policy_denial_reason(reason: &str) -> &'static str {
@@ -366,10 +591,11 @@ pub fn run_report<I: IntoIterator<Item = NormalizedEvent>>(
     policy: &PolicyEngine,
     mut controls: DispatchControls<'_>,
     mut provider: impl FnMut(&ProviderRequest) -> I,
-    job: impl FnOnce(ToolContext) -> Option<Vec<u8>> + Send + 'static,
+    job: ToolJob,
     cancelled: impl Fn() -> bool,
 ) -> RunResult {
     let mut events = Vec::new();
+    let mut process_lifecycle: Option<(bool, bool)> = None;
     let work = (|| {
         if cancelled() {
             return Err(Outcome::Cancelled.into());
@@ -431,7 +657,21 @@ pub fn run_report<I: IntoIterator<Item = NormalizedEvent>>(
         if cancelled() {
             return Err(Outcome::Cancelled.into());
         }
-        let bytes = match execute_tool(controls.deadline, controls.clock, &cancelled, job) {
+        let (run, lifecycle) = match job {
+            ToolJob::InProcess(job) => (
+                execute_tool(controls.deadline, controls.clock, &cancelled, job),
+                None,
+            ),
+            ToolJob::Process(spec) => {
+                let (run, started, stopped) =
+                    execute_process(controls.deadline, controls.clock, &cancelled, spec);
+                (run, Some((started, stopped)))
+            }
+        };
+        if let Some((started, stopped)) = lifecycle {
+            process_lifecycle = Some((started, stopped));
+        }
+        let bytes = match run {
             ToolRun::Ready(bytes) => bytes,
             ToolRun::Cancelled => return Err(Outcome::Cancelled.into()),
             ToolRun::TimedOut => return Err(Outcome::ToolTimeout.into()),
@@ -519,5 +759,7 @@ pub fn run_report<I: IntoIterator<Item = NormalizedEvent>>(
         reset_at,
         denial_reason,
         wait_reason,
+        worker_started: process_lifecycle.map(|(started, _)| started),
+        worker_stopped: process_lifecycle.map(|(_, stopped)| stopped),
     }
 }

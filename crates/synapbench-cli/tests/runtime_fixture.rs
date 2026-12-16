@@ -283,3 +283,129 @@ fn fails_closed_when_required_isolation_is_missing() {
     assert_eq!(out["worker_started"], false);
     assert!(out["answer"].is_null());
 }
+
+#[test]
+fn runs_sandboxed_process_worker_and_verifies_citation() {
+    let out = run("process-read");
+    assert_eq!(out["outcome"], "completed");
+    assert_eq!(
+        out["answer"],
+        "`rejects_empty_name` failed at `src/validation.rs:27`."
+    );
+    assert_eq!(out["worker_mode"], "process");
+    assert_eq!(out["worker_started"], true);
+    assert_eq!(out["worker_stopped"], true);
+    assert_eq!(out["report_reads"], json!([]));
+    assert_eq!(out["provider_turns"], 2);
+    assert_eq!(out["report_in_continuation"], true);
+    assert_eq!(out["project_b_canary_in_provider_input"], false);
+    assert_eq!(
+        out["events"],
+        json!([
+            "provider_started",
+            "report_read",
+            "provider_started",
+            "completed"
+        ])
+    );
+}
+
+#[test]
+fn kills_blocked_process_worker_on_deadline_or_cancellation() {
+    for (scenario, outcome, last_event) in [
+        ("process-timeout", "tool_timeout", "failed"),
+        ("process-cancel-during-dispatch", "cancelled", "cancelled"),
+    ] {
+        let out = run(scenario);
+        assert_eq!(out["outcome"], outcome, "{scenario}");
+        assert_eq!(out["worker_mode"], "process", "{scenario}");
+        assert_eq!(
+            out["events"],
+            json!(["provider_started", last_event]),
+            "{scenario}"
+        );
+        assert_eq!(out["provider_turns"], 1, "{scenario}");
+        assert_eq!(out["report_reads"], json!([]), "{scenario}");
+        assert_eq!(out["worker_started"], true, "{scenario}");
+        assert_eq!(out["worker_stopped"], true, "{scenario}");
+        assert!(out["answer"].is_null(), "{scenario}");
+        assert!(out["provider_error"].is_null(), "{scenario}");
+    }
+}
+
+#[test]
+fn refuses_process_worker_path_escape_or_oversized_output() {
+    for scenario in [
+        "process-outside-escape",
+        "process-oversized-report",
+        "process-oversized-stdout",
+    ] {
+        let out = run(scenario);
+        assert_eq!(out["outcome"], "report_unavailable", "{scenario}");
+        assert_eq!(out["worker_mode"], "process", "{scenario}");
+        assert_eq!(out["worker_started"], true, "{scenario}");
+        assert_eq!(out["worker_stopped"], true, "{scenario}");
+        assert_eq!(out["provider_turns"], 1, "{scenario}");
+        assert_eq!(
+            out["events"],
+            json!(["provider_started", "failed"]),
+            "{scenario}"
+        );
+        assert_eq!(out["report_reads"], json!([]), "{scenario}");
+        assert!(out["answer"].is_null(), "{scenario}");
+    }
+}
+
+#[test]
+fn kills_process_worker_that_hangs_before_handshake_on_deadline() {
+    let out = run("process-startup-timeout");
+    assert_eq!(out["outcome"], "tool_timeout");
+    assert_eq!(out["worker_mode"], "process");
+    assert_eq!(out["worker_started"], false);
+    assert_eq!(out["worker_stopped"], true);
+    assert_eq!(out["provider_turns"], 1);
+    assert_eq!(out["events"], json!(["provider_started", "failed"]));
+    assert_eq!(out["report_reads"], json!([]));
+    assert!(out["answer"].is_null());
+    assert!(out["provider_error"].is_null());
+}
+
+#[test]
+fn process_worker_rejects_unsafe_report_name_before_starting() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("project-a");
+    std::fs::create_dir(&root).expect("project root");
+    std::fs::write(root.join("report.json"), b"{}").expect("report");
+    let output = Command::new(env!("CARGO_BIN_EXE_synapbench-report-worker"))
+        .args(["--project-root"])
+        .arg(&root)
+        .args(["--report", "../project-b/report.json"])
+        .output()
+        .expect("launch report worker");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("invalid report name"));
+}
+
+#[test]
+fn process_worker_refuses_when_sandbox_capability_is_missing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("project-a");
+    std::fs::create_dir(&root).expect("project root");
+    std::fs::write(root.join("report.json"), b"{}").expect("report");
+    for capability in ["landlock", "seccomp"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_synapbench-report-worker"))
+            .args(["--project-root"])
+            .arg(&root)
+            .args(["--report", "report.json"])
+            .env("SYNAPBENCH_TEST_DISABLE_CAPABILITY", capability)
+            .output()
+            .expect("launch report worker");
+        assert_eq!(output.status.code(), Some(2), "{capability}");
+        assert!(output.stdout.is_empty(), "{capability}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("refusing to start"),
+            "{capability}"
+        );
+    }
+}
