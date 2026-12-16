@@ -1,3 +1,5 @@
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -31,7 +33,14 @@ impl Redactor {
             if secret.is_empty() {
                 return Err(RedactionError::EmptySecret);
             }
-            secrets.push(secret);
+            // Register the raw secret plus common encodings so encoded echoes
+            // are redacted too. Encoded variants shorter than 6 bytes are
+            // skipped to avoid over-redacting very short secrets.
+            for variant in encoded_variants(&secret) {
+                if !secrets.contains(&variant) {
+                    secrets.push(variant);
+                }
+            }
         }
         // Longest first so a secret containing another secret is replaced as a
         // whole rather than partially leaked.
@@ -90,6 +99,32 @@ impl PayloadRedactor for Redactor {
     }
 }
 
+/// Raw secret plus base64/hex/percent encodings. Formatting variants are
+/// added only when they differ from the raw value.
+fn encoded_variants(secret: &str) -> Vec<String> {
+    let bytes = secret.as_bytes();
+    let mut variants = vec![secret.to_string()];
+    if bytes.len() >= 6 {
+        for encoded in [
+            STANDARD.encode(bytes),
+            STANDARD_NO_PAD.encode(bytes),
+            URL_SAFE.encode(bytes),
+            URL_SAFE_NO_PAD.encode(bytes),
+            hex::encode(bytes),
+            hex::encode_upper(bytes),
+        ] {
+            if encoded != secret {
+                variants.push(encoded);
+            }
+        }
+        let percent: String = bytes.iter().map(|b| format!("%{:02X}", b)).collect();
+        variants.push(percent);
+        let percent_lower: String = bytes.iter().map(|b| format!("%{:02x}", b)).collect();
+        variants.push(percent_lower);
+    }
+    variants
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,5 +150,27 @@ mod tests {
             Redactor::new([""]),
             Err(RedactionError::EmptySecret)
         ));
+    }
+
+    #[test]
+    fn encoded_secret_variants_are_redacted() {
+        let secret = "CANARY_SECRET_B_1234";
+        let redactor = Redactor::new([secret]).expect("redactor");
+        let encoded = [
+            STANDARD.encode(secret),
+            STANDARD_NO_PAD.encode(secret),
+            URL_SAFE_NO_PAD.encode(secret),
+            hex::encode(secret),
+            hex::encode_upper(secret),
+        ];
+        for variant in encoded {
+            assert_ne!(variant, secret);
+            let out = redactor.redact_str(&format!("prefix-{variant}-suffix"));
+            assert!(
+                !out.contains(&variant),
+                "encoded variant leaked: {variant} -> {out}"
+            );
+            assert!(out.contains(REDACTED));
+        }
     }
 }

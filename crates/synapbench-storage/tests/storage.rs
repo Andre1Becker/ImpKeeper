@@ -53,9 +53,10 @@ fn migrations_are_idempotent_and_fts5_is_project_scoped() {
     let clock = FixedClock::new(NOW);
     let mut db = Database::open(&path).expect("open");
     let applied = db.migrate(&clock).expect("migrate");
-    assert_eq!(applied.len(), 1);
+    assert_eq!(applied.len(), 2);
     assert_eq!(applied[0].name, "0001_foundation");
-    assert_eq!(db.schema_version().expect("version"), 1);
+    assert_eq!(applied[1].name, "0002_security");
+    assert_eq!(db.schema_version().expect("version"), 2);
     assert!(db.migrate(&clock).expect("re-migrate").is_empty());
 
     let redactor = Redactor::empty();

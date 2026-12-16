@@ -1,0 +1,13 @@
+//! WP02 security primitives: policy, approvals, encrypted vault, secret
+//! broker, grants, audit chain, redaction/scanner, remote boundary and
+//! fail-closed Linux sandbox profiles.
+
+pub mod approvals;
+pub mod audit;
+pub mod broker;
+pub mod browser;
+pub mod paths;
+pub mod policy;
+pub mod sandbox;
+pub mod scanner;
+pub mod vault;

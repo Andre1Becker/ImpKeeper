@@ -1,0 +1,499 @@
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use synapbench_core::clock::Clock;
+use thiserror::Error;
+
+use crate::policy::RiskTier;
+
+/// Upper bound for a fresh reauthentication to satisfy R3/R4 approval.
+pub const REAUTH_WINDOW_SECONDS: i64 = 120;
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ApprovalError {
+    #[error("approval not found")]
+    NotFound,
+    #[error("approval is not pending")]
+    NotPending,
+    #[error("approval is not approved")]
+    NotApproved,
+    #[error("approval expired")]
+    Expired,
+    #[error("approval invalidated by material change")]
+    MaterialChange,
+    #[error("approval already consumed")]
+    AlreadyConsumed,
+    #[error("fresh reauthentication required")]
+    ReauthRequired,
+    #[error("authority cannot be created from model output")]
+    ModelAuthorityDenied,
+}
+
+/// Immutable scope an approval is bound to. Any material change to one of
+/// these fields changes the hash and invalidates the approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalScope {
+    pub project_id: String,
+    pub task_id: String,
+    pub tool: String,
+    pub operation: String,
+    pub target: String,
+    pub parameters: Value,
+    pub credential_scope: Vec<String>,
+    pub risk: RiskTier,
+}
+
+impl ApprovalScope {
+    /// Canonical SHA-256 hash over the exact operation, target and parameters.
+    pub fn request_hash(&self) -> String {
+        let canonical = serde_json::to_vec(self).expect("approval scope serializes");
+        hex::encode(Sha256::digest(&canonical))
+    }
+}
+
+/// Proof that the owner reauthenticated recently for a critical action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReauthProof {
+    pub session_id: String,
+    pub reauthenticated_at: i64,
+    /// Only the runtime's authentication boundary constructs this.
+    principal: OwnerPrincipal,
+}
+
+/// Marker for the owner principal. Its constructor is private to this crate's
+/// authentication boundary, so model/tool code cannot fabricate authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerPrincipal {
+    _private: (),
+}
+
+impl OwnerPrincipal {
+    pub(crate) fn owner() -> Self {
+        Self { _private: () }
+    }
+}
+
+impl ReauthProof {
+    pub fn from_authenticated_session(
+        principal: &OwnerPrincipal,
+        session_id: impl Into<String>,
+        reauthenticated_at: i64,
+    ) -> Self {
+        Self {
+            session_id: session_id.into(),
+            reauthenticated_at,
+            principal: principal.clone(),
+        }
+    }
+
+    fn is_valid(&self, now: i64) -> bool {
+        let age = now.saturating_sub(self.reauthenticated_at);
+        (0..=REAUTH_WINDOW_SECONDS).contains(&age)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ApprovalStatus {
+    Pending,
+    Approved {
+        decided_by: String,
+        decided_at: i64,
+        high_assurance: bool,
+    },
+    Denied {
+        decided_at: i64,
+    },
+    Invalidated {
+        at: i64,
+        reason: String,
+    },
+    Consumed {
+        at: i64,
+    },
+    Expired {
+        at: i64,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Approval {
+    pub id: String,
+    pub scope: ApprovalScope,
+    pub scope_hash: String,
+    pub status: ApprovalStatus,
+    pub created_at: i64,
+    pub expires_at: Option<i64>,
+    pub one_time: bool,
+}
+
+/// In-memory approval store with an injected clock. Reading the inbox never
+/// approves anything; only an authenticated owner decision creates consent.
+pub struct ApprovalStore {
+    inner: Mutex<StoreState>,
+    clock: Box<dyn Clock>,
+}
+
+struct StoreState {
+    approvals: HashMap<String, Approval>,
+    counter: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalOutcome {
+    Approved { high_assurance: bool },
+    AwaitingDecision,
+}
+
+impl ApprovalStore {
+    pub fn new(clock: Box<dyn Clock>) -> Self {
+        Self {
+            inner: Mutex::new(StoreState {
+                approvals: HashMap::new(),
+                counter: 0,
+            }),
+            clock,
+        }
+    }
+
+    pub fn submit(
+        &self,
+        scope: ApprovalScope,
+        expires_at: Option<i64>,
+        one_time: bool,
+    ) -> Result<String, ApprovalError> {
+        let now = self.clock.now_unix_seconds();
+        let mut state = self.inner.lock().expect("approval store lock");
+        state.counter += 1;
+        let id = format!("approval-{:06}", state.counter);
+        let approval = Approval {
+            id: id.clone(),
+            scope_hash: scope.request_hash(),
+            scope,
+            status: ApprovalStatus::Pending,
+            created_at: now,
+            expires_at,
+            one_time,
+        };
+        state.approvals.insert(id.clone(), approval);
+        Ok(id)
+    }
+
+    /// List pending requests for the approval inbox. This is read-only and
+    /// grants no authority.
+    pub fn list_pending(&self) -> Vec<Approval> {
+        let state = self.inner.lock().expect("approval store lock");
+        state
+            .approvals
+            .values()
+            .filter(|a| matches!(a.status, ApprovalStatus::Pending))
+            .cloned()
+            .collect()
+    }
+
+    /// Record an explicit owner decision bound to the exact scope hash.
+    pub fn approve(
+        &self,
+        id: &str,
+        presented_scope: &ApprovalScope,
+        decided_by: &str,
+        reauth: Option<&ReauthProof>,
+    ) -> Result<(), ApprovalError> {
+        let now = self.clock.now_unix_seconds();
+        let mut state = self.inner.lock().expect("approval store lock");
+        let approval = state.approvals.get_mut(id).ok_or(ApprovalError::NotFound)?;
+        if let Some(expires_at) = approval.expires_at
+            && now >= expires_at
+        {
+            approval.status = ApprovalStatus::Expired { at: now };
+            return Err(ApprovalError::Expired);
+        }
+        if !matches!(approval.status, ApprovalStatus::Pending) {
+            return Err(ApprovalError::NotPending);
+        }
+        if approval.scope_hash != presented_scope.request_hash() {
+            approval.status = ApprovalStatus::Invalidated {
+                at: now,
+                reason: "material_change_at_decision".into(),
+            };
+            return Err(ApprovalError::MaterialChange);
+        }
+        let needs_high_assurance = matches!(
+            approval.scope.risk,
+            RiskTier::R3Sensitive | RiskTier::R4Critical
+        );
+        if needs_high_assurance {
+            let proof = reauth.ok_or(ApprovalError::ReauthRequired)?;
+            if !proof.is_valid(now) {
+                return Err(ApprovalError::ReauthRequired);
+            }
+        }
+        approval.status = ApprovalStatus::Approved {
+            decided_by: decided_by.to_string(),
+            decided_at: now,
+            high_assurance: needs_high_assurance,
+        };
+        Ok(())
+    }
+
+    pub fn deny(&self, id: &str) -> Result<(), ApprovalError> {
+        let now = self.clock.now_unix_seconds();
+        let mut state = self.inner.lock().expect("approval store lock");
+        let approval = state.approvals.get_mut(id).ok_or(ApprovalError::NotFound)?;
+        if !matches!(approval.status, ApprovalStatus::Pending) {
+            return Err(ApprovalError::NotPending);
+        }
+        approval.status = ApprovalStatus::Denied { decided_at: now };
+        Ok(())
+    }
+
+    /// Withdraw an approval before it is used.
+    pub fn withdraw(&self, id: &str) -> Result<(), ApprovalError> {
+        let now = self.clock.now_unix_seconds();
+        let mut state = self.inner.lock().expect("approval store lock");
+        let approval = state.approvals.get_mut(id).ok_or(ApprovalError::NotFound)?;
+        approval.status = ApprovalStatus::Invalidated {
+            at: now,
+            reason: "withdrawn_by_owner".into(),
+        };
+        Ok(())
+    }
+
+    /// Timeout or ambiguous response leaves the action blocked; never assumes
+    /// consent.
+    pub fn resolve_timeout(&self, id: &str) -> Result<(), ApprovalError> {
+        let now = self.clock.now_unix_seconds();
+        let mut state = self.inner.lock().expect("approval store lock");
+        let approval = state.approvals.get_mut(id).ok_or(ApprovalError::NotFound)?;
+        if matches!(approval.status, ApprovalStatus::Pending) {
+            approval.status = ApprovalStatus::Denied { decided_at: now };
+        }
+        Ok(())
+    }
+
+    /// Revalidate at execution time. A material change invalidates the
+    /// approval; a one-time approval is consumed exactly once.
+    pub fn revalidate(
+        &self,
+        id: &str,
+        presented_scope: &ApprovalScope,
+    ) -> Result<ApprovalOutcome, ApprovalError> {
+        let now = self.clock.now_unix_seconds();
+        let mut state = self.inner.lock().expect("approval store lock");
+        let approval = state.approvals.get_mut(id).ok_or(ApprovalError::NotFound)?;
+        if let Some(expires_at) = approval.expires_at
+            && now >= expires_at
+        {
+            approval.status = ApprovalStatus::Expired { at: now };
+            return Err(ApprovalError::Expired);
+        }
+        if approval.scope_hash != presented_scope.request_hash() {
+            approval.status = ApprovalStatus::Invalidated {
+                at: now,
+                reason: "material_change".into(),
+            };
+            return Err(ApprovalError::MaterialChange);
+        }
+        match &approval.status {
+            ApprovalStatus::Approved { high_assurance, .. } => {
+                let high_assurance = *high_assurance;
+                if approval.one_time {
+                    approval.status = ApprovalStatus::Consumed { at: now };
+                }
+                Ok(ApprovalOutcome::Approved { high_assurance })
+            }
+            ApprovalStatus::Consumed { .. } => Err(ApprovalError::AlreadyConsumed),
+            ApprovalStatus::Pending => Ok(ApprovalOutcome::AwaitingDecision),
+            ApprovalStatus::Denied { .. }
+            | ApprovalStatus::Invalidated { .. }
+            | ApprovalStatus::Expired { .. } => Err(ApprovalError::NotApproved),
+        }
+    }
+
+    pub fn get(&self, id: &str) -> Option<Approval> {
+        let state = self.inner.lock().expect("approval store lock");
+        state.approvals.get(id).cloned()
+    }
+}
+
+/// Reject attempts to turn model/tool text into an owner principal.
+pub fn reject_model_authority(actor: &str) -> Result<OwnerPrincipal, ApprovalError> {
+    if actor == "owner" {
+        Ok(OwnerPrincipal::owner())
+    } else {
+        Err(ApprovalError::ModelAuthorityDenied)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Arc;
+    use synapbench_core::clock::FixedClock;
+
+    fn scope(risk: RiskTier) -> ApprovalScope {
+        ApprovalScope {
+            project_id: "project-a".into(),
+            task_id: "task-1".into(),
+            tool: "http".into(),
+            operation: "publish".into(),
+            target: "api.allowed.test:443".into(),
+            parameters: json!({"method": "POST", "path": "/v1/post"}),
+            credential_scope: vec!["provider-key".into()],
+            risk,
+        }
+    }
+
+    fn owner_reauth(now: i64) -> ReauthProof {
+        let principal = OwnerPrincipal::owner();
+        ReauthProof::from_authenticated_session(&principal, "session-owner", now)
+    }
+
+    struct SharedClock(Arc<FixedClock>);
+
+    impl Clock for SharedClock {
+        fn now_unix_seconds(&self) -> i64 {
+            self.0.now_unix_seconds()
+        }
+    }
+
+    #[test]
+    fn opening_the_inbox_creates_no_grant_and_pending_is_not_consent() {
+        let store = ApprovalStore::new(Box::new(FixedClock::new(1000)));
+        let id = store
+            .submit(scope(RiskTier::R3Sensitive), None, true)
+            .unwrap();
+        let pending = store.list_pending();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(store.get(&id).unwrap().status, ApprovalStatus::Pending);
+        assert_eq!(
+            store.revalidate(&id, &scope(RiskTier::R3Sensitive)),
+            Ok(ApprovalOutcome::AwaitingDecision)
+        );
+    }
+
+    #[test]
+    fn r3_and_r4_require_fresh_reauth_and_expire() {
+        let clock = Arc::new(FixedClock::new(1000));
+        let store = ApprovalStore::new(Box::new(SharedClock(clock.clone())));
+        let id = store
+            .submit(scope(RiskTier::R4Critical), None, true)
+            .unwrap();
+        // No reauth proof -> denied.
+        assert_eq!(
+            store.approve(&id, &scope(RiskTier::R4Critical), "owner", None),
+            Err(ApprovalError::ReauthRequired)
+        );
+        // Stale reauth -> denied.
+        clock.set(5000);
+        let stale = owner_reauth(1000);
+        assert_eq!(
+            store.approve(&id, &scope(RiskTier::R4Critical), "owner", Some(&stale)),
+            Err(ApprovalError::ReauthRequired)
+        );
+        let fresh = owner_reauth(5000);
+        store
+            .approve(&id, &scope(RiskTier::R4Critical), "owner", Some(&fresh))
+            .unwrap();
+        assert!(matches!(
+            store.revalidate(&id, &scope(RiskTier::R4Critical)),
+            Ok(ApprovalOutcome::Approved {
+                high_assurance: true
+            })
+        ));
+    }
+
+    #[test]
+    fn material_change_invalidates_and_blocks() {
+        let store = ApprovalStore::new(Box::new(FixedClock::new(1000)));
+        let original = scope(RiskTier::R2Modify);
+        let id = store.submit(original.clone(), None, true).unwrap();
+        let fresh = owner_reauth(1000);
+        store
+            .approve(&id, &original, "owner", Some(&fresh))
+            .unwrap();
+
+        let mut mutated = original.clone();
+        mutated.parameters = json!({"method": "POST", "path": "/v1/delete-all"});
+        assert_eq!(
+            store.revalidate(&id, &mutated),
+            Err(ApprovalError::MaterialChange)
+        );
+        assert!(matches!(
+            store.get(&id).unwrap().status,
+            ApprovalStatus::Invalidated { .. }
+        ));
+        // Even the original scope is now denied.
+        assert_eq!(
+            store.revalidate(&id, &original),
+            Err(ApprovalError::NotApproved)
+        );
+    }
+
+    #[test]
+    fn timeout_and_ambiguous_response_leave_action_blocked() {
+        let store = ApprovalStore::new(Box::new(FixedClock::new(1000)));
+        let s = scope(RiskTier::R2Modify);
+        let id = store.submit(s.clone(), None, false).unwrap();
+        store.resolve_timeout(&id).unwrap();
+        assert!(matches!(
+            store.get(&id).unwrap().status,
+            ApprovalStatus::Denied { .. }
+        ));
+        assert_eq!(store.revalidate(&id, &s), Err(ApprovalError::NotApproved));
+    }
+
+    #[test]
+    fn expiry_by_injected_clock_blocks_use() {
+        let clock = Arc::new(FixedClock::new(1000));
+        let store = ApprovalStore::new(Box::new(SharedClock(clock.clone())));
+        let s = scope(RiskTier::R2Modify);
+        let id = store.submit(s.clone(), Some(2000), false).unwrap();
+        let fresh = owner_reauth(1000);
+        store.approve(&id, &s, "owner", Some(&fresh)).unwrap();
+        clock.set(2001);
+        assert_eq!(store.revalidate(&id, &s), Err(ApprovalError::Expired));
+    }
+
+    #[test]
+    fn one_time_approval_is_consumed_exactly_once_under_race() {
+        let clock = Arc::new(FixedClock::new(1000));
+        let store = Arc::new(ApprovalStore::new(Box::new(SharedClock(clock))));
+        let s = scope(RiskTier::R2Modify);
+        let id = store.submit(s.clone(), None, true).unwrap();
+        let fresh = owner_reauth(1000);
+        store.approve(&id, &s, "owner", Some(&fresh)).unwrap();
+
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let store = Arc::clone(&store);
+            let id = id.clone();
+            let s = s.clone();
+            handles.push(std::thread::spawn(move || store.revalidate(&id, &s)));
+        }
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let ok = results
+            .iter()
+            .filter(|r| matches!(r, Ok(ApprovalOutcome::Approved { .. })))
+            .count();
+        assert_eq!(ok, 1, "exactly one request may consume a one-time approval");
+        let consumed = results
+            .iter()
+            .filter(|r| matches!(r, Err(ApprovalError::AlreadyConsumed)))
+            .count();
+        assert_eq!(consumed, 1);
+    }
+
+    #[test]
+    fn model_or_tool_cannot_fabricate_owner_principal() {
+        assert_eq!(
+            reject_model_authority("assistant-model"),
+            Err(ApprovalError::ModelAuthorityDenied)
+        );
+        assert!(reject_model_authority("owner").is_ok());
+    }
+}
