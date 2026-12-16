@@ -1,0 +1,38 @@
+# SynapBench implementation roadmap
+
+All ten interview rounds are decided; see the [work plan](work-plan.md) for acceptance checks and the individual [round records](round-1-decisions.md). This page is the consolidated program view. No package has started, and nothing here authorizes implementation, live accounts, spending or schedules.
+
+## Phases
+
+| Phase | Packages | Exit |
+|---|---|---|
+| Discovery | WP00 | Sourced provider/license matrix, threat model, ADRs, storage/recovery/isolation/provider/UI prototypes; stack confirmed. Blocks WP01. |
+| Foundation | WP01, WP10 event schema, WP12 mockups | Build, migration and replay reproducible in CI. Three UI concepts presented for owner choice. |
+| Security and runtime | WP02, WP03, WP04 | Policy engine, vault, remote auth, isolated tools; provider adapters; agent loop and MCP. |
+| Orchestration | WP05, WP06, WP07 | Persistent tasks, recovery, failover, context engine and rotation. Shared handover contract agreed before parallel WP07 work. |
+| MVP demonstration | WP02–WP10, WP12, WP13 slices | Two authorized generative routes; remote second-device recovery scenario in work-plan passes with real evidence. |
+| Product completion | WP08–WP11, WP13 | Isolated knowledge, extensions, full telemetry, adaptive routing and complete interface. |
+| Optimization | WP14 | Proposals, regression tests, rollback; Suggest default, no automatic structural changes. |
+| Release | WP15 | Packaging, upgrade/restore, security and architecture review, documentation. |
+
+## Gates
+
+- **A:** WP00–01 plus WP12 design after WP00; WP10 schema starts with WP01.
+- **B:** WP02–04.
+- **C:** WP05–07; WP06 and WP07 after shared contracts.
+- **D:** WP08–11, with WP09 after WP08 and WP13 incremental as APIs stabilize.
+- **E:** WP14–15 with independent security and architecture review before release.
+
+A partial dependency permits integration only against a reviewed contract, never full package sign-off.
+
+## Highest risks
+
+- Provider authentication, subscription terms and quota behavior are unverified and vary by account; discovery must cite sources and separate experimental routes.
+- Cryptography, sandboxing and remote access need independent review before stable.
+- Task recovery across uncertain external effects cannot promise exactly-once behavior; reconciliation and owner decisions are required.
+- Context optimization savings and routing gains are hypotheses until measured against baselines; no savings are claimed yet.
+- Compatibility with Hermes, Claude Code, Codex and other ecosystems is a target, not tested support.
+
+## Immediate next step
+
+Agree the WP00 discovery budget and permitted isolated test environment, then execute WP00 only. Status of every work package remains "not started".

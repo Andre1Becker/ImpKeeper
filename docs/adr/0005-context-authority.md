@@ -1,0 +1,3 @@
+# Rebuild context from authoritative sources
+
+A compact summary can omit a failed check or repeat a permission that has since been revoked. Keep project knowledge in versioned sources and execution facts in runtime records; treat indexes, summaries and handovers as derived views rather than a second source of truth. This requires freshness checks and recoverable references, but lets the runtime discard stale context without losing decisions or granting authority.

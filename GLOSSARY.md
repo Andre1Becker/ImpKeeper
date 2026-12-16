@@ -1,0 +1,116 @@
+# Agent runtime
+
+The runtime carries out work for a user within a project, even when the user interface is closed.
+
+## Language
+
+**Project**:
+A boundary for work, knowledge and access permissions. A task belongs to one project.
+
+**Goal**:
+A bounded outcome with success and stop conditions that may require several tasks.
+
+**Task**:
+A unit of work tracked through completion, failure or cancellation. It can outlive a conversation, session or provider change.
+
+**Attempt**:
+One effort to complete a task. An attempt can span multiple sessions; a retry starts another attempt.
+
+**Steering**:
+A user instruction that changes ongoing work while preserving progress that remains valid.
+
+**Reconciliation**:
+Determining whether an external action took effect before deciding whether it is safe to continue or retry.
+
+**Session**:
+A period of agent work with a particular working context. Ending a session does not necessarily end the task.
+
+**Checkpoint**:
+A durable record of task progress and outstanding work, including any external action whose outcome is uncertain.
+
+**Session rotation**:
+Continuing a task in a fresh session with a structured handover instead of the full previous conversation.
+
+**Failover**:
+Continuing a task through a different authorized account or provider when the current route cannot serve it.
+
+**Quota**:
+A provider-imposed usage allowance. Its remaining amount or reset time may be unknown.
+
+**Budget**:
+A user-defined limit on the resources a task may consume. Available quota does not override a budget.
+
+**Work package**:
+A unit of development work with dependencies and acceptance criteria, distinct from a task the product runs.
+
+**System 1 decision model**:
+A first-tier model that returns a classification, choice or score to inform routing or escalation rather than generating a task response.
+
+**Model discovery**:
+Learning that a model is available to an account. Discovery does not authorize its use.
+
+**Model activation**:
+The owner's explicit consent to consider a model for use. Each request must still satisfy project, account and budget constraints.
+
+**Credential reference**:
+An identifier for a credential. Possessing the identifier neither reveals the secret nor permits its use.
+
+**Approval**:
+An owner's affirmative decision about a specific proposed operation and its material parameters.
+
+**Grant**:
+A scoped permission to perform an operation under stated conditions. A grant can expire or be revoked.
+
+**Emergency stop**:
+A persistent global halt to new execution and containment of active work. Owner release does not automatically resume interrupted work or reverse completed external actions.
+
+**Protected context**:
+Information that must remain intact for the current task, including applicable instructions, confirmed decisions and unresolved external effects.
+
+**Handover**:
+A selection of verified task state, evidence and next steps for a new session or provider. Unlike a checkpoint, it is tailored to the recipient and grants no permissions.
+
+**Context pressure**:
+The share of usable input capacity occupied after reserving room for generation and other required work.
+
+**Semantic compression**:
+A reduction that restates meaning rather than keeping exact source text. It can lose information and is distinct from deterministic filtering.
+
+**Eligible route**:
+A provider, account, model and effort combination that meets the task's current requirements, permissions, privacy rules, availability and budget constraints.
+
+**Passive learning**:
+Using verified outcomes from already authorized work to inform future choices without running extra experiments.
+
+**Optimization proposal**:
+A reviewable change to persistent behavior, with evidence, expected benefits, risks, evaluation criteria and a way to reverse it. A proposal is not permission to apply the change.
+
+**Failure attribution**:
+Identifying which factors contributed to an unsuccessful outcome and what remains uncertain.
+
+**Extension**:
+A separately managed capability or resource that adds to the runtime without changing its core.
+
+**Skill**:
+Reusable instructions for a procedure. Permission to read a skill does not imply permission to execute its supporting scripts.
+
+**Extension activation**:
+Making an installed extension available in a defined scope. Individual actions still require authorization.
+
+**Hook**:
+A response to a lifecycle event that can impose additional restrictions but cannot grant permissions.
+
+**Workflow template**:
+A reusable definition of related steps, dependencies and conditions. It is not a running task or an active schedule.
+
+**Activity stream**:
+The ordered record of observable execution events shown in the workspace. It contains provider-supplied summaries and recorded actions, not hidden reasoning.
+
+**Inspector**:
+A context-sensitive panel showing details of the selected task, message, file or agent without changing the conversation.
+
+**Approval inbox**:
+A central view of pending decisions across tasks. Opening or reading a request does not approve it.
+
+**Workspace preset**:
+A saved arrangement of the same interface views (for example Focus, Workbench or Control Center). A preset changes layout, not permissions or behavior.

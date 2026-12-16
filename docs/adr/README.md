@@ -1,0 +1,12 @@
+# Architectural decision records
+
+| ADR | Decision |
+|---|---|
+| [0001](0001-independent-runtime.md) | Run SynapBench independently of agent CLIs and UI clients |
+| [0002](0002-state-and-events.md) | Commit current state and event history together |
+| [0003](0003-runtime-enforced-authority.md) | Enforce authority in the runtime, not in model instructions |
+| [0004](0004-task-recovery.md) | Recover tasks independently of sessions and external effects |
+| [0005](0005-context-authority.md) | Rebuild context from authoritative sources |
+| [0006](0006-optimization-authority.md) | Separate runtime choices from persistent changes |
+| [0007](0007-extension-lifecycle.md) | Separate extension installation, activation and execution |
+| [0008](0008-workspace-presets.md) | One interface with selectable workspace presets |
