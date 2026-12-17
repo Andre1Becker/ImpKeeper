@@ -22,8 +22,9 @@ use synapbench_security::broker::{Broker, CredentialState, Grant, TargetRule};
 use synapbench_security::policy::RiskTier;
 use synapbench_security::vault::{KdfParams, UnlockMode, Vault};
 use synapbench_storage::{
-    DelegationFence, DelegationSlot, DelegationState, EffectReceiver, FinishOutcome, LeaseProof,
-    NewEffect, ReadBackMode, ReplayOutcome, SqliteEffectReceiver, Transition, WaitRequest,
+    DelegationFence, DelegationJoin, DelegationSlot, DelegationState, EffectReceiver,
+    FinishOutcome, LeaseProof, NewEffect, ReadBackMode, ReplayOutcome, SqliteEffectReceiver,
+    Transition, WaitRequest,
 };
 
 const PROJECT: &str = "project-a";
@@ -40,6 +41,7 @@ pub enum Scenario {
     SteeringInvalidation,
     WaitRevalidation,
     DelegationReconciliation,
+    DelegationJoin,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -205,6 +207,7 @@ pub fn run(
         Scenario::SteeringInvalidation => steering_invalidation(),
         Scenario::WaitRevalidation => wait_revalidation(),
         Scenario::DelegationReconciliation => delegation_reconciliation(),
+        Scenario::DelegationJoin => delegation_join(),
     }
 }
 
@@ -1882,6 +1885,7 @@ fn delegation_reconciliation() -> Result<Value, Box<dyn std::error::Error>> {
         ReadBackMode::Authoritative,
     )?;
     let report = orch.recover(PROJECT, &mut receiver, &checks, None, &clock, &redactor)?;
+    let recovery_task = orch.database().get_task(PROJECT, "task-1")?;
     let after_recovery = orch.list_delegations(PROJECT, "task-1", &clock)?;
     let slot_after_recovery = after_recovery
         .iter()
@@ -1890,7 +1894,7 @@ fn delegation_reconciliation() -> Result<Value, Box<dyn std::error::Error>> {
     let slot_state_after_recovery = slot_after_recovery.state.as_str();
     let interrupted_after_recovery = orch.list_interrupted_delegations(PROJECT, &clock)?.len();
 
-    let task_before = orch.database().get_task(PROJECT, "task-1")?;
+    let task_before_reconcile = orch.database().get_task(PROJECT, "task-1")?;
     let reconciled = orch.reconcile_delegation(
         PROJECT,
         "task-1",
@@ -1898,7 +1902,8 @@ fn delegation_reconciliation() -> Result<Value, Box<dyn std::error::Error>> {
         DelegationState::Verified,
         &clock,
     )?;
-    let task_after = orch.database().get_task(PROJECT, "task-1")?;
+    let reconcile_changed_task =
+        orch.database().get_task(PROJECT, "task-1")? != task_before_reconcile;
     let interrupted_after_reconcile = orch.list_interrupted_delegations(PROJECT, &clock)?.len();
     let repeat_reconcile = error_label(orch.reconcile_delegation(
         PROJECT,
@@ -1907,6 +1912,14 @@ fn delegation_reconciliation() -> Result<Value, Box<dyn std::error::Error>> {
         DelegationState::Verified,
         &clock,
     ));
+    let queued_after_reconcile = orch.database_mut().retry_task(
+        PROJECT,
+        "task-1",
+        task_before_reconcile.version,
+        None,
+        &clock,
+        &redactor,
+    )?;
 
     let next_claim = orch
         .claim_next(PROJECT, "worker-2", 30, &clock, &redactor)?
@@ -1955,16 +1968,205 @@ fn delegation_reconciliation() -> Result<Value, Box<dyn std::error::Error>> {
         "interrupted_after_restart": restart_summary,
         "recovery_resumed": report.resumed,
         "recovery_blocked": report.blocked,
+        "recovery_task_status": recovery_task.status.as_str(),
+        "recovery_wait_reason": recovery_task.wait_reason,
         "slot_state_after_recovery": slot_state_after_recovery,
         "interrupted_after_recovery": interrupted_after_recovery,
         "reconciled_state": reconciled.state.as_str(),
         "reconciled_finished_at": reconciled.finished_at,
         "interrupted_after_reconcile": interrupted_after_reconcile,
-        "reconcile_changed_task": task_before != task_after,
+        "reconcile_changed_task": reconcile_changed_task,
         "repeat_reconcile": repeat_reconcile,
+        "queued_after_reconcile": queued_after_reconcile.status.as_str(),
         "replacement_epoch": next_claim.lease.lease_epoch,
         "replay_error": replay,
         "new_slot_started": new_slot_started,
+        "contract_version": ORCHESTRATOR_CONTRACT_VERSION
+    }))
+}
+
+fn join_label(join: DelegationJoin) -> &'static str {
+    match join {
+        DelegationJoin::Clear => "clear",
+        DelegationJoin::InterruptedRequired => "interrupted_required",
+        DelegationJoin::RequiredFailed => "required_failed",
+    }
+}
+
+fn delegation_join() -> Result<Value, Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("orchestrator.sqlite");
+    let clock = FixedClock::new(NOW);
+    let redactor = Redactor::empty();
+    let mut orch = new_orchestrator(&path, &clock)?;
+    orch.database_mut()
+        .create_task(PROJECT, "task-1", &clock, &redactor)?;
+    let claim = orch
+        .claim_next(PROJECT, "worker-1", 10, &clock, &redactor)?
+        .ok_or("claim missing")?;
+    let fence = DelegationFence::from_claim(&claim)?;
+    orch.database_mut()
+        .start_delegation(fence, "req", true, &clock)?;
+    orch.database_mut()
+        .start_delegation(fence, "opt", false, &clock)?;
+    orch.database_mut()
+        .settle_delegation(fence, "opt", DelegationState::OptionalFailed, &clock)?;
+    let completion_guard = error_label(
+        orch.database_mut()
+            .finish_task(
+                PROJECT,
+                "task-1",
+                claim.task.version,
+                LeaseProof {
+                    owner: &claim.lease.owner,
+                    lease_epoch: claim.lease.lease_epoch,
+                },
+                FinishOutcome::Completed,
+                &clock,
+                &redactor,
+            )
+            .map(|_| ())
+            .map_err(OrchestratorError::from),
+    );
+
+    clock.advance(10);
+    let mut checks = HashMap::new();
+    checks.insert("task-1".to_string(), TaskRevalidation::all_clear());
+    let mut receiver = SqliteEffectReceiver::open(
+        dir.path().join("receiver.sqlite"),
+        ReadBackMode::Authoritative,
+    )?;
+    let report = orch.recover(PROJECT, &mut receiver, &checks, None, &clock, &redactor)?;
+    let task_after_block = orch.database().get_task(PROJECT, "task-1")?;
+    let join_after_block = orch.delegation_join(PROJECT, "task-1", &clock)?;
+    let req_after_block = orch
+        .list_delegations(PROJECT, "task-1", &clock)?
+        .into_iter()
+        .find(|slot| slot.slot == "req")
+        .ok_or("required slot missing")?;
+    let claim_after_block = orch
+        .claim_next(PROJECT, "replacement", 10, &clock, &redactor)?
+        .is_some();
+
+    let task_before_reconcile = task_after_block.clone();
+    let reconciled = orch.reconcile_delegation(
+        PROJECT,
+        "task-1",
+        "req",
+        DelegationState::RequiredFailed,
+        &clock,
+    )?;
+    let reconcile_changed_task =
+        orch.database().get_task(PROJECT, "task-1")? != task_before_reconcile;
+    let queued = orch.database_mut().retry_task(
+        PROJECT,
+        "task-1",
+        task_before_reconcile.version,
+        None,
+        &clock,
+        &redactor,
+    )?;
+    let claim_after_retry = orch
+        .claim_next(PROJECT, "replacement", 10, &clock, &redactor)?
+        .is_some();
+    let report_after_retry =
+        orch.recover(PROJECT, &mut receiver, &checks, None, &clock, &redactor)?;
+    let task_after_second_recovery = orch.database().get_task(PROJECT, "task-1")?;
+    let claim_after_second_recovery = orch
+        .claim_next(PROJECT, "replacement", 10, &clock, &redactor)?
+        .is_some();
+
+    orch.database_mut()
+        .create_task("project-b", "opt-task", &clock, &redactor)?;
+    let opt_claim = orch
+        .claim_next("project-b", "worker-opt-1", 10, &clock, &redactor)?
+        .ok_or("optional claim missing")?;
+    let opt_fence = DelegationFence::from_claim(&opt_claim)?;
+    orch.database_mut()
+        .start_delegation(opt_fence, "opt-open", false, &clock)?;
+    clock.advance(10);
+    let mut opt_checks = HashMap::new();
+    opt_checks.insert("opt-task".to_string(), TaskRevalidation::all_clear());
+    let opt_report = orch.recover(
+        "project-b",
+        &mut receiver,
+        &opt_checks,
+        None,
+        &clock,
+        &redactor,
+    )?;
+    let opt_slot_after_recovery = orch
+        .list_delegations("project-b", "opt-task", &clock)?
+        .into_iter()
+        .find(|slot| slot.slot == "opt-open")
+        .ok_or("optional slot missing")?;
+    let opt_replacement = orch
+        .claim_next("project-b", "worker-opt-2", 10, &clock, &redactor)?
+        .ok_or("optional replacement claim missing")?;
+    let opt_replay = match orch.database_mut().start_delegation(
+        DelegationFence::from_claim(&opt_replacement)?,
+        "opt-open",
+        false,
+        &clock,
+    ) {
+        Ok(()) => "ok".to_string(),
+        Err(error) => OrchestratorError::from(error).label().to_string(),
+    };
+    let opt_task_before_reconcile = orch.database().get_task("project-b", "opt-task")?;
+    let opt_reconciled = orch.reconcile_delegation(
+        "project-b",
+        "opt-task",
+        "opt-open",
+        DelegationState::OptionalFailed,
+        &clock,
+    )?;
+    let opt_reconcile_changed_task =
+        orch.database().get_task("project-b", "opt-task")? != opt_task_before_reconcile;
+    let opt_finished = orch.database_mut().finish_task(
+        "project-b",
+        "opt-task",
+        opt_task_before_reconcile.version,
+        LeaseProof {
+            owner: &opt_replacement.lease.owner,
+            lease_epoch: opt_replacement.lease.lease_epoch,
+        },
+        FinishOutcome::Completed,
+        &clock,
+        &redactor,
+    )?;
+
+    Ok(json!({
+        "required": {
+            "recovery_resumed": report.resumed,
+            "recovery_blocked": report.blocked,
+            "task_status": task_after_block.status.as_str(),
+            "wait_reason": task_after_block.wait_reason,
+            "join": join_label(join_after_block),
+            "slot_state": req_after_block.state.as_str(),
+            "slot_interrupted": req_after_block.interrupted,
+            "claim_after_block": claim_after_block,
+            "completion_guard": completion_guard,
+            "reconciled_state": reconciled.state.as_str(),
+            "reconcile_changed_task": reconcile_changed_task,
+            "retry_status": queued.status.as_str(),
+            "claim_after_retry": claim_after_retry,
+            "second_recovery_resumed": report_after_retry.resumed,
+            "second_recovery_blocked": report_after_retry.blocked,
+            "second_task_status": task_after_second_recovery.status.as_str(),
+            "second_wait_reason": task_after_second_recovery.wait_reason,
+            "claim_after_second_recovery": claim_after_second_recovery
+        },
+        "optional": {
+            "recovery_resumed": opt_report.resumed,
+            "recovery_blocked": opt_report.blocked,
+            "slot_state_after_recovery": opt_slot_after_recovery.state.as_str(),
+            "slot_interrupted_after_recovery": opt_slot_after_recovery.interrupted,
+            "replacement_claim": opt_replacement.task.task_id,
+            "replay_error": opt_replay,
+            "reconciled_state": opt_reconciled.state.as_str(),
+            "reconcile_changed_task": opt_reconcile_changed_task,
+            "final_status": opt_finished.status.as_str()
+        },
         "contract_version": ORCHESTRATOR_CONTRACT_VERSION
     }))
 }

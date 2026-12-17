@@ -79,6 +79,8 @@ pub enum StorageError {
     DelegationNotFound,
     #[error("delegation attempt fence is not current and open")]
     DelegationFence,
+    #[error("task {task_id} cannot complete while required delegation slots are not verified")]
+    DelegationJoinBlocked { task_id: String },
     #[error("invalid steering update: {0}")]
     InvalidSteer(&'static str),
     #[error("invalid orchestrator input: {0}")]

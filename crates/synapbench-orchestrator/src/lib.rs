@@ -25,7 +25,9 @@ use thiserror::Error;
 
 pub mod delegation;
 
-pub use synapbench_storage::{DelegationSlot, DelegationState, SteerUpdate, SteeringRecord};
+pub use synapbench_storage::{
+    DelegationJoin, DelegationSlot, DelegationState, SteerUpdate, SteeringRecord,
+};
 
 pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;
 
@@ -66,6 +68,7 @@ impl OrchestratorError {
             Self::Storage(StorageError::DelegationConflict) => "delegation_conflict",
             Self::Storage(StorageError::DelegationNotFound) => "delegation_not_found",
             Self::Storage(StorageError::DelegationFence) => "delegation_fence",
+            Self::Storage(StorageError::DelegationJoinBlocked { .. }) => "delegation_join_blocked",
             Self::Storage(StorageError::Redaction(_)) => "redaction_failed",
             Self::Storage(StorageError::JournalConflict { .. }) => "journal_conflict",
             Self::Storage(_) => "storage_error",
@@ -534,6 +537,15 @@ impl Orchestrator {
         Ok(self.db.list_interrupted_delegations(project_id, clock)?)
     }
 
+    pub fn delegation_join(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        clock: &dyn Clock,
+    ) -> Result<DelegationJoin, OrchestratorError> {
+        Ok(self.db.delegation_join(project_id, task_id, clock)?)
+    }
+
     /// Trusted host reconciliation for a started slot whose original fence is
     /// gone. It records a fixed host-verified outcome and never replays work.
     pub fn reconcile_delegation(
@@ -603,7 +615,7 @@ impl Orchestrator {
                     .push(blocked(&reconciled, "reconciliation_required"));
                 continue;
             }
-            let candidate = match task.status {
+            let (resume_reason, task, reclaim) = match task.status {
                 TaskStatus::Draft => {
                     report.blocked.push(blocked(&task, "draft"));
                     continue;
@@ -649,32 +661,54 @@ impl Orchestrator {
                         report.blocked.push(blocked(&task, "waiting_not_due"));
                         continue;
                     }
-                    ("waiting_due".to_string(), task)
+                    ("waiting_due".to_string(), task, false)
                 }
                 TaskStatus::Retrying => {
                     if task.next_eligible_at.is_some_and(|eligible| eligible > now) {
                         report.blocked.push(blocked(&task, "retry_not_due"));
                         continue;
                     }
-                    ("retry_due".to_string(), task)
+                    ("retry_due".to_string(), task, false)
                 }
-                TaskStatus::Queued => ("queued".to_string(), task),
+                TaskStatus::Queued => ("queued".to_string(), task, false),
                 TaskStatus::Planning | TaskStatus::Running | TaskStatus::Verifying => {
                     let lease = self.db.get_lease(project_id, &task.task_id)?;
                     if lease.as_ref().is_some_and(|lease| lease.expires_at > now) {
                         report.blocked.push(blocked(&task, "lease_active"));
                         continue;
                     }
-                    let reclaimed =
-                        self.db
-                            .reclaim_stale_lease(project_id, &task.task_id, clock, redactor)?;
-                    ("stale_lease_reclaimed".to_string(), reclaimed)
+                    ("stale_lease_reclaimed".to_string(), task, true)
                 }
                 TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled => {
                     unreachable!("terminal states are skipped above")
                 }
             };
-            let (resume_reason, task) = candidate;
+            // Required child slots that are interrupted or definitively failed
+            // block the parent before lease reclaim, revalidation or replay.
+            // Optional slots never block the parent, and no slot is settled or
+            // replayed here; only explicit host reconciliation resolves one.
+            if let Some(reason) = self
+                .db
+                .delegation_join(project_id, &task.task_id, clock)?
+                .block_reason()
+            {
+                let blocked_task = self.db.block_task(
+                    project_id,
+                    &task.task_id,
+                    task.version,
+                    reason,
+                    clock,
+                    redactor,
+                )?;
+                report.blocked.push(blocked(&blocked_task, reason));
+                continue;
+            }
+            let task = if reclaim {
+                self.db
+                    .reclaim_stale_lease(project_id, &task.task_id, clock, redactor)?
+            } else {
+                task
+            };
             let Some(revalidation) = checks.get(&task.task_id) else {
                 let blocked_task = self.db.block_task(
                     project_id,

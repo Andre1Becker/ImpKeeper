@@ -6,11 +6,14 @@ use serde_json::Value;
 use synapbench_core::clock::FixedClock;
 use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::redaction::Redactor;
+use synapbench_core::task::TaskStatus;
 use synapbench_orchestrator::delegation::{
     Assignment, AssignmentId, Budget, Claim, DelegationPool, DurableAssignment, DurableError,
     Receipt, Resolution, Usage,
 };
-use synapbench_orchestrator::{Orchestrator, OrchestratorError, SteerUpdate, TaskRevalidation};
+use synapbench_orchestrator::{
+    DelegationJoin, Orchestrator, OrchestratorError, SteerUpdate, TaskRevalidation,
+};
 use synapbench_storage::{
     ClaimedTask, DelegationState, EffectReceiver, FinishOutcome, LeaseProof, ReadBack,
     ReceiverError, StorageError,
@@ -180,14 +183,22 @@ fn lists_interrupted_slots_and_reconciles_only_by_explicit_host_outcome() {
     let report = orch
         .recover("project", &mut receiver, &checks, None, &clock, &redactor)
         .unwrap();
-    assert_eq!(report.resumed.len(), 1);
-    assert_eq!(report.resumed[0].reason, "stale_lease_reclaimed");
+    assert_eq!(report.resumed, Vec::new());
+    assert_eq!(report.blocked.len(), 1);
+    assert_eq!(report.blocked[0].task_id, "task");
+    assert_eq!(report.blocked[0].status, TaskStatus::Blocked);
+    assert_eq!(report.blocked[0].reason, "delegation_interrupted_required");
     let after_recovery = orch.list_delegations("project", "task", &clock).unwrap();
     assert_eq!(after_recovery[0].state, DelegationState::Started);
     assert!(after_recovery[0].interrupted);
     assert_eq!(after_recovery[1].state, DelegationState::Verified);
 
     let task_before = orch.database().get_task("project", "task").unwrap();
+    assert_eq!(task_before.status, TaskStatus::Blocked);
+    assert_eq!(
+        task_before.wait_reason.as_deref(),
+        Some("delegation_interrupted_required")
+    );
     let events_before = event_count(&orch, "project", "task");
     let reconciled = orch
         .reconcile_delegation(
@@ -225,7 +236,23 @@ fn lists_interrupted_slots_and_reconciles_only_by_explicit_host_outcome() {
         ),
         Err(OrchestratorError::Storage(StorageError::DelegationConflict))
     ));
+    assert_eq!(
+        orch.delegation_join("project", "task", &clock).unwrap(),
+        DelegationJoin::Clear
+    );
 
+    let queued = orch
+        .database_mut()
+        .retry_task(
+            "project",
+            "task",
+            task_before.version,
+            None,
+            &clock,
+            &redactor,
+        )
+        .unwrap();
+    assert_eq!(queued.status, TaskStatus::Queued);
     let next = orch
         .claim_next("project", "replacement", 10, &clock, &redactor)
         .unwrap()

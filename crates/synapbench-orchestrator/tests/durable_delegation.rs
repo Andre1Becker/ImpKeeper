@@ -234,6 +234,25 @@ fn keeps_interrupted_and_expired_slots_unsettled_across_reopen_and_reclaim() {
         .unwrap();
     let next = db
         .claim_next_task("project", "replacement", 10, &clock, &redactor)
+        .unwrap();
+    assert!(
+        next.is_none(),
+        "interrupted required slots must block task claims"
+    );
+    assert_eq!(
+        db.delegation_join("project", "task", &clock).unwrap(),
+        synapbench_storage::DelegationJoin::InterruptedRequired
+    );
+    for slot in ["interrupted", "expired"] {
+        db.reconcile_delegation("project", "task", slot, DelegationState::Verified, &clock)
+            .unwrap();
+    }
+    assert_eq!(
+        db.delegation_join("project", "task", &clock).unwrap(),
+        synapbench_storage::DelegationJoin::Clear
+    );
+    let next = db
+        .claim_next_task("project", "replacement", 10, &clock, &redactor)
         .unwrap()
         .unwrap();
     for slot in ["interrupted", "expired"] {
@@ -242,7 +261,7 @@ fn keeps_interrupted_and_expired_slots_unsettled_across_reopen_and_reclaim() {
                 .unwrap()
                 .unwrap()
                 .state,
-            DelegationState::Started
+            DelegationState::Verified
         );
         let request = DurableAssignment {
             fence: fence(&next),
@@ -563,6 +582,28 @@ fn upgrades_schema_five_without_rewriting_current_attempt_or_lease() {
         .claim_next_task("project", "original", 10, &clock, &redactor)
         .unwrap()
         .unwrap();
+    db.create_task("project", "legacy-finish", &clock, &redactor)
+        .unwrap();
+    let legacy_claim = db
+        .claim_next_task("project", "legacy", 10, &clock, &redactor)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        db.finish_task(
+            "project",
+            "legacy-finish",
+            legacy_claim.task.version,
+            proof(&legacy_claim),
+            synapbench_storage::FinishOutcome::Completed,
+            &clock,
+            &redactor,
+        )
+        .unwrap()
+        .status
+        .as_str(),
+        "completed",
+        "schema-5 finish must still work before delegation migration"
+    );
     assert_eq!(db.schema_version().unwrap(), 5);
     let applied = db.migrate(&clock).unwrap();
     assert_eq!(applied.len(), 1);

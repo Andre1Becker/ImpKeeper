@@ -297,24 +297,35 @@ impl Database {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = clock.now_unix_seconds();
+        let delegation_guard = if table_exists(&tx, "task_delegations")? {
+            "AND NOT EXISTS (
+                 SELECT 1 FROM task_delegations
+                 WHERE task_delegations.project_id = tasks.project_id
+                   AND task_delegations.task_id = tasks.task_id
+                   AND task_delegations.required = 1
+                   AND task_delegations.state IN ('started', 'required_failed')
+             )"
+        } else {
+            ""
+        };
+        let query = format!(
+            "SELECT task_id FROM tasks
+             WHERE project_id = ?1
+               AND (status = 'queued'
+                    OR (status = 'retrying'
+                        AND (next_eligible_at IS NULL OR next_eligible_at <= ?2)))
+               AND NOT EXISTS (
+                    SELECT 1 FROM task_leases WHERE task_leases.task_id = tasks.task_id
+               )
+               AND NOT EXISTS (
+                    SELECT 1 FROM journal
+                    WHERE journal.task_id = tasks.task_id AND journal.state = 'uncertain'
+               )
+               {delegation_guard}
+             ORDER BY rowid ASC LIMIT 1"
+        );
         let candidate: Option<String> = tx
-            .query_row(
-                "SELECT task_id FROM tasks
-                 WHERE project_id = ?1
-                   AND (status = 'queued'
-                        OR (status = 'retrying'
-                            AND (next_eligible_at IS NULL OR next_eligible_at <= ?2)))
-                   AND NOT EXISTS (
-                        SELECT 1 FROM task_leases WHERE task_leases.task_id = tasks.task_id
-                   )
-                   AND NOT EXISTS (
-                        SELECT 1 FROM journal
-                        WHERE journal.task_id = tasks.task_id AND journal.state = 'uncertain'
-                   )
-                 ORDER BY rowid ASC LIMIT 1",
-                params![project_id, now],
-                |row| row.get(0),
-            )
+            .query_row(&query, params![project_id, now], |row| row.get(0))
             .optional()?;
         let Some(task_id) = candidate else {
             tx.commit()?;
@@ -1218,6 +1229,22 @@ impl Database {
                 task_id: task_id.to_string(),
             });
         }
+        if matches!(outcome, FinishOutcome::Completed) && table_exists(&tx, "task_delegations")? {
+            let required_incomplete: bool = tx.query_row(
+                "SELECT EXISTS (
+                    SELECT 1 FROM task_delegations
+                    WHERE project_id = ?1 AND task_id = ?2
+                      AND required = 1 AND state <> 'verified'
+                )",
+                params![project_id, task_id],
+                |row| row.get(0),
+            )?;
+            if required_incomplete {
+                return Err(StorageError::DelegationJoinBlocked {
+                    task_id: task_id.to_string(),
+                });
+            }
+        }
         let (new_status, reason) = match outcome {
             FinishOutcome::Completed => (TaskStatus::Completed, "completed"),
             FinishOutcome::Failed { reason } => (TaskStatus::Failed, reason),
@@ -1646,6 +1673,14 @@ impl Database {
             .optional()?;
         Ok(found.is_some())
     }
+}
+
+fn table_exists(conn: &rusqlite::Connection, table: &str) -> Result<bool, StorageError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        params![table],
+        |row| row.get(0),
+    )?)
 }
 
 fn map_checkpoint_version(row: &rusqlite::Row<'_>) -> rusqlite::Result<CheckpointVersion> {

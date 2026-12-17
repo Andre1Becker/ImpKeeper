@@ -35,7 +35,7 @@ fn queue_and_lease_fixture_claims_fifo_and_fences_stale_workers() {
     assert_eq!(out["expired"], "lease_expired");
     assert_eq!(out["lease_not_found"], "lease_not_found");
     assert_eq!(out["lease_epoch_after_heartbeat"], 1);
-    assert_eq!(out["contract_version"], 2);
+    assert_eq!(out["contract_version"], 3);
 }
 
 #[test]
@@ -527,16 +527,20 @@ fn delegation_reconciliation_fixture_lists_and_settles_interrupted_slots_explici
             "task_id": "task-1"
         }])
     );
+    assert_eq!(out["recovery_resumed"], serde_json::json!([]));
     assert_eq!(
-        out["recovery_resumed"],
+        out["recovery_blocked"],
         serde_json::json!([{
-            "attempt": 1,
-            "reason": "stale_lease_reclaimed",
-            "status": "queued",
+            "reason": "delegation_interrupted_required",
+            "status": "blocked",
             "task_id": "task-1"
         }])
     );
-    assert_eq!(out["recovery_blocked"], serde_json::json!([]));
+    assert_eq!(out["recovery_task_status"], "blocked");
+    assert_eq!(
+        out["recovery_wait_reason"],
+        "delegation_interrupted_required"
+    );
     assert_eq!(out["slot_state_after_recovery"], "started");
     assert_eq!(out["interrupted_after_recovery"], 1);
     assert_eq!(out["reconciled_state"], "verified");
@@ -544,8 +548,67 @@ fn delegation_reconciliation_fixture_lists_and_settles_interrupted_slots_explici
     assert_eq!(out["interrupted_after_reconcile"], 0);
     assert_eq!(out["reconcile_changed_task"], false);
     assert_eq!(out["repeat_reconcile"], "delegation_conflict");
+    assert_eq!(out["queued_after_reconcile"], "queued");
     assert_eq!(out["replacement_epoch"], 2);
     assert_eq!(out["replay_error"], "delegation_conflict");
     assert_eq!(out["new_slot_started"], true);
-    assert_eq!(out["contract_version"], 2);
+    assert_eq!(out["contract_version"], 3);
+}
+
+#[test]
+fn delegation_join_fixture_blocks_required_and_isolates_optional_slots() {
+    let out = run_scenario("delegation-join");
+    let required = &out["required"];
+    assert_eq!(required["recovery_resumed"], serde_json::json!([]));
+    assert_eq!(
+        required["recovery_blocked"],
+        serde_json::json!([{
+            "reason": "delegation_interrupted_required",
+            "status": "blocked",
+            "task_id": "task-1"
+        }])
+    );
+    assert_eq!(required["task_status"], "blocked");
+    assert_eq!(required["wait_reason"], "delegation_interrupted_required");
+    assert_eq!(required["join"], "interrupted_required");
+    assert_eq!(required["slot_state"], "started");
+    assert_eq!(required["slot_interrupted"], true);
+    assert_eq!(required["claim_after_block"], false);
+    assert_eq!(required["completion_guard"], "delegation_join_blocked");
+    assert_eq!(required["reconciled_state"], "required_failed");
+    assert_eq!(required["reconcile_changed_task"], false);
+    assert_eq!(required["retry_status"], "queued");
+    assert_eq!(required["claim_after_retry"], false);
+    assert_eq!(required["second_recovery_resumed"], serde_json::json!([]));
+    assert_eq!(
+        required["second_recovery_blocked"],
+        serde_json::json!([{
+            "reason": "delegation_required_failed",
+            "status": "blocked",
+            "task_id": "task-1"
+        }])
+    );
+    assert_eq!(required["second_task_status"], "blocked");
+    assert_eq!(required["second_wait_reason"], "delegation_required_failed");
+    assert_eq!(required["claim_after_second_recovery"], false);
+
+    let optional = &out["optional"];
+    assert_eq!(
+        optional["recovery_resumed"],
+        serde_json::json!([{
+            "attempt": 1,
+            "reason": "stale_lease_reclaimed",
+            "status": "queued",
+            "task_id": "opt-task"
+        }])
+    );
+    assert_eq!(optional["recovery_blocked"], serde_json::json!([]));
+    assert_eq!(optional["slot_state_after_recovery"], "started");
+    assert_eq!(optional["slot_interrupted_after_recovery"], true);
+    assert_eq!(optional["replacement_claim"], "opt-task");
+    assert_eq!(optional["replay_error"], "delegation_conflict");
+    assert_eq!(optional["reconciled_state"], "optional_failed");
+    assert_eq!(optional["reconcile_changed_task"], false);
+    assert_eq!(optional["final_status"], "completed");
+    assert_eq!(out["contract_version"], 3);
 }

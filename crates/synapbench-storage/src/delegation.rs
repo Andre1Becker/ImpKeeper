@@ -86,6 +86,26 @@ pub struct DelegationRecord {
     pub finished_at: Option<i64>,
 }
 
+/// Task-level join state derived from the durable slots of one task. Optional
+/// failures and interrupted optional slots do not block the parent; required
+/// failures take precedence over an interrupted required slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DelegationJoin {
+    Clear,
+    InterruptedRequired,
+    RequiredFailed,
+}
+
+impl DelegationJoin {
+    pub fn block_reason(self) -> Option<&'static str> {
+        match self {
+            Self::Clear => None,
+            Self::InterruptedRequired => Some("delegation_interrupted_required"),
+            Self::RequiredFailed => Some("delegation_required_failed"),
+        }
+    }
+}
+
 /// Read-only view of one durable slot. `interrupted` is derived from the
 /// current task/attempt/lease claim and injected clock; it is not stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -247,6 +267,31 @@ impl Database {
             }
         }
         Ok(interrupted)
+    }
+
+    /// Derive the parent task's required/optional join state from the existing
+    /// listing. It never settles or replays a slot; only an explicit host
+    /// reconciliation can resolve an interrupted or failed required slot.
+    pub fn delegation_join(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        clock: &dyn Clock,
+    ) -> Result<DelegationJoin, StorageError> {
+        let slots = self.list_delegations(project_id, task_id, clock)?;
+        if slots
+            .iter()
+            .any(|slot| slot.required && slot.state == DelegationState::RequiredFailed)
+        {
+            return Ok(DelegationJoin::RequiredFailed);
+        }
+        if slots
+            .iter()
+            .any(|slot| slot.required && slot.state == DelegationState::Started && slot.interrupted)
+        {
+            return Ok(DelegationJoin::InterruptedRequired);
+        }
+        Ok(DelegationJoin::Clear)
     }
 
     /// Trusted host reconciliation for an interrupted slot. A slot whose

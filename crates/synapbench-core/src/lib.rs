@@ -17,8 +17,8 @@ pub const EVENT_SCHEMA_VERSION: u32 = 1;
 /// Version of the SQLite schema owned by the storage crate.
 pub const DB_SCHEMA_VERSION: u32 = 6;
 /// Version of the WP05 orchestrator lifecycle, queue, lease, checkpoint,
-/// steering and recovery contract.
-pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 2;
+/// steering, delegation join and recovery contract.
+pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 3;
 /// Version of the external REST/JSON API contract.
 pub const API_SCHEMA_VERSION: u32 = 1;
 /// Version prefix for signed replay cursors.
