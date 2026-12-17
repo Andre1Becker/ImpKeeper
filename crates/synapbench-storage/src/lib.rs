@@ -10,6 +10,7 @@ pub mod loop_detection;
 pub mod migrations;
 pub mod orchestrator;
 pub mod receiver;
+pub mod triggers;
 
 pub use conflicts::{
     ConflictPromotionDraft, DiscardConflictRequest, MAX_CONFLICT_CANDIDATES, WriteCandidate,
@@ -39,3 +40,11 @@ pub use orchestrator::{
     SteeringRecord, TaskAttempt, TaskLease, WaitRequest,
 };
 pub use receiver::{EffectReceiver, ReadBack, ReadBackMode, ReceiverError, SqliteEffectReceiver};
+pub use triggers::{
+    MAX_TRIGGER_ACTOR_CHARS, MAX_TRIGGER_BUDGET_TOKENS, MAX_TRIGGER_DEADLINE_SECONDS,
+    MAX_TRIGGER_HISTORY, MAX_TRIGGER_ID_CHARS, MAX_TRIGGER_INTERVAL_SECONDS, MAX_TRIGGER_SCAN_DAYS,
+    MAX_TRIGGER_TEMPLATE_CHARS, MAX_TRIGGER_TIMEZONE_CHARS, MIN_TRIGGER_INTERVAL_SECONDS,
+    MissedPolicy, TriggerControl, TriggerDefinition, TriggerDraft, TriggerFiring, TriggerKind,
+    TriggerOutcome, TriggerPlan, TriggerPlanOutcome, TriggerState, TriggerUpdateRequest,
+    trigger_task_id,
+};

@@ -1006,3 +1006,77 @@ fn delegation_nesting_fixture_persists_children_and_contains_optional_root_failu
     assert_eq!(lookup("tree-child")["state"], "verified");
     assert_eq!(lookup("contained-child")["state"], "required_failed");
 }
+
+#[test]
+fn triggers_scheduler_fixture_proves_explicit_activation_and_guards() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "triggers-scheduler"])
+        .output()
+        .expect("run triggers fixture");
+    let canary = b"fixture-trigger-canary-wp05";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(out["initial_state"], "disabled");
+    assert_eq!(out["initial_version"], 1);
+    assert_eq!(out["tick_while_disabled_before"], 0);
+    assert_eq!(out["tick_while_disabled_after"], 0);
+    assert_eq!(out["tasks_while_disabled"], 0);
+    assert_eq!(out["stale_activate"], "version_conflict");
+    assert_eq!(out["bad_actor"], "trigger_actor");
+    assert_eq!(out["activated_state"], "enabled");
+    assert_eq!(out["activated_version"], 2);
+    assert_eq!(out["dry_run_outcome"], "would_fire");
+    assert_eq!(out["dry_run_version_unchanged"], true);
+    assert_eq!(out["dry_run_tasks"], 0);
+    assert_eq!(out["fired_outcome"], "fired");
+    assert_eq!(out["fired_slot_matches"], true);
+    assert_eq!(out["task_id_matches"], true);
+    assert_eq!(out["task_status"], "queued");
+    assert_eq!(out["task_attempt"], 1);
+    assert_eq!(out["task_wait_reason"], Value::Null);
+    assert_eq!(out["duplicate_tick"], 0);
+    assert_eq!(out["history_len"], 1);
+    assert_eq!(out["dry_run_after"], "no_due");
+    assert_eq!(out["task_lease_absent"], true);
+    assert_eq!(out["approvals_unchanged"], true);
+    assert_eq!(out["grants_unchanged"], true);
+    assert_eq!(out["spring_gap_outcome"], "skipped_nonexistent_time");
+    assert_eq!(out["spring_gap_slot"], serde_json::json!(1_774_747_800));
+    assert_eq!(out["spring_gap_task_none"], true);
+    assert_eq!(out["spring_next_outcome"], "fired");
+    assert_eq!(out["spring_next_has_task"], true);
+    assert_eq!(out["fold_tick_before_empty"], true);
+    assert_eq!(out["fold_outcome"], "fired");
+    assert_eq!(out["fold_slot_matches"], true);
+    assert_eq!(out["fold_later_empty"], true);
+    assert_eq!(out["fold_history_len"], 1);
+    assert_eq!(out["missed"]["skip_outcome"], "skipped_missed");
+    assert_eq!(out["missed"]["skip_task_none"], true);
+    assert_eq!(out["missed"]["coalesce_outcome"], "fired_coalesced");
+    assert_eq!(out["missed"]["coalesce_task_some"], true);
+    assert_eq!(out["missed"]["tasks"], 1);
+    assert_eq!(out["guards"]["window_outcome"], "skipped_outside_window");
+    assert_eq!(out["guards"]["deadline_outcome"], "skipped_deadline_passed");
+    assert_eq!(out["guards"]["budget_first_outcome"], "fired");
+    assert_eq!(out["guards"]["budget_first_debit"], 1);
+    assert_eq!(out["guards"]["budget_second_outcome"], "refused_budget");
+    assert_eq!(out["guards"]["budget_second_debit"], 0);
+    assert_eq!(out["guards"]["budget_second_task_none"], true);
+    assert_eq!(out["guards"]["cancelled_no_fire"], true);
+    assert_eq!(out["guards"]["cancelled_plan"], "cancelled");
+    assert_eq!(out["template_redacted"], true);
+    assert_eq!(out["event_canary_absent"], true);
+    assert_eq!(out["canary_absent_from_storage"], true);
+}

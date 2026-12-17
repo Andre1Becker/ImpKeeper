@@ -25,9 +25,10 @@ use synapbench_orchestrator::delegation::{
     Usage, Worker, delegation_approval_scope,
 };
 use synapbench_orchestrator::{
-    AuthorityStores, CheckpointDraft, FinishRequest, LinkedCheckpointRequest, Orchestrator,
-    OrchestratorError, RecoveryAuthority, SteerUpdate, StepKind, StepOutcomeInput,
-    StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation,
+    AuthorityStores, CheckpointDraft, FinishRequest, LinkedCheckpointRequest, MissedPolicy,
+    Orchestrator, OrchestratorError, RecoveryAuthority, SteerUpdate, StepKind, StepOutcomeInput,
+    StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation, TriggerControl, TriggerDraft,
+    TriggerKind,
 };
 use synapbench_security::approvals::{ApprovalScope, ApprovalStatus, ApprovalStore};
 use synapbench_security::audit::AuditLog;
@@ -38,7 +39,7 @@ use synapbench_storage::{
     Database, DelegationFence, DelegationJoin, DelegationSlot, DelegationState,
     DiscardConflictRequest, EffectReceiver, FinishOutcome, LeaseProof, NewEffect, ReadBack,
     ReadBackMode, ReceiverError, ReplayOutcome, SqliteEffectReceiver, Transition, WaitRequest,
-    WriteCandidateInput, WriteConflictState, conflict_promotion_idem_key,
+    WriteCandidateInput, WriteConflictState, conflict_promotion_idem_key, trigger_task_id,
 };
 
 const PROJECT: &str = "project-a";
@@ -62,6 +63,7 @@ pub enum Scenario {
     DelegationEvidence,
     ConflictPromotion,
     LoopDetection,
+    TriggersScheduler,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -234,6 +236,7 @@ pub fn run(
         Scenario::DelegationEvidence => delegation_evidence(),
         Scenario::ConflictPromotion => conflict_promotion(),
         Scenario::LoopDetection => loop_detection(),
+        Scenario::TriggersScheduler => triggers_scheduler(),
     }
 }
 
@@ -4245,4 +4248,533 @@ impl EffectReceiver for LoopFixtureReceiver {
     fn read_back(&self, _idem_key: &str) -> ReadBack {
         ReadBack::NotApplied
     }
+}
+
+fn triggers_scheduler() -> Result<Value, Box<dyn std::error::Error>> {
+    const CANARY: &str = "fixture-trigger-canary-wp05";
+    const SLOT: i64 = 1_774_861_200; // 2026-03-30T09:00:00Z
+    const SPRING_GAP: i64 = 1_774_747_800; // 2026-03-29T01:30:00Z (02:30 Europe/Berlin gap)
+    const SPRING_NEXT_DAY: i64 = 1_774_830_600; // 2026-03-30T00:30:00Z (02:30 CEST)
+    const FOLD_EARLIER: i64 = 1_792_888_200; // 2026-10-25T00:30:00Z (02:30 CEST)
+    const FOLD_LATER: i64 = 1_792_891_800; // 2026-10-25T01:30:00Z (02:30 CET)
+
+    let dir = tempfile::tempdir()?;
+    let clock = FixedClock::new(1_774_699_200);
+    let redactor = Redactor::empty();
+    let mut orch = new_orchestrator(&dir.path().join("triggers.sqlite"), &clock)?;
+    let env = security_environment(dir.path())?;
+    let approvals_before = env.approvals.list_pending().len();
+    let grants_before = env.broker.list_grants().len();
+
+    let base = |trigger_id: &'static str,
+                kind: TriggerKind,
+                timezone: &'static str,
+                local_date: Option<&'static str>,
+                local_time: Option<&'static str>,
+                interval_seconds: Option<i64>,
+                missed_policy: MissedPolicy,
+                template: &'static str| TriggerDraft {
+        trigger_id,
+        kind,
+        timezone,
+        local_date,
+        local_time,
+        interval_seconds,
+        window_start: None,
+        window_end: None,
+        missed_policy,
+        template,
+        budget_tokens: None,
+        tokens_per_firing: None,
+        deadline_seconds: None,
+    };
+
+    let goal = base(
+        "goal",
+        TriggerKind::OneTime,
+        "UTC",
+        Some("2026-03-30"),
+        Some("09:00"),
+        None,
+        MissedPolicy::Skip,
+        "run scheduled goal",
+    );
+    let created = orch.create_trigger(PROJECT, &goal, &clock, &redactor)?;
+    let initial_state = created.state;
+    let initial_version = created.version;
+    let tick_while_disabled_before = orch
+        .evaluate_due_triggers(PROJECT, &clock, &redactor)?
+        .len();
+    clock.set(SLOT);
+    let tick_while_disabled_after = orch
+        .evaluate_due_triggers(PROJECT, &clock, &redactor)?
+        .len();
+    let tasks_while_disabled = orch.database().list_tasks(PROJECT)?.len();
+    let stale_activate = error_label(orch.activate_trigger(
+        TriggerControl {
+            project_id: PROJECT,
+            trigger_id: "goal",
+            expected_version: 2,
+            actor: "owner",
+        },
+        &clock,
+    ));
+    let bad_actor = error_label(orch.activate_trigger(
+        TriggerControl {
+            project_id: PROJECT,
+            trigger_id: "goal",
+            expected_version: 1,
+            actor: "bad actor",
+        },
+        &clock,
+    ));
+    let activated = orch.activate_trigger(
+        TriggerControl {
+            project_id: PROJECT,
+            trigger_id: "goal",
+            expected_version: 1,
+            actor: "owner",
+        },
+        &clock,
+    )?;
+    let dry_plan = orch.dry_run_triggers(PROJECT, SLOT)?;
+    let dry_run_outcome = dry_plan[0].outcome.as_str().to_string();
+    let dry_run_version_unchanged = orch.get_trigger(PROJECT, "goal")?.version == activated.version;
+    let dry_run_tasks = orch.database().list_tasks(PROJECT)?.len();
+    let firings = orch.evaluate_due_triggers(PROJECT, &clock, &redactor)?;
+    let firing = firings
+        .iter()
+        .find(|firing| firing.trigger_id == "goal")
+        .ok_or("goal firing missing")?
+        .clone();
+    let expected_task = trigger_task_id(PROJECT, "goal", SLOT);
+    let task = orch.database().get_task(PROJECT, &expected_task)?;
+    let duplicate_tick = orch
+        .evaluate_due_triggers(PROJECT, &clock, &redactor)?
+        .len();
+    let history = orch.list_trigger_firings(PROJECT, "goal")?;
+    let dry_run_after = orch.dry_run_triggers(PROJECT, SLOT)?[0]
+        .outcome
+        .as_str()
+        .to_string();
+    let task_lease_absent = orch
+        .database()
+        .get_lease(PROJECT, &expected_task)?
+        .is_none();
+    let approvals_after = env.approvals.list_pending().len();
+    let grants_after = env.broker.list_grants().len();
+
+    // Canary template: stored redacted, absent from events and database files.
+    let canary_redactor = Redactor::new([CANARY])?;
+    let template = format!("run scheduled goal with secret {CANARY} hidden");
+    let canary_draft = TriggerDraft {
+        template: &template,
+        ..base(
+            "canary",
+            TriggerKind::OneTime,
+            "UTC",
+            Some("2026-03-30"),
+            Some("09:30"),
+            None,
+            MissedPolicy::Skip,
+            "unused",
+        )
+    };
+    let canary_trigger = orch.create_trigger(PROJECT, &canary_draft, &clock, &canary_redactor)?;
+    let template_redacted =
+        canary_trigger.template.contains("[REDACTED]") && !canary_trigger.template.contains(CANARY);
+    orch.activate_trigger(
+        TriggerControl {
+            project_id: PROJECT,
+            trigger_id: "canary",
+            expected_version: 1,
+            actor: "owner",
+        },
+        &clock,
+    )?;
+    clock.set(SLOT + 1800);
+    let canary_task = orch
+        .evaluate_due_triggers(PROJECT, &clock, &redactor)?
+        .into_iter()
+        .find(|firing| firing.trigger_id == "canary")
+        .and_then(|firing| firing.task_id)
+        .ok_or("canary task missing")?;
+    let synapbench_storage::ReplayOutcome::Events(canary_page) =
+        orch.database().replay(PROJECT, &canary_task, None)?
+    else {
+        return Err("unexpected resync".into());
+    };
+    let event_canary_absent = canary_page
+        .events
+        .iter()
+        .all(|event| !event.payload.to_string().contains(CANARY));
+    let schema_version = orch.database().schema_version()?;
+    drop(orch);
+
+    // DST transitions: spring-forward gap skipped, fall-back fires once earlier.
+    let dst_clock = FixedClock::new(1_774_699_200);
+    let mut dst = new_orchestrator(&dir.path().join("dst.sqlite"), &dst_clock)?;
+    let spring = base(
+        "spring",
+        TriggerKind::Recurring,
+        "Europe/Berlin",
+        None,
+        Some("02:30"),
+        None,
+        MissedPolicy::Skip,
+        "run spring goal",
+    );
+    dst.create_trigger(PROJECT, &spring, &dst_clock, &redactor)?;
+    dst.activate_trigger(
+        TriggerControl {
+            project_id: PROJECT,
+            trigger_id: "spring",
+            expected_version: 1,
+            actor: "owner",
+        },
+        &dst_clock,
+    )?;
+    dst_clock.set(SPRING_GAP);
+    let spring_gap = dst
+        .evaluate_due_triggers(PROJECT, &dst_clock, &redactor)?
+        .into_iter()
+        .find(|firing| firing.trigger_id == "spring")
+        .ok_or("spring gap firing missing")?;
+    dst_clock.set(SPRING_NEXT_DAY);
+    let spring_next = dst
+        .evaluate_due_triggers(PROJECT, &dst_clock, &redactor)?
+        .into_iter()
+        .find(|firing| firing.trigger_id == "spring")
+        .ok_or("spring next firing missing")?;
+    let spring_def = dst.get_trigger(PROJECT, "spring")?;
+    dst.cancel_trigger(
+        TriggerControl {
+            project_id: PROJECT,
+            trigger_id: "spring",
+            expected_version: spring_def.version,
+            actor: "owner",
+        },
+        &dst_clock,
+    )?;
+    dst_clock.set(FOLD_EARLIER - 45_000);
+    let autumn = TriggerDraft {
+        trigger_id: "autumn",
+        template: "run autumn goal",
+        ..spring
+    };
+    dst.create_trigger(PROJECT, &autumn, &dst_clock, &redactor)?;
+    dst.activate_trigger(
+        TriggerControl {
+            project_id: PROJECT,
+            trigger_id: "autumn",
+            expected_version: 1,
+            actor: "owner",
+        },
+        &dst_clock,
+    )?;
+    dst_clock.set(FOLD_EARLIER - 60);
+    let fold_tick_before = dst
+        .evaluate_due_triggers(PROJECT, &dst_clock, &redactor)?
+        .iter()
+        .all(|firing| firing.trigger_id != "autumn");
+    dst_clock.set(FOLD_EARLIER);
+    let fold = dst
+        .evaluate_due_triggers(PROJECT, &dst_clock, &redactor)?
+        .into_iter()
+        .find(|firing| firing.trigger_id == "autumn")
+        .ok_or("autumn fold firing missing")?;
+    dst_clock.set(FOLD_LATER);
+    let fold_later_empty = dst
+        .evaluate_due_triggers(PROJECT, &dst_clock, &redactor)?
+        .iter()
+        .all(|firing| firing.trigger_id != "autumn");
+    let fold_history = dst.list_trigger_firings(PROJECT, "autumn")?.len();
+
+    // Interval missed runs: skip and coalesce_one without a firing storm.
+    let missed_clock = FixedClock::new(1_774_699_200);
+    let mut missed = new_orchestrator(&dir.path().join("missed.sqlite"), &missed_clock)?;
+    let skip_draft = base(
+        "skip-trigger",
+        TriggerKind::Interval,
+        "UTC",
+        None,
+        None,
+        Some(60),
+        MissedPolicy::Skip,
+        "run interval goal",
+    );
+    let coalesce_draft = TriggerDraft {
+        trigger_id: "coalesce-trigger",
+        missed_policy: MissedPolicy::CoalesceOne,
+        ..skip_draft
+    };
+    missed.create_trigger(PROJECT, &skip_draft, &missed_clock, &redactor)?;
+    missed.activate_trigger(
+        TriggerControl {
+            project_id: PROJECT,
+            trigger_id: "skip-trigger",
+            expected_version: 1,
+            actor: "owner",
+        },
+        &missed_clock,
+    )?;
+    missed.create_trigger(PROJECT, &coalesce_draft, &missed_clock, &redactor)?;
+    missed.activate_trigger(
+        TriggerControl {
+            project_id: PROJECT,
+            trigger_id: "coalesce-trigger",
+            expected_version: 1,
+            actor: "owner",
+        },
+        &missed_clock,
+    )?;
+    missed_clock.advance(150);
+    let missed_firings = missed.evaluate_due_triggers(PROJECT, &missed_clock, &redactor)?;
+    let missed_skip = missed_firings
+        .iter()
+        .find(|firing| firing.trigger_id == "skip-trigger")
+        .ok_or("skip missed firing missing")?;
+    let missed_coalesce = missed_firings
+        .iter()
+        .find(|firing| firing.trigger_id == "coalesce-trigger")
+        .ok_or("coalesce missed firing missing")?;
+    let missed_tasks = missed.database().list_tasks(PROJECT)?.len();
+
+    // Guards: window, deadline, budget refusal and cancellation.
+    let guard_clock = FixedClock::new(1_774_699_200);
+    let mut guard = new_orchestrator(&dir.path().join("guards.sqlite"), &guard_clock)?;
+    let window_out = TriggerDraft {
+        window_start: Some(600),
+        window_end: Some(720),
+        ..base(
+            "window-out",
+            TriggerKind::Recurring,
+            "UTC",
+            None,
+            Some("09:00"),
+            None,
+            MissedPolicy::Skip,
+            "window goal",
+        )
+    };
+    let deadline = TriggerDraft {
+        deadline_seconds: Some(60),
+        ..base(
+            "deadline",
+            TriggerKind::OneTime,
+            "UTC",
+            Some("2026-03-29"),
+            Some("09:00"),
+            None,
+            MissedPolicy::Skip,
+            "deadline goal",
+        )
+    };
+    guard.create_trigger(PROJECT, &window_out, &guard_clock, &redactor)?;
+    guard.activate_trigger(
+        TriggerControl {
+            project_id: PROJECT,
+            trigger_id: "window-out",
+            expected_version: 1,
+            actor: "owner",
+        },
+        &guard_clock,
+    )?;
+    guard.create_trigger(PROJECT, &deadline, &guard_clock, &redactor)?;
+    guard.activate_trigger(
+        TriggerControl {
+            project_id: PROJECT,
+            trigger_id: "deadline",
+            expected_version: 1,
+            actor: "owner",
+        },
+        &guard_clock,
+    )?;
+    guard_clock.set(1_774_780_200); // 2026-03-29T10:30:00Z
+    let guard_firings = guard.evaluate_due_triggers(PROJECT, &guard_clock, &redactor)?;
+    let window_outcome = guard_firings
+        .iter()
+        .find(|firing| firing.trigger_id == "window-out")
+        .ok_or("window firing missing")?
+        .outcome;
+    let deadline_outcome = guard_firings
+        .iter()
+        .find(|firing| firing.trigger_id == "deadline")
+        .ok_or("deadline firing missing")?
+        .outcome;
+    let budget = TriggerDraft {
+        budget_tokens: Some(1),
+        tokens_per_firing: Some(1),
+        ..base(
+            "budget",
+            TriggerKind::Interval,
+            "UTC",
+            None,
+            None,
+            Some(60),
+            MissedPolicy::Skip,
+            "budget goal",
+        )
+    };
+    guard.create_trigger(PROJECT, &budget, &guard_clock, &redactor)?;
+    guard.activate_trigger(
+        TriggerControl {
+            project_id: PROJECT,
+            trigger_id: "budget",
+            expected_version: 1,
+            actor: "owner",
+        },
+        &guard_clock,
+    )?;
+    guard_clock.advance(60);
+    let budget_first = guard
+        .evaluate_due_triggers(PROJECT, &guard_clock, &redactor)?
+        .into_iter()
+        .find(|firing| firing.trigger_id == "budget")
+        .ok_or("budget firing missing")?;
+    guard_clock.advance(60);
+    let budget_second = guard
+        .evaluate_due_triggers(PROJECT, &guard_clock, &redactor)?
+        .into_iter()
+        .find(|firing| firing.trigger_id == "budget")
+        .ok_or("budget refusal missing")?;
+    let window_def = guard.get_trigger(PROJECT, "window-out")?;
+    guard.cancel_trigger(
+        TriggerControl {
+            project_id: PROJECT,
+            trigger_id: "window-out",
+            expected_version: window_def.version,
+            actor: "owner",
+        },
+        &guard_clock,
+    )?;
+    guard_clock.advance(60);
+    let cancelled_no_fire = guard
+        .evaluate_due_triggers(PROJECT, &guard_clock, &redactor)?
+        .iter()
+        .all(|firing| firing.trigger_id != "window-out");
+    let cancelled_plan = guard
+        .dry_run_triggers(PROJECT, guard_clock.now_unix_seconds())?
+        .into_iter()
+        .find(|plan| plan.trigger_id == "window-out")
+        .ok_or("cancelled plan missing")?;
+
+    let files: Vec<PathBuf> = std::fs::read_dir(dir.path())?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.is_file())
+        .collect();
+    let canary_absent_from_storage = files.iter().all(|path| {
+        std::fs::read(path)
+            .map(|bytes| !bytes_contain(&bytes, CANARY.as_bytes()))
+            .unwrap_or(true)
+    });
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert("schema_version".into(), json!(schema_version));
+    out.insert("initial_state".into(), json!(initial_state.as_str()));
+    out.insert("initial_version".into(), json!(initial_version));
+    out.insert(
+        "tick_while_disabled_before".into(),
+        json!(tick_while_disabled_before),
+    );
+    out.insert(
+        "tick_while_disabled_after".into(),
+        json!(tick_while_disabled_after),
+    );
+    out.insert("tasks_while_disabled".into(), json!(tasks_while_disabled));
+    out.insert("stale_activate".into(), json!(stale_activate));
+    out.insert("bad_actor".into(), json!(bad_actor));
+    out.insert("activated_state".into(), json!(activated.state.as_str()));
+    out.insert("activated_version".into(), json!(activated.version));
+    out.insert("dry_run_outcome".into(), json!(dry_run_outcome));
+    out.insert(
+        "dry_run_version_unchanged".into(),
+        json!(dry_run_version_unchanged),
+    );
+    out.insert("dry_run_tasks".into(), json!(dry_run_tasks));
+    out.insert("fired_outcome".into(), json!(firing.outcome.as_str()));
+    out.insert("fired_slot".into(), json!(firing.scheduled_slot));
+    out.insert(
+        "fired_slot_matches".into(),
+        json!(firing.scheduled_slot == SLOT),
+    );
+    out.insert(
+        "task_id_matches".into(),
+        json!(firing.task_id.as_deref() == Some(expected_task.as_str())),
+    );
+    out.insert("task_status".into(), json!(task.status.as_str()));
+    out.insert("task_attempt".into(), json!(task.attempt));
+    out.insert("task_wait_reason".into(), json!(task.wait_reason));
+    out.insert("duplicate_tick".into(), json!(duplicate_tick));
+    out.insert("history_len".into(), json!(history.len()));
+    out.insert("dry_run_after".into(), json!(dry_run_after));
+    out.insert("task_lease_absent".into(), json!(task_lease_absent));
+    out.insert(
+        "approvals_unchanged".into(),
+        json!(approvals_before == approvals_after && approvals_after == 0),
+    );
+    out.insert(
+        "grants_unchanged".into(),
+        json!(grants_before == grants_after && grants_after == 0),
+    );
+    out.insert(
+        "spring_gap_outcome".into(),
+        json!(spring_gap.outcome.as_str()),
+    );
+    out.insert("spring_gap_slot".into(), json!(spring_gap.scheduled_slot));
+    out.insert(
+        "spring_gap_task_none".into(),
+        json!(spring_gap.task_id.is_none()),
+    );
+    out.insert(
+        "spring_next_outcome".into(),
+        json!(spring_next.outcome.as_str()),
+    );
+    out.insert(
+        "spring_next_has_task".into(),
+        json!(spring_next.task_id.is_some()),
+    );
+    out.insert("fold_tick_before_empty".into(), json!(fold_tick_before));
+    out.insert("fold_outcome".into(), json!(fold.outcome.as_str()));
+    out.insert(
+        "fold_slot_matches".into(),
+        json!(fold.scheduled_slot == FOLD_EARLIER),
+    );
+    out.insert("fold_later_empty".into(), json!(fold_later_empty));
+    out.insert("fold_history_len".into(), json!(fold_history));
+    out.insert(
+        "missed".into(),
+        json!({
+            "skip_outcome": missed_skip.outcome.as_str(),
+            "skip_task_none": missed_skip.task_id.is_none(),
+            "coalesce_outcome": missed_coalesce.outcome.as_str(),
+            "coalesce_task_some": missed_coalesce.task_id.is_some(),
+            "tasks": missed_tasks,
+        }),
+    );
+    out.insert(
+        "guards".into(),
+        json!({
+            "window_outcome": window_outcome.as_str(),
+            "deadline_outcome": deadline_outcome.as_str(),
+            "budget_first_outcome": budget_first.outcome.as_str(),
+            "budget_first_debit": budget_first.debit_tokens,
+            "budget_second_outcome": budget_second.outcome.as_str(),
+            "budget_second_debit": budget_second.debit_tokens,
+            "budget_second_task_none": budget_second.task_id.is_none(),
+            "cancelled_no_fire": cancelled_no_fire,
+            "cancelled_plan": cancelled_plan.outcome.as_str(),
+        }),
+    );
+    out.insert("template_redacted".into(), json!(template_redacted));
+    out.insert("event_canary_absent".into(), json!(event_canary_absent));
+    out.insert(
+        "canary_absent_from_storage".into(),
+        json!(canary_absent_from_storage),
+    );
+    Ok(Value::Object(out))
 }

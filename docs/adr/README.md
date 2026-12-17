@@ -41,3 +41,4 @@
 | [0037](0037-wp05-loop-detection.md) | Detect repeated step outcomes durably and enforce bounded loop stops |
 | [0038](0038-mobile-companion-react-native.md) | Build the mobile companion as a separate React Native/Expo client |
 | [0039](0039-mobile-passkey-reauth.md) | Use platform passkeys for mobile critical-action reauthentication |
+| [0040](0040-wp05-triggers-scheduler.md) | Persist explicit triggers and evaluate due schedules deterministically |

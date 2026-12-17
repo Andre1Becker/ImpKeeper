@@ -630,12 +630,13 @@ fn upgrades_schema_five_without_rewriting_current_attempt_or_lease() {
     );
     assert_eq!(db.schema_version().unwrap(), 5);
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 5);
+    assert_eq!(applied.len(), 6);
     assert_eq!(applied[0].name, "0006_delegation");
     assert_eq!(applied[1].name, "0007_nested_delegation");
     assert_eq!(applied[2].name, "0008_delegation_evidence");
     assert_eq!(applied[3].name, "0009_competing_writes");
     assert_eq!(applied[4].name, "0010_loop_detection");
+    assert_eq!(applied[5].name, "0011_triggers_scheduler");
     assert!(db.migrate(&clock).unwrap().is_empty());
     assert_eq!(db.get_task("project", "task").unwrap(), claim.task);
     db.start_delegation(fence(&claim), "first-slot", true, &clock)

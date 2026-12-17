@@ -93,4 +93,12 @@ pub enum StorageError {
     ConflictReviewBlocked { task_id: String },
     #[error("loop detection rule violation: {0}")]
     Loop(&'static str),
+    #[error("trigger scheduling rule violation: {0}")]
+    Trigger(&'static str),
+    #[error("version conflict for trigger {trigger_id}: expected {expected}, found {found}")]
+    TriggerVersionConflict {
+        trigger_id: String,
+        expected: u32,
+        found: u32,
+    },
 }

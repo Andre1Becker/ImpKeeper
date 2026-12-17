@@ -1286,6 +1286,7 @@ dependencies = [
 name = "synapbench-storage"
 version = "0.1.0"
 dependencies = [
+ "jiff",
  "rusqlite",
  "serde",
  "serde_json",

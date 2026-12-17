@@ -26,11 +26,14 @@ use thiserror::Error;
 pub mod conflicts;
 pub mod delegation;
 pub mod loop_detection;
+pub mod triggers;
 
 pub use synapbench_storage::{
     DelegationJoin, DelegationReceipt, DelegationSlot, DelegationState, LinkedCheckpoint,
-    LoopEvidence, LoopStop, LoopTrigger, SteerUpdate, SteeringRecord, StepKind, StepOutcome,
-    StepOutcomeInput, StepOutcomeResult, StrategyChange, StrategyChangeRequest, WriteCandidate,
+    LoopEvidence, LoopStop, LoopTrigger, MissedPolicy, SteerUpdate, SteeringRecord, StepKind,
+    StepOutcome, StepOutcomeInput, StepOutcomeResult, StrategyChange, StrategyChangeRequest,
+    TriggerControl, TriggerDefinition, TriggerDraft, TriggerFiring, TriggerKind, TriggerOutcome,
+    TriggerPlan, TriggerPlanOutcome, TriggerState, TriggerUpdateRequest, WriteCandidate,
     WriteCandidateInput, WriteConflict, WriteConflictState,
 };
 
@@ -90,6 +93,8 @@ impl OrchestratorError {
             Self::Storage(StorageError::Conflict(reason)) => reason,
             Self::Storage(StorageError::ConflictReviewBlocked { .. }) => "conflict_review_required",
             Self::Storage(StorageError::Loop(reason)) => reason,
+            Self::Storage(StorageError::Trigger(reason)) => reason,
+            Self::Storage(StorageError::TriggerVersionConflict { .. }) => "version_conflict",
             Self::Storage(StorageError::Redaction(_)) => "redaction_failed",
             Self::Storage(StorageError::JournalConflict { .. }) => "journal_conflict",
             Self::Storage(_) => "storage_error",

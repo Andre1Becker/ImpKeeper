@@ -63,6 +63,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0010_loop_detection",
         sql: include_str!("../../../migrations/0010_loop_detection.sql"),
     },
+    Migration {
+        version: 11,
+        name: "0011_triggers_scheduler",
+        sql: include_str!("../../../migrations/0011_triggers_scheduler.sql"),
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
