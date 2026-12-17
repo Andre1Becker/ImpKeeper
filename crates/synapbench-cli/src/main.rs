@@ -10,6 +10,7 @@ use synapbench_security::audit::AuditLog;
 use synapbench_security::scanner::SecretScanner;
 use synapbench_storage::{Database, ReplayOutcome};
 
+mod browser_fixture;
 mod dry_run;
 mod handoff_fixture;
 mod mcp_fixture;
@@ -82,6 +83,11 @@ enum Command {
     HandoffFixture {
         #[arg(long, value_enum, default_value = "parallel-join")]
         scenario: handoff_fixture::Scenario,
+    },
+    /// Run the offline WP04 browser tool fixture.
+    BrowserFixture {
+        #[arg(long, value_enum, default_value = "profile-isolation")]
+        scenario: browser_fixture::Scenario,
     },
     /// Fail when any canary value appears under a directory.
     ScanCanaries {
@@ -184,6 +190,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::HandoffFixture { scenario } => {
             println!("{}", handoff_fixture::run(scenario)?);
+        }
+        Command::BrowserFixture { scenario } => {
+            println!("{}", browser_fixture::run(scenario)?);
         }
         Command::ScanCanaries { dir, canary } => {
             let scanner = SecretScanner::new([canary])?;

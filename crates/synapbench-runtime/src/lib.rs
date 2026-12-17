@@ -1,6 +1,7 @@
 //! Bounded, read-only report runs over WP03 normalized provider events.
 //! No transport, filesystem path selection or credential access is granted here.
 
+pub mod browser;
 pub mod dryrun;
 pub mod handoff;
 pub mod mcp;
