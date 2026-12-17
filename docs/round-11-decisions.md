@@ -1,6 +1,6 @@
 # Round 11 — WP12 visual direction and palette families
 
-The owner answered the WP12 design interview on 2026-12-17: Q191–Q204 are decided; Q205 is still pending. The local high-fidelity prototype was authorized and built; everything else stays open. This round amends the visual aesthetic of [Round 9](round-9-decisions.md). No productive shell, live integration or other budget is authorized.
+The owner answered the WP12 design interview on 2026-12-17: Q191–Q205 are decided and the design interview is closed. The local high-fidelity prototype was authorized and built. This round amends the visual aesthetic of [Round 9](round-9-decisions.md). No productive shell, live integration or other budget is authorized.
 
 | Question | Source | Decision |
 |---|---|---|
@@ -18,6 +18,7 @@ The owner answered the WP12 design interview on 2026-12-17: Q191–Q204 are deci
 | Q202 | Accepted with owner amendment (owner answered "C") | Do not add a separate high-contrast theme; respect the system contrast setting. |
 | Q203 | Accepted with owner amendment (owner answered "B, but A as an option") | Use motion catalogue B (spring transitions and shared-element morphing between views) as the default; keep catalogue A (calmer timing, no springs or morphing) as a selectable motion option. Reduced motion still disables non-essential motion. |
 | Q204 | Accepted recommendation | Build one interactive, local-only browser prototype under `prototypes/wp12/hifi/`: Workbench with Relay default, a switcher for Ion, Pulsar, Phosphor and light, animated collapsible and resizable side panels, all three WP12 scenarios with fixture data, and a reduced-motion toggle. Budget cap: 3 agent-hours, €0. The productive shell needs separate approval. |
+| Q205 | Accepted recommendation | Custom accent replaces only the interactive colour of the chosen palette family (AA-checked, with preview); live colours stay unchanged. |
 
 ## Palette study tokens
 
@@ -35,13 +36,13 @@ The study is a simulation with a resting/running toggle and independent Projects
 ## Amendments to Round 9
 
 - **Q157** — The neutral graphite/charcoal palette, restrained teal accent, minimal-effect direction and "minimal shadow" are superseded by Q191–Q193. Typography, icon set, radii and shadow depth are re-decided in Q199–Q201. The ban on hover-only critical information and on robot avatars stays.
-- **Q158** — Semantic-token themes, custom accent, density, text and code size, content width, panel visibility, reduced motion and later importable theme packages remain. Light is a neutral off-white theme with the family accent (Q196). Per Q202 there is no separate high-contrast theme; the system contrast setting is respected. Custom-accent behaviour is still open.
+- **Q158** — Semantic-token themes, custom accent, density, text and code size, content width, panel visibility, reduced motion and later importable theme packages remain. Light is a neutral off-white theme with the family accent (Q196). Per Q202 there is no separate high-contrast theme; the system contrast setting is respected. Custom accent is decided in Q205: it replaces only the interactive colour, is AA-checked with a preview, and leaves live colours unchanged.
 - **Q159** — Motion is decided in Q198 and Q203: feedback 80–180 ms, panels 180–320 ms, ambient effects only while a real task is active and disabled under reduced motion; catalogue B is the default, catalogue A stays selectable. Artificial delays, token animation and decorative loops stay forbidden.
 - **Q162** — WCAG 2.2 AA stays required for every palette. First contrast sampling of the prototype is recorded below; it is not WCAG conformance evidence.
 
 ## Open items (next frontier)
 
-- Q205: custom-accent behaviour (which tokens it may replace)
+None in the design interview; it is closed. Still pending outside this round: the separate WP12 decision on productive shell scope and budget, and whether custom accent is added to the prototype.
 
 ## Planned acceptance checks for the high-fidelity prototype (not results)
 
@@ -51,6 +52,7 @@ The study is a simulation with a resting/running toggle and independent Projects
 - Text and status contrast are sampled in every family in both themes; failures are fixed rather than waived; status is never colour alone.
 - Streaming shows no per-token text animation and no fake progress; hidden reasoning is never rendered.
 - No external network requests, no credentials and no live provider calls.
+- Custom accent changes only interactive-colour controls (with AA check and preview), leaves live colours unchanged and passes the same contrast sampling.
 
 ## High-fidelity prototype — owner go and local results (2026-12-17)
 
