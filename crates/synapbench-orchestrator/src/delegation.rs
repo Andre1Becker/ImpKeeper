@@ -6,15 +6,24 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use std::time::{Duration, Instant};
 
+use serde_json::json;
 use synapbench_core::clock::Clock;
+use synapbench_security::approvals::ApprovalScope;
+use synapbench_security::policy::RiskTier;
 use synapbench_storage::{Database, DelegationFence, DelegationState, StorageError};
 use thiserror::Error;
+
+use crate::{AuthorityStores, TaskAuthorityRefs, evaluate_authority};
 
 const MAX_CHILDREN: usize = 4;
 const MAX_DEPTH: u8 = 2;
 const MAX_EXPENSIVE: usize = 2;
 const MAX_REFS: usize = 16;
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Canonical tool and operation labels bound into a delegation approval scope.
+pub const DELEGATION_TOOL: &str = "delegation";
+pub const DELEGATION_OPERATION: &str = "dispatch";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AssignmentId(u64);
@@ -32,7 +41,7 @@ pub struct Usage {
     pub micros_eur: u64,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Assignment {
     pub specialist: String,
     pub objective: String,
@@ -44,7 +53,54 @@ pub struct Assignment {
     pub criteria: Vec<String>,
     pub required: bool,
     pub expensive: bool,
+    pub risk: RiskTier,
     pub budget: Budget,
+}
+
+/// Live WP02 authority context for a durable root delegation dispatch. A
+/// trusted host supplies the stores and the explicit authority references for
+/// the parent task. References without stores fail closed (`authority_missing`);
+/// an explicit reference set with no ids requires no WP02 authority.
+pub struct DelegationAuthority<'a> {
+    pub stores: Option<AuthorityStores<'a>>,
+    pub refs: TaskAuthorityRefs,
+}
+
+/// Canonical approval scope bound to the exact root delegation dispatch
+/// (project, task, canonical tool/operation, slot target, assignment parameters,
+/// credential scope and declared risk).
+pub fn delegation_approval_scope(
+    fence: &DelegationFence<'_>,
+    slot: &str,
+    assignment: &Assignment,
+    credential_id: Option<&str>,
+) -> ApprovalScope {
+    ApprovalScope {
+        project_id: fence.project_id().to_string(),
+        task_id: fence.task_id().to_string(),
+        tool: DELEGATION_TOOL.to_string(),
+        operation: DELEGATION_OPERATION.to_string(),
+        target: slot.to_string(),
+        parameters: json!({
+            "specialist": assignment.specialist,
+            "objective": assignment.objective,
+            "scope": assignment.scope,
+            "model_policy": assignment.model_policy,
+            "tool_policy": assignment.tool_policy,
+            "inputs": assignment.inputs,
+            "dependencies": assignment.dependencies,
+            "criteria": assignment.criteria,
+            "required": assignment.required,
+            "expensive": assignment.expensive,
+            "budget": {
+                "tokens": assignment.budget.tokens,
+                "micros_eur": assignment.budget.micros_eur,
+                "seconds": assignment.budget.seconds,
+            },
+        }),
+        credential_scope: credential_id.into_iter().map(str::to_string).collect(),
+        risk: assignment.risk,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,12 +141,15 @@ pub struct DurableAssignment<'a> {
     pub fence: DelegationFence<'a>,
     pub slot: &'a str,
     pub assignment: &'a Assignment,
+    pub authority: &'a DelegationAuthority<'a>,
 }
 
 #[derive(Debug, Error)]
 pub enum DurableError {
     #[error("delegation admission rejected: {0:?}")]
     Admission(Rejection),
+    #[error("delegation authority denied: {0}")]
+    Authority(&'static str),
     #[error(transparent)]
     Storage(#[from] StorageError),
 }
@@ -181,6 +240,17 @@ impl<'pool, 'clock> Scope<'pool, 'clock> {
         if self.depth != 0 {
             return Err(Rejection::Depth.into());
         }
+        validate(request.assignment)?;
+        // Fail closed on live WP02 authority before any parent budget is
+        // debited, a slot is reserved or the worker is called.
+        check_delegation_authority(
+            db,
+            request.authority,
+            &request.fence,
+            request.slot,
+            request.assignment,
+            clock,
+        )?;
         let resolution = self.run_inner::<DurableError>(
             request.assignment,
             |until| {
@@ -321,6 +391,53 @@ fn deadline(now: Instant, seconds: u32) -> Result<Instant, Rejection> {
     }
     now.checked_add(Duration::from_secs(u64::from(seconds)))
         .ok_or(Rejection::Deadline)
+}
+
+/// Revalidate live WP02 authority for one durable root delegation dispatch.
+/// The shared read-only evaluator checks grants, approvals (including steering
+/// invalidations and grant-referenced approvals) and the credential probe in
+/// fixed order. Listed approvals must additionally match the exact canonical
+/// delegation scope; a mismatch fails `approval_denied`. The check never
+/// consumes one-time approvals, revokes grants or changes task state.
+fn check_delegation_authority(
+    db: &Database,
+    authority: &DelegationAuthority<'_>,
+    fence: &DelegationFence<'_>,
+    slot: &str,
+    assignment: &Assignment,
+    clock: &dyn Clock,
+) -> Result<(), DurableError> {
+    let refs = &authority.refs;
+    let has_refs =
+        !refs.approval_ids.is_empty() || !refs.grant_ids.is_empty() || refs.credential_id.is_some();
+    let Some(stores) = authority.stores.as_ref() else {
+        return if has_refs {
+            Err(DurableError::Authority("authority_missing"))
+        } else {
+            Ok(())
+        };
+    };
+    if let Some(label) = evaluate_authority(
+        db,
+        stores,
+        fence.project_id(),
+        fence.task_id(),
+        refs,
+        clock.now_unix_seconds(),
+    )? {
+        return Err(DurableError::Authority(label));
+    }
+    let expected =
+        delegation_approval_scope(fence, slot, assignment, refs.credential_id.as_deref());
+    for approval_id in &refs.approval_ids {
+        let Some(approval) = stores.approvals.get(approval_id) else {
+            return Err(DurableError::Authority("approval_missing"));
+        };
+        if approval.scope != expected {
+            return Err(DurableError::Authority("approval_denied"));
+        }
+    }
+    Ok(())
 }
 
 fn token(value: &str) -> bool {

@@ -1,8 +1,10 @@
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Instant;
 
 use clap::ValueEnum;
 use serde_json::{Value, json};
@@ -12,6 +14,11 @@ use synapbench_core::event::{EventType, NewEvent};
 use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::redaction::Redactor;
 use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
+use synapbench_orchestrator::delegation::{
+    Assignment, AssignmentId, Budget as DelegationBudget, Claim, DelegationAuthority,
+    DelegationPool, DurableAssignment, DurableError, Receipt, Resolution, Usage,
+    delegation_approval_scope,
+};
 use synapbench_orchestrator::{
     AuthorityStores, CheckpointDraft, FinishRequest, Orchestrator, OrchestratorError,
     RecoveryAuthority, SteerUpdate, TaskAuthorityRefs, TaskRevalidation,
@@ -42,6 +49,7 @@ pub enum Scenario {
     WaitRevalidation,
     DelegationReconciliation,
     DelegationJoin,
+    DelegationAuthority,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -208,6 +216,7 @@ pub fn run(
         Scenario::WaitRevalidation => wait_revalidation(),
         Scenario::DelegationReconciliation => delegation_reconciliation(),
         Scenario::DelegationJoin => delegation_join(),
+        Scenario::DelegationAuthority => delegation_authority(),
     }
 }
 
@@ -2167,6 +2176,337 @@ fn delegation_join() -> Result<Value, Box<dyn std::error::Error>> {
             "reconcile_changed_task": opt_reconcile_changed_task,
             "final_status": opt_finished.status.as_str()
         },
+        "contract_version": ORCHESTRATOR_CONTRACT_VERSION
+    }))
+}
+
+fn credential_state_label(state: CredentialState) -> &'static str {
+    match state {
+        CredentialState::Available => "available",
+        CredentialState::Locked => "locked",
+        CredentialState::Unavailable => "unavailable",
+    }
+}
+
+fn delegation_authority() -> Result<Value, Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("orchestrator.sqlite");
+    let SecurityEnvironment {
+        clock,
+        approvals,
+        broker,
+        ..
+    } = security_environment(dir.path())?;
+    let clock_ref = clock.as_ref();
+    let redactor = Redactor::empty();
+    let mut orch = new_orchestrator(&db_path, clock_ref)?;
+    orch.database_mut()
+        .create_task(PROJECT, "task-1", clock_ref, &redactor)?;
+    let claim = orch
+        .claim_next(PROJECT, "worker-1", 30, clock_ref, &redactor)?
+        .ok_or("claim missing")?;
+    let fence = DelegationFence::from_claim(&claim)?;
+    let assignment = Assignment {
+        specialist: "reviewer".into(),
+        objective: "fixture-review".into(),
+        scope: "test-scope".into(),
+        model_policy: "fixture-model".into(),
+        tool_policy: "read-only".into(),
+        inputs: vec![],
+        dependencies: vec![],
+        criteria: vec!["tests".into()],
+        required: true,
+        expensive: false,
+        risk: RiskTier::R2Modify,
+        budget: DelegationBudget {
+            tokens: 10,
+            micros_eur: 0,
+            seconds: 5,
+        },
+    };
+    let pool = DelegationPool::new(&Instant::now);
+    // Exactly one child allowance: proves denied attempts never debit admission.
+    let scope = pool
+        .root(DelegationBudget {
+            tokens: 10,
+            micros_eur: 0,
+            seconds: 30,
+        })
+        .map_err(|rejection| format!("delegation admission rejected: {rejection:?}"))?;
+    broker.store_grant(fixture_grant(
+        "grant-clear",
+        Some("task-1"),
+        "cred-active",
+        None,
+    ))?;
+    broker.store_grant(fixture_grant(
+        "grant-revoked",
+        Some("task-1"),
+        "cred-active",
+        None,
+    ))?;
+    broker.revoke_grant("grant-revoked")?;
+    let mut denied_grant = fixture_grant("grant-denied", Some("task-1"), "cred-active", None);
+    denied_grant.project_id = "project-b".into();
+    broker.store_grant(denied_grant)?;
+    let mut consumed_grant = fixture_grant("grant-consumed", Some("task-1"), "cred-active", None);
+    consumed_grant.consumed = true;
+    broker.store_grant(consumed_grant)?;
+    broker.store_grant(fixture_grant(
+        "grant-expired",
+        Some("task-1"),
+        "cred-active",
+        Some(NOW),
+    ))?;
+
+    let submit_scope =
+        |slot: &str, approve: bool, one_time: bool| -> Result<String, Box<dyn std::error::Error>> {
+            let approval_scope =
+                delegation_approval_scope(&fence, slot, &assignment, Some("cred-active"));
+            let id = approvals.submit(approval_scope.clone(), None, one_time)?;
+            if approve {
+                approvals.approve(&id, &approval_scope, "owner", None)?;
+            }
+            Ok(id)
+        };
+    let pending_id = submit_scope("approval-pending-slot", false, false)?;
+    let wrong_scope_id = submit_scope("other-slot", true, false)?;
+    let invalidated_id = submit_scope("approval-invalidated-slot", true, false)?;
+    approvals.withdraw(&invalidated_id)?;
+    let locked_scope_id = submit_scope("locked-credential-slot", true, false)?;
+    let clear_scope_id = submit_scope("clear-slot", true, true)?;
+
+    let success = |id: AssignmentId| Claim::Succeeded {
+        usage: Usage {
+            tokens: 1,
+            micros_eur: 0,
+        },
+        evidence: vec![Receipt {
+            assignment: id,
+            criterion: "tests".into(),
+            reference: "fixture-receipt".into(),
+        }],
+    };
+    let mut dispatch = |slot: &str,
+                        refs: TaskAuthorityRefs,
+                        stores: bool|
+     -> Result<(String, usize), Box<dyn std::error::Error>> {
+        let authority = if stores {
+            DelegationAuthority {
+                stores: Some(AuthorityStores {
+                    approvals: approvals.as_ref(),
+                    broker: &broker,
+                }),
+                refs,
+            }
+        } else {
+            DelegationAuthority { stores: None, refs }
+        };
+        let dispatched = Cell::new(0);
+        let outcome = scope.run_durable(
+            orch.database_mut(),
+            DurableAssignment {
+                fence,
+                slot,
+                assignment: &assignment,
+                authority: &authority,
+            },
+            clock_ref,
+            |id, _| {
+                dispatched.set(dispatched.get() + 1);
+                success(id)
+            },
+            |_, _, receipt| receipt.reference == "fixture-receipt",
+        );
+        let label = match outcome {
+            Ok(Resolution::Verified(_)) => "verified".to_string(),
+            Ok(Resolution::RequiredFailed) => "required_failed".to_string(),
+            Ok(Resolution::OptionalFailed) => "optional_failed".to_string(),
+            Err(DurableError::Authority(label)) => label.to_string(),
+            Err(DurableError::Admission(rejection)) => format!("admission:{rejection:?}"),
+            Err(DurableError::Storage(error)) => format!("storage:{error}"),
+        };
+        Ok((label, dispatched.get()))
+    };
+
+    let denied_cases: Vec<(&str, &str, &str, TaskAuthorityRefs)> = vec![
+        (
+            "grant_missing",
+            "grant-missing-slot",
+            "grant_missing",
+            TaskAuthorityRefs {
+                grant_ids: vec!["missing-grant".into()],
+                ..TaskAuthorityRefs::default()
+            },
+        ),
+        (
+            "grant_denied",
+            "grant-denied-slot",
+            "grant_denied",
+            TaskAuthorityRefs {
+                grant_ids: vec!["grant-denied".into()],
+                ..TaskAuthorityRefs::default()
+            },
+        ),
+        (
+            "grant_revoked",
+            "grant-revoked-slot",
+            "grant_revoked",
+            TaskAuthorityRefs {
+                grant_ids: vec!["grant-revoked".into()],
+                credential_id: Some("cred-active".into()),
+                ..TaskAuthorityRefs::default()
+            },
+        ),
+        (
+            "grant_consumed",
+            "grant-consumed-slot",
+            "grant_consumed",
+            TaskAuthorityRefs {
+                grant_ids: vec!["grant-consumed".into()],
+                ..TaskAuthorityRefs::default()
+            },
+        ),
+        (
+            "grant_expired",
+            "grant-expired-slot",
+            "grant_expired",
+            TaskAuthorityRefs {
+                grant_ids: vec!["grant-expired".into()],
+                ..TaskAuthorityRefs::default()
+            },
+        ),
+        (
+            "approval_pending",
+            "approval-pending-slot",
+            "approval_pending",
+            TaskAuthorityRefs {
+                approval_ids: vec![pending_id],
+                ..TaskAuthorityRefs::default()
+            },
+        ),
+        (
+            "approval_denied",
+            "approval-wrong-scope-slot",
+            "approval_denied",
+            TaskAuthorityRefs {
+                approval_ids: vec![wrong_scope_id],
+                ..TaskAuthorityRefs::default()
+            },
+        ),
+        (
+            "approval_invalidated",
+            "approval-invalidated-slot",
+            "approval_invalidated",
+            TaskAuthorityRefs {
+                approval_ids: vec![invalidated_id],
+                ..TaskAuthorityRefs::default()
+            },
+        ),
+        (
+            "credential_unavailable",
+            "missing-credential-slot",
+            "credential_unavailable",
+            TaskAuthorityRefs {
+                credential_id: Some("missing-cred".into()),
+                ..TaskAuthorityRefs::default()
+            },
+        ),
+        (
+            "authority_missing",
+            "authority-missing-slot",
+            "authority_missing",
+            TaskAuthorityRefs {
+                approval_ids: vec!["approval-missing".into()],
+                ..TaskAuthorityRefs::default()
+            },
+        ),
+    ];
+    let (raw_cases, locked_label, locked_dispatched, clear_label, clear_dispatched) = {
+        let mut raw_cases = Vec::new();
+        for (case, slot, expected, refs) in denied_cases {
+            let stores = case != "authority_missing";
+            let (label, dispatched) = dispatch(slot, refs, stores)?;
+            raw_cases.push((case, slot, expected, label, dispatched));
+        }
+        broker.lock_vault();
+        let (locked_label, locked_dispatched) = dispatch(
+            "locked-credential-slot",
+            TaskAuthorityRefs {
+                approval_ids: vec![locked_scope_id],
+                credential_id: Some("cred-active".into()),
+                ..TaskAuthorityRefs::default()
+            },
+            true,
+        )?;
+        broker.unlock_vault(b"fixture-passphrase")?;
+        let (clear_label, clear_dispatched) = dispatch(
+            "clear-slot",
+            TaskAuthorityRefs {
+                approval_ids: vec![clear_scope_id.clone()],
+                grant_ids: vec!["grant-clear".into()],
+                credential_id: Some("cred-active".into()),
+            },
+            true,
+        )?;
+        (
+            raw_cases,
+            locked_label,
+            locked_dispatched,
+            clear_label,
+            clear_dispatched,
+        )
+    };
+    let mut denied = Vec::new();
+    for (case, slot, expected, label, dispatched) in raw_cases {
+        let slot_created = orch
+            .database()
+            .get_delegation(PROJECT, "task-1", slot)?
+            .is_some();
+        denied.push(json!({
+            "case": case,
+            "expected": expected,
+            "label": label,
+            "dispatched": dispatched,
+            "slot_created": slot_created,
+        }));
+    }
+    let locked_slot_created = orch
+        .database()
+        .get_delegation(PROJECT, "task-1", "locked-credential-slot")?
+        .is_some();
+    denied.push(json!({
+        "case": "credential_locked",
+        "expected": "credential_locked",
+        "label": locked_label,
+        "dispatched": locked_dispatched,
+        "slot_created": locked_slot_created,
+    }));
+    let slots: Vec<String> = orch
+        .list_delegations(PROJECT, "task-1", clock_ref)?
+        .into_iter()
+        .map(|slot| slot.slot)
+        .collect();
+    let clear_state = orch
+        .database()
+        .get_delegation(PROJECT, "task-1", "clear-slot")?
+        .map(|row| row.state.as_str().to_string());
+    let approval_status = approvals
+        .get(&clear_scope_id)
+        .map(|approval| approval_status_label(&approval.status));
+
+    Ok(json!({
+        "denied": denied,
+        "clear": {
+            "label": clear_label,
+            "dispatched": clear_dispatched,
+            "slot_state": clear_state,
+        },
+        "slots": slots,
+        "approval_status": approval_status,
+        "credential_state": credential_state_label(
+            broker.credential_state(PROJECT, "cred-active")
+        ),
         "contract_version": ORCHESTRATOR_CONTRACT_VERSION
     }))
 }

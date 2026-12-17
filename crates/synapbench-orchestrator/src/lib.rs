@@ -903,93 +903,113 @@ impl Orchestrator {
         if task.wait_reason.as_deref() == Some("credential") && refs.credential_id.is_none() {
             return Ok(Some("credential_unavailable"));
         }
-        let grants = authority.stores.broker.list_grants();
-        let mut grant_approval_ids = Vec::new();
-        for grant_id in &refs.grant_ids {
-            let Some(grant) = grants.iter().find(|grant| &grant.id == grant_id) else {
-                return Ok(Some("grant_missing"));
-            };
-            if grant.project_id != project_id {
-                return Ok(Some("grant_denied"));
-            }
-            if let Some(grant_task) = &grant.task_id
-                && grant_task != &task.task_id
-            {
-                return Ok(Some("grant_denied"));
-            }
-            if grant.revoked {
-                return Ok(Some("grant_revoked"));
-            }
-            if grant.consumed {
-                return Ok(Some("grant_consumed"));
-            }
-            if let Some(expires_at) = grant.expires_at
-                && now >= expires_at
-            {
-                return Ok(Some("grant_expired"));
-            }
-            if let Some(approval_id) = &grant.approval_id
-                && !grant_approval_ids.contains(approval_id)
-            {
-                grant_approval_ids.push(approval_id.clone());
-            }
+        Ok(evaluate_authority(
+            &self.db,
+            &authority.stores,
+            project_id,
+            &task.task_id,
+            refs,
+            now,
+        )?)
+    }
+}
+
+/// Shared live WP02 authority evaluation used by restart recovery and durable
+/// delegation dispatch. It is read-only: it never consumes grants or approvals
+/// and never unlocks or decrypts a credential. Grants are checked in listed
+/// order, then approvals (listed ids plus approvals referenced by checked
+/// grants, respecting stored steering invalidations), then the credential
+/// probe. The first failing fixed label is returned; `None` means clear.
+pub(crate) fn evaluate_authority(
+    db: &Database,
+    stores: &AuthorityStores<'_>,
+    project_id: &str,
+    task_id: &str,
+    refs: &TaskAuthorityRefs,
+    now: i64,
+) -> Result<Option<&'static str>, StorageError> {
+    let grants = stores.broker.list_grants();
+    let mut grant_approval_ids = Vec::new();
+    for grant_id in &refs.grant_ids {
+        let Some(grant) = grants.iter().find(|grant| &grant.id == grant_id) else {
+            return Ok(Some("grant_missing"));
+        };
+        if grant.project_id != project_id {
+            return Ok(Some("grant_denied"));
         }
-        let invalidated = self.db.invalidated_approvals(project_id, &task.task_id)?;
-        let mut approval_ids = refs.approval_ids.clone();
-        for id in grant_approval_ids {
-            if !approval_ids.contains(&id) {
-                approval_ids.push(id);
-            }
+        if let Some(grant_task) = &grant.task_id
+            && grant_task != task_id
+        {
+            return Ok(Some("grant_denied"));
         }
-        for approval_id in &approval_ids {
-            if invalidated.contains(approval_id) {
-                return Ok(Some("approval_invalidated"));
+        if grant.revoked {
+            return Ok(Some("grant_revoked"));
+        }
+        if grant.consumed {
+            return Ok(Some("grant_consumed"));
+        }
+        if let Some(expires_at) = grant.expires_at
+            && now >= expires_at
+        {
+            return Ok(Some("grant_expired"));
+        }
+        if let Some(approval_id) = &grant.approval_id
+            && !grant_approval_ids.contains(approval_id)
+        {
+            grant_approval_ids.push(approval_id.clone());
+        }
+    }
+    let invalidated = db.invalidated_approvals(project_id, task_id)?;
+    let mut approval_ids = refs.approval_ids.clone();
+    for id in grant_approval_ids {
+        if !approval_ids.contains(&id) {
+            approval_ids.push(id);
+        }
+    }
+    for approval_id in &approval_ids {
+        if invalidated.contains(approval_id) {
+            return Ok(Some("approval_invalidated"));
+        }
+        let Some(approval) = stores.approvals.get(approval_id) else {
+            return Ok(Some("approval_missing"));
+        };
+        if approval.scope.project_id != project_id || approval.scope.task_id != task_id {
+            return Ok(Some("approval_denied"));
+        }
+        let expired = approval
+            .expires_at
+            .is_some_and(|expires_at| now >= expires_at);
+        match &approval.status {
+            ApprovalStatus::Approved { .. } => {
+                if expired {
+                    return Ok(Some("approval_expired"));
+                }
             }
-            let Some(approval) = authority.stores.approvals.get(approval_id) else {
-                return Ok(Some("approval_missing"));
-            };
-            if approval.scope.project_id != project_id || approval.scope.task_id != task.task_id {
+            ApprovalStatus::Pending => {
+                if expired {
+                    return Ok(Some("approval_expired"));
+                }
+                return Ok(Some("approval_pending"));
+            }
+            ApprovalStatus::Denied { .. } => {
+                if expired {
+                    return Ok(Some("approval_expired"));
+                }
                 return Ok(Some("approval_denied"));
             }
-            let expired = approval
-                .expires_at
-                .is_some_and(|expires_at| now >= expires_at);
-            match &approval.status {
-                ApprovalStatus::Approved { .. } => {
-                    if expired {
-                        return Ok(Some("approval_expired"));
-                    }
-                }
-                ApprovalStatus::Pending => {
-                    if expired {
-                        return Ok(Some("approval_expired"));
-                    }
-                    return Ok(Some("approval_pending"));
-                }
-                ApprovalStatus::Denied { .. } => {
-                    if expired {
-                        return Ok(Some("approval_expired"));
-                    }
-                    return Ok(Some("approval_denied"));
-                }
-                ApprovalStatus::Invalidated { .. } => return Ok(Some("approval_invalidated")),
-                ApprovalStatus::Expired { .. } => return Ok(Some("approval_expired")),
-                ApprovalStatus::Consumed { .. } => return Ok(Some("approval_consumed")),
-            }
+            ApprovalStatus::Invalidated { .. } => return Ok(Some("approval_invalidated")),
+            ApprovalStatus::Expired { .. } => return Ok(Some("approval_expired")),
+            ApprovalStatus::Consumed { .. } => return Ok(Some("approval_consumed")),
         }
-        if let Some(credential_id) = &refs.credential_id {
-            match authority
-                .stores
-                .broker
-                .credential_state(project_id, credential_id)
-            {
-                CredentialState::Available => {}
-                CredentialState::Locked => return Ok(Some("credential_locked")),
-                CredentialState::Unavailable => return Ok(Some("credential_unavailable")),
-            }
-        }
-        Ok(None)
     }
+    if let Some(credential_id) = &refs.credential_id {
+        match stores.broker.credential_state(project_id, credential_id) {
+            CredentialState::Available => {}
+            CredentialState::Locked => return Ok(Some("credential_locked")),
+            CredentialState::Unavailable => return Ok(Some("credential_unavailable")),
+        }
+    }
+    Ok(None)
 }
 
 fn blocked(task: &Task, reason: &str) -> BlockedTask {

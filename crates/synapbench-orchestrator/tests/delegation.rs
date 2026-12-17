@@ -42,6 +42,7 @@ fn assignment(required: bool) -> Assignment {
         criteria: vec!["tests".into(), "format".into()],
         required,
         expensive: false,
+        risk: synapbench_security::policy::RiskTier::R2Modify,
         budget: budget(10, 5, 5),
     }
 }

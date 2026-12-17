@@ -29,7 +29,15 @@ fn assignment(required: bool) -> Assignment {
         criteria: vec!["tests".into()],
         required,
         expensive: false,
+        risk: synapbench_security::policy::RiskTier::R2Modify,
         budget: budget(),
+    }
+}
+
+fn clear_authority() -> DelegationAuthority<'static> {
+    DelegationAuthority {
+        stores: None,
+        refs: synapbench_orchestrator::TaskAuthorityRefs::default(),
     }
 }
 
@@ -89,11 +97,13 @@ fn reserves_before_callback_and_records_host_verified_outcomes() {
         })
         .unwrap();
     let a = assignment(true);
+    let authority = clear_authority();
     let check = Database::open(dir.path().join("db.sqlite")).unwrap();
     let job = |slot| DurableAssignment {
         fence: fence(&claim),
         slot,
         assignment: &a,
+        authority: &authority,
     };
     assert!(matches!(
         scope.run_durable(
@@ -148,6 +158,7 @@ fn reserves_before_callback_and_records_host_verified_outcomes() {
         slot: "optional",
         assignment: &optional,
         fence: fence(&claim),
+        authority: &authority,
     };
     assert_eq!(
         scope
@@ -197,10 +208,12 @@ fn keeps_interrupted_and_expired_slots_unsettled_across_reopen_and_reclaim() {
         })
         .unwrap();
     let a = assignment(true);
+    let authority = clear_authority();
     let job = |slot| DurableAssignment {
         fence: fence(&claim),
         slot,
         assignment: &a,
+        authority: &authority,
     };
     assert!(
         catch_unwind(AssertUnwindSafe(|| {
@@ -267,6 +280,7 @@ fn keeps_interrupted_and_expired_slots_unsettled_across_reopen_and_reclaim() {
             fence: fence(&next),
             slot,
             assignment: &a,
+            authority: &authority,
         };
         assert!(matches!(
             scope.run_durable(
@@ -403,10 +417,12 @@ fn two_connections_racing_for_a_slot_dispatch_exactly_once() {
         let run = |mut connection: Database| {
             let scope = pool.root(budget()).unwrap();
             let a = assignment(true);
+            let authority = clear_authority();
             let job = DurableAssignment {
                 fence: fence(&claim),
                 slot: "competing",
                 assignment: &a,
+                authority: &authority,
             };
             gate.wait();
             scope.run_durable(
@@ -483,12 +499,14 @@ fn steering_after_reservation_prevents_callback_entry() {
     let pool = DelegationPool::new(&now);
     let scope = pool.root(budget()).unwrap();
     let a = assignment(true);
+    let authority = clear_authority();
     let result = scope.run_durable(
         &mut db,
         DurableAssignment {
             fence: fence(&claim),
             slot: "before-worker",
             assignment: &a,
+            authority: &authority,
         },
         &clock,
         |_, _| panic!("lost fence dispatched"),
@@ -539,13 +557,15 @@ fn expiry_after_commit_keeps_a_started_slot_without_dispatch() {
         })
         .unwrap();
     let a = assignment(true);
+    let authority = clear_authority();
     assert!(matches!(
         scope.run_durable(
             &mut db,
             DurableAssignment {
                 fence: fence(&claim),
                 slot: "no-dispatch",
-                assignment: &a
+                assignment: &a,
+                authority: &authority,
             },
             &clock,
             |_, _| panic!("dispatched"),
@@ -625,6 +645,7 @@ fn steering_during_callback_fences_off_the_original_result() {
         })
         .unwrap();
     let a = assignment(true);
+    let authority = clear_authority();
     let mut other = Database::open(dir.path().join("db.sqlite")).unwrap();
     let result = scope.run_durable(
         &mut db,
@@ -632,6 +653,7 @@ fn steering_during_callback_fences_off_the_original_result() {
             fence: fence(&claim),
             slot: "steered",
             assignment: &a,
+            authority: &authority,
         },
         &clock,
         |id, _| {

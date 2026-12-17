@@ -17,6 +17,14 @@ pub struct DelegationFence<'a> {
 }
 
 impl<'a> DelegationFence<'a> {
+    pub fn project_id(&self) -> &str {
+        self.project_id
+    }
+
+    pub fn task_id(&self) -> &str {
+        self.task_id
+    }
+
     /// Keep a lease paired with the task and attempt returned by the claim API.
     pub fn from_claim(claim: &'a ClaimedTask) -> Result<Self, StorageError> {
         let ClaimedTask {

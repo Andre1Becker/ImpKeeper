@@ -31,3 +31,4 @@
 | [0027](0027-wp05-fenced-delegation-ledger.md) | Fence durable delegation slots to the active parent attempt and lease |
 | [0028](0028-wp05-interrupted-delegation-reconciliation.md) | Reconcile interrupted delegation slots only from trusted host outcome |
 | [0029](0029-wp05-delegation-join-blocking.md) | Block parent tasks on required delegation joins without settling slots |
+| [0030](0030-wp05-delegation-dispatch-authority.md) | Revalidate live WP02 authority before durable delegation dispatch |

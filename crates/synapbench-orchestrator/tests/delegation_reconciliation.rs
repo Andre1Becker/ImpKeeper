@@ -8,8 +8,8 @@ use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::redaction::Redactor;
 use synapbench_core::task::TaskStatus;
 use synapbench_orchestrator::delegation::{
-    Assignment, AssignmentId, Budget, Claim, DelegationPool, DurableAssignment, DurableError,
-    Receipt, Resolution, Usage,
+    Assignment, AssignmentId, Budget, Claim, DelegationAuthority, DelegationPool,
+    DurableAssignment, DurableError, Receipt, Resolution, Usage,
 };
 use synapbench_orchestrator::{
     DelegationJoin, Orchestrator, OrchestratorError, SteerUpdate, TaskRevalidation,
@@ -39,6 +39,7 @@ fn assignment(required: bool) -> Assignment {
         criteria: vec!["tests".into()],
         required,
         expensive: false,
+        risk: synapbench_security::policy::RiskTier::R2Modify,
         budget: budget(),
     }
 }
@@ -268,6 +269,10 @@ fn lists_interrupted_slots_and_reconciles_only_by_explicit_host_outcome() {
         })
         .unwrap();
     let required = assignment(true);
+    let authority = DelegationAuthority {
+        stores: None,
+        refs: synapbench_orchestrator::TaskAuthorityRefs::default(),
+    };
     assert!(matches!(
         scope.run_durable(
             orch.database_mut(),
@@ -275,6 +280,7 @@ fn lists_interrupted_slots_and_reconciles_only_by_explicit_host_outcome() {
                 fence: fence(&next),
                 slot: "active",
                 assignment: &required,
+                authority: &authority,
             },
             &clock,
             |_, _| panic!("started slot replayed"),
@@ -289,6 +295,7 @@ fn lists_interrupted_slots_and_reconciles_only_by_explicit_host_outcome() {
                 fence: fence(&next),
                 slot: "new-work",
                 assignment: &required,
+                authority: &authority,
             },
             &clock,
             |id, _| success(id),

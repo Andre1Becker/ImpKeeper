@@ -35,7 +35,7 @@ fn queue_and_lease_fixture_claims_fifo_and_fences_stale_workers() {
     assert_eq!(out["expired"], "lease_expired");
     assert_eq!(out["lease_not_found"], "lease_not_found");
     assert_eq!(out["lease_epoch_after_heartbeat"], 1);
-    assert_eq!(out["contract_version"], 3);
+    assert_eq!(out["contract_version"], 4);
 }
 
 #[test]
@@ -552,7 +552,7 @@ fn delegation_reconciliation_fixture_lists_and_settles_interrupted_slots_explici
     assert_eq!(out["replacement_epoch"], 2);
     assert_eq!(out["replay_error"], "delegation_conflict");
     assert_eq!(out["new_slot_started"], true);
-    assert_eq!(out["contract_version"], 3);
+    assert_eq!(out["contract_version"], 4);
 }
 
 #[test]
@@ -610,5 +610,45 @@ fn delegation_join_fixture_blocks_required_and_isolates_optional_slots() {
     assert_eq!(optional["reconciled_state"], "optional_failed");
     assert_eq!(optional["reconcile_changed_task"], false);
     assert_eq!(optional["final_status"], "completed");
-    assert_eq!(out["contract_version"], 3);
+    assert_eq!(out["contract_version"], 4);
+}
+
+#[test]
+fn delegation_authority_fixture_blocks_denied_dispatch_without_slot_or_budget() {
+    let out = run_scenario("delegation-authority");
+    let denied = out["denied"].as_array().expect("denied cases");
+    assert_eq!(denied.len(), 11);
+    let mut labels = Vec::new();
+    for entry in denied {
+        let case = entry["case"].as_str().expect("case");
+        assert_eq!(entry["label"], entry["expected"], "case {case}");
+        assert_eq!(entry["dispatched"], 0, "case {case}");
+        assert_eq!(entry["slot_created"], false, "case {case}");
+        labels.push(entry["label"].as_str().expect("label").to_string());
+    }
+    for expected in [
+        "grant_missing",
+        "grant_denied",
+        "grant_revoked",
+        "grant_consumed",
+        "grant_expired",
+        "approval_pending",
+        "approval_denied",
+        "approval_invalidated",
+        "credential_locked",
+        "credential_unavailable",
+        "authority_missing",
+    ] {
+        assert!(
+            labels.iter().any(|label| label == expected),
+            "missing {expected}"
+        );
+    }
+    assert_eq!(out["clear"]["label"], "verified");
+    assert_eq!(out["clear"]["dispatched"], 1);
+    assert_eq!(out["clear"]["slot_state"], "verified");
+    assert_eq!(out["slots"], serde_json::json!(["clear-slot"]));
+    assert_eq!(out["approval_status"], "approved");
+    assert_eq!(out["credential_state"], "available");
+    assert_eq!(out["contract_version"], 4);
 }
