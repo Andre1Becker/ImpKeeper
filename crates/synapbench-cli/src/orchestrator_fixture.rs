@@ -1,10 +1,11 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use clap::ValueEnum;
 use serde_json::{Value, json};
@@ -16,8 +17,8 @@ use synapbench_core::redaction::Redactor;
 use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use synapbench_orchestrator::delegation::{
     Assignment, AssignmentId, Budget as DelegationBudget, Claim, DelegationAuthority,
-    DelegationPool, DurableAssignment, DurableError, Receipt, Resolution, Usage,
-    delegation_approval_scope,
+    DelegationPool, DurableAssignment, DurableError, Receipt, Rejection, Remaining, Resolution,
+    Usage, Worker, delegation_approval_scope,
 };
 use synapbench_orchestrator::{
     AuthorityStores, CheckpointDraft, FinishRequest, Orchestrator, OrchestratorError,
@@ -50,6 +51,7 @@ pub enum Scenario {
     DelegationReconciliation,
     DelegationJoin,
     DelegationAuthority,
+    DelegationWorkerLimits,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -217,6 +219,20 @@ pub fn run(
         Scenario::DelegationReconciliation => delegation_reconciliation(),
         Scenario::DelegationJoin => delegation_join(),
         Scenario::DelegationAuthority => delegation_authority(),
+        Scenario::DelegationWorkerLimits => delegation_worker_limits(),
+    }
+}
+
+struct MonotonicTick(AtomicU64);
+
+impl MonotonicTick {
+    fn advance(&self, seconds: u64) {
+        self.0.fetch_add(seconds, Ordering::SeqCst);
+    }
+
+    fn source(&self) -> impl Fn() -> Instant + Sync + '_ {
+        let origin = Instant::now();
+        move || origin + Duration::from_secs(self.0.load(Ordering::SeqCst))
     }
 }
 
@@ -2276,16 +2292,20 @@ fn delegation_authority() -> Result<Value, Box<dyn std::error::Error>> {
     let locked_scope_id = submit_scope("locked-credential-slot", true, false)?;
     let clear_scope_id = submit_scope("clear-slot", true, true)?;
 
-    let success = |id: AssignmentId| Claim::Succeeded {
-        usage: Usage {
-            tokens: 1,
-            micros_eur: 0,
-        },
-        evidence: vec![Receipt {
-            assignment: id,
-            criterion: "tests".into(),
-            reference: "fixture-receipt".into(),
-        }],
+    let success = |id: AssignmentId, worker: &Worker<'_, '_, '_>| {
+        worker
+            .charge(Usage {
+                tokens: 1,
+                micros_eur: 0,
+            })
+            .expect("fixture usage fits the assignment allowance");
+        Claim::Succeeded {
+            evidence: vec![Receipt {
+                assignment: id,
+                criterion: "tests".into(),
+                reference: "fixture-receipt".into(),
+            }],
+        }
     };
     let mut dispatch = |slot: &str,
                         refs: TaskAuthorityRefs,
@@ -2312,9 +2332,9 @@ fn delegation_authority() -> Result<Value, Box<dyn std::error::Error>> {
                 authority: &authority,
             },
             clock_ref,
-            |id, _| {
+            |id, _, worker| {
                 dispatched.set(dispatched.get() + 1);
-                success(id)
+                success(id, worker)
             },
             |_, _, receipt| receipt.reference == "fixture-receipt",
         );
@@ -2507,6 +2527,405 @@ fn delegation_authority() -> Result<Value, Box<dyn std::error::Error>> {
         "credential_state": credential_state_label(
             broker.credential_state(PROJECT, "cred-active")
         ),
+        "contract_version": ORCHESTRATOR_CONTRACT_VERSION
+    }))
+}
+
+fn delegation_worker_limits() -> Result<Value, Box<dyn std::error::Error>> {
+    let tick = MonotonicTick(AtomicU64::new(0));
+    let now = tick.source();
+    let pool = DelegationPool::new(&now);
+    let root = |tokens: u64, micros_eur: u64, seconds: u32| {
+        pool.root(DelegationBudget {
+            tokens,
+            micros_eur,
+            seconds,
+        })
+        .map_err(|rejection| format!("delegation admission rejected: {rejection:?}"))
+    };
+    let make_assignment = |required: bool, tokens: u64, micros_eur: u64, seconds: u32| Assignment {
+        specialist: "reviewer".into(),
+        objective: "fixture-review".into(),
+        scope: "test-scope".into(),
+        model_policy: "fixture-model".into(),
+        tool_policy: "read-only".into(),
+        inputs: vec![],
+        dependencies: vec![],
+        criteria: vec!["tests".into()],
+        required,
+        expensive: false,
+        risk: RiskTier::R2Modify,
+        budget: DelegationBudget {
+            tokens,
+            micros_eur,
+            seconds,
+        },
+    };
+    let receipt = |id: AssignmentId| Claim::Succeeded {
+        evidence: vec![Receipt {
+            assignment: id,
+            criterion: "tests".into(),
+            reference: "fixture-receipt".into(),
+        }],
+    };
+    let charge_label = |result: Result<(), Rejection>| match result {
+        Ok(()) => "ok".to_string(),
+        Err(rejection) => format!("{rejection:?}"),
+    };
+    let outcome_label = |result: Result<Resolution, Rejection>| match result {
+        Ok(Resolution::Verified(_)) => "verified".to_string(),
+        Ok(Resolution::RequiredFailed) => "required_failed".to_string(),
+        Ok(Resolution::OptionalFailed) => "optional_failed".to_string(),
+        Err(rejection) => format!("rejected:{rejection:?}"),
+    };
+    let rejection_json = |value: Option<Rejection>| match value {
+        Some(rejection) => json!(format!("{rejection:?}")),
+        None => Value::Null,
+    };
+    let usage_json = |value: Option<Usage>| match value {
+        Some(usage) => json!({
+            "tokens": usage.tokens,
+            "micros_eur": usage.micros_eur,
+        }),
+        None => Value::Null,
+    };
+    let remaining_json = |value: Option<Remaining>| match value {
+        Some(remaining) => json!({
+            "tokens": remaining.tokens,
+            "micros_eur": remaining.micros_eur,
+            "seconds": remaining.seconds,
+        }),
+        None => Value::Null,
+    };
+
+    let charged_remaining = Cell::new(None);
+    let charged_spent = Cell::new(None);
+    let charged_violation = Cell::new(None);
+    let charged_dispatched = Cell::new(0);
+    let charged_confirmed = Cell::new(0);
+    let charged_charge = RefCell::new(String::new());
+    let charged_outcome = outcome_label(root(10, 0, 30)?.run(
+        &make_assignment(true, 10, 0, 5),
+        |id, _, worker| {
+            charged_dispatched.set(charged_dispatched.get() + 1);
+            *charged_charge.borrow_mut() = charge_label(worker.charge(Usage {
+                tokens: 4,
+                micros_eur: 0,
+            }));
+            charged_remaining.set(Some(worker.remaining()));
+            charged_spent.set(Some(worker.spent()));
+            charged_violation.set(worker.violation());
+            receipt(id)
+        },
+        |_, _, _| {
+            charged_confirmed.set(charged_confirmed.get() + 1);
+            true
+        },
+    ));
+
+    let over_dispatched = Cell::new(0);
+    let over_confirmed = Cell::new(0);
+    let over_first = Cell::new(None);
+    let over_second = Cell::new(None);
+    let over_remaining = Cell::new(None);
+    let over_spent = Cell::new(None);
+    let over_violation = Cell::new(None);
+    let over_outcome = outcome_label(root(10, 10, 30)?.run(
+        &make_assignment(true, 5, 3, 5),
+        |id, _, worker| {
+            over_dispatched.set(over_dispatched.get() + 1);
+            over_first.set(Some(
+                worker
+                    .charge(Usage {
+                        tokens: 6,
+                        micros_eur: 0,
+                    })
+                    .unwrap_err(),
+            ));
+            over_second.set(Some(
+                worker
+                    .charge(Usage {
+                        tokens: 1,
+                        micros_eur: 0,
+                    })
+                    .unwrap_err(),
+            ));
+            over_remaining.set(Some(worker.remaining()));
+            over_spent.set(Some(worker.spent()));
+            over_violation.set(worker.violation());
+            receipt(id)
+        },
+        |_, _, _| {
+            over_confirmed.set(over_confirmed.get() + 1);
+            true
+        },
+    ));
+
+    let cost_dispatched = Cell::new(0);
+    let cost_confirmed = Cell::new(0);
+    let cost_first = Cell::new(None);
+    let cost_remaining = Cell::new(None);
+    let cost_spent = Cell::new(None);
+    let cost_violation = Cell::new(None);
+    let cost_outcome = outcome_label(root(10, 10, 30)?.run(
+        &make_assignment(true, 5, 3, 5),
+        |id, _, worker| {
+            cost_dispatched.set(cost_dispatched.get() + 1);
+            cost_first.set(Some(
+                worker
+                    .charge(Usage {
+                        tokens: 2,
+                        micros_eur: 4,
+                    })
+                    .unwrap_err(),
+            ));
+            cost_remaining.set(Some(worker.remaining()));
+            cost_spent.set(Some(worker.spent()));
+            cost_violation.set(worker.violation());
+            receipt(id)
+        },
+        |_, _, _| {
+            cost_confirmed.set(cost_confirmed.get() + 1);
+            true
+        },
+    ));
+
+    let deadline_dispatched = Cell::new(0);
+    let deadline_confirmed = Cell::new(0);
+    let deadline_charge_first = RefCell::new(String::new());
+    let deadline_check = Cell::new(None);
+    let deadline_charge = Cell::new(None);
+    let deadline_nested = Cell::new(None);
+    let deadline_remaining = Cell::new(None);
+    let deadline_spent = Cell::new(None);
+    let deadline_violation = Cell::new(None);
+    let deadline_outcome = outcome_label(root(10, 0, 30)?.run(
+        &make_assignment(true, 5, 0, 5),
+        |id, _, worker| {
+            deadline_dispatched.set(deadline_dispatched.get() + 1);
+            *deadline_charge_first.borrow_mut() = charge_label(worker.charge(Usage {
+                tokens: 1,
+                micros_eur: 0,
+            }));
+            tick.advance(5);
+            deadline_check.set(Some(worker.check_deadline().unwrap_err()));
+            deadline_charge.set(Some(
+                worker
+                    .charge(Usage {
+                        tokens: 0,
+                        micros_eur: 0,
+                    })
+                    .unwrap_err(),
+            ));
+            deadline_nested.set(Some(
+                worker
+                    .run(
+                        &make_assignment(true, 1, 0, 1),
+                        |_, _, _| panic!("dispatched after deadline"),
+                        |_, _, _| panic!("verified"),
+                    )
+                    .unwrap_err(),
+            ));
+            deadline_remaining.set(Some(worker.remaining()));
+            deadline_spent.set(Some(worker.spent()));
+            deadline_violation.set(worker.violation());
+            receipt(id)
+        },
+        |_, _, _| {
+            deadline_confirmed.set(deadline_confirmed.get() + 1);
+            true
+        },
+    ));
+
+    let late_dispatched = Cell::new(0);
+    let late_confirmed = Cell::new(0);
+    let late_violation = Cell::new(None);
+    let late_remaining = Cell::new(None);
+    let late_outcome = outcome_label(root(10, 0, 30)?.run(
+        &make_assignment(true, 5, 0, 5),
+        |id, _, worker| {
+            late_dispatched.set(late_dispatched.get() + 1);
+            tick.advance(5);
+            late_violation.set(worker.violation());
+            late_remaining.set(Some(worker.remaining()));
+            receipt(id)
+        },
+        |_, _, _| {
+            late_confirmed.set(late_confirmed.get() + 1);
+            true
+        },
+    ));
+
+    let precedence_dispatched = Cell::new(0);
+    let precedence_confirmed = Cell::new(0);
+    let precedence_charge = Cell::new(None);
+    let precedence_remaining = Cell::new(None);
+    let precedence_spent = Cell::new(None);
+    let precedence_violation = Cell::new(None);
+    let deadline_precedence_outcome = outcome_label(root(10, 0, 30)?.run(
+        &make_assignment(true, 5, 0, 5),
+        |id, _, worker| {
+            precedence_dispatched.set(precedence_dispatched.get() + 1);
+            tick.advance(5);
+            precedence_charge.set(Some(
+                worker
+                    .charge(Usage {
+                        tokens: 6,
+                        micros_eur: 0,
+                    })
+                    .unwrap_err(),
+            ));
+            precedence_remaining.set(Some(worker.remaining()));
+            precedence_spent.set(Some(worker.spent()));
+            precedence_violation.set(worker.violation());
+            receipt(id)
+        },
+        |_, _, _| {
+            precedence_confirmed.set(precedence_confirmed.get() + 1);
+            true
+        },
+    ));
+
+    let nested_dispatched = Cell::new(0);
+    let nested_confirmed = Cell::new(0);
+    let nested_budget = Cell::new(None);
+    let nested_deadline = Cell::new(None);
+    let nested_child_outcome = RefCell::new(String::new());
+    let nested_child_remaining = Cell::new(None);
+    let nested_exhausted = Cell::new(None);
+    let nested_outer_remaining = Cell::new(None);
+    let nested_spent = Cell::new(None);
+    let nested_charge = RefCell::new(String::new());
+    let nested_outcome = outcome_label(root(10, 5, 30)?.run(
+        &make_assignment(true, 10, 5, 10),
+        |id, _, worker| {
+            *nested_charge.borrow_mut() = charge_label(worker.charge(Usage {
+                tokens: 6,
+                micros_eur: 0,
+            }));
+            nested_budget.set(Some(
+                worker
+                    .run(
+                        &make_assignment(true, 5, 0, 5),
+                        |_, _, _| panic!("dispatched over budget"),
+                        |_, _, _| panic!("verified"),
+                    )
+                    .unwrap_err(),
+            ));
+            nested_deadline.set(Some(
+                worker
+                    .run(
+                        &make_assignment(true, 4, 0, 11),
+                        |_, _, _| panic!("dispatched beyond parent deadline"),
+                        |_, _, _| panic!("verified"),
+                    )
+                    .unwrap_err(),
+            ));
+            *nested_child_outcome.borrow_mut() = outcome_label(worker.run(
+                &make_assignment(true, 4, 0, 5),
+                |nested_id, _, nested_worker| {
+                    nested_dispatched.set(nested_dispatched.get() + 1);
+                    assert_eq!(
+                        charge_label(nested_worker.charge(Usage {
+                            tokens: 4,
+                            micros_eur: 0,
+                        })),
+                        "ok"
+                    );
+                    nested_child_remaining.set(Some(nested_worker.remaining()));
+                    receipt(nested_id)
+                },
+                |_, _, _| {
+                    nested_confirmed.set(nested_confirmed.get() + 1);
+                    true
+                },
+            ));
+            nested_exhausted.set(Some(
+                worker
+                    .run(
+                        &make_assignment(true, 1, 0, 5),
+                        |_, _, _| panic!("dispatched after exhaustion"),
+                        |_, _, _| panic!("verified"),
+                    )
+                    .unwrap_err(),
+            ));
+            nested_outer_remaining.set(Some(worker.remaining()));
+            nested_spent.set(Some(worker.spent()));
+            receipt(id)
+        },
+        |_, _, _| true,
+    ));
+
+    Ok(json!({
+        "charged": {
+            "outcome": charged_outcome,
+            "dispatched": charged_dispatched.get(),
+            "verified": charged_confirmed.get(),
+            "charge": charged_charge.borrow().clone(),
+            "remaining": remaining_json(charged_remaining.get()),
+            "spent": usage_json(charged_spent.get()),
+            "violation": rejection_json(charged_violation.get()),
+        },
+        "over_budget": {
+            "outcome": over_outcome,
+            "dispatched": over_dispatched.get(),
+            "verified": over_confirmed.get(),
+            "first": rejection_json(over_first.get()),
+            "second": rejection_json(over_second.get()),
+            "remaining": remaining_json(over_remaining.get()),
+            "spent": usage_json(over_spent.get()),
+            "violation": rejection_json(over_violation.get()),
+        },
+        "cost_over_budget": {
+            "outcome": cost_outcome,
+            "dispatched": cost_dispatched.get(),
+            "verified": cost_confirmed.get(),
+            "first": rejection_json(cost_first.get()),
+            "remaining": remaining_json(cost_remaining.get()),
+            "spent": usage_json(cost_spent.get()),
+            "violation": rejection_json(cost_violation.get()),
+        },
+        "deadline": {
+            "outcome": deadline_outcome,
+            "dispatched": deadline_dispatched.get(),
+            "verified": deadline_confirmed.get(),
+            "charge_first": deadline_charge_first.borrow().clone(),
+            "check": rejection_json(deadline_check.get()),
+            "charge": rejection_json(deadline_charge.get()),
+            "nested": rejection_json(deadline_nested.get()),
+            "remaining": remaining_json(deadline_remaining.get()),
+            "spent": usage_json(deadline_spent.get()),
+            "violation": rejection_json(deadline_violation.get()),
+        },
+        "late_success": {
+            "outcome": late_outcome,
+            "dispatched": late_dispatched.get(),
+            "verified": late_confirmed.get(),
+            "violation": rejection_json(late_violation.get()),
+            "remaining": remaining_json(late_remaining.get()),
+        },
+        "deadline_precedence": {
+            "outcome": deadline_precedence_outcome,
+            "dispatched": precedence_dispatched.get(),
+            "verified": precedence_confirmed.get(),
+            "charge": rejection_json(precedence_charge.get()),
+            "remaining": remaining_json(precedence_remaining.get()),
+            "spent": usage_json(precedence_spent.get()),
+            "violation": rejection_json(precedence_violation.get()),
+        },
+        "nested": {
+            "outcome": nested_outcome,
+            "verified": nested_confirmed.get(),
+            "charge": nested_charge.borrow().clone(),
+            "budget_refusal": rejection_json(nested_budget.get()),
+            "deadline_refusal": rejection_json(nested_deadline.get()),
+            "nested_outcome": nested_child_outcome.borrow().clone(),
+            "nested_dispatched": nested_dispatched.get(),
+            "nested_remaining": remaining_json(nested_child_remaining.get()),
+            "after_exhaustion_refusal": rejection_json(nested_exhausted.get()),
+            "remaining": remaining_json(nested_outer_remaining.get()),
+            "spent": usage_json(nested_spent.get()),
+        },
         "contract_version": ORCHESTRATOR_CONTRACT_VERSION
     }))
 }

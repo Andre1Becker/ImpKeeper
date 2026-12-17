@@ -9,7 +9,7 @@ use synapbench_core::redaction::Redactor;
 use synapbench_core::task::TaskStatus;
 use synapbench_orchestrator::delegation::{
     Assignment, AssignmentId, Budget, Claim, DelegationAuthority, DelegationPool,
-    DurableAssignment, DurableError, Receipt, Resolution, Usage,
+    DurableAssignment, DurableError, Receipt, Resolution, Usage, Worker,
 };
 use synapbench_orchestrator::{
     DelegationJoin, Orchestrator, OrchestratorError, SteerUpdate, TaskRevalidation,
@@ -44,12 +44,14 @@ fn assignment(required: bool) -> Assignment {
     }
 }
 
-fn success(id: AssignmentId) -> Claim {
-    Claim::Succeeded {
-        usage: Usage {
+fn success(id: AssignmentId, worker: &Worker<'_, '_, '_>) -> Claim {
+    worker
+        .charge(Usage {
             tokens: 1,
             micros_eur: 0,
-        },
+        })
+        .expect("fixture usage fits the assignment allowance");
+    Claim::Succeeded {
         evidence: vec![Receipt {
             assignment: id,
             criterion: "tests".into(),
@@ -283,7 +285,7 @@ fn lists_interrupted_slots_and_reconciles_only_by_explicit_host_outcome() {
                 authority: &authority,
             },
             &clock,
-            |_, _| panic!("started slot replayed"),
+            |_, _, _| panic!("started slot replayed"),
             |_, _, _| panic!("verified"),
         ),
         Err(DurableError::Storage(StorageError::DelegationConflict))
@@ -298,7 +300,7 @@ fn lists_interrupted_slots_and_reconciles_only_by_explicit_host_outcome() {
                 authority: &authority,
             },
             &clock,
-            |id, _| success(id),
+            |id, _, worker| success(id, worker),
             |_, _, receipt| receipt.reference == "fixture-receipt",
         )
         .unwrap();

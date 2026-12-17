@@ -47,12 +47,8 @@ fn assignment(required: bool) -> Assignment {
     }
 }
 
-fn success(id: AssignmentId) -> Claim {
+fn claim(id: AssignmentId) -> Claim {
     Claim::Succeeded {
-        usage: Usage {
-            tokens: 2,
-            micros_eur: 1,
-        },
         evidence: ["format", "tests"]
             .map(|criterion| Receipt {
                 assignment: id,
@@ -61,6 +57,16 @@ fn success(id: AssignmentId) -> Claim {
             })
             .into(),
     }
+}
+
+fn success(id: AssignmentId, worker: &Worker<'_, '_, '_>) -> Claim {
+    worker
+        .charge(Usage {
+            tokens: 2,
+            micros_eur: 1,
+        })
+        .expect("fixture usage fits the assignment allowance");
+    claim(id)
 }
 
 #[test]
@@ -76,14 +82,14 @@ fn rejects_unverified_incomplete_duplicate_and_foreign_receipts() {
             .borrow()
             .contains(&(id, receipt.criterion.clone(), receipt.reference.clone()))
     };
-    assert!(matches!(scope.run(&assignment(true), |id, sent, _| {
+    assert!(matches!(scope.run(&assignment(true), |id, sent, worker| {
         assert_eq!(sent.inputs, ["build-manifest"]);
         assert_eq!(sent.tool_policy, "read-only");
         first.set(Some(id));
         for criterion in ["tests", "format"] {
             ledger.borrow_mut().insert((id, criterion.into(), "fixture-result".into()));
         }
-        success(id)
+        success(id, worker)
     }, verifier), Ok(Resolution::Verified(receipts)) if receipts.len() == 2));
     for (mode, required) in [
         (0, true),
@@ -95,12 +101,14 @@ fn rejects_unverified_incomplete_duplicate_and_foreign_receipts() {
     ] {
         let result = scope.run(
             &assignment(required),
-            |id, _, _| {
-                let Claim::Succeeded {
-                    usage,
-                    mut evidence,
-                } = success(id)
-                else {
+            |id, _, worker| {
+                worker
+                    .charge(Usage {
+                        tokens: 2,
+                        micros_eur: 1,
+                    })
+                    .unwrap();
+                let Claim::Succeeded { mut evidence } = claim(id) else {
                     unreachable!()
                 };
                 match mode {
@@ -116,7 +124,7 @@ fn rejects_unverified_incomplete_duplicate_and_foreign_receipts() {
                     }
                     _ => evidence[0].reference = "../untrusted".into(),
                 }
-                Claim::Succeeded { usage, evidence }
+                Claim::Succeeded { evidence }
             },
             |id, assignment, receipt| match mode {
                 3 | 5 => verifier(id, assignment, receipt),
@@ -154,28 +162,33 @@ fn enforces_nested_budget_depth_and_deadline() {
     );
     let result = root.run(
         &assignment(true),
-        |id, _, child| {
+        |id, _, worker| {
             let mut nested = assignment(true);
             nested.budget = budget(9, 4, 5);
             assert!(matches!(
-                child.run(
+                worker.run(
                     &nested,
-                    |id, _, grandchild| {
+                    |id, _, nested_worker| {
                         assert_eq!(
-                            grandchild.run(
+                            nested_worker.run(
                                 &assignment(true),
                                 |_, _, _| panic!("dispatched"),
                                 |_, _, _| true
                             ),
                             Err(Rejection::Depth)
                         );
-                        success(id)
+                        success(id, nested_worker)
                     },
                     |_, _, _| true
                 ),
                 Ok(Resolution::Verified(_))
             ));
-            success(id) // 9 reserved + 2 reported exceeds the child cap of 10.
+            // 9 reserved + 2 charged exceeds the child cap of 10.
+            let _ = worker.charge(Usage {
+                tokens: 2,
+                micros_eur: 1,
+            });
+            claim(id)
         },
         |_, _, _| panic!("verified usage over budget"),
     );
@@ -193,9 +206,13 @@ fn enforces_nested_budget_depth_and_deadline() {
     assert_eq!(
         root.run(
             &assignment(false),
-            |id, _, _| {
+            |id, _, worker| {
                 clock.advance(5);
-                success(id)
+                let _ = worker.charge(Usage {
+                    tokens: 2,
+                    micros_eur: 1,
+                });
+                claim(id)
             },
             |_, _, _| panic!("verified late claim")
         ),
@@ -204,7 +221,7 @@ fn enforces_nested_budget_depth_and_deadline() {
     assert_eq!(
         root.run(
             &assignment(true),
-            |id, _, _| success(id),
+            |id, _, worker| success(id, worker),
             |_, _, _| {
                 clock.advance(5);
                 true
@@ -277,14 +294,23 @@ fn nested_cost_overage_fails_even_when_token_usage_fits() {
     let root = pool.root(budget(10, 5, 20)).unwrap();
     let result = root.run(
         &assignment(true),
-        |id, _, child| {
+        |id, _, worker| {
             let mut nested = assignment(true);
             nested.budget = budget(5, 5, 5);
             assert!(matches!(
-                child.run(&nested, |id, _, _| success(id), |_, _, _| true),
+                worker.run(
+                    &nested,
+                    |id, _, nested_worker| success(id, nested_worker),
+                    |_, _, _| true
+                ),
                 Ok(Resolution::Verified(_))
             ));
-            success(id) // 5 + 2 tokens fit; 5 + 1 in cost does not.
+            // 5 reserved + 2 tokens fit; 5 reserved + 1 in cost does not.
+            let _ = worker.charge(Usage {
+                tokens: 2,
+                micros_eur: 1,
+            });
+            claim(id)
         },
         |_, _, _| panic!("verified cost over budget"),
     );
@@ -310,10 +336,10 @@ fn enforces_sibling_and_shared_expensive_limits_without_sleep() {
                     a.expensive = index < 2;
                     root.run(
                         &a,
-                        |id, _, _| {
+                        |id, _, worker| {
                             ready.send(()).unwrap();
                             let _until_release = release.read().unwrap();
-                            success(id)
+                            success(id, worker)
                         },
                         |_, _, _| true,
                     )
@@ -323,10 +349,18 @@ fn enforces_sibling_and_shared_expensive_limits_without_sleep() {
         for _ in 0..4 {
             entered.recv_timeout(Duration::from_secs(5)).unwrap();
         }
-        let fifth = root.run(&assignment(true), |id, _, _| success(id), |_, _, _| true);
+        let fifth = root.run(
+            &assignment(true),
+            |id, _, worker| success(id, worker),
+            |_, _, _| true,
+        );
         let mut expensive = assignment(true);
         expensive.expensive = true;
-        let third_expensive = other.run(&expensive, |id, _, _| success(id), |_, _, _| true);
+        let third_expensive = other.run(
+            &expensive,
+            |id, _, worker| success(id, worker),
+            |_, _, _| true,
+        );
         drop(stop);
         assert_eq!(fifth, Err(Rejection::Children));
         assert_eq!(third_expensive, Err(Rejection::Expensive));
@@ -337,12 +371,20 @@ fn enforces_sibling_and_shared_expensive_limits_without_sleep() {
             ));
         }
         assert!(matches!(
-            other.run(&expensive, |id, _, _| success(id), |_, _, _| true),
+            other.run(
+                &expensive,
+                |id, _, worker| success(id, worker),
+                |_, _, _| true
+            ),
             Ok(Resolution::Verified(_))
         ));
     });
     assert!(matches!(
-        root.run(&assignment(true), |id, _, _| success(id), |_, _, _| true),
+        root.run(
+            &assignment(true),
+            |id, _, worker| success(id, worker),
+            |_, _, _| true
+        ),
         Ok(Resolution::Verified(_))
     ));
 }
@@ -360,9 +402,9 @@ fn releases_admission_on_unwind_without_refunding_reservations() {
             catch_unwind(AssertUnwindSafe(|| {
                 let _ = root.run(
                     &a,
-                    |id, _, _| {
+                    |id, _, worker| {
                         assert!(!worker_panics, "worker panic");
-                        success(id)
+                        success(id, worker)
                     },
                     |_, _, _| panic!("verifier panic"),
                 );

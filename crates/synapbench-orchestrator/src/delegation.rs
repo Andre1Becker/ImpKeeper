@@ -1,4 +1,4 @@
-//! Fixture-only delegation admission. This is not a worker or authority boundary.
+//! Fixture-only delegation admission and host-metered worker limits. This is not an authority boundary.
 
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -39,6 +39,13 @@ pub struct Budget {
 pub struct Usage {
     pub tokens: u64,
     pub micros_eur: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Remaining {
+    pub tokens: u64,
+    pub micros_eur: u64,
+    pub seconds: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -112,10 +119,7 @@ pub struct Receipt {
 
 #[derive(Debug)]
 pub enum Claim {
-    Succeeded {
-        usage: Usage,
-        evidence: Vec<Receipt>,
-    },
+    Succeeded { evidence: Vec<Receipt> },
     Failed,
 }
 
@@ -135,6 +139,7 @@ pub enum Rejection {
     Children,
     Expensive,
     IdExhausted,
+    NestingUnsupported,
 }
 
 pub struct DurableAssignment<'a> {
@@ -191,6 +196,8 @@ struct Capacity {
     children: usize,
     tokens: u64,
     micros_eur: u64,
+    spent: Usage,
+    violation: Option<Rejection>,
 }
 
 impl<'pool, 'clock> Scope<'pool, 'clock> {
@@ -208,19 +215,25 @@ impl<'pool, 'clock> Scope<'pool, 'clock> {
                 children: 0,
                 tokens: budget.tokens,
                 micros_eur: budget.micros_eur,
+                spent: Usage {
+                    tokens: 0,
+                    micros_eur: 0,
+                },
+                violation: None,
             }),
         }
     }
 
-    /// Run a synchronous, trusted fixture callback. It may borrow the child scope
-    /// for nested work; the scope cannot be used after the callback returns.
+    /// Run a synchronous, trusted fixture callback. It may borrow the worker
+    /// handle for nested work; the scope cannot be used after the callback returns.
     pub fn run(
         &self,
         assignment: &Assignment,
-        worker: impl FnOnce(AssignmentId, &Assignment, &Scope<'_, 'clock>) -> Claim,
+        worker: impl FnOnce(AssignmentId, &Assignment, &Worker<'_, '_, 'clock>) -> Claim,
         verify: impl Fn(AssignmentId, &Assignment, &Receipt) -> bool,
     ) -> Result<Resolution, Rejection> {
         self.run_inner(
+            true,
             assignment,
             |until| self.check_deadline(until),
             worker,
@@ -234,7 +247,7 @@ impl<'pool, 'clock> Scope<'pool, 'clock> {
         db: &mut Database,
         request: DurableAssignment<'_>,
         clock: &dyn Clock,
-        worker: impl FnOnce(AssignmentId, &Assignment) -> Claim,
+        worker: impl FnOnce(AssignmentId, &Assignment, &Worker<'_, '_, 'clock>) -> Claim,
         verify: impl Fn(AssignmentId, &Assignment, &Receipt) -> bool,
     ) -> Result<Resolution, DurableError> {
         if self.depth != 0 {
@@ -252,6 +265,7 @@ impl<'pool, 'clock> Scope<'pool, 'clock> {
             clock,
         )?;
         let resolution = self.run_inner::<DurableError>(
+            false,
             request.assignment,
             |until| {
                 db.start_delegation(
@@ -265,7 +279,7 @@ impl<'pool, 'clock> Scope<'pool, 'clock> {
                 self.check_deadline(until)?;
                 Ok(())
             },
-            |id, assignment, _| worker(id, assignment),
+            worker,
             verify,
         )?;
         let state = match &resolution {
@@ -279,9 +293,10 @@ impl<'pool, 'clock> Scope<'pool, 'clock> {
 
     fn run_inner<E: From<Rejection>>(
         &self,
+        nesting: bool,
         assignment: &Assignment,
         prepare: impl FnOnce(Instant) -> Result<(), E>,
-        worker: impl FnOnce(AssignmentId, &Assignment, &Scope<'_, 'clock>) -> Claim,
+        worker: impl FnOnce(AssignmentId, &Assignment, &Worker<'_, '_, 'clock>) -> Claim,
         verify: impl Fn(AssignmentId, &Assignment, &Receipt) -> bool,
     ) -> Result<Resolution, E> {
         validate(assignment)?;
@@ -297,17 +312,21 @@ impl<'pool, 'clock> Scope<'pool, 'clock> {
         let (id, _admission) = self.admit(assignment)?;
         let child = Scope::new(self.pool, self.depth + 1, child_deadline, assignment.budget);
         prepare(child_deadline)?;
-        let claim = worker(id, assignment, &child);
+        let handle = Worker {
+            scope: &child,
+            nesting,
+        };
+        let claim = worker(id, assignment, &handle);
         let failure = if assignment.required {
             Resolution::RequiredFailed
         } else {
             Resolution::OptionalFailed
         };
-        let Claim::Succeeded { usage, evidence } = claim else {
+        let Claim::Succeeded { evidence } = claim else {
             return Ok(failure);
         };
-        if (self.pool.now)() >= child_deadline
-            || !child.covers(usage)
+        if child.violation().is_some()
+            || (self.pool.now)() >= child_deadline
             || !matches_criteria(id, assignment, &evidence)
         {
             return Ok(failure);
@@ -330,9 +349,74 @@ impl<'pool, 'clock> Scope<'pool, 'clock> {
         Ok(())
     }
 
-    fn covers(&self, usage: Usage) -> bool {
-        let capacity = self.capacity.lock().expect("delegation capacity");
-        usage.tokens <= capacity.tokens && usage.micros_eur <= capacity.micros_eur
+    fn violation(&self) -> Option<Rejection> {
+        self.capacity.lock().expect("delegation capacity").violation
+    }
+
+    fn fail(&self, rejection: Rejection) -> Rejection {
+        let mut capacity = self.capacity.lock().expect("delegation capacity");
+        if let Some(existing) = capacity.violation {
+            return existing;
+        }
+        capacity.violation = Some(rejection);
+        rejection
+    }
+
+    fn charge(&self, usage: Usage) -> Result<(), Rejection> {
+        if let Some(violation) = self.violation() {
+            return Err(violation);
+        }
+        if (self.pool.now)() >= self.deadline {
+            return Err(self.fail(Rejection::Deadline));
+        }
+        let mut capacity = self.capacity.lock().expect("delegation capacity");
+        if let Some(violation) = capacity.violation {
+            return Err(violation);
+        }
+        if usage.tokens > capacity.tokens || usage.micros_eur > capacity.micros_eur {
+            capacity.violation = Some(Rejection::Budget);
+            return Err(Rejection::Budget);
+        }
+        capacity.tokens -= usage.tokens;
+        capacity.micros_eur -= usage.micros_eur;
+        capacity.spent.tokens += usage.tokens;
+        capacity.spent.micros_eur += usage.micros_eur;
+        Ok(())
+    }
+
+    fn check_child_deadline(&self) -> Result<(), Rejection> {
+        if let Some(violation) = self.violation() {
+            return Err(violation);
+        }
+        if (self.pool.now)() >= self.deadline {
+            return Err(self.fail(Rejection::Deadline));
+        }
+        Ok(())
+    }
+
+    fn remaining(&self) -> Remaining {
+        let (tokens, micros_eur) = {
+            let capacity = self.capacity.lock().expect("delegation capacity");
+            (capacity.tokens, capacity.micros_eur)
+        };
+        let now = (self.pool.now)();
+        let seconds = if now >= self.deadline {
+            0
+        } else {
+            self.deadline
+                .duration_since(now)
+                .as_secs()
+                .min(u64::from(u32::MAX)) as u32
+        };
+        Remaining {
+            tokens,
+            micros_eur,
+            seconds,
+        }
+    }
+
+    fn spent(&self) -> Usage {
+        self.capacity.lock().expect("delegation capacity").spent
     }
 
     fn admit(&self, assignment: &Assignment) -> Result<(AssignmentId, Admission<'_>), Rejection> {
@@ -367,6 +451,52 @@ impl<'pool, 'clock> Scope<'pool, 'clock> {
                 expensive: assignment.expensive.then_some(&self.pool.expensive),
             },
         ))
+    }
+}
+
+/// Host-owned meter and nested-dispatch handle passed to one fixture worker.
+/// It debits the assignment allowance and checks the injected monotonic
+/// deadline, but cannot raise either limit. The first refused charge or
+/// expired deadline check is sticky and makes the assignment fail.
+pub struct Worker<'a, 'pool, 'clock> {
+    scope: &'a Scope<'pool, 'clock>,
+    nesting: bool,
+}
+
+impl<'a, 'pool, 'clock> Worker<'a, 'pool, 'clock> {
+    pub fn charge(&self, usage: Usage) -> Result<(), Rejection> {
+        self.scope.charge(usage)
+    }
+
+    pub fn check_deadline(&self) -> Result<(), Rejection> {
+        self.scope.check_child_deadline()
+    }
+
+    pub fn remaining(&self) -> Remaining {
+        self.scope.remaining()
+    }
+
+    pub fn spent(&self) -> Usage {
+        self.scope.spent()
+    }
+
+    pub fn violation(&self) -> Option<Rejection> {
+        self.scope.violation()
+    }
+
+    pub fn run(
+        &self,
+        assignment: &Assignment,
+        worker: impl FnOnce(AssignmentId, &Assignment, &Worker<'_, '_, 'clock>) -> Claim,
+        verify: impl Fn(AssignmentId, &Assignment, &Receipt) -> bool,
+    ) -> Result<Resolution, Rejection> {
+        if let Some(violation) = self.scope.violation() {
+            return Err(violation);
+        }
+        if !self.nesting {
+            return Err(Rejection::NestingUnsupported);
+        }
+        self.scope.run(assignment, worker, verify)
     }
 }
 

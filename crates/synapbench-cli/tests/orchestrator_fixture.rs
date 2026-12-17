@@ -35,7 +35,7 @@ fn queue_and_lease_fixture_claims_fifo_and_fences_stale_workers() {
     assert_eq!(out["expired"], "lease_expired");
     assert_eq!(out["lease_not_found"], "lease_not_found");
     assert_eq!(out["lease_epoch_after_heartbeat"], 1);
-    assert_eq!(out["contract_version"], 4);
+    assert_eq!(out["contract_version"], 5);
 }
 
 #[test]
@@ -552,7 +552,7 @@ fn delegation_reconciliation_fixture_lists_and_settles_interrupted_slots_explici
     assert_eq!(out["replacement_epoch"], 2);
     assert_eq!(out["replay_error"], "delegation_conflict");
     assert_eq!(out["new_slot_started"], true);
-    assert_eq!(out["contract_version"], 4);
+    assert_eq!(out["contract_version"], 5);
 }
 
 #[test]
@@ -610,7 +610,7 @@ fn delegation_join_fixture_blocks_required_and_isolates_optional_slots() {
     assert_eq!(optional["reconciled_state"], "optional_failed");
     assert_eq!(optional["reconcile_changed_task"], false);
     assert_eq!(optional["final_status"], "completed");
-    assert_eq!(out["contract_version"], 4);
+    assert_eq!(out["contract_version"], 5);
 }
 
 #[test]
@@ -650,5 +650,114 @@ fn delegation_authority_fixture_blocks_denied_dispatch_without_slot_or_budget() 
     assert_eq!(out["slots"], serde_json::json!(["clear-slot"]));
     assert_eq!(out["approval_status"], "approved");
     assert_eq!(out["credential_state"], "available");
-    assert_eq!(out["contract_version"], 4);
+    assert_eq!(out["contract_version"], 5);
+}
+
+#[test]
+fn delegation_worker_limits_fixture_enforces_meter_budget_and_deadline() {
+    let out = run_scenario("delegation-worker-limits");
+    assert_eq!(out["charged"]["outcome"], "verified");
+    assert_eq!(out["charged"]["dispatched"], 1);
+    assert_eq!(out["charged"]["verified"], 1);
+    assert_eq!(out["charged"]["charge"], "ok");
+    assert_eq!(
+        out["charged"]["remaining"],
+        serde_json::json!({"tokens": 6, "micros_eur": 0, "seconds": 5})
+    );
+    assert_eq!(
+        out["charged"]["spent"],
+        serde_json::json!({"tokens": 4, "micros_eur": 0})
+    );
+    assert_eq!(out["charged"]["violation"], serde_json::Value::Null);
+
+    assert_eq!(out["over_budget"]["outcome"], "required_failed");
+    assert_eq!(out["over_budget"]["dispatched"], 1);
+    assert_eq!(out["over_budget"]["verified"], 0);
+    assert_eq!(out["over_budget"]["first"], "Budget");
+    assert_eq!(out["over_budget"]["second"], "Budget");
+    assert_eq!(
+        out["over_budget"]["remaining"],
+        serde_json::json!({"tokens": 5, "micros_eur": 3, "seconds": 5})
+    );
+    assert_eq!(
+        out["over_budget"]["spent"],
+        serde_json::json!({"tokens": 0, "micros_eur": 0})
+    );
+    assert_eq!(out["over_budget"]["violation"], "Budget");
+
+    assert_eq!(out["cost_over_budget"]["outcome"], "required_failed");
+    assert_eq!(out["cost_over_budget"]["dispatched"], 1);
+    assert_eq!(out["cost_over_budget"]["verified"], 0);
+    assert_eq!(out["cost_over_budget"]["first"], "Budget");
+    assert_eq!(
+        out["cost_over_budget"]["remaining"],
+        serde_json::json!({"tokens": 5, "micros_eur": 3, "seconds": 5})
+    );
+    assert_eq!(
+        out["cost_over_budget"]["spent"],
+        serde_json::json!({"tokens": 0, "micros_eur": 0})
+    );
+    assert_eq!(out["cost_over_budget"]["violation"], "Budget");
+
+    assert_eq!(out["deadline"]["outcome"], "required_failed");
+    assert_eq!(out["deadline"]["dispatched"], 1);
+    assert_eq!(out["deadline"]["verified"], 0);
+    assert_eq!(out["deadline"]["charge_first"], "ok");
+    assert_eq!(out["deadline"]["check"], "Deadline");
+    assert_eq!(out["deadline"]["charge"], "Deadline");
+    assert_eq!(out["deadline"]["nested"], "Deadline");
+    assert_eq!(
+        out["deadline"]["remaining"],
+        serde_json::json!({"tokens": 4, "micros_eur": 0, "seconds": 0})
+    );
+    assert_eq!(
+        out["deadline"]["spent"],
+        serde_json::json!({"tokens": 1, "micros_eur": 0})
+    );
+    assert_eq!(out["deadline"]["violation"], "Deadline");
+
+    assert_eq!(out["late_success"]["outcome"], "required_failed");
+    assert_eq!(out["late_success"]["dispatched"], 1);
+    assert_eq!(out["late_success"]["verified"], 0);
+    assert_eq!(out["late_success"]["violation"], serde_json::Value::Null);
+    assert_eq!(
+        out["late_success"]["remaining"],
+        serde_json::json!({"tokens": 5, "micros_eur": 0, "seconds": 0})
+    );
+
+    assert_eq!(out["deadline_precedence"]["outcome"], "required_failed");
+    assert_eq!(out["deadline_precedence"]["dispatched"], 1);
+    assert_eq!(out["deadline_precedence"]["verified"], 0);
+    assert_eq!(out["deadline_precedence"]["charge"], "Deadline");
+    assert_eq!(
+        out["deadline_precedence"]["remaining"],
+        serde_json::json!({"tokens": 5, "micros_eur": 0, "seconds": 0})
+    );
+    assert_eq!(
+        out["deadline_precedence"]["spent"],
+        serde_json::json!({"tokens": 0, "micros_eur": 0})
+    );
+    assert_eq!(out["deadline_precedence"]["violation"], "Deadline");
+
+    assert_eq!(out["nested"]["outcome"], "verified");
+    assert_eq!(out["nested"]["verified"], 1);
+    assert_eq!(out["nested"]["charge"], "ok");
+    assert_eq!(out["nested"]["budget_refusal"], "Budget");
+    assert_eq!(out["nested"]["deadline_refusal"], "Deadline");
+    assert_eq!(out["nested"]["nested_outcome"], "verified");
+    assert_eq!(out["nested"]["nested_dispatched"], 1);
+    assert_eq!(
+        out["nested"]["nested_remaining"],
+        serde_json::json!({"tokens": 0, "micros_eur": 0, "seconds": 5})
+    );
+    assert_eq!(out["nested"]["after_exhaustion_refusal"], "Budget");
+    assert_eq!(
+        out["nested"]["remaining"],
+        serde_json::json!({"tokens": 0, "micros_eur": 5, "seconds": 10})
+    );
+    assert_eq!(
+        out["nested"]["spent"],
+        serde_json::json!({"tokens": 6, "micros_eur": 0})
+    );
+    assert_eq!(out["contract_version"], 5);
 }

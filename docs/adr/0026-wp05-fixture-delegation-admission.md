@@ -1,6 +1,6 @@
 # ADR 0026 — Verify bounded delegation before worker integration
 
-- Status: accepted for the WP05 local fixture slice (2026-12-17)
+- Status: accepted for the WP05 local fixture slice (2026-12-17); worker usage is now host-metered and `Claim::Succeeded` no longer carries self-reported usage (partially superseded by [ADR 0031](0031-wp05-worker-budget-deadline-meter.md))
 
 ## Context
 
@@ -12,4 +12,4 @@ Use a process-local admission boundary with one shared pool per fixture. A root 
 
 ## Consequences
 
-The fixture proves admission, reported usage validation and evidence resolution; it is not a worker sandbox, cancellation mechanism, trusted provider meter, persistent queue, lease, or restart/replay solution. Durable task/attempt association, authority revalidation at dispatch, checkpoint events, conflict promotion, and worker enforcement remain open. No live calls, credentials, spend or schedules are authorized.
+The fixture proves admission, reported usage validation and evidence resolution; it is not a worker sandbox, cancellation mechanism, trusted provider meter, persistent queue, lease, or restart/replay solution. Durable task/attempt association, authority revalidation at dispatch, checkpoint events, conflict promotion, and worker enforcement remain open. (Later WP05 slices added durable task/attempt association and dispatch authority in ADRs 0027 and 0030, and replaced reported usage with the host-owned worker meter in ADR 0031; the remaining limitation text is historical.) No live calls, credentials, spend or schedules are authorized.

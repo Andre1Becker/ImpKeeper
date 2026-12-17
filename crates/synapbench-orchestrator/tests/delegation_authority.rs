@@ -8,7 +8,7 @@ use synapbench_core::redaction::Redactor;
 use synapbench_orchestrator::delegation::{
     Assignment, AssignmentId, Budget, Claim, DELEGATION_OPERATION, DELEGATION_TOOL,
     DelegationAuthority, DelegationPool, DurableAssignment, DurableError, Receipt, Resolution,
-    Scope, Usage, delegation_approval_scope,
+    Scope, Usage, Worker, delegation_approval_scope,
 };
 use synapbench_orchestrator::{AuthorityStores, SteerUpdate, TaskAuthorityRefs};
 use synapbench_security::approvals::{ApprovalScope, ApprovalStatus, ApprovalStore};
@@ -122,12 +122,14 @@ fn assignment() -> Assignment {
     }
 }
 
-fn success(id: AssignmentId) -> Claim {
-    Claim::Succeeded {
-        usage: Usage {
+fn success(id: AssignmentId, worker: &Worker<'_, '_, '_>) -> Claim {
+    worker
+        .charge(Usage {
             tokens: 1,
             micros_eur: 0,
-        },
+        })
+        .expect("fixture usage fits the assignment allowance");
+    Claim::Succeeded {
         evidence: vec![Receipt {
             assignment: id,
             criterion: "tests".into(),
@@ -240,9 +242,9 @@ fn dispatch_on(
             authority,
         },
         clock,
-        |id, _| {
+        |id, _, worker| {
             dispatched.set(dispatched.get() + 1);
-            success(id)
+            success(id, worker)
         },
         |_, _, receipt| receipt.reference == "fixture-receipt",
     );

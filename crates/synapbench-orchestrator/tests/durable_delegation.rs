@@ -71,12 +71,14 @@ fn proof(claim: &ClaimedTask) -> LeaseProof<'_> {
     }
 }
 
-fn success(id: AssignmentId) -> Claim {
-    Claim::Succeeded {
-        usage: Usage {
+fn success(id: AssignmentId, worker: &Worker<'_, '_, '_>) -> Claim {
+    worker
+        .charge(Usage {
             tokens: 1,
             micros_eur: 0,
-        },
+        })
+        .expect("fixture usage fits the assignment allowance");
+    Claim::Succeeded {
         evidence: vec![Receipt {
             assignment: id,
             criterion: "tests".into(),
@@ -110,14 +112,14 @@ fn reserves_before_callback_and_records_host_verified_outcomes() {
             &mut db,
             job("review"),
             &clock,
-            |id, _| {
+            |id, _, worker| {
                 let row = check
                     .get_delegation("project", "task", "review")
                     .unwrap()
                     .unwrap();
                 assert_eq!(row.state, DelegationState::Started);
                 assert_eq!(row.finished_at, None);
-                success(id)
+                success(id, worker)
             },
             |_, _, receipt| receipt.reference == "fixture-receipt"
         ),
@@ -136,7 +138,7 @@ fn reserves_before_callback_and_records_host_verified_outcomes() {
             &mut db,
             job("review"),
             &clock,
-            |_, _| panic!("duplicate dispatched"),
+            |_, _, _| panic!("duplicate dispatched"),
             |_, _, _| panic!("verified")
         ),
         Err(DurableError::Storage(StorageError::DelegationConflict))
@@ -147,7 +149,7 @@ fn reserves_before_callback_and_records_host_verified_outcomes() {
                 &mut db,
                 job("required"),
                 &clock,
-                |id, _| success(id),
+                |id, _, worker| success(id, worker),
                 |_, _, _| false
             )
             .unwrap(),
@@ -166,7 +168,7 @@ fn reserves_before_callback_and_records_host_verified_outcomes() {
                 &mut db,
                 input,
                 &clock,
-                |_, _| Claim::Failed,
+                |_, _, _| Claim::Failed,
                 |_, _, _| panic!("verified")
             )
             .unwrap(),
@@ -221,7 +223,7 @@ fn keeps_interrupted_and_expired_slots_unsettled_across_reopen_and_reclaim() {
                 &mut db,
                 job("interrupted"),
                 &clock,
-                |_, _| panic!("fixture interruption"),
+                |_, _, _| panic!("fixture interruption"),
                 |_, _, _| panic!("verified"),
             );
         }))
@@ -232,9 +234,9 @@ fn keeps_interrupted_and_expired_slots_unsettled_across_reopen_and_reclaim() {
             &mut db,
             job("expired"),
             &clock,
-            |id, _| {
+            |id, _, worker| {
                 clock.advance(10);
-                success(id)
+                success(id, worker)
             },
             |_, _, _| true
         ),
@@ -287,7 +289,7 @@ fn keeps_interrupted_and_expired_slots_unsettled_across_reopen_and_reclaim() {
                 &mut db,
                 request,
                 &clock,
-                |_, _| panic!("replayed"),
+                |_, _, _| panic!("replayed"),
                 |_, _, _| panic!("verified")
             ),
             Err(DurableError::Storage(StorageError::DelegationConflict))
@@ -429,9 +431,9 @@ fn two_connections_racing_for_a_slot_dispatch_exactly_once() {
                 &mut connection,
                 job,
                 &clock,
-                |id, _| {
+                |id, _, worker| {
                     dispatched.fetch_add(1, Ordering::SeqCst);
-                    success(id)
+                    success(id, worker)
                 },
                 |_, _, _| true,
             )
@@ -509,7 +511,7 @@ fn steering_after_reservation_prevents_callback_entry() {
             authority: &authority,
         },
         &clock,
-        |_, _| panic!("lost fence dispatched"),
+        |_, _, _| panic!("lost fence dispatched"),
         |_, _, _| panic!("verified"),
     );
     assert!(matches!(
@@ -568,7 +570,7 @@ fn expiry_after_commit_keeps_a_started_slot_without_dispatch() {
                 authority: &authority,
             },
             &clock,
-            |_, _| panic!("dispatched"),
+            |_, _, _| panic!("dispatched"),
             |_, _, _| panic!("verified")
         ),
         Err(DurableError::Admission(Rejection::Deadline))
@@ -656,7 +658,7 @@ fn steering_during_callback_fences_off_the_original_result() {
             authority: &authority,
         },
         &clock,
-        |id, _| {
+        |id, _, worker| {
             other
                 .steer_task(
                     "project",
@@ -672,7 +674,7 @@ fn steering_during_callback_fences_off_the_original_result() {
                     &Redactor::empty(),
                 )
                 .unwrap();
-            success(id)
+            success(id, worker)
         },
         |_, _, _| true,
     );
