@@ -8,6 +8,8 @@ Parallel UI track: [WP12 — Interface concepts and shared shell](WP12-interface
 
 Mobile companion track: Rounds 13–16 decided the Android-only React Native/Expo pure client ([ADR 0038](../adr/0038-mobile-companion-react-native.md), [ADR 0039](../adr/0039-mobile-passkey-reauth.md)) and selected Quiet compact (Round 16 Q227); the [WP16 — Mobile companion](WP16-mobile-companion.md) brief is proposed and awaits owner approval. No implementation is authorized.
 
+Activity office and achievements track: Round 17 ([decisions](../round-17-decisions.md)) decided the pixel-art activity office as a project-scoped Workbench view driven by a deterministic projection of recorded WP01 events and verified receipts, and the app-wide profile achievements system with the 17-goal catalogue; the [WP17 — Activity office and app-wide achievements](WP17-activity-office-achievements.md) brief is proposed and awaits owner approval. No implementation is authorized.
+
 ## Template
 
 ```markdown

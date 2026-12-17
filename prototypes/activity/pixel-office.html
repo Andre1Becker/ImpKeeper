@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SynapBench | Paperwork</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#211e30;color:#fff4d8;font:14px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace}
+.wrap{max-width:1160px;margin:0 auto;padding:14px}
+header{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 0 12px}
+header strong{margin-right:auto;font-size:17px}
+header small{color:#c9b1a0;font-weight:400}
+button{font:inherit;color:inherit;background:#3a3449;border:1px solid #7b6a86;padding:6px 10px;cursor:pointer}
+button:focus-visible,canvas:focus-visible{outline:3px solid #ffca73;outline-offset:2px}
+button[aria-pressed=true]{background:#ffe0a3;color:#2a2030;border-color:#ffe0a3}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;align-items:start}
+canvas{display:block;width:100%;image-rendering:pixelated;background:#eeb982;border:1px solid #7b6a86}
+footer{padding:8px 0;color:#efc697;min-height:2.6em}
+aside{display:grid;gap:12px}
+.panel{background:#2c2839;border:1px solid #6a5878;padding:10px 12px}
+.panel h2{font-size:11px;letter-spacing:.1em;text-transform:uppercase;margin:0 0 8px;color:#ffd89a}
+.hint{color:#cbb6a6;margin:0}
+dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:3px 10px}
+dt{color:#b9a4b3;font-size:12px}
+dd{margin:0}
+@media(prefers-reduced-motion:no-preference){button{transition:opacity .18s,transform .18s}}
+@media(max-width:900px){.layout{grid-template-columns:1fr}}
+</style>
+<div class="wrap">
+<header><strong>SynapBench / Paperwork <small>FLOOR 1 · SIMULATION</small></strong>
+<button id="play">Pause</button><button id="replay">Replay</button></header>
+<div class="layout">
+<div><canvas id="scene" width="640" height="360" tabindex="0" aria-label="Pixel-art office on the Paperwork project floor. Four permanent desks and a shared desk stay in place; workers bring laptops, drinks appear on desks, plants and the window stay animated, and a whiteboard shows completed tasks. Click a worker or use arrow keys to inspect."></canvas><footer id="caption"></footer></div>
+<aside>
+<section class="panel"><h2>Inspector</h2><div id="inspectBody"><p class="hint">Click a worker in the office to see their task, tool and status.</p></div></section>
+</aside>
+</div>
+</div>
+<script>
+const W=640,H=360,T=48;
+const cv=document.getElementById('scene'),ctx=cv.getContext('2d');
+const ink='#37293f',paper='#fff4d8',wood='#bd7050',sun='#ffce80',navy='#41435b';
+const R=(x,y,w,h,c)=>{ctx.fillStyle=c;ctx.fillRect(Math.round(x),Math.round(y),Math.round(w),Math.round(h))};
+const box=(x,y,w,h,c)=>{R(x,y,w,h,ink);R(x+1,y+1,w-2,h-2,c)};
+const txt=(s,x,y,c=ink,z=9)=>{ctx.fillStyle=c;ctx.font=`bold ${z}px monospace`;ctx.textAlign='center';ctx.fillText(s,Math.round(x),Math.round(y))};
+const rep=(n,f)=>{for(let i=0;i<n;i++)f(i)};
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+
+function plant(x,y,t){
+  R(x-10,y-2,22,4,'#a86450');box(x-7,y-12,14,13,'#c65f45');box(x-9,y-14,18,5,'#ffac69');R(x-5,y-9,3,7,sun);
+  rep(7,i=>{const dx=i-3,h=30-Math.abs(dx)*4;
+    rep(h,j=>{const a=x+dx*j/5+Math.sin(t*2+i)*j/21;
+      R(a,y-14-j,2,2,'#315858');
+      if(j>h/2)R(a-2,y-14-j,6,3,i%2?'#639350':'#38826c');
+      if(j>h*.75)R(a-1,y-14-j,3,2,'#b3c663')})})}
+const DONE_AT=[12.5,26,27.5,40,41.5];
+function whiteboard(t){
+  box(196,8,96,44,'#8d96a8');R(199,11,90,38,'#fbf7e8');
+  txt('DONE',244,18,'#6d5c74',7);
+  rep(DONE_AT.length,i=>{
+    const y=22+i*5,done=t>=DONE_AT[i],cx=202;
+    R(cx,y,5,4,'#c9bea9');R(cx+1,y+1,3,2,done?'#3e7c5a':'#fbf7e8');
+    if(done){R(cx,y+1,2,1,'#3e7c5a');R(cx+1,y+2,2,1,'#3e7c5a');R(cx+2,y+1,2,1,'#3e7c5a')}
+    const w=32+((i*17+9)%29);
+    R(cx+8,y+1,w,1,done?'#7b6a86':'#d9cfbc');
+    R(cx+8,y+3,Math.max(8,w-13),1,done?'#9c8fa6':'#e4dbc9');
+  });
+}
+function room(t){
+  R(0,0,W,H,'#f3d09d');
+  rep(25,i=>{const y=64+i*12;R(0,y,W,12,['#e7aa77','#eeb981','#e6a674'][i%3]);R(0,y,W,1,'#c88962');
+    rep(11,j=>{const x=j*70-(i*29)%70;R(x,y,1,12,'#cd8e62');R(x+5,y+4,17,1,'#f4c38b');R(x+40,y+8,12,1,'#d69866')})});
+  R(0,0,W,58,'#f0d3a0');
+  for(const wx of [52,342]){
+    box(wx,4,118,48,'#9bdde3');
+    rep(6,i=>{const a=wx+3+(i*19+Math.floor(t*2))%96;R(a,14+i%3*4,10,3,paper);R(a+3,12+i%3*4,4,3,paper)});
+    rep(10,i=>{const h=7+i*13%19;R(wx+2+i*11,52-h,11,h,i%2?'#839cb6':'#7497a6');rep(3,j=>R(wx+4+i*11+j*3,55-h,2,3,'#ffdfa0'))});
+    R(wx+57,4,4,48,paper);R(wx,24,118,3,paper);
+    rep(3,i=>R(wx,4+i*4,118,3,'#fff0c1'));
+    box(wx-4,52,126,6,'#b96b4e');R(wx-3,53,124,2,sun);
+    rep(74,i=>R(wx-i,68+i,118,1,'#fff3ad42'));
+  }
+  whiteboard(t);
+  box(300,8,36,14,'#8d7a9c');R(302,10,32,10,'#f7f2df');txt('F1',318,18,ink,8);
+  rep(27,i=>{const w=Math.floor(Math.sqrt(160-(i-13)**2));R(577-w,14+i,2*w+1,1,ink);if(w>2)R(579-w,14+i,2*w-3,1,paper)});
+  R(576,20,2,8,ink);R(577,26,6,2,ink);
+  const ang=Math.floor(t)*Math.PI/30;R(577+Math.sin(ang),26-Math.cos(ang),1,1,'#c73e34');
+  R(0,57,W,10,'#87514d');R(0,58,W,3,wood);
+  box(0,188,40,32,'#a56451');R(3,191,34,26,'#c68362');txt('IN',20,207,paper,10);
+  box(300,62,36,42,'#8d7a9c');rep(3,i=>{R(303,66+i*12,30,10,'#b7a6c4');R(316,70+i*12,4,2,ink)});
+  plant(20,132,t);plant(620,132,t);plant(20,344,t);plant(620,344,t);
+}
+
+const CREW=[
+ {name:'Mina',role:'Research',activity:'Searching docs',tool:'web_search',shirt:'#e86448',hair:'#533346',skin:'#f6b780',dx:100,dy:150,d:1,drink:'coffee',drinkAt:.6},
+ {name:'Eli',role:'Planning',activity:'Planning tasks',tool:'write_plan',shirt:'#4b9d91',hair:'#a24e31',skin:'#ffcf98',dx:230,dy:150,d:-1,drink:'tea',drinkAt:3.2},
+ {name:'Jo',role:'Review',activity:'Reviewing code',tool:'read_diff',shirt:'#e8a236',hair:'#382940',skin:'#bd7352',dx:100,dy:290,d:1,drink:'water',drinkAt:9},
+ {name:'Sam',role:'Testing',activity:'Running tests',tool:'run_tests',shirt:'#7789c7',hair:'#563544',skin:'#f8c58f',dx:230,dy:290,d:-1,drink:'energy',drinkAt:16.5},
+ {name:'Ada',role:'Subagent',activity:'Analysing logs',tool:'scan_logs',shirt:'#c76aa5',hair:'#2f2a3a',skin:'#e9b08a',dx:448,dy:200,d:1,drink:'tea',drinkAt:15.2},
+ {name:'Bo',role:'Subagent',activity:'Drafting patch',tool:'patch_code',shirt:'#5fae84',hair:'#4a2f2b',skin:'#ffd1a3',dx:568,dy:200,d:1,drink:'energy',drinkAt:18.4},
+ {name:'Pim',role:'Delivery',activity:'Web results',tool:'fetch',shirt:'#e3b04b',hair:'#4a3a2a',skin:'#f3bd8e',dx:55,dy:166,d:1},
+];
+
+function person(i,x,y,t,walk,dir,carry,read,laptop){
+  const c=CREW[i],step=Math.floor(t*8)%4,bob=walk?step%2:Math.floor(t*1.6+i)%2;
+  R(x-13,y-2,27,4,'#56334155');
+  for(const d of [-1,1]){const l=walk?Math.round(Math.sin(step*Math.PI/2)*d*4):0;box(x+d*5-3+l,y-12,7,12,navy);R(x+d*5-4+l,y-3,9,4,ink)}
+  y-=bob;
+  box(x-11,y-28,23,19,c.shirt);R(x-8,y-25,3,14,'#ffffff3d');R(x-4,y-27,9,4,paper);R(x-2,y-25,4,7,ink);
+  box(x-12,y-48,25,22,c.hair);R(x-14,y-44,29,13,ink);R(x-13,y-44,27,12,c.hair);R(x-10+dir*2,y-39,21,13,c.skin);R(x-8+dir*2,y-28,17,4,c.skin);R(x-10,y-42,20,5,c.hair);R(x-9,y-46,13,2,'#ffffff32');R(x-9,y-39,6,5,c.hair);
+  const look=i%4;
+  if(look===0){box(x-16,y-46,8,15,c.hair);R(x-12,y-43,3,3,sun)}
+  if(look===1){R(x-6,y-51,12,5,c.hair);R(x+6,y-50,4,5,c.hair)}
+  if(look===2){box(x-7,y-54,14,8,c.hair);R(x-5,y-48,10,2,sun)}
+  if(look===3){R(x-13,y-45,27,3,navy);box(x-14,y-39,7,10,'#78bcc4');box(x+7,y-39,7,10,'#78bcc4')}
+  for(const d of [-1,1]){
+    const e=x+dir*4+5*d;
+    if(look===2){box(e-4,y-36,9,7,'#f1ba89');R(x-1+dir*4,y-34,3,1,ink)}
+    R(e,y-34,2,(t+i*.81)%3.6<.16?1:3,ink);R(e-1,y-30,4,1,'#d98062');
+    const h=walk?step%2*2:Math.floor(t*7+i+(d+1)/2)%2*2;
+    box(x+d*11-3,y-22,7,10,c.shirt);box(x+d*10-3,y-15+h,8,6,c.skin);
+  }
+  R(x-1+dir*4,y-28,4,1,ink);
+  if(carry)sheet(x+(dir===1?10:-22),y-23);
+  if(read)sheet(x-6,y-22);
+  if(laptop){const lx=x+(dir===1?-21:9);box(lx,y-24,12,9,'#5c6f8a');R(lx+1,y-23,10,2,'#9fb6cc');R(lx+3,y-15,6,1,ink)}
+}
+function sheet(x,y){box(x,y,13,16,paper);R(x+2,y+3,8,2,'#498e83');rep(3,i=>R(x+2,y+7+2*i,7-i,1,'#ac8c7c'))}
+function drink(kind,x,y,t){
+  if(kind==='water'){box(x-3,y-17,7,17,'#bfe6f2');R(x-2,y-19,5,3,'#4f7f9e');R(x-2,y-13,5,2,'#7fc3dd');return}
+  if(kind==='energy'){box(x-3,y-16,7,16,'#c84b4b');R(x-2,y-14,5,3,'#ffd166');R(x-2,y-8,5,2,paper);return}
+  const body=kind==='tea'?'#9bc48c':'#fff4d8',top=kind==='tea'?'#b06b2f':'#6b4a35';
+  box(x-4,y-11,9,11,body);R(x-3,y-10,7,2,top);
+  rep(5,j=>R(x+Math.sin(t*3+j),y-13-(j+Math.floor(t*6))%9,2,2,'#fff9dfac'));
+}
+function workstation(i,x,y,d,t,typing,withTable,present){
+  const c=CREW[i],cx=x-d*22;
+  if(withTable){
+    R(cx-58,y+22,117,6,'#88495455');
+    for(const a of [-52,44])box(cx+a,y+5,9,20,'#854552');
+    box(cx-57,y-9,115,22,wood);R(cx-55,y-8,111,14,'#f1ad6b');R(cx-55,y+5,111,2,sun);
+    box(cx-20,y+7,41,11,ink);txt(c.name,cx,y+16,paper,8);
+  }
+  if(present){
+    const m=x-d*37;
+    box(m-19,y-32,39,26,navy);R(m-16,y-29,33,19,'#233348');
+    R(m-20,y-8,41,2,'#2c3447');
+    rep(5,j=>R(m-13,y-27+j*3,5+(j*7+Math.floor(t*3)*Number(typing))%21,2,['#ffce80','#7cdbc0','#db9490'][j%3]));
+    R(m+13,y-9,2,1,'#a1f2ba');
+    box(x-14,y-7,29,9,navy);
+    rep(8,j=>R(x-11+j*3,y-5,2,4,typing&&j===Math.floor(t*9)%8?sun:'#b4b2b7'));
+    if(c.drink&&t>=c.drinkAt)drink(c.drink,x+d*23,y,t);
+  }
+}
+function chair(x,y){box(x-16,y-40,33,37,navy);R(x-13,y-37,27,4,'#73718a');R(x-3,y-4,6,12,ink)}
+function bubble(x,y,s){
+  const w=s.length*6+14;x=clamp(x,w/2+2,W-w/2-2);
+  box(x-w/2,y-19,w,19,paper);
+  rep(6,j=>R(x-4+j/2,y+j,9-j,1,ink));
+  rep(5,j=>R(x-3+j/2,y-1+j,7-j,1,paper));
+  txt(s,x,y-6);
+}
+
+const JO_IN=[[-20,200],[100,200],[100,290]],JO_OUT=[[100,290],[100,200],[-20,200]];
+const SAM_IN=[[-20,200],[230,200],[230,290]],SAM_OUT=[[230,290],[230,200],[-20,200]];
+const ADA_IN=[[-20,200],[448,200]],ADA_OUT=[[448,200],[-20,200]];
+const BO_IN=[[-20,200],[568,200]],BO_OUT=[[568,200],[-20,200]];
+const C1_IN=[[-20,200],[55,200],[55,166]],C1_OUT=[[55,166],[55,200],[-20,200]];
+const C2_IN=[[-20,200],[60,200],[60,166]],C2_OUT=[[60,166],[60,200],[-20,200]];
+const pathLen=pts=>pts.slice(1).reduce((s,p,i)=>s+Math.hypot(p[0]-pts[i][0],p[1]-pts[i][1]),0);
+function along(t,t0,pts,speed){
+  if(t<t0)return null;
+  let left=(t-t0)*speed,dir=1;
+  for(let k=0;k<pts.length-1;k++){
+    const ax=pts[k][0],ay=pts[k][1],bx=pts[k+1][0],by=pts[k+1][1];
+    const dx=bx-ax,dy=by-ay,d=Math.hypot(dx,dy)||1;
+    if(left<d){const f=left/d;return{x:ax+dx*f,y:ay+dy*f,dir:dx?Math.sign(dx):dir,done:false}}
+    left-=d;if(dx)dir=Math.sign(dx);
+  }
+  const l=pts[pts.length-1];return{x:l[0],y:l[1],dir,done:true};
+}
+function shift(t,arrive0,inPts,depart0,outPts,speed){
+  if(t<arrive0)return null;
+  const a=along(t,arrive0,inPts,speed);
+  if(!a.done)return{x:a.x,y:a.y,walk:true,dir:a.dir};
+  if(t<depart0){const l=inPts[inPts.length-1];return{x:l[0],y:l[1],walk:false,dir:1}}
+  const b=along(t,depart0,outPts,speed);
+  if(b.done)return null;
+  return{x:b.x,y:b.y,walk:true,dir:b.dir};
+}
+const TRIPS=[
+  {t0:8,inPts:C1_IN,outPts:C1_OUT,hold:1.4,speed:110},
+  {t0:36,inPts:C2_IN,outPts:C2_OUT,hold:1.4,speed:110},
+];
+function tripAt(t){
+  for(const tr of TRIPS){
+    const a=along(t,tr.t0,tr.inPts,tr.speed);
+    if(!a)continue;
+    const inEnd=tr.t0+pathLen(tr.inPts)/tr.speed;
+    if(!a.done)return{x:a.x,y:a.y,walk:true,dir:a.dir,carry:true,hold:false};
+    if(t<inEnd+tr.hold)return{x:a.x,y:a.y,walk:false,dir:-1,carry:true,hold:true};
+    const b=along(t,inEnd+tr.hold,tr.outPts,tr.speed);
+    if(b.done)continue;
+    return{x:b.x,y:b.y,walk:true,dir:b.dir,carry:false,hold:false};
+  }
+  return null;
+}
+const W1=[8+pathLen(C1_IN)/110,8+pathLen(C1_IN)/110+1.4];
+const W2=[36+pathLen(C2_IN)/110,36+pathLen(C2_IN)/110+1.4];
+const handing=t=>(t>=W1[0]&&t<W1[1])||(t>=W2[0]&&t<W2[1]);
+const reading=t=>(t>=W1[0]+.3&&t<W1[1]+1.5)||(t>=W2[0]+.3&&t<W2[1]+1.5);
+
+function run(t){
+  const A=[];
+  const away=d=>({present:false,x:d.dx,y:d.dy,walk:false,dir:1,carry:false,read:false,typing:false,bubble:null,status:'Away'});
+  const mr=reading(t);
+  A[0]={present:true,x:100,y:150,walk:false,dir:1,carry:false,read:mr,typing:!mr,bubble:mr?'Reading results':'Searching docs',status:'Working at desk'};
+  A[1]={present:true,x:230,y:150,walk:false,dir:-1,carry:false,read:false,typing:true,bubble:'Planning tasks',status:'Working at desk'};
+  const jo=shift(t,2,JO_IN,40,JO_OUT,120);
+  A[2]=jo?{present:true,x:jo.x,y:jo.y,walk:jo.walk,dir:jo.dir,carry:false,read:false,typing:!jo.walk,bubble:jo.walk?null:'Reviewing code',status:jo.walk?(t>=40?'Heading home':'Walking in'):'Working at desk'}:away(CREW[2]);
+  const sam=shift(t,3,SAM_IN,41.5,SAM_OUT,120);
+  A[3]=sam?{present:true,x:sam.x,y:sam.y,walk:sam.walk,dir:sam.dir,carry:false,read:false,typing:!sam.walk,bubble:sam.walk?null:'Running tests',status:sam.walk?(t>=41.5?'Heading home':'Walking in'):'Working at desk'}:away(CREW[3]);
+  const ada=shift(t,13,ADA_IN,26,ADA_OUT,115);
+  A[4]=ada?{present:true,x:ada.x,y:ada.y,walk:ada.walk,dir:ada.dir,carry:false,read:false,typing:!ada.walk,bubble:ada.walk?null:'Analysing logs',status:ada.walk?(t>=26?'Leaving shared desk':'Walking to shared desk'):'Working at shared desk'}:away(CREW[4]);
+  const bo=shift(t,15,BO_IN,27.5,BO_OUT,115);
+  A[5]=bo?{present:true,x:bo.x,y:bo.y,walk:bo.walk,dir:bo.dir,carry:false,read:false,typing:!bo.walk,bubble:bo.walk?null:'Drafting patch',status:bo.walk?(t>=27.5?'Leaving shared desk':'Walking to shared desk'):'Working at shared desk'}:away(CREW[5]);
+  const p=tripAt(t);
+  A[6]=p?{present:true,x:p.x,y:p.y,walk:p.walk,dir:p.dir,carry:p.carry,read:false,typing:false,bubble:p.hold?'Web results!':(p.carry?'Delivery!':null),status:p.hold?'Handing over web results':p.carry?'Walking in':'Leaving'}:away(CREW[6]);
+  return{actors:A};
+}
+
+const captions=t=>{
+  if(t<2)return'Floor 1 (Paperwork) opens: four permanent desks and a shared desk. Mina and Eli start work.';
+  if(t<5.9)return'Jo and Sam walk in with their laptops and take their desks.';
+  if(t<8)return'Four permanent desks staffed: research, planning, review and testing.';
+  if(t<11.4)return'A delivery person brings web results to Mina, then leaves.';
+  if(t<13)return'Mina reads the source notes.';
+  if(t<20.2)return'Subagents Ada and Bo walk to the shared desk with their laptops.';
+  if(t<26)return'Ada analyses logs and Bo drafts a patch at the shared desk.';
+  if(t<33)return'Both subagents finish and leave; the shared desk stays in place.';
+  if(t<36)return'The permanent desks carry on while plants and the window stay animated.';
+  if(t<39.6)return'Another courier delivery arrives for Mina.';
+  if(t<40)return'All four permanent desks staffed again.';
+  if(t<41.5)return'Jo finishes and heads home with the laptop; the desk stays.';
+  if(t<44.4)return'Sam finishes and heads home too; desks, plants and window remain.';
+  return'Mina and Eli keep the office going; plants and the window stay active.';
+};
+
+let sel=-1,lastA=[];
+function paint(t){
+  const S=run(t),A=lastA=S.actors;
+  room(t);
+  for(const i of [0,1,2,3])chair(CREW[i].dx,CREW[i].dy);
+  for(const i of [0,1,2,3]){const a=A[i];if(a.present)person(i,a.x,a.y,t,a.walk,a.dir,false,a.read,a.walk)}
+  for(const i of [0,1,2,3]){const a=A[i];workstation(i,CREW[i].dx,CREW[i].dy,CREW[i].d,t,a.typing,true,a.present)}
+  for(const i of [4,5]){const a=A[i];if(a.present&&!a.walk)chair(CREW[i].dx,CREW[i].dy)}
+  for(const i of [4,5]){const a=A[i];if(a.present)person(i,a.x,a.y,t,a.walk,a.dir,false,a.read,a.walk)}
+  R(392,214,252,6,'#88495455');
+  box(392,191,252,22,wood);R(394,192,248,14,'#f1ad6b');R(394,205,248,2,sun);
+  R(394,207,248,4,'#a5674f');txt('SHARED DESK',518,220,ink,8);
+  for(const i of [4,5]){const a=A[i];workstation(i,CREW[i].dx,CREW[i].dy,CREW[i].d,t,a.typing,false,a.present)}
+  const p=A[6];if(p.present)person(6,p.x,p.y,t,p.walk,p.dir,p.carry,false,false);
+  if(sel>=0&&A[sel]&&A[sel].present){
+    ctx.strokeStyle='#ffca73';ctx.lineWidth=2;
+    ctx.strokeRect(Math.round(A[sel].x-20)+.5,Math.round(A[sel].y-55)+.5,40,59);
+  }
+  for(let i=0;i<A.length;i++){
+    const a=A[i];if(!a.present||!a.bubble)continue;
+    if(i===0&&handing(t))continue;
+    bubble(a.x,a.y-59,a.bubble);
+  }
+  document.getElementById('caption').textContent=captions(t);
+}
+function renderInspector(){
+  const el=document.getElementById('inspectBody');
+  if(sel<0){el.innerHTML='<p class="hint">Click a worker in the office to see their task, tool and status.</p>';return}
+  const c=CREW[sel],a=lastA[sel];
+  if(!a||!a.present){el.innerHTML=`<p class="hint">${c.name} is away.</p>`;return}
+  el.innerHTML=`<dl><dt>Name</dt><dd>${c.name}</dd><dt>Role</dt><dd>${c.role}</dd><dt>Status</dt><dd>${a.status}</dd><dt>Activity</dt><dd>${a.bubble||'-'}</dd><dt>Tool</dt><dd>${c.tool}</dd></dl>`;
+}
+let time=0,playing=!matchMedia('(prefers-reduced-motion: reduce)').matches,last=0,raf=0,inspTick=-1;
+const playBtn=document.getElementById('play');
+function frame(now){
+  if(!playing)return;
+  const dt=Math.min(.2,(now-last)/1000);last=now;
+  time+=dt;
+  if(time>=T)time-=T;
+  paint(time);
+  const ic=Math.floor(time*5);
+  if(ic!==inspTick){inspTick=ic;renderInspector()}
+  raf=requestAnimationFrame(frame);
+}
+function syncButtons(){playBtn.textContent=playing?'Pause':'Play';playBtn.setAttribute('aria-pressed',String(playing))}
+playBtn.onclick=()=>{
+  playing=!playing;syncButtons();
+  if(playing){last=performance.now();raf=requestAnimationFrame(frame)}else{cancelAnimationFrame(raf)}
+};
+document.getElementById('replay').onclick=()=>{time=0;paint(time);renderInspector()};
+function pick(clientX,clientY){
+  const r=cv.getBoundingClientRect(),x=(clientX-r.left)*W/r.width,y=(clientY-r.top)*H/r.height;
+  let best=-1;
+  for(let i=0;i<lastA.length;i++){const a=lastA[i];if(a.present&&x>=a.x-20&&x<=a.x+20&&y>=a.y-58&&y<=a.y+4)best=i}
+  sel=best;renderInspector();paint(time);
+}
+cv.addEventListener('click',e=>pick(e.clientX,e.clientY));
+cv.addEventListener('keydown',e=>{
+  if(e.key!=='ArrowRight'&&e.key!=='ArrowLeft')return;
+  e.preventDefault();
+  const dir=e.key==='ArrowRight'?1:-1;
+  for(let k=1;k<=CREW.length;k++){const i=(Math.max(sel,0)+k*dir+CREW.length*2)%CREW.length;if(lastA[i]&&lastA[i].present){sel=i;renderInspector();paint(time);break}}
+});
+syncButtons();paint(0);renderInspector();
+if(playing){last=performance.now();raf=requestAnimationFrame(frame)}
+</script>
+</html>

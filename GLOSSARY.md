@@ -121,3 +121,9 @@ A pure-client phone app that observes and controls tasks through the authenticat
 **Fresh reauthentication**:
 An owner proof produced for a specific critical action inside the 120-second freshness window and bound to the device session. A local device unlock alone is not a fresh reauthentication.
 _Avoid_: re-login, biometric unlock
+
+**Achievement**:
+A profile-wide goal unlocked by recorded events and verified receipts in the app. Hidden achievements stay masked until unlocked; tool-call counts, token spend, streaks and retry volume never unlock one.
+
+**Activity office**:
+A project-scoped view that shows the active project's floor in an office building as a deterministic projection of recorded work. One floor belongs to one project; the view never invents progress or shows hidden reasoning.

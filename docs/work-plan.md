@@ -141,6 +141,16 @@ Package placement: WP16 (Round 14 Q218, planned; no brief or budget yet). These 
 
 - Mobile companion (Q227): In the WP16 fixture-backed slice, verify the Quiet compact layout: conversation-first single column, slim project/state header, compact approval card opening a review sheet, collapsed activity rows, bottom navigation to Tasks and Approvals badge, always-reachable hold-to-stop, and full-screen read-only code/diff. Verify shared token roles match the web shell and that no web-shell React component is imported. Real contrast, accessibility and device checks remain for the slice gate.
 
+### Activity office and app-wide achievements acceptance checks (Round 17, planned — not results)
+
+Package placement: [WP17](packages/WP17-activity-office-achievements.md) (proposed, awaits owner approval; no implementation, package scope or budget authorized). These checks are planned, not executed.
+
+- Activity office view (Q237/Q239/Q244): Verify the Office view is an optional project-scoped view in the Workbench switcher, shows only the active project's floor, uses the shared inspector, is absent from the Android companion (which keeps Quiet compact text activity), and contains no achievements UI.
+- Office event projection (Q238): Feed recorded WP01 events and verified receipts through the contract and verify the office is deterministic (same events produce the same state), replayable from stored events with no gaps or duplicates, invents no progress, never renders hidden reasoning, fails closed into resync state on tampered/cross-project/malformed/future cursors, and has no separate simulation path.
+- Office seating and world (Q235/Q239/Q240): Verify up to four permanent desks for top-level agents/leads and a two-seat shared desk for subagents; agents above capacity wait off-screen and appear only as a waiting count; workers keep seats and state through retries, steering and handovers and leave when assignments end; desks stay after departure; laptops and varied drinks appear; plant/window ambient motion continues while no worker is present; the whiteboard shows completed tasks without requiring legible text; no persistent personas exist.
+- Office controls (Q243): Verify view-only pause/resume motion, jump to live and replay from an earlier recorded point; no 2x speed; reduced motion starts paused; selecting a worker opens the existing inspector; office controls never pause, stop, steer or resume tasks or change authority.
+- App-wide achievements (Q233/Q234/Q236/Q241/Q242/Q244): Verify the 17-goal catalogue (11 visible, 6 hidden) unlocks only from recorded events and verified receipts; hidden goals stay masked as "???" until unlock without leaking title, hint or progress; visible progress uses only bounded recorded events/receipts; unlocked goals keep their timestamp; one profile-wide unlock set persists across restarts, projects and sessions; the Achievements page is reachable from the app-shell profile/account menu with a non-blocking unlock toast and unseen marker; the Android companion exposes the page and notices; tool-call counts, token spend, streaks and retry volume never unlock a goal.
+
 ## Delivery sequence
 
 ## Telemetry measurement requirements
