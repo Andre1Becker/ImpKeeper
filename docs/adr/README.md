@@ -22,3 +22,5 @@
 | [0018](0018-wp04-mcp-client-boundary.md) | Bound the WP04 MCP client to the recorded 2026-07-28 revision |
 | [0019](0019-wp04-dry-run-workers.md) | Gate fixture-only dry runs through policy, approval and sandboxed workers |
 | [0020](0020-wp04-wp05-handoff-boundary.md) | Agree a versioned WP04/WP05 handoff contract and exercise workflow semantics in the runtime fixture |
+| [0021](0021-wp04-browser-tool-boundary.md) | Exercise the WP04 browser tool boundary with isolated profiles, brokered login and sandboxed page reads |
+| [0022](0022-wp04-worker-pool-boundary.md) | Bound WP04 worker processes with a shared, admission-checked pool |

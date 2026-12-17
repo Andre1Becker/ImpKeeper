@@ -12,6 +12,7 @@ use serde_json::Value;
 use synapbench_core::clock::Clock;
 use synapbench_security::policy::{Decision, PolicyEngine, PolicyRequest, Profile, RiskTier};
 
+use crate::pool::{PoolJob, PoolOutcome, WorkerPool};
 use crate::{
     ProcessSpec, WorkerOutcome, WorkerProcessRun, deadline_expired, policy_denial_reason,
     run_process_worker,
@@ -485,6 +486,42 @@ fn process_run(meta: &NodeMeta, run: WorkerProcessRun) -> NodeReport {
     }
 }
 
+/// Dispatch result of one node: either a supervised worker run or an
+/// admission rejection from the shared pool that spawned no worker.
+enum NodeDispatch {
+    Worker(WorkerProcessRun),
+    QueueCancelled,
+    Rejected(&'static str),
+}
+
+fn map_pool_run(pooled: crate::pool::PooledRun) -> NodeDispatch {
+    match pooled.outcome {
+        PoolOutcome::Unavailable if !pooled.spawned => NodeDispatch::Rejected("worker_unavailable"),
+        PoolOutcome::Ready
+        | PoolOutcome::Unavailable
+        | PoolOutcome::TimedOut
+        | PoolOutcome::Cancelled => {
+            let outcome = match pooled.outcome {
+                PoolOutcome::Ready => WorkerOutcome::Ready,
+                PoolOutcome::TimedOut => WorkerOutcome::TimedOut,
+                PoolOutcome::Cancelled => WorkerOutcome::Cancelled,
+                _ => WorkerOutcome::Unavailable,
+            };
+            NodeDispatch::Worker(WorkerProcessRun {
+                outcome,
+                bytes: pooled.bytes,
+                worker_started: pooled.worker_started,
+                worker_stopped: pooled.worker_stopped,
+            })
+        }
+        PoolOutcome::QueueTimeout => NodeDispatch::Rejected("pool_timeout"),
+        PoolOutcome::QueueCancelled => NodeDispatch::QueueCancelled,
+        PoolOutcome::Saturated => NodeDispatch::Rejected("pool_saturated"),
+        PoolOutcome::Closed => NodeDispatch::Rejected("pool_closed"),
+        PoolOutcome::InvalidJob => NodeDispatch::Rejected("worker_unavailable"),
+    }
+}
+
 /// Dispatch a validated workflow. Validation failures spawn no worker and
 /// return `Err`; execution outcomes are always returned in the report.
 pub fn run_workflow(
@@ -493,6 +530,23 @@ pub fn run_workflow(
     limits: &WorkflowLimits,
     config: &WorkflowConfig<'_>,
     cancelled: &(impl Fn() -> bool + Sync),
+) -> Result<WorkflowReport, WorkflowError> {
+    run_workflow_with_pool(nodes, policy, limits, config, cancelled, None)
+}
+
+/// Dispatch a validated workflow through an optional shared [`WorkerPool`].
+/// Without a pool, concurrency is bounded per workflow invocation only. With a
+/// pool, every node worker needs a pool lease, so concurrent workflows share
+/// one process-wide worker bound and admission outcomes are reported with
+/// fixed failure reasons (`pool_saturated`, `pool_closed`, `pool_timeout`) or
+/// as a cancelled node without a worker spawn.
+pub fn run_workflow_with_pool(
+    nodes: Vec<WorkflowNode>,
+    policy: &PolicyEngine,
+    limits: &WorkflowLimits,
+    config: &WorkflowConfig<'_>,
+    cancelled: &(impl Fn() -> bool + Sync),
+    pool: Option<&WorkerPool>,
 ) -> Result<WorkflowReport, WorkflowError> {
     validate_workflow(&nodes, limits)?;
     let count = nodes.len();
@@ -528,10 +582,11 @@ pub fn run_workflow(
 
     let mut reports: Vec<Option<NodeReport>> = (0..count).map(|_| None).collect();
     let mut started: Vec<bool> = vec![false; count];
+    let mut budget_skipped: Vec<usize> = Vec::new();
     let mut spent: u32 = 0;
     let mut peak_in_flight = 0usize;
     let mut required_failure = false;
-    let (tx, rx) = std::sync::mpsc::channel::<(usize, WorkerProcessRun)>();
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, NodeDispatch)>();
 
     std::thread::scope(|scope| {
         let mut in_flight: BTreeMap<usize, ScopedJoinHandle<'_, ()>> = BTreeMap::new();
@@ -597,6 +652,7 @@ pub fn run_workflow(
                     reports[index] =
                         Some(skipped_report(&metas[index], NodeOutcome::SkippedBudget));
                     started[index] = true;
+                    budget_skipped.push(index);
                     progressed = true;
                     continue;
                 }
@@ -650,19 +706,28 @@ pub fn run_workflow(
                 let sender = tx.clone();
                 let clock = config.clock;
                 let deadline = config.deadline;
+                let tool = metas[index].tool.clone();
                 spent += metas[index].budget_units;
                 started[index] = true;
                 progressed = true;
                 let handle = scope.spawn(move || {
-                    let run = catch_unwind(AssertUnwindSafe(|| {
-                        run_process_worker(deadline, clock, cancelled, job)
+                    let run = catch_unwind(AssertUnwindSafe(|| match pool {
+                        None => NodeDispatch::Worker(run_process_worker(
+                            deadline, clock, cancelled, job,
+                        )),
+                        Some(pool) => {
+                            let pooled = pool.run(
+                                PoolJob::new(tool, job, clock, deadline).with_cancel(cancelled),
+                            );
+                            map_pool_run(pooled)
+                        }
                     }))
-                    .unwrap_or(WorkerProcessRun {
+                    .unwrap_or(NodeDispatch::Worker(WorkerProcessRun {
                         outcome: WorkerOutcome::Unavailable,
                         bytes: None,
                         worker_started: false,
                         worker_stopped: false,
-                    });
+                    }));
                     let _ = sender.send((index, run));
                 });
                 in_flight.insert(index, handle);
@@ -674,13 +739,25 @@ pub fn run_workflow(
                 }
                 continue;
             }
-            let Ok((index, run)) = rx.recv() else {
+            let Ok((index, dispatch)) = rx.recv() else {
                 break;
             };
             if let Some(handle) = in_flight.remove(&index) {
                 let _ = handle.join();
             }
-            let report = process_run(&metas[index], run);
+            let report = match dispatch {
+                NodeDispatch::Worker(run) => process_run(&metas[index], run),
+                NodeDispatch::QueueCancelled => {
+                    spent = spent.saturating_sub(metas[index].budget_units);
+                    release_budget_skipped(&mut budget_skipped, &mut reports, &mut started);
+                    skipped_report(&metas[index], NodeOutcome::Cancelled)
+                }
+                NodeDispatch::Rejected(reason) => {
+                    spent = spent.saturating_sub(metas[index].budget_units);
+                    release_budget_skipped(&mut budget_skipped, &mut reports, &mut started);
+                    failure_report(&metas[index], reason, None)
+                }
+            };
             if report.outcome == NodeOutcome::Failed {
                 required_failure = true;
             }
@@ -779,6 +856,42 @@ pub fn run_workflow(
     })
 }
 
+/// After a refund, nodes that were skipped only because the budget was
+/// temporarily reserved by another node become pending again and are
+/// reconsidered by the scheduler with the freed budget.
+fn release_budget_skipped(
+    budget_skipped: &mut Vec<usize>,
+    reports: &mut [Option<NodeReport>],
+    started: &mut [bool],
+) {
+    let mut reset_any = false;
+    for skipped in budget_skipped.drain(..) {
+        if reports[skipped]
+            .as_ref()
+            .is_some_and(|report| report.outcome == NodeOutcome::SkippedBudget)
+        {
+            reports[skipped] = None;
+            started[skipped] = false;
+            reset_any = true;
+        }
+    }
+    if reset_any {
+        // Dependents may have been marked skipped_dependency_failed while the
+        // dependency was only provisionally skipped for budget. Reset them so
+        // the scheduler re-evaluates them once the dependency's real outcome
+        // is known.
+        for index in 0..reports.len() {
+            if reports[index]
+                .as_ref()
+                .is_some_and(|report| report.outcome == NodeOutcome::SkippedDependencyFailed)
+            {
+                reports[index] = None;
+                started[index] = false;
+            }
+        }
+    }
+}
+
 fn conflict_groups(metas: &[NodeMeta], reports: &[NodeReport]) -> Vec<ConflictGroup> {
     let mut groups: Vec<ConflictGroup> = Vec::new();
     for (index, meta) in metas.iter().enumerate() {
@@ -849,6 +962,158 @@ mod tests {
             max_concurrency: 2,
             budget_units: 10,
         }
+    }
+
+    fn meta(id: &str) -> NodeMeta {
+        NodeMeta {
+            id: id.into(),
+            tool: "read_file".into(),
+            operation: "read_file".into(),
+            target_project: "project-a".into(),
+            risk: RiskTier::R0Observe,
+            expected_action: "read_file",
+            dependencies: Vec::new(),
+            optional: false,
+            depth: 0,
+            budget_units: 1,
+            write_target: None,
+        }
+    }
+
+    #[test]
+    fn budget_refund_resets_dependency_skipped_dependents() {
+        let mut reports = vec![
+            Some(skipped_report(&meta("dep"), NodeOutcome::SkippedBudget)),
+            Some(skipped_report(
+                &meta("child"),
+                NodeOutcome::SkippedDependencyFailed,
+            )),
+            Some(skipped_report(
+                &meta("other"),
+                NodeOutcome::SkippedAfterFailure,
+            )),
+        ];
+        let mut started = vec![true, true, true];
+        let mut budget_skipped = vec![0usize];
+        release_budget_skipped(&mut budget_skipped, &mut reports, &mut started);
+        assert!(budget_skipped.is_empty());
+        assert!(reports[0].is_none());
+        assert!(!started[0]);
+        assert!(reports[1].is_none());
+        assert!(!started[1]);
+        assert_eq!(
+            reports[2].as_ref().map(|report| &report.outcome),
+            Some(&NodeOutcome::SkippedAfterFailure)
+        );
+        assert!(started[2]);
+    }
+
+    #[test]
+    fn pool_outcomes_map_to_fixed_node_results() {
+        let pooled = |outcome: PoolOutcome| crate::pool::PooledRun {
+            outcome,
+            tool: "read_file".into(),
+            queued: false,
+            spawned: true,
+            worker_started: false,
+            worker_stopped: false,
+            bytes: None,
+        };
+        assert!(matches!(
+            map_pool_run(pooled(PoolOutcome::QueueTimeout)),
+            NodeDispatch::Rejected("pool_timeout")
+        ));
+        assert!(matches!(
+            map_pool_run(pooled(PoolOutcome::Saturated)),
+            NodeDispatch::Rejected("pool_saturated")
+        ));
+        assert!(matches!(
+            map_pool_run(pooled(PoolOutcome::Closed)),
+            NodeDispatch::Rejected("pool_closed")
+        ));
+        assert!(matches!(
+            map_pool_run(pooled(PoolOutcome::InvalidJob)),
+            NodeDispatch::Rejected("worker_unavailable")
+        ));
+        assert!(matches!(
+            map_pool_run(pooled(PoolOutcome::QueueCancelled)),
+            NodeDispatch::QueueCancelled
+        ));
+        match map_pool_run(pooled(PoolOutcome::Ready)) {
+            NodeDispatch::Worker(run) => {
+                assert_eq!(run.outcome, WorkerOutcome::Ready);
+                assert!(run.bytes.is_none());
+                assert!(!run.worker_started);
+                assert!(!run.worker_stopped);
+            }
+            _ => panic!("ready must map to a worker run"),
+        }
+        match map_pool_run(pooled(PoolOutcome::Unavailable)) {
+            NodeDispatch::Worker(run) => assert_eq!(run.outcome, WorkerOutcome::Unavailable),
+            _ => panic!("unavailable after a granted lease must map to a worker run"),
+        }
+        let mut pre_spawn = pooled(PoolOutcome::Unavailable);
+        pre_spawn.spawned = false;
+        assert!(matches!(
+            map_pool_run(pre_spawn),
+            NodeDispatch::Rejected("worker_unavailable")
+        ));
+        match map_pool_run(pooled(PoolOutcome::TimedOut)) {
+            NodeDispatch::Worker(run) => assert_eq!(run.outcome, WorkerOutcome::TimedOut),
+            _ => panic!("timed out must map to a worker run"),
+        }
+        match map_pool_run(pooled(PoolOutcome::Cancelled)) {
+            NodeDispatch::Worker(run) => assert_eq!(run.outcome, WorkerOutcome::Cancelled),
+            _ => panic!("cancelled must map to a worker run"),
+        }
+    }
+
+    #[test]
+    fn closed_pool_fails_workflow_node_without_spawn_or_budget() {
+        let pool = WorkerPool::new(crate::pool::PoolLimits {
+            max_workers: 1,
+            max_queue: 1,
+        })
+        .expect("valid pool limits");
+        pool.close();
+        let clock = synapbench_core::clock::FixedClock::new(3_000);
+        let config = WorkflowConfig {
+            workflow_id: "closed-pool".into(),
+            profile: Profile::Developer,
+            project: "project-a".into(),
+            isolation_required: true,
+            isolation_satisfied: true,
+            deadline: None,
+            clock: Some(&clock),
+        };
+        let cancelled = || false;
+        let report = run_workflow_with_pool(
+            vec![node("a", &[])],
+            &PolicyEngine::new(),
+            &limits(),
+            &config,
+            &cancelled,
+            Some(&pool),
+        )
+        .expect("valid workflow");
+        assert_eq!(report.outcome, WorkflowOutcome::Failed);
+        assert_eq!(report.failure_reason.as_deref(), Some("pool_closed"));
+        assert_eq!(report.budget_spent, 0);
+        assert_eq!(report.nodes[0].outcome, NodeOutcome::Failed);
+        assert_eq!(
+            report.nodes[0].failure_reason.as_deref(),
+            Some("pool_closed")
+        );
+        assert!(!report.nodes[0].dispatched);
+        assert!(report.nodes[0].worker_started.is_none());
+        assert!(report.nodes[0].worker_stopped.is_none());
+        assert_eq!(
+            report.events,
+            vec!["workflow_validated", "node_failed", "failed"]
+        );
+        let snapshot = pool.snapshot();
+        assert_eq!(snapshot.spawned, 0);
+        assert_eq!(snapshot.closed_rejected, 1);
     }
 
     #[test]

@@ -5,6 +5,7 @@ pub mod browser;
 pub mod dryrun;
 pub mod handoff;
 pub mod mcp;
+pub mod pool;
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
@@ -299,6 +300,54 @@ fn wait_child_exit(
     }
 }
 
+/// Owns a live worker child from spawn until it has exited or been killed and
+/// reaped. Any panic unwind (for example from a caller-supplied clock or
+/// cancellation closure during supervision) kills and reaps the child and
+/// joins the stdout reader, so no worker can escape the pool bound.
+struct ProcessGuard {
+    child: Child,
+    reader: Option<std::thread::JoinHandle<()>>,
+    armed: bool,
+}
+
+impl ProcessGuard {
+    fn new(child: Child, reader: std::thread::JoinHandle<()>) -> Self {
+        Self {
+            child,
+            reader: Some(reader),
+            armed: true,
+        }
+    }
+
+    fn kill_and_reap(&mut self) -> bool {
+        self.armed = false;
+        let stopped = kill_and_reap(&mut self.child);
+        self.join_reader();
+        stopped
+    }
+
+    fn mark_exited(&mut self) {
+        self.armed = false;
+        self.join_reader();
+    }
+
+    fn join_reader(&mut self) {
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+impl Drop for ProcessGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.armed = false;
+            let _ = kill_and_reap(&mut self.child);
+        }
+        self.join_reader();
+    }
+}
+
 fn execute_process(
     deadline: Option<i64>,
     clock: Option<&dyn Clock>,
@@ -352,55 +401,51 @@ fn execute_process(
             let payload = (ok && payload.len() <= MAX_REPORT_BYTES).then_some(payload);
             let _ = tx.send(ProcessMessage::Finished(payload));
         });
-    if reader.is_err() {
+    let Ok(reader) = reader else {
         let stopped = kill_and_reap(&mut child);
         return (ToolRun::Unavailable, false, stopped);
-    }
-    if let Some(hook) = spec.on_spawned.as_mut() {
-        hook();
+    };
+    let mut guard = ProcessGuard::new(child, reader);
+    if let Some(hook) = spec.on_spawned.as_mut()
+        && let Err(payload) = catch_unwind(AssertUnwindSafe(hook))
+    {
+        let _ = guard.kill_and_reap();
+        std::panic::resume_unwind(payload);
     }
     let started = match recv_process(&rx, deadline, clock, cancelled) {
         Ok(ProcessMessage::Started) => true,
         Ok(ProcessMessage::Finished(_)) => false,
         Err(state) => {
-            let stopped = kill_and_reap(&mut child);
-            if let Ok(reader) = reader {
-                let _ = reader.join();
-            }
+            let stopped = guard.kill_and_reap();
             return (state, false, stopped);
         }
     };
     if !started {
-        let stopped = kill_and_reap(&mut child);
-        if let Ok(reader) = reader {
-            let _ = reader.join();
-        }
+        let stopped = guard.kill_and_reap();
         return (ToolRun::Unavailable, false, stopped);
     }
-    if let Some(hook) = spec.on_started.as_mut() {
-        hook();
+    if let Some(hook) = spec.on_started.as_mut()
+        && let Err(payload) = catch_unwind(AssertUnwindSafe(hook))
+    {
+        let _ = guard.kill_and_reap();
+        std::panic::resume_unwind(payload);
     }
     if let Some(state) = wait_state(deadline, clock, cancelled) {
-        let stopped = kill_and_reap(&mut child);
-        if let Ok(reader) = reader {
-            let _ = reader.join();
-        }
+        let stopped = guard.kill_and_reap();
         return (state, true, stopped);
     }
     let message = match recv_process(&rx, deadline, clock, cancelled) {
         Ok(message) => message,
         Err(state) => {
-            let stopped = kill_and_reap(&mut child);
-            if let Ok(reader) = reader {
-                let _ = reader.join();
-            }
+            let stopped = guard.kill_and_reap();
             return (state, true, stopped);
         }
     };
     let (state, stopped) = match message {
         ProcessMessage::Finished(Some(bytes)) => {
-            match wait_child_exit(&mut child, deadline, clock, cancelled) {
+            match wait_child_exit(&mut guard.child, deadline, clock, cancelled) {
                 Ok(success) => {
+                    guard.mark_exited();
                     if cancelled() {
                         (ToolRun::Cancelled, true)
                     } else if success {
@@ -409,16 +454,13 @@ fn execute_process(
                         (ToolRun::Unavailable, true)
                     }
                 }
-                Err(state) => (state, kill_and_reap(&mut child)),
+                Err(state) => (state, guard.kill_and_reap()),
             }
         }
         ProcessMessage::Finished(None) | ProcessMessage::Started => {
-            (ToolRun::Unavailable, kill_and_reap(&mut child))
+            (ToolRun::Unavailable, guard.kill_and_reap())
         }
     };
-    if let Ok(reader) = reader {
-        let _ = reader.join();
-    }
     (state, true, stopped)
 }
 

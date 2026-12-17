@@ -14,6 +14,7 @@ mod browser_fixture;
 mod dry_run;
 mod handoff_fixture;
 mod mcp_fixture;
+mod pool_fixture;
 mod provider_fixture;
 mod runtime_fixture;
 mod security_fixture;
@@ -88,6 +89,11 @@ enum Command {
     BrowserFixture {
         #[arg(long, value_enum, default_value = "profile-isolation")]
         scenario: browser_fixture::Scenario,
+    },
+    /// Run the offline WP04 bounded worker-pool fixture.
+    PoolFixture {
+        #[arg(long, value_enum, default_value = "workflow-contention")]
+        scenario: pool_fixture::Scenario,
     },
     /// Fail when any canary value appears under a directory.
     ScanCanaries {
@@ -193,6 +199,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::BrowserFixture { scenario } => {
             println!("{}", browser_fixture::run(scenario)?);
+        }
+        Command::PoolFixture { scenario } => {
+            println!("{}", pool_fixture::run(scenario)?);
         }
         Command::ScanCanaries { dir, canary } => {
             let scanner = SecretScanner::new([canary])?;
