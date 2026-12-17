@@ -1,6 +1,6 @@
 # WP07 — Context engine
 
-- Status: proposed — awaiting owner approval; no implementation, package scope or budget beyond the first-slice proposal is authorized. Documentation-only proposal CI run [50145561482](https://github.com/Andre1Becker/SynapBench/actions/runs/50145561482) passed on `f350d77`.
+- Status: owner-approved 2026-12-17; implementation authorized (first slice not started). Documentation-only proposal CI run [50145561482](https://github.com/Andre1Becker/SynapBench/actions/runs/50145561482) passed on `f350d77`.
 - Dependencies: WP01 event envelope, redacted artifact/event storage and migrations; WP03 capability registry context/output limits, usage labels and pricing provenance ([provider contracts](../contracts/provider-contracts.md)); WP05 task state, checkpoints, recovery, emergency stop and session/provider handover contract v1 (canonical provider-neutral context snapshots and reference-only replacement attempts); WP06 failover and route switching; WP04 tool-result sources and fixtures. The first slice is fixture-backed and needs no live models, providers, credentials or paid calls.
 - Reviewer: owner for scope and budget; independent review of protected-context preservation, redaction/artifact retention, rotation policy and benchmark methodology before slice acceptance.
 
@@ -54,4 +54,8 @@ Every row is exercised on recorded fixtures unless labelled build or live; fixtu
 
 ## Result
 
-Not started; brief proposed only. No code, test, contract, migration or fixture change exists yet.
+Not started; brief approved by the owner on 2026-12-17. No code, test, contract, migration or fixture change exists yet.
+
+### Owner approval — 2026-12-17
+
+The owner approved this brief ("Beide freigegeben", covering WP06 and WP07) on 2026-12-17: the proposed scope, ordered scope items, acceptance tests and budget (first slice cap 10 agent-hours, €0 external spend, local fixtures, disposable SQLite databases and pinned package downloads only; later slices budgeted separately; stop for owner review at each slice). Implementation is authorized from the first ordered item (fixture-backed contract, deterministic filters/artifacts and rotation engine); this approval does not accept any result or widen scope to live models, providers, credentials, paid calls, remote deployment or external processing for local-only projects.
