@@ -1,0 +1,1489 @@
+use std::str::FromStr;
+
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use synapbench_core::clock::Clock;
+use synapbench_core::event::EventType;
+use synapbench_core::redaction::PayloadRedactor;
+use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
+
+use crate::db::{Database, Task, attempt_key, insert_event_tx, load_task, save_checkpoint_tx};
+use crate::error::StorageError;
+
+/// Durable execution lease for one active task. Leases are fenced by a
+/// monotonically increasing epoch stored on the task row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskLease {
+    pub task_id: String,
+    pub project_id: String,
+    pub owner: String,
+    pub lease_epoch: u32,
+    pub acquired_at: i64,
+    pub expires_at: i64,
+    pub heartbeat_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttemptMode {
+    Initial,
+    Retry,
+    Restart,
+}
+
+impl AttemptMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Initial => "initial",
+            Self::Retry => "retry",
+            Self::Restart => "restart",
+        }
+    }
+}
+
+impl std::fmt::Display for AttemptMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[error("unknown attempt mode: {0}")]
+pub struct UnknownAttemptMode(pub String);
+
+impl FromStr for AttemptMode {
+    type Err = UnknownAttemptMode;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "initial" => Ok(Self::Initial),
+            "retry" => Ok(Self::Retry),
+            "restart" => Ok(Self::Restart),
+            other => Err(UnknownAttemptMode(other.to_string())),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskAttempt {
+    pub attempt_id: String,
+    pub project_id: String,
+    pub task_id: String,
+    pub attempt_number: u32,
+    pub mode: AttemptMode,
+    pub settings: Value,
+    pub created_at: i64,
+    pub ended_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ClaimedTask {
+    pub task: Task,
+    pub lease: TaskLease,
+    pub attempt: TaskAttempt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckpointVersion {
+    pub project_id: String,
+    pub task_id: String,
+    pub version: u32,
+    pub step: i64,
+    pub state: Value,
+    pub event_seq: i64,
+    pub created_at: i64,
+}
+
+/// Fencing proof presented by a worker that holds the current lease.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeaseProof<'a> {
+    pub owner: &'a str,
+    pub lease_epoch: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinishOutcome<'a> {
+    Completed,
+    Failed { reason: &'a str },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitRequest<'a> {
+    pub project_id: &'a str,
+    pub task_id: &'a str,
+    pub expected_version: u32,
+    pub reason: WaitReason,
+    pub resume_policy: ResumePolicy,
+    pub next_eligible_at: Option<i64>,
+}
+
+pub(crate) fn validate_owner(owner: &str) -> Result<(), StorageError> {
+    validate_token("owner", owner)
+}
+
+pub(crate) fn validate_token(label: &str, value: &str) -> Result<(), StorageError> {
+    if value.is_empty()
+        || value.len() > 64
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+    {
+        return Err(StorageError::InvalidInput(label.to_string()));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_label(label: &str, value: &str) -> Result<(), StorageError> {
+    if value.is_empty()
+        || value.len() > 64
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return Err(StorageError::InvalidInput(label.to_string()));
+    }
+    Ok(())
+}
+
+fn check_version(task: &Task, expected_version: u32) -> Result<(), StorageError> {
+    if task.version != expected_version {
+        return Err(StorageError::VersionConflict {
+            task_id: task.task_id.clone(),
+            expected: expected_version,
+            found: task.version,
+        });
+    }
+    Ok(())
+}
+
+fn invalid_transition(task: &Task, to: &str) -> StorageError {
+    StorageError::InvalidTaskTransition {
+        task_id: task.task_id.clone(),
+        from: task.status.as_str().to_string(),
+        to: to.to_string(),
+    }
+}
+
+fn pausable(task: &Task) -> bool {
+    matches!(
+        task.status,
+        TaskStatus::Queued
+            | TaskStatus::Planning
+            | TaskStatus::Running
+            | TaskStatus::Waiting
+            | TaskStatus::WaitingForApproval
+            | TaskStatus::WaitingForQuota
+            | TaskStatus::Retrying
+            | TaskStatus::Verifying
+    )
+}
+
+fn stoppable(task: &Task) -> bool {
+    !task.status.is_terminal()
+        && !matches!(
+            task.status,
+            TaskStatus::Draft | TaskStatus::Reconciling | TaskStatus::Blocked | TaskStatus::Stopped
+        )
+}
+
+fn load_lease_tx(
+    conn: &rusqlite::Connection,
+    task_id: &str,
+) -> Result<Option<TaskLease>, StorageError> {
+    conn.query_row(
+        "SELECT task_id, project_id, owner, lease_epoch, acquired_at, expires_at, heartbeat_at
+         FROM task_leases WHERE task_id = ?1",
+        params![task_id],
+        |row| {
+            Ok(TaskLease {
+                task_id: row.get(0)?,
+                project_id: row.get(1)?,
+                owner: row.get(2)?,
+                lease_epoch: row.get::<_, i64>(3)? as u32,
+                acquired_at: row.get(4)?,
+                expires_at: row.get(5)?,
+                heartbeat_at: row.get(6)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(StorageError::from)
+}
+
+fn load_attempt_tx(
+    conn: &rusqlite::Connection,
+    task_id: &str,
+    attempt_number: u32,
+) -> Result<TaskAttempt, StorageError> {
+    let row = conn
+        .query_row(
+            "SELECT attempt_id, project_id, task_id, attempt_number, mode,
+                    settings_json, created_at, ended_at
+             FROM task_attempts WHERE task_id = ?1 AND attempt_number = ?2",
+            params![task_id, i64::from(attempt_number)],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, Option<i64>>(7)?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or_else(|| StorageError::InvalidInput("missing_attempt".to_string()))?;
+    let mode = AttemptMode::from_str(&row.4)
+        .map_err(|err| StorageError::InvalidStoredValue(err.to_string()))?;
+    Ok(TaskAttempt {
+        attempt_id: row.0,
+        project_id: row.1,
+        task_id: row.2,
+        attempt_number: row.3 as u32,
+        mode,
+        settings: serde_json::from_str(&row.5)?,
+        created_at: row.6,
+        ended_at: row.7,
+    })
+}
+
+impl Database {
+    // ------------------------------------------------------------------
+    // Durable queue and leases
+    // ------------------------------------------------------------------
+
+    /// Claims the oldest eligible task of one project for `owner` with a
+    /// bounded lease. Only `queued` tasks and due `retrying` tasks without an
+    /// active lease are eligible; project ownership and FIFO order are
+    /// enforced inside one immediate transaction.
+    pub fn claim_next_task(
+        &mut self,
+        project_id: &str,
+        owner: &str,
+        lease_seconds: u32,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Option<ClaimedTask>, StorageError> {
+        validate_token("project_id", project_id)?;
+        validate_owner(owner)?;
+        if lease_seconds == 0 || lease_seconds > 3600 {
+            return Err(StorageError::InvalidInput("lease_seconds".to_string()));
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = clock.now_unix_seconds();
+        let candidate: Option<String> = tx
+            .query_row(
+                "SELECT task_id FROM tasks
+                 WHERE project_id = ?1
+                   AND (status = 'queued'
+                        OR (status = 'retrying'
+                            AND (next_eligible_at IS NULL OR next_eligible_at <= ?2)))
+                   AND NOT EXISTS (
+                        SELECT 1 FROM task_leases WHERE task_leases.task_id = tasks.task_id
+                   )
+                   AND NOT EXISTS (
+                        SELECT 1 FROM journal
+                        WHERE journal.task_id = tasks.task_id AND journal.state = 'uncertain'
+                   )
+                 ORDER BY rowid ASC LIMIT 1",
+                params![project_id, now],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(task_id) = candidate else {
+            tx.commit()?;
+            return Ok(None);
+        };
+        let task = load_task(&tx, project_id, &task_id)?;
+        let new_epoch = task.lease_epoch + 1;
+        let new_version = task.version + 1;
+        let expires_at = now + i64::from(lease_seconds);
+        tx.execute(
+            "UPDATE tasks
+             SET status = 'running', wait_reason = NULL, next_eligible_at = NULL,
+                 version = ?1, lease_epoch = ?2, updated_at = ?3
+             WHERE task_id = ?4",
+            params![i64::from(new_version), i64::from(new_epoch), now, task_id],
+        )?;
+        tx.execute(
+            "INSERT INTO task_leases
+                (task_id, project_id, owner, lease_epoch, acquired_at, expires_at, heartbeat_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?5)",
+            params![
+                task_id,
+                project_id,
+                owner,
+                i64::from(new_epoch),
+                now,
+                expires_at
+            ],
+        )?;
+        insert_event_tx(
+            &tx,
+            project_id,
+            &task_id,
+            EventType::TaskStatusChanged,
+            json!({
+                "from": task.status.as_str(),
+                "to": "running",
+                "reason": "lease_acquired",
+                "owner": owner,
+                "lease_epoch": new_epoch,
+                "attempt": task.attempt
+            }),
+            new_version,
+            now,
+            redactor,
+        )?;
+        let attempt = load_attempt_tx(&tx, &task_id, task.attempt)?;
+        tx.commit()?;
+        let lease = TaskLease {
+            task_id: task.task_id.clone(),
+            project_id: project_id.to_string(),
+            owner: owner.to_string(),
+            lease_epoch: new_epoch,
+            acquired_at: now,
+            expires_at,
+            heartbeat_at: now,
+        };
+        let updated = Task {
+            status: TaskStatus::Running,
+            version: new_version,
+            wait_reason: None,
+            next_eligible_at: None,
+            lease_epoch: new_epoch,
+            updated_at: now,
+            ..task
+        };
+        Ok(Some(ClaimedTask {
+            task: updated,
+            lease,
+            attempt,
+        }))
+    }
+
+    /// Renews a lease only for the current owner and epoch before expiry.
+    /// Heartbeats never change task state, authority or version.
+    pub fn heartbeat_lease(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        proof: LeaseProof<'_>,
+        lease_seconds: u32,
+        clock: &dyn Clock,
+    ) -> Result<TaskLease, StorageError> {
+        validate_owner(proof.owner)?;
+        if lease_seconds == 0 || lease_seconds > 3600 {
+            return Err(StorageError::InvalidInput("lease_seconds".to_string()));
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = clock.now_unix_seconds();
+        let task = load_task(&tx, project_id, task_id)?;
+        if !task.status.requires_lease() {
+            return Err(invalid_transition(&task, "heartbeat"));
+        }
+        let lease = load_lease_tx(&tx, task_id)?.ok_or_else(|| StorageError::LeaseNotFound {
+            task_id: task_id.to_string(),
+        })?;
+        if lease.owner != proof.owner || lease.lease_epoch != proof.lease_epoch {
+            return Err(StorageError::StaleLease {
+                task_id: task_id.to_string(),
+            });
+        }
+        if now >= lease.expires_at {
+            return Err(StorageError::LeaseExpired {
+                task_id: task_id.to_string(),
+            });
+        }
+        let expires_at = now + i64::from(lease_seconds);
+        tx.execute(
+            "UPDATE task_leases
+             SET heartbeat_at = ?1, expires_at = ?2
+             WHERE task_id = ?3",
+            params![now, expires_at, task_id],
+        )?;
+        tx.commit()?;
+        Ok(TaskLease {
+            heartbeat_at: now,
+            expires_at,
+            ..lease
+        })
+    }
+
+    pub fn get_lease(
+        &self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<Option<TaskLease>, StorageError> {
+        let _task = load_task(&self.conn, project_id, task_id)?;
+        load_lease_tx(&self.conn, task_id)
+    }
+
+    /// Reclaims an expired or missing lease for an active task and returns it
+    /// to the queue without changing its attempt or retained evidence.
+    pub fn reclaim_stale_lease(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Task, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = clock.now_unix_seconds();
+        let task = load_task(&tx, project_id, task_id)?;
+        if !task.status.requires_lease() {
+            return Err(invalid_transition(&task, "queued"));
+        }
+        if let Some(lease) = load_lease_tx(&tx, task_id)?
+            && lease.expires_at > now
+        {
+            return Err(StorageError::LeaseActive {
+                task_id: task_id.to_string(),
+            });
+        }
+        let new_version = task.version + 1;
+        tx.execute(
+            "DELETE FROM task_leases WHERE task_id = ?1",
+            params![task_id],
+        )?;
+        tx.execute(
+            "UPDATE tasks
+             SET status = 'queued', wait_reason = NULL, next_eligible_at = NULL,
+                 version = ?1, updated_at = ?2
+             WHERE task_id = ?3",
+            params![i64::from(new_version), now, task_id],
+        )?;
+        insert_event_tx(
+            &tx,
+            project_id,
+            task_id,
+            EventType::TaskStatusChanged,
+            json!({
+                "from": task.status.as_str(),
+                "to": "queued",
+                "reason": "stale_lease_reclaimed"
+            }),
+            new_version,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        Ok(Task {
+            status: TaskStatus::Queued,
+            version: new_version,
+            wait_reason: None,
+            next_eligible_at: None,
+            updated_at: now,
+            ..task
+        })
+    }
+
+    // ------------------------------------------------------------------
+    // Versioned checkpoints and attempts
+    // ------------------------------------------------------------------
+
+    pub fn latest_checkpoint_version(
+        &self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<Option<CheckpointVersion>, StorageError> {
+        let _task = load_task(&self.conn, project_id, task_id)?;
+        self.conn
+            .query_row(
+                "SELECT project_id, task_id, version, step, state_json, event_seq, created_at
+                 FROM checkpoint_history
+                 WHERE project_id = ?1 AND task_id = ?2
+                 ORDER BY version DESC LIMIT 1",
+                params![project_id, task_id],
+                map_checkpoint_version,
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    pub fn list_checkpoint_history(
+        &self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<Vec<CheckpointVersion>, StorageError> {
+        let _task = load_task(&self.conn, project_id, task_id)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT project_id, task_id, version, step, state_json, event_seq, created_at
+             FROM checkpoint_history
+             WHERE project_id = ?1 AND task_id = ?2
+             ORDER BY version ASC",
+        )?;
+        let rows = stmt.query_map(params![project_id, task_id], map_checkpoint_version)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn list_attempts(
+        &self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<Vec<TaskAttempt>, StorageError> {
+        let _task = load_task(&self.conn, project_id, task_id)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT attempt_number FROM task_attempts
+             WHERE project_id = ?1 AND task_id = ?2
+             ORDER BY attempt_number ASC",
+        )?;
+        let numbers: Vec<i64> = stmt
+            .query_map(params![project_id, task_id], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut attempts = Vec::with_capacity(numbers.len());
+        for number in numbers {
+            attempts.push(load_attempt_tx(&self.conn, task_id, number as u32)?);
+        }
+        Ok(attempts)
+    }
+
+    // ------------------------------------------------------------------
+    // Controls
+    // ------------------------------------------------------------------
+
+    pub fn pause_task(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        expected_version: u32,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Task, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = load_task(&tx, project_id, task_id)?;
+        check_version(&task, expected_version)?;
+        if !pausable(&task) {
+            return Err(invalid_transition(&task, "paused"));
+        }
+        let now = clock.now_unix_seconds();
+        let new_version = task.version + 1;
+        tx.execute(
+            "DELETE FROM task_leases WHERE task_id = ?1",
+            params![task_id],
+        )?;
+        tx.execute(
+            "UPDATE tasks
+             SET status = 'paused', wait_reason = NULL, next_eligible_at = NULL,
+                 version = ?1, updated_at = ?2
+             WHERE task_id = ?3",
+            params![i64::from(new_version), now, task_id],
+        )?;
+        insert_event_tx(
+            &tx,
+            project_id,
+            task_id,
+            EventType::TaskStatusChanged,
+            json!({"from": task.status.as_str(), "to": "paused", "reason": "paused"}),
+            new_version,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        Ok(Task {
+            status: TaskStatus::Paused,
+            version: new_version,
+            wait_reason: None,
+            next_eligible_at: None,
+            updated_at: now,
+            ..task
+        })
+    }
+
+    /// Pauses at a safe point in one transaction: the checkpoint, its event,
+    /// the status transition and lease release commit together or not at all.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pause_task_with_checkpoint(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        expected_version: u32,
+        step: i64,
+        state: &Value,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<(CheckpointVersion, Task), StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = load_task(&tx, project_id, task_id)?;
+        check_version(&task, expected_version)?;
+        if !pausable(&task) {
+            return Err(invalid_transition(&task, "paused"));
+        }
+        let (checkpoint, event, version) = save_checkpoint_tx(
+            &tx, project_id, task_id, &task, step, state, clock, redactor,
+        )?;
+        let now = clock.now_unix_seconds();
+        let new_version = event.state_version + 1;
+        tx.execute(
+            "DELETE FROM task_leases WHERE task_id = ?1",
+            params![task_id],
+        )?;
+        tx.execute(
+            "UPDATE tasks
+             SET status = 'paused', wait_reason = NULL, next_eligible_at = NULL,
+                 version = ?1, updated_at = ?2
+             WHERE task_id = ?3",
+            params![i64::from(new_version), now, task_id],
+        )?;
+        insert_event_tx(
+            &tx,
+            project_id,
+            task_id,
+            EventType::TaskStatusChanged,
+            json!({"from": task.status.as_str(), "to": "paused", "reason": "paused"}),
+            new_version,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        Ok((
+            CheckpointVersion {
+                project_id: project_id.to_string(),
+                task_id: task_id.to_string(),
+                version: version as u32,
+                step: checkpoint.step,
+                state: checkpoint.state,
+                event_seq: checkpoint.event_seq,
+                created_at: checkpoint.updated_at,
+            },
+            Task {
+                status: TaskStatus::Paused,
+                step: checkpoint.step,
+                version: new_version,
+                wait_reason: None,
+                next_eligible_at: None,
+                updated_at: now,
+                ..task
+            },
+        ))
+    }
+
+    pub fn stop_task(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        expected_version: u32,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Task, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = load_task(&tx, project_id, task_id)?;
+        check_version(&task, expected_version)?;
+        if !stoppable(&task) {
+            return Err(invalid_transition(&task, "stopped"));
+        }
+        let now = clock.now_unix_seconds();
+        let new_version = task.version + 1;
+        tx.execute(
+            "DELETE FROM task_leases WHERE task_id = ?1",
+            params![task_id],
+        )?;
+        tx.execute(
+            "UPDATE tasks
+             SET status = 'stopped', wait_reason = NULL, next_eligible_at = NULL,
+                 version = ?1, updated_at = ?2
+             WHERE task_id = ?3",
+            params![i64::from(new_version), now, task_id],
+        )?;
+        insert_event_tx(
+            &tx,
+            project_id,
+            task_id,
+            EventType::TaskStatusChanged,
+            json!({"from": task.status.as_str(), "to": "stopped", "reason": "stopped"}),
+            new_version,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        Ok(Task {
+            status: TaskStatus::Stopped,
+            version: new_version,
+            wait_reason: None,
+            next_eligible_at: None,
+            updated_at: now,
+            ..task
+        })
+    }
+
+    /// Stops a task and records its safe-point checkpoint in one transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stop_task_with_checkpoint(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        expected_version: u32,
+        step: i64,
+        state: &Value,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<(CheckpointVersion, Task), StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = load_task(&tx, project_id, task_id)?;
+        check_version(&task, expected_version)?;
+        if !stoppable(&task) {
+            return Err(invalid_transition(&task, "stopped"));
+        }
+        let (checkpoint, event, version) = save_checkpoint_tx(
+            &tx, project_id, task_id, &task, step, state, clock, redactor,
+        )?;
+        let now = clock.now_unix_seconds();
+        let new_version = event.state_version + 1;
+        tx.execute(
+            "DELETE FROM task_leases WHERE task_id = ?1",
+            params![task_id],
+        )?;
+        tx.execute(
+            "UPDATE tasks
+             SET status = 'stopped', wait_reason = NULL, next_eligible_at = NULL,
+                 version = ?1, updated_at = ?2
+             WHERE task_id = ?3",
+            params![i64::from(new_version), now, task_id],
+        )?;
+        insert_event_tx(
+            &tx,
+            project_id,
+            task_id,
+            EventType::TaskStatusChanged,
+            json!({"from": task.status.as_str(), "to": "stopped", "reason": "stopped"}),
+            new_version,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        Ok((
+            CheckpointVersion {
+                project_id: project_id.to_string(),
+                task_id: task_id.to_string(),
+                version: version as u32,
+                step: checkpoint.step,
+                state: checkpoint.state,
+                event_seq: checkpoint.event_seq,
+                created_at: checkpoint.updated_at,
+            },
+            Task {
+                status: TaskStatus::Stopped,
+                step: checkpoint.step,
+                version: new_version,
+                wait_reason: None,
+                next_eligible_at: None,
+                updated_at: now,
+                ..task
+            },
+        ))
+    }
+
+    pub fn cancel_task(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        expected_version: u32,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Task, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = load_task(&tx, project_id, task_id)?;
+        check_version(&task, expected_version)?;
+        if task.status.is_terminal() {
+            return Err(invalid_transition(&task, "cancelled"));
+        }
+        let now = clock.now_unix_seconds();
+        let new_version = task.version + 1;
+        tx.execute(
+            "DELETE FROM task_leases WHERE task_id = ?1",
+            params![task_id],
+        )?;
+        tx.execute(
+            "UPDATE tasks
+             SET status = 'cancelled', wait_reason = NULL, next_eligible_at = NULL,
+                 version = ?1, updated_at = ?2
+             WHERE task_id = ?3",
+            params![i64::from(new_version), now, task_id],
+        )?;
+        insert_event_tx(
+            &tx,
+            project_id,
+            task_id,
+            EventType::TaskStatusChanged,
+            json!({"from": task.status.as_str(), "to": "cancelled", "reason": "cancelled"}),
+            new_version,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        Ok(Task {
+            status: TaskStatus::Cancelled,
+            version: new_version,
+            wait_reason: None,
+            next_eligible_at: None,
+            updated_at: now,
+            ..task
+        })
+    }
+
+    /// Resumes a paused, stopped, blocked or waiting task only when a retained
+    /// checkpoint exists to validate; retained state is never authority.
+    pub fn resume_task(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        expected_version: u32,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Task, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = load_task(&tx, project_id, task_id)?;
+        check_version(&task, expected_version)?;
+        if !matches!(
+            task.status,
+            TaskStatus::Paused
+                | TaskStatus::Stopped
+                | TaskStatus::Blocked
+                | TaskStatus::Waiting
+                | TaskStatus::WaitingForApproval
+                | TaskStatus::WaitingForQuota
+        ) {
+            return Err(invalid_transition(&task, "queued"));
+        }
+        let has_checkpoint: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM checkpoints WHERE project_id = ?1 AND task_id = ?2",
+                params![project_id, task_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if has_checkpoint.is_none() {
+            return Err(StorageError::MissingCheckpoint {
+                task_id: task_id.to_string(),
+            });
+        }
+        let now = clock.now_unix_seconds();
+        let new_version = task.version + 1;
+        tx.execute(
+            "DELETE FROM task_leases WHERE task_id = ?1",
+            params![task_id],
+        )?;
+        tx.execute(
+            "UPDATE tasks
+             SET status = 'queued', wait_reason = NULL, next_eligible_at = NULL,
+                 resume_policy = 'auto', version = ?1, updated_at = ?2
+             WHERE task_id = ?3",
+            params![i64::from(new_version), now, task_id],
+        )?;
+        insert_event_tx(
+            &tx,
+            project_id,
+            task_id,
+            EventType::TaskStatusChanged,
+            json!({"from": task.status.as_str(), "to": "queued", "reason": "resumed"}),
+            new_version,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        Ok(Task {
+            status: TaskStatus::Queued,
+            version: new_version,
+            wait_reason: None,
+            next_eligible_at: None,
+            resume_policy: ResumePolicy::Auto,
+            updated_at: now,
+            ..task
+        })
+    }
+
+    /// Retries create a new attempt with retained evidence; prior effects,
+    /// checkpoints and attempt records are never erased.
+    pub fn retry_task(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        expected_version: u32,
+        settings: Option<&Value>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Task, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = load_task(&tx, project_id, task_id)?;
+        check_version(&task, expected_version)?;
+        if !matches!(
+            task.status,
+            TaskStatus::Failed | TaskStatus::Cancelled | TaskStatus::Blocked
+        ) {
+            return Err(invalid_transition(&task, "queued"));
+        }
+        let previous = load_attempt_tx(&tx, task_id, task.attempt)?;
+        let redacted_settings = match settings {
+            Some(value) => redactor.redact(value)?,
+            None => previous.settings,
+        };
+        let settings_json = serde_json::to_string(&redacted_settings)?;
+        let now = clock.now_unix_seconds();
+        let new_attempt = task.attempt + 1;
+        let new_version = task.version + 1;
+        schedule_attempt_tx(
+            &tx,
+            &task,
+            new_attempt,
+            AttemptMode::Retry,
+            &settings_json,
+            "retry_scheduled",
+            new_version,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        Ok(Task {
+            status: TaskStatus::Queued,
+            version: new_version,
+            wait_reason: None,
+            next_eligible_at: None,
+            attempt: new_attempt,
+            updated_at: now,
+            ..task
+        })
+    }
+
+    /// Restart creates a fresh attempt under explicit, changed settings while
+    /// preserving prior evidence and external-effect records.
+    pub fn restart_task(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        expected_version: u32,
+        settings: &Value,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Task, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = load_task(&tx, project_id, task_id)?;
+        check_version(&task, expected_version)?;
+        if !matches!(
+            task.status,
+            TaskStatus::Failed
+                | TaskStatus::Cancelled
+                | TaskStatus::Stopped
+                | TaskStatus::Paused
+                | TaskStatus::Blocked
+        ) {
+            return Err(invalid_transition(&task, "queued"));
+        }
+        let redacted_settings = redactor.redact(settings)?;
+        let previous = load_attempt_tx(&tx, task_id, task.attempt)?;
+        if redacted_settings == previous.settings {
+            return Err(StorageError::SettingsUnchanged {
+                task_id: task_id.to_string(),
+            });
+        }
+        if settings.as_object().is_none_or(|map| map.is_empty()) {
+            return Err(StorageError::InvalidInput("settings".to_string()));
+        }
+        let settings_json = serde_json::to_string(&redacted_settings)?;
+        let now = clock.now_unix_seconds();
+        let new_attempt = task.attempt + 1;
+        let new_version = task.version + 1;
+        schedule_attempt_tx(
+            &tx,
+            &task,
+            new_attempt,
+            AttemptMode::Restart,
+            &settings_json,
+            "restart_scheduled",
+            new_version,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        Ok(Task {
+            status: TaskStatus::Queued,
+            version: new_version,
+            wait_reason: None,
+            next_eligible_at: None,
+            attempt: new_attempt,
+            updated_at: now,
+            ..task
+        })
+    }
+
+    /// Schedules a retry state with an optional earliest eligible time. A
+    /// stored time only gates eligibility; it never grants authority.
+    pub fn retry_later(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        expected_version: u32,
+        next_eligible_at: Option<i64>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Task, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = load_task(&tx, project_id, task_id)?;
+        check_version(&task, expected_version)?;
+        if task.status.is_terminal()
+            || matches!(
+                task.status,
+                TaskStatus::Draft
+                    | TaskStatus::Paused
+                    | TaskStatus::Stopped
+                    | TaskStatus::Blocked
+                    | TaskStatus::Reconciling
+            )
+        {
+            return Err(invalid_transition(&task, "retrying"));
+        }
+        let now = clock.now_unix_seconds();
+        let new_version = task.version + 1;
+        tx.execute(
+            "DELETE FROM task_leases WHERE task_id = ?1",
+            params![task_id],
+        )?;
+        tx.execute(
+            "UPDATE tasks
+             SET status = 'retrying', wait_reason = NULL, next_eligible_at = ?1,
+                 version = ?2, updated_at = ?3
+             WHERE task_id = ?4",
+            params![next_eligible_at, i64::from(new_version), now, task_id],
+        )?;
+        insert_event_tx(
+            &tx,
+            project_id,
+            task_id,
+            EventType::TaskStatusChanged,
+            json!({
+                "from": task.status.as_str(),
+                "to": "retrying",
+                "reason": "retry_delayed",
+                "next_eligible_at": next_eligible_at
+            }),
+            new_version,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        Ok(Task {
+            status: TaskStatus::Retrying,
+            version: new_version,
+            wait_reason: None,
+            next_eligible_at,
+            updated_at: now,
+            ..task
+        })
+    }
+
+    /// Persists `reconciling` with its wait reason so an uncertain effect can
+    /// never be claimed or retried automatically.
+    pub fn require_reconciliation(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        expected_version: u32,
+        reason: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Task, StorageError> {
+        validate_label("reconciliation_reason", reason)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = load_task(&tx, project_id, task_id)?;
+        check_version(&task, expected_version)?;
+        if task.status.is_terminal() {
+            return Err(invalid_transition(&task, "reconciling"));
+        }
+        let now = clock.now_unix_seconds();
+        let new_version = task.version + 1;
+        tx.execute(
+            "DELETE FROM task_leases WHERE task_id = ?1",
+            params![task_id],
+        )?;
+        tx.execute(
+            "UPDATE tasks
+             SET status = 'reconciling', wait_reason = ?1, next_eligible_at = NULL,
+                 version = ?2, updated_at = ?3
+             WHERE task_id = ?4",
+            params![reason, i64::from(new_version), now, task_id],
+        )?;
+        insert_event_tx(
+            &tx,
+            project_id,
+            task_id,
+            EventType::TaskStatusChanged,
+            json!({
+                "from": task.status.as_str(),
+                "to": "reconciling",
+                "reason": reason
+            }),
+            new_version,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        Ok(Task {
+            status: TaskStatus::Reconciling,
+            version: new_version,
+            wait_reason: Some(reason.to_string()),
+            next_eligible_at: None,
+            updated_at: now,
+            ..task
+        })
+    }
+
+    /// Fences completion or failure by the current lease owner and epoch.
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_task(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        expected_version: u32,
+        proof: LeaseProof<'_>,
+        outcome: FinishOutcome<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Task, StorageError> {
+        validate_owner(proof.owner)?;
+        if let FinishOutcome::Failed { reason } = &outcome {
+            validate_label("failure_reason", reason)?;
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = load_task(&tx, project_id, task_id)?;
+        check_version(&task, expected_version)?;
+        if !task.status.requires_lease() {
+            let to = match outcome {
+                FinishOutcome::Completed => "completed",
+                FinishOutcome::Failed { .. } => "failed",
+            };
+            return Err(invalid_transition(&task, to));
+        }
+        let lease = load_lease_tx(&tx, task_id)?.ok_or_else(|| StorageError::LeaseNotFound {
+            task_id: task_id.to_string(),
+        })?;
+        if lease.owner != proof.owner || lease.lease_epoch != proof.lease_epoch {
+            return Err(StorageError::StaleLease {
+                task_id: task_id.to_string(),
+            });
+        }
+        let now = clock.now_unix_seconds();
+        if now >= lease.expires_at {
+            return Err(StorageError::LeaseExpired {
+                task_id: task_id.to_string(),
+            });
+        }
+        let (new_status, reason) = match outcome {
+            FinishOutcome::Completed => (TaskStatus::Completed, "completed"),
+            FinishOutcome::Failed { reason } => (TaskStatus::Failed, reason),
+        };
+        let new_version = task.version + 1;
+        tx.execute(
+            "DELETE FROM task_leases WHERE task_id = ?1",
+            params![task_id],
+        )?;
+        tx.execute(
+            "UPDATE tasks
+             SET status = ?1, wait_reason = NULL, next_eligible_at = NULL,
+                 version = ?2, updated_at = ?3
+             WHERE task_id = ?4",
+            params![new_status.as_str(), i64::from(new_version), now, task_id],
+        )?;
+        tx.execute(
+            "UPDATE task_attempts SET ended_at = ?1
+             WHERE project_id = ?2 AND task_id = ?3 AND attempt_number = ?4
+               AND ended_at IS NULL",
+            params![now, project_id, task_id, i64::from(task.attempt)],
+        )?;
+        insert_event_tx(
+            &tx,
+            project_id,
+            task_id,
+            EventType::TaskStatusChanged,
+            json!({
+                "from": task.status.as_str(),
+                "to": new_status.as_str(),
+                "reason": reason,
+                "owner": proof.owner,
+                "lease_epoch": proof.lease_epoch
+            }),
+            new_version,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        Ok(Task {
+            status: new_status,
+            version: new_version,
+            wait_reason: None,
+            next_eligible_at: None,
+            updated_at: now,
+            ..task
+        })
+    }
+
+    pub fn mark_waiting(
+        &mut self,
+        request: &WaitRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Task, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = load_task(&tx, request.project_id, request.task_id)?;
+        check_version(&task, request.expected_version)?;
+        if task.status.is_terminal()
+            || matches!(
+                task.status,
+                TaskStatus::Draft
+                    | TaskStatus::Paused
+                    | TaskStatus::Stopped
+                    | TaskStatus::Reconciling
+            )
+        {
+            return Err(invalid_transition(&task, "waiting"));
+        }
+        let now = clock.now_unix_seconds();
+        let new_version = task.version + 1;
+        tx.execute(
+            "DELETE FROM task_leases WHERE task_id = ?1",
+            params![request.task_id],
+        )?;
+        tx.execute(
+            "UPDATE tasks
+             SET status = 'waiting', wait_reason = ?1, resume_policy = ?2,
+                 next_eligible_at = ?3, version = ?4, updated_at = ?5
+             WHERE task_id = ?6",
+            params![
+                request.reason.as_str(),
+                request.resume_policy.as_str(),
+                request.next_eligible_at,
+                i64::from(new_version),
+                now,
+                request.task_id
+            ],
+        )?;
+        insert_event_tx(
+            &tx,
+            request.project_id,
+            request.task_id,
+            EventType::TaskStatusChanged,
+            json!({
+                "from": task.status.as_str(),
+                "to": "waiting",
+                "reason": request.reason.as_str(),
+                "resume_policy": request.resume_policy.as_str()
+            }),
+            new_version,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        Ok(Task {
+            status: TaskStatus::Waiting,
+            version: new_version,
+            wait_reason: Some(request.reason.as_str().to_string()),
+            resume_policy: request.resume_policy,
+            next_eligible_at: request.next_eligible_at,
+            updated_at: now,
+            ..task
+        })
+    }
+
+    /// Persists a recovery block with a fixed reason so the task cannot be
+    /// claimed until an explicit resume or retry.
+    pub fn block_task(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        expected_version: u32,
+        reason: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Task, StorageError> {
+        validate_label("block_reason", reason)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = load_task(&tx, project_id, task_id)?;
+        check_version(&task, expected_version)?;
+        if task.status.is_terminal() {
+            return Err(invalid_transition(&task, "blocked"));
+        }
+        let now = clock.now_unix_seconds();
+        let new_version = task.version + 1;
+        tx.execute(
+            "DELETE FROM task_leases WHERE task_id = ?1",
+            params![task_id],
+        )?;
+        tx.execute(
+            "UPDATE tasks
+             SET status = 'blocked', wait_reason = ?1, next_eligible_at = NULL,
+                 version = ?2, updated_at = ?3
+             WHERE task_id = ?4",
+            params![reason, i64::from(new_version), now, task_id],
+        )?;
+        insert_event_tx(
+            &tx,
+            project_id,
+            task_id,
+            EventType::TaskStatusChanged,
+            json!({"from": task.status.as_str(), "to": "blocked", "reason": reason}),
+            new_version,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        Ok(Task {
+            status: TaskStatus::Blocked,
+            version: new_version,
+            wait_reason: Some(reason.to_string()),
+            next_eligible_at: None,
+            updated_at: now,
+            ..task
+        })
+    }
+
+    pub fn list_tasks(&self, project_id: &str) -> Result<Vec<Task>, StorageError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT task_id FROM tasks WHERE project_id = ?1 ORDER BY rowid ASC")?;
+        let ids: Vec<String> = stmt
+            .query_map(params![project_id], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut tasks = Vec::with_capacity(ids.len());
+        for task_id in ids {
+            tasks.push(load_task(&self.conn, project_id, &task_id)?);
+        }
+        Ok(tasks)
+    }
+
+    /// True when the task has any journal entry whose outcome is still
+    /// `uncertain`; such a task must never be claimed or auto-resumed.
+    pub fn has_uncertain_journal(
+        &self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<bool, StorageError> {
+        let _task = load_task(&self.conn, project_id, task_id)?;
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM journal
+                 WHERE project_id = ?1 AND task_id = ?2 AND state = 'uncertain'
+                 LIMIT 1",
+                params![project_id, task_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+}
+
+fn map_checkpoint_version(row: &rusqlite::Row<'_>) -> rusqlite::Result<CheckpointVersion> {
+    let state_json: String = row.get(4)?;
+    let state: Value = serde_json::from_str(&state_json).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(err))
+    })?;
+    Ok(CheckpointVersion {
+        project_id: row.get(0)?,
+        task_id: row.get(1)?,
+        version: row.get::<_, i64>(2)? as u32,
+        step: row.get(3)?,
+        state,
+        event_seq: row.get(5)?,
+        created_at: row.get(6)?,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn schedule_attempt_tx(
+    tx: &rusqlite::Transaction<'_>,
+    task: &Task,
+    new_attempt: u32,
+    mode: AttemptMode,
+    settings_json: &str,
+    reason: &str,
+    new_version: u32,
+    now: i64,
+    redactor: &dyn PayloadRedactor,
+) -> Result<(), StorageError> {
+    tx.execute(
+        "UPDATE task_attempts SET ended_at = ?1
+         WHERE project_id = ?2 AND task_id = ?3 AND ended_at IS NULL",
+        params![now, task.project_id, task.task_id],
+    )?;
+    tx.execute(
+        "INSERT INTO task_attempts
+            (attempt_id, project_id, task_id, attempt_number, mode,
+             settings_json, created_at, ended_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
+        params![
+            attempt_key(&task.task_id, new_attempt),
+            task.project_id,
+            task.task_id,
+            i64::from(new_attempt),
+            mode.as_str(),
+            settings_json,
+            now
+        ],
+    )?;
+    tx.execute(
+        "DELETE FROM task_leases WHERE task_id = ?1",
+        params![task.task_id],
+    )?;
+    tx.execute(
+        "UPDATE tasks
+         SET status = 'queued', wait_reason = NULL, next_eligible_at = NULL,
+             attempt = ?1, version = ?2, updated_at = ?3
+         WHERE task_id = ?4",
+        params![
+            i64::from(new_attempt),
+            i64::from(new_version),
+            now,
+            task.task_id
+        ],
+    )?;
+    insert_event_tx(
+        tx,
+        &task.project_id,
+        &task.task_id,
+        EventType::TaskStatusChanged,
+        json!({
+            "from": task.status.as_str(),
+            "to": "queued",
+            "reason": reason,
+            "attempt": new_attempt
+        }),
+        new_version,
+        now,
+        redactor,
+    )?;
+    Ok(())
+}

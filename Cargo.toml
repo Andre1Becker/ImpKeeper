@@ -6,6 +6,7 @@ members = [
     "crates/synapbench-security",
     "crates/synapbench-providers",
     "crates/synapbench-runtime",
+    "crates/synapbench-orchestrator",
     "crates/synapbench-cli",
     "crates/synapbench-fixture",
 ]

@@ -28,6 +28,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0003_provider_catalog",
         sql: include_str!("../../../migrations/0003_provider_catalog.sql"),
     },
+    Migration {
+        version: 4,
+        name: "0004_orchestrator",
+        sql: include_str!("../../../migrations/0004_orchestrator.sql"),
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

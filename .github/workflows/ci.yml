@@ -87,6 +87,13 @@ jobs:
           cargo run --locked -p synapbench-cli -- shell-fixture --scenario approval-approved
           cargo run --locked -p synapbench-cli -- shell-fixture --scenario timeout
           cargo run --locked -p synapbench-cli -- shell-fixture --scenario pool-bounded
+      - name: Reproduce WP05 orchestrator fixtures
+        run: |
+          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario queue-leases
+          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario restart-no-duplicate
+          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario controls-recovery
+          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario authority-blocks
+          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario journal-recovery
       - name: Default CI rejects live provider calls
         run: |
           unset SYNAPBENCH_ALLOW_LIVE_CALLS SYNAPBENCH_COST_CEILING_EUR

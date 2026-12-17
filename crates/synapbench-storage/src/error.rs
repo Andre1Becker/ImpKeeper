@@ -53,4 +53,26 @@ pub enum StorageError {
     FutureCursor { cursor_seq: i64, max_seq: i64 },
     #[error("fixture receiver error: {0}")]
     Receiver(String),
+    #[error("invalid task transition for {task_id}: {from} -> {to}")]
+    InvalidTaskTransition {
+        task_id: String,
+        from: String,
+        to: String,
+    },
+    #[error("task {task_id} has no active lease")]
+    LeaseNotFound { task_id: String },
+    #[error("lease for task {task_id} is held by another owner or epoch")]
+    StaleLease { task_id: String },
+    #[error("lease for task {task_id} expired")]
+    LeaseExpired { task_id: String },
+    #[error("task {task_id} has no checkpoint")]
+    MissingCheckpoint { task_id: String },
+    #[error("restart settings are unchanged for task {task_id}")]
+    SettingsUnchanged { task_id: String },
+    #[error("task {task_id} still has an active lease")]
+    LeaseActive { task_id: String },
+    #[error("invalid stored value: {0}")]
+    InvalidStoredValue(String),
+    #[error("invalid orchestrator input: {0}")]
+    InvalidInput(String),
 }

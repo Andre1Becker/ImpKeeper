@@ -7,10 +7,11 @@ use synapbench_core::clock::FixedClock;
 use synapbench_core::event::{EventEnvelope, EventType, NewEvent};
 use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::redaction::{PayloadRedactor, RedactionError, Redactor};
-use synapbench_core::task::TaskStatus;
+use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use synapbench_storage::{
-    Database, EffectReceiver, JournalState, NewEffect, ReadBackMode, RecoveryOutcome,
-    ReplayOutcome, SqliteEffectReceiver, StorageError, Transition, migrations,
+    Database, EffectReceiver, FinishOutcome, JournalState, LeaseProof, NewEffect, ReadBackMode,
+    RecoveryOutcome, ReplayOutcome, SqliteEffectReceiver, StorageError, Transition, WaitRequest,
+    migrations,
 };
 
 const NOW: i64 = 1_767_225_600;
@@ -53,11 +54,12 @@ fn migrations_are_idempotent_and_fts5_is_project_scoped() {
     let clock = FixedClock::new(NOW);
     let mut db = Database::open(&path).expect("open");
     let applied = db.migrate(&clock).expect("migrate");
-    assert_eq!(applied.len(), 3);
+    assert_eq!(applied.len(), 4);
     assert_eq!(applied[0].name, "0001_foundation");
     assert_eq!(applied[1].name, "0002_security");
     assert_eq!(applied[2].name, "0003_provider_catalog");
-    assert_eq!(db.schema_version().expect("version"), 3);
+    assert_eq!(applied[3].name, "0004_orchestrator");
+    assert_eq!(db.schema_version().expect("version"), 4);
     assert!(db.migrate(&clock).expect("re-migrate").is_empty());
 
     let redactor = Redactor::empty();
@@ -581,4 +583,558 @@ fn not_applied_effect_retries_only_under_same_key() {
     );
     assert_eq!(receiver.dispatch_calls(), 1);
     assert_eq!(receiver.applied_count("idem-1").expect("count"), 1);
+}
+
+#[test]
+fn migration_0004_backfills_initial_attempts_for_legacy_tasks() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("legacy.sqlite");
+    let conn = rusqlite::Connection::open(&path).expect("raw sqlite");
+    conn.execute_batch(
+        "CREATE TABLE schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            applied_at INTEGER NOT NULL
+        );",
+    )
+    .expect("schema table");
+    conn.execute_batch(include_str!("../../../migrations/0001_foundation.sql"))
+        .expect("v1");
+    conn.execute_batch(include_str!("../../../migrations/0002_security.sql"))
+        .expect("v2");
+    conn.execute_batch(include_str!(
+        "../../../migrations/0003_provider_catalog.sql"
+    ))
+    .expect("v3");
+    conn.execute_batch(
+        "INSERT INTO schema_migrations (version, name, applied_at)
+         VALUES (1, '0001_foundation', 0), (2, '0002_security', 0),
+                (3, '0003_provider_catalog', 0);",
+    )
+    .expect("versions");
+    conn.execute(
+        "INSERT INTO tasks
+            (task_id, project_id, status, step, version, wait_reason, updated_at)
+         VALUES ('legacy-task', 'project-a', 'queued', 0, 1, NULL, ?1)",
+        [NOW],
+    )
+    .expect("legacy task");
+    conn.execute(
+        "INSERT INTO tasks
+            (task_id, project_id, status, step, version, wait_reason, updated_at)
+         VALUES ('legacy-done', 'project-a', 'completed', 0, 1, NULL, ?1)",
+        [NOW],
+    )
+    .expect("legacy terminal task");
+    drop(conn);
+
+    let clock = FixedClock::new(NOW);
+    let mut random = DeterministicRandom::new(42);
+    let redactor = Redactor::empty();
+    let mut db = Database::open_migrated(&path, &clock, &mut random).expect("upgrade");
+    let attempts = db
+        .list_attempts("project-a", "legacy-task")
+        .expect("attempts");
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].attempt_number, 1);
+    assert_eq!(attempts[0].mode.as_str(), "initial");
+    assert_eq!(attempts[0].settings, json!({}));
+    assert!(attempts[0].ended_at.is_none());
+    let done_attempts = db
+        .list_attempts("project-a", "legacy-done")
+        .expect("done attempts");
+    assert_eq!(done_attempts.len(), 1);
+    assert!(done_attempts[0].ended_at.is_some());
+    let claimed = db
+        .claim_next_task("project-a", "worker-1", 30, &clock, &redactor)
+        .expect("claim")
+        .expect("legacy claim");
+    assert_eq!(claimed.task.task_id, "legacy-task");
+    assert_eq!(claimed.task.attempt, 1);
+}
+
+fn lease_proof<'a>(owner: &'a str, epoch: u32) -> LeaseProof<'a> {
+    LeaseProof {
+        owner,
+        lease_epoch: epoch,
+    }
+}
+
+#[test]
+fn lease_fencing_and_finish_labels_fail_closed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut db, clock, _) = open_db(&dir);
+    let redactor = Redactor::empty();
+    db.create_task("project-a", "task-1", &clock, &redactor)
+        .expect("create");
+    db.transition_task(
+        &Transition {
+            project_id: "project-a",
+            task_id: "task-1",
+            expected_version: 1,
+            new_status: TaskStatus::Running,
+            wait_reason: None,
+            step: None,
+            events: vec![NewEvent::new(
+                EventType::TaskStatusChanged,
+                json!({"from": "queued", "to": "running"}),
+            )],
+        },
+        &clock,
+        &redactor,
+    )
+    .expect("manual running");
+
+    assert!(matches!(
+        db.heartbeat_lease(
+            "project-a",
+            "task-1",
+            lease_proof("worker-1", 1),
+            30,
+            &clock
+        ),
+        Err(StorageError::LeaseNotFound { .. })
+    ));
+    let reclaimed = db
+        .reclaim_stale_lease("project-a", "task-1", &clock, &redactor)
+        .expect("missing lease reclaim");
+    assert_eq!(reclaimed.status, TaskStatus::Queued);
+
+    let claimed = db
+        .claim_next_task("project-a", "worker-1", 30, &clock, &redactor)
+        .expect("claim")
+        .expect("claimed");
+    assert_eq!(claimed.lease.lease_epoch, 1);
+    assert!(matches!(
+        db.reclaim_stale_lease("project-a", "task-1", &clock, &redactor),
+        Err(StorageError::LeaseActive { .. })
+    ));
+    assert!(matches!(
+        db.heartbeat_lease(
+            "project-a",
+            "task-1",
+            lease_proof("worker-x", 1),
+            30,
+            &clock
+        ),
+        Err(StorageError::StaleLease { .. })
+    ));
+    assert!(matches!(
+        db.heartbeat_lease(
+            "project-a",
+            "task-1",
+            lease_proof("worker-1", 2),
+            30,
+            &clock
+        ),
+        Err(StorageError::StaleLease { .. })
+    ));
+    assert!(matches!(
+        db.finish_task(
+            "project-a",
+            "task-1",
+            claimed.task.version,
+            lease_proof("worker-x", 1),
+            FinishOutcome::Failed {
+                reason: "Bad Reason"
+            },
+            &clock,
+            &redactor
+        ),
+        Err(StorageError::InvalidInput(label)) if label == "failure_reason"
+    ));
+    assert!(matches!(
+        db.finish_task(
+            "project-a",
+            "task-1",
+            claimed.task.version,
+            lease_proof("worker-x", 1),
+            FinishOutcome::Completed,
+            &clock,
+            &redactor
+        ),
+        Err(StorageError::StaleLease { .. })
+    ));
+    assert!(matches!(
+        db.finish_task(
+            "project-a",
+            "task-1",
+            claimed.task.version,
+            lease_proof("worker-1", 2),
+            FinishOutcome::Completed,
+            &clock,
+            &redactor
+        ),
+        Err(StorageError::StaleLease { .. })
+    ));
+    clock.advance(30);
+    assert!(matches!(
+        db.heartbeat_lease(
+            "project-a",
+            "task-1",
+            lease_proof("worker-1", 1),
+            30,
+            &clock
+        ),
+        Err(StorageError::LeaseExpired { .. })
+    ));
+    assert!(matches!(
+        db.finish_task(
+            "project-a",
+            "task-1",
+            claimed.task.version,
+            lease_proof("worker-1", 1),
+            FinishOutcome::Completed,
+            &clock,
+            &redactor
+        ),
+        Err(StorageError::LeaseExpired { .. })
+    ));
+
+    db.create_task("project-a", "task-2", &clock, &redactor)
+        .expect("create task-2");
+    let claimed = db
+        .claim_next_task("project-a", "worker-2", 30, &clock, &redactor)
+        .expect("claim task-2")
+        .expect("claimed task-2");
+    let failed = db
+        .finish_task(
+            "project-a",
+            "task-2",
+            claimed.task.version,
+            lease_proof("worker-2", 1),
+            FinishOutcome::Failed {
+                reason: "fixture_failure",
+            },
+            &clock,
+            &redactor,
+        )
+        .expect("failed finish");
+    assert_eq!(failed.status, TaskStatus::Failed);
+    let attempts = db.list_attempts("project-a", "task-2").expect("attempts");
+    assert_eq!(attempts.len(), 1);
+    assert!(attempts[0].ended_at.is_some());
+    let failed_events = match db
+        .replay("project-a", "task-2", None)
+        .expect("replay task-2")
+    {
+        ReplayOutcome::Events(page) => page.events,
+        ReplayOutcome::ResyncRequired { .. } => panic!("unexpected resync"),
+    };
+    let last = failed_events.last().expect("failed event");
+    assert_eq!(last.payload["reason"], "fixture_failure");
+    assert_eq!(last.state_version, failed.version);
+    assert!(matches!(
+        db.finish_task(
+            "project-a",
+            "task-2",
+            failed.version,
+            lease_proof("worker-2", 1),
+            FinishOutcome::Completed,
+            &clock,
+            &redactor
+        ),
+        Err(StorageError::InvalidTaskTransition { .. })
+    ));
+}
+
+#[test]
+fn claim_skips_controls_and_resume_requires_checkpoint() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut db, clock, _) = open_db(&dir);
+    let redactor = Redactor::empty();
+    for task in ["p", "s", "c", "w", "b"] {
+        db.create_task("project-a", task, &clock, &redactor)
+            .expect("create");
+    }
+    db.pause_task("project-a", "p", 1, &clock, &redactor)
+        .expect("pause");
+    db.stop_task("project-a", "s", 1, &clock, &redactor)
+        .expect("stop");
+    db.cancel_task("project-a", "c", 1, &clock, &redactor)
+        .expect("cancel");
+    db.mark_waiting(
+        &WaitRequest {
+            project_id: "project-a",
+            task_id: "w",
+            expected_version: 1,
+            reason: WaitReason::Input,
+            resume_policy: ResumePolicy::Manual,
+            next_eligible_at: None,
+        },
+        &clock,
+        &redactor,
+    )
+    .expect("wait");
+    db.block_task("project-a", "b", 1, "grant_revoked", &clock, &redactor)
+        .expect("block");
+    assert!(
+        db.claim_next_task("project-a", "worker-1", 30, &clock, &redactor)
+            .expect("claim")
+            .is_none()
+    );
+
+    // Resume requires retained state; once present it clears blocked/waiting.
+    assert!(matches!(
+        db.resume_task("project-a", "b", 2, &clock, &redactor),
+        Err(StorageError::MissingCheckpoint { .. })
+    ));
+    db.save_checkpoint(
+        "project-a",
+        "b",
+        1,
+        &json!({"goal": "resume blocked"}),
+        &clock,
+        &redactor,
+    )
+    .expect("checkpoint blocked");
+    let resumed = db
+        .resume_task("project-a", "b", 3, &clock, &redactor)
+        .expect("resume blocked");
+    assert_eq!(resumed.status, TaskStatus::Queued);
+    db.save_checkpoint(
+        "project-a",
+        "w",
+        1,
+        &json!({"goal": "resume waiting"}),
+        &clock,
+        &redactor,
+    )
+    .expect("checkpoint waiting");
+    let resumed = db
+        .resume_task("project-a", "w", 3, &clock, &redactor)
+        .expect("resume waiting");
+    assert_eq!(resumed.status, TaskStatus::Queued);
+    assert_eq!(resumed.wait_reason, None);
+
+    // Claiming a lease is released when a task is blocked.
+    let claim = db
+        .claim_next_task("project-a", "worker-1", 30, &clock, &redactor)
+        .expect("claim")
+        .expect("first queued");
+    assert_eq!(claim.task.task_id, "w");
+    let version = claim.task.version;
+    db.block_task(
+        "project-a",
+        "w",
+        version,
+        "approval_expired",
+        &clock,
+        &redactor,
+    )
+    .expect("block leased");
+    assert!(
+        db.get_lease("project-a", "w")
+            .expect("lease lookup")
+            .is_none()
+    );
+}
+
+#[test]
+fn checkpoint_controls_are_atomic_and_retry_later_enforces_preconditions() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut db, clock, _) = open_db(&dir);
+    let redactor = Redactor::empty();
+
+    db.create_task("project-a", "pc", &clock, &redactor)
+        .expect("create pc");
+    let (checkpoint, paused) = db
+        .pause_task_with_checkpoint(
+            "project-a",
+            "pc",
+            1,
+            4,
+            &json!({"goal": "paused atomically"}),
+            &clock,
+            &redactor,
+        )
+        .expect("pause with checkpoint");
+    assert_eq!(checkpoint.version, 1);
+    assert_eq!(checkpoint.step, 4);
+    assert_eq!(paused.status, TaskStatus::Paused);
+    assert_eq!(paused.step, 4);
+    assert_eq!(paused.version, 3);
+    let persisted = db.get_task("project-a", "pc").expect("persisted pc");
+    assert_eq!(persisted.step, 4);
+    assert_eq!(persisted.version, 3);
+    assert!(matches!(
+        db.pause_task_with_checkpoint(
+            "project-a",
+            "pc",
+            1,
+            5,
+            &json!({"goal": "stale"}),
+            &clock,
+            &redactor
+        ),
+        Err(StorageError::VersionConflict { .. })
+    ));
+    assert_eq!(
+        db.list_checkpoint_history("project-a", "pc")
+            .expect("history")
+            .len(),
+        1
+    );
+
+    db.create_task("project-a", "sc", &clock, &redactor)
+        .expect("create sc");
+    let (checkpoint, stopped) = db
+        .stop_task_with_checkpoint(
+            "project-a",
+            "sc",
+            1,
+            2,
+            &json!({"goal": "stopped atomically"}),
+            &clock,
+            &redactor,
+        )
+        .expect("stop with checkpoint");
+    assert_eq!(checkpoint.version, 1);
+    assert_eq!(checkpoint.step, 2);
+    assert_eq!(stopped.status, TaskStatus::Stopped);
+    assert_eq!(stopped.step, 2);
+    assert_eq!(stopped.version, 3);
+    assert_eq!(
+        db.get_task("project-a", "sc").expect("persisted sc").step,
+        2
+    );
+
+    // A redactor failure mid-transaction rolls back checkpoint, event and
+    // status together.
+    db.create_task("project-a", "rb", &clock, &redactor)
+        .expect("create rb");
+    let events_before = match db.replay("project-a", "rb", None).expect("replay rb") {
+        ReplayOutcome::Events(page) => page.events.len(),
+        ReplayOutcome::ResyncRequired { .. } => panic!("unexpected resync"),
+    };
+    assert!(matches!(
+        db.pause_task_with_checkpoint(
+            "project-a",
+            "rb",
+            1,
+            1,
+            &json!({"goal": "rolled back"}),
+            &clock,
+            &FailingRedactor
+        ),
+        Err(StorageError::Redaction(_))
+    ));
+    let rolled_back = db.get_task("project-a", "rb").expect("persisted rb");
+    assert_eq!(rolled_back.status, TaskStatus::Queued);
+    assert_eq!(rolled_back.step, 0);
+    assert_eq!(rolled_back.version, 1);
+    assert!(
+        db.list_checkpoint_history("project-a", "rb")
+            .expect("history rb")
+            .is_empty()
+    );
+    let events_after = match db.replay("project-a", "rb", None).expect("replay rb") {
+        ReplayOutcome::Events(page) => page.events.len(),
+        ReplayOutcome::ResyncRequired { .. } => panic!("unexpected resync"),
+    };
+    assert_eq!(events_after, events_before);
+    db.cancel_task("project-a", "rb", rolled_back.version, &clock, &redactor)
+        .expect("cancel queued rb");
+
+    // retry_later enforces version/status and releases any lease.
+    db.create_task("project-a", "rl", &clock, &redactor)
+        .expect("create rl");
+    let claimed = db
+        .claim_next_task("project-a", "worker-1", 30, &clock, &redactor)
+        .expect("claim rl")
+        .expect("claimed rl");
+    assert_eq!(claimed.task.task_id, "rl");
+    assert!(matches!(
+        db.retry_later("project-a", "rl", 1, Some(NOW + 50), &clock, &redactor),
+        Err(StorageError::VersionConflict { .. })
+    ));
+    let retrying = db
+        .retry_later(
+            "project-a",
+            "rl",
+            claimed.task.version,
+            Some(NOW + 50),
+            &clock,
+            &redactor,
+        )
+        .expect("retry later");
+    assert_eq!(retrying.status, TaskStatus::Retrying);
+    assert_eq!(retrying.next_eligible_at, Some(NOW + 50));
+    assert!(
+        db.get_lease("project-a", "rl")
+            .expect("lease lookup")
+            .is_none()
+    );
+    db.create_task("project-a", "rl2", &clock, &redactor)
+        .expect("create rl2");
+    let paused2 = db
+        .pause_task("project-a", "rl2", 1, &clock, &redactor)
+        .expect("pause rl2");
+    assert!(matches!(
+        db.retry_later(
+            "project-a",
+            "rl2",
+            paused2.version,
+            Some(NOW),
+            &clock,
+            &redactor
+        ),
+        Err(StorageError::InvalidTaskTransition { .. })
+    ));
+}
+
+#[test]
+fn claim_skips_tasks_with_uncertain_journal_entries() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut db, clock, _) = open_db(&dir);
+    let redactor = Redactor::empty();
+    db.create_task("project-a", "task-1", &clock, &redactor)
+        .expect("create");
+    let payload = json!({"action": "uncertain"});
+    db.prepare_effect(
+        &NewEffect {
+            project_id: "project-a",
+            task_id: "task-1",
+            idem_key: "idem-1",
+            effect_id: "effect-1",
+            payload: &payload,
+        },
+        &clock,
+        &redactor,
+    )
+    .expect("prepare");
+    db.mark_dispatched("idem-1", &clock, &redactor)
+        .expect("dispatched");
+    db.mark_effect_uncertain("idem-1", "read_back_unavailable", &clock, &redactor)
+        .expect("uncertain");
+    let reconciling = db.get_task("project-a", "task-1").expect("task");
+    assert_eq!(reconciling.status, TaskStatus::Reconciling);
+    // Even if a stored status were forced back to claimable, the uncertain
+    // journal entry keeps the task out of the queue.
+    db.transition_task(
+        &Transition {
+            project_id: "project-a",
+            task_id: "task-1",
+            expected_version: reconciling.version,
+            new_status: TaskStatus::Queued,
+            wait_reason: None,
+            step: None,
+            events: vec![NewEvent::new(
+                EventType::TaskStatusChanged,
+                json!({"from": "reconciling", "to": "queued"}),
+            )],
+        },
+        &clock,
+        &redactor,
+    )
+    .expect("force queued");
+    assert!(
+        db.has_uncertain_journal("project-a", "task-1")
+            .expect("uncertain lookup")
+    );
+    assert!(
+        db.claim_next_task("project-a", "worker-1", 30, &clock, &redactor)
+            .expect("claim")
+            .is_none()
+    );
 }

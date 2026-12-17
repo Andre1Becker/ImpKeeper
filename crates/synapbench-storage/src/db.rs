@@ -11,13 +11,25 @@ use synapbench_core::cursor::{decode_cursor, encode_cursor, verify_binding};
 use synapbench_core::event::{EventEnvelope, EventType, NewEvent};
 use synapbench_core::ids::RandomSource;
 use synapbench_core::redaction::PayloadRedactor;
-use synapbench_core::task::TaskStatus;
+use synapbench_core::task::{ResumePolicy, TaskStatus};
 
 use crate::error::StorageError;
 use crate::migrations::{self, AppliedMigration};
 use crate::receiver::{EffectReceiver, ReadBack};
 
-type TaskRow = (String, String, String, i64, i64, Option<String>, i64);
+type TaskRow = (
+    String,
+    String,
+    String,
+    i64,
+    i64,
+    Option<String>,
+    i64,
+    String,
+    Option<i64>,
+    i64,
+    i64,
+);
 type JournalRow = (
     String,
     String,
@@ -43,7 +55,7 @@ pub struct NewEffect<'a> {
 /// versioned migrations explicitly; `open_migrated` does both and loads or
 /// creates the cursor-signing key.
 pub struct Database {
-    conn: Connection,
+    pub(crate) conn: Connection,
     cursor_secret: Option<Vec<u8>>,
 }
 
@@ -56,6 +68,10 @@ pub struct Task {
     pub version: u32,
     pub wait_reason: Option<String>,
     pub updated_at: i64,
+    pub resume_policy: ResumePolicy,
+    pub next_eligible_at: Option<i64>,
+    pub attempt: u32,
+    pub lease_epoch: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,6 +256,13 @@ impl Database {
              VALUES (?1, ?2, ?3, 0, 1, NULL, ?4)",
             params![task_id, project_id, TaskStatus::Queued.as_str(), now],
         )?;
+        tx.execute(
+            "INSERT INTO task_attempts
+                (attempt_id, project_id, task_id, attempt_number, mode,
+                 settings_json, created_at, ended_at)
+             VALUES (?1, ?2, ?3, 1, 'initial', '{}', ?4, NULL)",
+            params![attempt_key(task_id, 1), project_id, task_id, now],
+        )?;
         let payload = json!({"project_id": project_id, "task_id": task_id});
         let event = insert_event_tx(
             &tx,
@@ -322,47 +345,10 @@ impl Database {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = load_task(&tx, project_id, task_id)?;
-        let new_version = task.version + 1;
-        let now = clock.now_unix_seconds();
-        let redacted_state = redactor.redact(state)?;
-        let state_json = serde_json::to_string(&redacted_state)?;
-        tx.execute(
-            "UPDATE tasks
-             SET step = ?1, version = ?2, updated_at = ?3
-             WHERE task_id = ?4",
-            params![step, i64::from(new_version), now, task_id],
-        )?;
-        let event = insert_event_tx(
-            &tx,
-            project_id,
-            task_id,
-            EventType::CheckpointSaved,
-            json!({"step": step}),
-            new_version,
-            now,
-            redactor,
-        )?;
-        tx.execute(
-            "INSERT INTO checkpoints
-                (task_id, project_id, step, state_json, event_seq, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(task_id) DO UPDATE SET
-                project_id = excluded.project_id,
-                step = excluded.step,
-                state_json = excluded.state_json,
-                event_seq = excluded.event_seq,
-                updated_at = excluded.updated_at",
-            params![task_id, project_id, step, state_json, event.seq, now],
+        let (checkpoint, event, _version) = save_checkpoint_tx(
+            &tx, project_id, task_id, &task, step, state, clock, redactor,
         )?;
         tx.commit()?;
-        let checkpoint = Checkpoint {
-            task_id: task_id.to_string(),
-            project_id: project_id.to_string(),
-            step,
-            state: redacted_state,
-            event_seq: event.seq,
-            updated_at: now,
-        };
         Ok((checkpoint, event))
     }
 
@@ -932,10 +918,15 @@ fn invalid_transition(entry: &JournalEntry, to: &str) -> StorageError {
     }
 }
 
-fn load_task(conn: &Connection, project_id: &str, task_id: &str) -> Result<Task, StorageError> {
+pub(crate) fn load_task(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+) -> Result<Task, StorageError> {
     let row: Option<TaskRow> = conn
         .query_row(
-            "SELECT task_id, project_id, status, step, version, wait_reason, updated_at
+            "SELECT task_id, project_id, status, step, version, wait_reason, updated_at,
+                    resume_policy, next_eligible_at, attempt, lease_epoch
              FROM tasks WHERE task_id = ?1",
             params![task_id],
             |row| {
@@ -947,11 +938,28 @@ fn load_task(conn: &Connection, project_id: &str, task_id: &str) -> Result<Task,
                     row.get(4)?,
                     row.get(5)?,
                     row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                    row.get(10)?,
                 ))
             },
         )
         .optional()?;
-    let Some((task_id, found_project, status, step, version, wait_reason, updated_at)) = row else {
+    let Some((
+        task_id,
+        found_project,
+        status,
+        step,
+        version,
+        wait_reason,
+        updated_at,
+        resume_policy,
+        next_eligible_at,
+        attempt,
+        lease_epoch,
+    )) = row
+    else {
         return Err(StorageError::TaskNotFound {
             task_id: task_id.to_string(),
         });
@@ -965,6 +973,8 @@ fn load_task(conn: &Connection, project_id: &str, task_id: &str) -> Result<Task,
     }
     let status =
         TaskStatus::from_str(&status).map_err(|err| StorageError::UnknownTaskStatus(err.0))?;
+    let resume_policy = ResumePolicy::from_str(&resume_policy)
+        .map_err(|err| StorageError::InvalidStoredValue(err.to_string()))?;
     Ok(Task {
         task_id,
         project_id: found_project,
@@ -974,7 +984,96 @@ fn load_task(conn: &Connection, project_id: &str, task_id: &str) -> Result<Task,
             .map_err(|_| StorageError::UnknownTaskStatus(format!("invalid version {version}")))?,
         wait_reason,
         updated_at,
+        resume_policy,
+        next_eligible_at,
+        attempt: u32::try_from(attempt)
+            .map_err(|_| StorageError::UnknownTaskStatus(format!("invalid attempt {attempt}")))?,
+        lease_epoch: u32::try_from(lease_epoch).map_err(|_| {
+            StorageError::UnknownTaskStatus(format!("invalid lease epoch {lease_epoch}"))
+        })?,
     })
+}
+
+pub(crate) fn attempt_key(task_id: &str, attempt: u32) -> String {
+    format!("{task_id}-a{attempt}")
+}
+
+/// Writes a redacted checkpoint, bumps the task version, appends the
+/// `checkpoint_saved` event and records the versioned history row inside the
+/// caller's transaction. Returns the checkpoint, its event and its history
+/// version.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn save_checkpoint_tx(
+    tx: &Transaction<'_>,
+    project_id: &str,
+    task_id: &str,
+    task: &Task,
+    step: i64,
+    state: &Value,
+    clock: &dyn Clock,
+    redactor: &dyn PayloadRedactor,
+) -> Result<(Checkpoint, EventEnvelope, i64), StorageError> {
+    let new_version = task.version + 1;
+    let now = clock.now_unix_seconds();
+    let redacted_state = redactor.redact(state)?;
+    let state_json = serde_json::to_string(&redacted_state)?;
+    let checkpoint_version: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(version), 0) + 1
+         FROM checkpoint_history WHERE task_id = ?1",
+        params![task_id],
+        |row| row.get(0),
+    )?;
+    tx.execute(
+        "UPDATE tasks
+         SET step = ?1, version = ?2, updated_at = ?3
+         WHERE task_id = ?4",
+        params![step, i64::from(new_version), now, task_id],
+    )?;
+    let event = insert_event_tx(
+        tx,
+        project_id,
+        task_id,
+        EventType::CheckpointSaved,
+        json!({"step": step, "checkpoint_version": checkpoint_version}),
+        new_version,
+        now,
+        redactor,
+    )?;
+    tx.execute(
+        "INSERT INTO checkpoints
+            (task_id, project_id, step, state_json, event_seq, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(task_id) DO UPDATE SET
+            project_id = excluded.project_id,
+            step = excluded.step,
+            state_json = excluded.state_json,
+            event_seq = excluded.event_seq,
+            updated_at = excluded.updated_at",
+        params![task_id, project_id, step, state_json, event.seq, now],
+    )?;
+    tx.execute(
+        "INSERT INTO checkpoint_history
+            (project_id, task_id, version, step, state_json, event_seq, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            project_id,
+            task_id,
+            checkpoint_version,
+            step,
+            state_json,
+            event.seq,
+            now
+        ],
+    )?;
+    let checkpoint = Checkpoint {
+        task_id: task_id.to_string(),
+        project_id: project_id.to_string(),
+        step,
+        state: redacted_state,
+        event_seq: event.seq,
+        updated_at: now,
+    };
+    Ok((checkpoint, event, checkpoint_version))
 }
 
 fn load_journal(conn: &Connection, idem_key: &str) -> Result<Option<JournalEntry>, StorageError> {
@@ -1061,7 +1160,7 @@ fn map_journal_tuple(tuple: JournalRow) -> Result<JournalEntry, StorageError> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn insert_event_tx(
+pub(crate) fn insert_event_tx(
     tx: &Transaction<'_>,
     project_id: &str,
     task_id: &str,

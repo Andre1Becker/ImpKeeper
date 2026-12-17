@@ -14,6 +14,7 @@ mod browser_fixture;
 mod dry_run;
 mod handoff_fixture;
 mod mcp_fixture;
+mod orchestrator_fixture;
 mod pool_fixture;
 mod provider_fixture;
 mod runtime_fixture;
@@ -100,6 +101,15 @@ enum Command {
     ShellFixture {
         #[arg(long, value_enum, default_value = "allowed-command")]
         scenario: shell_fixture::Scenario,
+    },
+    /// Run the offline WP05 orchestrator fixture.
+    OrchestratorFixture {
+        #[arg(long, value_enum, default_value = "queue-leases")]
+        scenario: orchestrator_fixture::Scenario,
+        #[arg(long)]
+        db: Option<PathBuf>,
+        #[arg(long)]
+        receiver_db: Option<PathBuf>,
     },
     /// Fail when any canary value appears under a directory.
     ScanCanaries {
@@ -211,6 +221,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::ShellFixture { scenario } => {
             println!("{}", shell_fixture::run(scenario)?);
+        }
+        Command::OrchestratorFixture {
+            scenario,
+            db,
+            receiver_db,
+        } => {
+            let result = orchestrator_fixture::run(scenario, db, receiver_db)?;
+            println!("{}", serde_json::to_string(&result)?);
         }
         Command::ScanCanaries { dir, canary } => {
             let scanner = SecretScanner::new([canary])?;

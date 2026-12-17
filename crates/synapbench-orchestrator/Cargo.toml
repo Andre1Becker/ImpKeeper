@@ -1,0 +1,17 @@
+[package]
+name = "synapbench-orchestrator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+synapbench-core = { path = "../synapbench-core", version = "0.1.0" }
+synapbench-storage = { path = "../synapbench-storage", version = "0.1.0" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+rusqlite.workspace = true

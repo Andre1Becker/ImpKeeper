@@ -1,9 +1,10 @@
-//! SQLite storage, migrations, atomic state/event persistence, replay cursors
-//! and journal-based recovery for the SynapBench foundation.
+//! SQLite storage, migrations, atomic state/event persistence, replay cursors,
+//! journal-based recovery and the WP05 orchestrator persistence boundary.
 
 pub mod db;
 pub mod error;
 pub mod migrations;
+pub mod orchestrator;
 pub mod receiver;
 
 pub use db::{
@@ -12,4 +13,8 @@ pub use db::{
 };
 pub use error::StorageError;
 pub use migrations::{AppliedMigration, MIGRATIONS};
-pub use receiver::{EffectReceiver, ReadBack, ReadBackMode, SqliteEffectReceiver};
+pub use orchestrator::{
+    AttemptMode, CheckpointVersion, ClaimedTask, FinishOutcome, LeaseProof, TaskAttempt, TaskLease,
+    WaitRequest,
+};
+pub use receiver::{EffectReceiver, ReadBack, ReadBackMode, ReceiverError, SqliteEffectReceiver};
