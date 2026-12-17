@@ -1,6 +1,7 @@
 //! Bounded, read-only report runs over WP03 normalized provider events.
 //! No transport, filesystem path selection or credential access is granted here.
 
+pub mod dryrun;
 pub mod mcp;
 
 use std::ffi::OsString;
@@ -169,7 +170,7 @@ enum ToolRun {
     TimedOut,
 }
 
-fn deadline_expired(deadline: Option<i64>, clock: Option<&dyn Clock>) -> bool {
+pub(crate) fn deadline_expired(deadline: Option<i64>, clock: Option<&dyn Clock>) -> bool {
     match (deadline, clock) {
         (Some(deadline), Some(clock)) => clock.now_unix_seconds() >= deadline,
         (Some(_), None) => true, // fail closed when a deadline has no trusted clock
@@ -419,7 +420,47 @@ fn execute_process(
     (state, true, stopped)
 }
 
-fn policy_denial_reason(reason: &str) -> &'static str {
+/// Outcome of a supervised process worker run exposed to generic tool slices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerOutcome {
+    Ready,
+    Unavailable,
+    Cancelled,
+    TimedOut,
+}
+
+pub struct WorkerProcessRun {
+    pub outcome: WorkerOutcome,
+    pub bytes: Option<Vec<u8>>,
+    pub worker_started: bool,
+    pub worker_stopped: bool,
+}
+
+/// Run a `ProcessSpec` worker with the same handshake, payload bound, deadline
+/// and kill/reap supervision as the report fixture. The payload stays capped at
+/// `MAX_REPORT_BYTES`.
+pub fn run_process_worker(
+    deadline: Option<i64>,
+    clock: Option<&dyn Clock>,
+    cancelled: &impl Fn() -> bool,
+    spec: ProcessSpec,
+) -> WorkerProcessRun {
+    let (run, started, stopped) = execute_process(deadline, clock, cancelled, spec);
+    let (outcome, bytes) = match run {
+        ToolRun::Ready(bytes) => (WorkerOutcome::Ready, Some(bytes)),
+        ToolRun::Unavailable => (WorkerOutcome::Unavailable, None),
+        ToolRun::Cancelled => (WorkerOutcome::Cancelled, None),
+        ToolRun::TimedOut => (WorkerOutcome::TimedOut, None),
+    };
+    WorkerProcessRun {
+        outcome,
+        bytes,
+        worker_started: started,
+        worker_stopped: stopped,
+    }
+}
+
+pub(crate) fn policy_denial_reason(reason: &str) -> &'static str {
     match reason {
         "cross_project_denied" => "cross_project",
         "isolation_unavailable" => "isolation_unavailable",

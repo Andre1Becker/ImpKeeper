@@ -18,6 +18,10 @@ path = "src/bin/report_worker.rs"
 name = "synapbench-mcp-fixture-server"
 path = "src/bin/mcp_fixture_server.rs"
 
+[[bin]]
+name = "synapbench-dryrun-worker"
+path = "src/bin/dryrun_worker.rs"
+
 [dependencies]
 synapbench-core = { path = "../synapbench-core", version = "0.1.0" }
 synapbench-storage = { path = "../synapbench-storage", version = "0.1.0" }

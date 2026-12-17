@@ -10,6 +10,7 @@ use synapbench_security::audit::AuditLog;
 use synapbench_security::scanner::SecretScanner;
 use synapbench_storage::{Database, ReplayOutcome};
 
+mod dry_run;
 mod mcp_fixture;
 mod provider_fixture;
 mod runtime_fixture;
@@ -70,6 +71,11 @@ enum Command {
     McpFixture {
         #[arg(long, value_enum, default_value = "stdio-discover")]
         scenario: mcp_fixture::Scenario,
+    },
+    /// Run the offline WP04 coding or smart-home dry-run fixture.
+    DryRun {
+        #[arg(long, value_enum, default_value = "coding-dry-run")]
+        scenario: dry_run::Scenario,
     },
     /// Fail when any canary value appears under a directory.
     ScanCanaries {
@@ -166,6 +172,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::McpFixture { scenario } => {
             println!("{}", mcp_fixture::run(scenario)?);
+        }
+        Command::DryRun { scenario } => {
+            println!("{}", dry_run::run(scenario)?);
         }
         Command::ScanCanaries { dir, canary } => {
             let scanner = SecretScanner::new([canary])?;
