@@ -2,6 +2,7 @@
 //! No transport, filesystem path selection or credential access is granted here.
 
 pub mod dryrun;
+pub mod handoff;
 pub mod mcp;
 
 use std::ffi::OsString;

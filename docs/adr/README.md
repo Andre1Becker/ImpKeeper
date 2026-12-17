@@ -21,3 +21,4 @@
 | [0017](0017-wp04-process-worker-boundary.md) | Run the read-only report worker as a sandboxed child process with kill deadlines |
 | [0018](0018-wp04-mcp-client-boundary.md) | Bound the WP04 MCP client to the recorded 2026-07-28 revision |
 | [0019](0019-wp04-dry-run-workers.md) | Gate fixture-only dry runs through policy, approval and sandboxed workers |
+| [0020](0020-wp04-wp05-handoff-boundary.md) | Agree a versioned WP04/WP05 handoff contract and exercise workflow semantics in the runtime fixture |

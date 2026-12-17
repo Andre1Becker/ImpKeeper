@@ -68,6 +68,8 @@ jobs:
           cargo run --locked -p synapbench-cli -- mcp-fixture --scenario http-discover
           cargo run --locked -p synapbench-cli -- dry-run --scenario coding-dry-run
           cargo run --locked -p synapbench-cli -- dry-run --scenario home-dry-run
+          cargo run --locked -p synapbench-cli -- handoff-fixture --scenario parallel-join
+          cargo run --locked -p synapbench-cli -- handoff-fixture --scenario competing-writes
       - name: Default CI rejects live provider calls
         run: |
           unset SYNAPBENCH_ALLOW_LIVE_CALLS SYNAPBENCH_COST_CEILING_EUR

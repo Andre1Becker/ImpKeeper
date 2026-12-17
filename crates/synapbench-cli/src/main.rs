@@ -11,6 +11,7 @@ use synapbench_security::scanner::SecretScanner;
 use synapbench_storage::{Database, ReplayOutcome};
 
 mod dry_run;
+mod handoff_fixture;
 mod mcp_fixture;
 mod provider_fixture;
 mod runtime_fixture;
@@ -76,6 +77,11 @@ enum Command {
     DryRun {
         #[arg(long, value_enum, default_value = "coding-dry-run")]
         scenario: dry_run::Scenario,
+    },
+    /// Run the offline WP04/WP05 handoff workflow fixture.
+    HandoffFixture {
+        #[arg(long, value_enum, default_value = "parallel-join")]
+        scenario: handoff_fixture::Scenario,
     },
     /// Fail when any canary value appears under a directory.
     ScanCanaries {
@@ -175,6 +181,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::DryRun { scenario } => {
             println!("{}", dry_run::run(scenario)?);
+        }
+        Command::HandoffFixture { scenario } => {
+            println!("{}", handoff_fixture::run(scenario)?);
         }
         Command::ScanCanaries { dir, canary } => {
             let scanner = SecretScanner::new([canary])?;
