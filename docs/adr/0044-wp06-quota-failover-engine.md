@@ -1,6 +1,6 @@
 # ADR 0044 — Persist quota ledger, waiting state and failover explanations over a fixture evaluator
 
-- Status: accepted; scope approved 2026-12-17, local fixture implementation recorded pending owner review
+- Status: accepted; scope approved 2026-12-17, local fixture implementation recorded with passing remote CI run [50175517251](https://github.com/Andre1Becker/SynapBench/actions/runs/50175517251) on `f265546`, owner review pending
 - Decision scope: WP06, orchestrator contract 15, quota/failover contract 1, SQLite schema 15; checkpoint payload schema remains 1
 - Related: [quota/failover contracts](../contracts/quota-failover-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [provider contracts](../contracts/provider-contracts.md), [session handover contract](../contracts/session-handover-contracts.md), [WP06 brief](../packages/WP06-quota-failover.md), [Round 3 decisions](../round-3-decisions.md), [Round 5 decisions](../round-5-decisions.md), [Round 12 decisions](../round-12-decisions.md)
 
@@ -16,7 +16,7 @@ The owner approved the [WP06 — Quota and failover](../packages/WP06-quota-fail
 - `synapbench-providers::quota_failover` implements the pure deterministic evaluator over the existing normalized contracts: labelled quota evaluation and thresholds, wait planning with `BackoffPolicy` and injected randomness (known resets are not jittered; unknown resets are bounded by a 24-hour wait limit and stop at `max_attempts`), `classify_error` mapping, route mode resolution, and candidate evaluation/ranking with observable criteria, fixed exclusion reasons and separately billed fallback off unless explicitly authorized.
 - `synapbench-storage::quota` implements the schema-gated ledger APIs with fixed validation order and labels, fail-closed redaction for the decision note and identity fields, and the `wait_for_quota` transition that persists `waiting_for_quota` with reason, reset/backoff time and wait source, releases the lease and suppresses the ETA to `unknown`. `resume_task` refuses an early resume of `waiting_for_quota` with `quota_wait_not_due`; recovery keeps reporting the task blocked with `waiting_quota` and preserves its state across restart.
 - Every schema-15 quota/failover API fails closed with `InvalidInput("quota_failover_schema")` before migration 0015; guarded previous-schema claim/checkpoint/finish paths keep working, and upgrades backfill no quota/failover row or event. `synapbench-orchestrator::quota` exposes the matching wrappers and maps storage quota reasons to fixed labels.
-- The CLI adds the `quota-failover` orchestrator-fixture scenario (registered in CI) and the brief records the new Result subsection with local test/gate counts and remote CI evidence once the implementation commit is pushed and watched.
+- The CLI adds the `quota-failover` orchestrator-fixture scenario (registered in CI) and the brief records the new Result subsection with local test/gate counts and passing remote CI run [50175517251](https://github.com/Andre1Becker/SynapBench/actions/runs/50175517251) on `f265546`.
 
 ## Consequences
 
