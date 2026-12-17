@@ -1,6 +1,6 @@
 # Round 11 — WP12 visual direction and palette families
 
-The owner answered the WP12 design interview on 2026-12-17: Q191–Q201 are decided. The interview continues; everything not listed here stays open. This round amends the visual aesthetic of [Round 9](round-9-decisions.md). No shell implementation, budget or other work is authorized.
+The owner answered the WP12 design interview on 2026-12-17: Q191–Q204 are decided. The interview continues with one open detail; everything not listed here stays open. This round amends the visual aesthetic of [Round 9](round-9-decisions.md). No shell implementation, budget or other work is authorized.
 
 | Question | Source | Decision |
 |---|---|---|
@@ -15,6 +15,9 @@ The owner answered the WP12 design interview on 2026-12-17: Q191–Q201 are deci
 | Q199 | Accepted recommendation | Use **Geist** for UI text, **Geist Mono** for code, and **Phosphor Icons**; all fonts are OFL and bundled locally. |
 | Q200 | Accepted recommendation | Use 8–12 px radii on panels and 6 px on controls. |
 | Q201 | Accepted recommendation | Use subtle depth: 1 px inner edge highlights, soft tinted shadows and occasional light translucency without heavy blur. |
+| Q202 | Accepted with owner amendment (owner answered "C") | Do not add a separate high-contrast theme; respect the system contrast setting. |
+| Q203 | Accepted with owner amendment (owner answered "B, but A as an option") | Use motion catalogue B (spring transitions and shared-element morphing between views) as the default; keep catalogue A (calmer timing, no springs or morphing) as a selectable motion option. Reduced motion still disables non-essential motion. |
+| Q204 | Accepted recommendation | Build one interactive, local-only browser prototype under `prototypes/wp12/hifi/`: Workbench with Relay default, a switcher for Ion, Pulsar, Phosphor and light, animated collapsible and resizable side panels, all three WP12 scenarios with fixture data, and a reduced-motion toggle. Budget cap: 3 agent-hours, €0. The productive shell needs separate approval. |
 
 ## Palette study tokens
 
@@ -32,12 +35,20 @@ The study is a simulation with a resting/running toggle and independent Projects
 ## Amendments to Round 9
 
 - **Q157** — The neutral graphite/charcoal palette, restrained teal accent, minimal-effect direction and "minimal shadow" are superseded by Q191–Q193. Typography, icon set, radii and shadow depth are re-decided in Q199–Q201. The ban on hover-only critical information and on robot avatars stays.
-- **Q158** — Semantic-token themes, custom accent, density, text and code size, content width, panel visibility, reduced motion and later importable theme packages remain. Light is a neutral off-white theme with the family accent (Q196); high-contrast and custom-accent variants are still open.
-- **Q159** — Motion is decided in Q198: feedback 80–180 ms, panels 180–320 ms, ambient effects only while a real task is active and disabled under reduced motion; artificial delays, token animation and decorative loops stay forbidden.
+- **Q158** — Semantic-token themes, custom accent, density, text and code size, content width, panel visibility, reduced motion and later importable theme packages remain. Light is a neutral off-white theme with the family accent (Q196). Per Q202 there is no separate high-contrast theme; the system contrast setting is respected. Custom-accent behaviour is still open.
+- **Q159** — Motion is decided in Q198 and Q203: feedback 80–180 ms, panels 180–320 ms, ambient effects only while a real task is active and disabled under reduced motion; catalogue B is the default, catalogue A stays selectable. Artificial delays, token animation and decorative loops stay forbidden.
 - **Q162** — WCAG 2.2 AA stays required for every palette; contrast audits are still pending.
 
 ## Open items (next frontier)
 
-- high-contrast and custom-accent variants
-- concrete motion catalogue per event
-- scope and budget of the high-fidelity prototype before shell approval
+- custom-accent behaviour (which tokens it may replace)
+- confirmation of the prototype budget and start
+
+## Planned acceptance checks for the high-fidelity prototype (not results)
+
+- All four palette families and the neutral light theme render the Workbench with the same fixture and no layout shift on switching.
+- Left and right panels collapse, expand and resize with the chosen motion; a reduced-motion or calm-motion setting removes non-essential motion.
+- All three WP12 scenarios reach the same end states as the concept slice with fixture data only.
+- Text and status contrast are sampled in every family in both themes; failures are fixed rather than waived; status is never colour alone.
+- Streaming shows no per-token text animation and no fake progress; hidden reasoning is never rendered.
+- No external network requests, no credentials and no live provider calls.
