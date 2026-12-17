@@ -298,15 +298,23 @@ impl Database {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = clock.now_unix_seconds();
         let delegation_guard = if table_exists(&tx, "task_delegations")? {
-            "AND NOT EXISTS (
+            let root_only = if column_exists(&tx, "task_delegations", "parent_slot")? {
+                "AND task_delegations.parent_slot IS NULL"
+            } else {
+                ""
+            };
+            format!(
+                "AND NOT EXISTS (
                  SELECT 1 FROM task_delegations
                  WHERE task_delegations.project_id = tasks.project_id
                    AND task_delegations.task_id = tasks.task_id
                    AND task_delegations.required = 1
                    AND task_delegations.state IN ('started', 'required_failed')
+                   {root_only}
              )"
+            )
         } else {
-            ""
+            String::new()
         };
         let query = format!(
             "SELECT task_id FROM tasks
@@ -1230,15 +1238,22 @@ impl Database {
             });
         }
         if matches!(outcome, FinishOutcome::Completed) && table_exists(&tx, "task_delegations")? {
-            let required_incomplete: bool = tx.query_row(
+            let root_query = if column_exists(&tx, "task_delegations", "parent_slot")? {
+                "SELECT EXISTS (
+                    SELECT 1 FROM task_delegations
+                    WHERE project_id = ?1 AND task_id = ?2
+                      AND parent_slot IS NULL
+                      AND required = 1 AND state <> 'verified'
+                )"
+            } else {
                 "SELECT EXISTS (
                     SELECT 1 FROM task_delegations
                     WHERE project_id = ?1 AND task_id = ?2
                       AND required = 1 AND state <> 'verified'
-                )",
-                params![project_id, task_id],
-                |row| row.get(0),
-            )?;
+                )"
+            };
+            let required_incomplete: bool =
+                tx.query_row(root_query, params![project_id, task_id], |row| row.get(0))?;
             if required_incomplete {
                 return Err(StorageError::DelegationJoinBlocked {
                     task_id: task_id.to_string(),
@@ -1703,12 +1718,28 @@ impl Database {
     }
 }
 
-fn table_exists(conn: &rusqlite::Connection, table: &str) -> Result<bool, StorageError> {
+pub(crate) fn table_exists(conn: &rusqlite::Connection, table: &str) -> Result<bool, StorageError> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
         params![table],
         |row| row.get(0),
     )?)
+}
+
+pub(crate) fn column_exists(
+    conn: &rusqlite::Connection,
+    table: &str,
+    column: &str,
+) -> Result<bool, StorageError> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn map_checkpoint_version(row: &rusqlite::Row<'_>) -> rusqlite::Result<CheckpointVersion> {

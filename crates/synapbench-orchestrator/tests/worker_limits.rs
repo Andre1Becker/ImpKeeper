@@ -507,7 +507,7 @@ fn durable_worker_uses_meter_and_rejects_nesting_and_violations() {
             &mut db,
             job("meter-ok"),
             &clock,
-            |id, _, worker| {
+            |id, _, worker, _| {
                 assert_eq!(
                     worker.remaining(),
                     Remaining {
@@ -542,7 +542,7 @@ fn durable_worker_uses_meter_and_rejects_nesting_and_violations() {
             &mut db,
             job("nesting-refused"),
             &clock,
-            |id, _, worker| {
+            |id, _, worker, _| {
                 assert_eq!(
                     worker.remaining(),
                     Remaining {
@@ -598,7 +598,7 @@ fn durable_worker_uses_meter_and_rejects_nesting_and_violations() {
                 &mut db,
                 job("over-budget"),
                 &clock,
-                |id, _, worker| {
+                |id, _, worker, _| {
                     assert_eq!(worker.charge(usage(11, 0)), Err(Rejection::Budget));
                     assert_eq!(worker.charge(usage(0, 0)), Err(Rejection::Budget));
                     assert_eq!(worker.spent(), usage(0, 0));
@@ -646,7 +646,7 @@ fn durable_worker_uses_meter_and_rejects_nesting_and_violations() {
                 &mut db,
                 job("late-success"),
                 &clock,
-                |id, _, _| {
+                |id, _, _, _| {
                     tick.advance(5);
                     receipt(id)
                 },
@@ -676,7 +676,7 @@ fn durable_worker_uses_meter_and_rejects_nesting_and_violations() {
                 &mut db,
                 optional_request,
                 &clock,
-                |id, _, worker| {
+                |id, _, worker, _| {
                     assert_eq!(worker.charge(usage(11, 0)), Err(Rejection::Budget));
                     assert_eq!(worker.violation(), Some(Rejection::Budget));
                     assert_eq!(worker.spent(), usage(0, 0));

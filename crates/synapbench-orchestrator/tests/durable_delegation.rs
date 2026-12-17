@@ -112,7 +112,7 @@ fn reserves_before_callback_and_records_host_verified_outcomes() {
             &mut db,
             job("review"),
             &clock,
-            |id, _, worker| {
+            |id, _, worker, _| {
                 let row = check
                     .get_delegation("project", "task", "review")
                     .unwrap()
@@ -138,7 +138,7 @@ fn reserves_before_callback_and_records_host_verified_outcomes() {
             &mut db,
             job("review"),
             &clock,
-            |_, _, _| panic!("duplicate dispatched"),
+            |_, _, _, _| panic!("duplicate dispatched"),
             |_, _, _| panic!("verified")
         ),
         Err(DurableError::Storage(StorageError::DelegationConflict))
@@ -149,7 +149,7 @@ fn reserves_before_callback_and_records_host_verified_outcomes() {
                 &mut db,
                 job("required"),
                 &clock,
-                |id, _, worker| success(id, worker),
+                |id, _, worker, _| success(id, worker),
                 |_, _, _| false
             )
             .unwrap(),
@@ -168,7 +168,7 @@ fn reserves_before_callback_and_records_host_verified_outcomes() {
                 &mut db,
                 input,
                 &clock,
-                |_, _, _| Claim::Failed,
+                |_, _, _, _| Claim::Failed,
                 |_, _, _| panic!("verified")
             )
             .unwrap(),
@@ -223,7 +223,7 @@ fn keeps_interrupted_and_expired_slots_unsettled_across_reopen_and_reclaim() {
                 &mut db,
                 job("interrupted"),
                 &clock,
-                |_, _, _| panic!("fixture interruption"),
+                |_, _, _, _| panic!("fixture interruption"),
                 |_, _, _| panic!("verified"),
             );
         }))
@@ -234,7 +234,7 @@ fn keeps_interrupted_and_expired_slots_unsettled_across_reopen_and_reclaim() {
             &mut db,
             job("expired"),
             &clock,
-            |id, _, worker| {
+            |id, _, worker, _| {
                 clock.advance(10);
                 success(id, worker)
             },
@@ -289,7 +289,7 @@ fn keeps_interrupted_and_expired_slots_unsettled_across_reopen_and_reclaim() {
                 &mut db,
                 request,
                 &clock,
-                |_, _, _| panic!("replayed"),
+                |_, _, _, _| panic!("replayed"),
                 |_, _, _| panic!("verified")
             ),
             Err(DurableError::Storage(StorageError::DelegationConflict))
@@ -431,7 +431,7 @@ fn two_connections_racing_for_a_slot_dispatch_exactly_once() {
                 &mut connection,
                 job,
                 &clock,
-                |id, _, worker| {
+                |id, _, worker, _| {
                     dispatched.fetch_add(1, Ordering::SeqCst);
                     success(id, worker)
                 },
@@ -511,7 +511,7 @@ fn steering_after_reservation_prevents_callback_entry() {
             authority: &authority,
         },
         &clock,
-        |_, _, _| panic!("lost fence dispatched"),
+        |_, _, _, _| panic!("lost fence dispatched"),
         |_, _, _| panic!("verified"),
     );
     assert!(matches!(
@@ -570,7 +570,7 @@ fn expiry_after_commit_keeps_a_started_slot_without_dispatch() {
                 authority: &authority,
             },
             &clock,
-            |_, _, _| panic!("dispatched"),
+            |_, _, _, _| panic!("dispatched"),
             |_, _, _| panic!("verified")
         ),
         Err(DurableError::Admission(Rejection::Deadline))
@@ -628,8 +628,9 @@ fn upgrades_schema_five_without_rewriting_current_attempt_or_lease() {
     );
     assert_eq!(db.schema_version().unwrap(), 5);
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 1);
+    assert_eq!(applied.len(), 2);
     assert_eq!(applied[0].name, "0006_delegation");
+    assert_eq!(applied[1].name, "0007_nested_delegation");
     assert!(db.migrate(&clock).unwrap().is_empty());
     assert_eq!(db.get_task("project", "task").unwrap(), claim.task);
     db.start_delegation(fence(&claim), "first-slot", true, &clock)
@@ -658,7 +659,7 @@ fn steering_during_callback_fences_off_the_original_result() {
             authority: &authority,
         },
         &clock,
-        |id, _, worker| {
+        |id, _, worker, _| {
             other
                 .steer_task(
                     "project",

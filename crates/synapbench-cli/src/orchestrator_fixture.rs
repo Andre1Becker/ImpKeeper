@@ -30,7 +30,7 @@ use synapbench_security::broker::{Broker, CredentialState, Grant, TargetRule};
 use synapbench_security::policy::RiskTier;
 use synapbench_security::vault::{KdfParams, UnlockMode, Vault};
 use synapbench_storage::{
-    DelegationFence, DelegationJoin, DelegationSlot, DelegationState, EffectReceiver,
+    Database, DelegationFence, DelegationJoin, DelegationSlot, DelegationState, EffectReceiver,
     FinishOutcome, LeaseProof, NewEffect, ReadBackMode, ReplayOutcome, SqliteEffectReceiver,
     Transition, WaitRequest,
 };
@@ -52,6 +52,7 @@ pub enum Scenario {
     DelegationJoin,
     DelegationAuthority,
     DelegationWorkerLimits,
+    DelegationNesting,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -220,6 +221,7 @@ pub fn run(
         Scenario::DelegationJoin => delegation_join(),
         Scenario::DelegationAuthority => delegation_authority(),
         Scenario::DelegationWorkerLimits => delegation_worker_limits(),
+        Scenario::DelegationNesting => delegation_nesting(),
     }
 }
 
@@ -2332,7 +2334,7 @@ fn delegation_authority() -> Result<Value, Box<dyn std::error::Error>> {
                 authority: &authority,
             },
             clock_ref,
-            |id, _, worker| {
+            |id, _, worker, _| {
                 dispatched.set(dispatched.get() + 1);
                 success(id, worker)
             },
@@ -2525,7 +2527,7 @@ fn delegation_authority() -> Result<Value, Box<dyn std::error::Error>> {
         },
         clock_ref,
         &redactor,
-        |_, _, _| panic!("denied host dispatch"),
+        |_, _, _, _| panic!("denied host dispatch"),
         |_, _, _| panic!("denied verification"),
     );
     if !matches!(outcome, Err(DurableError::Authority("authority_missing"))) {
@@ -2954,6 +2956,275 @@ fn delegation_worker_limits() -> Result<Value, Box<dyn std::error::Error>> {
             "remaining": remaining_json(nested_outer_remaining.get()),
             "spent": usage_json(nested_spent.get()),
         },
+        "contract_version": ORCHESTRATOR_CONTRACT_VERSION
+    }))
+}
+
+fn delegation_nesting() -> Result<Value, Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let clock = FixedClock::new(NOW);
+    let redactor = Redactor::empty();
+    let db_path = dir.path().join("orchestrator.sqlite");
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+    orch.database_mut()
+        .create_task(PROJECT, "task-1", &clock, &redactor)?;
+    let claim = orch
+        .claim_next(PROJECT, "worker-1", 60, &clock, &redactor)?
+        .ok_or("claim missing")?;
+    let fence = DelegationFence::from_claim(&claim)?;
+    let check = Database::open(&db_path)?;
+    let make_assignment = |required: bool, tokens: u64, seconds: u32| Assignment {
+        specialist: "reviewer".into(),
+        objective: "fixture-review".into(),
+        scope: "test-scope".into(),
+        model_policy: "fixture-model".into(),
+        tool_policy: "read-only".into(),
+        inputs: vec![],
+        dependencies: vec![],
+        criteria: vec!["tests".into()],
+        required,
+        expensive: false,
+        risk: RiskTier::R2Modify,
+        budget: DelegationBudget {
+            tokens,
+            micros_eur: 0,
+            seconds,
+        },
+    };
+    let receipt = |id: AssignmentId| Claim::Succeeded {
+        evidence: vec![Receipt {
+            assignment: id,
+            criterion: "tests".into(),
+            reference: "fixture-receipt".into(),
+        }],
+    };
+    let charged = |id: AssignmentId, worker: &Worker<'_, '_, '_>| {
+        worker
+            .charge(Usage {
+                tokens: 1,
+                micros_eur: 0,
+            })
+            .expect("fixture usage fits the assignment allowance");
+        receipt(id)
+    };
+    let durable_label = |result: Result<Resolution, DurableError>| match result {
+        Ok(Resolution::Verified(_)) => "verified".to_string(),
+        Ok(Resolution::RequiredFailed) => "required_failed".to_string(),
+        Ok(Resolution::OptionalFailed) => "optional_failed".to_string(),
+        Err(DurableError::Authority(label)) => format!("authority:{label}"),
+        Err(DurableError::Admission(rejection)) => format!("admission:{rejection:?}"),
+        Err(DurableError::Storage(error)) => format!("storage:{error}"),
+    };
+    let pool = DelegationPool::new(&Instant::now);
+    let scope = pool
+        .root(DelegationBudget {
+            tokens: 60,
+            micros_eur: 0,
+            seconds: 30,
+        })
+        .map_err(|rejection| format!("delegation admission rejected: {rejection:?}"))?;
+    let authority = DelegationAuthority {
+        stores: None,
+        refs: TaskAuthorityRefs::default(),
+    };
+    let missing = DelegationAuthority {
+        stores: None,
+        refs: TaskAuthorityRefs {
+            approval_ids: vec!["missing-approval".into()],
+            ..TaskAuthorityRefs::default()
+        },
+    };
+    let root_assignment = make_assignment(true, 30, 20);
+    let child_assignment = make_assignment(true, 10, 5);
+    let over_budget = make_assignment(true, 31, 5);
+    let small = make_assignment(true, 1, 1);
+    let mut depth_label = String::new();
+    let mut budget_label = String::new();
+    let mut budget_remaining = 0;
+    let mut child_remaining = 0;
+    let verified_child = Cell::new(0);
+    let verified_root = Cell::new(0);
+    let tree_outcome = durable_label(scope.run_durable(
+        orch.database_mut(),
+        DurableAssignment {
+            fence,
+            slot: "tree-root",
+            assignment: &root_assignment,
+            authority: &authority,
+        },
+        &clock,
+        |id, _, worker, durable| {
+            budget_label = durable_label(durable.run(
+                "too-big",
+                &over_budget,
+                &authority,
+                |_, _, _, _| panic!("dispatched over-budget nested slot"),
+                |_, _, _| panic!("verified over-budget nested slot"),
+            ));
+            budget_remaining = worker.remaining().tokens;
+            let nested = durable.run(
+                "tree-child",
+                &child_assignment,
+                &authority,
+                |nested_id, _, nested_worker, nested_durable| {
+                    depth_label = durable_label(nested_durable.run(
+                        "grandchild",
+                        &small,
+                        &authority,
+                        |_, _, _, _| panic!("dispatched depth-rejected slot"),
+                        |_, _, _| panic!("verified depth-rejected slot"),
+                    ));
+                    charged(nested_id, nested_worker)
+                },
+                |_, _, _| {
+                    verified_child.set(verified_child.get() + 1);
+                    true
+                },
+            );
+            if !matches!(nested, Ok(Resolution::Verified(_))) {
+                panic!("nested child did not verify");
+            }
+            child_remaining = worker.remaining().tokens;
+            charged(id, worker)
+        },
+        |_, _, _| {
+            verified_root.set(verified_root.get() + 1);
+            true
+        },
+    ));
+
+    let auth_root = make_assignment(true, 10, 10);
+    let auth_child = make_assignment(true, 2, 5);
+    let auth_dispatched = Cell::new(0);
+    let mut auth_label = String::new();
+    let mut auth_remaining = 0;
+    let auth_outcome = durable_label(scope.run_durable(
+        orch.database_mut(),
+        DurableAssignment {
+            fence,
+            slot: "auth-root",
+            assignment: &auth_root,
+            authority: &authority,
+        },
+        &clock,
+        |id, _, worker, durable| {
+            auth_label = durable_label(durable.run(
+                "auth-child",
+                &auth_child,
+                &missing,
+                |_, _, _, _| {
+                    auth_dispatched.set(auth_dispatched.get() + 1);
+                    Claim::Failed
+                },
+                |_, _, _| panic!("verified denied nested child"),
+            ));
+            auth_remaining = worker.remaining().tokens;
+            charged(id, worker)
+        },
+        |_, _, _| true,
+    ));
+
+    let optional_root = make_assignment(false, 20, 20);
+    let contained_child = make_assignment(true, 5, 5);
+    let contained_verified = Cell::new(0);
+    let containment_outcome = durable_label(scope.run_durable(
+        orch.database_mut(),
+        DurableAssignment {
+            fence,
+            slot: "opt-root",
+            assignment: &optional_root,
+            authority: &authority,
+        },
+        &clock,
+        |id, _, _worker, durable| {
+            let nested = durable
+                .run(
+                    "contained-child",
+                    &contained_child,
+                    &authority,
+                    |_, _, _, _| Claim::Failed,
+                    |_, _, _| panic!("verified failed contained child"),
+                )
+                .unwrap();
+            if nested != Resolution::RequiredFailed {
+                panic!("contained child did not fail required");
+            }
+            receipt(id)
+        },
+        |_, _, _| {
+            contained_verified.set(contained_verified.get() + 1);
+            true
+        },
+    ));
+
+    let join_label = match orch.delegation_join(PROJECT, "task-1", &clock)? {
+        DelegationJoin::Clear => "clear",
+        DelegationJoin::InterruptedRequired => "interrupted_required",
+        DelegationJoin::RequiredFailed => "required_failed",
+    };
+    let finished = orch.database_mut().finish_task(
+        PROJECT,
+        "task-1",
+        claim.task.version,
+        LeaseProof {
+            owner: &claim.lease.owner,
+            lease_epoch: claim.lease.lease_epoch,
+        },
+        FinishOutcome::Completed,
+        &clock,
+        &redactor,
+    )?;
+    let slots: Vec<Value> = orch
+        .list_delegations(PROJECT, "task-1", &clock)?
+        .into_iter()
+        .map(|slot| {
+            json!({
+                "slot": slot.slot,
+                "parent_slot": slot.parent_slot,
+                "depth": slot.depth,
+                "required": slot.required,
+                "state": slot.state.as_str(),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "tree": {
+            "outcome": tree_outcome,
+            "verified_child": verified_child.get(),
+            "verified_root": verified_root.get(),
+            "depth_label": depth_label,
+            "grandchild_absent": check
+                .get_delegation(PROJECT, "task-1", "grandchild")?
+                .is_none(),
+            "budget_label": budget_label,
+            "budget_remaining": budget_remaining,
+            "over_budget_absent": check
+                .get_delegation(PROJECT, "task-1", "too-big")?
+                .is_none(),
+            "child_remaining": child_remaining,
+        },
+        "authority": {
+            "root_outcome": auth_outcome,
+            "label": auth_label,
+            "dispatched": auth_dispatched.get(),
+            "slot_absent": check
+                .get_delegation(PROJECT, "task-1", "auth-child")?
+                .is_none(),
+            "remaining": auth_remaining,
+        },
+        "containment": {
+            "outcome": containment_outcome,
+            "verified": contained_verified.get(),
+            "root_state": check
+                .get_delegation(PROJECT, "task-1", "opt-root")?
+                .map(|row| row.state.as_str().to_string()),
+            "child_state": check
+                .get_delegation(PROJECT, "task-1", "contained-child")?
+                .map(|row| row.state.as_str().to_string()),
+            "join": join_label,
+            "finish_status": finished.status.as_str(),
+        },
+        "slots": slots,
         "contract_version": ORCHESTRATOR_CONTRACT_VERSION
     }))
 }

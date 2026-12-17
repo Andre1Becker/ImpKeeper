@@ -248,7 +248,12 @@ impl<'pool, 'clock> Scope<'pool, 'clock> {
         request: DurableAssignment<'_>,
         clock: &dyn Clock,
         redactor: &dyn synapbench_core::redaction::PayloadRedactor,
-        worker: impl FnOnce(AssignmentId, &Assignment, &Worker<'_, '_, 'clock>) -> Claim,
+        worker: impl FnOnce(
+            AssignmentId,
+            &Assignment,
+            &Worker<'_, '_, 'clock>,
+            &mut DurableWorker<'_, 'pool, 'clock>,
+        ) -> Claim,
         verify: impl Fn(AssignmentId, &Assignment, &Receipt) -> bool,
     ) -> Result<Resolution, DurableError> {
         let fence = request.fence;
@@ -259,53 +264,130 @@ impl<'pool, 'clock> Scope<'pool, 'clock> {
         result
     }
 
-    /// Run a root fixture under a durable parent fence; nested fixture dispatch is not exposed.
+    /// Run a root fixture under a durable parent fence; the callback receives a
+    /// `DurableWorker` context for nested durable slots under the same fence.
     pub fn run_durable(
         &self,
         db: &mut Database,
         request: DurableAssignment<'_>,
         clock: &dyn Clock,
-        worker: impl FnOnce(AssignmentId, &Assignment, &Worker<'_, '_, 'clock>) -> Claim,
+        worker: impl FnOnce(
+            AssignmentId,
+            &Assignment,
+            &Worker<'_, '_, 'clock>,
+            &mut DurableWorker<'_, 'pool, 'clock>,
+        ) -> Claim,
         verify: impl Fn(AssignmentId, &Assignment, &Receipt) -> bool,
     ) -> Result<Resolution, DurableError> {
         if self.depth != 0 {
             return Err(Rejection::Depth.into());
         }
-        validate(request.assignment)?;
-        // Fail closed on live WP02 authority before any parent budget is
-        // debited, a slot is reserved or the worker is called.
-        check_delegation_authority(
+        self.run_durable_inner(
+            None,
             db,
-            request.authority,
-            &request.fence,
+            request.fence,
             request.slot,
             request.assignment,
+            request.authority,
             clock,
-        )?;
-        let resolution = self.run_inner::<DurableError>(
-            false,
-            request.assignment,
-            |until| {
-                db.start_delegation(
-                    request.fence,
-                    request.slot,
-                    request.assignment.required,
-                    clock,
-                )?;
-                self.check_deadline(until)?;
-                db.check_delegation_fence(request.fence, clock)?;
-                self.check_deadline(until)?;
-                Ok(())
-            },
             worker,
             verify,
-        )?;
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_durable_inner(
+        &self,
+        parent_slot: Option<&str>,
+        db: &mut Database,
+        fence: DelegationFence<'_>,
+        slot: &str,
+        assignment: &Assignment,
+        authority: &DelegationAuthority<'_>,
+        clock: &dyn Clock,
+        worker: impl FnOnce(
+            AssignmentId,
+            &Assignment,
+            &Worker<'_, '_, 'clock>,
+            &mut DurableWorker<'_, 'pool, 'clock>,
+        ) -> Claim,
+        verify: impl Fn(AssignmentId, &Assignment, &Receipt) -> bool,
+    ) -> Result<Resolution, DurableError> {
+        validate(assignment)?;
+        if self.depth >= MAX_DEPTH {
+            return Err(Rejection::Depth.into());
+        }
+        // Fail closed on live WP02 authority before any parent budget is
+        // debited, a slot is reserved or the worker is called.
+        check_delegation_authority(db, authority, &fence, slot, assignment, clock)?;
+        let child_deadline = deadline((self.pool.now)(), assignment.budget.seconds)?;
+        if child_deadline > self.deadline {
+            return Err(Rejection::Deadline.into());
+        }
+        // Once admitted, the reservation is charged even if a durable slot
+        // conflicts or the last clock check catches expiry before dispatch.
+        let (id, _admission) = self.admit(assignment)?;
+        let child_depth = self.depth + 1;
+        let child = Scope::new(self.pool, child_depth, child_deadline, assignment.budget);
+        match parent_slot {
+            None => db.start_delegation(fence, slot, assignment.required, clock)?,
+            Some(parent) => {
+                db.start_nested_delegation(fence, parent, slot, assignment.required, clock)?
+            }
+        }
+        self.check_deadline(child_deadline)?;
+        db.check_delegation_fence(fence, clock)?;
+        self.check_deadline(child_deadline)?;
+        let handle = Worker {
+            scope: &child,
+            nesting: false,
+        };
+        let claim = {
+            let mut durable = DurableWorker {
+                db,
+                scope: &child,
+                fence,
+                clock,
+                slot,
+            };
+            worker(id, assignment, &handle, &mut durable)
+        };
+        let failure = if assignment.required {
+            Resolution::RequiredFailed
+        } else {
+            Resolution::OptionalFailed
+        };
+        let resolution = match claim {
+            Claim::Failed => failure,
+            Claim::Succeeded { evidence } => {
+                if child.violation().is_some()
+                    || (self.pool.now)() >= child_deadline
+                    || !matches_criteria(id, assignment, &evidence)
+                    || !db.delegation_children_ready(fence.project_id(), fence.task_id(), slot)?
+                {
+                    failure
+                } else {
+                    let mut verified = true;
+                    for receipt in &evidence {
+                        if (self.pool.now)() >= child_deadline || !verify(id, assignment, receipt) {
+                            verified = false;
+                            break;
+                        }
+                    }
+                    if verified && (self.pool.now)() < child_deadline {
+                        Resolution::Verified(evidence)
+                    } else {
+                        failure
+                    }
+                }
+            }
+        };
         let state = match &resolution {
             Resolution::Verified(_) => DelegationState::Verified,
             Resolution::RequiredFailed => DelegationState::RequiredFailed,
             Resolution::OptionalFailed => DelegationState::OptionalFailed,
         };
-        db.settle_delegation(request.fence, request.slot, state, clock)?;
+        db.settle_delegation(fence, slot, state, clock)?;
         Ok(resolution)
     }
 
@@ -469,6 +551,50 @@ impl<'pool, 'clock> Scope<'pool, 'clock> {
                 expensive: assignment.expensive.then_some(&self.pool.expensive),
             },
         ))
+    }
+}
+
+/// Host-side context for nested durable dispatch inside a durable worker
+/// callback. It shares the parent task fence and allowance; the nested slot
+/// must be new and is bound to the current parent slot.
+pub struct DurableWorker<'a, 'pool, 'clock> {
+    db: &'a mut Database,
+    scope: &'a Scope<'pool, 'clock>,
+    fence: DelegationFence<'a>,
+    clock: &'a dyn Clock,
+    slot: &'a str,
+}
+
+impl<'a, 'pool, 'clock> DurableWorker<'a, 'pool, 'clock> {
+    /// Reserve and run one nested durable slot under the current parent slot
+    /// and fence. A recorded parent meter violation is returned first.
+    pub fn run(
+        &mut self,
+        slot: &str,
+        assignment: &Assignment,
+        authority: &DelegationAuthority<'_>,
+        worker: impl FnOnce(
+            AssignmentId,
+            &Assignment,
+            &Worker<'_, '_, 'clock>,
+            &mut DurableWorker<'_, 'pool, 'clock>,
+        ) -> Claim,
+        verify: impl Fn(AssignmentId, &Assignment, &Receipt) -> bool,
+    ) -> Result<Resolution, DurableError> {
+        if let Some(violation) = self.scope.violation() {
+            return Err(violation.into());
+        }
+        self.scope.run_durable_inner(
+            Some(self.slot),
+            self.db,
+            self.fence,
+            slot,
+            assignment,
+            authority,
+            self.clock,
+            worker,
+            verify,
+        )
     }
 }
 

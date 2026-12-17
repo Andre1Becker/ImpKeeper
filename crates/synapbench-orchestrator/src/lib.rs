@@ -67,6 +67,7 @@ impl OrchestratorError {
             Self::Storage(StorageError::InvalidSteer(_)) => "invalid_steer",
             Self::Storage(StorageError::DelegationConflict) => "delegation_conflict",
             Self::Storage(StorageError::DelegationNotFound) => "delegation_not_found",
+            Self::Storage(StorageError::DelegationDepth) => "delegation_depth",
             Self::Storage(StorageError::DelegationFence) => "delegation_fence",
             Self::Storage(StorageError::DelegationJoinBlocked { .. }) => "delegation_join_blocked",
             Self::Storage(StorageError::Redaction(_)) => "redaction_failed",

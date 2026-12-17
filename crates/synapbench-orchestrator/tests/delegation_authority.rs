@@ -242,7 +242,7 @@ fn dispatch_on(
             authority,
         },
         clock,
-        |id, _, worker| {
+        |id, _, worker, _| {
             dispatched.set(dispatched.get() + 1);
             success(id, worker)
         },
@@ -902,7 +902,7 @@ fn denied_host(
             },
             fx.clock.as_ref(),
             redactor,
-            |_, _, _| panic!("denied worker"),
+            |_, _, _, _| panic!("denied worker"),
             |_, _, _| panic!("denied verifier"),
         )
         .unwrap_err()
@@ -1027,7 +1027,7 @@ fn host_reuses_full_allowance_after_denial_on_another_parent() {
         request(),
         other.clock.as_ref(),
         &redactor,
-        |id, _, worker| success(id, worker),
+        |id, _, worker, _| success(id, worker),
         |_, _, receipt| receipt.reference == "fixture-receipt",
     );
     assert!(matches!(result, Ok(Resolution::Verified(_))));
@@ -1037,7 +1037,7 @@ fn host_reuses_full_allowance_after_denial_on_another_parent() {
             request(),
             other.clock.as_ref(),
             &redactor,
-            |_, _, _| panic!(),
+            |_, _, _, _| panic!(),
             |_, _, _| panic!()
         ),
         Err(DurableError::Admission(_))

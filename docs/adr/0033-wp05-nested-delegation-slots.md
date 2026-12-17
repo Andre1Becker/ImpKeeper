@@ -1,0 +1,16 @@
+# ADR 0033 — Persist nested delegation slots under one parent fence
+
+- Status: proposed for WP05 fixture review, 2026-12-17
+- Scope note: partially supersedes [ADR 0031](0031-wp05-worker-budget-deadline-meter.md)'s restriction that durable dispatch disables nesting; `Worker::run` remains in-memory only and nested durable slots use `DurableWorker::run`.
+
+## Decision
+
+Migration `0007_nested_delegation.sql` adds nullable `parent_slot` and `depth` (1 for root slots, 2 for nested slots) to `task_delegations`; existing rows upgrade as root slots with depth 1. `start_nested_delegation(fence, parent_slot, slot, required, clock)` requires the current parent task fence and an existing `started` parent slot recorded under that same fence, rejects a missing or settled parent, duplicate slot and depth above 2 (`DelegationDepth`), and inserts the child row with `parent_slot` and `depth = parent.depth + 1` in one immediate transaction.
+
+`Scope::run_durable` passes a `&mut DurableWorker` context to the worker callback. `DurableWorker::run` dispatches a nested durable slot under the same fence: a recorded parent meter violation is returned first, then validation, depth limit, live WP02 authority revalidation against the nested slot (same evaluator and canonical approval scope as root), parent-deadline and remaining-budget checks, admission debit, durable slot reservation, pre-callback fence check, callback, verification and settlement. `Worker::run` (in-memory) stays `NestingUnsupported` for durable workers. A nested authority denial returns `DurableError::Authority` without admission, debit, slot or callback and does not block the parent task; only the `Scope::dispatch_durable` host entry blocks the parent (ADR 0032).
+
+A success claim requires every child slot settled and every required child slot `verified`; otherwise the parent resolves `required_failed` or `optional_failed` by its own `required` flag and its receipts are never verified. `settle_delegation` and `reconcile_delegation` enforce the same child rule: any `started` child blocks settlement/reconciliation of its parent, and a `verified` parent requires all required children verified. Listings expose `parent_slot` and `depth`; the interrupted listing includes nested slots. Task-level joins, claim guards and completion guards consider root slots only (`parent_slot IS NULL`), so a required nested failure is contained in its root slot's outcome and an optional root failure never blocks the task.
+
+## Trade-off
+
+Admission budget is debited before slot reservation and is never refunded, as for root slots; the first code path that fails to settle a parent while a child slot is started leaves both `started` for explicit host reconciliation, and the host must reconcile children before parents. Durable depth remains bounded at two levels; deeper nesting is rejected before admission. Trusted worker code decides how to treat a returned nested authority denial: a worker may still claim its own success, but the trusted verifier owns acceptance criteria and no child slot or effect exists for the denied call. This does not add durable receipts, checkpoints, automatic reconciliation, competing-write storage, loop detection, triggers or emergency stop.

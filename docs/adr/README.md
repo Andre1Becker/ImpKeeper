@@ -34,3 +34,4 @@
 | [0030](0030-wp05-delegation-dispatch-authority.md) | Revalidate live WP02 authority before durable delegation dispatch |
 | [0031](0031-wp05-worker-budget-deadline-meter.md) | Enforce worker token, cost and deadline limits through a host-owned meter |
 | [0032](0032-wp05-dispatch-denial-block.md) | Block a parent on denied host dispatch |
+| [0033](0033-wp05-nested-delegation-slots.md) | Persist nested delegation slots under one parent fence |

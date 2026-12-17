@@ -77,6 +77,8 @@ pub enum StorageError {
     DelegationConflict,
     #[error("delegation slot was not found")]
     DelegationNotFound,
+    #[error("delegation slot depth limit exceeded")]
+    DelegationDepth,
     #[error("delegation attempt fence is not current and open")]
     DelegationFence,
     #[error("task {task_id} cannot complete while required delegation slots are not verified")]

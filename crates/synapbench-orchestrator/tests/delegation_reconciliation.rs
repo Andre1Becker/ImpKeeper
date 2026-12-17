@@ -285,7 +285,7 @@ fn lists_interrupted_slots_and_reconciles_only_by_explicit_host_outcome() {
                 authority: &authority,
             },
             &clock,
-            |_, _, _| panic!("started slot replayed"),
+            |_, _, _, _| panic!("started slot replayed"),
             |_, _, _| panic!("verified"),
         ),
         Err(DurableError::Storage(StorageError::DelegationConflict))
@@ -300,7 +300,7 @@ fn lists_interrupted_slots_and_reconciles_only_by_explicit_host_outcome() {
                 authority: &authority,
             },
             &clock,
-            |id, _, worker| success(id, worker),
+            |id, _, worker, _| success(id, worker),
             |_, _, receipt| receipt.reference == "fixture-receipt",
         )
         .unwrap();
