@@ -153,7 +153,7 @@ Package placement: [WP17](packages/WP17-activity-office-achievements.md) (propos
 
 ### ETA display acceptance checks (Round 18, planned — not results)
 
-Package placement: first slice in WP05 and WP12 (Q256); no package scope, budget or implementation is authorized. These checks are planned, not executed.
+Package placement: [WP05](packages/WP05-orchestrator.md#next-slice--source-labelled-eta-values-with-wp12) and [WP12](packages/WP12-interface.md#next-slice--eta-presentation-in-shared-task-components) (Q256); the first slice is proposed in both briefs and awaits owner scope and budget approval, so no implementation is authorized. These checks are planned, not executed.
 
 - ETA source labelling (Q245/Q250): Verify every ETA carries a source label (`deadline`, `historical`, `agent estimate` or `unknown`); a configured deadline or time budget appears only as upper bound; a historical estimate carries its sample size; an agent checkpoint estimate is only a labelled hint and never the primary number; no value is invented; an ETA never cancels, retries, reorders, reprioritizes, authorizes spending or unlocks an achievement.
 - ETA work units (Q246): Verify Task, Attempt or delegation slot and Goal show an ETA where a basis exists; Sessions, work packages and workflow templates do not; a trigger exposes only its deterministic next fire time, not an ETA.
