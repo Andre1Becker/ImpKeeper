@@ -1,0 +1,34 @@
+@import "tailwindcss";
+
+@theme {
+  --color-base: #080e1d;
+  --color-panel: #16162c;
+  --color-ink: #e7ecf5;
+  --color-muted: #a8b3cb;
+  --color-interactive: #78b5ff;
+  --color-live: #43ff78;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--color-base);
+  color: var(--color-ink);
+  font-family: system-ui, sans-serif;
+}
+
+.spike-editor {
+  width: 100%;
+  height: 420px;
+  overflow: auto;
+  background: var(--color-panel);
+}
+
+.cm-editor {
+  height: 100%;
+}

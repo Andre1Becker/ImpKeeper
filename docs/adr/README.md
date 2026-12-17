@@ -36,3 +36,4 @@
 | [0032](0032-wp05-dispatch-denial-block.md) | Block a parent on denied host dispatch |
 | [0033](0033-wp05-nested-delegation-slots.md) | Persist nested delegation slots under one parent fence |
 | [0034](0034-wp05-verified-delegation-evidence.md) | Retain verified delegation evidence separately from checkpoint text |
+| [0035](0035-wp12-shell-stack-and-editor-validation.md) | Validate the shared UI stack and choose CodeMirror 6 for editor and diff views |

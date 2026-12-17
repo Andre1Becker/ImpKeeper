@@ -1,0 +1,2499 @@
+{
+  "engines": {
+    "chromium": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+    "tauri-webkitgtk": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15"
+  },
+  "bundles": {
+    "main": {
+      "files": [
+        {
+          "file": "index-BPiDDAPy.css",
+          "raw": 12301,
+          "gzip": 3187
+        },
+        {
+          "file": "index-DZBwYEPg.js",
+          "raw": 437466,
+          "gzip": 141696
+        },
+        {
+          "file": "rolldown-runtime-BLXQ4ufn.js",
+          "raw": 779,
+          "gzip": 450
+        }
+      ],
+      "raw": 450546,
+      "gzip": 145333
+    },
+    "monaco": {
+      "files": [
+        {
+          "file": "editor.worker-665jy1n2.js",
+          "raw": 341081,
+          "gzip": 98587
+        },
+        {
+          "file": "javascript-d4hJJH4q.js",
+          "raw": 5261,
+          "gzip": 2012
+        },
+        {
+          "file": "monaco-BRf4ZWkF.js",
+          "raw": 2786341,
+          "gzip": 703922
+        },
+        {
+          "file": "monaco-h5yhy8_2.css",
+          "raw": 101372,
+          "gzip": 14440
+        }
+      ],
+      "raw": 3234055,
+      "gzip": 818961
+    },
+    "codemirror": {
+      "files": [
+        {
+          "file": "codemirror-BP9BSkln.js",
+          "raw": 528814,
+          "gzip": 173693
+        }
+      ],
+      "raw": 528814,
+      "gzip": 173693
+    },
+    "isolation": {
+      "main_initial_contains_monaco_chunk": false,
+      "main_initial_contains_codemirror_chunk": false,
+      "monaco_extra_contains_codemirror_chunk": false,
+      "codemirror_extra_contains_monaco_chunk": false,
+      "monaco_extra_files": [
+        "editor.worker-665jy1n2.js",
+        "javascript-d4hJJH4q.js",
+        "monaco-BRf4ZWkF.js",
+        "monaco-h5yhy8_2.css"
+      ],
+      "codemirror_extra_files": [
+        "codemirror-BP9BSkln.js"
+      ]
+    },
+    "manifest_keys": [
+      "_measure-D-JzfuC9.js",
+      "_rolldown-runtime-BLXQ4ufn.js",
+      "_worker_assets/editor.worker-665jy1n2.js",
+      "index.html",
+      "node_modules/axe-core/axe.js",
+      "node_modules/framer-motion/dist/es/motion/features/drag-measure.mjs",
+      "node_modules/framer-motion/dist/es/motion/features/layout-fetched.mjs",
+      "node_modules/monaco-editor/esm/vs/languages/definitions/javascript/javascript.js",
+      "src/editors/codemirror.ts",
+      "src/editors/monaco.ts"
+    ]
+  },
+  "runs": {
+    "stack:chromium": [
+      {
+        "name": "stack-chromium-run1",
+        "host": "chromium",
+        "mode": "stack",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+        "project": "Tidepool",
+        "reducedMotion": false,
+        "timings": {
+          "bootMarkToReadyMs": 135.19999998807907,
+          "sequenceMs": 685.5,
+          "axeDurationMs": 31.19999998807907
+        },
+        "checks": {
+          "paletteOpenedByShortcut": true,
+          "focusInDialog": true,
+          "focusRole": "INPUT",
+          "escClosedPalette": true,
+          "escDidNotTouchLayout": true,
+          "tooltipOpenedOnFocus": true,
+          "panelCollapsedByButton": true,
+          "panelAnimated": true,
+          "panelWidths": {
+            "before": 280,
+            "mid": 200.78125,
+            "after": 64
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 16,
+          "incompleteCount": 1
+        },
+        "resources": [
+          {
+            "file": "index-DZBwYEPg.js",
+            "transferSize": 437766
+          },
+          {
+            "file": "rolldown-runtime-BLXQ4ufn.js",
+            "transferSize": 1079
+          },
+          {
+            "file": "index-BPiDDAPy.css",
+            "transferSize": 12601
+          },
+          {
+            "file": "axe-pvBLFmwl.js",
+            "transferSize": 656733
+          }
+        ],
+        "pageErrors": [],
+        "consoleErrors": []
+      },
+      {
+        "name": "stack-chromium-run2",
+        "host": "chromium",
+        "mode": "stack",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+        "project": "Tidepool",
+        "reducedMotion": false,
+        "timings": {
+          "bootMarkToReadyMs": 139.7000000178814,
+          "sequenceMs": 684.9000000059605,
+          "axeDurationMs": 30.299999982118607
+        },
+        "checks": {
+          "paletteOpenedByShortcut": true,
+          "focusInDialog": true,
+          "focusRole": "INPUT",
+          "escClosedPalette": true,
+          "escDidNotTouchLayout": true,
+          "tooltipOpenedOnFocus": true,
+          "panelCollapsedByButton": true,
+          "panelAnimated": true,
+          "panelWidths": {
+            "before": 280,
+            "mid": 200.78125,
+            "after": 64
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 16,
+          "incompleteCount": 1
+        },
+        "resources": [
+          {
+            "file": "index-DZBwYEPg.js",
+            "transferSize": 437766
+          },
+          {
+            "file": "rolldown-runtime-BLXQ4ufn.js",
+            "transferSize": 1079
+          },
+          {
+            "file": "index-BPiDDAPy.css",
+            "transferSize": 12601
+          },
+          {
+            "file": "axe-pvBLFmwl.js",
+            "transferSize": 656733
+          }
+        ],
+        "pageErrors": [],
+        "consoleErrors": []
+      },
+      {
+        "name": "stack-chromium-run3",
+        "host": "chromium",
+        "mode": "stack",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+        "project": "Tidepool",
+        "reducedMotion": false,
+        "timings": {
+          "bootMarkToReadyMs": 146.5,
+          "sequenceMs": 698.4000000059605,
+          "axeDurationMs": 32.10000002384186
+        },
+        "checks": {
+          "paletteOpenedByShortcut": true,
+          "focusInDialog": true,
+          "focusRole": "INPUT",
+          "escClosedPalette": true,
+          "escDidNotTouchLayout": true,
+          "tooltipOpenedOnFocus": true,
+          "panelCollapsedByButton": true,
+          "panelAnimated": true,
+          "panelWidths": {
+            "before": 280,
+            "mid": 202.03125,
+            "after": 64
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 16,
+          "incompleteCount": 1
+        },
+        "resources": [
+          {
+            "file": "index-DZBwYEPg.js",
+            "transferSize": 437766
+          },
+          {
+            "file": "rolldown-runtime-BLXQ4ufn.js",
+            "transferSize": 1079
+          },
+          {
+            "file": "index-BPiDDAPy.css",
+            "transferSize": 12601
+          },
+          {
+            "file": "axe-pvBLFmwl.js",
+            "transferSize": 656733
+          }
+        ],
+        "pageErrors": [],
+        "consoleErrors": []
+      }
+    ],
+    "stack:tauri-webkitgtk": [
+      {
+        "name": "stack-tauri-webkitgtk-run1",
+        "host": "tauri-webkitgtk",
+        "mode": "stack",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+        "project": "Tidepool",
+        "reducedMotion": false,
+        "timings": {
+          "bootMarkToReadyMs": 168,
+          "sequenceMs": 694,
+          "axeDurationMs": 53
+        },
+        "checks": {
+          "paletteOpenedByShortcut": true,
+          "focusInDialog": true,
+          "focusRole": "INPUT",
+          "escClosedPalette": true,
+          "escDidNotTouchLayout": true,
+          "tooltipOpenedOnFocus": true,
+          "panelCollapsedByButton": true,
+          "panelAnimated": true,
+          "panelWidths": {
+            "before": 280,
+            "mid": 210.828125,
+            "after": 64
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 16,
+          "incompleteCount": 1
+        },
+        "resources": []
+      },
+      {
+        "name": "stack-tauri-webkitgtk-run2",
+        "host": "tauri-webkitgtk",
+        "mode": "stack",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+        "project": "Tidepool",
+        "reducedMotion": false,
+        "timings": {
+          "bootMarkToReadyMs": 159,
+          "sequenceMs": 698,
+          "axeDurationMs": 58
+        },
+        "checks": {
+          "paletteOpenedByShortcut": true,
+          "focusInDialog": true,
+          "focusRole": "INPUT",
+          "escClosedPalette": true,
+          "escDidNotTouchLayout": true,
+          "tooltipOpenedOnFocus": true,
+          "panelCollapsedByButton": true,
+          "panelAnimated": true,
+          "panelWidths": {
+            "before": 280,
+            "mid": 210.828125,
+            "after": 64
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 16,
+          "incompleteCount": 1
+        },
+        "resources": []
+      },
+      {
+        "name": "stack-tauri-webkitgtk-run3",
+        "host": "tauri-webkitgtk",
+        "mode": "stack",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+        "project": "Tidepool",
+        "reducedMotion": false,
+        "timings": {
+          "bootMarkToReadyMs": 160,
+          "sequenceMs": 697,
+          "axeDurationMs": 55
+        },
+        "checks": {
+          "paletteOpenedByShortcut": true,
+          "focusInDialog": true,
+          "focusRole": "INPUT",
+          "escClosedPalette": true,
+          "escDidNotTouchLayout": true,
+          "tooltipOpenedOnFocus": true,
+          "panelCollapsedByButton": true,
+          "panelAnimated": true,
+          "panelWidths": {
+            "before": 280,
+            "mid": 210.828125,
+            "after": 64
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 16,
+          "incompleteCount": 1
+        },
+        "resources": []
+      }
+    ],
+    "monaco-edit:chromium": [
+      {
+        "name": "monaco-edit-chromium-run1",
+        "host": "chromium",
+        "mode": "editor",
+        "editor": "monaco",
+        "view": "edit",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+        "lines": 800,
+        "timings": {
+          "chunkLoadMs": 137.80000001192093,
+          "mountMs": 39.5,
+          "setValueMs": 5.0999999940395355,
+          "axeDurationMs": 77.59999999403954
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 186,
+          "docLength": 25517,
+          "expectedDocLength": 25517,
+          "details": {
+            "view": "edit",
+            "language": "javascript"
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 18,
+          "incompleteCount": 1
+        },
+        "resources": [
+          {
+            "file": "index-DZBwYEPg.js",
+            "transferSize": 437766,
+            "durationMs": 5.9000000059604645
+          },
+          {
+            "file": "rolldown-runtime-BLXQ4ufn.js",
+            "transferSize": 1079,
+            "durationMs": 5.4000000059604645
+          },
+          {
+            "file": "index-BPiDDAPy.css",
+            "transferSize": 12601,
+            "durationMs": 5
+          },
+          {
+            "file": "monaco-BRf4ZWkF.js",
+            "transferSize": 2786641,
+            "durationMs": 9.599999994039536
+          },
+          {
+            "file": "monaco-h5yhy8_2.css",
+            "transferSize": 101672,
+            "durationMs": 1.7000000178813934
+          },
+          {
+            "file": "javascript-d4hJJH4q.js",
+            "transferSize": 5561,
+            "durationMs": 1.300000011920929
+          }
+        ],
+        "pageErrors": [],
+        "consoleErrors": []
+      },
+      {
+        "name": "monaco-edit-chromium-run2",
+        "host": "chromium",
+        "mode": "editor",
+        "editor": "monaco",
+        "view": "edit",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+        "lines": 800,
+        "timings": {
+          "chunkLoadMs": 132.40000000596046,
+          "mountMs": 36.20000001788139,
+          "setValueMs": 5.5,
+          "axeDurationMs": 71.69999998807907
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 186,
+          "docLength": 25517,
+          "expectedDocLength": 25517,
+          "details": {
+            "view": "edit",
+            "language": "javascript"
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 18,
+          "incompleteCount": 1
+        },
+        "resources": [
+          {
+            "file": "index-DZBwYEPg.js",
+            "transferSize": 437766,
+            "durationMs": 6.300000011920929
+          },
+          {
+            "file": "index-BPiDDAPy.css",
+            "transferSize": 12601,
+            "durationMs": 5.5
+          },
+          {
+            "file": "rolldown-runtime-BLXQ4ufn.js",
+            "transferSize": 1079,
+            "durationMs": 5.199999988079071
+          },
+          {
+            "file": "monaco-BRf4ZWkF.js",
+            "transferSize": 2786641,
+            "durationMs": 10.400000005960464
+          },
+          {
+            "file": "monaco-h5yhy8_2.css",
+            "transferSize": 101672,
+            "durationMs": 1.9000000059604645
+          },
+          {
+            "file": "javascript-d4hJJH4q.js",
+            "transferSize": 5561,
+            "durationMs": 1.0999999940395355
+          }
+        ],
+        "pageErrors": [],
+        "consoleErrors": []
+      },
+      {
+        "name": "monaco-edit-chromium-run3",
+        "host": "chromium",
+        "mode": "editor",
+        "editor": "monaco",
+        "view": "edit",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+        "lines": 800,
+        "timings": {
+          "chunkLoadMs": 131.7000000178814,
+          "mountMs": 37.19999998807907,
+          "setValueMs": 5.700000017881393,
+          "axeDurationMs": 71.09999999403954
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 186,
+          "docLength": 25517,
+          "expectedDocLength": 25517,
+          "details": {
+            "view": "edit",
+            "language": "javascript"
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 18,
+          "incompleteCount": 1
+        },
+        "resources": [
+          {
+            "file": "index-DZBwYEPg.js",
+            "transferSize": 437766,
+            "durationMs": 5.699999988079071
+          },
+          {
+            "file": "index-BPiDDAPy.css",
+            "transferSize": 12601,
+            "durationMs": 4.700000017881393
+          },
+          {
+            "file": "rolldown-runtime-BLXQ4ufn.js",
+            "transferSize": 1079,
+            "durationMs": 4.9000000059604645
+          },
+          {
+            "file": "monaco-BRf4ZWkF.js",
+            "transferSize": 2786641,
+            "durationMs": 8.799999982118607
+          },
+          {
+            "file": "monaco-h5yhy8_2.css",
+            "transferSize": 101672,
+            "durationMs": 1.699999988079071
+          },
+          {
+            "file": "javascript-d4hJJH4q.js",
+            "transferSize": 5561,
+            "durationMs": 1
+          }
+        ],
+        "pageErrors": [],
+        "consoleErrors": []
+      }
+    ],
+    "monaco-edit:tauri-webkitgtk": [
+      {
+        "name": "monaco-edit-tauri-webkitgtk-run1",
+        "host": "tauri-webkitgtk",
+        "mode": "editor",
+        "editor": "monaco",
+        "view": "edit",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+        "lines": 800,
+        "timings": {
+          "chunkLoadMs": 128,
+          "mountMs": 54,
+          "setValueMs": 8,
+          "axeDurationMs": 120
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 303,
+          "docLength": 25517,
+          "expectedDocLength": 25517,
+          "details": {
+            "view": "edit",
+            "language": "javascript"
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 20,
+          "incompleteCount": 0
+        },
+        "resources": []
+      },
+      {
+        "name": "monaco-edit-tauri-webkitgtk-run2",
+        "host": "tauri-webkitgtk",
+        "mode": "editor",
+        "editor": "monaco",
+        "view": "edit",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+        "lines": 800,
+        "timings": {
+          "chunkLoadMs": 142,
+          "mountMs": 57,
+          "setValueMs": 9,
+          "axeDurationMs": 115
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 303,
+          "docLength": 25517,
+          "expectedDocLength": 25517,
+          "details": {
+            "view": "edit",
+            "language": "javascript"
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 20,
+          "incompleteCount": 0
+        },
+        "resources": []
+      },
+      {
+        "name": "monaco-edit-tauri-webkitgtk-run3",
+        "host": "tauri-webkitgtk",
+        "mode": "editor",
+        "editor": "monaco",
+        "view": "edit",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+        "lines": 800,
+        "timings": {
+          "chunkLoadMs": 127,
+          "mountMs": 56,
+          "setValueMs": 10,
+          "axeDurationMs": 122
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 303,
+          "docLength": 25517,
+          "expectedDocLength": 25517,
+          "details": {
+            "view": "edit",
+            "language": "javascript"
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 20,
+          "incompleteCount": 0
+        },
+        "resources": []
+      }
+    ],
+    "monaco-diff:chromium": [
+      {
+        "name": "monaco-diff-chromium-run1",
+        "host": "chromium",
+        "mode": "editor",
+        "editor": "monaco",
+        "view": "diff",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+        "lines": 1000,
+        "timings": {
+          "chunkLoadMs": 134.59999999403954,
+          "mountMs": 59.10000002384186,
+          "setValueMs": 0,
+          "axeDurationMs": 147.19999998807907
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 384,
+          "docLength": 64922,
+          "expectedDocLength": 64922,
+          "details": {
+            "view": "diff",
+            "renderSideBySide": false
+          }
+        },
+        "axe": {
+          "violations": [
+            {
+              "id": "aria-input-field-name",
+              "impact": "serious",
+              "nodes": 2,
+              "targets": [
+                ".original-in-monaco-diff-editor > .overflow-guard[data-mprt=\"3\"] > .native-edit-context[autocorrect=\"off\"][autocapitalize=\"off\"]",
+                ".modified-in-monaco-diff-editor > .overflow-guard[data-mprt=\"3\"] > .native-edit-context[autocorrect=\"off\"][autocapitalize=\"off\"]"
+              ]
+            },
+            {
+              "id": "color-contrast",
+              "impact": "serious",
+              "nodes": 1,
+              "targets": [
+                ".view-line:nth-child(14) > span > .mtk8"
+              ]
+            }
+          ],
+          "violationCount": 2,
+          "passCount": 17,
+          "incompleteCount": 1
+        },
+        "resources": [
+          {
+            "file": "index-DZBwYEPg.js",
+            "transferSize": 437766,
+            "durationMs": 7.0999999940395355
+          },
+          {
+            "file": "rolldown-runtime-BLXQ4ufn.js",
+            "transferSize": 1079,
+            "durationMs": 6.199999988079071
+          },
+          {
+            "file": "index-BPiDDAPy.css",
+            "transferSize": 12601,
+            "durationMs": 5.9000000059604645
+          },
+          {
+            "file": "monaco-BRf4ZWkF.js",
+            "transferSize": 2786641,
+            "durationMs": 7
+          },
+          {
+            "file": "monaco-h5yhy8_2.css",
+            "transferSize": 101672,
+            "durationMs": 2.300000011920929
+          },
+          {
+            "file": "javascript-d4hJJH4q.js",
+            "transferSize": 5561,
+            "durationMs": 1
+          },
+          {
+            "file": "editor.worker-665jy1n2.js",
+            "transferSize": 341381,
+            "durationMs": -17.099999994039536
+          }
+        ],
+        "pageErrors": [],
+        "consoleErrors": []
+      },
+      {
+        "name": "monaco-diff-chromium-run2",
+        "host": "chromium",
+        "mode": "editor",
+        "editor": "monaco",
+        "view": "diff",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+        "lines": 1000,
+        "timings": {
+          "chunkLoadMs": 137.19999998807907,
+          "mountMs": 60.80000001192093,
+          "setValueMs": 0,
+          "axeDurationMs": 155.80000001192093
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 384,
+          "docLength": 64922,
+          "expectedDocLength": 64922,
+          "details": {
+            "view": "diff",
+            "renderSideBySide": false
+          }
+        },
+        "axe": {
+          "violations": [
+            {
+              "id": "aria-input-field-name",
+              "impact": "serious",
+              "nodes": 2,
+              "targets": [
+                ".original-in-monaco-diff-editor > .overflow-guard[data-mprt=\"3\"] > .native-edit-context[autocorrect=\"off\"][autocapitalize=\"off\"]",
+                ".modified-in-monaco-diff-editor > .overflow-guard[data-mprt=\"3\"] > .native-edit-context[autocorrect=\"off\"][autocapitalize=\"off\"]"
+              ]
+            },
+            {
+              "id": "color-contrast",
+              "impact": "serious",
+              "nodes": 1,
+              "targets": [
+                ".view-line:nth-child(14) > span > .mtk8"
+              ]
+            }
+          ],
+          "violationCount": 2,
+          "passCount": 17,
+          "incompleteCount": 1
+        },
+        "resources": [
+          {
+            "file": "index-DZBwYEPg.js",
+            "transferSize": 437766,
+            "durationMs": 5.9000000059604645
+          },
+          {
+            "file": "index-BPiDDAPy.css",
+            "transferSize": 12601,
+            "durationMs": 4.899999976158142
+          },
+          {
+            "file": "rolldown-runtime-BLXQ4ufn.js",
+            "transferSize": 1079,
+            "durationMs": 5.199999988079071
+          },
+          {
+            "file": "monaco-BRf4ZWkF.js",
+            "transferSize": 2786641,
+            "durationMs": 6.4000000059604645
+          },
+          {
+            "file": "monaco-h5yhy8_2.css",
+            "transferSize": 101672,
+            "durationMs": 1.899999976158142
+          },
+          {
+            "file": "javascript-d4hJJH4q.js",
+            "transferSize": 5561,
+            "durationMs": 1.300000011920929
+          },
+          {
+            "file": "editor.worker-665jy1n2.js",
+            "transferSize": 341381,
+            "durationMs": -18.599999994039536
+          }
+        ],
+        "pageErrors": [],
+        "consoleErrors": []
+      },
+      {
+        "name": "monaco-diff-chromium-run3",
+        "host": "chromium",
+        "mode": "editor",
+        "editor": "monaco",
+        "view": "diff",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+        "lines": 1000,
+        "timings": {
+          "chunkLoadMs": 139.7999999821186,
+          "mountMs": 62.69999998807907,
+          "setValueMs": 0,
+          "axeDurationMs": 186.80000001192093
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 384,
+          "docLength": 64922,
+          "expectedDocLength": 64922,
+          "details": {
+            "view": "diff",
+            "renderSideBySide": false
+          }
+        },
+        "axe": {
+          "violations": [
+            {
+              "id": "aria-input-field-name",
+              "impact": "serious",
+              "nodes": 2,
+              "targets": [
+                ".original-in-monaco-diff-editor > .overflow-guard[data-mprt=\"3\"] > .native-edit-context[autocorrect=\"off\"][autocapitalize=\"off\"]",
+                ".modified-in-monaco-diff-editor > .overflow-guard[data-mprt=\"3\"] > .native-edit-context[autocorrect=\"off\"][autocapitalize=\"off\"]"
+              ]
+            },
+            {
+              "id": "color-contrast",
+              "impact": "serious",
+              "nodes": 1,
+              "targets": [
+                ".view-line:nth-child(14) > span > .mtk8"
+              ]
+            }
+          ],
+          "violationCount": 2,
+          "passCount": 17,
+          "incompleteCount": 1
+        },
+        "resources": [
+          {
+            "file": "index-DZBwYEPg.js",
+            "transferSize": 437766,
+            "durationMs": 13
+          },
+          {
+            "file": "rolldown-runtime-BLXQ4ufn.js",
+            "transferSize": 1079,
+            "durationMs": 6.699999988079071
+          },
+          {
+            "file": "index-BPiDDAPy.css",
+            "transferSize": 12601,
+            "durationMs": 6.700000017881393
+          },
+          {
+            "file": "monaco-BRf4ZWkF.js",
+            "transferSize": 2786641,
+            "durationMs": 6.0999999940395355
+          },
+          {
+            "file": "monaco-h5yhy8_2.css",
+            "transferSize": 101672,
+            "durationMs": 1.7000000178813934
+          },
+          {
+            "file": "javascript-d4hJJH4q.js",
+            "transferSize": 5561,
+            "durationMs": 1.300000011920929
+          },
+          {
+            "file": "editor.worker-665jy1n2.js",
+            "transferSize": 341381,
+            "durationMs": -18.299999982118607
+          }
+        ],
+        "pageErrors": [],
+        "consoleErrors": []
+      }
+    ],
+    "monaco-diff:tauri-webkitgtk": [
+      {
+        "name": "monaco-diff-tauri-webkitgtk-run1",
+        "host": "tauri-webkitgtk",
+        "mode": "editor",
+        "editor": "monaco",
+        "view": "diff",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+        "lines": 1000,
+        "timings": {
+          "chunkLoadMs": 125,
+          "mountMs": 89,
+          "setValueMs": 0,
+          "axeDurationMs": 240
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 620,
+          "docLength": 64922,
+          "expectedDocLength": 64922,
+          "details": {
+            "view": "diff",
+            "renderSideBySide": false
+          }
+        },
+        "axe": {
+          "violations": [
+            {
+              "id": "color-contrast",
+              "impact": "serious",
+              "nodes": 2,
+              "targets": [
+                ".view-line:nth-child(4) > span > .mtk8",
+                ".view-line:nth-child(14) > span > .mtk8"
+              ]
+            },
+            {
+              "id": "label",
+              "impact": "critical",
+              "nodes": 2,
+              "targets": [
+                ".original-in-monaco-diff-editor > .overflow-guard[data-mprt=\"3\"] > textarea",
+                ".modified-in-monaco-diff-editor > .overflow-guard[data-mprt=\"3\"] > textarea"
+              ]
+            }
+          ],
+          "violationCount": 2,
+          "passCount": 19,
+          "incompleteCount": 1
+        },
+        "resources": []
+      },
+      {
+        "name": "monaco-diff-tauri-webkitgtk-run2",
+        "host": "tauri-webkitgtk",
+        "mode": "editor",
+        "editor": "monaco",
+        "view": "diff",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+        "lines": 1000,
+        "timings": {
+          "chunkLoadMs": 124,
+          "mountMs": 86,
+          "setValueMs": 0,
+          "axeDurationMs": 246
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 620,
+          "docLength": 64922,
+          "expectedDocLength": 64922,
+          "details": {
+            "view": "diff",
+            "renderSideBySide": false
+          }
+        },
+        "axe": {
+          "violations": [
+            {
+              "id": "color-contrast",
+              "impact": "serious",
+              "nodes": 2,
+              "targets": [
+                ".view-line:nth-child(4) > span > .mtk8",
+                ".view-line:nth-child(14) > span > .mtk8"
+              ]
+            },
+            {
+              "id": "label",
+              "impact": "critical",
+              "nodes": 2,
+              "targets": [
+                ".original-in-monaco-diff-editor > .overflow-guard[data-mprt=\"3\"] > textarea",
+                ".modified-in-monaco-diff-editor > .overflow-guard[data-mprt=\"3\"] > textarea"
+              ]
+            }
+          ],
+          "violationCount": 2,
+          "passCount": 19,
+          "incompleteCount": 1
+        },
+        "resources": []
+      },
+      {
+        "name": "monaco-diff-tauri-webkitgtk-run3",
+        "host": "tauri-webkitgtk",
+        "mode": "editor",
+        "editor": "monaco",
+        "view": "diff",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+        "lines": 1000,
+        "timings": {
+          "chunkLoadMs": 124,
+          "mountMs": 89,
+          "setValueMs": 0,
+          "axeDurationMs": 232
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 620,
+          "docLength": 64922,
+          "expectedDocLength": 64922,
+          "details": {
+            "view": "diff",
+            "renderSideBySide": false
+          }
+        },
+        "axe": {
+          "violations": [
+            {
+              "id": "color-contrast",
+              "impact": "serious",
+              "nodes": 2,
+              "targets": [
+                ".view-line:nth-child(4) > span > .mtk8",
+                ".view-line:nth-child(14) > span > .mtk8"
+              ]
+            },
+            {
+              "id": "label",
+              "impact": "critical",
+              "nodes": 2,
+              "targets": [
+                ".original-in-monaco-diff-editor > .overflow-guard[data-mprt=\"3\"] > textarea",
+                ".modified-in-monaco-diff-editor > .overflow-guard[data-mprt=\"3\"] > textarea"
+              ]
+            }
+          ],
+          "violationCount": 2,
+          "passCount": 19,
+          "incompleteCount": 1
+        },
+        "resources": []
+      }
+    ],
+    "codemirror-edit:chromium": [
+      {
+        "name": "codemirror-edit-chromium-run1",
+        "host": "chromium",
+        "mode": "editor",
+        "editor": "codemirror",
+        "view": "edit",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+        "lines": 800,
+        "timings": {
+          "chunkLoadMs": 28.099999994039536,
+          "mountMs": 9.700000017881393,
+          "setValueMs": 21.69999998807907,
+          "axeDurationMs": 80.90000000596046
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 213,
+          "docLength": 25517,
+          "expectedDocLength": 25517,
+          "details": {
+            "view": "edit",
+            "language": "javascript"
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 18,
+          "incompleteCount": 1
+        },
+        "resources": [
+          {
+            "file": "index-DZBwYEPg.js",
+            "transferSize": 437766,
+            "durationMs": 10.899999976158142
+          },
+          {
+            "file": "rolldown-runtime-BLXQ4ufn.js",
+            "transferSize": 1079,
+            "durationMs": 9.900000005960464
+          },
+          {
+            "file": "index-BPiDDAPy.css",
+            "transferSize": 12601,
+            "durationMs": 9.099999994039536
+          },
+          {
+            "file": "codemirror-BP9BSkln.js",
+            "transferSize": 529114,
+            "durationMs": 2.2999999821186066
+          }
+        ],
+        "pageErrors": [],
+        "consoleErrors": []
+      },
+      {
+        "name": "codemirror-edit-chromium-run2",
+        "host": "chromium",
+        "mode": "editor",
+        "editor": "codemirror",
+        "view": "edit",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+        "lines": 800,
+        "timings": {
+          "chunkLoadMs": 26.299999982118607,
+          "mountMs": 9.5,
+          "setValueMs": 22.69999998807907,
+          "axeDurationMs": 83.69999998807907
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 213,
+          "docLength": 25517,
+          "expectedDocLength": 25517,
+          "details": {
+            "view": "edit",
+            "language": "javascript"
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 18,
+          "incompleteCount": 1
+        },
+        "resources": [
+          {
+            "file": "index-DZBwYEPg.js",
+            "transferSize": 437766,
+            "durationMs": 10.199999988079071
+          },
+          {
+            "file": "rolldown-runtime-BLXQ4ufn.js",
+            "transferSize": 1079,
+            "durationMs": 9.300000011920929
+          },
+          {
+            "file": "index-BPiDDAPy.css",
+            "transferSize": 12601,
+            "durationMs": 8.700000017881393
+          },
+          {
+            "file": "codemirror-BP9BSkln.js",
+            "transferSize": 529114,
+            "durationMs": 2.2999999821186066
+          }
+        ],
+        "pageErrors": [],
+        "consoleErrors": []
+      },
+      {
+        "name": "codemirror-edit-chromium-run3",
+        "host": "chromium",
+        "mode": "editor",
+        "editor": "codemirror",
+        "view": "edit",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+        "lines": 800,
+        "timings": {
+          "chunkLoadMs": 27.799999982118607,
+          "mountMs": 10.199999988079071,
+          "setValueMs": 22.80000001192093,
+          "axeDurationMs": 80.59999999403954
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 213,
+          "docLength": 25517,
+          "expectedDocLength": 25517,
+          "details": {
+            "view": "edit",
+            "language": "javascript"
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 18,
+          "incompleteCount": 1
+        },
+        "resources": [
+          {
+            "file": "index-DZBwYEPg.js",
+            "transferSize": 437766,
+            "durationMs": 6.9000000059604645
+          },
+          {
+            "file": "rolldown-runtime-BLXQ4ufn.js",
+            "transferSize": 1079,
+            "durationMs": 6.4000000059604645
+          },
+          {
+            "file": "index-BPiDDAPy.css",
+            "transferSize": 12601,
+            "durationMs": 6.0999999940395355
+          },
+          {
+            "file": "codemirror-BP9BSkln.js",
+            "transferSize": 529114,
+            "durationMs": 2.0999999940395355
+          }
+        ],
+        "pageErrors": [],
+        "consoleErrors": []
+      }
+    ],
+    "codemirror-edit:tauri-webkitgtk": [
+      {
+        "name": "codemirror-edit-tauri-webkitgtk-run1",
+        "host": "tauri-webkitgtk",
+        "mode": "editor",
+        "editor": "codemirror",
+        "view": "edit",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+        "lines": 800,
+        "timings": {
+          "chunkLoadMs": 37,
+          "mountMs": 13,
+          "setValueMs": 29,
+          "axeDurationMs": 121
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 213,
+          "docLength": 25517,
+          "expectedDocLength": 25517,
+          "details": {
+            "view": "edit",
+            "language": "javascript"
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 18,
+          "incompleteCount": 1
+        },
+        "resources": []
+      },
+      {
+        "name": "codemirror-edit-tauri-webkitgtk-run2",
+        "host": "tauri-webkitgtk",
+        "mode": "editor",
+        "editor": "codemirror",
+        "view": "edit",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+        "lines": 800,
+        "timings": {
+          "chunkLoadMs": 35,
+          "mountMs": 11,
+          "setValueMs": 30,
+          "axeDurationMs": 125
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 213,
+          "docLength": 25517,
+          "expectedDocLength": 25517,
+          "details": {
+            "view": "edit",
+            "language": "javascript"
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 18,
+          "incompleteCount": 1
+        },
+        "resources": []
+      },
+      {
+        "name": "codemirror-edit-tauri-webkitgtk-run3",
+        "host": "tauri-webkitgtk",
+        "mode": "editor",
+        "editor": "codemirror",
+        "view": "edit",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+        "lines": 800,
+        "timings": {
+          "chunkLoadMs": 33,
+          "mountMs": 10,
+          "setValueMs": 27,
+          "axeDurationMs": 127
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 213,
+          "docLength": 25517,
+          "expectedDocLength": 25517,
+          "details": {
+            "view": "edit",
+            "language": "javascript"
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 18,
+          "incompleteCount": 1
+        },
+        "resources": []
+      }
+    ],
+    "codemirror-diff:chromium": [
+      {
+        "name": "codemirror-diff-chromium-run1",
+        "host": "chromium",
+        "mode": "editor",
+        "editor": "codemirror",
+        "view": "diff",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+        "lines": 1000,
+        "timings": {
+          "chunkLoadMs": 26.80000001192093,
+          "mountMs": 22.30000001192093,
+          "setValueMs": 0,
+          "axeDurationMs": 119.09999999403954
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 529,
+          "docLength": 64922,
+          "expectedDocLength": 64922,
+          "details": {
+            "view": "diff",
+            "panes": 2
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 18,
+          "incompleteCount": 1
+        },
+        "resources": [
+          {
+            "file": "index-DZBwYEPg.js",
+            "transferSize": 437766,
+            "durationMs": 5.800000011920929
+          },
+          {
+            "file": "rolldown-runtime-BLXQ4ufn.js",
+            "transferSize": 1079,
+            "durationMs": 4.699999988079071
+          },
+          {
+            "file": "index-BPiDDAPy.css",
+            "transferSize": 12601,
+            "durationMs": 5
+          },
+          {
+            "file": "codemirror-BP9BSkln.js",
+            "transferSize": 529114,
+            "durationMs": 2.4000000059604645
+          }
+        ],
+        "pageErrors": [],
+        "consoleErrors": []
+      },
+      {
+        "name": "codemirror-diff-chromium-run2",
+        "host": "chromium",
+        "mode": "editor",
+        "editor": "codemirror",
+        "view": "diff",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+        "lines": 1000,
+        "timings": {
+          "chunkLoadMs": 30.700000017881393,
+          "mountMs": 25.69999998807907,
+          "setValueMs": 0,
+          "axeDurationMs": 118.90000000596046
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 529,
+          "docLength": 64922,
+          "expectedDocLength": 64922,
+          "details": {
+            "view": "diff",
+            "panes": 2
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 18,
+          "incompleteCount": 1
+        },
+        "resources": [
+          {
+            "file": "index-DZBwYEPg.js",
+            "transferSize": 437766,
+            "durationMs": 6.5999999940395355
+          },
+          {
+            "file": "rolldown-runtime-BLXQ4ufn.js",
+            "transferSize": 1079,
+            "durationMs": 5.699999988079071
+          },
+          {
+            "file": "index-BPiDDAPy.css",
+            "transferSize": 12601,
+            "durationMs": 5.9000000059604645
+          },
+          {
+            "file": "codemirror-BP9BSkln.js",
+            "transferSize": 529114,
+            "durationMs": 2.199999988079071
+          }
+        ],
+        "pageErrors": [],
+        "consoleErrors": []
+      },
+      {
+        "name": "codemirror-diff-chromium-run3",
+        "host": "chromium",
+        "mode": "editor",
+        "editor": "codemirror",
+        "view": "diff",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+        "lines": 1000,
+        "timings": {
+          "chunkLoadMs": 26.299999982118607,
+          "mountMs": 21,
+          "setValueMs": 0,
+          "axeDurationMs": 115.7000000178814
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 529,
+          "docLength": 64922,
+          "expectedDocLength": 64922,
+          "details": {
+            "view": "diff",
+            "panes": 2
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 18,
+          "incompleteCount": 1
+        },
+        "resources": [
+          {
+            "file": "index-DZBwYEPg.js",
+            "transferSize": 437766,
+            "durationMs": 7.5
+          },
+          {
+            "file": "index-BPiDDAPy.css",
+            "transferSize": 12601,
+            "durationMs": 6.600000023841858
+          },
+          {
+            "file": "rolldown-runtime-BLXQ4ufn.js",
+            "transferSize": 1079,
+            "durationMs": 6.100000023841858
+          },
+          {
+            "file": "codemirror-BP9BSkln.js",
+            "transferSize": 529114,
+            "durationMs": 1.9000000059604645
+          }
+        ],
+        "pageErrors": [],
+        "consoleErrors": []
+      }
+    ],
+    "codemirror-diff:tauri-webkitgtk": [
+      {
+        "name": "codemirror-diff-tauri-webkitgtk-run1",
+        "host": "tauri-webkitgtk",
+        "mode": "editor",
+        "editor": "codemirror",
+        "view": "diff",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+        "lines": 1000,
+        "timings": {
+          "chunkLoadMs": 35,
+          "mountMs": 30,
+          "setValueMs": 0,
+          "axeDurationMs": 170
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 529,
+          "docLength": 64922,
+          "expectedDocLength": 64922,
+          "details": {
+            "view": "diff",
+            "panes": 2
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 18,
+          "incompleteCount": 1
+        },
+        "resources": []
+      },
+      {
+        "name": "codemirror-diff-tauri-webkitgtk-run2",
+        "host": "tauri-webkitgtk",
+        "mode": "editor",
+        "editor": "codemirror",
+        "view": "diff",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+        "lines": 1000,
+        "timings": {
+          "chunkLoadMs": 36,
+          "mountMs": 31,
+          "setValueMs": 0,
+          "axeDurationMs": 174
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 529,
+          "docLength": 64922,
+          "expectedDocLength": 64922,
+          "details": {
+            "view": "diff",
+            "panes": 2
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 18,
+          "incompleteCount": 1
+        },
+        "resources": []
+      },
+      {
+        "name": "codemirror-diff-tauri-webkitgtk-run3",
+        "host": "tauri-webkitgtk",
+        "mode": "editor",
+        "editor": "codemirror",
+        "view": "diff",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+        "lines": 1000,
+        "timings": {
+          "chunkLoadMs": 34,
+          "mountMs": 29,
+          "setValueMs": 0,
+          "axeDurationMs": 173
+        },
+        "checks": {
+          "editorReady": true,
+          "domNodes": 529,
+          "docLength": 64922,
+          "expectedDocLength": 64922,
+          "details": {
+            "view": "diff",
+            "panes": 2
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 18,
+          "incompleteCount": 1
+        },
+        "resources": []
+      }
+    ],
+    "stack-reduced:chromium": [
+      {
+        "name": "stack-reduced-chromium-run1",
+        "host": "chromium",
+        "mode": "stack",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+        "project": "Tidepool",
+        "reducedMotion": true,
+        "timings": {
+          "bootMarkToReadyMs": 139.89999997615814,
+          "sequenceMs": 698.5999999940395,
+          "axeDurationMs": 33.099999994039536
+        },
+        "checks": {
+          "paletteOpenedByShortcut": true,
+          "focusInDialog": true,
+          "focusRole": "INPUT",
+          "escClosedPalette": true,
+          "escDidNotTouchLayout": true,
+          "tooltipOpenedOnFocus": true,
+          "panelCollapsedByButton": true,
+          "panelAnimated": false,
+          "panelWidths": {
+            "before": 280,
+            "mid": 64,
+            "after": 64
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 16,
+          "incompleteCount": 1
+        },
+        "resources": [
+          {
+            "file": "index-DZBwYEPg.js",
+            "transferSize": 437766
+          },
+          {
+            "file": "rolldown-runtime-BLXQ4ufn.js",
+            "transferSize": 1079
+          },
+          {
+            "file": "index-BPiDDAPy.css",
+            "transferSize": 12601
+          },
+          {
+            "file": "axe-pvBLFmwl.js",
+            "transferSize": 656733
+          }
+        ],
+        "pageErrors": [],
+        "consoleErrors": []
+      },
+      {
+        "name": "stack-reduced-chromium-run2",
+        "host": "chromium",
+        "mode": "stack",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+        "project": "Tidepool",
+        "reducedMotion": true,
+        "timings": {
+          "bootMarkToReadyMs": 138.80000001192093,
+          "sequenceMs": 688,
+          "axeDurationMs": 30.799999982118607
+        },
+        "checks": {
+          "paletteOpenedByShortcut": true,
+          "focusInDialog": true,
+          "focusRole": "INPUT",
+          "escClosedPalette": true,
+          "escDidNotTouchLayout": true,
+          "tooltipOpenedOnFocus": true,
+          "panelCollapsedByButton": true,
+          "panelAnimated": false,
+          "panelWidths": {
+            "before": 280,
+            "mid": 64,
+            "after": 64
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 16,
+          "incompleteCount": 1
+        },
+        "resources": [
+          {
+            "file": "rolldown-runtime-BLXQ4ufn.js",
+            "transferSize": 1079
+          },
+          {
+            "file": "index-DZBwYEPg.js",
+            "transferSize": 437766
+          },
+          {
+            "file": "index-BPiDDAPy.css",
+            "transferSize": 12601
+          },
+          {
+            "file": "axe-pvBLFmwl.js",
+            "transferSize": 656733
+          }
+        ],
+        "pageErrors": [],
+        "consoleErrors": []
+      },
+      {
+        "name": "stack-reduced-chromium-run3",
+        "host": "chromium",
+        "mode": "stack",
+        "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+        "project": "Tidepool",
+        "reducedMotion": true,
+        "timings": {
+          "bootMarkToReadyMs": 139.7999999821186,
+          "sequenceMs": 701.9000000059605,
+          "axeDurationMs": 33.900000005960464
+        },
+        "checks": {
+          "paletteOpenedByShortcut": true,
+          "focusInDialog": true,
+          "focusRole": "INPUT",
+          "escClosedPalette": true,
+          "escDidNotTouchLayout": true,
+          "tooltipOpenedOnFocus": true,
+          "panelCollapsedByButton": true,
+          "panelAnimated": false,
+          "panelWidths": {
+            "before": 280,
+            "mid": 64,
+            "after": 64
+          }
+        },
+        "axe": {
+          "violations": [],
+          "violationCount": 0,
+          "passCount": 16,
+          "incompleteCount": 1
+        },
+        "resources": [
+          {
+            "file": "index-DZBwYEPg.js",
+            "transferSize": 437766
+          },
+          {
+            "file": "rolldown-runtime-BLXQ4ufn.js",
+            "transferSize": 1079
+          },
+          {
+            "file": "index-BPiDDAPy.css",
+            "transferSize": 12601
+          },
+          {
+            "file": "axe-pvBLFmwl.js",
+            "transferSize": 656733
+          }
+        ],
+        "pageErrors": [],
+        "consoleErrors": []
+      }
+    ]
+  },
+  "medians": {
+    "stack:chromium": {
+      "timings": {
+        "axeDurationMs": {
+          "median": 31.19999998807907,
+          "runs": [
+            31.19999998807907,
+            30.299999982118607,
+            32.10000002384186
+          ]
+        },
+        "bootMarkToReadyMs": {
+          "median": 139.7000000178814,
+          "runs": [
+            135.19999998807907,
+            139.7000000178814,
+            146.5
+          ]
+        },
+        "sequenceMs": {
+          "median": 685.5,
+          "runs": [
+            685.5,
+            684.9000000059605,
+            698.4000000059605
+          ]
+        }
+      },
+      "domNodesMedian": null,
+      "axeViolationCounts": [
+        0,
+        0,
+        0
+      ],
+      "axeViolations": [],
+      "pageErrors": [
+        0,
+        0,
+        0
+      ],
+      "consoleErrors": [
+        0,
+        0,
+        0
+      ],
+      "checksFirstRun": {
+        "paletteOpenedByShortcut": true,
+        "focusInDialog": true,
+        "focusRole": "INPUT",
+        "escClosedPalette": true,
+        "escDidNotTouchLayout": true,
+        "tooltipOpenedOnFocus": true,
+        "panelCollapsedByButton": true,
+        "panelAnimated": true,
+        "panelWidths": {
+          "before": 280,
+          "mid": 200.78125,
+          "after": 64
+        }
+      }
+    },
+    "stack:tauri-webkitgtk": {
+      "timings": {
+        "axeDurationMs": {
+          "median": 55,
+          "runs": [
+            53,
+            58,
+            55
+          ]
+        },
+        "bootMarkToReadyMs": {
+          "median": 160,
+          "runs": [
+            168,
+            159,
+            160
+          ]
+        },
+        "sequenceMs": {
+          "median": 697,
+          "runs": [
+            694,
+            698,
+            697
+          ]
+        }
+      },
+      "domNodesMedian": null,
+      "axeViolationCounts": [
+        0,
+        0,
+        0
+      ],
+      "axeViolations": [],
+      "pageErrors": [
+        0,
+        0,
+        0
+      ],
+      "consoleErrors": [
+        0,
+        0,
+        0
+      ],
+      "checksFirstRun": {
+        "paletteOpenedByShortcut": true,
+        "focusInDialog": true,
+        "focusRole": "INPUT",
+        "escClosedPalette": true,
+        "escDidNotTouchLayout": true,
+        "tooltipOpenedOnFocus": true,
+        "panelCollapsedByButton": true,
+        "panelAnimated": true,
+        "panelWidths": {
+          "before": 280,
+          "mid": 210.828125,
+          "after": 64
+        }
+      }
+    },
+    "monaco-edit:chromium": {
+      "timings": {
+        "axeDurationMs": {
+          "median": 71.69999998807907,
+          "runs": [
+            77.59999999403954,
+            71.69999998807907,
+            71.09999999403954
+          ]
+        },
+        "chunkLoadMs": {
+          "median": 132.40000000596046,
+          "runs": [
+            137.80000001192093,
+            132.40000000596046,
+            131.7000000178814
+          ]
+        },
+        "mountMs": {
+          "median": 37.19999998807907,
+          "runs": [
+            39.5,
+            36.20000001788139,
+            37.19999998807907
+          ]
+        },
+        "setValueMs": {
+          "median": 5.5,
+          "runs": [
+            5.0999999940395355,
+            5.5,
+            5.700000017881393
+          ]
+        }
+      },
+      "domNodesMedian": 186,
+      "axeViolationCounts": [
+        0,
+        0,
+        0
+      ],
+      "axeViolations": [],
+      "pageErrors": [
+        0,
+        0,
+        0
+      ],
+      "consoleErrors": [
+        0,
+        0,
+        0
+      ],
+      "checksFirstRun": {
+        "editorReady": true,
+        "domNodes": 186,
+        "docLength": 25517,
+        "expectedDocLength": 25517,
+        "details": {
+          "view": "edit",
+          "language": "javascript"
+        }
+      }
+    },
+    "monaco-edit:tauri-webkitgtk": {
+      "timings": {
+        "axeDurationMs": {
+          "median": 120,
+          "runs": [
+            120,
+            115,
+            122
+          ]
+        },
+        "chunkLoadMs": {
+          "median": 128,
+          "runs": [
+            128,
+            142,
+            127
+          ]
+        },
+        "mountMs": {
+          "median": 56,
+          "runs": [
+            54,
+            57,
+            56
+          ]
+        },
+        "setValueMs": {
+          "median": 9,
+          "runs": [
+            8,
+            9,
+            10
+          ]
+        }
+      },
+      "domNodesMedian": 303,
+      "axeViolationCounts": [
+        0,
+        0,
+        0
+      ],
+      "axeViolations": [],
+      "pageErrors": [
+        0,
+        0,
+        0
+      ],
+      "consoleErrors": [
+        0,
+        0,
+        0
+      ],
+      "checksFirstRun": {
+        "editorReady": true,
+        "domNodes": 303,
+        "docLength": 25517,
+        "expectedDocLength": 25517,
+        "details": {
+          "view": "edit",
+          "language": "javascript"
+        }
+      }
+    },
+    "monaco-diff:chromium": {
+      "timings": {
+        "axeDurationMs": {
+          "median": 155.80000001192093,
+          "runs": [
+            147.19999998807907,
+            155.80000001192093,
+            186.80000001192093
+          ]
+        },
+        "chunkLoadMs": {
+          "median": 137.19999998807907,
+          "runs": [
+            134.59999999403954,
+            137.19999998807907,
+            139.7999999821186
+          ]
+        },
+        "mountMs": {
+          "median": 60.80000001192093,
+          "runs": [
+            59.10000002384186,
+            60.80000001192093,
+            62.69999998807907
+          ]
+        },
+        "setValueMs": {
+          "median": 0,
+          "runs": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "domNodesMedian": 384,
+      "axeViolationCounts": [
+        2,
+        2,
+        2
+      ],
+      "axeViolations": [
+        {
+          "id": "aria-input-field-name",
+          "impact": "serious",
+          "nodes": 2,
+          "targets": [
+            ".original-in-monaco-diff-editor > .overflow-guard[data-mprt=\"3\"] > .native-edit-context[autocorrect=\"off\"][autocapitalize=\"off\"]",
+            ".modified-in-monaco-diff-editor > .overflow-guard[data-mprt=\"3\"] > .native-edit-context[autocorrect=\"off\"][autocapitalize=\"off\"]"
+          ]
+        },
+        {
+          "id": "color-contrast",
+          "impact": "serious",
+          "nodes": 1,
+          "targets": [
+            ".view-line:nth-child(14) > span > .mtk8"
+          ]
+        }
+      ],
+      "pageErrors": [
+        0,
+        0,
+        0
+      ],
+      "consoleErrors": [
+        0,
+        0,
+        0
+      ],
+      "checksFirstRun": {
+        "editorReady": true,
+        "domNodes": 384,
+        "docLength": 64922,
+        "expectedDocLength": 64922,
+        "details": {
+          "view": "diff",
+          "renderSideBySide": false
+        }
+      }
+    },
+    "monaco-diff:tauri-webkitgtk": {
+      "timings": {
+        "axeDurationMs": {
+          "median": 240,
+          "runs": [
+            240,
+            246,
+            232
+          ]
+        },
+        "chunkLoadMs": {
+          "median": 124,
+          "runs": [
+            125,
+            124,
+            124
+          ]
+        },
+        "mountMs": {
+          "median": 89,
+          "runs": [
+            89,
+            86,
+            89
+          ]
+        },
+        "setValueMs": {
+          "median": 0,
+          "runs": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "domNodesMedian": 620,
+      "axeViolationCounts": [
+        2,
+        2,
+        2
+      ],
+      "axeViolations": [
+        {
+          "id": "color-contrast",
+          "impact": "serious",
+          "nodes": 2,
+          "targets": [
+            ".view-line:nth-child(4) > span > .mtk8",
+            ".view-line:nth-child(14) > span > .mtk8"
+          ]
+        },
+        {
+          "id": "label",
+          "impact": "critical",
+          "nodes": 2,
+          "targets": [
+            ".original-in-monaco-diff-editor > .overflow-guard[data-mprt=\"3\"] > textarea",
+            ".modified-in-monaco-diff-editor > .overflow-guard[data-mprt=\"3\"] > textarea"
+          ]
+        }
+      ],
+      "pageErrors": [
+        0,
+        0,
+        0
+      ],
+      "consoleErrors": [
+        0,
+        0,
+        0
+      ],
+      "checksFirstRun": {
+        "editorReady": true,
+        "domNodes": 620,
+        "docLength": 64922,
+        "expectedDocLength": 64922,
+        "details": {
+          "view": "diff",
+          "renderSideBySide": false
+        }
+      }
+    },
+    "codemirror-edit:chromium": {
+      "timings": {
+        "axeDurationMs": {
+          "median": 80.90000000596046,
+          "runs": [
+            80.90000000596046,
+            83.69999998807907,
+            80.59999999403954
+          ]
+        },
+        "chunkLoadMs": {
+          "median": 27.799999982118607,
+          "runs": [
+            28.099999994039536,
+            26.299999982118607,
+            27.799999982118607
+          ]
+        },
+        "mountMs": {
+          "median": 9.700000017881393,
+          "runs": [
+            9.700000017881393,
+            9.5,
+            10.199999988079071
+          ]
+        },
+        "setValueMs": {
+          "median": 22.69999998807907,
+          "runs": [
+            21.69999998807907,
+            22.69999998807907,
+            22.80000001192093
+          ]
+        }
+      },
+      "domNodesMedian": 213,
+      "axeViolationCounts": [
+        0,
+        0,
+        0
+      ],
+      "axeViolations": [],
+      "pageErrors": [
+        0,
+        0,
+        0
+      ],
+      "consoleErrors": [
+        0,
+        0,
+        0
+      ],
+      "checksFirstRun": {
+        "editorReady": true,
+        "domNodes": 213,
+        "docLength": 25517,
+        "expectedDocLength": 25517,
+        "details": {
+          "view": "edit",
+          "language": "javascript"
+        }
+      }
+    },
+    "codemirror-edit:tauri-webkitgtk": {
+      "timings": {
+        "axeDurationMs": {
+          "median": 125,
+          "runs": [
+            121,
+            125,
+            127
+          ]
+        },
+        "chunkLoadMs": {
+          "median": 35,
+          "runs": [
+            37,
+            35,
+            33
+          ]
+        },
+        "mountMs": {
+          "median": 11,
+          "runs": [
+            13,
+            11,
+            10
+          ]
+        },
+        "setValueMs": {
+          "median": 29,
+          "runs": [
+            29,
+            30,
+            27
+          ]
+        }
+      },
+      "domNodesMedian": 213,
+      "axeViolationCounts": [
+        0,
+        0,
+        0
+      ],
+      "axeViolations": [],
+      "pageErrors": [
+        0,
+        0,
+        0
+      ],
+      "consoleErrors": [
+        0,
+        0,
+        0
+      ],
+      "checksFirstRun": {
+        "editorReady": true,
+        "domNodes": 213,
+        "docLength": 25517,
+        "expectedDocLength": 25517,
+        "details": {
+          "view": "edit",
+          "language": "javascript"
+        }
+      }
+    },
+    "codemirror-diff:chromium": {
+      "timings": {
+        "axeDurationMs": {
+          "median": 118.90000000596046,
+          "runs": [
+            119.09999999403954,
+            118.90000000596046,
+            115.7000000178814
+          ]
+        },
+        "chunkLoadMs": {
+          "median": 26.80000001192093,
+          "runs": [
+            26.80000001192093,
+            30.700000017881393,
+            26.299999982118607
+          ]
+        },
+        "mountMs": {
+          "median": 22.30000001192093,
+          "runs": [
+            22.30000001192093,
+            25.69999998807907,
+            21
+          ]
+        },
+        "setValueMs": {
+          "median": 0,
+          "runs": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "domNodesMedian": 529,
+      "axeViolationCounts": [
+        0,
+        0,
+        0
+      ],
+      "axeViolations": [],
+      "pageErrors": [
+        0,
+        0,
+        0
+      ],
+      "consoleErrors": [
+        0,
+        0,
+        0
+      ],
+      "checksFirstRun": {
+        "editorReady": true,
+        "domNodes": 529,
+        "docLength": 64922,
+        "expectedDocLength": 64922,
+        "details": {
+          "view": "diff",
+          "panes": 2
+        }
+      }
+    },
+    "codemirror-diff:tauri-webkitgtk": {
+      "timings": {
+        "axeDurationMs": {
+          "median": 173,
+          "runs": [
+            170,
+            174,
+            173
+          ]
+        },
+        "chunkLoadMs": {
+          "median": 35,
+          "runs": [
+            35,
+            36,
+            34
+          ]
+        },
+        "mountMs": {
+          "median": 30,
+          "runs": [
+            30,
+            31,
+            29
+          ]
+        },
+        "setValueMs": {
+          "median": 0,
+          "runs": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "domNodesMedian": 529,
+      "axeViolationCounts": [
+        0,
+        0,
+        0
+      ],
+      "axeViolations": [],
+      "pageErrors": [
+        0,
+        0,
+        0
+      ],
+      "consoleErrors": [
+        0,
+        0,
+        0
+      ],
+      "checksFirstRun": {
+        "editorReady": true,
+        "domNodes": 529,
+        "docLength": 64922,
+        "expectedDocLength": 64922,
+        "details": {
+          "view": "diff",
+          "panes": 2
+        }
+      }
+    },
+    "stack-reduced:chromium": {
+      "timings": {
+        "axeDurationMs": {
+          "median": 33.099999994039536,
+          "runs": [
+            33.099999994039536,
+            30.799999982118607,
+            33.900000005960464
+          ]
+        },
+        "bootMarkToReadyMs": {
+          "median": 139.7999999821186,
+          "runs": [
+            139.89999997615814,
+            138.80000001192093,
+            139.7999999821186
+          ]
+        },
+        "sequenceMs": {
+          "median": 698.5999999940395,
+          "runs": [
+            698.5999999940395,
+            688,
+            701.9000000059605
+          ]
+        }
+      },
+      "domNodesMedian": null,
+      "axeViolationCounts": [
+        0,
+        0,
+        0
+      ],
+      "axeViolations": [],
+      "pageErrors": [
+        0,
+        0,
+        0
+      ],
+      "consoleErrors": [
+        0,
+        0,
+        0
+      ],
+      "checksFirstRun": {
+        "paletteOpenedByShortcut": true,
+        "focusInDialog": true,
+        "focusRole": "INPUT",
+        "escClosedPalette": true,
+        "escDidNotTouchLayout": true,
+        "tooltipOpenedOnFocus": true,
+        "panelCollapsedByButton": true,
+        "panelAnimated": false,
+        "panelWidths": {
+          "before": 280,
+          "mid": 64,
+          "after": 64
+        }
+      }
+    }
+  }
+}
