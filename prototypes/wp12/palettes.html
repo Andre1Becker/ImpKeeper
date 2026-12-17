@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SynapBench | Color study</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101115;color:#eef1fa;font:16px/1.5 system-ui}main{max-width:1180px;margin:auto;padding:3vw}header,section,footer,article{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header,section{justify-content:space-between}h1{font-size:21px}small,code{font:13px monospace;color:#bcc2cf}button{font:inherit;background:transparent;color:inherit;padding:6px 12px;border:1px solid #ffffff36;border-radius:7px;cursor:pointer}button:hover,button[aria-pressed=true]{background:#ffffff18;border-color:currentColor}button:focus-visible{outline:3px solid white;outline-offset:3px}
+article{margin:27px 0 10px;color:var(--ink)}i{width:35px;height:20px;border:1px solid #ffffff33;background:var(--base);border-radius:4px}i+i{background:var(--panel)}i+i+i{background:var(--ink)}i+i+i+i{background:var(--live)}b{margin-right:auto}.bench{display:grid;grid-template-columns:21% minmax(0,1fr) 25%;background:var(--base);border:1px solid #ffffff26;border-radius:12px;overflow:hidden}.left .bench{grid-template-columns:0% minmax(0,1fr) 25%}.right .bench{grid-template-columns:21% minmax(0,1fr) 0%}.left.right .bench{grid-template-columns:0% minmax(0,1fr) 0%}aside,nav{overflow:hidden;background:var(--panel);white-space:nowrap}nav,aside,footer{color:#c3cad7}div{padding:21px}nav p{color:var(--ink);border-left:3px solid;padding:7px 10px;background:color-mix(in srgb,var(--ink) 10%,transparent)}h2{font-size:20px;margin:0}footer{margin-top:24px;font:14px monospace}strong{color:var(--ink)}.active strong,.active footer{color:var(--live)}.active aside{background:radial-gradient(ellipse at left,var(--wash),transparent 80%),var(--panel);box-shadow:inset 2px 0 var(--live)}.active footer:before{content:'';width:9px;height:9px;border-radius:100%;background:currentColor;box-shadow:0 0 14px currentColor}aside div{border-left:1px solid #ffffff17}aside p{margin:10px 0}.active .idle,body:not(.active) .running{display:none}
+@media(prefers-reduced-motion:no-preference){.bench{transition:grid-template-columns .22s ease}aside,footer,strong{transition:box-shadow .2s,color .2s} .active .running{animation:appear .2s ease-out}@keyframes appear{from{opacity:0;transform:translateY(4px)}}}
+@media(max-width:850px){.bench,.left .bench,.right .bench,.left.right .bench{display:block}.left nav,.right aside{display:none}div{padding:14px}nav p,aside p{display:inline-block;margin:4px 10px}article code{width:100%}i{width:21px}button{font-size:14px}}
+main>section:first-of-type{position:sticky;top:0;z-index:1;background:#101115;padding:12px 0}
+article{scroll-margin-top:120px}
+#phosphor + .bench{color:#dcffe5}
+#phosphor + .bench nav p,.active :is(#phosphor,#relay) + .bench :is(footer,strong){text-shadow:0 0 10px #43ff785c}
+#relay + .bench h2{color:#c6a1ff}
+#relay i:last-of-type{background:#c6a1ff}
+</style>
+<body class="active"><main><header><h1>SynapBench / Workbench</h1><small>WP12 · COLOR STUDY · SIMULATION</small></header>
+<section><button data-key="left" aria-pressed="true">Projects</button><button data-key="active" aria-pressed="true">Agent activity</button><button data-key="right" aria-pressed="true">Inspector</button></section>
+<template><article><b></b><i></i><i></i><i></i><i></i><code></code></article><section class="bench"><nav><div><small>PROJECTS</small><p>SynapBench</p>Design lab</div></nav><div><h2>Session recovery</h2><p>Check whether a reconnect can duplicate an event.</p><footer><span class="idle">Ready to start</span><span class="running">Tracing the replay path</span></footer></div><aside><div><small>INSPECTOR / AGENTS</small><p>Planner</p><strong class="running">Verifier / Running</strong><strong class="idle">Verifier / Idle</strong><p>Reviewer</p></div></aside></section></template></main>
+<script>
+const main=document.querySelector('main');
+for(const [name,base,panel,ink,live,id] of [
+ ['A / Ion','#070F1D','#101F33','#78B5FF','#46F5EB'],
+ ['B / Pulsar','#100D1C','#211932','#C6A1FF','#FF76BE'],
+ ['C / Ember','#121211','#242220','#FFB36C','#E1FF78'],
+ ['E / Phosphor','#030C07','#091C11','#85FBA1','#43FF78','phosphor'],
+ ['F / Relay','#080E1D','#16162C','#78B5FF','#43FF78','relay']]){
+ const fragment=document.querySelector('template').content.cloneNode(true);
+ for(const el of fragment.children) el.style.cssText=`--base:${base};--panel:${panel};--ink:${ink};--live:${live};--wash:${live}24`;
+ fragment.querySelector('b').textContent=name;
+ fragment.querySelector('code').textContent=`${ink} / ${live}`;
+ if(id) fragment.querySelector('article').id=id;
+ if(id==='relay'){
+   const code=fragment.querySelector('code');
+   code.before(document.createElement('i'));
+   code.textContent+=' / #C6A1FF';
+ }
+ main.append(fragment);
+}
+for(const button of document.querySelectorAll('button'))button.onclick=()=>{
+ const key=button.dataset.key, on=document.body.classList.toggle(key);
+ button.setAttribute('aria-pressed',key==='active'?on:!on);
+ for(const el of document.querySelectorAll('nav,aside'))el.inert=document.body.classList.contains(el.matches('nav')?'left':'right');
+};
+</script></body></html>

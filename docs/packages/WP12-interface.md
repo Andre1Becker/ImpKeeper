@@ -1,6 +1,6 @@
 # WP12 — Interface concepts and shared shell
 
-- Status: in progress — Workbench selected as the default; shell scope and budget pending.
+- Status: in progress — Workbench selected as the default; visual direction and palette families chosen in [Round 11](../round-11-decisions.md); shell scope and budget pending.
 - Dependencies: WP00 accepted for concepts; WP01 contracts for the shell. The [work plan](../work-plan.md#delivery-sequence) allows design alongside WP05.
 - Reviewer: project owner for scope and visual choice; independent accessibility and authorization review before shell acceptance.
 
@@ -59,3 +59,7 @@ Neither status-region checks nor contrast samples prove WCAG conformance. Manual
 The owner selected **Workbench** as the default from the [interactive concepts](../../prototypes/wp12/index.html) at `03fd432`. Keep project navigation on the left, conversation in the center and the inspector on the right so a proposed diff stays visible alongside its request. Focus and Control Center remain optional presets over the same views under [ADR 0008](../adr/0008-workspace-presets.md). Layout changes must not change permissions.
 
 This resolves the visual choice only. Agree on the WP01-backed shell scope, budget and acceptance tests separately before implementation.
+
+### Design interview, Round 11 (2026-12-17)
+
+The owner chose the **Modern Premium × Futuristic Command Center** direction with adaptive intensity, and four palette families from [the colour study](../../prototypes/wp12/palettes.html): Ion, Pulsar, Phosphor (CRT green) and Relay. Ember was not selected. The decisions and their amendments to Round 9 are in [Round 11](../round-11-decisions.md). The study is a simulation; contrast and accessibility checks for the chosen palettes are still pending.
