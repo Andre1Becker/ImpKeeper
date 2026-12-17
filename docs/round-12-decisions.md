@@ -15,7 +15,7 @@ On 2026-12-17 the owner added two requirements to the harness behavior. This rou
 
 ## Open implementation points
 
-- How task deadlines and budgets account for an unbounded clarification wait (for example, whether waiting time consumes a task deadline) is not decided here and must be fixed in the implementing slice.
+- How task deadlines and budgets account for an unbounded clarification wait (for example, whether waiting time consumes a task deadline) is not decided here and must be fixed in the implementing slice. Fixed by the owner on 2026-12-17 in [Round 18](round-18-decisions.md): Active-work time budgets exclude all waits, pauses, stops, reconciling and queued gaps; an absolute configured deadline stays wall-clock and is not paused by waits, with the wait or pause reason shown instead of an ETA and the stored value `unknown` for the whole wait, recomputed against the remaining clock after resume; a known quota reset stays separate on `next_eligible_at`.
 - Which canonical context fields and provider references are persisted, and their retention, belong to WP07 and the WP05/WP06 handover contracts.
 
 ## Planned acceptance checks (not results)

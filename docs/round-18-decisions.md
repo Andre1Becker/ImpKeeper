@@ -23,6 +23,7 @@ On 2026-12-17 the owner asked for an ETA to be shown for every task, assignment 
 - Q251 replaces the provisional clause left open by Q247 and amends its presentation marker: no "~" or similar symbol; use "ca." or similar wording; still one estimated clock time rounded to 5 minutes in local time, window plus source and sample in the inspector.
 - Q252–Q256 extend the concept with history group and sample minimum, Goal aggregation, event-driven update, agent-estimate input and the first-slice placement; they resolve the open points that depended on Q245, Q246 and Q250.
 - Q249 leaves the deadline and budget accounting for waiting time open, as already noted in Round 12; it must be fixed in the implementing slice.
+- **Owner decision, 2026-12-17:** the owner accepted the WP05 ETA first slice with the literal answer "Freigabe." and fixed the waiting-time accounting with "Wartezeit: das was sinnvoller ist": Active-work time budgets exclude all waits, pauses, stops, reconciling and queued gaps; an absolute configured deadline stays wall-clock and is not paused by waits, with the wait or pause reason shown instead of an ETA and the stored value `unknown` for the whole wait, recomputed against the remaining clock after resume; a known quota reset stays separate on `next_eligible_at`.
 - Q245 stage ordering depends on WP10 telemetry history; until such history exists only the deadline upper bound and a labelled agent hint are available, and otherwise the value is unknown.
 - No package scope, budget or implementation is authorized by this round.
 
