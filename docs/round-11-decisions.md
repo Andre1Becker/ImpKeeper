@@ -1,12 +1,16 @@
 # Round 11 — WP12 visual direction and palette families
 
-The owner answered the WP12 design interview on 2026-12-17: Q191–Q193 are decided. The interview continues; everything not listed here stays open. This round amends the visual aesthetic of [Round 9](round-9-decisions.md). No shell implementation, budget or other work is authorized.
+The owner answered the WP12 design interview on 2026-12-17: Q191–Q197 are decided. The interview continues; everything not listed here stays open. This round amends the visual aesthetic of [Round 9](round-9-decisions.md). No shell implementation, budget or other work is authorized.
 
 | Question | Source | Decision |
 |---|---|---|
 | Q191 | Accepted recommendation (interview Q1, owner answered "B, D") | Use the combination Modern Premium × Futuristic Command Center as the visual direction: polished, calm surfaces at rest, spatial depth, selective light/glow accents and animated activity when agents work. Avoid a cluttered gaming dashboard. |
 | Q192 | Accepted with owner amendment (interview Q2, owner answered "C, d, e") | Use adaptive futuristic intensity across the selected levels: from the balanced C look (about 50 % Premium / 50 % Futuristic) at rest toward the strongest D look (about 30 % Premium / 70 % Futuristic) during intensive multi-agent activity. Effects show real state changes only; no artificial delays, fake progress or decorative loops. |
 | Q193 | Accepted with owner selection (interview Q3, owner answered "A, B, E, F") | Retain four palette families: **Ion** (A), **Pulsar** (B), **Phosphor** (E, CRT green) and **Relay** (F, combination of Ion, Pulsar and CRT green). Do not use Ember (C). |
+| Q194 | Accepted recommendation | Use **Relay** as the default dark palette; Ion, Pulsar and Phosphor remain selectable themes. |
+| Q195 | Accepted recommendation | Use CRT green in Relay and Phosphor as the live/activity colour; Ion keeps cyan (`#46F5EB`) and Pulsar keeps pink (`#FF76BE`) as their live colours. |
+| Q196 | Accepted recommendation | Keep the four futuristic families dark. Provide a neutral off-white light theme that carries the selected family's accent colour. |
+| Q197 | Accepted recommendation | Keep error, warning and success colours fixed across palettes: red for errors, amber for warnings, green for success/verified, always paired with icon and text. |
 
 ## Palette study tokens
 
@@ -24,15 +28,14 @@ The study is a simulation with a resting/running toggle and independent Projects
 ## Amendments to Round 9
 
 - **Q157** — The neutral graphite/charcoal palette, restrained teal accent, minimal-effect direction and "minimal shadow" are superseded by Q191–Q193. Typography (Inter and JetBrains Mono), radii, separators, icon set and shadow depth are not yet re-decided. The ban on hover-only critical information and on robot avatars stays.
-- **Q158** — Semantic-token themes, custom accent, density, text and code size, content width, panel visibility, reduced motion and later importable theme packages remain. Light, high-contrast and custom-accent variants of the four selected families are still open.
+- **Q158** — Semantic-token themes, custom accent, density, text and code size, content width, panel visibility, reduced motion and later importable theme packages remain. Light is a neutral off-white theme with the family accent (Q196); high-contrast and custom-accent variants are still open.
 - **Q159** — Motion timing and reduced-motion rules remain until the motion round; any change is recorded in this round.
 - **Q162** — WCAG 2.2 AA stays required for every palette; contrast audits are still pending.
 
 ## Open items (next frontier)
 
-- default palette and the role of each family (especially CRT green)
-- light and high-contrast variants
-- semantic colour roles
 - motion catalogue and timing
-- typography, icons, radii and shadow depth
+- typography and icon set
+- radii and shadow depth
+- high-contrast and custom-accent variants
 - scope and budget of the high-fidelity prototype before shell approval
