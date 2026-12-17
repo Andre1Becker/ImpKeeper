@@ -1,6 +1,6 @@
 # ADR 0034 — Retain verified delegation evidence separately from checkpoint text
 
-- Status: accepted for local fixture implementation (scope approved by the owner)
+- Status: accepted; owner accepted the local fixture implementation on 2026-12-17
 - Decision scope: WP05, orchestrator contract 8, SQLite schema 8; checkpoint payload schema remains 1
 
 ## Context
