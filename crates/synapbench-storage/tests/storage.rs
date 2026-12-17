@@ -10,8 +10,8 @@ use synapbench_core::redaction::{PayloadRedactor, RedactionError, Redactor};
 use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use synapbench_storage::{
     Database, EffectReceiver, FinishOutcome, JournalState, LeaseProof, NewEffect, ReadBackMode,
-    RecoveryOutcome, ReplayOutcome, SqliteEffectReceiver, StorageError, Transition, WaitRequest,
-    migrations,
+    RecoveryOutcome, ReplayOutcome, SqliteEffectReceiver, SteerUpdate, StorageError, Transition,
+    WaitRequest, migrations,
 };
 
 const NOW: i64 = 1_767_225_600;
@@ -54,12 +54,13 @@ fn migrations_are_idempotent_and_fts5_is_project_scoped() {
     let clock = FixedClock::new(NOW);
     let mut db = Database::open(&path).expect("open");
     let applied = db.migrate(&clock).expect("migrate");
-    assert_eq!(applied.len(), 4);
+    assert_eq!(applied.len(), 5);
     assert_eq!(applied[0].name, "0001_foundation");
     assert_eq!(applied[1].name, "0002_security");
     assert_eq!(applied[2].name, "0003_provider_catalog");
     assert_eq!(applied[3].name, "0004_orchestrator");
-    assert_eq!(db.schema_version().expect("version"), 4);
+    assert_eq!(applied[4].name, "0005_steering");
+    assert_eq!(db.schema_version().expect("version"), 5);
     assert!(db.migrate(&clock).expect("re-migrate").is_empty());
 
     let redactor = Redactor::empty();
@@ -645,6 +646,12 @@ fn migration_0004_backfills_initial_attempts_for_legacy_tasks() {
         .expect("done attempts");
     assert_eq!(done_attempts.len(), 1);
     assert!(done_attempts[0].ended_at.is_some());
+    assert_eq!(
+        db.get_task("project-a", "legacy-task")
+            .expect("legacy task")
+            .steering_version,
+        0
+    );
     let claimed = db
         .claim_next_task("project-a", "worker-1", 30, &clock, &redactor)
         .expect("claim")
@@ -1137,4 +1144,343 @@ fn claim_skips_tasks_with_uncertain_journal_entries() {
             .expect("claim")
             .is_none()
     );
+}
+
+#[test]
+fn steering_is_versioned_validated_and_preserves_unaffected_evidence() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut db, clock, _) = open_db(&dir);
+    let redactor = Redactor::new(["CANARY_STEER_SECRET"]).expect("redactor");
+    db.create_task("project-a", "s", &clock, &redactor)
+        .expect("create");
+    for step in [1, 3, 5] {
+        let state = json!({"goal": "steering", "step": step});
+        db.save_checkpoint("project-a", "s", step, &state, &clock, &redactor)
+            .expect("checkpoint");
+    }
+    let before = db.get_task("project-a", "s").expect("task");
+    let update = SteerUpdate {
+        from_step: 3,
+        invalidated_steps: vec![3],
+        invalidated_approvals: vec!["approval-000001".to_string()],
+        note: Some("refocus CANARY_STEER_SECRET".to_string()),
+    };
+    let (record, after) = db
+        .steer_task("project-a", "s", before.version, &update, &clock, &redactor)
+        .expect("steer");
+    assert_eq!(record.version, 1);
+    assert_eq!(record.from_step, 3);
+    assert_eq!(record.invalidated_steps, vec![3]);
+    assert_eq!(record.invalidated_approvals, vec!["approval-000001"]);
+    assert_eq!(record.note.as_deref(), Some("refocus [REDACTED]"));
+    assert_eq!(after.steering_version, 1);
+    assert_eq!(after.version, before.version + 1);
+    assert_eq!(
+        db.list_checkpoint_history("project-a", "s")
+            .expect("history")
+            .iter()
+            .map(|item| item.step)
+            .collect::<Vec<_>>(),
+        vec![1, 3, 5]
+    );
+    assert_eq!(
+        db.invalidated_approvals("project-a", "s").expect("lookup"),
+        vec!["approval-000001"]
+    );
+    assert_eq!(
+        db.latest_steering("project-a", "s")
+            .expect("latest")
+            .expect("record")
+            .version,
+        1
+    );
+    let events = match db.replay("project-a", "s", None).expect("replay") {
+        ReplayOutcome::Events(page) => page.events,
+        ReplayOutcome::ResyncRequired { .. } => panic!("unexpected resync"),
+    };
+    let steered = events
+        .iter()
+        .find(|event| event.event_type == EventType::TaskSteered)
+        .expect("steered event");
+    assert_eq!(steered.state_version, after.version);
+    assert_eq!(steered.payload["note"], "refocus [REDACTED]");
+    assert!(!steered.payload.to_string().contains("CANARY_STEER_SECRET"));
+
+    assert!(matches!(
+        db.steer_task("project-a", "s", before.version, &update, &clock, &redactor),
+        Err(StorageError::VersionConflict { .. })
+    ));
+    for (bad, label) in [
+        (
+            SteerUpdate {
+                from_step: 4,
+                invalidated_steps: vec![3],
+                invalidated_approvals: vec![],
+                note: Some("x".to_string()),
+            },
+            "step_before_from_step",
+        ),
+        (
+            SteerUpdate {
+                from_step: 3,
+                invalidated_steps: vec![3, 3],
+                invalidated_approvals: vec![],
+                note: Some("x".to_string()),
+            },
+            "duplicate_step",
+        ),
+        (
+            SteerUpdate {
+                from_step: 0,
+                invalidated_steps: vec![],
+                invalidated_approvals: vec![],
+                note: None,
+            },
+            "empty_steer",
+        ),
+        (
+            SteerUpdate {
+                from_step: 0,
+                invalidated_steps: vec![],
+                invalidated_approvals: vec!["bad id!".to_string()],
+                note: Some("x".to_string()),
+            },
+            "invalid_approval_id",
+        ),
+        (
+            SteerUpdate {
+                from_step: 0,
+                invalidated_steps: vec![],
+                invalidated_approvals: vec![],
+                note: Some("line\nbreak".to_string()),
+            },
+            "note",
+        ),
+        (
+            SteerUpdate {
+                from_step: -1,
+                invalidated_steps: vec![0],
+                invalidated_approvals: vec![],
+                note: None,
+            },
+            "from_step",
+        ),
+        (
+            SteerUpdate {
+                from_step: 0,
+                invalidated_steps: (0..17).collect(),
+                invalidated_approvals: vec![],
+                note: None,
+            },
+            "invalidated_steps",
+        ),
+        (
+            SteerUpdate {
+                from_step: 0,
+                invalidated_steps: vec![],
+                invalidated_approvals: vec![],
+                note: Some("x".repeat(257)),
+            },
+            "note",
+        ),
+        (
+            SteerUpdate {
+                from_step: 0,
+                invalidated_steps: vec![],
+                invalidated_approvals: vec![],
+                note: Some(String::new()),
+            },
+            "note",
+        ),
+        (
+            SteerUpdate {
+                from_step: 0,
+                invalidated_steps: vec![],
+                invalidated_approvals: vec!["a".repeat(65)],
+                note: None,
+            },
+            "invalid_approval_id",
+        ),
+    ] {
+        assert!(matches!(
+            db.steer_task("project-a", "s", after.version, &bad, &clock, &redactor),
+            Err(StorageError::InvalidSteer(actual)) if actual == label
+        ));
+    }
+    let after_invalid = db.get_task("project-a", "s").expect("task");
+    assert_eq!(after_invalid.version, after.version);
+    assert_eq!(after_invalid.steering_version, 1);
+    assert_eq!(
+        db.list_steering("project-a", "s").expect("history").len(),
+        1
+    );
+    let (second, second_task) = db
+        .steer_task(
+            "project-a",
+            "s",
+            after_invalid.version,
+            &SteerUpdate {
+                from_step: 5,
+                invalidated_steps: vec![5],
+                invalidated_approvals: vec![
+                    "approval-000001".to_string(),
+                    "approval-000002".to_string(),
+                ],
+                note: None,
+            },
+            &clock,
+            &redactor,
+        )
+        .expect("second steer");
+    assert_eq!(second.version, 2);
+    assert_eq!(second_task.steering_version, 2);
+    assert_eq!(
+        db.list_steering("project-a", "s")
+            .expect("history")
+            .iter()
+            .map(|item| item.version)
+            .collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    assert_eq!(
+        db.invalidated_approvals("project-a", "s").expect("lookup"),
+        vec!["approval-000001", "approval-000002"]
+    );
+    assert_eq!(
+        db.latest_steering("project-a", "s")
+            .expect("latest")
+            .expect("record")
+            .version,
+        2
+    );
+
+    db.create_task("project-a", "done", &clock, &redactor)
+        .expect("create done");
+    db.cancel_task("project-a", "done", 1, &clock, &redactor)
+        .expect("cancel done");
+    assert!(matches!(
+        db.steer_task(
+            "project-a",
+            "done",
+            2,
+            &SteerUpdate {
+                from_step: 0,
+                invalidated_steps: vec![0],
+                invalidated_approvals: vec![],
+                note: None,
+            },
+            &clock,
+            &redactor
+        ),
+        Err(StorageError::InvalidTaskTransition { .. })
+    ));
+}
+
+#[test]
+fn steering_accepts_running_task_with_active_lease() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut db, clock, _) = open_db(&dir);
+    let redactor = Redactor::empty();
+    db.create_task("project-a", "run", &clock, &redactor)
+        .expect("create");
+    let claimed = db
+        .claim_next_task("project-a", "worker-1", 30, &clock, &redactor)
+        .expect("claim")
+        .expect("claimed");
+    assert_eq!(claimed.task.status, TaskStatus::Running);
+    let (record, after) = db
+        .steer_task(
+            "project-a",
+            "run",
+            claimed.task.version,
+            &SteerUpdate {
+                from_step: 1,
+                invalidated_steps: vec![1, 2],
+                invalidated_approvals: vec![],
+                note: Some("running steer".to_string()),
+            },
+            &clock,
+            &redactor,
+        )
+        .expect("steer running");
+    assert_eq!(record.version, 1);
+    assert_eq!(after.status, TaskStatus::Running);
+    assert_eq!(after.steering_version, 1);
+    assert!(db.get_lease("project-a", "run").expect("lease").is_some());
+}
+
+#[test]
+fn requeue_waiting_requires_checkpoint_status_and_current_version() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut db, clock, _) = open_db(&dir);
+    let redactor = Redactor::empty();
+    db.create_task("project-a", "no-cp", &clock, &redactor)
+        .expect("create");
+    let waited = db
+        .mark_waiting(
+            &WaitRequest {
+                project_id: "project-a",
+                task_id: "no-cp",
+                expected_version: 1,
+                reason: WaitReason::Input,
+                resume_policy: ResumePolicy::Auto,
+                next_eligible_at: Some(NOW),
+            },
+            &clock,
+            &redactor,
+        )
+        .expect("wait");
+    assert!(matches!(
+        db.requeue_waiting("project-a", "no-cp", waited.version, &clock, &redactor),
+        Err(StorageError::MissingCheckpoint { .. })
+    ));
+
+    db.create_task("project-a", "w", &clock, &redactor)
+        .expect("create w");
+    db.save_checkpoint(
+        "project-a",
+        "w",
+        1,
+        &json!({"goal": "waiting"}),
+        &clock,
+        &redactor,
+    )
+    .expect("checkpoint");
+    let before_wait = db.get_task("project-a", "w").expect("task");
+    let waiting = db
+        .mark_waiting(
+            &WaitRequest {
+                project_id: "project-a",
+                task_id: "w",
+                expected_version: before_wait.version,
+                reason: WaitReason::Approval,
+                resume_policy: ResumePolicy::Auto,
+                next_eligible_at: Some(NOW + 10),
+            },
+            &clock,
+            &redactor,
+        )
+        .expect("wait w");
+    assert!(matches!(
+        db.requeue_waiting("project-a", "w", before_wait.version, &clock, &redactor),
+        Err(StorageError::VersionConflict { .. })
+    ));
+    let queued = db
+        .requeue_waiting("project-a", "w", waiting.version, &clock, &redactor)
+        .expect("requeue");
+    assert_eq!(queued.status, TaskStatus::Queued);
+    assert_eq!(queued.wait_reason, None);
+    assert_eq!(queued.next_eligible_at, None);
+    assert_eq!(queued.resume_policy, ResumePolicy::Auto);
+    assert!(matches!(
+        db.requeue_waiting("project-a", "w", queued.version, &clock, &redactor),
+        Err(StorageError::InvalidTaskTransition { .. })
+    ));
+    let events = match db.replay("project-a", "w", None).expect("replay") {
+        ReplayOutcome::Events(page) => page.events,
+        ReplayOutcome::ResyncRequired { .. } => panic!("unexpected resync"),
+    };
+    let resumed = events.last().expect("event");
+    assert_eq!(resumed.payload["reason"], "waiting_resumed");
+    assert_eq!(resumed.state_version, queued.version);
 }

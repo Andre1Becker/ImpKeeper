@@ -73,6 +73,8 @@ pub enum StorageError {
     LeaseActive { task_id: String },
     #[error("invalid stored value: {0}")]
     InvalidStoredValue(String),
+    #[error("invalid steering update: {0}")]
+    InvalidSteer(&'static str),
     #[error("invalid orchestrator input: {0}")]
     InvalidInput(String),
 }

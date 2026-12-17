@@ -29,6 +29,7 @@ type TaskRow = (
     Option<i64>,
     i64,
     i64,
+    i64,
 );
 type JournalRow = (
     String,
@@ -72,6 +73,7 @@ pub struct Task {
     pub next_eligible_at: Option<i64>,
     pub attempt: u32,
     pub lease_epoch: u32,
+    pub steering_version: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -926,7 +928,7 @@ pub(crate) fn load_task(
     let row: Option<TaskRow> = conn
         .query_row(
             "SELECT task_id, project_id, status, step, version, wait_reason, updated_at,
-                    resume_policy, next_eligible_at, attempt, lease_epoch
+                    resume_policy, next_eligible_at, attempt, lease_epoch, steering_version
              FROM tasks WHERE task_id = ?1",
             params![task_id],
             |row| {
@@ -942,6 +944,7 @@ pub(crate) fn load_task(
                     row.get(8)?,
                     row.get(9)?,
                     row.get(10)?,
+                    row.get(11)?,
                 ))
             },
         )
@@ -958,6 +961,7 @@ pub(crate) fn load_task(
         next_eligible_at,
         attempt,
         lease_epoch,
+        steering_version,
     )) = row
     else {
         return Err(StorageError::TaskNotFound {
@@ -990,6 +994,9 @@ pub(crate) fn load_task(
             .map_err(|_| StorageError::UnknownTaskStatus(format!("invalid attempt {attempt}")))?,
         lease_epoch: u32::try_from(lease_epoch).map_err(|_| {
             StorageError::UnknownTaskStatus(format!("invalid lease epoch {lease_epoch}"))
+        })?,
+        steering_version: u32::try_from(steering_version).map_err(|_| {
+            StorageError::InvalidStoredValue(format!("invalid steering version {steering_version}"))
         })?,
     })
 }

@@ -14,12 +14,16 @@ use synapbench_core::DB_SCHEMA_VERSION;
 use synapbench_core::clock::Clock;
 use synapbench_core::ids::RandomSource;
 use synapbench_core::redaction::PayloadRedactor;
-use synapbench_core::task::{TaskStatus, WaitReason};
+use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
+use synapbench_security::approvals::{ApprovalError, ApprovalStatus, ApprovalStore};
+use synapbench_security::broker::{Broker, CredentialState};
 use synapbench_storage::{
     CheckpointVersion, ClaimedTask, Database, EffectReceiver, FinishOutcome, LeaseProof,
     RecoveryOutcome, StorageError, Task, TaskLease, WaitRequest,
 };
 use thiserror::Error;
+
+pub use synapbench_storage::{SteerUpdate, SteeringRecord};
 
 pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;
 
@@ -36,6 +40,8 @@ pub enum OrchestratorError {
     InvalidCheckpoint(&'static str),
     #[error("schema version mismatch: found {found}, expected {expected}")]
     SchemaMismatch { found: i64, expected: u32 },
+    #[error("approval error: {0}")]
+    Approval(#[from] ApprovalError),
 }
 
 impl OrchestratorError {
@@ -54,11 +60,13 @@ impl OrchestratorError {
             Self::Storage(StorageError::TaskNotFound { .. }) => "task_not_found",
             Self::Storage(StorageError::ProjectMismatch { .. }) => "project_mismatch",
             Self::Storage(StorageError::InvalidInput(_)) => "invalid_input",
+            Self::Storage(StorageError::InvalidSteer(_)) => "invalid_steer",
             Self::Storage(StorageError::Redaction(_)) => "redaction_failed",
             Self::Storage(StorageError::JournalConflict { .. }) => "journal_conflict",
             Self::Storage(_) => "storage_error",
             Self::InvalidCheckpoint(_) => "invalid_checkpoint",
             Self::SchemaMismatch { .. } => "schema_mismatch",
+            Self::Approval(_) => "approval_error",
         }
     }
 }
@@ -122,16 +130,15 @@ impl CheckpointDraft {
     }
 }
 
-/// Trusted revalidation facts checked on restart before a task may resume.
+/// Trusted task facts checked on restart before a task may resume. Authority
+/// references (approvals, grants, credentials) are evaluated separately
+/// against the WP02 stores when a `RecoveryAuthority` context is supplied.
 /// Missing facts fail closed (`revalidation_missing`); a timer never grants
 /// authority.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskRevalidation {
     pub deadline_unix: Option<i64>,
     pub budget_remaining: Option<u64>,
-    pub grants_valid: bool,
-    pub approvals_valid: bool,
-    pub credentials_available: bool,
     pub provider_available: bool,
     pub dependencies_met: bool,
 }
@@ -141,31 +148,20 @@ impl TaskRevalidation {
         Self {
             deadline_unix: None,
             budget_remaining: None,
-            grants_valid: true,
-            approvals_valid: true,
-            credentials_available: true,
             provider_available: true,
             dependencies_met: true,
         }
     }
 
-    /// Fixed check order: deadline, budget, grant, approval, credential,
-    /// provider, dependency. Returns the first failing fixed reason label.
+    /// Fixed check order for the trusted facts: deadline, budget, provider,
+    /// dependency. Authority references are checked before provider and
+    /// dependency by the recovery pass.
     pub fn block_reason(&self, now: i64) -> Option<&'static str> {
         if matches!(self.deadline_unix, Some(deadline) if now >= deadline) {
             return Some("deadline_expired");
         }
         if self.budget_remaining == Some(0) {
             return Some("budget_exhausted");
-        }
-        if !self.grants_valid {
-            return Some("grant_revoked");
-        }
-        if !self.approvals_valid {
-            return Some("approval_expired");
-        }
-        if !self.credentials_available {
-            return Some("credential_unavailable");
         }
         if !self.provider_available {
             return Some("provider_unavailable");
@@ -175,6 +171,26 @@ impl TaskRevalidation {
         }
         None
     }
+}
+
+/// Authority references a trusted caller associates with one task. Only ids
+/// are stored; the actual approval, grant and credential state lives in the
+/// WP02 stores and is never copied into checkpoints.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskAuthorityRefs {
+    pub approval_ids: Vec<String>,
+    pub grant_ids: Vec<String>,
+    pub credential_id: Option<String>,
+}
+
+pub struct AuthorityStores<'a> {
+    pub approvals: &'a ApprovalStore,
+    pub broker: &'a Broker,
+}
+
+pub struct RecoveryAuthority<'a> {
+    pub stores: AuthorityStores<'a>,
+    pub refs: &'a HashMap<String, TaskAuthorityRefs>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -400,6 +416,38 @@ impl Orchestrator {
         )?)
     }
 
+    /// Records versioned steering and invalidates only affected approvals.
+    /// When an approval store is supplied, existing listed approvals are
+    /// withdrawn there as well; unaffected approvals stay untouched.
+    #[allow(clippy::too_many_arguments)]
+    pub fn steer(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        expected_version: u32,
+        update: &SteerUpdate,
+        approvals: Option<&ApprovalStore>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<(SteeringRecord, Task), OrchestratorError> {
+        let (record, task) = self.db.steer_task(
+            project_id,
+            task_id,
+            expected_version,
+            update,
+            clock,
+            redactor,
+        )?;
+        if let Some(store) = approvals {
+            for id in &update.invalidated_approvals {
+                if store.get(id).is_some() {
+                    store.withdraw(id)?;
+                }
+            }
+        }
+        Ok((record, task))
+    }
+
     pub fn restart(
         &mut self,
         project_id: &str,
@@ -466,14 +514,17 @@ impl Orchestrator {
 
     /// Restart recovery pass: validates the schema version, reclaims only
     /// expired or missing leases, reconciles journaled effects before any
-    /// replay and resumes only eligible work after trusted revalidation.
-    /// Paused, stopped, cancelled, blocked, waiting, reconciling and active
-    /// leased tasks are reported blocked and never transition automatically.
+    /// replay, evaluates WP02 authority refs and resumes only eligible work.
+    /// Paused, stopped, cancelled, blocked, reconciling and active leased
+    /// tasks stay blocked; due `waiting` tasks resume only with resume policy
+    /// `auto`, a retained checkpoint and clear revalidation.
+    #[allow(clippy::too_many_arguments)]
     pub fn recover(
         &mut self,
         project_id: &str,
         receiver: &mut dyn EffectReceiver,
         checks: &HashMap<String, TaskRevalidation>,
+        authority: Option<&RecoveryAuthority<'_>>,
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<RecoveryReport, OrchestratorError> {
@@ -547,14 +598,21 @@ impl Orchestrator {
                     continue;
                 }
                 TaskStatus::Waiting => {
-                    let reason = match task.wait_reason.as_deref() {
+                    let wait_label = match task.wait_reason.as_deref() {
                         Some(text) if text.parse::<WaitReason>().is_ok() => {
                             format!("waiting_{text}")
                         }
                         _ => "waiting".to_string(),
                     };
-                    report.blocked.push(blocked(&task, &reason));
-                    continue;
+                    if task.resume_policy == ResumePolicy::Manual {
+                        report.blocked.push(blocked(&task, &wait_label));
+                        continue;
+                    }
+                    if task.next_eligible_at.is_some_and(|eligible| eligible > now) {
+                        report.blocked.push(blocked(&task, "waiting_not_due"));
+                        continue;
+                    }
+                    ("waiting_due".to_string(), task)
                 }
                 TaskStatus::Retrying => {
                     if task.next_eligible_at.is_some_and(|eligible| eligible > now) {
@@ -579,34 +637,7 @@ impl Orchestrator {
                     unreachable!("terminal states are skipped above")
                 }
             };
-            let (resume_reason, mut task) = candidate;
-            let outcomes =
-                self.db
-                    .recover_task(project_id, &task.task_id, receiver, clock, redactor)?;
-            let uncertain = outcomes.iter().any(|outcome| {
-                matches!(
-                    outcome,
-                    RecoveryOutcome::MarkedUncertain { .. }
-                        | RecoveryOutcome::SkippedUncertain { .. }
-                )
-            });
-            task = self.db.get_task(project_id, &task.task_id)?;
-            if uncertain || task.status == TaskStatus::Reconciling {
-                if task.status != TaskStatus::Reconciling {
-                    task = self.db.require_reconciliation(
-                        project_id,
-                        &task.task_id,
-                        task.version,
-                        "reconciliation_required",
-                        clock,
-                        redactor,
-                    )?;
-                }
-                report
-                    .blocked
-                    .push(blocked(&task, "reconciliation_required"));
-                continue;
-            }
+            let (resume_reason, task) = candidate;
             let Some(revalidation) = checks.get(&task.task_id) else {
                 let blocked_task = self.db.block_task(
                     project_id,
@@ -621,7 +652,57 @@ impl Orchestrator {
                     .push(blocked(&blocked_task, "revalidation_missing"));
                 continue;
             };
-            if let Some(reason) = revalidation.block_reason(now) {
+            if authority.is_none()
+                && matches!(
+                    task.wait_reason.as_deref(),
+                    Some("approval") | Some("credential")
+                )
+            {
+                let blocked_task = self.db.block_task(
+                    project_id,
+                    &task.task_id,
+                    task.version,
+                    "authority_missing",
+                    clock,
+                    redactor,
+                )?;
+                report
+                    .blocked
+                    .push(blocked(&blocked_task, "authority_missing"));
+                continue;
+            }
+            if matches!(revalidation.deadline_unix, Some(deadline) if now >= deadline) {
+                let blocked_task = self.db.block_task(
+                    project_id,
+                    &task.task_id,
+                    task.version,
+                    "deadline_expired",
+                    clock,
+                    redactor,
+                )?;
+                report
+                    .blocked
+                    .push(blocked(&blocked_task, "deadline_expired"));
+                continue;
+            }
+            if revalidation.budget_remaining == Some(0) {
+                let blocked_task = self.db.block_task(
+                    project_id,
+                    &task.task_id,
+                    task.version,
+                    "budget_exhausted",
+                    clock,
+                    redactor,
+                )?;
+                report
+                    .blocked
+                    .push(blocked(&blocked_task, "budget_exhausted"));
+                continue;
+            }
+            if let Some(authority) = authority
+                && let Some(reason) =
+                    self.authority_block_reason(project_id, &task, authority, now)?
+            {
                 let blocked_task = self.db.block_task(
                     project_id,
                     &task.task_id,
@@ -633,6 +714,98 @@ impl Orchestrator {
                 report.blocked.push(blocked(&blocked_task, reason));
                 continue;
             }
+            if !revalidation.provider_available {
+                let blocked_task = self.db.block_task(
+                    project_id,
+                    &task.task_id,
+                    task.version,
+                    "provider_unavailable",
+                    clock,
+                    redactor,
+                )?;
+                report
+                    .blocked
+                    .push(blocked(&blocked_task, "provider_unavailable"));
+                continue;
+            }
+            if !revalidation.dependencies_met {
+                let blocked_task = self.db.block_task(
+                    project_id,
+                    &task.task_id,
+                    task.version,
+                    "dependency_unmet",
+                    clock,
+                    redactor,
+                )?;
+                report
+                    .blocked
+                    .push(blocked(&blocked_task, "dependency_unmet"));
+                continue;
+            }
+            // Journal reconciliation and any retry dispatch happen only after
+            // all trusted facts and WP02 authority checks have passed.
+            let outcomes =
+                self.db
+                    .recover_task(project_id, &task.task_id, receiver, clock, redactor)?;
+            let uncertain = outcomes.iter().any(|outcome| {
+                matches!(
+                    outcome,
+                    RecoveryOutcome::MarkedUncertain { .. }
+                        | RecoveryOutcome::SkippedUncertain { .. }
+                )
+            });
+            let task = self.db.get_task(project_id, &task.task_id)?;
+            if uncertain || task.status == TaskStatus::Reconciling {
+                let task = if task.status != TaskStatus::Reconciling {
+                    self.db.require_reconciliation(
+                        project_id,
+                        &task.task_id,
+                        task.version,
+                        "reconciliation_required",
+                        clock,
+                        redactor,
+                    )?
+                } else {
+                    task
+                };
+                report
+                    .blocked
+                    .push(blocked(&task, "reconciliation_required"));
+                continue;
+            }
+            if task.status == TaskStatus::Waiting {
+                match self.db.requeue_waiting(
+                    project_id,
+                    &task.task_id,
+                    task.version,
+                    clock,
+                    redactor,
+                ) {
+                    Ok(queued) => {
+                        report.resumed.push(ResumedTask {
+                            task_id: queued.task_id,
+                            status: queued.status,
+                            reason: "waiting_due".to_string(),
+                            attempt: queued.attempt,
+                        });
+                    }
+                    Err(StorageError::MissingCheckpoint { .. }) => {
+                        let blocked_task = self.db.block_task(
+                            project_id,
+                            &task.task_id,
+                            task.version,
+                            "missing_checkpoint",
+                            clock,
+                            redactor,
+                        )?;
+                        report
+                            .blocked
+                            .push(blocked(&blocked_task, "missing_checkpoint"));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+                continue;
+            }
             report.resumed.push(ResumedTask {
                 task_id: task.task_id,
                 status: task.status,
@@ -641,6 +814,110 @@ impl Orchestrator {
             });
         }
         Ok(report)
+    }
+
+    fn authority_block_reason(
+        &self,
+        project_id: &str,
+        task: &Task,
+        authority: &RecoveryAuthority<'_>,
+        now: i64,
+    ) -> Result<Option<&'static str>, OrchestratorError> {
+        let Some(refs) = authority.refs.get(&task.task_id) else {
+            return Ok(Some("authority_missing"));
+        };
+        if task.wait_reason.as_deref() == Some("approval") && refs.approval_ids.is_empty() {
+            return Ok(Some("approval_missing"));
+        }
+        if task.wait_reason.as_deref() == Some("credential") && refs.credential_id.is_none() {
+            return Ok(Some("credential_unavailable"));
+        }
+        let grants = authority.stores.broker.list_grants();
+        let mut grant_approval_ids = Vec::new();
+        for grant_id in &refs.grant_ids {
+            let Some(grant) = grants.iter().find(|grant| &grant.id == grant_id) else {
+                return Ok(Some("grant_missing"));
+            };
+            if grant.project_id != project_id {
+                return Ok(Some("grant_denied"));
+            }
+            if let Some(grant_task) = &grant.task_id
+                && grant_task != &task.task_id
+            {
+                return Ok(Some("grant_denied"));
+            }
+            if grant.revoked {
+                return Ok(Some("grant_revoked"));
+            }
+            if grant.consumed {
+                return Ok(Some("grant_consumed"));
+            }
+            if let Some(expires_at) = grant.expires_at
+                && now >= expires_at
+            {
+                return Ok(Some("grant_expired"));
+            }
+            if let Some(approval_id) = &grant.approval_id
+                && !grant_approval_ids.contains(approval_id)
+            {
+                grant_approval_ids.push(approval_id.clone());
+            }
+        }
+        let invalidated = self.db.invalidated_approvals(project_id, &task.task_id)?;
+        let mut approval_ids = refs.approval_ids.clone();
+        for id in grant_approval_ids {
+            if !approval_ids.contains(&id) {
+                approval_ids.push(id);
+            }
+        }
+        for approval_id in &approval_ids {
+            if invalidated.contains(approval_id) {
+                return Ok(Some("approval_invalidated"));
+            }
+            let Some(approval) = authority.stores.approvals.get(approval_id) else {
+                return Ok(Some("approval_missing"));
+            };
+            if approval.scope.project_id != project_id || approval.scope.task_id != task.task_id {
+                return Ok(Some("approval_denied"));
+            }
+            let expired = approval
+                .expires_at
+                .is_some_and(|expires_at| now >= expires_at);
+            match &approval.status {
+                ApprovalStatus::Approved { .. } => {
+                    if expired {
+                        return Ok(Some("approval_expired"));
+                    }
+                }
+                ApprovalStatus::Pending => {
+                    if expired {
+                        return Ok(Some("approval_expired"));
+                    }
+                    return Ok(Some("approval_pending"));
+                }
+                ApprovalStatus::Denied { .. } => {
+                    if expired {
+                        return Ok(Some("approval_expired"));
+                    }
+                    return Ok(Some("approval_denied"));
+                }
+                ApprovalStatus::Invalidated { .. } => return Ok(Some("approval_invalidated")),
+                ApprovalStatus::Expired { .. } => return Ok(Some("approval_expired")),
+                ApprovalStatus::Consumed { .. } => return Ok(Some("approval_consumed")),
+            }
+        }
+        if let Some(credential_id) = &refs.credential_id {
+            match authority
+                .stores
+                .broker
+                .credential_state(project_id, credential_id)
+            {
+                CredentialState::Available => {}
+                CredentialState::Locked => return Ok(Some("credential_locked")),
+                CredentialState::Unavailable => return Ok(Some("credential_unavailable")),
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -806,6 +1083,7 @@ mod tests {
                 "project-a",
                 &mut NoopReceiver,
                 &HashMap::new(),
+                None,
                 &clock,
                 &Redactor::empty(),
             )
@@ -870,34 +1148,26 @@ mod tests {
         let mut check = TaskRevalidation::all_clear();
         assert_eq!(check.block_reason(now), None);
 
-        check.deadline_unix = Some(now);
-        check.grants_valid = false;
-        assert_eq!(check.block_reason(now), Some("deadline_expired"));
+        let mut deadline = TaskRevalidation::all_clear();
+        deadline.deadline_unix = Some(now);
+        deadline.provider_available = false;
+        assert_eq!(deadline.block_reason(now), Some("deadline_expired"));
 
-        let mut check = TaskRevalidation::all_clear();
-        check.budget_remaining = Some(0);
-        check.approvals_valid = false;
-        assert_eq!(check.block_reason(now), Some("budget_exhausted"));
+        let mut budget = TaskRevalidation::all_clear();
+        budget.budget_remaining = Some(0);
+        budget.dependencies_met = false;
+        assert_eq!(budget.block_reason(now), Some("budget_exhausted"));
 
-        let mut check = TaskRevalidation::all_clear();
-        check.grants_valid = false;
-        check.credentials_available = false;
-        assert_eq!(check.block_reason(now), Some("grant_revoked"));
+        let mut provider = TaskRevalidation::all_clear();
+        provider.provider_available = false;
+        provider.dependencies_met = false;
+        assert_eq!(provider.block_reason(now), Some("provider_unavailable"));
 
-        let mut check = TaskRevalidation::all_clear();
-        check.approvals_valid = false;
-        assert_eq!(check.block_reason(now), Some("approval_expired"));
+        let mut dependencies = TaskRevalidation::all_clear();
+        dependencies.dependencies_met = false;
+        assert_eq!(dependencies.block_reason(now), Some("dependency_unmet"));
 
-        let mut check = TaskRevalidation::all_clear();
-        check.credentials_available = false;
-        assert_eq!(check.block_reason(now), Some("credential_unavailable"));
-
-        let mut check = TaskRevalidation::all_clear();
-        check.provider_available = false;
-        assert_eq!(check.block_reason(now), Some("provider_unavailable"));
-
-        let mut check = TaskRevalidation::all_clear();
-        check.dependencies_met = false;
-        assert_eq!(check.block_reason(now), Some("dependency_unmet"));
+        check.provider_available = true;
+        assert_eq!(check.block_reason(now), None);
     }
 }

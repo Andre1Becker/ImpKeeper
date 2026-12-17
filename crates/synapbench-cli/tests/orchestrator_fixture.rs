@@ -35,7 +35,7 @@ fn queue_and_lease_fixture_claims_fifo_and_fences_stale_workers() {
     assert_eq!(out["expired"], "lease_expired");
     assert_eq!(out["lease_not_found"], "lease_not_found");
     assert_eq!(out["lease_epoch_after_heartbeat"], 1);
-    assert_eq!(out["contract_version"], 1);
+    assert_eq!(out["contract_version"], 2);
 }
 
 #[test]
@@ -189,7 +189,17 @@ fn authority_fixture_blocks_ineligible_tasks_with_fixed_reasons() {
             {"reason": "deadline_expired", "status": "blocked", "task_id": "block-deadline"},
             {"reason": "budget_exhausted", "status": "blocked", "task_id": "block-budget"},
             {"reason": "grant_revoked", "status": "blocked", "task_id": "block-grant"},
+            {"reason": "grant_missing", "status": "blocked", "task_id": "block-grant-missing"},
+            {"reason": "grant_denied", "status": "blocked", "task_id": "block-grant-denied"},
+            {"reason": "grant_consumed", "status": "blocked", "task_id": "block-grant-consumed"},
+            {"reason": "grant_expired", "status": "blocked", "task_id": "block-grant-expired"},
+            {"reason": "approval_expired", "status": "blocked", "task_id": "block-grant-approval"},
             {"reason": "approval_expired", "status": "blocked", "task_id": "block-approval"},
+            {"reason": "approval_pending", "status": "blocked", "task_id": "block-approval-pending"},
+            {"reason": "approval_expired", "status": "blocked", "task_id": "block-approval-pending-expired"},
+            {"reason": "approval_denied", "status": "blocked", "task_id": "block-approval-denied"},
+            {"reason": "approval_missing", "status": "blocked", "task_id": "block-approval-missing"},
+            {"reason": "approval_denied", "status": "blocked", "task_id": "block-approval-scope"},
             {"reason": "credential_unavailable", "status": "blocked", "task_id": "block-credential"},
             {"reason": "provider_unavailable", "status": "blocked", "task_id": "block-provider"},
             {"reason": "dependency_unmet", "status": "blocked", "task_id": "block-dependency"},
@@ -203,7 +213,38 @@ fn authority_fixture_blocks_ineligible_tasks_with_fixed_reasons() {
     assert_eq!(out["wait_reasons"]["block-deadline"], "deadline_expired");
     assert_eq!(out["wait_reasons"]["block-budget"], "budget_exhausted");
     assert_eq!(out["wait_reasons"]["block-grant"], "grant_revoked");
+    assert_eq!(out["wait_reasons"]["block-grant-missing"], "grant_missing");
+    assert_eq!(out["wait_reasons"]["block-grant-denied"], "grant_denied");
+    assert_eq!(
+        out["wait_reasons"]["block-grant-consumed"],
+        "grant_consumed"
+    );
+    assert_eq!(out["wait_reasons"]["block-grant-expired"], "grant_expired");
+    assert_eq!(
+        out["wait_reasons"]["block-grant-approval"],
+        "approval_expired"
+    );
     assert_eq!(out["wait_reasons"]["block-approval"], "approval_expired");
+    assert_eq!(
+        out["wait_reasons"]["block-approval-pending"],
+        "approval_pending"
+    );
+    assert_eq!(
+        out["wait_reasons"]["block-approval-pending-expired"],
+        "approval_expired"
+    );
+    assert_eq!(
+        out["wait_reasons"]["block-approval-denied"],
+        "approval_denied"
+    );
+    assert_eq!(
+        out["wait_reasons"]["block-approval-missing"],
+        "approval_missing"
+    );
+    assert_eq!(
+        out["wait_reasons"]["block-approval-scope"],
+        "approval_denied"
+    );
     assert_eq!(
         out["wait_reasons"]["block-credential"],
         "credential_unavailable"
@@ -216,6 +257,8 @@ fn authority_fixture_blocks_ineligible_tasks_with_fixed_reasons() {
     assert_eq!(out["wait_reasons"]["missing"], "revalidation_missing");
     assert_eq!(out["claim"], "clear");
     assert_eq!(out["second_claim_none"], true);
+    assert_eq!(out["clear_credential_state"], "Available");
+    assert_eq!(out["missing_credential_state"], "Unavailable");
 }
 
 #[test]
@@ -285,6 +328,26 @@ fn journal_fixture_never_replays_uncertain_effects_and_retries_same_key_when_not
     assert_eq!(not_applied["applied_count"], 1);
     assert_eq!(not_applied["claim_after"], "task-1");
 
+    let blocked_before_replay = &out["revalidation-before-replay"];
+    assert_eq!(
+        blocked_before_replay["blocked"],
+        serde_json::json!([
+            {"reason": "deadline_expired", "status": "blocked", "task_id": "task-1"}
+        ])
+    );
+    assert_eq!(blocked_before_replay["status"], "blocked");
+    assert_eq!(blocked_before_replay["wait_reason"], "deadline_expired");
+    assert_eq!(blocked_before_replay["journal"], "dispatched");
+    assert_eq!(blocked_before_replay["dispatch_calls"], 0);
+    assert_eq!(blocked_before_replay["read_back_calls"], 0);
+    assert_eq!(blocked_before_replay["recovery_dispatch_calls"], 0);
+    assert_eq!(blocked_before_replay["recovery_read_back_calls"], 0);
+    assert_eq!(blocked_before_replay["applied_count"], 0);
+    assert_eq!(
+        blocked_before_replay["claim_after"],
+        serde_json::Value::Null
+    );
+
     let queued_uncertain = &out["queued-uncertain"];
     assert_eq!(
         queued_uncertain["blocked"],
@@ -315,4 +378,133 @@ fn journal_fixture_never_replays_uncertain_effects_and_retries_same_key_when_not
     assert_eq!(paused_uncertain["wait_reason"], "reconciliation_required");
     assert_eq!(paused_uncertain["recovery_dispatch_calls"], 0);
     assert_eq!(paused_uncertain["claim_after"], serde_json::Value::Null);
+}
+
+#[test]
+fn steering_invalidates_only_affected_steps_and_approvals() {
+    let out = run_scenario("steering-invalidation");
+    assert_eq!(out["record"]["version"], 1);
+    assert_eq!(out["record"]["from_step"], 3);
+    assert_eq!(out["record"]["invalidated_steps"], serde_json::json!([3]));
+    assert_eq!(
+        out["record"]["invalidated_approvals"],
+        serde_json::json!(["approval-000002"])
+    );
+    assert_eq!(out["record"]["note"], "refocus step 3");
+    assert_eq!(out["task_version"], 5);
+    assert_eq!(out["steering_version"], 1);
+    assert_eq!(out["steering_history_len"], 1);
+    assert_eq!(out["checkpoint_versions"], serde_json::json!([1, 2, 3]));
+    assert_eq!(out["checkpoint_steps"], serde_json::json!([1, 3, 5]));
+    assert_eq!(out["latest_checkpoint_step"], 5);
+    assert_eq!(out["approval_a_status"], "approved");
+    assert_eq!(out["approval_b_status"], "invalidated");
+    assert_eq!(out["approval_c_status"], "approved");
+    assert_eq!(out["db_only_record_version"], 1);
+    assert_eq!(out["db_only_status"], "blocked");
+    assert_eq!(out["db_only_wait_reason"], "approval_invalidated");
+    assert_eq!(out["steered_event_count"], 1);
+    assert_eq!(out["step_below_from_step"], "invalid_steer");
+    assert_eq!(out["duplicate_step"], "invalid_steer");
+    assert_eq!(out["stale_steer"], "version_conflict");
+    assert_eq!(
+        out["recovery_blocked"],
+        serde_json::json!([
+            {"reason": "approval_invalidated", "status": "blocked", "task_id": "steer-target"},
+            {"reason": "approval_invalidated", "status": "blocked", "task_id": "steer-db-only"}
+        ])
+    );
+    assert_eq!(
+        out["recovery_resumed"],
+        serde_json::json!([
+            {
+                "attempt": 1,
+                "reason": "queued",
+                "status": "queued",
+                "task_id": "unaffected"
+            }
+        ])
+    );
+    assert_eq!(out["steer_status"], "blocked");
+    assert_eq!(out["steer_wait_reason"], "approval_invalidated");
+    assert_eq!(out["unaffected_status"], "queued");
+    assert_eq!(out["claim"], "unaffected");
+}
+
+#[test]
+fn waiting_tasks_revalidate_against_wp02_authority_before_auto_resume() {
+    let out = run_scenario("wait-revalidation");
+    assert_eq!(
+        out["first_resumed"],
+        serde_json::json!([
+            {
+                "attempt": 1,
+                "reason": "waiting_due",
+                "status": "queued",
+                "task_id": "wait-clear"
+            }
+        ])
+    );
+    assert_eq!(
+        out["first_blocked"],
+        serde_json::json!([
+            {"reason": "waiting_not_due", "status": "waiting", "task_id": "wait-not-due"},
+            {"reason": "waiting_input", "status": "waiting", "task_id": "wait-manual"},
+            {"reason": "missing_checkpoint", "status": "blocked", "task_id": "wait-missing-checkpoint"},
+            {"reason": "approval_expired", "status": "blocked", "task_id": "wait-approval-expired"},
+            {"reason": "approval_pending", "status": "blocked", "task_id": "wait-approval-pending"},
+            {"reason": "grant_revoked", "status": "blocked", "task_id": "wait-grant-revoked"},
+            {"reason": "credential_unavailable", "status": "blocked", "task_id": "wait-credential-missing"},
+            {"reason": "authority_missing", "status": "blocked", "task_id": "wait-authority-missing"},
+            {"reason": "approval_missing", "status": "blocked", "task_id": "wait-approval-no-refs"},
+            {"reason": "credential_unavailable", "status": "blocked", "task_id": "wait-credential-no-id"}
+        ])
+    );
+    assert_eq!(out["first_statuses"]["wait-clear"], "queued");
+    assert_eq!(out["first_statuses"]["wait-not-due"], "waiting");
+    assert_eq!(out["first_statuses"]["wait-manual"], "waiting");
+    assert_eq!(out["first_statuses"]["wait-approval-expired"], "blocked");
+    assert_eq!(out["first_statuses"]["wait-grant-revoked"], "blocked");
+    assert_eq!(
+        out["second_resumed"],
+        serde_json::json!([
+            {
+                "attempt": 1,
+                "reason": "queued",
+                "status": "queued",
+                "task_id": "wait-clear"
+            }
+        ])
+    );
+    let second_blocked = out["second_blocked"].as_array().expect("blocked list");
+    assert_eq!(second_blocked.len(), 11);
+    let locked = second_blocked
+        .iter()
+        .find(|item| item["task_id"] == "wait-credential-locked")
+        .expect("locked blocked entry");
+    assert_eq!(locked["reason"], "credential_locked");
+    assert_eq!(locked["status"], "blocked");
+    let not_due = second_blocked
+        .iter()
+        .find(|item| item["task_id"] == "wait-not-due")
+        .expect("not due entry");
+    assert_eq!(not_due["reason"], "waiting_not_due");
+    assert_eq!(out["wait_clear_status"], "queued");
+    assert_eq!(out["wait_locked_status"], "blocked");
+    assert_eq!(out["wait_locked_reason"], "credential_locked");
+    assert_eq!(out["vault_locked"], true);
+    assert_eq!(out["active_credential_state"], "Locked");
+    assert_eq!(out["wait_no_context_status"], "blocked");
+    assert_eq!(out["wait_no_context_reason"], "authority_missing");
+    assert_eq!(
+        out["without_authority_blocked"]
+            .as_array()
+            .expect("blocked")
+            .iter()
+            .find(|item| item["task_id"] == "wait-no-context")
+            .expect("no context entry")["reason"],
+        "authority_missing"
+    );
+    assert_eq!(out["claim"], "wait-clear");
+    assert_eq!(out["second_claim_none"], true);
 }

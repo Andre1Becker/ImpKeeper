@@ -8,7 +8,7 @@ Separate version constants live in `synapbench-core` (Round 10 Q178):
 
 | Contract | Constant | Current | Policy |
 |---|---|---|---|
-| SQLite schema | `DB_SCHEMA_VERSION` | 4 | Forward-only SQL migrations in `migrations/`, each applied once in a transaction and recorded in `schema_migrations`; unsupported downgrade requires a backup restore (WP02/WP15). Version 2 was added by WP02 `0002_security.sql` (audit log); version 3 was added by WP03 `0003_provider_catalog.sql` (provider catalog, consent, notifications, account routes, project provider constraints); version 4 was added by WP05 `0004_orchestrator.sql` (lease, resume and attempt columns on tasks plus task leases, attempts and checkpoint history); event/API/cursor versions are unchanged. |
+| SQLite schema | `DB_SCHEMA_VERSION` | 5 | Forward-only SQL migrations in `migrations/`, each applied once in a transaction and recorded in `schema_migrations`; unsupported downgrade requires a backup restore (WP02/WP15). Version 2 was added by WP02 `0002_security.sql` (audit log); version 3 was added by WP03 `0003_provider_catalog.sql` (provider catalog, consent, notifications, account routes, project provider constraints); version 4 was added by WP05 `0004_orchestrator.sql` (lease, resume/retry metadata, attempts, checkpoint history); version 5 was added by WP05 `0005_steering.sql` (steering version and steering records). |
 | Stored event envelope/payload | `EVENT_SCHEMA_VERSION` | 1 | Additive fields within a major version; breaking changes bump the version with a documented deprecation window. |
 | REST/JSON API | `API_SCHEMA_VERSION` | 1 | Versioned OpenAPI/typed contract; breaking changes bump with a documented deprecation window. |
 | Replay cursor | `CURSOR_VERSION` | 1 | Version prefix in the cursor string; unknown versions are rejected (`UnsupportedVersion`). |
@@ -43,7 +43,7 @@ Invariants:
 
 ## Event types and task states
 
-Current `EventType` values: `task_created`, `task_status_changed`, `checkpoint_saved`, `effect_prepared`, `effect_dispatched`, `effect_confirmed`, `effect_rejected`, `effect_uncertain`, `effect_reconciled`, `effect_compensated`.
+Current `EventType` values: `task_created`, `task_status_changed`, `task_steered`, `checkpoint_saved`, `effect_prepared`, `effect_dispatched`, `effect_confirmed`, `effect_rejected`, `effect_uncertain`, `effect_reconciled`, `effect_compensated`.
 
 Current `TaskStatus` values: `draft`, `queued`, `planning`, `running`, `waiting`, `waiting_for_approval`, `waiting_for_quota`, `retrying`, `verifying`, `paused`, `reconciling`, `stopped`, `completed`, `failed`, `cancelled`, `blocked` (WP05 added `draft`, `planning`, `waiting`, `retrying`, `verifying` and `stopped`; see the [orchestrator contracts](orchestrator-contracts.md) for wait reasons and resume policies).
 
@@ -91,5 +91,5 @@ Journal states: `prepared → dispatched → confirmed | rejected | uncertain | 
 - `crates/synapbench-orchestrator`: WP05 durable queue/lease flow, checkpoint validation, task controls and restart recovery (see [orchestrator contracts](orchestrator-contracts.md)).
 - `crates/synapbench-cli`: `synapbench` binary with `migrate`, `replay`, `assert-live-calls-disabled`, `audit-verify`, `security-fixture`, `provider-fixture`, `orchestrator-fixture`, `scan-canaries`.
 - `crates/synapbench-fixture`: synthetic fixture binary (`demo`, `crash-after-effect`, `recover`).
-- `migrations/0001_foundation.sql`: foundation schema; `migrations/0002_security.sql`: append-only audit log (WP02); `migrations/0003_provider_catalog.sql`: provider catalog/consent tables (WP03); `migrations/0004_orchestrator.sql`: lease/attempt/checkpoint-history lifecycle (WP05).
+- `migrations/0001_foundation.sql`: foundation schema; `migrations/0002_security.sql`: append-only audit log (WP02); `migrations/0003_provider_catalog.sql`: provider catalog/consent tables (WP03); `migrations/0004_orchestrator.sql`: lease/attempt/checkpoint-history lifecycle (WP05); `migrations/0005_steering.sql`: steering version and steering records (WP05).
 - TypeScript workspace setup is deferred to WP12 because no real TypeScript package exists yet (avoids empty scaffolding per Round 2 Q14).

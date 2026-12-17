@@ -14,7 +14,7 @@ pub use db::{
 pub use error::StorageError;
 pub use migrations::{AppliedMigration, MIGRATIONS};
 pub use orchestrator::{
-    AttemptMode, CheckpointVersion, ClaimedTask, FinishOutcome, LeaseProof, TaskAttempt, TaskLease,
-    WaitRequest,
+    AttemptMode, CheckpointVersion, ClaimedTask, FinishOutcome, LeaseProof, SteerUpdate,
+    SteeringRecord, TaskAttempt, TaskLease, WaitRequest,
 };
 pub use receiver::{EffectReceiver, ReadBack, ReadBackMode, ReceiverError, SqliteEffectReceiver};

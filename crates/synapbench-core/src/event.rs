@@ -12,6 +12,7 @@ use crate::EVENT_SCHEMA_VERSION;
 pub enum EventType {
     TaskCreated,
     TaskStatusChanged,
+    TaskSteered,
     CheckpointSaved,
     EffectPrepared,
     EffectDispatched,
@@ -27,6 +28,7 @@ impl EventType {
         match self {
             Self::TaskCreated => "task_created",
             Self::TaskStatusChanged => "task_status_changed",
+            Self::TaskSteered => "task_steered",
             Self::CheckpointSaved => "checkpoint_saved",
             Self::EffectPrepared => "effect_prepared",
             Self::EffectDispatched => "effect_dispatched",
@@ -56,6 +58,7 @@ impl FromStr for EventType {
         match s {
             "task_created" => Ok(Self::TaskCreated),
             "task_status_changed" => Ok(Self::TaskStatusChanged),
+            "task_steered" => Ok(Self::TaskSteered),
             "checkpoint_saved" => Ok(Self::CheckpointSaved),
             "effect_prepared" => Ok(Self::EffectPrepared),
             "effect_dispatched" => Ok(Self::EffectDispatched),

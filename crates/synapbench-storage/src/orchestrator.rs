@@ -11,6 +11,26 @@ use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use crate::db::{Database, Task, attempt_key, insert_event_tx, load_task, save_checkpoint_tx};
 use crate::error::StorageError;
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SteerUpdate {
+    pub from_step: i64,
+    pub invalidated_steps: Vec<i64>,
+    pub invalidated_approvals: Vec<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SteeringRecord {
+    pub project_id: String,
+    pub task_id: String,
+    pub version: u32,
+    pub from_step: i64,
+    pub invalidated_steps: Vec<i64>,
+    pub invalidated_approvals: Vec<String>,
+    pub note: Option<String>,
+    pub created_at: i64,
+}
+
 /// Durable execution lease for one active task. Leases are fenced by a
 /// monotonically increasing epoch stored on the task row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1370,6 +1390,228 @@ impl Database {
         })
     }
 
+    /// Records versioned steering and invalidates only the listed steps and
+    /// approval references; unaffected checkpoints and evidence stay intact.
+    pub fn steer_task(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        expected_version: u32,
+        update: &SteerUpdate,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<(SteeringRecord, Task), StorageError> {
+        validate_steer(update)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = load_task(&tx, project_id, task_id)?;
+        check_version(&task, expected_version)?;
+        if task.status.is_terminal()
+            || matches!(task.status, TaskStatus::Draft | TaskStatus::Reconciling)
+        {
+            return Err(invalid_transition(&task, "steered"));
+        }
+        let now = clock.now_unix_seconds();
+        let new_version = task.version + 1;
+        let new_steering_version = task.steering_version + 1;
+        let redacted_note = if let Some(note) = &update.note {
+            let redacted = redactor.redact(&Value::String(note.clone()))?;
+            Some(
+                redacted
+                    .as_str()
+                    .map(str::to_string)
+                    .ok_or(StorageError::InvalidSteer("note"))?,
+            )
+        } else {
+            None
+        };
+        let steps_json = serde_json::to_string(&update.invalidated_steps)?;
+        let approvals_json = serde_json::to_string(&update.invalidated_approvals)?;
+        tx.execute(
+            "INSERT INTO task_steering
+                (project_id, task_id, version, from_step, invalidated_steps_json,
+                 invalidated_approvals_json, note, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                project_id,
+                task_id,
+                i64::from(new_steering_version),
+                update.from_step,
+                steps_json,
+                approvals_json,
+                redacted_note,
+                now
+            ],
+        )?;
+        tx.execute(
+            "UPDATE tasks
+             SET steering_version = ?1, version = ?2, updated_at = ?3
+             WHERE task_id = ?4",
+            params![
+                i64::from(new_steering_version),
+                i64::from(new_version),
+                now,
+                task_id
+            ],
+        )?;
+        insert_event_tx(
+            &tx,
+            project_id,
+            task_id,
+            EventType::TaskSteered,
+            json!({
+                "steering_version": new_steering_version,
+                "from_step": update.from_step,
+                "invalidated_steps": update.invalidated_steps,
+                "invalidated_approvals": update.invalidated_approvals,
+                "note": redacted_note
+            }),
+            new_version,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        let record = SteeringRecord {
+            project_id: project_id.to_string(),
+            task_id: task_id.to_string(),
+            version: new_steering_version,
+            from_step: update.from_step,
+            invalidated_steps: update.invalidated_steps.clone(),
+            invalidated_approvals: update.invalidated_approvals.clone(),
+            note: redacted_note,
+            created_at: now,
+        };
+        Ok((
+            record,
+            Task {
+                steering_version: new_steering_version,
+                version: new_version,
+                updated_at: now,
+                ..task
+            },
+        ))
+    }
+
+    pub fn list_steering(
+        &self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<Vec<SteeringRecord>, StorageError> {
+        let _task = load_task(&self.conn, project_id, task_id)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT project_id, task_id, version, from_step, invalidated_steps_json,
+                    invalidated_approvals_json, note, created_at
+             FROM task_steering
+             WHERE project_id = ?1 AND task_id = ?2
+             ORDER BY version ASC",
+        )?;
+        let rows = stmt.query_map(params![project_id, task_id], map_steering_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn latest_steering(
+        &self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<Option<SteeringRecord>, StorageError> {
+        let _task = load_task(&self.conn, project_id, task_id)?;
+        self.conn
+            .query_row(
+                "SELECT project_id, task_id, version, from_step, invalidated_steps_json,
+                        invalidated_approvals_json, note, created_at
+                 FROM task_steering
+                 WHERE project_id = ?1 AND task_id = ?2
+                 ORDER BY version DESC LIMIT 1",
+                params![project_id, task_id],
+                map_steering_row,
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    /// Order-preserving union of approval ids invalidated by steering.
+    pub fn invalidated_approvals(
+        &self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<Vec<String>, StorageError> {
+        let mut unique = Vec::new();
+        for record in self.list_steering(project_id, task_id)? {
+            for id in record.invalidated_approvals {
+                if !unique.contains(&id) {
+                    unique.push(id);
+                }
+            }
+        }
+        Ok(unique)
+    }
+
+    /// Auto-revalidation resume for a due waiting task: requires a retained
+    /// checkpoint, clears wait metadata and moves the task to queued.
+    pub fn requeue_waiting(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        expected_version: u32,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Task, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = load_task(&tx, project_id, task_id)?;
+        check_version(&task, expected_version)?;
+        if task.status != TaskStatus::Waiting {
+            return Err(invalid_transition(&task, "queued"));
+        }
+        let has_checkpoint: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM checkpoints WHERE project_id = ?1 AND task_id = ?2",
+                params![project_id, task_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if has_checkpoint.is_none() {
+            return Err(StorageError::MissingCheckpoint {
+                task_id: task_id.to_string(),
+            });
+        }
+        let now = clock.now_unix_seconds();
+        let new_version = task.version + 1;
+        tx.execute(
+            "DELETE FROM task_leases WHERE task_id = ?1",
+            params![task_id],
+        )?;
+        tx.execute(
+            "UPDATE tasks
+             SET status = 'queued', wait_reason = NULL, next_eligible_at = NULL,
+                 resume_policy = 'auto', version = ?1, updated_at = ?2
+             WHERE task_id = ?3",
+            params![i64::from(new_version), now, task_id],
+        )?;
+        insert_event_tx(
+            &tx,
+            project_id,
+            task_id,
+            EventType::TaskStatusChanged,
+            json!({"from": "waiting", "to": "queued", "reason": "waiting_resumed"}),
+            new_version,
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        Ok(Task {
+            status: TaskStatus::Queued,
+            version: new_version,
+            wait_reason: None,
+            next_eligible_at: None,
+            resume_policy: ResumePolicy::Auto,
+            updated_at: now,
+            ..task
+        })
+    }
+
     pub fn list_tasks(&self, project_id: &str) -> Result<Vec<Task>, StorageError> {
         let mut stmt = self
             .conn
@@ -1419,6 +1661,71 @@ fn map_checkpoint_version(row: &rusqlite::Row<'_>) -> rusqlite::Result<Checkpoin
         state,
         event_seq: row.get(5)?,
         created_at: row.get(6)?,
+    })
+}
+
+fn validate_steer(update: &SteerUpdate) -> Result<(), StorageError> {
+    if update.from_step < 0 {
+        return Err(StorageError::InvalidSteer("from_step"));
+    }
+    if update.invalidated_steps.len() > 16 {
+        return Err(StorageError::InvalidSteer("invalidated_steps"));
+    }
+    let mut seen = Vec::with_capacity(update.invalidated_steps.len());
+    for step in &update.invalidated_steps {
+        if *step < update.from_step {
+            return Err(StorageError::InvalidSteer("step_before_from_step"));
+        }
+        if seen.contains(step) {
+            return Err(StorageError::InvalidSteer("duplicate_step"));
+        }
+        seen.push(*step);
+    }
+    if update.invalidated_approvals.len() > 16 {
+        return Err(StorageError::InvalidSteer("invalidated_approvals"));
+    }
+    for id in &update.invalidated_approvals {
+        validate_token("approval_id", id)
+            .map_err(|_| StorageError::InvalidSteer("invalid_approval_id"))?;
+    }
+    if let Some(note) = &update.note
+        && (note.is_empty() || note.chars().count() > 256 || note.chars().any(char::is_control))
+    {
+        return Err(StorageError::InvalidSteer("note"));
+    }
+    if update.invalidated_steps.is_empty()
+        && update.invalidated_approvals.is_empty()
+        && update.note.is_none()
+    {
+        return Err(StorageError::InvalidSteer("empty_steer"));
+    }
+    Ok(())
+}
+
+fn map_steering_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SteeringRecord> {
+    let steps_json: String = row.get(4)?;
+    let approvals_json: String = row.get(5)?;
+    let steps: Vec<i64> = serde_json::from_str(&steps_json).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(err))
+    })?;
+    let approvals: Vec<String> = serde_json::from_str(&approvals_json).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(err))
+    })?;
+    Ok(SteeringRecord {
+        project_id: row.get(0)?,
+        task_id: row.get(1)?,
+        version: u32::try_from(row.get::<_, i64>(2)?).map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(
+                2,
+                rusqlite::types::Type::Integer,
+                Box::new(err),
+            )
+        })?,
+        from_step: row.get(3)?,
+        invalidated_steps: steps,
+        invalidated_approvals: approvals,
+        note: row.get(6)?,
+        created_at: row.get(7)?,
     })
 }
 

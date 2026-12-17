@@ -26,3 +26,4 @@
 | [0022](0022-wp04-worker-pool-boundary.md) | Bound WP04 worker processes with a shared, admission-checked pool |
 | [0023](0023-wp04-shell-tool-boundary.md) | Gate WP04 shell tools through a compiled allowlist, exact approvals and a sandboxed worker |
 | [0024](0024-wp05-persistent-queue-and-lease-boundary.md) | Persist the WP05 task queue, fenced leases and versioned checkpoints before orchestration |
+| [0025](0025-wp05-steering-and-authority-revalidation.md) | Record steering invalidations and revalidate authority against WP02 stores |

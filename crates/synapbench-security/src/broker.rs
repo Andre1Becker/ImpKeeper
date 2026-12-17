@@ -39,6 +39,14 @@ pub enum BrokerError {
     AuditFailed,
 }
 
+/// Read-only credential availability for authority revalidation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialState {
+    Available,
+    Locked,
+    Unavailable,
+}
+
 /// Destination of a credentialed call, including what the transport actually
 /// resolved/connected to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,6 +198,17 @@ impl Broker {
 
     pub fn vault_locked(&self) -> bool {
         self.vault.lock().expect("vault lock").is_locked()
+    }
+
+    /// Read-only availability probe used by authority revalidation. It never
+    /// decrypts a credential, consumes a grant or changes vault state.
+    pub fn credential_state(&self, project_id: &str, credential_ref: &str) -> CredentialState {
+        let vault = self.vault.lock().expect("vault lock");
+        match vault.credential_probe(project_id, credential_ref) {
+            Ok(()) => CredentialState::Available,
+            Err(VaultError::Locked | VaultError::UnlockExpired) => CredentialState::Locked,
+            Err(_) => CredentialState::Unavailable,
+        }
     }
 
     pub fn lock_vault(&self) {

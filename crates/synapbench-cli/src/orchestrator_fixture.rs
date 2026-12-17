@@ -2,18 +2,25 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 use clap::ValueEnum;
 use serde_json::{Value, json};
 use synapbench_core::ORCHESTRATOR_CONTRACT_VERSION;
-use synapbench_core::clock::FixedClock;
+use synapbench_core::clock::{Clock, FixedClock};
 use synapbench_core::event::{EventType, NewEvent};
 use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::redaction::Redactor;
 use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use synapbench_orchestrator::{
-    CheckpointDraft, FinishRequest, Orchestrator, OrchestratorError, TaskRevalidation,
+    AuthorityStores, CheckpointDraft, FinishRequest, Orchestrator, OrchestratorError,
+    RecoveryAuthority, SteerUpdate, TaskAuthorityRefs, TaskRevalidation,
 };
+use synapbench_security::approvals::{ApprovalScope, ApprovalStatus, ApprovalStore};
+use synapbench_security::audit::AuditLog;
+use synapbench_security::broker::{Broker, CredentialState, Grant, TargetRule};
+use synapbench_security::policy::RiskTier;
+use synapbench_security::vault::{KdfParams, UnlockMode, Vault};
 use synapbench_storage::{
     EffectReceiver, FinishOutcome, LeaseProof, NewEffect, ReadBackMode, ReplayOutcome,
     SqliteEffectReceiver, Transition, WaitRequest,
@@ -30,6 +37,148 @@ pub enum Scenario {
     ControlsRecovery,
     AuthorityBlocks,
     JournalRecovery,
+    SteeringInvalidation,
+    WaitRevalidation,
+}
+
+struct SharedClock(Arc<FixedClock>);
+impl Clock for SharedClock {
+    fn now_unix_seconds(&self) -> i64 {
+        self.0.now_unix_seconds()
+    }
+}
+
+struct SecurityEnvironment {
+    clock: Arc<FixedClock>,
+    approvals: Arc<ApprovalStore>,
+    broker: Broker,
+}
+
+fn security_environment(dir: &Path) -> Result<SecurityEnvironment, Box<dyn std::error::Error>> {
+    let clock = Arc::new(FixedClock::new(NOW));
+    let clock_dyn: Arc<dyn Clock> = Arc::new(SharedClock(clock.clone()));
+    let audit = Arc::new(AuditLog::open(
+        &dir.join("audit.sqlite"),
+        clock_dyn.clone(),
+    )?);
+    let approvals = Arc::new(ApprovalStore::new(Box::new(SharedClock(clock.clone()))));
+    let mut random = DeterministicRandom::new(11);
+    let kdf = KdfParams::fixture(&mut random)?;
+    let mut vault = Vault::create(
+        &dir.join("vault.syn"),
+        b"fixture-passphrase",
+        &mut random,
+        clock_dyn.clone(),
+        kdf,
+        UnlockMode::Manual,
+    )?;
+    vault.put_secret(
+        PROJECT,
+        "cred-active",
+        "api_key",
+        "Fixture credential",
+        b"CANARY_WP05_FIXTURE_SECRET",
+    )?;
+    let broker = Broker::new(
+        vault,
+        approvals.clone(),
+        audit,
+        clock_dyn,
+        Redactor::empty(),
+    );
+    Ok(SecurityEnvironment {
+        clock,
+        approvals,
+        broker,
+    })
+}
+
+fn approve_scope(
+    store: &ApprovalStore,
+    task_id: &str,
+    expires_at: Option<i64>,
+) -> Result<String, Box<dyn std::error::Error>> {
+    approve_scope_project(store, PROJECT, task_id, expires_at)
+}
+
+fn approve_scope_project(
+    store: &ApprovalStore,
+    project_id: &str,
+    task_id: &str,
+    expires_at: Option<i64>,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let scope = ApprovalScope {
+        project_id: project_id.to_string(),
+        task_id: task_id.to_string(),
+        tool: "fixture".to_string(),
+        operation: "fixture_op".to_string(),
+        target: "fixture-target".to_string(),
+        parameters: json!({}),
+        credential_scope: vec![],
+        risk: RiskTier::R2Modify,
+    };
+    let id = store.submit(scope.clone(), expires_at, false)?;
+    store.approve(&id, &scope, "owner", None)?;
+    Ok(id)
+}
+
+fn submit_pending(
+    store: &ApprovalStore,
+    task_id: &str,
+    expires_at: Option<i64>,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let scope = ApprovalScope {
+        project_id: PROJECT.to_string(),
+        task_id: task_id.to_string(),
+        tool: "fixture".to_string(),
+        operation: "fixture_op".to_string(),
+        target: "fixture-target".to_string(),
+        parameters: json!({}),
+        credential_scope: vec![],
+        risk: RiskTier::R2Modify,
+    };
+    Ok(store.submit(scope, expires_at, false)?)
+}
+
+fn fixture_grant(
+    id: &str,
+    task_id: Option<&str>,
+    credential_ref: &str,
+    expires_at: Option<i64>,
+) -> Grant {
+    Grant {
+        id: id.to_string(),
+        credential_ref: credential_ref.to_string(),
+        project_id: PROJECT.to_string(),
+        agent: "fixture-agent".to_string(),
+        tool: "fixture".to_string(),
+        operation: "fixture_op".to_string(),
+        target: TargetRule {
+            allowed_hosts: vec!["api.fixture.test".to_string()],
+            allowed_ports: vec![443],
+            allowed_path_prefix: Some("/v1".to_string()),
+            allowed_resolved_ips: vec!["203.0.113.10".to_string()],
+        },
+        task_id: task_id.map(str::to_string),
+        workflow: None,
+        expires_at,
+        one_time: false,
+        approval_id: None,
+        created_at: NOW,
+        revoked: false,
+        consumed: false,
+    }
+}
+
+fn approval_status_label(status: &ApprovalStatus) -> &'static str {
+    match status {
+        ApprovalStatus::Pending => "pending",
+        ApprovalStatus::Approved { .. } => "approved",
+        ApprovalStatus::Denied { .. } => "denied",
+        ApprovalStatus::Invalidated { .. } => "invalidated",
+        ApprovalStatus::Consumed { .. } => "consumed",
+        ApprovalStatus::Expired { .. } => "expired",
+    }
 }
 
 pub fn run(
@@ -52,6 +201,8 @@ pub fn run(
         Scenario::ControlsRecovery => controls_recovery(),
         Scenario::AuthorityBlocks => authority_blocks(),
         Scenario::JournalRecovery => journal_recovery(),
+        Scenario::SteeringInvalidation => steering_invalidation(),
+        Scenario::WaitRevalidation => wait_revalidation(),
     }
 }
 
@@ -280,7 +431,7 @@ fn restart_no_duplicate() -> Result<Value, Box<dyn std::error::Error>> {
     revalidation.deadline_unix = Some(NOW + 3600);
     revalidation.budget_remaining = Some(50);
     checks.insert("task-1".to_string(), revalidation);
-    let report = orch.recover(PROJECT, &mut receiver, &checks, &clock, &redactor)?;
+    let report = orch.recover(PROJECT, &mut receiver, &checks, None, &clock, &redactor)?;
     let recovery_dispatch_calls = receiver.dispatch_calls();
     let recovery_read_back_calls = receiver.read_back_calls();
     let journal_after_recovery = orch.database().get_journal("idem-1")?;
@@ -500,7 +651,7 @@ fn controls_recovery() -> Result<Value, Box<dyn std::error::Error>> {
                 task_id,
                 expected_version: 1,
                 reason,
-                resume_policy: ResumePolicy::Auto,
+                resume_policy: ResumePolicy::Manual,
                 next_eligible_at: Some(NOW),
             },
             &clock,
@@ -591,7 +742,7 @@ fn controls_recovery() -> Result<Value, Box<dyn std::error::Error>> {
     .into_iter()
     .map(|task| (task.to_string(), TaskRevalidation::all_clear()))
     .collect::<HashMap<_, _>>();
-    let report = orch.recover(PROJECT, &mut receiver, &checks, &clock, &redactor)?;
+    let report = orch.recover(PROJECT, &mut receiver, &checks, None, &clock, &redactor)?;
 
     let forbidden_draft = CheckpointDraft::minimal(1, "must not persist", "must not persist");
     let cancelled_before = orch.database().get_task(PROJECT, "cancelled-task")?;
@@ -793,14 +944,27 @@ fn restarted_settings(attempts: &[synapbench_storage::TaskAttempt]) -> Value {
 fn authority_blocks() -> Result<Value, Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let db_path = dir.path().join("orchestrator.sqlite");
-    let clock = FixedClock::new(NOW);
+    let env = security_environment(dir.path())?;
+    let clock = env.clock.as_ref();
+    let approvals = env.approvals;
+    let broker = env.broker;
     let redactor = Redactor::empty();
-    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let mut orch = new_orchestrator(&db_path, clock)?;
     let cases = [
         "block-deadline",
         "block-budget",
         "block-grant",
+        "block-grant-missing",
+        "block-grant-denied",
+        "block-grant-consumed",
+        "block-grant-expired",
+        "block-grant-approval",
         "block-approval",
+        "block-approval-pending",
+        "block-approval-pending-expired",
+        "block-approval-denied",
+        "block-approval-missing",
+        "block-approval-scope",
         "block-credential",
         "block-provider",
         "block-dependency",
@@ -809,66 +973,148 @@ fn authority_blocks() -> Result<Value, Box<dyn std::error::Error>> {
     ];
     for task in cases {
         orch.database_mut()
-            .create_task(PROJECT, task, &clock, &redactor)?;
+            .create_task(PROJECT, task, clock, &redactor)?;
     }
+    let approval_valid = approve_scope(&approvals, "clear", None)?;
+    let approval_expired = approve_scope(&approvals, "block-approval", Some(NOW + 10))?;
+    let approval_pending = submit_pending(&approvals, "block-approval-pending", None)?;
+    let approval_pending_expired =
+        submit_pending(&approvals, "block-approval-pending-expired", Some(NOW + 10))?;
+    let approval_denied = submit_pending(&approvals, "block-approval-denied", None)?;
+    approvals.deny(&approval_denied)?;
+    let approval_scope = approve_scope_project(&approvals, "other-project", "other-task", None)?;
+    let approval_grant = approve_scope(&approvals, "block-grant-approval", Some(NOW + 10))?;
+    broker.store_grant(fixture_grant(
+        "grant-valid",
+        Some("clear"),
+        "cred-active",
+        None,
+    ))?;
+    broker.store_grant(fixture_grant(
+        "grant-revoked",
+        Some("block-grant"),
+        "cred-active",
+        None,
+    ))?;
+    broker.revoke_grant("grant-revoked")?;
+    let mut denied_grant = fixture_grant(
+        "grant-denied",
+        Some("block-grant-denied"),
+        "cred-active",
+        None,
+    );
+    denied_grant.project_id = "other-project".to_string();
+    broker.store_grant(denied_grant)?;
+    let mut consumed_grant = fixture_grant(
+        "grant-consumed",
+        Some("block-grant-consumed"),
+        "cred-active",
+        None,
+    );
+    consumed_grant.consumed = true;
+    broker.store_grant(consumed_grant)?;
+    broker.store_grant(fixture_grant(
+        "grant-expired",
+        Some("block-grant-expired"),
+        "cred-active",
+        Some(NOW + 10),
+    ))?;
+    let mut grant_approval = fixture_grant(
+        "grant-approval",
+        Some("block-grant-approval"),
+        "cred-active",
+        None,
+    );
+    grant_approval.approval_id = Some(approval_grant);
+    broker.store_grant(grant_approval)?;
+
+    let mut refs = HashMap::new();
+    for task in cases {
+        refs.insert(task.to_string(), TaskAuthorityRefs::default());
+    }
+    if let Some(entry) = refs.get_mut("clear") {
+        entry.approval_ids = vec![approval_valid];
+        entry.grant_ids = vec!["grant-valid".to_string()];
+        entry.credential_id = Some("cred-active".to_string());
+    }
+    if let Some(entry) = refs.get_mut("block-grant") {
+        entry.grant_ids = vec!["grant-revoked".to_string()];
+        entry.credential_id = Some("missing-cred".to_string());
+    }
+    if let Some(entry) = refs.get_mut("block-grant-missing") {
+        entry.grant_ids = vec!["missing-grant".to_string()];
+    }
+    if let Some(entry) = refs.get_mut("block-grant-denied") {
+        entry.grant_ids = vec!["grant-denied".to_string()];
+    }
+    if let Some(entry) = refs.get_mut("block-grant-consumed") {
+        entry.grant_ids = vec!["grant-consumed".to_string()];
+    }
+    if let Some(entry) = refs.get_mut("block-grant-expired") {
+        entry.grant_ids = vec!["grant-expired".to_string()];
+    }
+    if let Some(entry) = refs.get_mut("block-grant-approval") {
+        entry.grant_ids = vec!["grant-approval".to_string()];
+    }
+    if let Some(entry) = refs.get_mut("block-approval") {
+        entry.approval_ids = vec![approval_expired];
+    }
+    if let Some(entry) = refs.get_mut("block-approval-pending") {
+        entry.approval_ids = vec![approval_pending];
+    }
+    if let Some(entry) = refs.get_mut("block-approval-pending-expired") {
+        entry.approval_ids = vec![approval_pending_expired];
+    }
+    if let Some(entry) = refs.get_mut("block-approval-denied") {
+        entry.approval_ids = vec![approval_denied];
+    }
+    if let Some(entry) = refs.get_mut("block-approval-missing") {
+        entry.approval_ids = vec!["missing-approval".to_string()];
+    }
+    if let Some(entry) = refs.get_mut("block-approval-scope") {
+        entry.approval_ids = vec![approval_scope];
+    }
+    if let Some(entry) = refs.get_mut("block-credential") {
+        entry.credential_id = Some("missing-cred".to_string());
+    }
+
     let mut checks = HashMap::new();
     for task in cases.iter().filter(|task| **task != "missing") {
         checks.insert(task.to_string(), TaskRevalidation::all_clear());
     }
-    checks
-        .get_mut("block-deadline")
-        .ok_or("check missing")?
-        .deadline_unix = Some(NOW);
-    checks
-        .get_mut("block-deadline")
-        .ok_or("check missing")?
-        .grants_valid = false;
-    checks
-        .get_mut("block-budget")
-        .ok_or("check missing")?
-        .budget_remaining = Some(0);
-    checks
-        .get_mut("block-budget")
-        .ok_or("check missing")?
-        .approvals_valid = false;
-    checks
-        .get_mut("block-grant")
-        .ok_or("check missing")?
-        .grants_valid = false;
-    checks
-        .get_mut("block-grant")
-        .ok_or("check missing")?
-        .credentials_available = false;
-    checks
-        .get_mut("block-approval")
-        .ok_or("check missing")?
-        .approvals_valid = false;
-    checks
-        .get_mut("block-credential")
-        .ok_or("check missing")?
-        .credentials_available = false;
-    checks
-        .get_mut("block-credential")
-        .ok_or("check missing")?
-        .provider_available = false;
-    checks
-        .get_mut("block-provider")
-        .ok_or("check missing")?
-        .provider_available = false;
-    checks
-        .get_mut("block-provider")
-        .ok_or("check missing")?
-        .dependencies_met = false;
-    checks
-        .get_mut("block-dependency")
-        .ok_or("check missing")?
-        .dependencies_met = false;
+    let deadline = checks.get_mut("block-deadline").ok_or("check missing")?;
+    deadline.deadline_unix = Some(NOW + 10);
+    deadline.provider_available = false;
+    let budget = checks.get_mut("block-budget").ok_or("check missing")?;
+    budget.budget_remaining = Some(0);
+    budget.dependencies_met = false;
+    let provider = checks.get_mut("block-provider").ok_or("check missing")?;
+    provider.provider_available = false;
+    provider.dependencies_met = false;
+    let dependency = checks.get_mut("block-dependency").ok_or("check missing")?;
+    dependency.dependencies_met = false;
 
+    // Advance past the approved approval's expiry to test stale authority.
+    clock.advance(20);
+    let authority = RecoveryAuthority {
+        stores: AuthorityStores {
+            approvals: &approvals,
+            broker: &broker,
+        },
+        refs: &refs,
+    };
     let mut receiver = SqliteEffectReceiver::open(
         dir.path().join("receiver.sqlite"),
         ReadBackMode::Authoritative,
     )?;
-    let report = orch.recover(PROJECT, &mut receiver, &checks, &clock, &redactor)?;
+    let report = orch.recover(
+        PROJECT,
+        &mut receiver,
+        &checks,
+        Some(&authority),
+        clock,
+        &redactor,
+    )?;
     let mut statuses = BTreeMap::new();
     let mut wait_reasons = BTreeMap::new();
     for task in cases {
@@ -877,9 +1123,9 @@ fn authority_blocks() -> Result<Value, Box<dyn std::error::Error>> {
         wait_reasons.insert(task.to_string(), loaded.wait_reason.clone());
     }
     let claim = orch
-        .claim_next(PROJECT, "worker-1", 30, &clock, &redactor)?
+        .claim_next(PROJECT, "worker-1", 30, clock, &redactor)?
         .ok_or("claim missing")?;
-    let second_claim = orch.claim_next(PROJECT, "worker-1", 30, &clock, &redactor)?;
+    let second_claim = orch.claim_next(PROJECT, "worker-1", 30, clock, &redactor)?;
 
     Ok(json!({
         "recovery_resumed": report.resumed,
@@ -888,7 +1134,9 @@ fn authority_blocks() -> Result<Value, Box<dyn std::error::Error>> {
         "statuses": statuses,
         "wait_reasons": wait_reasons,
         "claim": claim.task.task_id,
-        "second_claim_none": second_claim.is_none()
+        "second_claim_none": second_claim.is_none(),
+        "clear_credential_state": format!("{:?}", broker.credential_state(PROJECT, "cred-active")),
+        "missing_credential_state": format!("{:?}", broker.credential_state(PROJECT, "missing-cred"))
     }))
 }
 
@@ -897,6 +1145,7 @@ struct JournalCase {
     apply_before: bool,
     force_status: Option<TaskStatus>,
     second_recovery: bool,
+    block_revalidation: bool,
 }
 
 fn journal_recovery() -> Result<Value, Box<dyn std::error::Error>> {
@@ -906,30 +1155,42 @@ fn journal_recovery() -> Result<Value, Box<dyn std::error::Error>> {
             apply_before: true,
             force_status: None,
             second_recovery: true,
+            block_revalidation: false,
         })?,
         "ambiguous": run_journal_case(&JournalCase {
             mode: ReadBackMode::Ambiguous,
             apply_before: true,
             force_status: None,
             second_recovery: true,
+            block_revalidation: false,
         })?,
         "not-applied": run_journal_case(&JournalCase {
             mode: ReadBackMode::Authoritative,
             apply_before: false,
             force_status: None,
             second_recovery: false,
+            block_revalidation: false,
+        })?,
+        "revalidation-before-replay": run_journal_case(&JournalCase {
+            mode: ReadBackMode::Authoritative,
+            apply_before: false,
+            force_status: None,
+            second_recovery: false,
+            block_revalidation: true,
         })?,
         "queued-uncertain": run_journal_case(&JournalCase {
             mode: ReadBackMode::Authoritative,
             apply_before: false,
             force_status: Some(TaskStatus::Queued),
             second_recovery: false,
+            block_revalidation: false,
         })?,
         "paused-uncertain": run_journal_case(&JournalCase {
             mode: ReadBackMode::Authoritative,
             apply_before: false,
             force_status: Some(TaskStatus::Paused),
             second_recovery: false,
+            block_revalidation: false,
         })?
     }))
 }
@@ -988,10 +1249,14 @@ fn run_journal_case(case: &JournalCase) -> Result<Value, Box<dyn std::error::Err
         )?;
     }
     let mut checks = HashMap::new();
-    checks.insert("task-1".to_string(), TaskRevalidation::all_clear());
+    let mut check = TaskRevalidation::all_clear();
+    if case.block_revalidation {
+        check.deadline_unix = Some(NOW);
+    }
+    checks.insert("task-1".to_string(), check);
     let dispatch_before = receiver.dispatch_calls();
     let read_backs_before = receiver.read_back_calls();
-    let report = orch.recover(PROJECT, &mut receiver, &checks, &clock, &redactor)?;
+    let report = orch.recover(PROJECT, &mut receiver, &checks, None, &clock, &redactor)?;
     let recovery_dispatch_calls = receiver.dispatch_calls() - dispatch_before;
     let recovery_read_back_calls = receiver.read_back_calls() - read_backs_before;
     let task = orch.database().get_task(PROJECT, "task-1")?;
@@ -1013,7 +1278,7 @@ fn run_journal_case(case: &JournalCase) -> Result<Value, Box<dyn std::error::Err
     });
     if case.second_recovery {
         let mut receiver = SqliteEffectReceiver::open(&receiver_path, ReadBackMode::Authoritative)?;
-        let report = orch.recover(PROJECT, &mut receiver, &checks, &clock, &redactor)?;
+        let report = orch.recover(PROJECT, &mut receiver, &checks, None, &clock, &redactor)?;
         let task = orch.database().get_task(PROJECT, "task-1")?;
         let journal = orch.database().get_journal("idem-1")?;
         out["second_blocked"] = json!(report.blocked);
@@ -1024,4 +1289,549 @@ fn run_journal_case(case: &JournalCase) -> Result<Value, Box<dyn std::error::Err
         out["second_applied_count"] = json!(receiver.applied_count("idem-1")?);
     }
     Ok(out)
+}
+
+fn steering_invalidation() -> Result<Value, Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("orchestrator.sqlite");
+    let env = security_environment(dir.path())?;
+    let clock = env.clock.as_ref();
+    let approvals = env.approvals;
+    let broker = env.broker;
+    let redactor = Redactor::empty();
+    let mut orch = new_orchestrator(&db_path, clock)?;
+    orch.database_mut()
+        .create_task(PROJECT, "steer-target", clock, &redactor)?;
+    orch.database_mut()
+        .create_task(PROJECT, "unaffected", clock, &redactor)?;
+    orch.database_mut()
+        .create_task(PROJECT, "steer-db-only", clock, &redactor)?;
+    for step in [1, 3, 5] {
+        let draft = CheckpointDraft::minimal(
+            step,
+            "steering fixture task",
+            "resume after steering verification",
+        );
+        orch.checkpoint(PROJECT, "steer-target", &draft, clock, &redactor)?;
+    }
+    let approval_a = approve_scope(&approvals, "unaffected", None)?;
+    let approval_b = approve_scope(&approvals, "steer-target", None)?;
+    let approval_c = approve_scope(&approvals, "steer-db-only", None)?;
+    let before = orch.database().get_task(PROJECT, "steer-target")?;
+    let update = SteerUpdate {
+        from_step: 3,
+        invalidated_steps: vec![3],
+        invalidated_approvals: vec![approval_b.clone()],
+        note: Some("refocus step 3".to_string()),
+    };
+    let (record, after) = orch.steer(
+        PROJECT,
+        "steer-target",
+        before.version,
+        &update,
+        Some(&approvals),
+        clock,
+        &redactor,
+    )?;
+    let (db_only_record, _db_only_task) = orch.steer(
+        PROJECT,
+        "steer-db-only",
+        1,
+        &SteerUpdate {
+            from_step: 0,
+            invalidated_steps: vec![],
+            invalidated_approvals: vec![approval_c.clone()],
+            note: Some("db only".to_string()),
+        },
+        None,
+        clock,
+        &redactor,
+    )?;
+    let step_below = error_label(orch.steer(
+        PROJECT,
+        "steer-target",
+        after.version,
+        &SteerUpdate {
+            from_step: 4,
+            invalidated_steps: vec![3],
+            invalidated_approvals: vec![],
+            note: Some("invalid".to_string()),
+        },
+        None,
+        clock,
+        &redactor,
+    ));
+    let duplicate = error_label(orch.steer(
+        PROJECT,
+        "steer-target",
+        after.version,
+        &SteerUpdate {
+            from_step: 3,
+            invalidated_steps: vec![3, 3],
+            invalidated_approvals: vec![],
+            note: Some("invalid".to_string()),
+        },
+        None,
+        clock,
+        &redactor,
+    ));
+    let stale = error_label(orch.steer(
+        PROJECT,
+        "steer-target",
+        before.version,
+        &update,
+        Some(&approvals),
+        clock,
+        &redactor,
+    ));
+    let history = orch
+        .database()
+        .list_checkpoint_history(PROJECT, "steer-target")?;
+    let checkpoint_steps: Vec<i64> = history.iter().map(|item| item.step).collect();
+    let checkpoint_versions: Vec<u32> = history.iter().map(|item| item.version).collect();
+    let latest_step = history.last().map(|item| item.step);
+    let steering_history = orch.database().list_steering(PROJECT, "steer-target")?;
+    let latest_steering = orch.database().latest_steering(PROJECT, "steer-target")?;
+    let events = match orch.database().replay(PROJECT, "steer-target", None)? {
+        ReplayOutcome::Events(page) => page.events,
+        ReplayOutcome::ResyncRequired { .. } => Vec::new(),
+    };
+    let steered_events = events
+        .iter()
+        .filter(|event| event.event_type == EventType::TaskSteered)
+        .count();
+
+    let mut checks = HashMap::new();
+    checks.insert("steer-target".to_string(), TaskRevalidation::all_clear());
+    checks.insert("unaffected".to_string(), TaskRevalidation::all_clear());
+    checks.insert("steer-db-only".to_string(), TaskRevalidation::all_clear());
+    let mut refs = HashMap::new();
+    refs.insert(
+        "steer-target".to_string(),
+        TaskAuthorityRefs {
+            approval_ids: vec![approval_b.clone()],
+            ..TaskAuthorityRefs::default()
+        },
+    );
+    refs.insert(
+        "unaffected".to_string(),
+        TaskAuthorityRefs {
+            approval_ids: vec![approval_a.clone()],
+            ..TaskAuthorityRefs::default()
+        },
+    );
+    refs.insert(
+        "steer-db-only".to_string(),
+        TaskAuthorityRefs {
+            approval_ids: vec![approval_c.clone()],
+            ..TaskAuthorityRefs::default()
+        },
+    );
+    let authority = RecoveryAuthority {
+        stores: AuthorityStores {
+            approvals: &approvals,
+            broker: &broker,
+        },
+        refs: &refs,
+    };
+    let mut receiver = SqliteEffectReceiver::open(
+        dir.path().join("receiver.sqlite"),
+        ReadBackMode::Authoritative,
+    )?;
+    let report = orch.recover(
+        PROJECT,
+        &mut receiver,
+        &checks,
+        Some(&authority),
+        clock,
+        &redactor,
+    )?;
+    let steer_status = orch.database().get_task(PROJECT, "steer-target")?;
+    let unaffected_status = orch.database().get_task(PROJECT, "unaffected")?;
+    let db_only_status = orch.database().get_task(PROJECT, "steer-db-only")?;
+    let claim = orch
+        .claim_next(PROJECT, "worker-1", 30, clock, &redactor)?
+        .map(|claimed| claimed.task.task_id);
+
+    Ok(json!({
+        "record": record,
+        "task_version": after.version,
+        "steering_version": after.steering_version,
+        "steering_history_len": steering_history.len(),
+        "latest_steering": latest_steering,
+        "checkpoint_versions": checkpoint_versions,
+        "checkpoint_steps": checkpoint_steps,
+        "latest_checkpoint_step": latest_step,
+        "approval_a_status": approval_status_label(
+            &approvals.get(&approval_a).ok_or("approval a missing")?.status
+        ),
+        "approval_b_status": approval_status_label(
+            &approvals.get(&approval_b).ok_or("approval b missing")?.status
+        ),
+        "approval_c_status": approval_status_label(
+            &approvals.get(&approval_c).ok_or("approval c missing")?.status
+        ),
+        "db_only_record_version": db_only_record.version,
+        "db_only_status": db_only_status.status.as_str(),
+        "db_only_wait_reason": db_only_status.wait_reason,
+        "steered_event_count": steered_events,
+        "step_below_from_step": step_below,
+        "duplicate_step": duplicate,
+        "stale_steer": stale,
+        "recovery_resumed": report.resumed,
+        "recovery_blocked": report.blocked,
+        "steer_status": steer_status.status.as_str(),
+        "steer_wait_reason": steer_status.wait_reason,
+        "unaffected_status": unaffected_status.status.as_str(),
+        "claim": claim
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn setup_waiting_task(
+    orch: &mut Orchestrator,
+    clock: &FixedClock,
+    redactor: &Redactor,
+    task_id: &str,
+    reason: WaitReason,
+    policy: ResumePolicy,
+    next_eligible_at: Option<i64>,
+    with_checkpoint: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    orch.database_mut()
+        .create_task(PROJECT, task_id, clock, redactor)?;
+    if with_checkpoint {
+        let draft = CheckpointDraft::minimal(
+            1,
+            &format!("waiting fixture {task_id}"),
+            "resume waiting fixture",
+        );
+        orch.checkpoint(PROJECT, task_id, &draft, clock, redactor)?;
+    }
+    let task = orch.database().get_task(PROJECT, task_id)?;
+    orch.wait(
+        &WaitRequest {
+            project_id: PROJECT,
+            task_id,
+            expected_version: task.version,
+            reason,
+            resume_policy: policy,
+            next_eligible_at,
+        },
+        clock,
+        redactor,
+    )?;
+    Ok(())
+}
+
+fn wait_revalidation() -> Result<Value, Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("orchestrator.sqlite");
+    let env = security_environment(dir.path())?;
+    let clock_arc = env.clock;
+    let clock = clock_arc.as_ref();
+    let approvals = env.approvals;
+    let broker = env.broker;
+    let redactor = Redactor::empty();
+    let mut orch = new_orchestrator(&db_path, clock)?;
+    let tasks = [
+        "wait-clear",
+        "wait-not-due",
+        "wait-manual",
+        "wait-missing-checkpoint",
+        "wait-approval-expired",
+        "wait-approval-pending",
+        "wait-grant-revoked",
+        "wait-credential-missing",
+        "wait-authority-missing",
+        "wait-approval-no-refs",
+        "wait-credential-no-id",
+    ];
+    setup_waiting_task(
+        &mut orch,
+        clock,
+        &redactor,
+        "wait-clear",
+        WaitReason::Approval,
+        ResumePolicy::Auto,
+        Some(NOW),
+        true,
+    )?;
+    setup_waiting_task(
+        &mut orch,
+        clock,
+        &redactor,
+        "wait-not-due",
+        WaitReason::Credential,
+        ResumePolicy::Auto,
+        Some(NOW + 100),
+        true,
+    )?;
+    setup_waiting_task(
+        &mut orch,
+        clock,
+        &redactor,
+        "wait-manual",
+        WaitReason::Input,
+        ResumePolicy::Manual,
+        Some(NOW),
+        true,
+    )?;
+    setup_waiting_task(
+        &mut orch,
+        clock,
+        &redactor,
+        "wait-missing-checkpoint",
+        WaitReason::Input,
+        ResumePolicy::Auto,
+        Some(NOW),
+        false,
+    )?;
+    setup_waiting_task(
+        &mut orch,
+        clock,
+        &redactor,
+        "wait-approval-expired",
+        WaitReason::Approval,
+        ResumePolicy::Auto,
+        Some(NOW),
+        true,
+    )?;
+    setup_waiting_task(
+        &mut orch,
+        clock,
+        &redactor,
+        "wait-approval-pending",
+        WaitReason::Approval,
+        ResumePolicy::Auto,
+        Some(NOW),
+        true,
+    )?;
+    setup_waiting_task(
+        &mut orch,
+        clock,
+        &redactor,
+        "wait-grant-revoked",
+        WaitReason::Credential,
+        ResumePolicy::Auto,
+        Some(NOW),
+        true,
+    )?;
+    setup_waiting_task(
+        &mut orch,
+        clock,
+        &redactor,
+        "wait-credential-missing",
+        WaitReason::Credential,
+        ResumePolicy::Auto,
+        Some(NOW),
+        true,
+    )?;
+    setup_waiting_task(
+        &mut orch,
+        clock,
+        &redactor,
+        "wait-authority-missing",
+        WaitReason::Approval,
+        ResumePolicy::Auto,
+        Some(NOW),
+        true,
+    )?;
+    setup_waiting_task(
+        &mut orch,
+        clock,
+        &redactor,
+        "wait-approval-no-refs",
+        WaitReason::Approval,
+        ResumePolicy::Auto,
+        Some(NOW),
+        true,
+    )?;
+    setup_waiting_task(
+        &mut orch,
+        clock,
+        &redactor,
+        "wait-credential-no-id",
+        WaitReason::Credential,
+        ResumePolicy::Auto,
+        Some(NOW),
+        true,
+    )?;
+
+    let approval_valid = approve_scope(&approvals, "wait-clear", None)?;
+    let approval_expired = approve_scope(&approvals, "wait-approval-expired", Some(NOW + 10))?;
+    let approval_pending = submit_pending(&approvals, "wait-approval-pending", None)?;
+    broker.store_grant(fixture_grant(
+        "grant-active",
+        Some("wait-clear"),
+        "cred-active",
+        None,
+    ))?;
+    broker.store_grant(fixture_grant(
+        "grant-revoked",
+        Some("wait-grant-revoked"),
+        "cred-active",
+        None,
+    ))?;
+    broker.revoke_grant("grant-revoked")?;
+
+    let mut refs = HashMap::new();
+    for task in tasks {
+        if task != "wait-authority-missing" {
+            refs.insert(task.to_string(), TaskAuthorityRefs::default());
+        }
+    }
+    if let Some(entry) = refs.get_mut("wait-clear") {
+        entry.approval_ids = vec![approval_valid];
+        entry.grant_ids = vec!["grant-active".to_string()];
+    }
+    if let Some(entry) = refs.get_mut("wait-approval-expired") {
+        entry.approval_ids = vec![approval_expired];
+    }
+    if let Some(entry) = refs.get_mut("wait-approval-pending") {
+        entry.approval_ids = vec![approval_pending];
+    }
+    if let Some(entry) = refs.get_mut("wait-grant-revoked") {
+        entry.grant_ids = vec!["grant-revoked".to_string()];
+        entry.credential_id = Some("cred-active".to_string());
+    }
+    if let Some(entry) = refs.get_mut("wait-credential-missing") {
+        entry.credential_id = Some("missing-cred".to_string());
+    }
+    let mut checks = HashMap::new();
+    for task in tasks {
+        checks.insert(task.to_string(), TaskRevalidation::all_clear());
+    }
+
+    clock.advance(20);
+    let (resumed_one, blocked_one) = {
+        let authority = RecoveryAuthority {
+            stores: AuthorityStores {
+                approvals: &approvals,
+                broker: &broker,
+            },
+            refs: &refs,
+        };
+        let mut receiver = SqliteEffectReceiver::open(
+            dir.path().join("receiver-one.sqlite"),
+            ReadBackMode::Authoritative,
+        )?;
+        let report = orch.recover(
+            PROJECT,
+            &mut receiver,
+            &checks,
+            Some(&authority),
+            clock,
+            &redactor,
+        )?;
+        (report.resumed, report.blocked)
+    };
+    let mut statuses_one = BTreeMap::new();
+    let mut wait_reasons_one = BTreeMap::new();
+    for task in tasks {
+        let loaded = orch.database().get_task(PROJECT, task)?;
+        statuses_one.insert(task.to_string(), loaded.status.as_str().to_string());
+        wait_reasons_one.insert(task.to_string(), loaded.wait_reason.clone());
+    }
+
+    setup_waiting_task(
+        &mut orch,
+        clock,
+        &redactor,
+        "wait-credential-locked",
+        WaitReason::Credential,
+        ResumePolicy::Auto,
+        Some(NOW),
+        true,
+    )?;
+    refs.insert(
+        "wait-credential-locked".to_string(),
+        TaskAuthorityRefs {
+            credential_id: Some("cred-active".to_string()),
+            ..TaskAuthorityRefs::default()
+        },
+    );
+    checks.insert(
+        "wait-credential-locked".to_string(),
+        TaskRevalidation::all_clear(),
+    );
+    broker.lock_vault();
+    let (resumed_two, blocked_two) = {
+        let authority = RecoveryAuthority {
+            stores: AuthorityStores {
+                approvals: &approvals,
+                broker: &broker,
+            },
+            refs: &refs,
+        };
+        let mut receiver = SqliteEffectReceiver::open(
+            dir.path().join("receiver-two.sqlite"),
+            ReadBackMode::Authoritative,
+        )?;
+        let report = orch.recover(
+            PROJECT,
+            &mut receiver,
+            &checks,
+            Some(&authority),
+            clock,
+            &redactor,
+        )?;
+        (report.resumed, report.blocked)
+    };
+    let locked_task = orch
+        .database()
+        .get_task(PROJECT, "wait-credential-locked")?;
+    let clear_task = orch.database().get_task(PROJECT, "wait-clear")?;
+
+    setup_waiting_task(
+        &mut orch,
+        clock,
+        &redactor,
+        "wait-no-context",
+        WaitReason::Approval,
+        ResumePolicy::Auto,
+        Some(NOW),
+        true,
+    )?;
+    checks.insert("wait-no-context".to_string(), TaskRevalidation::all_clear());
+    let mut receiver_three = SqliteEffectReceiver::open(
+        dir.path().join("receiver-three.sqlite"),
+        ReadBackMode::Authoritative,
+    )?;
+    let report_three = orch.recover(
+        PROJECT,
+        &mut receiver_three,
+        &checks,
+        None,
+        clock,
+        &redactor,
+    )?;
+    let no_context_task = orch.database().get_task(PROJECT, "wait-no-context")?;
+    let claim = orch
+        .claim_next(PROJECT, "worker-1", 30, clock, &redactor)?
+        .map(|claimed| claimed.task.task_id);
+    let second_claim = orch.claim_next(PROJECT, "worker-1", 30, clock, &redactor)?;
+    let vault_locked = broker.vault_locked();
+    let active_credential_state = format!("{:?}", broker.credential_state(PROJECT, "cred-active"));
+    let _ = CredentialState::Locked;
+
+    Ok(json!({
+        "first_resumed": resumed_one,
+        "first_blocked": blocked_one,
+        "first_statuses": statuses_one,
+        "first_wait_reasons": wait_reasons_one,
+        "second_resumed": resumed_two,
+        "second_blocked": blocked_two,
+        "wait_clear_status": clear_task.status.as_str(),
+        "wait_locked_status": locked_task.status.as_str(),
+        "wait_locked_reason": locked_task.wait_reason,
+        "vault_locked": vault_locked,
+        "active_credential_state": active_credential_state,
+        "without_authority_blocked": report_three.blocked,
+        "without_authority_resumed": report_three.resumed,
+        "wait_no_context_status": no_context_task.status.as_str(),
+        "wait_no_context_reason": no_context_task.wait_reason,
+        "claim": claim,
+        "second_claim_none": second_claim.is_none()
+    }))
 }

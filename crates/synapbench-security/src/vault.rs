@@ -362,6 +362,30 @@ impl Vault {
         self.session.is_none()
     }
 
+    /// Read-only credential availability probe mirroring `get_secret` session,
+    /// expiry, scope and existence checks without decrypting or mutating state.
+    pub fn credential_probe(&self, project_id: &str, id: &str) -> Result<(), VaultError> {
+        let now = self.clock.now_unix_seconds();
+        let Some(session) = &self.session else {
+            return Err(VaultError::Locked);
+        };
+        if session.unlocked_until.is_some_and(|until| now >= until) {
+            return Err(VaultError::UnlockExpired);
+        }
+        if !session.scope.allows(project_id, id) {
+            return Err(VaultError::ScopeDenied);
+        }
+        if !self
+            .doc
+            .secrets
+            .iter()
+            .any(|secret| secret.project_id == project_id && secret.id == id)
+        {
+            return Err(VaultError::NotFound);
+        }
+        Ok(())
+    }
+
     pub fn unlock_mode(&self) -> UnlockMode {
         self.doc.unlock_mode
     }
@@ -905,6 +929,10 @@ mod tests {
             vault.get_secret("project-a", "provider-key"),
             Err(VaultError::Locked)
         ));
+        assert!(matches!(
+            vault.credential_probe("project-a", "provider-key"),
+            Err(VaultError::Locked)
+        ));
 
         let raw = fs::read(&path).unwrap();
         assert!(
@@ -947,8 +975,13 @@ mod tests {
             .unwrap();
         vault.lock();
         vault.unlock_timed(b"pass", 60).unwrap();
+        assert!(vault.credential_probe("project-a", "k").is_ok());
         assert!(vault.get_secret("project-a", "k").is_ok());
         clock.advance(61);
+        assert!(matches!(
+            vault.credential_probe("project-a", "k"),
+            Err(VaultError::UnlockExpired)
+        ));
         assert!(matches!(
             vault.get_secret("project-a", "k"),
             Err(VaultError::UnlockExpired)
@@ -1127,6 +1160,19 @@ mod tests {
         vault
             .unlock_unattended(b"pass", VaultAccessScope::named([("project-a", "one")]))
             .unwrap();
+        assert!(vault.credential_probe("project-a", "one").is_ok());
+        assert!(matches!(
+            vault.credential_probe("project-a", "two"),
+            Err(VaultError::ScopeDenied)
+        ));
+        assert!(matches!(
+            vault.credential_probe("project-b", "one"),
+            Err(VaultError::ScopeDenied)
+        ));
+        assert!(matches!(
+            vault.credential_probe("project-a", "missing"),
+            Err(VaultError::ScopeDenied)
+        ));
         assert!(vault.get_secret("project-a", "one").is_ok());
         assert!(matches!(
             vault.get_secret("project-a", "two"),

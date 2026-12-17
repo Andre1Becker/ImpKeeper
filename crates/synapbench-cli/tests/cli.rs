@@ -35,8 +35,8 @@ fn migrate_and_replay_round_trip_through_cli() {
 
     let out = run(&["migrate", "--db", db_arg]);
     let value = json_stdout(&out);
-    assert_eq!(value["schema_version"], 4);
-    assert_eq!(value["applied"].as_array().expect("applied").len(), 4);
+    assert_eq!(value["schema_version"], 5);
+    assert_eq!(value["applied"].as_array().expect("applied").len(), 5);
 
     let out = run(&["migrate", "--db", db_arg]);
     let value = json_stdout(&out);
