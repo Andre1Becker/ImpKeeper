@@ -57,6 +57,8 @@ Apply [Round 4](round-4-decisions.md) across the entire execution path. These ch
 
 ## Orchestration and recovery acceptance checks
 
+The next WP05 implementation slice is [durable verified receipts and checkpoint links](packages/WP05-orchestrator.md#next-slice--durable-verified-receipts-and-checkpoint-links). Its schema and contract scope are proposed, not accepted; Gate C stays open.
+
 Apply [Round 5](round-5-decisions.md) to work that spans sessions, attempts and workers. These are planned tests, not execution results.
 
 - WP00/WP01: Interrupt a fixture service after a simulated remote effect succeeds but before local confirmation. Prove a single effect after recovery. Withhold authoritative read-back and require reconciliation without blind replay. Verify state and event history agree.
