@@ -42,7 +42,7 @@ The study is a simulation with a resting/running toggle and independent Projects
 
 ## Open items (next frontier)
 
-None in the design interview; it is closed. Still pending outside this round: the separate WP12 decision on productive shell scope and budget, and whether custom accent is added to the prototype.
+None in the design interview; it is closed. Outside this round the owner set productive shell scope and budget open upward (no upper cap) on 2026-12-17 and treated the prototype as complete; a concrete WP01-backed shell scope and acceptance list remain to be written. Custom accent (Q205) belongs to that shell slice, not a prototype retrofit.
 
 ## Planned acceptance checks for the high-fidelity prototype (not results)
 
@@ -69,3 +69,5 @@ Run `NODE_PATH=<directory containing playwright> node prototypes/wp12/hifi/check
 Actually exercised: keyboard reachability with visible focus outlines; coding dialog focus on Dismiss, pending after Esc and Dismiss, deny and approve on separate runs, both file diffs; question streaming, grouped activity, announcement sequence and replay; goal blocked gate, prerequisite, finish patch, verification and reset; left/right collapse, Ctrl+B, pointer drag and arrow-key resize with `inert`; eight family/appearance combinations across all three scenarios; calm and expressive motion, simulated and system reduced motion; no horizontal overflow at 320, 390, 640, 1001, 1100, 1280 and 1600 px and at the 200 % zoom equivalent (640 CSS px at device scale 2); no external requests and no page errors in file and loopback HTTP modes.
 
 Limits: these are Chromium fixture checks, not assistive-technology, native zoom or WCAG conformance evidence. Linux WebKit/Tauri, OS input, screen-reader behaviour, mobile soft keyboard and production controls remain untested. The productive shell is still unauthorized.
+
+On 2026-12-17 the owner treated this prototype as complete and set the productive shell scope and budget open upward (no upper cap). No shell implementation has started: a WP01-backed shell scope and acceptance list still has to be written, and custom accent (Q205) belongs to that shell slice rather than a prototype retrofit.

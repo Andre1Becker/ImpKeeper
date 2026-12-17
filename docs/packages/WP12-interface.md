@@ -1,6 +1,6 @@
 # WP12 — Interface concepts and shared shell
 
-- Status: in progress — Workbench selected as the default; visual direction and palette families chosen in [Round 11](../round-11-decisions.md); local high-fidelity prototype built; shell scope and budget pending.
+- Status: in progress — Workbench selected as the default; design interview closed in [Round 11](../round-11-decisions.md); local high-fidelity prototype complete; productive shell not started (owner set shell scope and budget open upward; WP01-backed scope and acceptance tests pending).
 - Dependencies: WP00 accepted for concepts; WP01 contracts for the shell. The [work plan](../work-plan.md#delivery-sequence) allows design alongside WP05.
 - Reviewer: project owner for scope and visual choice; independent accessibility and authorization review before shell acceptance.
 
@@ -67,3 +67,7 @@ The owner chose the **Modern Premium × Futuristic Command Center** direction wi
 ### High-fidelity prototype, 2026-12-17
 
 Under the Q204 go the owner authorized a local prototype in [prototypes/wp12/hifi](../../prototypes/wp12/hifi/index.html): Workbench shell, Relay default with an Ion/Pulsar/Phosphor and light switcher, animated collapsible and resizable side panels, the three WP12 scenarios on fixture data, calm/expressive motion and reduced-motion simulation. Fonts (Geist, Geist Mono, Phosphor) are bundled locally; no network requests. `check.cjs` passed on Chromium with minimum sampled contrast 5.21:1; coverage and limits are in [Round 11](../round-11-decisions.md). It does not integrate WP01 contracts and does not authorize the productive shell.
+
+### Prototype completion and shell note (2026-12-17)
+
+The owner considers the local prototype complete. The productive shell scope and budget are open upward (no upper cap per the owner on 2026-12-17). No shell implementation has started: a concrete WP01-backed shell scope and the acceptance tests from the work plan still have to be agreed before implementation; custom accent (Round 11 Q205) belongs to that shell slice, not a prototype retrofit.
