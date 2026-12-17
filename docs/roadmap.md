@@ -35,7 +35,7 @@ A partial dependency permits integration only against a reviewed contract, never
 
 ## Immediate next step
 
-The owner accepted the [WP05 durable verified receipt and checkpoint slice](packages/WP05-orchestrator.md#accepted-slice--durable-verified-receipts-and-checkpoint-links) under [ADR 0034](adr/0034-wp05-verified-delegation-evidence.md) on 2026-12-17 based on local fixture evidence (323 tests, 13 CLI fixtures) and passing remote CI run 50068240470 on `8e92030`. Next WP05 item: competing-write conflict handling/promotion (not yet scoped); prior slice reviews and Gate C remain open.
+The owner accepted the [WP05 durable verified receipt and checkpoint slice](packages/WP05-orchestrator.md#accepted-slice--durable-verified-receipts-and-checkpoint-links) under [ADR 0034](adr/0034-wp05-verified-delegation-evidence.md) on 2026-12-17 based on local fixture evidence (323 tests, 13 CLI fixtures) and passing remote CI run 50068240470 on `8e92030`. Review the proposed [WP05 competing-write conflict records and explicit promotion slice](packages/WP05-orchestrator.md#next-slice--competing-write-conflict-records-and-explicit-promotion) before changing the schema or contract; the proposal does not accept prior slices or Gate C on the owner's behalf.
 
 Parallel UI track: the owner [selected Workbench](packages/WP12-interface.md#owner-decision-2026-12-17) as the default. Keep Focus and Control Center as optional presets. The [WP01-backed shell scope and acceptance tests](packages/WP12-interface.md#proposed-shell-slice--workbench-shell-over-wp01-contracts-awaiting-owner-acceptance) are proposed and await owner acceptance before implementation.
 

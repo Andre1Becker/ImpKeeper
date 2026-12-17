@@ -57,7 +57,7 @@ Apply [Round 4](round-4-decisions.md) across the entire execution path. These ch
 
 ## Orchestration and recovery acceptance checks
 
-The [WP05 durable verified receipts and checkpoint links slice](packages/WP05-orchestrator.md#accepted-slice--durable-verified-receipts-and-checkpoint-links) was accepted by the owner on 2026-12-17 under [ADR 0034](adr/0034-wp05-verified-delegation-evidence.md) based on local fixture evidence (contract 8, schema 8; 323 passing workspace tests, 13 CLI fixture scenarios) and passing remote CI run 50068240470 on `8e92030`. Gate C stays open.
+The [WP05 durable verified receipts and checkpoint links slice](packages/WP05-orchestrator.md#accepted-slice--durable-verified-receipts-and-checkpoint-links) was accepted by the owner on 2026-12-17 under [ADR 0034](adr/0034-wp05-verified-delegation-evidence.md) based on local fixture evidence (contract 8, schema 8; 323 passing workspace tests, 13 CLI fixture scenarios) and passing remote CI run 50068240470 on `8e92030`. The next WP05 implementation slice is [competing-write conflict records and explicit promotion](packages/WP05-orchestrator.md#next-slice--competing-write-conflict-records-and-explicit-promotion); its schema and contract scope are proposed, not accepted. Gate C stays open.
 
 Apply [Round 5](round-5-decisions.md) to work that spans sessions, attempts and workers. These are planned tests, not execution results.
 
