@@ -1,6 +1,6 @@
 # ADR 0044 — Persist quota ledger, waiting state and failover explanations over a fixture evaluator
 
-- Status: accepted; scope approved 2026-12-17, local fixture implementation recorded with passing remote CI run [50175517251](https://github.com/Andre1Becker/SynapBench/actions/runs/50175517251) on `f265546`, owner review pending
+- Status: accepted; owner accepted 2026-12-17 based on local fixture/gate evidence (415 workspace tests across 44 suites, 20 CLI fixture scenarios) and passing remote CI run [50175517251](https://github.com/Andre1Becker/SynapBench/actions/runs/50175517251) on `f265546`
 - Decision scope: WP06, orchestrator contract 15, quota/failover contract 1, SQLite schema 15; checkpoint payload schema remains 1
 - Related: [quota/failover contracts](../contracts/quota-failover-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [provider contracts](../contracts/provider-contracts.md), [session handover contract](../contracts/session-handover-contracts.md), [WP06 brief](../packages/WP06-quota-failover.md), [Round 3 decisions](../round-3-decisions.md), [Round 5 decisions](../round-5-decisions.md), [Round 12 decisions](../round-12-decisions.md)
 
