@@ -123,6 +123,88 @@ fn run_scenario(scenario: &str) -> Value {
 }
 
 #[test]
+fn loop_detection_fixture_blocks_with_bounded_evidence_and_escalates() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "loop-detection"])
+        .output()
+        .expect("run loop fixture");
+    let canary = b"fixture-loop-canary-wp05";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(out["failure"]["first_stop_none"], true);
+    assert_eq!(out["failure"]["stop_trigger"], "repeated_failure");
+    assert_eq!(out["failure"]["stop_ordinal"], 1);
+    assert_eq!(out["failure"]["evidence_occurrences"], 2);
+    assert_eq!(out["failure"]["evidence_seq"], serde_json::json!([1, 2]));
+    assert_eq!(out["failure"]["evidence_steps"], serde_json::json!([1, 2]));
+    assert_eq!(out["failure"]["blocked_status"], "blocked");
+    assert_eq!(out["failure"]["blocked_reason"], "loop_detected");
+    assert_eq!(out["failure"]["lease_released"], true);
+    assert_eq!(out["failure"]["single_blocked_transition"], true);
+    assert_eq!(out["failure"]["plain_resume"], "loop_strategy_required");
+    assert_eq!(out["failure"]["resume_left_task_unchanged"], true);
+    assert_eq!(out["failure"]["strategy_change_version"], 1);
+    assert_eq!(out["failure"]["strategy_note_redacted"], true);
+    assert_eq!(out["failure"]["resumed_status"], "queued");
+    assert_eq!(out["failure"]["reclaimed_attempt"], 1);
+    assert_eq!(out["failure"]["distinct_outcome_no_stop"], true);
+    assert_eq!(out["failure"]["second_stop_ordinal"], 2);
+    assert_eq!(out["failure"]["second_change_version"], 2);
+    assert_eq!(
+        out["failure"]["escalated_resume"],
+        "loop_escalation_required"
+    );
+    assert_eq!(
+        out["failure"]["escalated_retry"],
+        "loop_escalation_required"
+    );
+    assert_eq!(out["failure"]["restart_status"], "queued");
+    assert_eq!(out["failure"]["restart_attempt"], 2);
+    assert_eq!(out["failure"]["fresh_attempt_no_stop"], true);
+    assert_eq!(out["oscillation"]["stop_trigger"], "oscillation");
+    assert_eq!(out["oscillation"]["evidence_count"], 2);
+    assert_eq!(
+        out["oscillation"]["fingerprints"],
+        serde_json::json!(["ping", "pong"])
+    );
+    assert_eq!(out["oscillation"]["occurrences"], serde_json::json!([2, 2]));
+    assert_eq!(out["oscillation"]["blocked_status"], "blocked");
+    assert_eq!(out["oscillation"]["blocked_reason"], "loop_detected");
+    assert_eq!(out["slow_healthy"]["no_stop_while_running"], true);
+    assert_eq!(out["slow_healthy"]["still_running"], true);
+    assert_eq!(out["slow_healthy"]["recovered"], true);
+    assert_eq!(out["slow_healthy"]["claimable"], true);
+    assert_eq!(out["slow_healthy"]["stops_empty"], true);
+    assert_eq!(out["slow_healthy"]["outcomes"], 4);
+    assert_eq!(out["durable"]["failure_stops"], 2);
+    assert_eq!(out["durable"]["failure_outcomes"], 6);
+    assert_eq!(
+        out["durable"]["failure_evidence_occurrences"],
+        serde_json::json!([2, 2])
+    );
+    assert_eq!(out["durable"]["oscillation_stops"], 1);
+    assert_eq!(out["durable"]["oscillation_trigger"], "oscillation");
+    assert_eq!(
+        out["durable"]["oscillation_evidence_fingerprints"],
+        serde_json::json!(["ping", "pong"])
+    );
+    assert_eq!(out["event_strategy_redacted"], true);
+    assert_eq!(out["canary_absent_from_storage"], true);
+}
+
+#[test]
 fn queue_and_lease_fixture_claims_fifo_and_fences_stale_workers() {
     let out = run_scenario("queue-leases");
     assert_eq!(out["claim_order"], serde_json::json!(["task-a", "task-b"]));

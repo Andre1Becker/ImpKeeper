@@ -2016,8 +2016,12 @@ fn schema_eight_fails_closed_then_upgrades_without_inventing_conflicts() {
     .unwrap();
     let applied = db.migrate(&clock).unwrap();
     assert_eq!(
-        (applied.len(), applied[0].name.as_str()),
-        (1, "0009_competing_writes")
+        (
+            applied.len(),
+            applied[0].name.as_str(),
+            applied[1].name.as_str()
+        ),
+        (2, "0009_competing_writes", "0010_loop_detection")
     );
     let claim = db
         .finish_task(

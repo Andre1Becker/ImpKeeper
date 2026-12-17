@@ -64,6 +64,7 @@ fn migrations_are_idempotent_and_fts5_is_project_scoped() {
     assert_eq!(applied[6].name, "0007_nested_delegation");
     assert_eq!(applied[7].name, "0008_delegation_evidence");
     assert_eq!(applied[8].name, "0009_competing_writes");
+    assert_eq!(applied[9].name, "0010_loop_detection");
     assert_eq!(
         db.schema_version().expect("version"),
         i64::from(synapbench_core::DB_SCHEMA_VERSION)

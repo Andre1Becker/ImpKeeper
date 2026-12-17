@@ -26,7 +26,8 @@ use synapbench_orchestrator::delegation::{
 };
 use synapbench_orchestrator::{
     AuthorityStores, CheckpointDraft, FinishRequest, LinkedCheckpointRequest, Orchestrator,
-    OrchestratorError, RecoveryAuthority, SteerUpdate, TaskAuthorityRefs, TaskRevalidation,
+    OrchestratorError, RecoveryAuthority, SteerUpdate, StepKind, StepOutcomeInput,
+    StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation,
 };
 use synapbench_security::approvals::{ApprovalScope, ApprovalStatus, ApprovalStore};
 use synapbench_security::audit::AuditLog;
@@ -60,6 +61,7 @@ pub enum Scenario {
     DelegationNesting,
     DelegationEvidence,
     ConflictPromotion,
+    LoopDetection,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -231,6 +233,7 @@ pub fn run(
         Scenario::DelegationNesting => delegation_nesting(),
         Scenario::DelegationEvidence => delegation_evidence(),
         Scenario::ConflictPromotion => conflict_promotion(),
+        Scenario::LoopDetection => loop_detection(),
     }
 }
 
@@ -3858,4 +3861,388 @@ fn conflict_promotion() -> Result<Value, Box<dyn std::error::Error>> {
         },
         "canary_absent_from_storage_and_base": canary_absent_from_storage_and_base,
     }))
+}
+
+fn loop_detection() -> Result<Value, Box<dyn std::error::Error>> {
+    const FAILURE_TASK: &str = "loop-failure";
+    const OSC_TASK: &str = "loop-osc";
+    const HEALTHY_TASK: &str = "healthy-job";
+    const CANARY: &str = "fixture-loop-canary-wp05";
+
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("orchestrator.sqlite");
+    let healthy_path = dir.path().join("healthy.sqlite");
+    let clock = FixedClock::new(NOW);
+    let redactor = Redactor::empty();
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+
+    // Task 1: repeated failure, strategy change, resume and escalation.
+    orch.database_mut()
+        .create_task(PROJECT, FAILURE_TASK, &clock, &redactor)?;
+    orch.checkpoint(
+        PROJECT,
+        FAILURE_TASK,
+        &CheckpointDraft::minimal(1, "loop fixture failure", "next"),
+        &clock,
+        &redactor,
+    )?;
+    let claim = orch
+        .claim_next(PROJECT, "worker-1", 30, &clock, &redactor)?
+        .ok_or("claim missing")?;
+    let fence = DelegationFence::from_claim(&claim)?;
+    let first = orch.record_step_outcome(
+        StepOutcomeInput {
+            fence,
+            kind: StepKind::Failure,
+            fingerprint: "fp-fail",
+            step: 1,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let first_stop_none = first.stop.is_none();
+    let fence = DelegationFence::from_claim(&claim)?;
+    let second = orch.record_step_outcome(
+        StepOutcomeInput {
+            fence,
+            kind: StepKind::Failure,
+            fingerprint: "fp-fail",
+            step: 2,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let stop = second.stop.ok_or("second identical failure did not stop")?;
+    let blocked = orch.database().get_task(PROJECT, FAILURE_TASK)?;
+    let lease_released = orch.database().get_lease(PROJECT, FAILURE_TASK)?.is_none();
+    let replay = orch.database().replay(PROJECT, FAILURE_TASK, None)?;
+    let synapbench_storage::ReplayOutcome::Events(page) = replay else {
+        return Err("unexpected resync".into());
+    };
+    let blocked_transitions = page
+        .events
+        .iter()
+        .filter(|event| {
+            event.event_type == EventType::TaskStatusChanged
+                && event.payload["reason"] == "loop_detected"
+        })
+        .count();
+
+    let plain_resume =
+        error_label(orch.resume(PROJECT, FAILURE_TASK, blocked.version, &clock, &redactor));
+    let unchanged = orch.database().get_task(PROJECT, FAILURE_TASK)?;
+    let resume_left_task_unchanged = unchanged.status == TaskStatus::Blocked
+        && unchanged.version == blocked.version
+        && unchanged.wait_reason.as_deref() == Some("loop_detected");
+
+    let note_redactor = Redactor::new([CANARY])?;
+    let change = orch.record_strategy_change(
+        StrategyChangeRequest {
+            project_id: PROJECT,
+            task_id: FAILURE_TASK,
+            expected_task_version: blocked.version,
+            attempt: 1,
+            strategy: "new-plan",
+            note: &format!("switch approach, secret {CANARY} hidden"),
+        },
+        &clock,
+        &note_redactor,
+    )?;
+    let strategy_note_redacted =
+        change.note.contains("[REDACTED]") && !change.note.contains(CANARY);
+    let resumed = orch.resume(
+        PROJECT,
+        FAILURE_TASK,
+        blocked.version + 1,
+        &clock,
+        &redactor,
+    )?;
+    let claim2 = orch
+        .claim_next(PROJECT, "worker-2", 30, &clock, &redactor)?
+        .ok_or("second claim missing")?;
+    let fence2 = DelegationFence::from_claim(&claim2)?;
+    let distinct = orch.record_step_outcome(
+        StepOutcomeInput {
+            fence: fence2,
+            kind: StepKind::Failure,
+            fingerprint: "fp-other",
+            step: 3,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let fence2 = DelegationFence::from_claim(&claim2)?;
+    assert!(
+        orch.record_step_outcome(
+            StepOutcomeInput {
+                fence: fence2,
+                kind: StepKind::Failure,
+                fingerprint: "fp-fail2",
+                step: 4,
+            },
+            &clock,
+            &redactor,
+        )?
+        .stop
+        .is_none()
+    );
+    let fence2 = DelegationFence::from_claim(&claim2)?;
+    let second_stop = orch
+        .record_step_outcome(
+            StepOutcomeInput {
+                fence: fence2,
+                kind: StepKind::Failure,
+                fingerprint: "fp-fail2",
+                step: 5,
+            },
+            &clock,
+            &redactor,
+        )?
+        .stop
+        .ok_or("second loop stop missing")?;
+    let blocked2 = orch.database().get_task(PROJECT, FAILURE_TASK)?;
+    let second_change = orch.record_strategy_change(
+        StrategyChangeRequest {
+            project_id: PROJECT,
+            task_id: FAILURE_TASK,
+            expected_task_version: blocked2.version,
+            attempt: 1,
+            strategy: "escalate-plan",
+            note: "needs fresh restart",
+        },
+        &clock,
+        &redactor,
+    )?;
+    let post_change_version = blocked2.version + 1;
+    let escalated_resume = error_label(orch.resume(
+        PROJECT,
+        FAILURE_TASK,
+        post_change_version,
+        &clock,
+        &redactor,
+    ));
+    let escalated_retry = error_label(orch.retry(
+        PROJECT,
+        FAILURE_TASK,
+        post_change_version,
+        None,
+        &clock,
+        &redactor,
+    ));
+    let restarted = orch.restart(
+        PROJECT,
+        FAILURE_TASK,
+        post_change_version,
+        &json!({"strategy": "restart-clean", "limit": 1}),
+        &clock,
+        &redactor,
+    )?;
+    let claim3 = orch
+        .claim_next(PROJECT, "worker-3", 30, &clock, &redactor)?
+        .ok_or("third claim missing")?;
+    let fence3 = DelegationFence::from_claim(&claim3)?;
+    let fresh = orch.record_step_outcome(
+        StepOutcomeInput {
+            fence: fence3,
+            kind: StepKind::Failure,
+            fingerprint: "fp-fresh",
+            step: 6,
+        },
+        &clock,
+        &redactor,
+    )?;
+
+    // Task 2: oscillating tool calls stop with two bounded evidence entries.
+    orch.database_mut()
+        .create_task(PROJECT, OSC_TASK, &clock, &redactor)?;
+    orch.checkpoint(
+        PROJECT,
+        OSC_TASK,
+        &CheckpointDraft::minimal(1, "loop fixture oscillation", "next"),
+        &clock,
+        &redactor,
+    )?;
+    let osc_claim = orch
+        .claim_next(PROJECT, "worker-4", 30, &clock, &redactor)?
+        .ok_or("oscillation claim missing")?;
+    let osc_fingerprints = ["ping", "pong", "ping", "pong"];
+    let mut osc_stop = None;
+    for (index, fingerprint) in osc_fingerprints.iter().enumerate() {
+        let fence = DelegationFence::from_claim(&osc_claim)?;
+        let result = orch.record_step_outcome(
+            StepOutcomeInput {
+                fence,
+                kind: StepKind::ToolCall,
+                fingerprint,
+                step: index as i64 + 1,
+            },
+            &clock,
+            &redactor,
+        )?;
+        if let Some(stop) = result.stop {
+            osc_stop = Some(stop);
+        }
+    }
+    let osc_stop = osc_stop.ok_or("oscillation did not stop")?;
+    let osc_blocked = orch.database().get_task(PROJECT, OSC_TASK)?;
+
+    // Task 3: slow healthy job in an isolated database with long heartbeats.
+    let mut healthy = new_orchestrator(&healthy_path, &clock)?;
+    healthy
+        .database_mut()
+        .create_task(PROJECT, HEALTHY_TASK, &clock, &redactor)?;
+    healthy.checkpoint(
+        PROJECT,
+        HEALTHY_TASK,
+        &CheckpointDraft::minimal(1, "slow healthy job", "next"),
+        &clock,
+        &redactor,
+    )?;
+    let healthy_claim = healthy
+        .claim_next(PROJECT, "worker-5", 60, &clock, &redactor)?
+        .ok_or("healthy claim missing")?;
+    let mut healthy_running = true;
+    let mut healthy_no_stop = true;
+    for index in 0..4 {
+        clock.advance(20);
+        let proof = LeaseProof {
+            owner: &healthy_claim.lease.owner,
+            lease_epoch: healthy_claim.lease.lease_epoch,
+        };
+        healthy.heartbeat(PROJECT, HEALTHY_TASK, proof, 60, &clock)?;
+        let fence = DelegationFence::from_claim(&healthy_claim)?;
+        let result = healthy.record_step_outcome(
+            StepOutcomeInput {
+                fence,
+                kind: StepKind::ToolCall,
+                fingerprint: &format!("progress-{index}"),
+                step: index as i64,
+            },
+            &clock,
+            &redactor,
+        )?;
+        healthy_no_stop &= result.stop.is_none();
+        healthy_running &=
+            healthy.database().get_task(PROJECT, HEALTHY_TASK)?.status == TaskStatus::Running;
+    }
+    clock.advance(61);
+    let mut receiver = LoopFixtureReceiver;
+    let checks = HashMap::from([(HEALTHY_TASK.to_string(), TaskRevalidation::all_clear())]);
+    let healthy_report =
+        healthy.recover(PROJECT, &mut receiver, &checks, None, &clock, &redactor)?;
+    let healthy_recovered = healthy_report
+        .resumed
+        .iter()
+        .any(|entry| entry.task_id == HEALTHY_TASK && entry.reason == "stale_lease_reclaimed");
+    let healthy_reclaimed = healthy
+        .claim_next(PROJECT, "worker-6", 30, &clock, &redactor)?
+        .is_some();
+    let healthy_stops_empty = healthy.list_loop_stops(PROJECT, HEALTHY_TASK)?.is_empty();
+    let healthy_outcomes = healthy.list_step_outcomes(PROJECT, HEALTHY_TASK)?.len();
+
+    // Durable readback after reopening the main database.
+    drop(orch);
+    let reopened = new_orchestrator(&db_path, &clock)?;
+    let stops = reopened.list_loop_stops(PROJECT, FAILURE_TASK)?;
+    let outcomes = reopened.list_step_outcomes(PROJECT, FAILURE_TASK)?;
+    let osc_stops = reopened.list_loop_stops(PROJECT, OSC_TASK)?;
+    let reopened_events = reopened.database().replay(PROJECT, FAILURE_TASK, None)?;
+    let synapbench_storage::ReplayOutcome::Events(events_page) = reopened_events else {
+        return Err("unexpected resync".into());
+    };
+    let strategy_events: Vec<_> = events_page
+        .events
+        .iter()
+        .filter(|event| event.event_type == EventType::TaskStrategyChanged)
+        .collect();
+    let event_strategy_redacted = strategy_events.len() == 2
+        && strategy_events
+            .iter()
+            .all(|event| !event.payload.to_string().contains(CANARY));
+
+    let files = [
+        db_path.clone(),
+        PathBuf::from(format!("{}-wal", db_path.display())),
+        healthy_path.clone(),
+        PathBuf::from(format!("{}-wal", healthy_path.display())),
+    ];
+    let canary_absent_from_storage = files.iter().all(|path| {
+        std::fs::read(path)
+            .map(|bytes| !bytes_contain(&bytes, CANARY.as_bytes()))
+            .unwrap_or(true)
+    });
+    let schema_version = reopened.database().schema_version()?;
+    Ok(json!({
+        "contract_version": ORCHESTRATOR_CONTRACT_VERSION,
+        "schema_version": schema_version,
+        "failure": {
+            "first_stop_none": first_stop_none,
+            "stop_trigger": stop.trigger.as_str(),
+            "stop_ordinal": stop.ordinal,
+            "evidence_occurrences": stop.evidence[0].occurrences,
+            "evidence_seq": [stop.evidence[0].first_seq, stop.evidence[0].last_seq],
+            "evidence_steps": [stop.evidence[0].first_step, stop.evidence[0].last_step],
+            "blocked_status": blocked.status.as_str(),
+            "blocked_reason": blocked.wait_reason,
+            "lease_released": lease_released,
+            "single_blocked_transition": blocked_transitions == 1,
+            "plain_resume": plain_resume,
+            "resume_left_task_unchanged": resume_left_task_unchanged,
+            "strategy_change_version": change.version,
+            "strategy_note_redacted": strategy_note_redacted,
+            "resumed_status": resumed.status.as_str(),
+            "reclaimed_attempt": claim2.task.attempt,
+            "distinct_outcome_no_stop": distinct.stop.is_none(),
+            "second_stop_ordinal": second_stop.ordinal,
+            "second_change_version": second_change.version,
+            "escalated_resume": escalated_resume,
+            "escalated_retry": escalated_retry,
+            "restart_status": restarted.status.as_str(),
+            "restart_attempt": restarted.attempt,
+            "fresh_attempt_no_stop": fresh.stop.is_none(),
+        },
+        "oscillation": {
+            "stop_trigger": osc_stop.trigger.as_str(),
+            "evidence_count": osc_stop.evidence.len(),
+            "fingerprints": osc_stop.evidence.iter().map(|item| item.fingerprint.as_str()).collect::<Vec<_>>(),
+            "occurrences": osc_stop.evidence.iter().map(|item| item.occurrences).collect::<Vec<_>>(),
+            "blocked_status": osc_blocked.status.as_str(),
+            "blocked_reason": osc_blocked.wait_reason,
+        },
+        "slow_healthy": {
+            "no_stop_while_running": healthy_no_stop,
+            "still_running": healthy_running,
+            "recovered": healthy_recovered,
+            "claimable": healthy_reclaimed,
+            "stops_empty": healthy_stops_empty,
+            "outcomes": healthy_outcomes,
+        },
+        "durable": {
+            "failure_stops": stops.len(),
+            "failure_outcomes": outcomes.len(),
+            "failure_evidence_occurrences": stops.iter().map(|stop| stop.evidence.iter().map(|item| item.occurrences).sum::<u32>()).collect::<Vec<_>>(),
+            "oscillation_stops": osc_stops.len(),
+            "oscillation_trigger": osc_stops.first().map(|stop| stop.trigger.as_str()).unwrap_or_default(),
+            "oscillation_evidence_fingerprints": osc_stops.first().map(|stop| stop.evidence.iter().map(|item| item.fingerprint.clone()).collect::<Vec<_>>()).unwrap_or_default(),
+        },
+        "event_strategy_redacted": event_strategy_redacted,
+        "canary_absent_from_storage": canary_absent_from_storage,
+    }))
+}
+
+struct LoopFixtureReceiver;
+
+impl EffectReceiver for LoopFixtureReceiver {
+    fn dispatch(
+        &mut self,
+        _idem_key: &str,
+        _effect_id: &str,
+        _payload_json: &str,
+    ) -> Result<Value, ReceiverError> {
+        Ok(Value::Null)
+    }
+
+    fn read_back(&self, _idem_key: &str) -> ReadBack {
+        ReadBack::NotApplied
+    }
 }

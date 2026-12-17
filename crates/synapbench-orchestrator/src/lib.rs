@@ -25,11 +25,13 @@ use thiserror::Error;
 
 pub mod conflicts;
 pub mod delegation;
+pub mod loop_detection;
 
 pub use synapbench_storage::{
     DelegationJoin, DelegationReceipt, DelegationSlot, DelegationState, LinkedCheckpoint,
-    SteerUpdate, SteeringRecord, WriteCandidate, WriteCandidateInput, WriteConflict,
-    WriteConflictState,
+    LoopEvidence, LoopStop, LoopTrigger, SteerUpdate, SteeringRecord, StepKind, StepOutcome,
+    StepOutcomeInput, StepOutcomeResult, StrategyChange, StrategyChangeRequest, WriteCandidate,
+    WriteCandidateInput, WriteConflict, WriteConflictState,
 };
 
 pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;
@@ -87,6 +89,7 @@ impl OrchestratorError {
             Self::Storage(StorageError::DelegationJoinBlocked { .. }) => "delegation_join_blocked",
             Self::Storage(StorageError::Conflict(reason)) => reason,
             Self::Storage(StorageError::ConflictReviewBlocked { .. }) => "conflict_review_required",
+            Self::Storage(StorageError::Loop(reason)) => reason,
             Self::Storage(StorageError::Redaction(_)) => "redaction_failed",
             Self::Storage(StorageError::JournalConflict { .. }) => "journal_conflict",
             Self::Storage(_) => "storage_error",
@@ -693,7 +696,14 @@ impl Orchestrator {
                     continue;
                 }
                 TaskStatus::Blocked => {
-                    report.blocked.push(blocked(&task, "blocked"));
+                    let reason = if task.wait_reason.as_deref()
+                        == Some(synapbench_storage::LOOP_STOP_REASON)
+                    {
+                        synapbench_storage::LOOP_STOP_REASON
+                    } else {
+                        "blocked"
+                    };
+                    report.blocked.push(blocked(&task, reason));
                     continue;
                 }
                 TaskStatus::Reconciling => {

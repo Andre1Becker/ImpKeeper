@@ -58,6 +58,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0009_competing_writes",
         sql: include_str!("../../../migrations/0009_competing_writes.sql"),
     },
+    Migration {
+        version: 10,
+        name: "0010_loop_detection",
+        sql: include_str!("../../../migrations/0010_loop_detection.sql"),
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

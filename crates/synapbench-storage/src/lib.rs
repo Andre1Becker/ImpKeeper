@@ -6,6 +6,7 @@ pub mod db;
 pub mod delegation;
 pub mod error;
 mod evidence;
+pub mod loop_detection;
 pub mod migrations;
 pub mod orchestrator;
 pub mod receiver;
@@ -26,6 +27,11 @@ pub use error::StorageError;
 pub use evidence::{
     CheckpointDelegationLink, CheckpointEvidenceRequest, DelegationReceipt, LinkedCheckpoint,
     MAX_CHECKPOINT_DELEGATION_LINKS,
+};
+pub use loop_detection::{
+    LOOP_ESCALATION_STOPS, LOOP_STOP_REASON, LoopEvidence, LoopStop, LoopTrigger,
+    MAX_LOOP_EVIDENCE, MAX_STEP_OUTCOMES_PER_ATTEMPT, StepKind, StepOutcome, StepOutcomeInput,
+    StepOutcomeResult, StrategyChange, StrategyChangeRequest, loop_threshold,
 };
 pub use migrations::{AppliedMigration, MIGRATIONS};
 pub use orchestrator::{

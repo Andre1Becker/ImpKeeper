@@ -918,6 +918,7 @@ impl Database {
         ) {
             return Err(invalid_transition(&task, "queued"));
         }
+        crate::loop_detection::loop_resume_guard(&tx, project_id, task_id, &task)?;
         let has_checkpoint: Option<i64> = tx
             .query_row(
                 "SELECT 1 FROM checkpoints WHERE project_id = ?1 AND task_id = ?2",
@@ -987,6 +988,7 @@ impl Database {
         ) {
             return Err(invalid_transition(&task, "queued"));
         }
+        crate::loop_detection::loop_retry_guard(&tx, project_id, task_id, &task)?;
         let previous = load_attempt_tx(&tx, task_id, task.attempt)?;
         let redacted_settings = match settings {
             Some(value) => redactor.redact(value)?,

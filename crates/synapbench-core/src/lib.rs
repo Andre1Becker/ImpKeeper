@@ -15,10 +15,10 @@ pub mod task;
 /// Version of the stored event envelope and payload contract.
 pub const EVENT_SCHEMA_VERSION: u32 = 1;
 /// Version of the SQLite schema owned by the storage crate.
-pub const DB_SCHEMA_VERSION: u32 = 9;
+pub const DB_SCHEMA_VERSION: u32 = 10;
 /// Version of the WP05 orchestrator lifecycle, queue, lease, checkpoint,
-/// steering, delegation join, evidence and conflict contract.
-pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 9;
+/// steering, delegation join, evidence, conflict and loop-detection contract.
+pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 10;
 
 /// Maximum number of criterion positions in a verified delegation receipt set.
 pub const MAX_DELEGATION_RECEIPTS: usize = 16;

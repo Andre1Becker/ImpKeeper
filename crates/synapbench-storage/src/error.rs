@@ -91,4 +91,6 @@ pub enum StorageError {
     Conflict(&'static str),
     #[error("task {task_id} cannot complete while a competing-write conflict is open")]
     ConflictReviewBlocked { task_id: String },
+    #[error("loop detection rule violation: {0}")]
+    Loop(&'static str),
 }
