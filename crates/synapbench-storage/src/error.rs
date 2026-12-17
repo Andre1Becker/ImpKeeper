@@ -87,4 +87,8 @@ pub enum StorageError {
     InvalidSteer(&'static str),
     #[error("invalid orchestrator input: {0}")]
     InvalidInput(String),
+    #[error("competing-write conflict rule violation: {0}")]
+    Conflict(&'static str),
+    #[error("task {task_id} cannot complete while a competing-write conflict is open")]
+    ConflictReviewBlocked { task_id: String },
 }

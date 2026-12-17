@@ -52,6 +52,63 @@ fn delegation_evidence_fixture_exports_only_durable_readback() {
     assert_eq!(out["latest_checkpoint_links"], 0);
 }
 
+#[test]
+fn conflict_promotion_fixture_exports_durable_review_and_promotion() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "conflict-promotion"])
+        .output()
+        .expect("run conflict fixture");
+    let canary = b"fixture-worker-reference-canary-wp05";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(out["single_writer_conflict_free"], true);
+    assert_eq!(out["conflict_state"], "open");
+    assert_eq!(out["candidate_count"], 2);
+    assert_eq!(
+        out["registered_candidates"],
+        serde_json::json!(["alpha", "beta"])
+    );
+    assert_eq!(out["base_unchanged_before_promotion"], true);
+    assert_eq!(out["completion_refusal"], "conflict_review_required");
+    assert_eq!(out["recovery_blocked"], "conflict_review_required");
+    assert_eq!(out["lease_released"], true);
+    assert_eq!(out["claim_while_open_none"], true);
+    assert_eq!(out["rejections"]["missing_authority"], "authority_missing");
+    assert_eq!(out["rejections"]["approval_pending"], "approval_pending");
+    assert_eq!(out["rejections"]["approval_denied"], "approval_denied");
+    assert_eq!(out["rejections"]["version_conflict"], "version_conflict");
+    assert_eq!(out["rejections_left_no_effect"], true);
+    assert_eq!(out["promoted"]["state"], "resolved");
+    assert_eq!(out["promoted"]["promoted_candidate"], "alpha");
+    assert_eq!(out["promoted"]["resolved_by"], "owner");
+    assert_eq!(out["promoted"]["losing_retained"], true);
+    assert_eq!(out["promoted"]["dispatch_calls"], 1);
+    assert_eq!(out["promoted"]["read_back_calls"], 0);
+    assert_eq!(out["promoted"]["base_matches_chosen"], true);
+    assert_eq!(out["promoted"]["base_matches_loser"], false);
+    assert_eq!(out["promoted"]["approval_still_approved"], true);
+    assert_eq!(out["promoted"]["task_version_unchanged"], true);
+    assert_eq!(out["promoted"]["journal_state"], "confirmed");
+    assert_eq!(out["promoted"]["durable_resolved"], true);
+    assert_eq!(out["discard"]["state"], "discarded");
+    assert_eq!(out["discard"]["candidates_retained"], 2);
+    assert_eq!(out["discard"]["promoted_candidate"], Value::Null);
+    assert_eq!(out["discard"]["completion_status"], "completed");
+    assert_eq!(out["canary_absent_from_storage_and_base"], true);
+}
+
 fn run_scenario(scenario: &str) -> Value {
     let output = synapbench()
         .args(["orchestrator-fixture", "--scenario", scenario])

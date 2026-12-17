@@ -316,6 +316,17 @@ impl Database {
         } else {
             String::new()
         };
+        let conflict_guard = if table_exists(&tx, "write_conflicts")? {
+            "AND NOT EXISTS (
+                SELECT 1 FROM write_conflicts
+                WHERE write_conflicts.project_id = tasks.project_id
+                  AND write_conflicts.task_id = tasks.task_id
+                  AND write_conflicts.state = 'open'
+             )"
+            .to_string()
+        } else {
+            String::new()
+        };
         let query = format!(
             "SELECT task_id FROM tasks
              WHERE project_id = ?1
@@ -330,6 +341,7 @@ impl Database {
                     WHERE journal.task_id = tasks.task_id AND journal.state = 'uncertain'
                )
                {delegation_guard}
+               {conflict_guard}
              ORDER BY rowid ASC LIMIT 1"
         );
         let candidate: Option<String> = tx
@@ -1259,6 +1271,13 @@ impl Database {
                     task_id: task_id.to_string(),
                 });
             }
+        }
+        if matches!(outcome, FinishOutcome::Completed)
+            && crate::conflicts::open_conflict_exists(&tx, project_id, task_id)?
+        {
+            return Err(StorageError::ConflictReviewBlocked {
+                task_id: task_id.to_string(),
+            });
         }
         let (new_status, reason) = match outcome {
             FinishOutcome::Completed => (TaskStatus::Completed, "completed"),

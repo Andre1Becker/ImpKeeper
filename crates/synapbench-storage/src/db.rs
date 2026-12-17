@@ -550,12 +550,16 @@ impl Database {
         })
     }
 
-    pub fn mark_dispatched(
+    /// Atomically claims the prepared-to-dispatched transition. Returns
+    /// `Some(entry)` only to the single caller that performed the transition;
+    /// concurrent or repeated calls return `None` so callers can follow the
+    /// read-back reconciliation path instead of dispatching twice.
+    pub fn try_mark_dispatched(
         &mut self,
         idem_key: &str,
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
-    ) -> Result<JournalEntry, StorageError> {
+    ) -> Result<Option<JournalEntry>, StorageError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -563,19 +567,21 @@ impl Database {
             load_journal(&tx, idem_key)?.ok_or_else(|| StorageError::JournalNotFound {
                 idem_key: idem_key.to_string(),
             })?;
-        if entry.state == JournalState::Dispatched {
-            tx.commit()?;
-            return Ok(entry);
-        }
         if entry.state != JournalState::Prepared {
-            return Err(invalid_transition(&entry, "dispatched"));
+            tx.commit()?;
+            return Ok(None);
         }
         let task = load_task(&tx, &entry.project_id, &entry.task_id)?;
         let now = clock.now_unix_seconds();
-        tx.execute(
-            "UPDATE journal SET state = 'dispatched', updated_at = ?1 WHERE idem_key = ?2",
+        let changed = tx.execute(
+            "UPDATE journal SET state = 'dispatched', updated_at = ?1
+             WHERE idem_key = ?2 AND state = 'prepared'",
             params![now, idem_key],
         )?;
+        if changed != 1 {
+            tx.commit()?;
+            return Ok(None);
+        }
         insert_event_tx(
             &tx,
             &entry.project_id,
@@ -589,7 +595,24 @@ impl Database {
         tx.commit()?;
         entry.state = JournalState::Dispatched;
         entry.updated_at = now;
-        Ok(entry)
+        Ok(Some(entry))
+    }
+
+    pub fn mark_dispatched(
+        &mut self,
+        idem_key: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<JournalEntry, StorageError> {
+        if let Some(entry) = self.try_mark_dispatched(idem_key, clock, redactor)? {
+            return Ok(entry);
+        }
+        let entry = self.get_journal(idem_key)?;
+        if entry.state == JournalState::Dispatched {
+            Ok(entry)
+        } else {
+            Err(invalid_transition(&entry, "dispatched"))
+        }
     }
 
     pub fn confirm_effect(
@@ -622,6 +645,15 @@ impl Database {
              SET state = 'confirmed', receipt_json = ?1, updated_at = ?2
              WHERE idem_key = ?3",
             params![receipt_json, now, idem_key],
+        )?;
+        crate::conflicts::resolve_promotion_tx(
+            &tx,
+            &entry.project_id,
+            &entry.task_id,
+            &entry.idem_key,
+            &entry.effect_id,
+            &entry.payload,
+            now,
         )?;
         insert_event_tx(
             &tx,
@@ -792,6 +824,15 @@ impl Database {
              SET state = 'reconciled', receipt_json = ?1, updated_at = ?2
              WHERE idem_key = ?3",
             params![receipt_json, now, current.idem_key],
+        )?;
+        crate::conflicts::resolve_promotion_tx(
+            &tx,
+            &current.project_id,
+            &current.task_id,
+            &current.idem_key,
+            &current.effect_id,
+            &current.payload,
+            now,
         )?;
         insert_event_tx(
             &tx,

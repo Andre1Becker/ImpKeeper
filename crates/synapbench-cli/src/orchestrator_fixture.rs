@@ -16,6 +16,9 @@ use synapbench_core::event::{EventType, NewEvent};
 use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::redaction::Redactor;
 use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
+use synapbench_orchestrator::conflicts::{
+    ConflictPromotionAuthority, ConflictPromotionRequest, conflict_promotion_approval_scope,
+};
 use synapbench_orchestrator::delegation::{
     Assignment, AssignmentId, Budget as DelegationBudget, Claim, DelegationAuthority,
     DelegationPool, DurableAssignment, DurableError, Receipt, Rejection, Remaining, Resolution,
@@ -31,9 +34,10 @@ use synapbench_security::broker::{Broker, CredentialState, Grant, TargetRule};
 use synapbench_security::policy::RiskTier;
 use synapbench_security::vault::{KdfParams, UnlockMode, Vault};
 use synapbench_storage::{
-    Database, DelegationFence, DelegationJoin, DelegationSlot, DelegationState, EffectReceiver,
-    FinishOutcome, LeaseProof, NewEffect, ReadBackMode, ReplayOutcome, SqliteEffectReceiver,
-    Transition, WaitRequest,
+    Database, DelegationFence, DelegationJoin, DelegationSlot, DelegationState,
+    DiscardConflictRequest, EffectReceiver, FinishOutcome, LeaseProof, NewEffect, ReadBack,
+    ReadBackMode, ReceiverError, ReplayOutcome, SqliteEffectReceiver, Transition, WaitRequest,
+    WriteCandidateInput, WriteConflictState, conflict_promotion_idem_key,
 };
 
 const PROJECT: &str = "project-a";
@@ -55,6 +59,7 @@ pub enum Scenario {
     DelegationWorkerLimits,
     DelegationNesting,
     DelegationEvidence,
+    ConflictPromotion,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -225,6 +230,7 @@ pub fn run(
         Scenario::DelegationWorkerLimits => delegation_worker_limits(),
         Scenario::DelegationNesting => delegation_nesting(),
         Scenario::DelegationEvidence => delegation_evidence(),
+        Scenario::ConflictPromotion => conflict_promotion(),
     }
 }
 
@@ -3382,5 +3388,474 @@ fn delegation_nesting() -> Result<Value, Box<dyn std::error::Error>> {
         },
         "slots": slots,
         "contract_version": ORCHESTRATOR_CONTRACT_VERSION
+    }))
+}
+
+struct BaseConflictApplier {
+    base: PathBuf,
+    contents: BTreeMap<String, String>,
+    applied: RefCell<BTreeMap<String, Value>>,
+    dispatch_calls: Cell<u64>,
+    read_back_calls: Cell<u64>,
+    mode: RefCell<ReadBackMode>,
+}
+
+impl BaseConflictApplier {
+    fn new(base: PathBuf, contents: BTreeMap<String, String>) -> Self {
+        Self {
+            base,
+            contents,
+            applied: RefCell::new(BTreeMap::new()),
+            dispatch_calls: Cell::new(0),
+            read_back_calls: Cell::new(0),
+            mode: RefCell::new(ReadBackMode::Authoritative),
+        }
+    }
+}
+
+impl EffectReceiver for BaseConflictApplier {
+    fn dispatch(
+        &mut self,
+        idem_key: &str,
+        _effect_id: &str,
+        payload_json: &str,
+    ) -> Result<Value, ReceiverError> {
+        self.dispatch_calls.set(self.dispatch_calls.get() + 1);
+        let payload: Value = serde_json::from_str(payload_json)
+            .map_err(|error| ReceiverError::Rejected(error.to_string()))?;
+        let mut applied = self.applied.borrow_mut();
+        if let Some(existing) = applied.get(idem_key) {
+            return Ok(existing.clone());
+        }
+        let candidate = payload["candidate"]
+            .as_str()
+            .ok_or_else(|| ReceiverError::Rejected("missing candidate".into()))?;
+        let content = self
+            .contents
+            .get(candidate)
+            .ok_or_else(|| ReceiverError::Rejected("unknown candidate".into()))?;
+        std::fs::write(&self.base, content)
+            .map_err(|error| ReceiverError::Rejected(error.to_string()))?;
+        let receipt = json!({"candidate": candidate, "applied_count": 1});
+        applied.insert(idem_key.to_string(), receipt.clone());
+        Ok(receipt)
+    }
+
+    fn read_back(&self, idem_key: &str) -> ReadBack {
+        self.read_back_calls.set(self.read_back_calls.get() + 1);
+        match *self.mode.borrow() {
+            ReadBackMode::Withheld => ReadBack::Unavailable,
+            ReadBackMode::Ambiguous => ReadBack::Ambiguous,
+            ReadBackMode::Authoritative => match self.applied.borrow().get(idem_key) {
+                Some(receipt) => ReadBack::Applied {
+                    receipt: receipt.clone(),
+                },
+                None => ReadBack::NotApplied,
+            },
+        }
+    }
+}
+
+fn conflict_candidate<'a>(
+    fence: DelegationFence<'a>,
+    candidate: &'a str,
+    target: &'a str,
+    base: &'a str,
+    writer_id: &'a str,
+    evidence_id: u32,
+) -> Result<WriteCandidateInput<'a>, Box<dyn std::error::Error>> {
+    Ok(WriteCandidateInput {
+        fence,
+        candidate,
+        write_target: target,
+        base_revision: base,
+        writer_id,
+        intended_scope: target,
+        artifact_reference: "src/lib.rs",
+        integrity: "sha256-abc",
+        evidence_id: NonZeroU32::new(evidence_id).ok_or("evidence id must be nonzero")?,
+        verified: true,
+        merge_ready: true,
+    })
+}
+
+fn conflict_request<'a>(
+    approvals: &'a ApprovalStore,
+    broker: &'a Broker,
+    version: u32,
+    approval_ids: Vec<String>,
+    stores: bool,
+) -> ConflictPromotionRequest<'a> {
+    ConflictPromotionRequest {
+        project_id: PROJECT,
+        task_id: "conflict-task",
+        expected_task_version: version,
+        attempt: 1,
+        write_target: "src/lib.rs",
+        base_revision: "rev-1",
+        candidate: "alpha",
+        actor: "owner",
+        authority: ConflictPromotionAuthority {
+            stores: stores.then_some(AuthorityStores { approvals, broker }),
+            refs: TaskAuthorityRefs {
+                approval_ids,
+                ..TaskAuthorityRefs::default()
+            },
+        },
+    }
+}
+
+fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+fn conflict_promotion() -> Result<Value, Box<dyn std::error::Error>> {
+    const TASK: &str = "conflict-task";
+    const TARGET: &str = "src/lib.rs";
+    const BASE: &str = "rev-1";
+    const DISCARDS_TARGET: &str = "src/other.rs";
+    const DISCARDS_BASE: &str = "rev-2";
+    const EVIDENCE: u32 = 42;
+    const CANARY: &str = "fixture-worker-reference-canary-wp05";
+
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("orchestrator.sqlite");
+    let base_path = dir.path().join("shared-base.txt");
+    std::fs::write(&base_path, "base-v1\n")?;
+    let env = security_environment(dir.path())?;
+    let clock = FixedClock::new(NOW);
+    let redactor = Redactor::empty();
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+    orch.database_mut()
+        .create_task(PROJECT, TASK, &clock, &redactor)?;
+    let claim = orch
+        .claim_next(PROJECT, "worker-1", 30, &clock, &redactor)?
+        .ok_or("claim missing")?;
+    let fence = DelegationFence::from_claim(&claim)?;
+
+    // Retain one verified delegation receipt; its worker claim carries a canary
+    // that must never reach conflict records, the base file or fixture output.
+    let origin = Instant::now();
+    let now = || origin;
+    let pool = DelegationPool::new(&now);
+    let scope = pool
+        .root(DelegationBudget {
+            tokens: 10,
+            seconds: 30,
+            micros_eur: 0,
+        })
+        .map_err(|rejection| format!("root admission rejected: {rejection:?}"))?;
+    let assignment = Assignment {
+        specialist: "writer".into(),
+        objective: "fixture-write".into(),
+        scope: "test-scope".into(),
+        model_policy: "fixture-model".into(),
+        tool_policy: "write".into(),
+        inputs: vec![],
+        dependencies: vec![],
+        criteria: vec!["tests".into()],
+        required: true,
+        expensive: false,
+        risk: RiskTier::R2Modify,
+        budget: DelegationBudget {
+            tokens: 5,
+            seconds: 10,
+            micros_eur: 0,
+        },
+    };
+    let authority = DelegationAuthority {
+        stores: None,
+        refs: TaskAuthorityRefs::default(),
+    };
+    let outcome = scope.run_durable(
+        orch.database_mut(),
+        DurableAssignment {
+            fence,
+            slot: "writer-a",
+            assignment: &assignment,
+            authority: &authority,
+        },
+        &clock,
+        |id, _, _, _| Claim::Succeeded {
+            evidence: vec![Receipt {
+                assignment: id,
+                criterion: "tests".into(),
+                reference: CANARY.into(),
+            }],
+        },
+        |_, _, receipt| {
+            (receipt.criterion == "tests" && receipt.reference == CANARY)
+                .then(|| NonZeroU32::new(EVIDENCE).unwrap())
+        },
+    )?;
+    if !matches!(outcome, Resolution::Verified(_)) {
+        return Err("fixture delegation did not verify".into());
+    }
+
+    let alpha_content = "base-v1\ncandidate-alpha\n";
+    let beta_content = "base-v1\ncandidate-beta\n";
+    let mut contents = BTreeMap::new();
+    contents.insert("alpha".to_string(), alpha_content.to_string());
+    contents.insert("beta".to_string(), beta_content.to_string());
+    contents.insert("gamma".to_string(), "other-gamma\n".to_string());
+    contents.insert("delta".to_string(), "other-delta\n".to_string());
+    let mut applier = BaseConflictApplier::new(base_path.clone(), contents);
+
+    orch.register_write_candidate(
+        conflict_candidate(fence, "alpha", TARGET, BASE, "writer-a", EVIDENCE)?,
+        &clock,
+    )?;
+    let single_writer_conflict_free = orch.list_write_conflicts(PROJECT, TASK)?.is_empty()
+        && orch.list_write_candidates(PROJECT, TASK)?.len() == 1;
+    orch.register_write_candidate(
+        conflict_candidate(fence, "beta", TARGET, BASE, "writer-b", EVIDENCE)?,
+        &clock,
+    )?;
+    let conflicts = orch.list_write_conflicts(PROJECT, TASK)?;
+    let open_conflict = conflicts
+        .first()
+        .ok_or("open conflict missing after second candidate")?;
+    let base_unchanged_before_promotion = std::fs::read_to_string(&base_path)? == "base-v1\n";
+
+    let completion_refusal = error_label(orch.finish(
+        &FinishRequest {
+            project_id: PROJECT,
+            task_id: TASK,
+            expected_version: claim.task.version,
+            proof: LeaseProof {
+                owner: &claim.lease.owner,
+                lease_epoch: claim.lease.lease_epoch,
+            },
+            outcome: FinishOutcome::Completed,
+        },
+        &clock,
+        &redactor,
+    ));
+
+    clock.advance(31);
+    let checks = HashMap::from([(TASK.to_string(), TaskRevalidation::all_clear())]);
+    let recovery = orch.recover(PROJECT, &mut applier, &checks, None, &clock, &redactor)?;
+    let recovery_blocked = recovery
+        .blocked
+        .iter()
+        .find(|blocked| blocked.task_id == TASK)
+        .map(|blocked| blocked.reason.clone())
+        .unwrap_or_default();
+    let lease_released = orch.database().get_lease(PROJECT, TASK)?.is_none();
+    let blocked_task = orch.database().get_task(PROJECT, TASK)?;
+    let retried = orch.database_mut().retry_task(
+        PROJECT,
+        TASK,
+        blocked_task.version,
+        None,
+        &clock,
+        &redactor,
+    )?;
+    let claim_while_open_none = orch
+        .claim_next(PROJECT, "worker-2", 30, &clock, &redactor)?
+        .is_none();
+    let current_version = retried.version;
+
+    let pending_scope = conflict_promotion_approval_scope(PROJECT, TASK, 1, TARGET, BASE, "alpha");
+    let pending = env.approvals.submit(pending_scope.clone(), None, false)?;
+    let wrong_scope = conflict_promotion_approval_scope(PROJECT, TASK, 1, TARGET, BASE, "beta");
+    let wrong = env.approvals.submit(wrong_scope.clone(), None, false)?;
+    env.approvals.approve(&wrong, &wrong_scope, "owner", None)?;
+    let missing_authority = error_label(orch.promote_conflict(
+        conflict_request(&env.approvals, &env.broker, current_version, vec![], false),
+        &mut applier,
+        &clock,
+        &redactor,
+    ));
+    let approval_pending = error_label(orch.promote_conflict(
+        conflict_request(
+            &env.approvals,
+            &env.broker,
+            current_version,
+            vec![pending],
+            true,
+        ),
+        &mut applier,
+        &clock,
+        &redactor,
+    ));
+    let approval_denied = error_label(orch.promote_conflict(
+        conflict_request(
+            &env.approvals,
+            &env.broker,
+            current_version,
+            vec![wrong],
+            true,
+        ),
+        &mut applier,
+        &clock,
+        &redactor,
+    ));
+    let exact_scope = conflict_promotion_approval_scope(PROJECT, TASK, 1, TARGET, BASE, "alpha");
+    let exact = env.approvals.submit(exact_scope.clone(), None, true)?;
+    env.approvals.approve(&exact, &exact_scope, "owner", None)?;
+    let version_conflict = error_label(orch.promote_conflict(
+        conflict_request(
+            &env.approvals,
+            &env.broker,
+            current_version + 1,
+            vec![exact.clone()],
+            true,
+        ),
+        &mut applier,
+        &clock,
+        &redactor,
+    ));
+    let rejections_left_no_effect = applier.dispatch_calls.get() == 0
+        && std::fs::read_to_string(&base_path)? == "base-v1\n"
+        && orch.database().get_task(PROJECT, TASK)?.version == current_version;
+
+    let before_promotion = current_version;
+    let resolved = orch.promote_conflict(
+        conflict_request(
+            &env.approvals,
+            &env.broker,
+            before_promotion,
+            vec![exact.clone()],
+            true,
+        ),
+        &mut applier,
+        &clock,
+        &redactor,
+    )?;
+    let base_after_promotion = std::fs::read_to_string(&base_path)?;
+    let approval_still_approved = matches!(
+        env.approvals.get(&exact).map(|approval| approval.status),
+        Some(ApprovalStatus::Approved { .. })
+    );
+    let idem = conflict_promotion_idem_key(PROJECT, TASK, 1, TARGET, BASE, "alpha");
+    let journal_state = orch
+        .database()
+        .get_journal(&idem)?
+        .state
+        .as_str()
+        .to_string();
+    let task_version_unchanged =
+        orch.database().get_task(PROJECT, TASK)?.version == before_promotion;
+    drop(orch);
+    let reopened = new_orchestrator(&db_path, &clock)?;
+    let durable_resolved = reopened
+        .list_write_conflicts(PROJECT, TASK)?
+        .first()
+        .map(|conflict| {
+            conflict.state == WriteConflictState::Resolved
+                && conflict.promoted_candidate.as_deref() == Some("alpha")
+                && conflict.candidates.len() == 2
+        })
+        .unwrap_or(false);
+
+    // A second registered conflict exercises explicit discard without deleting
+    // candidates, then ordinary completion.
+    let mut orch = reopened;
+    let claim2 = orch
+        .claim_next(PROJECT, "worker-2", 30, &clock, &redactor)?
+        .ok_or("second claim missing")?;
+    let fence2 = DelegationFence::from_claim(&claim2)?;
+    orch.register_write_candidate(
+        conflict_candidate(
+            fence2,
+            "gamma",
+            DISCARDS_TARGET,
+            DISCARDS_BASE,
+            "writer-c",
+            EVIDENCE,
+        )?,
+        &clock,
+    )?;
+    orch.register_write_candidate(
+        conflict_candidate(
+            fence2,
+            "delta",
+            DISCARDS_TARGET,
+            DISCARDS_BASE,
+            "writer-d",
+            EVIDENCE,
+        )?,
+        &clock,
+    )?;
+    let discarded = orch.discard_write_conflict(
+        DiscardConflictRequest {
+            project_id: PROJECT,
+            task_id: TASK,
+            expected_task_version: claim2.task.version,
+            attempt: claim2.task.attempt,
+            write_target: DISCARDS_TARGET,
+            base_revision: DISCARDS_BASE,
+            actor: "owner",
+        },
+        &clock,
+    )?;
+    let completion_after_discard = orch.finish(
+        &FinishRequest {
+            project_id: PROJECT,
+            task_id: TASK,
+            expected_version: claim2.task.version,
+            proof: LeaseProof {
+                owner: &claim2.lease.owner,
+                lease_epoch: claim2.lease.lease_epoch,
+            },
+            outcome: FinishOutcome::Completed,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let files = [
+        db_path.clone(),
+        PathBuf::from(format!("{}-wal", db_path.display())),
+        base_path.clone(),
+    ];
+    let canary_absent_from_storage_and_base = files.iter().all(|path| {
+        std::fs::read(path)
+            .map(|bytes| !bytes_contain(&bytes, CANARY.as_bytes()))
+            .unwrap_or(true)
+    });
+    let schema_version = orch.database().schema_version()?;
+    Ok(json!({
+        "contract_version": ORCHESTRATOR_CONTRACT_VERSION,
+        "schema_version": schema_version,
+        "single_writer_conflict_free": single_writer_conflict_free,
+        "conflict_state": open_conflict.state.as_str(),
+        "candidate_count": open_conflict.candidates.len(),
+        "registered_candidates": open_conflict.candidates.iter().map(|candidate| candidate.candidate.as_str()).collect::<Vec<_>>(),
+        "base_unchanged_before_promotion": base_unchanged_before_promotion,
+        "completion_refusal": completion_refusal,
+        "recovery_blocked": recovery_blocked,
+        "lease_released": lease_released,
+        "claim_while_open_none": claim_while_open_none,
+        "rejections": {
+            "missing_authority": missing_authority,
+            "approval_pending": approval_pending,
+            "approval_denied": approval_denied,
+            "version_conflict": version_conflict,
+        },
+        "rejections_left_no_effect": rejections_left_no_effect,
+        "promoted": {
+            "state": resolved.state.as_str(),
+            "promoted_candidate": resolved.promoted_candidate,
+            "resolved_by": resolved.resolved_by,
+            "losing_retained": resolved.candidates.len() == 2,
+            "dispatch_calls": applier.dispatch_calls.get(),
+            "read_back_calls": applier.read_back_calls.get(),
+            "base_matches_chosen": base_after_promotion == alpha_content,
+            "base_matches_loser": base_after_promotion == beta_content,
+            "approval_still_approved": approval_still_approved,
+            "task_version_unchanged": task_version_unchanged,
+            "journal_state": journal_state,
+            "durable_resolved": durable_resolved,
+        },
+        "discard": {
+            "state": discarded.state.as_str(),
+            "candidates_retained": discarded.candidates.len(),
+            "promoted_candidate": discarded.promoted_candidate,
+            "completion_status": completion_after_discard.status.as_str(),
+        },
+        "canary_absent_from_storage_and_base": canary_absent_from_storage_and_base,
     }))
 }

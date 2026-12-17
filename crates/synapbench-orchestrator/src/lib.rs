@@ -23,11 +23,13 @@ use synapbench_storage::{
 };
 use thiserror::Error;
 
+pub mod conflicts;
 pub mod delegation;
 
 pub use synapbench_storage::{
     DelegationJoin, DelegationReceipt, DelegationSlot, DelegationState, LinkedCheckpoint,
-    SteerUpdate, SteeringRecord,
+    SteerUpdate, SteeringRecord, WriteCandidate, WriteCandidateInput, WriteConflict,
+    WriteConflictState,
 };
 
 pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;
@@ -55,6 +57,10 @@ pub enum OrchestratorError {
     SchemaMismatch { found: i64, expected: u32 },
     #[error("approval error: {0}")]
     Approval(#[from] ApprovalError),
+    #[error("authority denied: {0}")]
+    Authority(&'static str),
+    #[error("reconciliation required")]
+    ReconciliationRequired,
 }
 
 impl OrchestratorError {
@@ -79,12 +85,16 @@ impl OrchestratorError {
             Self::Storage(StorageError::DelegationDepth) => "delegation_depth",
             Self::Storage(StorageError::DelegationFence) => "delegation_fence",
             Self::Storage(StorageError::DelegationJoinBlocked { .. }) => "delegation_join_blocked",
+            Self::Storage(StorageError::Conflict(reason)) => reason,
+            Self::Storage(StorageError::ConflictReviewBlocked { .. }) => "conflict_review_required",
             Self::Storage(StorageError::Redaction(_)) => "redaction_failed",
             Self::Storage(StorageError::JournalConflict { .. }) => "journal_conflict",
             Self::Storage(_) => "storage_error",
             Self::InvalidCheckpoint(_) => "invalid_checkpoint",
             Self::SchemaMismatch { .. } => "schema_mismatch",
             Self::Approval(_) => "approval_error",
+            Self::Authority(label) => label,
+            Self::ReconciliationRequired => "reconciliation_required",
         }
     }
 }
@@ -757,6 +767,24 @@ impl Orchestrator {
                 report.blocked.push(blocked(&blocked_task, reason));
                 continue;
             }
+            if self.db.has_open_conflict(project_id, &task.task_id)?
+                && !self
+                    .db
+                    .pending_conflict_promotion(project_id, &task.task_id)?
+            {
+                let blocked_task = self.db.block_task(
+                    project_id,
+                    &task.task_id,
+                    task.version,
+                    "conflict_review_required",
+                    clock,
+                    redactor,
+                )?;
+                report
+                    .blocked
+                    .push(blocked(&blocked_task, "conflict_review_required"));
+                continue;
+            }
             let task = if reclaim {
                 self.db
                     .reclaim_stale_lease(project_id, &task.task_id, clock, redactor)?
@@ -896,6 +924,20 @@ impl Orchestrator {
                 report
                     .blocked
                     .push(blocked(&task, "reconciliation_required"));
+                continue;
+            }
+            if self.db.has_open_conflict(project_id, &task.task_id)? {
+                let blocked_task = self.db.block_task(
+                    project_id,
+                    &task.task_id,
+                    task.version,
+                    "conflict_review_required",
+                    clock,
+                    redactor,
+                )?;
+                report
+                    .blocked
+                    .push(blocked(&blocked_task, "conflict_review_required"));
                 continue;
             }
             if task.status == TaskStatus::Waiting {

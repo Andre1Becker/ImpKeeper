@@ -1,6 +1,7 @@
 //! SQLite storage, migrations, atomic state/event persistence, replay cursors,
 //! journal-based recovery and the WP05 orchestrator persistence boundary.
 
+pub mod conflicts;
 pub mod db;
 pub mod delegation;
 pub mod error;
@@ -9,6 +10,11 @@ pub mod migrations;
 pub mod orchestrator;
 pub mod receiver;
 
+pub use conflicts::{
+    ConflictPromotionDraft, DiscardConflictRequest, MAX_CONFLICT_CANDIDATES, WriteCandidate,
+    WriteCandidateInput, WriteConflict, WriteConflictState, conflict_promotion_effect_id,
+    conflict_promotion_idem_key,
+};
 pub use db::{
     Checkpoint, Database, JournalEntry, JournalState, NewEffect, RecoveryOutcome, ReplayOutcome,
     Task, Transition,
