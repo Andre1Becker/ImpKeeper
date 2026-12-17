@@ -1,6 +1,6 @@
 # ADR 0036 — Persist competing-write conflict records and require explicit candidate promotion
 
-- Status: accepted for local fixture implementation (scope approved by the owner)
+- Status: accepted; owner accepted the local fixture implementation on 2026-12-17
 - Decision scope: WP05, orchestrator contract 9, SQLite schema 9; checkpoint payload schema remains 1
 
 ## Context
