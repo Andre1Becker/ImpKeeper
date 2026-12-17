@@ -1,6 +1,6 @@
 # WP06 — Quota and failover
 
-- Status: proposed — awaiting owner approval; no implementation, package scope or budget beyond the first-slice proposal is authorized
+- Status: proposed — awaiting owner approval; no implementation, package scope or budget beyond the first-slice proposal is authorized. Documentation-only proposal CI run [50145561482](https://github.com/Andre1Becker/SynapBench/actions/runs/50145561482) passed on `f350d77`.
 - Dependencies: WP03 provider contracts, capability registry, model consent, account routes and normalized errors/backoff ([provider contracts](../contracts/provider-contracts.md)); WP05 durable task state, wait reasons including `quota`/`budget`, checkpoints, recovery, emergency stop and session/provider handover contract v1 (`handover_task` kind `failover`); WP02 grants, approvals, credentials and project policy; WP01 event envelope and storage migrations. The first slice is fixture-backed and needs no live accounts, providers, credentials or paid calls.
 - Reviewer: owner for scope and budget; independent review of atomic reservation/concurrency, reset/backoff clock semantics, and the failover authority/handover boundary before slice acceptance.
 

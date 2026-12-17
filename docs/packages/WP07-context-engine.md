@@ -1,6 +1,6 @@
 # WP07 — Context engine
 
-- Status: proposed — awaiting owner approval; no implementation, package scope or budget beyond the first-slice proposal is authorized
+- Status: proposed — awaiting owner approval; no implementation, package scope or budget beyond the first-slice proposal is authorized. Documentation-only proposal CI run [50145561482](https://github.com/Andre1Becker/SynapBench/actions/runs/50145561482) passed on `f350d77`.
 - Dependencies: WP01 event envelope, redacted artifact/event storage and migrations; WP03 capability registry context/output limits, usage labels and pricing provenance ([provider contracts](../contracts/provider-contracts.md)); WP05 task state, checkpoints, recovery, emergency stop and session/provider handover contract v1 (canonical provider-neutral context snapshots and reference-only replacement attempts); WP06 failover and route switching; WP04 tool-result sources and fixtures. The first slice is fixture-backed and needs no live models, providers, credentials or paid calls.
 - Reviewer: owner for scope and budget; independent review of protected-context preservation, redaction/artifact retention, rotation policy and benchmark methodology before slice acceptance.
 
