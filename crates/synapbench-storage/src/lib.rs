@@ -4,6 +4,7 @@
 pub mod conflicts;
 pub mod db;
 pub mod delegation;
+pub mod emergency_stop;
 pub mod error;
 mod evidence;
 pub mod loop_detection;
@@ -23,6 +24,12 @@ pub use db::{
 };
 pub use delegation::{
     DelegationFence, DelegationJoin, DelegationRecord, DelegationSlot, DelegationState,
+};
+pub use emergency_stop::{
+    EMERGENCY_ACTIVE_LABEL, EMERGENCY_NOT_RELEASED_LABEL, EMERGENCY_SCHEMA_REASON,
+    EmergencyInterruptedTask, EmergencyStopHistoryEntry, EmergencyStopReport, EmergencyStopState,
+    EmergencyTaskRef, EmergencyTriggerRef, EmergencyUncertainEffect, MAX_EMERGENCY_ACTOR_CHARS,
+    MAX_EMERGENCY_HISTORY, MAX_EMERGENCY_REPORT_ROWS, MAX_EMERGENCY_SELECTION,
 };
 pub use error::StorageError;
 pub use evidence::{

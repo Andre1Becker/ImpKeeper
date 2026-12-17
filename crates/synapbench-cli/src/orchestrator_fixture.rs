@@ -25,10 +25,10 @@ use synapbench_orchestrator::delegation::{
     Usage, Worker, delegation_approval_scope,
 };
 use synapbench_orchestrator::{
-    AuthorityStores, CheckpointDraft, FinishRequest, LinkedCheckpointRequest, MissedPolicy,
-    Orchestrator, OrchestratorError, RecoveryAuthority, SteerUpdate, StepKind, StepOutcomeInput,
-    StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation, TriggerControl, TriggerDraft,
-    TriggerKind,
+    AuthorityStores, CheckpointDraft, EmergencyTaskRef, FinishRequest, LinkedCheckpointRequest,
+    MissedPolicy, Orchestrator, OrchestratorError, RecoveryAuthority, SteerUpdate, StepKind,
+    StepOutcomeInput, StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation, TriggerControl,
+    TriggerDraft, TriggerKind,
 };
 use synapbench_security::approvals::{ApprovalScope, ApprovalStatus, ApprovalStore};
 use synapbench_security::audit::AuditLog;
@@ -38,8 +38,9 @@ use synapbench_security::vault::{KdfParams, UnlockMode, Vault};
 use synapbench_storage::{
     Database, DelegationFence, DelegationJoin, DelegationSlot, DelegationState,
     DiscardConflictRequest, EffectReceiver, FinishOutcome, LeaseProof, NewEffect, ReadBack,
-    ReadBackMode, ReceiverError, ReplayOutcome, SqliteEffectReceiver, Transition, WaitRequest,
-    WriteCandidateInput, WriteConflictState, conflict_promotion_idem_key, trigger_task_id,
+    ReadBackMode, ReceiverError, ReplayOutcome, SqliteEffectReceiver, StorageError, Transition,
+    WaitRequest, WriteCandidateInput, WriteConflictState, conflict_promotion_idem_key,
+    trigger_task_id,
 };
 
 const PROJECT: &str = "project-a";
@@ -64,6 +65,7 @@ pub enum Scenario {
     ConflictPromotion,
     LoopDetection,
     TriggersScheduler,
+    EmergencyStop,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -237,6 +239,7 @@ pub fn run(
         Scenario::ConflictPromotion => conflict_promotion(),
         Scenario::LoopDetection => loop_detection(),
         Scenario::TriggersScheduler => triggers_scheduler(),
+        Scenario::EmergencyStop => emergency_stop(),
     }
 }
 
@@ -4775,6 +4778,481 @@ fn triggers_scheduler() -> Result<Value, Box<dyn std::error::Error>> {
     out.insert(
         "canary_absent_from_storage".into(),
         json!(canary_absent_from_storage),
+    );
+    Ok(Value::Object(out))
+}
+
+#[derive(Default)]
+struct EmergencyNoopReceiver {
+    dispatch: Cell<usize>,
+    read_back: Cell<usize>,
+}
+
+impl EffectReceiver for EmergencyNoopReceiver {
+    fn dispatch(
+        &mut self,
+        _idem_key: &str,
+        _effect_id: &str,
+        _payload_json: &str,
+    ) -> Result<Value, ReceiverError> {
+        self.dispatch.set(self.dispatch.get() + 1);
+        Ok(Value::Null)
+    }
+
+    fn read_back(&self, _idem_key: &str) -> ReadBack {
+        self.read_back.set(self.read_back.get() + 1);
+        ReadBack::NotApplied
+    }
+}
+
+fn storage_error_label<T>(result: Result<T, StorageError>) -> String {
+    match result {
+        Ok(_) => "ok".to_string(),
+        Err(StorageError::Emergency(label)) => label.to_string(),
+        Err(other) => format!("{other:?}"),
+    }
+}
+
+fn emergency_stop() -> Result<Value, Box<dyn std::error::Error>> {
+    const CANARY: &str = "fixture-emergency-canary-wp05";
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("emergency.sqlite");
+    let clock = FixedClock::new(NOW);
+    let redactor = Redactor::empty();
+    let security = security_environment(dir.path())?;
+    security.broker.store_grant(fixture_grant(
+        "temp-grant",
+        Some("task-run"),
+        "cred-active",
+        Some(NOW + 3600),
+    ))?;
+
+    let mut orch = Orchestrator::open(&path, &clock, &mut DeterministicRandom::new(7))?;
+    let schema_version = orch.database().schema_version()?;
+
+    orch.database_mut()
+        .create_task(PROJECT, "task-run", &clock, &redactor)?;
+    let claimed = orch
+        .claim_next(PROJECT, "worker", 30, &clock, &redactor)?
+        .ok_or("claim missing")?;
+    orch.database_mut()
+        .create_task(PROJECT, "task-a", &clock, &redactor)?;
+    orch.database_mut()
+        .create_task(PROJECT, "task-b", &clock, &redactor)?;
+    orch.database_mut()
+        .create_task(PROJECT, "task-paused", &clock, &redactor)?;
+    orch.database_mut()
+        .pause_task(PROJECT, "task-paused", 1, &clock, &redactor)?;
+    orch.database_mut()
+        .create_task(PROJECT, "task-uncertain", &clock, &redactor)?;
+    orch.database_mut().prepare_effect(
+        &NewEffect {
+            project_id: PROJECT,
+            task_id: "task-uncertain",
+            idem_key: "idem-u",
+            effect_id: "effect-u",
+            payload: &json!({"step": "uncertain"}),
+        },
+        &clock,
+        &redactor,
+    )?;
+    orch.database_mut()
+        .try_mark_dispatched("idem-u", &clock, &redactor)?;
+    orch.database_mut()
+        .mark_effect_uncertain("idem-u", "fixture_uncertain", &clock, &redactor)?;
+    orch.database_mut().prepare_effect(
+        &NewEffect {
+            project_id: PROJECT,
+            task_id: "task-run",
+            idem_key: "idem-c",
+            effect_id: "effect-c",
+            payload: &json!({"step": "confirm"}),
+        },
+        &clock,
+        &redactor,
+    )?;
+    orch.database_mut()
+        .try_mark_dispatched("idem-c", &clock, &redactor)?;
+
+    let canary_redactor = Redactor::new([CANARY])?;
+    orch.checkpoint(
+        PROJECT,
+        "task-a",
+        &CheckpointDraft::minimal(1, &format!("secret {CANARY} hidden"), "next"),
+        &clock,
+        &canary_redactor,
+    )?;
+    let template = format!("run goal with secret {CANARY} hidden");
+    let draft = TriggerDraft {
+        trigger_id: "tick-e",
+        kind: TriggerKind::Interval,
+        timezone: "UTC",
+        local_date: None,
+        local_time: None,
+        interval_seconds: Some(60),
+        window_start: None,
+        window_end: None,
+        missed_policy: MissedPolicy::Skip,
+        template: &template,
+        budget_tokens: None,
+        tokens_per_firing: None,
+        deadline_seconds: None,
+    };
+    orch.create_trigger(PROJECT, &draft, &clock, &canary_redactor)?;
+    let template_redacted = !orch
+        .get_trigger(PROJECT, "tick-e")?
+        .template
+        .contains(CANARY);
+    orch.activate_trigger(
+        TriggerControl {
+            project_id: PROJECT,
+            trigger_id: "tick-e",
+            expected_version: 1,
+            actor: "owner",
+        },
+        &clock,
+    )?;
+    let fence = DelegationFence::from_claim(&claimed)?;
+
+    let report = orch.activate_emergency_stop("owner", Some(&security.broker), &clock)?;
+    let activation_active = report.state.active;
+    let activation_version = report.state.version;
+    let stop_epoch = report.state.stop_epoch;
+    let interrupted_ids: Vec<&str> = report
+        .interrupted
+        .iter()
+        .map(|task| task.task_id.as_str())
+        .collect();
+    let all_interrupted = [
+        "task-run",
+        "task-a",
+        "task-b",
+        "task-paused",
+        "task-uncertain",
+    ]
+    .iter()
+    .all(|id| interrupted_ids.contains(id));
+    let uncertain_flag = report
+        .interrupted
+        .iter()
+        .find(|task| task.task_id == "task-uncertain")
+        .is_some_and(|task| task.uncertain_effect);
+    let released_none = report.interrupted.iter().all(|task| !task.released);
+    let halted_trigger = orch.get_trigger(PROJECT, "tick-e")?;
+    let halted_trigger_disabled = halted_trigger.state.as_str() == "disabled";
+    let halted_trigger_version = halted_trigger.version;
+    let halted_triggers_len = report.halted_triggers.len();
+    let uncertain_effects_len = report.uncertain_effects.len();
+    let grant_revoked = security
+        .broker
+        .list_grants()
+        .iter()
+        .find(|grant| grant.id == "temp-grant")
+        .is_some_and(|grant| grant.revoked);
+    let history_after_activate = orch.emergency_stop_history()?.len();
+
+    let tasks_before = serde_json::to_string(&orch.database().list_tasks(PROJECT)?)?;
+    let triggers_before = serde_json::to_string(&orch.database().list_triggers(PROJECT)?)?;
+    let journal_before = format!(
+        "{:?}{:?}",
+        orch.database().get_journal("idem-u")?,
+        orch.database().get_journal("idem-c")?
+    );
+    let lease_before = format!("{:?}", orch.database().get_lease(PROJECT, "task-run")?);
+    let firings_before = serde_json::to_string(&orch.list_trigger_firings(PROJECT, "tick-e")?)?;
+    let slots_before = format!(
+        "{:?}",
+        orch.database()
+            .list_delegations(PROJECT, "task-run", &clock)?
+    );
+    let mut receiver = EmergencyNoopReceiver::default();
+
+    let claim_active = error_label(orch.claim_next(PROJECT, "worker", 30, &clock, &redactor));
+    let recovery_active = orch.recover(
+        PROJECT,
+        &mut receiver,
+        &HashMap::new(),
+        None,
+        &clock,
+        &redactor,
+    )?;
+    let recovery_active_blocked = recovery_active.resumed.is_empty()
+        && recovery_active.blocked.len() == 5
+        && recovery_active
+            .blocked
+            .iter()
+            .all(|blocked| blocked.reason == "emergency_stop_active");
+    let tick_active = error_label(orch.evaluate_due_triggers(PROJECT, &clock, &redactor));
+    let resume_active = error_label(orch.resume(PROJECT, "task-paused", 2, &clock, &redactor));
+    let retry_active = error_label(orch.retry_later(PROJECT, "task-a", 1, None, &clock, &redactor));
+    let delegation_active =
+        storage_error_label(
+            orch.database_mut()
+                .start_delegation(fence, "late-slot", true, &clock),
+        );
+    let confirm_active = storage_error_label(orch.database_mut().confirm_effect(
+        "idem-c",
+        &json!({"ok": true}),
+        &clock,
+        &redactor,
+    ));
+    let recover_task_active = storage_error_label(orch.database_mut().recover_task(
+        PROJECT,
+        "task-uncertain",
+        &mut receiver,
+        &clock,
+        &redactor,
+    ));
+    let unchanged_while_active = tasks_before
+        == serde_json::to_string(&orch.database().list_tasks(PROJECT)?)?
+        && triggers_before == serde_json::to_string(&orch.database().list_triggers(PROJECT)?)?
+        && journal_before
+            == format!(
+                "{:?}{:?}",
+                orch.database().get_journal("idem-u")?,
+                orch.database().get_journal("idem-c")?
+            )
+        && lease_before == format!("{:?}", orch.database().get_lease(PROJECT, "task-run")?)
+        && firings_before == serde_json::to_string(&orch.list_trigger_firings(PROJECT, "tick-e")?)?
+        && slots_before
+            == format!(
+                "{:?}",
+                orch.database()
+                    .list_delegations(PROJECT, "task-run", &clock)?
+            );
+
+    drop(orch);
+    let reopen_clock = FixedClock::new(NOW + 120);
+    let mut orch = Orchestrator::open(&path, &reopen_clock, &mut DeterministicRandom::new(8))?;
+    let reopen_state = orch.emergency_stop_state()?;
+    let reopen_active = reopen_state.active;
+    let reopen_version = reopen_state.version;
+    let before_reopen_attempts = format!(
+        "{}|{}|{:?}|{:?}|{}|{:?}",
+        serde_json::to_string(&orch.database().list_tasks(PROJECT)?)?,
+        serde_json::to_string(&orch.database().list_triggers(PROJECT)?)?,
+        orch.database().get_journal("idem-u")?,
+        orch.database().get_journal("idem-c")?,
+        serde_json::to_string(&orch.list_trigger_firings(PROJECT, "tick-e")?)?,
+        orch.database()
+            .list_delegations(PROJECT, "task-run", &reopen_clock)?
+    );
+    let reopen_claim =
+        error_label(orch.claim_next(PROJECT, "worker", 30, &reopen_clock, &redactor));
+    let reopen_recovery = orch.recover(
+        PROJECT,
+        &mut receiver,
+        &HashMap::new(),
+        None,
+        &reopen_clock,
+        &redactor,
+    )?;
+    let reopen_recovery_blocked = reopen_recovery.resumed.is_empty()
+        && reopen_recovery.blocked.len() == 5
+        && reopen_recovery
+            .blocked
+            .iter()
+            .all(|blocked| blocked.reason == "emergency_stop_active");
+    let reopen_tick = error_label(orch.evaluate_due_triggers(PROJECT, &reopen_clock, &redactor));
+    let reopen_unchanged = before_reopen_attempts
+        == format!(
+            "{}|{}|{:?}|{:?}|{}|{:?}",
+            serde_json::to_string(&orch.database().list_tasks(PROJECT)?)?,
+            serde_json::to_string(&orch.database().list_triggers(PROJECT)?)?,
+            orch.database().get_journal("idem-u")?,
+            orch.database().get_journal("idem-c")?,
+            serde_json::to_string(&orch.list_trigger_firings(PROJECT, "tick-e")?)?,
+            orch.database()
+                .list_delegations(PROJECT, "task-run", &reopen_clock)?
+        );
+
+    let stale_release = error_label(orch.release_emergency_stop("owner", 9, &[], &reopen_clock));
+    let actor_release =
+        error_label(orch.release_emergency_stop("bad actor!", 1, &[], &reopen_clock));
+    let ineligible_release = error_label(orch.release_emergency_stop(
+        "owner",
+        1,
+        &[EmergencyTaskRef {
+            project_id: PROJECT.to_string(),
+            task_id: "missing".to_string(),
+        }],
+        &reopen_clock,
+    ));
+    let duplicate_release = error_label(orch.release_emergency_stop(
+        "owner",
+        1,
+        &[
+            EmergencyTaskRef {
+                project_id: PROJECT.to_string(),
+                task_id: "task-a".to_string(),
+            },
+            EmergencyTaskRef {
+                project_id: PROJECT.to_string(),
+                task_id: "task-a".to_string(),
+            },
+        ],
+        &reopen_clock,
+    ));
+    let release = orch.release_emergency_stop(
+        "owner",
+        1,
+        &[EmergencyTaskRef {
+            project_id: PROJECT.to_string(),
+            task_id: "task-a".to_string(),
+        }],
+        &reopen_clock,
+    )?;
+    let released_stop_inactive = !release.state.active;
+    let released_version = release.state.version;
+    let task_a_released = release
+        .interrupted
+        .iter()
+        .find(|task| task.task_id == "task-a")
+        .is_some_and(|task| task.released);
+    let task_b_not_released = release
+        .interrupted
+        .iter()
+        .find(|task| task.task_id == "task-b")
+        .is_some_and(|task| !task.released);
+    let history_len = orch.emergency_stop_history()?.len();
+
+    let mut checks = HashMap::new();
+    checks.insert("task-a".to_string(), TaskRevalidation::all_clear());
+    let release_recovery = orch.recover(
+        PROJECT,
+        &mut receiver,
+        &checks,
+        None,
+        &reopen_clock,
+        &redactor,
+    )?;
+    let selective_resume =
+        release_recovery.resumed.len() == 1 && release_recovery.resumed[0].task_id == "task-a";
+    let task_b_blocked = release_recovery.blocked.iter().any(|blocked| {
+        blocked.task_id == "task-b" && blocked.reason == "emergency_stop_not_released"
+    });
+    let tick_after_release = orch
+        .evaluate_due_triggers(PROJECT, &reopen_clock, &redactor)?
+        .len();
+    let trigger_state_after_release = orch
+        .get_trigger(PROJECT, "tick-e")?
+        .state
+        .as_str()
+        .to_string();
+    let claim_a = orch
+        .claim_next(PROJECT, "worker", 30, &reopen_clock, &redactor)?
+        .map(|claimed| claimed.task.task_id);
+    let claim_after_a = orch
+        .claim_next(PROJECT, "worker", 30, &reopen_clock, &redactor)?
+        .map(|claimed| claimed.task.task_id);
+    let retried_b = orch.retry_later(PROJECT, "task-b", 1, None, &reopen_clock, &redactor)?;
+    let retried_b_status = retried_b.status.as_str().to_string();
+    let claim_b = orch
+        .claim_next(PROJECT, "worker", 30, &reopen_clock, &redactor)?
+        .map(|claimed| claimed.task.task_id);
+    let claim_after_b = orch
+        .claim_next(PROJECT, "worker", 30, &reopen_clock, &redactor)?
+        .map(|claimed| claimed.task.task_id);
+    let second_release = error_label(orch.release_emergency_stop("owner", 2, &[], &reopen_clock));
+
+    let files: Vec<PathBuf> = std::fs::read_dir(dir.path())?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.is_file())
+        .collect();
+    let canary_absent_from_storage = files.iter().all(|path| {
+        std::fs::read(path)
+            .map(|bytes| !bytes_contain(&bytes, CANARY.as_bytes()))
+            .unwrap_or(true)
+    });
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert("schema_version".into(), json!(schema_version));
+    out.insert("activation_active".into(), json!(activation_active));
+    out.insert("activation_version".into(), json!(activation_version));
+    out.insert("stop_epoch".into(), json!(stop_epoch));
+    out.insert("all_interrupted".into(), json!(all_interrupted));
+    out.insert("uncertain_flag".into(), json!(uncertain_flag));
+    out.insert("released_none".into(), json!(released_none));
+    out.insert(
+        "halted_trigger_disabled".into(),
+        json!(halted_trigger_disabled),
+    );
+    out.insert(
+        "halted_trigger_version".into(),
+        json!(halted_trigger_version),
+    );
+    out.insert("halted_triggers_len".into(), json!(halted_triggers_len));
+    out.insert("uncertain_effects_len".into(), json!(uncertain_effects_len));
+    out.insert("grant_revoked".into(), json!(grant_revoked));
+    out.insert(
+        "history_after_activate".into(),
+        json!(history_after_activate),
+    );
+    out.insert("claim_active".into(), json!(claim_active));
+    out.insert(
+        "recovery_active_blocked".into(),
+        json!(recovery_active_blocked),
+    );
+    out.insert("tick_active".into(), json!(tick_active));
+    out.insert("resume_active".into(), json!(resume_active));
+    out.insert("retry_active".into(), json!(retry_active));
+    out.insert("delegation_active".into(), json!(delegation_active));
+    out.insert("confirm_active".into(), json!(confirm_active));
+    out.insert("recover_task_active".into(), json!(recover_task_active));
+    out.insert(
+        "unchanged_while_active".into(),
+        json!(unchanged_while_active),
+    );
+    out.insert("reopen_active".into(), json!(reopen_active));
+    out.insert("reopen_version".into(), json!(reopen_version));
+    out.insert("reopen_claim".into(), json!(reopen_claim));
+    out.insert(
+        "reopen_recovery_blocked".into(),
+        json!(reopen_recovery_blocked),
+    );
+    out.insert("reopen_tick".into(), json!(reopen_tick));
+    out.insert("reopen_unchanged".into(), json!(reopen_unchanged));
+    out.insert("stale_release".into(), json!(stale_release));
+    out.insert("actor_release".into(), json!(actor_release));
+    out.insert("ineligible_release".into(), json!(ineligible_release));
+    out.insert("duplicate_release".into(), json!(duplicate_release));
+    out.insert(
+        "released_stop_inactive".into(),
+        json!(released_stop_inactive),
+    );
+    out.insert("released_version".into(), json!(released_version));
+    out.insert("task_a_released".into(), json!(task_a_released));
+    out.insert("task_b_not_released".into(), json!(task_b_not_released));
+    out.insert("history_len".into(), json!(history_len));
+    out.insert("selective_resume".into(), json!(selective_resume));
+    out.insert("task_b_blocked".into(), json!(task_b_blocked));
+    out.insert("tick_after_release".into(), json!(tick_after_release));
+    out.insert(
+        "trigger_state_after_release".into(),
+        json!(trigger_state_after_release),
+    );
+    out.insert("claim_a".into(), json!(claim_a));
+    out.insert("claim_after_a".into(), json!(claim_after_a));
+    out.insert("retried_b_status".into(), json!(retried_b_status));
+    out.insert("claim_b".into(), json!(claim_b));
+    out.insert("claim_after_b".into(), json!(claim_after_b));
+    out.insert("second_release".into(), json!(second_release));
+    out.insert("template_redacted".into(), json!(template_redacted));
+    out.insert(
+        "canary_absent_from_storage".into(),
+        json!(canary_absent_from_storage),
+    );
+    out.insert(
+        "receiver_dispatch_calls".into(),
+        json!(receiver.dispatch.get()),
+    );
+    out.insert(
+        "receiver_read_back_calls".into(),
+        json!(receiver.read_back.get()),
     );
     Ok(Value::Object(out))
 }

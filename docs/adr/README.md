@@ -42,3 +42,4 @@
 | [0038](0038-mobile-companion-react-native.md) | Build the mobile companion as a separate React Native/Expo client |
 | [0039](0039-mobile-passkey-reauth.md) | Use platform passkeys for mobile critical-action reauthentication |
 | [0040](0040-wp05-triggers-scheduler.md) | Persist explicit triggers and evaluate due schedules deterministically |
+| [0041](0041-wp05-emergency-stop.md) | Persist a global emergency stop with selective owner release |

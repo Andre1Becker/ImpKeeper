@@ -634,6 +634,8 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::emergency_stop::require_emergency_not_active(&tx)?;
+        crate::emergency_stop::require_task_emergency_clear(&tx, draft.project_id, draft.task_id)?;
         let task = load_task(&tx, draft.project_id, draft.task_id)?;
         if task.version != draft.expected_task_version {
             return Err(StorageError::VersionConflict {

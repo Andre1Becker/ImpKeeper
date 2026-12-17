@@ -184,6 +184,7 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::emergency_stop::require_emergency_not_active(&tx)?;
         let now = clock.now_unix_seconds();
         require_fence(&tx, fence, now)?;
         let count = tx.execute(
@@ -220,6 +221,7 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::emergency_stop::require_emergency_not_active(&tx)?;
         if !column_exists(&tx, "task_delegations", "parent_slot")? {
             return Err(StorageError::InvalidInput(
                 "nested_delegation_schema".into(),
@@ -488,6 +490,8 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::emergency_stop::require_emergency_not_active(&tx)?;
+        crate::emergency_stop::require_task_emergency_clear(&tx, project_id, task_id)?;
         let _task = load_task(&tx, project_id, task_id)?;
         let now = clock.now_unix_seconds();
         let parent_cols = parent_columns(&tx)?;
@@ -651,6 +655,7 @@ pub(crate) fn require_fence(
     fence: DelegationFence<'_>,
     now: i64,
 ) -> Result<Task, StorageError> {
+    crate::emergency_stop::require_task_emergency_clear(conn, fence.project_id, fence.task_id)?;
     let task = load_task(conn, fence.project_id, fence.task_id)?;
     if task.version != fence.task_version {
         return Err(StorageError::VersionConflict {

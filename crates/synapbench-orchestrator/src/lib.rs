@@ -25,16 +25,21 @@ use thiserror::Error;
 
 pub mod conflicts;
 pub mod delegation;
+pub mod emergency_stop;
 pub mod loop_detection;
 pub mod triggers;
 
 pub use synapbench_storage::{
-    DelegationJoin, DelegationReceipt, DelegationSlot, DelegationState, LinkedCheckpoint,
-    LoopEvidence, LoopStop, LoopTrigger, MissedPolicy, SteerUpdate, SteeringRecord, StepKind,
-    StepOutcome, StepOutcomeInput, StepOutcomeResult, StrategyChange, StrategyChangeRequest,
-    TriggerControl, TriggerDefinition, TriggerDraft, TriggerFiring, TriggerKind, TriggerOutcome,
-    TriggerPlan, TriggerPlanOutcome, TriggerState, TriggerUpdateRequest, WriteCandidate,
-    WriteCandidateInput, WriteConflict, WriteConflictState,
+    DelegationJoin, DelegationReceipt, DelegationSlot, DelegationState, EMERGENCY_ACTIVE_LABEL,
+    EMERGENCY_NOT_RELEASED_LABEL, EMERGENCY_SCHEMA_REASON, EmergencyInterruptedTask,
+    EmergencyStopHistoryEntry, EmergencyStopReport, EmergencyStopState, EmergencyTaskRef,
+    EmergencyTriggerRef, EmergencyUncertainEffect, LinkedCheckpoint, LoopEvidence, LoopStop,
+    LoopTrigger, MAX_EMERGENCY_ACTOR_CHARS, MAX_EMERGENCY_HISTORY, MAX_EMERGENCY_REPORT_ROWS,
+    MAX_EMERGENCY_SELECTION, MissedPolicy, SteerUpdate, SteeringRecord, StepKind, StepOutcome,
+    StepOutcomeInput, StepOutcomeResult, StrategyChange, StrategyChangeRequest, TriggerControl,
+    TriggerDefinition, TriggerDraft, TriggerFiring, TriggerKind, TriggerOutcome, TriggerPlan,
+    TriggerPlanOutcome, TriggerState, TriggerUpdateRequest, WriteCandidate, WriteCandidateInput,
+    WriteConflict, WriteConflictState,
 };
 
 pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;
@@ -94,6 +99,7 @@ impl OrchestratorError {
             Self::Storage(StorageError::ConflictReviewBlocked { .. }) => "conflict_review_required",
             Self::Storage(StorageError::Loop(reason)) => reason,
             Self::Storage(StorageError::Trigger(reason)) => reason,
+            Self::Storage(StorageError::Emergency(reason)) => reason,
             Self::Storage(StorageError::TriggerVersionConflict { .. }) => "version_conflict",
             Self::Storage(StorageError::Redaction(_)) => "redaction_failed",
             Self::Storage(StorageError::JournalConflict { .. }) => "journal_conflict",
@@ -664,9 +670,30 @@ impl Orchestrator {
             terminal_skipped: 0,
         };
         let tasks = self.db.list_tasks(project_id)?;
+        // A durable active emergency stop blocks every candidate without
+        // mutating any task, lease, journal or version.
+        if self.db.emergency_stop_state()?.active {
+            for task in tasks {
+                if task.status.is_terminal() {
+                    report.terminal_skipped += 1;
+                } else {
+                    report.blocked.push(blocked(&task, "emergency_stop_active"));
+                }
+            }
+            return Ok(report);
+        }
         for task in tasks {
             if task.status.is_terminal() {
                 report.terminal_skipped += 1;
+                continue;
+            }
+            // Halted tasks not selected by an owner release stay blocked
+            // without mutation until selected or individually controlled.
+            if let Some(label) = self
+                .db
+                .emergency_stop_task_gate(project_id, &task.task_id)?
+            {
+                report.blocked.push(blocked(&task, label));
                 continue;
             }
             // Fail closed: an uncertain effect blocks every non-terminal
@@ -1039,6 +1066,8 @@ pub(crate) fn evaluate_authority(
     refs: &TaskAuthorityRefs,
     now: i64,
 ) -> Result<Option<&'static str>, StorageError> {
+    let watermark = db.emergency_authority_watermark_gate()?;
+    let mut watermark_blocked = false;
     let grants = stores.broker.list_grants();
     let mut grant_approval_ids = Vec::new();
     for grant_id in &refs.grant_ids {
@@ -1063,6 +1092,11 @@ pub(crate) fn evaluate_authority(
             && now >= expires_at
         {
             return Ok(Some("grant_expired"));
+        }
+        if let Some(activated_at) = watermark
+            && grant.created_at <= activated_at
+        {
+            watermark_blocked = true;
         }
         if let Some(approval_id) = &grant.approval_id
             && !grant_approval_ids.contains(approval_id)
@@ -1095,6 +1129,11 @@ pub(crate) fn evaluate_authority(
                 if expired {
                     return Ok(Some("approval_expired"));
                 }
+                if let Some(activated_at) = watermark
+                    && approval.created_at <= activated_at
+                {
+                    watermark_blocked = true;
+                }
             }
             ApprovalStatus::Pending => {
                 if expired {
@@ -1119,6 +1158,9 @@ pub(crate) fn evaluate_authority(
             CredentialState::Locked => return Ok(Some("credential_locked")),
             CredentialState::Unavailable => return Ok(Some("credential_unavailable")),
         }
+    }
+    if watermark_blocked {
+        return Ok(Some("emergency_stop_authority"));
     }
     Ok(None)
 }

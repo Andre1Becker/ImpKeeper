@@ -319,6 +319,12 @@ impl<'pool, 'clock> Scope<'pool, 'clock> {
         if self.depth >= MAX_DEPTH {
             return Err(Rejection::Depth.into());
         }
+        // A durable emergency stop refuses admission before authority,
+        // deadline, admission debit or slot reservation and never blocks the
+        // parent through the authority-denial path.
+        if let Some(label) = db.emergency_start_block(fence.project_id(), fence.task_id())? {
+            return Err(DurableError::Storage(StorageError::Emergency(label)));
+        }
         // Fail closed on live WP02 authority before any parent budget is
         // debited, a slot is reserved or the worker is called.
         check_delegation_authority(db, authority, &fence, slot, assignment, clock)?;

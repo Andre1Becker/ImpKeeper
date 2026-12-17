@@ -1080,3 +1080,79 @@ fn triggers_scheduler_fixture_proves_explicit_activation_and_guards() {
     assert_eq!(out["event_canary_absent"], true);
     assert_eq!(out["canary_absent_from_storage"], true);
 }
+
+#[test]
+fn emergency_stop_fixture_proves_containment_restart_and_selective_release() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "emergency-stop"])
+        .output()
+        .expect("run emergency-stop fixture");
+    let canary = b"fixture-emergency-canary-wp05";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(out["activation_active"], true);
+    assert_eq!(out["activation_version"], 1);
+    assert_eq!(out["stop_epoch"], 1);
+    assert_eq!(out["all_interrupted"], true);
+    assert_eq!(out["uncertain_flag"], true);
+    assert_eq!(out["released_none"], true);
+    assert_eq!(out["halted_trigger_disabled"], true);
+    assert_eq!(out["halted_trigger_version"], 3);
+    assert_eq!(out["halted_triggers_len"], 1);
+    assert_eq!(out["uncertain_effects_len"], 1);
+    assert_eq!(out["grant_revoked"], true);
+    assert_eq!(out["history_after_activate"], 1);
+    assert_eq!(out["claim_active"], "emergency_stop_active");
+    assert_eq!(out["recovery_active_blocked"], true);
+    assert_eq!(out["tick_active"], "emergency_stop_active");
+    assert_eq!(out["resume_active"], "emergency_stop_active");
+    assert_eq!(out["retry_active"], "emergency_stop_active");
+    assert_eq!(out["delegation_active"], "emergency_stop_active");
+    assert_eq!(out["confirm_active"], "emergency_stop_active");
+    assert_eq!(out["recover_task_active"], "emergency_stop_active");
+    assert_eq!(out["unchanged_while_active"], true);
+    assert_eq!(out["reopen_active"], true);
+    assert_eq!(out["reopen_version"], 1);
+    assert_eq!(out["reopen_claim"], "emergency_stop_active");
+    assert_eq!(out["reopen_recovery_blocked"], true);
+    assert_eq!(out["reopen_tick"], "emergency_stop_active");
+    assert_eq!(out["reopen_unchanged"], true);
+    assert_eq!(out["stale_release"], "emergency_stop_version_conflict");
+    assert_eq!(out["actor_release"], "emergency_stop_actor");
+    assert_eq!(out["ineligible_release"], "emergency_stop_task_ineligible");
+    assert_eq!(
+        out["duplicate_release"],
+        "emergency_stop_selection_duplicate"
+    );
+    assert_eq!(out["released_stop_inactive"], true);
+    assert_eq!(out["released_version"], 2);
+    assert_eq!(out["task_a_released"], true);
+    assert_eq!(out["task_b_not_released"], true);
+    assert_eq!(out["history_len"], 2);
+    assert_eq!(out["selective_resume"], true);
+    assert_eq!(out["task_b_blocked"], true);
+    assert_eq!(out["tick_after_release"], 0);
+    assert_eq!(out["trigger_state_after_release"], "disabled");
+    assert_eq!(out["claim_a"], "task-a");
+    assert_eq!(out["claim_after_a"], Value::Null);
+    assert_eq!(out["retried_b_status"], "retrying");
+    assert_eq!(out["claim_b"], "task-b");
+    assert_eq!(out["claim_after_b"], Value::Null);
+    assert_eq!(out["second_release"], "emergency_stop_not_active");
+    assert_eq!(out["template_redacted"], true);
+    assert_eq!(out["canary_absent_from_storage"], true);
+    assert_eq!(out["receiver_dispatch_calls"], 0);
+    assert_eq!(out["receiver_read_back_calls"], 0);
+}

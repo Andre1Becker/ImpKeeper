@@ -95,6 +95,8 @@ pub enum StorageError {
     Loop(&'static str),
     #[error("trigger scheduling rule violation: {0}")]
     Trigger(&'static str),
+    #[error("emergency stop rule violation: {0}")]
+    Emergency(&'static str),
     #[error("version conflict for trigger {trigger_id}: expected {expected}, found {found}")]
     TriggerVersionConflict {
         trigger_id: String,

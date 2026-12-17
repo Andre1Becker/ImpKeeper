@@ -296,6 +296,7 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::emergency_stop::require_emergency_not_active(&tx)?;
         let now = clock.now_unix_seconds();
         let delegation_guard = if table_exists(&tx, "task_delegations")? {
             let root_only = if column_exists(&tx, "task_delegations", "parent_slot")? {
@@ -327,6 +328,25 @@ impl Database {
         } else {
             String::new()
         };
+        let emergency_guard = if table_exists(&tx, "emergency_stop_state")? {
+            "AND NOT EXISTS (
+                SELECT 1 FROM emergency_stop_halted_tasks
+                WHERE emergency_stop_halted_tasks.stop_epoch =
+                        (SELECT stop_epoch FROM emergency_stop_state WHERE id = 1)
+                  AND emergency_stop_halted_tasks.project_id = tasks.project_id
+                  AND emergency_stop_halted_tasks.task_id = tasks.task_id
+                  AND NOT EXISTS (
+                      SELECT 1 FROM emergency_stop_release_selections
+                      WHERE emergency_stop_release_selections.stop_epoch =
+                            emergency_stop_halted_tasks.stop_epoch
+                        AND emergency_stop_release_selections.project_id = tasks.project_id
+                        AND emergency_stop_release_selections.task_id = tasks.task_id
+                  )
+            )"
+            .to_string()
+        } else {
+            String::new()
+        };
         let query = format!(
             "SELECT task_id FROM tasks
              WHERE project_id = ?1
@@ -342,6 +362,7 @@ impl Database {
                )
                {delegation_guard}
                {conflict_guard}
+               {emergency_guard}
              ORDER BY rowid ASC LIMIT 1"
         );
         let candidate: Option<String> = tx
@@ -490,8 +511,10 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::emergency_stop::require_emergency_not_active(&tx)?;
         let now = clock.now_unix_seconds();
         let task = load_task(&tx, project_id, task_id)?;
+        crate::emergency_stop::require_task_emergency_clear(&tx, project_id, task_id)?;
         if !task.status.requires_lease() {
             return Err(invalid_transition(&task, "queued"));
         }
@@ -905,6 +928,7 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::emergency_stop::require_emergency_not_active(&tx)?;
         let task = load_task(&tx, project_id, task_id)?;
         check_version(&task, expected_version)?;
         if !matches!(
@@ -954,6 +978,7 @@ impl Database {
             now,
             redactor,
         )?;
+        crate::emergency_stop::release_task_halt_explicit(&tx, project_id, task_id)?;
         tx.commit()?;
         Ok(Task {
             status: TaskStatus::Queued,
@@ -980,6 +1005,7 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::emergency_stop::require_emergency_not_active(&tx)?;
         let task = load_task(&tx, project_id, task_id)?;
         check_version(&task, expected_version)?;
         if !matches!(
@@ -1009,6 +1035,7 @@ impl Database {
             now,
             redactor,
         )?;
+        crate::emergency_stop::release_task_halt_explicit(&tx, project_id, task_id)?;
         tx.commit()?;
         Ok(Task {
             status: TaskStatus::Queued,
@@ -1035,6 +1062,7 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::emergency_stop::require_emergency_not_active(&tx)?;
         let task = load_task(&tx, project_id, task_id)?;
         check_version(&task, expected_version)?;
         if !matches!(
@@ -1072,6 +1100,7 @@ impl Database {
             now,
             redactor,
         )?;
+        crate::emergency_stop::release_task_halt_explicit(&tx, project_id, task_id)?;
         tx.commit()?;
         Ok(Task {
             status: TaskStatus::Queued,
@@ -1098,6 +1127,7 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::emergency_stop::require_emergency_not_active(&tx)?;
         let task = load_task(&tx, project_id, task_id)?;
         check_version(&task, expected_version)?;
         if task.status.is_terminal()
@@ -1140,6 +1170,7 @@ impl Database {
             now,
             redactor,
         )?;
+        crate::emergency_stop::release_task_halt_explicit(&tx, project_id, task_id)?;
         tx.commit()?;
         Ok(Task {
             status: TaskStatus::Retrying,
@@ -1651,7 +1682,9 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::emergency_stop::require_emergency_not_active(&tx)?;
         let task = load_task(&tx, project_id, task_id)?;
+        crate::emergency_stop::require_task_emergency_clear(&tx, project_id, task_id)?;
         check_version(&task, expected_version)?;
         if task.status != TaskStatus::Waiting {
             return Err(invalid_transition(&task, "queued"));

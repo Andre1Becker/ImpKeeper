@@ -111,6 +111,12 @@ impl Orchestrator {
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<WriteConflict, OrchestratorError> {
+        if let Some(label) = self
+            .db
+            .emergency_start_block(request.project_id, request.task_id)?
+        {
+            return Err(OrchestratorError::Storage(StorageError::Emergency(label)));
+        }
         check_conflict_promotion_authority(&self.db, &request, clock)?;
         let draft = ConflictPromotionDraft {
             project_id: request.project_id,
@@ -202,6 +208,8 @@ impl Orchestrator {
                     Ok(())
                 }
                 ReadBack::NotApplied => {
+                    self.db
+                        .verify_dispatch_gate(&entry.project_id, &entry.task_id)?;
                     let payload_json = serde_json::to_string(&entry.payload)?;
                     match applier.dispatch(&entry.idem_key, &entry.effect_id, &payload_json) {
                         Ok(receipt) => {

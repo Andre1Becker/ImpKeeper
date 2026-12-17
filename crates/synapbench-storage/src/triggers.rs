@@ -899,6 +899,7 @@ fn create_triggered_task(
          VALUES (?1, ?2, 'queued', 0, 1, NULL, ?3)",
         params![task_id, def.project_id, now],
     )?;
+    crate::emergency_stop::register_task_if_active(tx, &def.project_id, task_id, "queued")?;
     tx.execute(
         "INSERT INTO task_attempts
             (attempt_id, project_id, task_id, attempt_number, mode,
@@ -1110,6 +1111,7 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::emergency_stop::require_emergency_not_active(&tx)?;
         let current = require_trigger(&tx, request.project_id, request.trigger_id)?;
         if current.version != request.expected_version {
             return Err(StorageError::TriggerVersionConflict {
@@ -1175,6 +1177,7 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::emergency_stop::require_emergency_not_active(&tx)?;
         let current = require_trigger(&tx, control.project_id, control.trigger_id)?;
         if current.version != control.expected_version {
             return Err(StorageError::TriggerVersionConflict {
@@ -1314,6 +1317,7 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::emergency_stop::require_emergency_not_active(&tx)?;
         let triggers = load_triggers_conn(&tx, project_id)?;
         let mut firings = Vec::new();
         for def in triggers {

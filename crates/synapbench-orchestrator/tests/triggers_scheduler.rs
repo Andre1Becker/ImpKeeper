@@ -1180,10 +1180,14 @@ fn validation_schema_upgrade_dry_run_and_canary_redaction_fail_closed() {
 
     let applied = legacy.migrate(&legacy_clock).expect("migrate");
     assert_eq!(
-        (applied.len(), applied[0].name.as_str()),
-        (1, "0011_triggers_scheduler")
+        (
+            applied.len(),
+            applied[0].name.as_str(),
+            applied[1].name.as_str()
+        ),
+        (2, "0011_triggers_scheduler", "0012_emergency_stop")
     );
-    assert_eq!(legacy.schema_version().expect("schema"), 11);
+    assert_eq!(legacy.schema_version().expect("schema"), 12);
     assert!(legacy.list_triggers(PROJECT).expect("triggers").is_empty());
     assert!(matches!(
         legacy.list_trigger_firings(PROJECT, "legacy").unwrap_err(),

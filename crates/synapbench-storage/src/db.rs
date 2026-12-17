@@ -258,6 +258,12 @@ impl Database {
              VALUES (?1, ?2, ?3, 0, 1, NULL, ?4)",
             params![task_id, project_id, TaskStatus::Queued.as_str(), now],
         )?;
+        crate::emergency_stop::register_task_if_active(
+            &tx,
+            project_id,
+            task_id,
+            TaskStatus::Queued.as_str(),
+        )?;
         tx.execute(
             "INSERT INTO task_attempts
                 (attempt_id, project_id, task_id, attempt_number, mode,
@@ -504,6 +510,7 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::emergency_stop::require_task_emergency_clear(&tx, project_id, task_id)?;
         let task = load_task(&tx, project_id, task_id)?;
         if let Some(existing) = load_journal(&tx, idem_key)? {
             if existing.project_id == project_id
@@ -563,10 +570,16 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::emergency_stop::require_emergency_not_active(&tx)?;
         let mut entry =
             load_journal(&tx, idem_key)?.ok_or_else(|| StorageError::JournalNotFound {
                 idem_key: idem_key.to_string(),
             })?;
+        crate::emergency_stop::require_task_emergency_clear(
+            &tx,
+            &entry.project_id,
+            &entry.task_id,
+        )?;
         if entry.state != JournalState::Prepared {
             tx.commit()?;
             return Ok(None);
@@ -604,10 +617,16 @@ impl Database {
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<JournalEntry, StorageError> {
+        crate::emergency_stop::require_emergency_not_active(&self.conn)?;
         if let Some(entry) = self.try_mark_dispatched(idem_key, clock, redactor)? {
             return Ok(entry);
         }
         let entry = self.get_journal(idem_key)?;
+        crate::emergency_stop::require_task_emergency_clear(
+            &self.conn,
+            &entry.project_id,
+            &entry.task_id,
+        )?;
         if entry.state == JournalState::Dispatched {
             Ok(entry)
         } else {
@@ -625,10 +644,10 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut entry =
-            load_journal(&tx, idem_key)?.ok_or_else(|| StorageError::JournalNotFound {
-                idem_key: idem_key.to_string(),
-            })?;
+        crate::emergency_stop::require_emergency_not_active(&tx)?;
+        let entry = load_journal(&tx, idem_key)?.ok_or_else(|| StorageError::JournalNotFound {
+            idem_key: idem_key.to_string(),
+        })?;
         if entry.state == JournalState::Confirmed {
             tx.commit()?;
             return Ok(entry);
@@ -636,40 +655,26 @@ impl Database {
         if entry.state != JournalState::Dispatched {
             return Err(invalid_transition(&entry, "confirmed"));
         }
-        let task = load_task(&tx, &entry.project_id, &entry.task_id)?;
-        let redacted_receipt = redactor.redact(receipt)?;
-        let receipt_json = serde_json::to_string(&redacted_receipt)?;
-        let now = clock.now_unix_seconds();
-        tx.execute(
-            "UPDATE journal
-             SET state = 'confirmed', receipt_json = ?1, updated_at = ?2
-             WHERE idem_key = ?3",
-            params![receipt_json, now, idem_key],
-        )?;
-        crate::conflicts::resolve_promotion_tx(
-            &tx,
-            &entry.project_id,
-            &entry.task_id,
-            &entry.idem_key,
-            &entry.effect_id,
-            &entry.payload,
-            now,
-        )?;
-        insert_event_tx(
-            &tx,
-            &entry.project_id,
-            &entry.task_id,
-            EventType::EffectConfirmed,
-            json!({"idem_key": idem_key, "effect_id": entry.effect_id}),
-            task.version,
-            now,
-            redactor,
-        )?;
+        let confirmed = confirm_effect_tx(&tx, &entry, receipt, clock, redactor)?;
         tx.commit()?;
-        entry.state = JournalState::Confirmed;
-        entry.receipt = Some(redacted_receipt);
-        entry.updated_at = now;
-        Ok(entry)
+        Ok(confirmed)
+    }
+
+    /// Guard one external retry dispatch behind an immediate transaction so a
+    /// concurrent emergency-stop activation cannot commit between the gate
+    /// check and the external call.
+    pub fn verify_dispatch_gate(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<(), StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::emergency_stop::require_emergency_not_active(&tx)?;
+        crate::emergency_stop::require_task_emergency_clear(&tx, project_id, task_id)?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn reject_effect(
@@ -682,6 +687,7 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::emergency_stop::require_emergency_not_active(&tx)?;
         let mut entry =
             load_journal(&tx, idem_key)?.ok_or_else(|| StorageError::JournalNotFound {
                 idem_key: idem_key.to_string(),
@@ -697,6 +703,11 @@ impl Database {
             return Err(invalid_transition(&entry, "rejected"));
         }
         let task = load_task(&tx, &entry.project_id, &entry.task_id)?;
+        crate::emergency_stop::require_task_emergency_clear(
+            &tx,
+            &entry.project_id,
+            &entry.task_id,
+        )?;
         let now = clock.now_unix_seconds();
         tx.execute(
             "UPDATE journal SET state = 'rejected', updated_at = ?1 WHERE idem_key = ?2",
@@ -730,6 +741,7 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::emergency_stop::require_emergency_not_active(&tx)?;
         let mut entry =
             load_journal(&tx, idem_key)?.ok_or_else(|| StorageError::JournalNotFound {
                 idem_key: idem_key.to_string(),
@@ -742,6 +754,11 @@ impl Database {
             return Err(invalid_transition(&entry, "uncertain"));
         }
         let task = load_task(&tx, &entry.project_id, &entry.task_id)?;
+        crate::emergency_stop::require_task_emergency_clear(
+            &tx,
+            &entry.project_id,
+            &entry.task_id,
+        )?;
         let new_version = task.version + 1;
         let now = clock.now_unix_seconds();
         tx.execute(
@@ -804,6 +821,7 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::emergency_stop::require_emergency_not_active(&tx)?;
         let current =
             load_journal(&tx, &entry.idem_key)?.ok_or_else(|| StorageError::JournalNotFound {
                 idem_key: entry.idem_key.clone(),
@@ -816,6 +834,11 @@ impl Database {
             return Err(invalid_transition(&current, "reconciled"));
         }
         let task = load_task(&tx, &current.project_id, &current.task_id)?;
+        crate::emergency_stop::require_task_emergency_clear(
+            &tx,
+            &current.project_id,
+            &current.task_id,
+        )?;
         let redacted_receipt = redactor.redact(receipt)?;
         let receipt_json = serde_json::to_string(&redacted_receipt)?;
         let now = clock.now_unix_seconds();
@@ -865,7 +888,9 @@ impl Database {
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<Vec<RecoveryOutcome>, StorageError> {
+        crate::emergency_stop::require_emergency_not_active(&self.conn)?;
         let _task = load_task(&self.conn, project_id, task_id)?;
+        crate::emergency_stop::require_task_emergency_clear(&self.conn, project_id, task_id)?;
         let entries = {
             let mut stmt = self.conn.prepare(
                 "SELECT idem_key, task_id, project_id, effect_id, state,
@@ -892,14 +917,38 @@ impl Database {
                     }
                     ReadBack::NotApplied => {
                         let payload_json = serde_json::to_string(&entry.payload)?;
-                        match receiver.dispatch(&entry.idem_key, &entry.effect_id, &payload_json) {
+                        // Hold one immediate write transaction across the gate
+                        // check, external dispatch and confirmation so a
+                        // concurrent activation cannot slip between them.
+                        let tx = self
+                            .conn
+                            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                        crate::emergency_stop::require_emergency_not_active(&tx)?;
+                        crate::emergency_stop::require_task_emergency_clear(
+                            &tx, project_id, task_id,
+                        )?;
+                        let current = load_journal(&tx, &entry.idem_key)?.ok_or_else(|| {
+                            StorageError::JournalNotFound {
+                                idem_key: entry.idem_key.clone(),
+                            }
+                        })?;
+                        if current.state != JournalState::Dispatched {
+                            return Err(invalid_transition(&current, "dispatched"));
+                        }
+                        match receiver.dispatch(
+                            &current.idem_key,
+                            &current.effect_id,
+                            &payload_json,
+                        ) {
                             Ok(receipt) => {
-                                self.confirm_effect(&entry.idem_key, &receipt, clock, redactor)?;
+                                confirm_effect_tx(&tx, &current, &receipt, clock, redactor)?;
+                                tx.commit()?;
                                 outcomes.push(RecoveryOutcome::RetriedConfirmed {
                                     idem_key: entry.idem_key.clone(),
                                 });
                             }
                             Err(_) => {
+                                drop(tx);
                                 self.mark_effect_uncertain(
                                     &entry.idem_key,
                                     "dispatch_retry_failed",
@@ -951,6 +1000,50 @@ impl Database {
         }
         Ok(outcomes)
     }
+}
+
+fn confirm_effect_tx(
+    tx: &rusqlite::Transaction<'_>,
+    entry: &JournalEntry,
+    receipt: &Value,
+    clock: &dyn Clock,
+    redactor: &dyn PayloadRedactor,
+) -> Result<JournalEntry, StorageError> {
+    let task = load_task(tx, &entry.project_id, &entry.task_id)?;
+    crate::emergency_stop::require_task_emergency_clear(tx, &entry.project_id, &entry.task_id)?;
+    let redacted_receipt = redactor.redact(receipt)?;
+    let receipt_json = serde_json::to_string(&redacted_receipt)?;
+    let now = clock.now_unix_seconds();
+    tx.execute(
+        "UPDATE journal
+         SET state = 'confirmed', receipt_json = ?1, updated_at = ?2
+         WHERE idem_key = ?3",
+        params![receipt_json, now, entry.idem_key],
+    )?;
+    crate::conflicts::resolve_promotion_tx(
+        tx,
+        &entry.project_id,
+        &entry.task_id,
+        &entry.idem_key,
+        &entry.effect_id,
+        &entry.payload,
+        now,
+    )?;
+    insert_event_tx(
+        tx,
+        &entry.project_id,
+        &entry.task_id,
+        EventType::EffectConfirmed,
+        json!({"idem_key": entry.idem_key, "effect_id": entry.effect_id}),
+        task.version,
+        now,
+        redactor,
+    )?;
+    let mut confirmed = entry.clone();
+    confirmed.state = JournalState::Confirmed;
+    confirmed.receipt = Some(redacted_receipt);
+    confirmed.updated_at = now;
+    Ok(confirmed)
 }
 
 fn invalid_transition(entry: &JournalEntry, to: &str) -> StorageError {
