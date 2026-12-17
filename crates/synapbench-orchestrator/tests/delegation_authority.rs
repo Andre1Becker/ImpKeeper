@@ -201,6 +201,24 @@ struct DispatchResult {
     dispatched: usize,
 }
 
+fn snapshot(
+    db: &Database,
+) -> (
+    synapbench_storage::Task,
+    usize,
+    Option<synapbench_storage::CheckpointVersion>,
+    Option<synapbench_storage::TaskLease>,
+) {
+    let task = db.get_task(PROJECT, TASK).unwrap();
+    let events = match db.replay(PROJECT, TASK, None).unwrap() {
+        synapbench_storage::ReplayOutcome::Events(page) => page.events.len(),
+        synapbench_storage::ReplayOutcome::ResyncRequired { .. } => panic!("unexpected resync"),
+    };
+    let checkpoint = db.latest_checkpoint_version(PROJECT, TASK).unwrap();
+    let lease = db.get_lease(PROJECT, TASK).unwrap();
+    (task, events, checkpoint, lease)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn dispatch_on(
     scope: &Scope<'_, '_>,
@@ -211,6 +229,7 @@ fn dispatch_on(
     assignment: &Assignment,
     authority: &DelegationAuthority<'_>,
 ) -> DispatchResult {
+    let before = snapshot(db);
     let dispatched = Cell::new(0);
     let outcome = scope.run_durable(
         db,
@@ -227,6 +246,13 @@ fn dispatch_on(
         },
         |_, _, receipt| receipt.reference == "fixture-receipt",
     );
+    if matches!(outcome, Err(DurableError::Authority(_))) {
+        assert_eq!(
+            snapshot(db),
+            before,
+            "denied dispatch must not change task, events, checkpoint or lease"
+        );
+    }
     DispatchResult {
         outcome,
         dispatched: dispatched.get(),
@@ -304,10 +330,9 @@ fn clear_live_authority_dispatches_and_leaves_read_only_state_untouched() {
         &assignment,
     );
     let approval_id = submit(&fixture.approvals, &scope, None, true, true);
-    fixture
-        .broker
-        .store_grant(grant("grant-clear", None))
-        .unwrap();
+    let mut clear_grant = grant("grant-clear", None);
+    clear_grant.one_time = true;
+    fixture.broker.store_grant(clear_grant).unwrap();
     let authority = authority(
         fixture.approvals.as_ref(),
         &fixture.broker,
@@ -333,12 +358,20 @@ fn clear_live_authority_dispatches_and_leaves_read_only_state_untouched() {
         .unwrap()
         .unwrap();
     assert_eq!(row.state, DelegationState::Verified);
-    // Read-only revalidation: a one-time approval stays approved and the
-    // credential probe never locks or mutates the vault.
+    // Read-only revalidation: one-time approval and grant stay unconsumed and
+    // the credential probe never locks or mutates the vault.
     assert!(matches!(
         fixture.approvals.get(&approval_id).unwrap().status,
         ApprovalStatus::Approved { .. }
     ));
+    let stored_grant = fixture
+        .broker
+        .list_grants()
+        .into_iter()
+        .find(|grant| grant.id == "grant-clear")
+        .unwrap();
+    assert!(stored_grant.one_time);
+    assert!(!stored_grant.consumed);
     assert_eq!(
         fixture.broker.credential_state(PROJECT, CREDENTIAL),
         CredentialState::Available
