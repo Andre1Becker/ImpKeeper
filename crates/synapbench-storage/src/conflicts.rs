@@ -135,7 +135,13 @@ pub fn conflict_promotion_idem_key(
     candidate: &str,
 ) -> String {
     format!(
-        "conflict-promotion:{project_id}:{task_id}:a{attempt}:{write_target}:{base_revision}:{candidate}"
+        "conflict-promotion:{}:{}:a{}:{}:{}:{}",
+        key_part(project_id),
+        key_part(task_id),
+        attempt,
+        key_part(write_target),
+        key_part(base_revision),
+        key_part(candidate)
     )
 }
 
@@ -146,7 +152,17 @@ pub fn conflict_promotion_effect_id(
     base_revision: &str,
     candidate: &str,
 ) -> String {
-    format!("conflict_promotion:a{attempt}:{write_target}:{base_revision}:{candidate}")
+    format!(
+        "conflict_promotion:a{}:{}:{}:{}",
+        attempt,
+        key_part(write_target),
+        key_part(base_revision),
+        key_part(candidate)
+    )
+}
+
+fn key_part(value: &str) -> String {
+    format!("{}={value}", value.len())
 }
 
 /// Read-only guard used by claim/finish SQL paths; false before schema 9.
@@ -196,12 +212,20 @@ pub(crate) fn pending_promotion_only(
         .collect::<Result<Vec<_>, _>>()?;
     let mut promotion = false;
     for (idem_key, effect_id, row_project, row_task, payload_json) in rows {
-        let payload: Value = serde_json::from_str(&payload_json)?;
+        let Ok(payload) = serde_json::from_str::<Value>(&payload_json) else {
+            return Ok(false);
+        };
         if is_promotion_payload(&payload) {
-            match promotion_fields(&row_project, &row_task, &idem_key, &effect_id, &payload) {
-                Ok(_) => promotion = true,
-                Err(_) => return Ok(false),
+            let Ok(Some(fields)) =
+                promotion_fields(&row_project, &row_task, &idem_key, &effect_id, &payload)
+            else {
+                return Ok(false);
+            };
+            if candidate_for_promotion(conn, &row_project, &row_task, &fields, &payload)?.is_none()
+            {
+                return Ok(false);
             }
+            promotion = true;
         } else {
             return Ok(false);
         }
@@ -249,6 +273,9 @@ fn promotion_fields<'a>(
     let base_revision = payload_str(payload, "base_revision")?;
     let candidate = payload_str(payload, "candidate")?;
     let actor = payload_str(payload, "actor")?;
+    validate_path_value(write_target, 160, "conflict_target")?;
+    validate_token_value(base_revision, "conflict_base_revision")?;
+    validate_token_value(candidate, "conflict_candidate")?;
     validate_token_value(actor, "conflict_actor")?;
     if conflict_promotion_idem_key(
         project_id,
@@ -284,15 +311,10 @@ pub(crate) fn resolve_promotion_tx(
     let Some(fields) = promotion_fields(project_id, task_id, idem_key, effect_id, payload)? else {
         return Ok(());
     };
-    let candidate = load_candidate(tx, project_id, task_id, fields.candidate)?
-        .filter(|candidate| {
-            candidate.attempt == fields.attempt
-                && candidate.write_target == fields.write_target
-                && candidate.base_revision == fields.base_revision
-                && candidate.verified
-                && candidate.merge_ready
-        })
-        .ok_or(StorageError::Conflict("conflict_candidate_missing"))?;
+    let Some(candidate) = candidate_for_promotion(tx, project_id, task_id, &fields, payload)?
+    else {
+        return Err(StorageError::Conflict("conflict_candidate_missing"));
+    };
     let changed = tx.execute(
         "UPDATE write_conflicts
          SET state = 'resolved', resolved_at = ?1, resolved_by = ?2, promoted_candidate = ?3
@@ -333,6 +355,33 @@ pub(crate) fn resolve_promotion_tx(
         }
         _ => Err(StorageError::Conflict("conflict_closed")),
     }
+}
+
+fn candidate_for_promotion(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+    fields: &PromotionFields<'_>,
+    payload: &Value,
+) -> Result<Option<WriteCandidate>, StorageError> {
+    let candidate = load_candidate(conn, project_id, task_id, fields.candidate)?;
+    Ok(candidate.filter(|candidate| {
+        candidate.attempt == fields.attempt
+            && candidate.write_target == fields.write_target
+            && candidate.base_revision == fields.base_revision
+            && candidate.verified
+            && candidate.merge_ready
+            && payload.get("writer_id").and_then(Value::as_str)
+                == Some(candidate.writer_id.as_str())
+            && payload.get("intended_scope").and_then(Value::as_str)
+                == Some(candidate.intended_scope.as_str())
+            && payload.get("artifact_reference").and_then(Value::as_str)
+                == Some(candidate.artifact_reference.as_str())
+            && payload.get("integrity").and_then(Value::as_str)
+                == Some(candidate.integrity.as_str())
+            && payload.get("evidence_id").and_then(Value::as_u64)
+                == Some(u64::from(candidate.evidence_id.get()))
+    }))
 }
 
 fn payload_str<'a>(payload: &'a Value, field: &str) -> Result<&'a str, StorageError> {
@@ -672,6 +721,17 @@ impl Database {
             {
                 return Err(StorageError::JournalConflict { idem_key });
             }
+            if candidate_for_promotion(
+                &tx,
+                draft.project_id,
+                draft.task_id,
+                &existing_fields,
+                &existing.payload,
+            )?
+            .is_none()
+            {
+                return Err(StorageError::JournalConflict { idem_key });
+            }
             return match existing.state {
                 JournalState::Prepared | JournalState::Dispatched => {
                     tx.commit()?;
@@ -745,19 +805,8 @@ impl Database {
             "evidence_id": candidate.evidence_id.get(),
         });
         let redacted = redactor.redact(&payload)?;
-        for field in [
-            "kind",
-            "project_id",
-            "task_id",
-            "attempt",
-            "write_target",
-            "base_revision",
-            "candidate",
-            "actor",
-        ] {
-            if redacted.get(field) != payload.get(field) {
-                return Err(StorageError::Conflict("conflict_redaction"));
-            }
+        if redacted != payload {
+            return Err(StorageError::Conflict("conflict_redaction"));
         }
         let payload_json = serde_json::to_string(&redacted)?;
         let now = clock.now_unix_seconds();
@@ -848,25 +897,34 @@ impl Database {
         }
         let pending: bool = {
             let mut stmt = tx.prepare(
-                "SELECT payload_json FROM journal
+                "SELECT idem_key, effect_id, project_id, task_id, payload_json FROM journal
                  WHERE project_id = ?1 AND task_id = ?2
                    AND state IN ('prepared', 'dispatched', 'uncertain')",
             )?;
             let rows = stmt
                 .query_map(params![request.project_id, request.task_id], |row| {
-                    row.get::<_, String>(0)
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
             let mut found = false;
-            for payload_json in rows {
-                let payload: Value = serde_json::from_str(&payload_json)?;
-                if is_promotion_payload(&payload)
-                    && payload.get("attempt").and_then(Value::as_u64)
-                        == Some(u64::from(request.attempt))
-                    && payload.get("write_target").and_then(Value::as_str)
-                        == Some(request.write_target)
-                    && payload.get("base_revision").and_then(Value::as_str)
-                        == Some(request.base_revision)
+            for (row_idem, row_effect, row_project, row_task, payload_json) in rows {
+                let Ok(payload) = serde_json::from_str::<Value>(&payload_json) else {
+                    continue;
+                };
+                let Ok(Some(fields)) =
+                    promotion_fields(&row_project, &row_task, &row_idem, &row_effect, &payload)
+                else {
+                    continue;
+                };
+                if fields.attempt == request.attempt
+                    && fields.write_target == request.write_target
+                    && fields.base_revision == request.base_revision
                 {
                     found = true;
                     break;

@@ -1593,19 +1593,74 @@ fn forged_promotion_journal_payload_is_rejected() {
             &Redactor::empty(),
         )
         .unwrap();
-    let draft = ConflictPromotionDraft {
-        project_id: PROJECT,
-        task_id: TASK,
-        expected_task_version: fixture.db.get_task(PROJECT, TASK).unwrap().version,
-        attempt: 1,
-        write_target: TARGET,
-        base_revision: BASE,
-        candidate: "alpha",
-        actor: "owner",
-    };
     let error = fixture
         .db
-        .begin_conflict_promotion(draft, fixture.clock.as_ref(), &Redactor::empty())
+        .begin_conflict_promotion(
+            ConflictPromotionDraft {
+                project_id: PROJECT,
+                task_id: TASK,
+                expected_task_version: fixture.db.get_task(PROJECT, TASK).unwrap().version,
+                attempt: 1,
+                write_target: TARGET,
+                base_revision: BASE,
+                candidate: "alpha",
+                actor: "owner",
+            },
+            fixture.clock.as_ref(),
+            &Redactor::empty(),
+        )
+        .unwrap_err();
+    assert!(matches!(error, StorageError::JournalConflict { .. }));
+
+    // Matching keys and identity fields still fail when host-held candidate
+    // metadata in the journal payload differs from the registered candidate.
+    let beta_payload = json!({
+        "kind": "conflict_promotion",
+        "project_id": PROJECT,
+        "task_id": TASK,
+        "attempt": 1,
+        "write_target": TARGET,
+        "base_revision": BASE,
+        "candidate": "beta",
+        "actor": "owner",
+        "writer_id": "writer-a",
+        "intended_scope": TARGET,
+        "artifact_reference": "src/evil.rs",
+        "integrity": "sha256-abc",
+        "evidence_id": EVIDENCE,
+    });
+    let beta_idem = conflict_promotion_idem_key(PROJECT, TASK, 1, TARGET, BASE, "beta");
+    let beta_effect = conflict_promotion_effect_id(1, TARGET, BASE, "beta");
+    fixture
+        .db
+        .prepare_effect(
+            &synapbench_storage::NewEffect {
+                project_id: PROJECT,
+                task_id: TASK,
+                idem_key: &beta_idem,
+                effect_id: &beta_effect,
+                payload: &beta_payload,
+            },
+            fixture.clock.as_ref(),
+            &Redactor::empty(),
+        )
+        .unwrap();
+    let error = fixture
+        .db
+        .begin_conflict_promotion(
+            ConflictPromotionDraft {
+                project_id: PROJECT,
+                task_id: TASK,
+                expected_task_version: fixture.db.get_task(PROJECT, TASK).unwrap().version,
+                attempt: 1,
+                write_target: TARGET,
+                base_revision: BASE,
+                candidate: "beta",
+                actor: "owner",
+            },
+            fixture.clock.as_ref(),
+            &Redactor::empty(),
+        )
         .unwrap_err();
     assert!(matches!(error, StorageError::JournalConflict { .. }));
 }
@@ -1697,6 +1752,16 @@ fn promotion_redaction_must_not_change_identity_fields() {
         fixture.db.get_journal(&idem),
         Err(StorageError::JournalNotFound { .. })
     ));
+}
+
+#[test]
+fn promotion_keys_are_unambiguous() {
+    let first = conflict_promotion_idem_key(PROJECT, TASK, 1, TARGET, "base:a", "b:c");
+    let second = conflict_promotion_idem_key(PROJECT, TASK, 1, TARGET, "base", "a:b:c");
+    assert_ne!(first, second);
+    let first_effect = conflict_promotion_effect_id(1, TARGET, "base:a", "b:c");
+    let second_effect = conflict_promotion_effect_id(1, TARGET, "base", "a:b:c");
+    assert_ne!(first_effect, second_effect);
 }
 
 #[test]
