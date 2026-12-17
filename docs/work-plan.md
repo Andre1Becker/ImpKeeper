@@ -129,6 +129,14 @@ Package placement: WP16 (Round 14 Q218, planned; no brief or budget yet). These 
 - Mobile companion (Q218/Q219): Verify the shared token source yields identical semantic roles and values for web and React Native, generated API/event types match the contract version, and the shared replay-cursor fixtures (no gaps, no duplicates, tampered/cross-project fail closed) pass on both clients; verify the drift check fails on a deliberate mismatch.
 - Mobile companion (Q220): With UnifiedPush enabled, verify default notifications fire only for approvals, clarification questions, task completion/failure and emergency-stop changes; verify category, quiet-hours and per-project controls are honoured, payloads contain no task content, secrets or approval parameters, and a deep link resolves only after authenticated fetch.
 
+### Mobile companion acceptance checks (Round 15, planned — not results)
+
+- Mobile companion (Q221/Q222): Register a platform passkey on Android; verify every assertion requires user verification, a paired device session and the action context, and that a synced credential alone on another device cannot act. Verify passkey operations work on the canonical HTTPS origin and a second hostname is rejected or redirected; document and test hostname change requiring re-pairing.
+- Mobile companion (Q223): Verify the emergency-stop control stops execution after hold plus confirmation sheet with no fresh reauthentication; a single tap does not stop; releasing emergency stop requires owner confirmation and a fresh passkey assertion and fails closed without it.
+- Mobile companion (Q224): Verify the app lock is on by default on a supported device, can be opted out, gates cached content, never counts as server reauthentication and stores no secret material.
+- Mobile companion (Q225): Verify a WP16 brief approved by the owner exists before any implementation; verify the first slice is fixture-backed only and explicitly blocks implementation until the WP02 passkey amendment and versioned product API/event-stream contract exist.
+- Mobile companion (Q226): Re-run the study check (`check-mobile-study.cjs`) and confirm the three lettered layouts still render at 1280 px and 390 px with no external requests; record the owner's letter choice separately and keep study tokens out of the shell token gate.
+
 ## Delivery sequence
 
 ## Telemetry measurement requirements

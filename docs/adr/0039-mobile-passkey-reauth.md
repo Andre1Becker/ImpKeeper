@@ -20,3 +20,8 @@ The WP02 remote contract requires fresh reauthentication within 120 seconds for 
 - Whether the credential must be device-bound/non-synced or may be a synced passkey bound only through the per-device session, the user-verification requirement, challenge lifecycle and attestation policy are security-contract details still to be agreed with WP02.
 - iOS passkey integration remains unbuilt until iOS support is authorized; the chosen design must not claim iOS verification.
 - Failed and successful assertion checks are audited as metadata only; no secret or authentication material enters model context, events or logs.
+
+## Amendments
+
+- Round 15 Q221: platform-synced passkeys are allowed provided user verification is required on every assertion and the assertion stays bound to the enrolled per-device session and action; the credential is not required to be hardware-bound to one phone. The device session and enrollment gates remain the binding authority.
+- Round 15 Q222: each server installation has one canonical HTTPS origin used for pairing, the passkey relying-party ID and all API calls; other access hostnames redirect to it or do not support passkey operations, and changing the origin requires re-pairing and re-registering passkeys.
