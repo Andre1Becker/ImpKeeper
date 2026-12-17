@@ -114,3 +114,6 @@ A central view of pending decisions across tasks. Opening or reading a request d
 
 **Workspace preset**:
 A saved arrangement of the same interface views (for example Focus, Workbench or Control Center). A preset changes layout, not permissions or behavior.
+
+**Mobile companion**:
+A pure-client phone app that observes and controls tasks through the authenticated API. It holds no execution runtime, task authority, provider credentials or secret material.

@@ -39,3 +39,4 @@
 | [0035](0035-wp12-shell-stack-and-editor-validation.md) | Validate the shared UI stack and choose CodeMirror 6 for editor and diff views |
 | [0036](0036-wp05-competing-write-conflicts.md) | Persist competing-write conflict records and require explicit candidate promotion |
 | [0037](0037-wp05-loop-detection.md) | Detect repeated step outcomes durably and enforce bounded loop stops |
+| [0038](0038-mobile-companion-react-native.md) | Build the mobile companion as a separate React Native/Expo client |
