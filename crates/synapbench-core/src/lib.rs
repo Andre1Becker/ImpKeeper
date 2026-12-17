@@ -18,7 +18,7 @@ pub const EVENT_SCHEMA_VERSION: u32 = 1;
 pub const DB_SCHEMA_VERSION: u32 = 6;
 /// Version of the WP05 orchestrator lifecycle, queue, lease, checkpoint,
 /// steering, delegation join and recovery contract.
-pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 5;
+pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 6;
 /// Version of the external REST/JSON API contract.
 pub const API_SCHEMA_VERSION: u32 = 1;
 /// Version prefix for signed replay cursors.

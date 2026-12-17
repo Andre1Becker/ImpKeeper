@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use synapbench_core::clock::Clock;
 
 use crate::StorageError;
-use crate::db::{Database, load_task};
+use crate::db::{Database, Task, load_task};
 use crate::orchestrator::{ClaimedTask, LeaseProof, load_lease_tx};
 
 #[derive(Debug, Clone, Copy)]
@@ -415,11 +415,11 @@ fn validate_slot(slot: &str) -> Result<(), StorageError> {
     Ok(())
 }
 
-fn require_fence(
+pub(crate) fn require_fence(
     conn: &Connection,
     fence: DelegationFence<'_>,
     now: i64,
-) -> Result<(), StorageError> {
+) -> Result<Task, StorageError> {
     let task = load_task(conn, fence.project_id, fence.task_id)?;
     if task.version != fence.task_version {
         return Err(StorageError::VersionConflict {
@@ -456,7 +456,7 @@ fn require_fence(
     if !open {
         return Err(StorageError::DelegationFence);
     }
-    Ok(())
+    Ok(task)
 }
 
 fn read_slot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SlotRow> {

@@ -1383,7 +1383,35 @@ impl Database {
         if task.status.is_terminal() {
             return Err(invalid_transition(&task, "blocked"));
         }
+        Self::commit_block(tx, task, reason, clock.now_unix_seconds(), redactor)
+    }
+
+    /// Check the dispatch owner's fence inside the write transaction.
+    pub fn block_delegation_parent(
+        &mut self,
+        fence: crate::DelegationFence<'_>,
+        reason: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Task, StorageError> {
+        validate_label("block_reason", reason)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = clock.now_unix_seconds();
+        let task = crate::delegation::require_fence(&tx, fence, now)?;
+        Self::commit_block(tx, task, reason, now, redactor)
+    }
+
+    fn commit_block(
+        tx: rusqlite::Transaction<'_>,
+        task: Task,
+        reason: &str,
+        now: i64,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Task, StorageError> {
+        let project_id = &task.project_id;
+        let task_id = &task.task_id;
         let new_version = task.version + 1;
         tx.execute(
             "DELETE FROM task_leases WHERE task_id = ?1",

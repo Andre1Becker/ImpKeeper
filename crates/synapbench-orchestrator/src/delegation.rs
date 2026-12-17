@@ -241,6 +241,24 @@ impl<'pool, 'clock> Scope<'pool, 'clock> {
         )
     }
 
+    /// Host entry point: report an authority denial only after blocking the current parent.
+    pub fn dispatch_durable(
+        &self,
+        db: &mut Database,
+        request: DurableAssignment<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn synapbench_core::redaction::PayloadRedactor,
+        worker: impl FnOnce(AssignmentId, &Assignment, &Worker<'_, '_, 'clock>) -> Claim,
+        verify: impl Fn(AssignmentId, &Assignment, &Receipt) -> bool,
+    ) -> Result<Resolution, DurableError> {
+        let fence = request.fence;
+        let result = self.run_durable(db, request, clock, worker, verify);
+        if let Err(DurableError::Authority(reason)) = &result {
+            db.block_delegation_parent(fence, reason, clock, redactor)?;
+        }
+        result
+    }
+
     /// Run a root fixture under a durable parent fence; nested fixture dispatch is not exposed.
     pub fn run_durable(
         &self,

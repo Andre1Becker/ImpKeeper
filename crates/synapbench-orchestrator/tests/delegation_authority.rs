@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use synapbench_core::clock::{Clock, FixedClock};
 use synapbench_core::ids::DeterministicRandom;
-use synapbench_core::redaction::Redactor;
+use synapbench_core::redaction::{PayloadRedactor, RedactionError, Redactor};
 use synapbench_orchestrator::delegation::{
     Assignment, AssignmentId, Budget, Claim, DELEGATION_OPERATION, DELEGATION_TOOL,
     DelegationAuthority, DelegationPool, DurableAssignment, DurableError, Receipt, Resolution,
@@ -869,4 +869,228 @@ fn grant_referenced_approval_need_not_match_delegation_scope() {
         fixture.broker.credential_state(PROJECT, CREDENTIAL),
         CredentialState::Available
     );
+}
+struct FailEvent;
+impl PayloadRedactor for FailEvent {
+    fn redact(&self, _: &serde_json::Value) -> Result<serde_json::Value, RedactionError> {
+        Err(RedactionError::Failed)
+    }
+}
+
+fn denied_host(
+    fx: &mut Fixture,
+    scope: &Scope<'_, '_>,
+    required: bool,
+    redactor: &dyn PayloadRedactor,
+) -> DurableError {
+    let mut child = assignment();
+    child.required = required;
+    scope
+        .dispatch_durable(
+            &mut fx.db,
+            DurableAssignment {
+                fence: DelegationFence::from_claim(&fx.claim).unwrap(),
+                slot: "host-denied",
+                assignment: &child,
+                authority: &DelegationAuthority {
+                    stores: None,
+                    refs: TaskAuthorityRefs {
+                        approval_ids: vec!["missing".into()],
+                        ..Default::default()
+                    },
+                },
+            },
+            fx.clock.as_ref(),
+            redactor,
+            |_, _, _| panic!("denied worker"),
+            |_, _, _| panic!("denied verifier"),
+        )
+        .unwrap_err()
+}
+
+#[test]
+fn host_denial_blocks_once_and_survives_reopen() {
+    for required in [true, false] {
+        let mut fx = setup();
+        let pool = DelegationPool::new(&Instant::now);
+        let scope = pool
+            .root(Budget {
+                seconds: 30,
+                ..budget()
+            })
+            .unwrap();
+        let before = snapshot(&fx.db);
+        let redactor = Redactor::empty();
+        assert!(matches!(
+            denied_host(&mut fx, &scope, required, &redactor),
+            DurableError::Authority("authority_missing")
+        ));
+        fx.db = Database::open_migrated(
+            fx._dir.path().join("db.sqlite"),
+            fx.clock.as_ref(),
+            &mut DeterministicRandom::new(4),
+        )
+        .unwrap();
+        let after = snapshot(&fx.db);
+        assert_eq!(after.0.status.as_str(), "blocked");
+        assert_eq!(after.0.wait_reason.as_deref(), Some("authority_missing"));
+        assert_eq!(after.0.version, before.0.version + 1);
+        assert!(after.0.next_eligible_at.is_none());
+        assert_eq!(after.1, before.1 + 1);
+        assert_eq!(after.2, before.2);
+        assert!(after.3.is_none());
+        let synapbench_storage::ReplayOutcome::Events(page) =
+            fx.db.replay(PROJECT, TASK, None).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            page.events.last().unwrap().payload,
+            serde_json::json!({"from":before.0.status.as_str(),"to":"blocked","reason":"authority_missing"})
+        );
+        assert!(
+            fx.db
+                .get_delegation(PROJECT, TASK, "host-denied")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            fx.db
+                .claim_next_task(PROJECT, "other", 10, fx.clock.as_ref(), &redactor)
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            denied_host(&mut fx, &scope, required, &redactor),
+            DurableError::Storage(synapbench_storage::StorageError::VersionConflict { .. })
+        ));
+        assert_eq!(snapshot(&fx.db), after);
+    }
+}
+
+#[test]
+fn host_denial_rolls_back_event_failure_and_rejects_expired_lease() {
+    let mut fx = setup();
+    let pool = DelegationPool::new(&Instant::now);
+    let scope = pool
+        .root(Budget {
+            seconds: 30,
+            ..budget()
+        })
+        .unwrap();
+    let before = snapshot(&fx.db);
+    assert!(matches!(
+        denied_host(&mut fx, &scope, true, &FailEvent),
+        DurableError::Storage(synapbench_storage::StorageError::Redaction(
+            RedactionError::Failed
+        ))
+    ));
+    assert_eq!(snapshot(&fx.db), before);
+    fx.clock.advance(10);
+    assert!(matches!(
+        denied_host(&mut fx, &scope, true, &Redactor::empty()),
+        DurableError::Storage(synapbench_storage::StorageError::LeaseExpired { .. })
+    ));
+    assert_eq!(snapshot(&fx.db), before);
+}
+
+#[test]
+fn host_reuses_full_allowance_after_denial_on_another_parent() {
+    let mut fx = setup();
+    let pool = DelegationPool::new(&Instant::now);
+    let scope = pool
+        .root(Budget {
+            seconds: 30,
+            ..budget()
+        })
+        .unwrap();
+    let redactor = Redactor::empty();
+    assert!(matches!(
+        denied_host(&mut fx, &scope, true, &redactor),
+        DurableError::Authority(_)
+    ));
+    let mut other = setup();
+    let before = snapshot(&other.db);
+    let child = assignment();
+    let authority = DelegationAuthority {
+        stores: None,
+        refs: Default::default(),
+    };
+    let request = || DurableAssignment {
+        fence: DelegationFence::from_claim(&other.claim).unwrap(),
+        slot: "allowed",
+        assignment: &child,
+        authority: &authority,
+    };
+    let result = scope.dispatch_durable(
+        &mut other.db,
+        request(),
+        other.clock.as_ref(),
+        &redactor,
+        |id, _, worker| success(id, worker),
+        |_, _, receipt| receipt.reference == "fixture-receipt",
+    );
+    assert!(matches!(result, Ok(Resolution::Verified(_))));
+    assert!(matches!(
+        scope.dispatch_durable(
+            &mut other.db,
+            request(),
+            other.clock.as_ref(),
+            &redactor,
+            |_, _, _| panic!(),
+            |_, _, _| panic!()
+        ),
+        Err(DurableError::Admission(_))
+    ));
+    assert_eq!(snapshot(&other.db), before);
+}
+#[test]
+fn host_denial_interrupts_outstanding_work_and_fences_late_settlement() {
+    let mut fx = setup();
+    let pool = DelegationPool::new(&Instant::now);
+    let scope = pool
+        .root(Budget {
+            seconds: 30,
+            ..budget()
+        })
+        .unwrap();
+    let clock = fx.clock.clone();
+    fx.db
+        .start_delegation(
+            DelegationFence::from_claim(&fx.claim).unwrap(),
+            "running",
+            true,
+            clock.as_ref(),
+        )
+        .unwrap();
+    assert!(
+        fx.db
+            .list_interrupted_delegations(PROJECT, clock.as_ref())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        denied_host(&mut fx, &scope, true, &Redactor::empty()),
+        DurableError::Authority("authority_missing")
+    ));
+    let blocked = snapshot(&fx.db);
+    let original = DelegationFence::from_claim(&fx.claim).unwrap();
+    assert!(matches!(
+        fx.db.settle_delegation(
+            original,
+            "running",
+            DelegationState::Verified,
+            clock.as_ref()
+        ),
+        Err(synapbench_storage::StorageError::VersionConflict { .. })
+    ));
+    let slots = fx
+        .db
+        .list_delegations(PROJECT, TASK, clock.as_ref())
+        .unwrap();
+    assert_eq!(slots.len(), 1);
+    assert_eq!(slots[0].slot, "running");
+    assert_eq!(slots[0].state, DelegationState::Started);
+    assert!(slots[0].interrupted);
+    assert_eq!(snapshot(&fx.db), blocked);
 }

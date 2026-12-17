@@ -35,7 +35,7 @@ fn queue_and_lease_fixture_claims_fifo_and_fences_stale_workers() {
     assert_eq!(out["expired"], "lease_expired");
     assert_eq!(out["lease_not_found"], "lease_not_found");
     assert_eq!(out["lease_epoch_after_heartbeat"], 1);
-    assert_eq!(out["contract_version"], 5);
+    assert_eq!(out["contract_version"], 6);
 }
 
 #[test]
@@ -552,7 +552,7 @@ fn delegation_reconciliation_fixture_lists_and_settles_interrupted_slots_explici
     assert_eq!(out["replacement_epoch"], 2);
     assert_eq!(out["replay_error"], "delegation_conflict");
     assert_eq!(out["new_slot_started"], true);
-    assert_eq!(out["contract_version"], 5);
+    assert_eq!(out["contract_version"], 6);
 }
 
 #[test]
@@ -610,7 +610,7 @@ fn delegation_join_fixture_blocks_required_and_isolates_optional_slots() {
     assert_eq!(optional["reconciled_state"], "optional_failed");
     assert_eq!(optional["reconcile_changed_task"], false);
     assert_eq!(optional["final_status"], "completed");
-    assert_eq!(out["contract_version"], 5);
+    assert_eq!(out["contract_version"], 6);
 }
 
 #[test]
@@ -644,13 +644,16 @@ fn delegation_authority_fixture_blocks_denied_dispatch_without_slot_or_budget() 
             "missing {expected}"
         );
     }
+    assert_eq!(out["host"]["status"], "blocked");
+    assert_eq!(out["host"]["reason"], "authority_missing");
+    assert_eq!(out["host"]["leased"], false);
     assert_eq!(out["clear"]["label"], "verified");
     assert_eq!(out["clear"]["dispatched"], 1);
     assert_eq!(out["clear"]["slot_state"], "verified");
     assert_eq!(out["slots"], serde_json::json!(["clear-slot"]));
     assert_eq!(out["approval_status"], "approved");
     assert_eq!(out["credential_state"], "available");
-    assert_eq!(out["contract_version"], 5);
+    assert_eq!(out["contract_version"], 6);
 }
 
 #[test]
@@ -759,5 +762,5 @@ fn delegation_worker_limits_fixture_enforces_meter_budget_and_deadline() {
         out["nested"]["spent"],
         serde_json::json!({"tokens": 6, "micros_eur": 0})
     );
-    assert_eq!(out["contract_version"], 5);
+    assert_eq!(out["contract_version"], 6);
 }

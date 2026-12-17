@@ -2502,6 +2502,35 @@ fn delegation_authority() -> Result<Value, Box<dyn std::error::Error>> {
         "dispatched": locked_dispatched,
         "slot_created": locked_slot_created,
     }));
+
+    let approval_status = approvals
+        .get(&clear_scope_id)
+        .map(|approval| approval_status_label(&approval.status));
+
+    // The host applies a denial even after the only admission allowance was spent.
+    let missing = DelegationAuthority {
+        stores: None,
+        refs: TaskAuthorityRefs {
+            approval_ids: vec!["approval-missing".into()],
+            ..Default::default()
+        },
+    };
+    let outcome = scope.dispatch_durable(
+        orch.database_mut(),
+        DurableAssignment {
+            fence,
+            slot: "host-denied",
+            assignment: &assignment,
+            authority: &missing,
+        },
+        clock_ref,
+        &redactor,
+        |_, _, _| panic!("denied host dispatch"),
+        |_, _, _| panic!("denied verification"),
+    );
+    if !matches!(outcome, Err(DurableError::Authority("authority_missing"))) {
+        return Err("expected host denial".into());
+    }
     let slots: Vec<String> = orch
         .list_delegations(PROJECT, "task-1", clock_ref)?
         .into_iter()
@@ -2511,11 +2540,10 @@ fn delegation_authority() -> Result<Value, Box<dyn std::error::Error>> {
         .database()
         .get_delegation(PROJECT, "task-1", "clear-slot")?
         .map(|row| row.state.as_str().to_string());
-    let approval_status = approvals
-        .get(&clear_scope_id)
-        .map(|approval| approval_status_label(&approval.status));
-
+    let parent = orch.database().get_task(PROJECT, "task-1")?;
     Ok(json!({
+        "host": {"status": parent.status.as_str(), "reason": parent.wait_reason,
+                 "leased": orch.database().get_lease(PROJECT, "task-1")?.is_some()},
         "denied": denied,
         "clear": {
             "label": clear_label,
