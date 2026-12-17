@@ -141,7 +141,7 @@ The original gates describe **full package completion**. The proposed MVP uses o
 | D | Validate WP08 project isolation before the WP09 local management slice. Integrate WP10 trace and WP13 live task view with the selected WP12 shell. Run the MVP demonstration before expanding provider and feature coverage. | WP08 isolated retrieval → WP09 extensions. Finish WP10 instrumentation across WP03–09. Benchmark WP11 routing after WP03, WP06, WP07 and WP10. |
 | E | No self-optimization or release packaging required for the demonstration. | WP14 after WP08–11: prove regression detection and rollback. WP15 after all other packages: independent security and architecture reviews, end-to-end scenarios, install, upgrade, restore and release documentation. |
 
-**UI track:** the owner approved the [WP12 concept brief and budget](packages/WP12-interface.md). Compare the [three interactive mockups](../prototypes/wp12/index.html) and obtain a user choice before implementing the shell. Build against WP01 contracts. Integrate WP13 incrementally as APIs stabilize; finish only after WP04–10 and WP12. Verify desktop and web reconnect, accessibility, controls and all management views before release.
+**UI track:** the owner [selected Workbench](packages/WP12-interface.md#owner-decision-2026-12-17) as the default. Keep Focus and Control Center as optional presets. Obtain separate shell scope and budget approval before implementation. Build against WP01 contracts. Integrate WP13 incrementally as APIs stabilize; finish only after WP04–10 and WP12. Verify desktop and web reconnect, accessibility, controls and all management views before release.
 
 ## Decisions to resolve
 

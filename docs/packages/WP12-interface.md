@@ -1,12 +1,12 @@
 # WP12 — Interface concepts and shared shell
 
-- Status: in progress — concept scope and budget approved; awaiting owner layout choice.
+- Status: in progress — Workbench selected as the default; shell scope and budget pending.
 - Dependencies: WP00 accepted for concepts; WP01 contracts for the shell. The [work plan](../work-plan.md#delivery-sequence) allows design alongside WP05.
 - Reviewer: project owner for scope and visual choice; independent accessibility and authorization review before shell acceptance.
 
 ## Objective and non-goals
 
-Compare three ways to work on the same task before choosing a default. [Round 9, Q165](../round-9-decisions.md) names the concepts. Focus keeps the conversation central and reveals details on demand. Workbench puts the file diff beside the conversation at the cost of reading width. Control Center makes dependencies and blockers visible at the cost of more competing information. Workbench is a preliminary preference, not the selection.
+Compare three ways to work on the same task before choosing a default. [Round 9, Q165](../round-9-decisions.md) names the concepts. Focus keeps the conversation central and reveals details on demand. Workbench puts the file diff beside the conversation at the cost of reading width. Control Center makes dependencies and blockers visible at the cost of more competing information. The owner selected Workbench after the comparison.
 
 This slice ends with a comparison and owner decision. No product shell, live integrations, real approvals, remote terminal, telemetry or WP13 implementation.
 
@@ -52,4 +52,10 @@ Run `node prototypes/wp12/check.cjs` with Playwright resolvable by Node (`NODE_P
 
 Local results: 18 scenario/layout/theme combinations passed. Lowest sampled contrast: 5.52:1 light, 6.86:1 dark. `cargo test --locked -p synapbench-core --test docs_links` passed (1 test); `node --check` passed for both scripts. Implementation and review window approximately 8 minutes (13:26–13:34 CET), €0 external spend, token count unavailable.
 
-Neither status-region checks nor contrast samples prove WCAG conformance. Manual screen-reader testing, native browser zoom, Linux WebKit, desktop parity, production controls and remote CI remain unverified. No shell decision has been made.
+Neither status-region checks nor contrast samples prove WCAG conformance. Manual screen-reader testing, native browser zoom, Linux WebKit, desktop parity, production controls and remote CI remain unverified.
+
+### Owner decision, 2026-12-17
+
+The owner selected **Workbench** as the default from the [interactive concepts](../../prototypes/wp12/index.html) at `03fd432`. Keep project navigation on the left, conversation in the center and the inspector on the right so a proposed diff stays visible alongside its request. Focus and Control Center remain optional presets over the same views under [ADR 0008](../adr/0008-workspace-presets.md). Layout changes must not change permissions.
+
+This resolves the visual choice only. Agree on the WP01-backed shell scope, budget and acceptance tests separately before implementation.
