@@ -43,3 +43,4 @@
 | [0039](0039-mobile-passkey-reauth.md) | Use platform passkeys for mobile critical-action reauthentication |
 | [0040](0040-wp05-triggers-scheduler.md) | Persist explicit triggers and evaluate due schedules deterministically |
 | [0041](0041-wp05-emergency-stop.md) | Persist a global emergency stop with selective owner release |
+| [0042](0042-wp05-session-handover.md) | Persist versioned session rotation and provider-change handover |

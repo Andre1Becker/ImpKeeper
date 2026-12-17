@@ -73,6 +73,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0012_emergency_stop",
         sql: include_str!("../../../migrations/0012_emergency_stop.sql"),
     },
+    Migration {
+        version: 13,
+        name: "0013_session_handover",
+        sql: include_str!("../../../migrations/0013_session_handover.sql"),
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -86,6 +91,38 @@ pub fn latest_version() -> i64 {
 }
 
 pub fn apply(
+    conn: &mut Connection,
+    clock: &dyn Clock,
+) -> Result<Vec<AppliedMigration>, StorageError> {
+    // Schema-13 rebuilds `task_attempts` while `task_delegations` references
+    // its `(task_id, attempt_number)` key. SQLite requires foreign-key
+    // enforcement to be off outside the migration transaction for that
+    // rebuild; integrity is re-validated before returning.
+    let foreign_keys: i64 = conn.query_row("PRAGMA foreign_keys", [], |row| row.get(0))?;
+    if foreign_keys != 0 {
+        conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    }
+    let result = apply_pending(conn, clock);
+    if foreign_keys != 0 {
+        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    }
+    let applied = result?;
+    if foreign_keys != 0 {
+        let violation = {
+            let mut stmt = conn.prepare("PRAGMA foreign_key_check")?;
+            let mut rows = stmt.query([])?;
+            rows.next()?.is_some()
+        };
+        if violation {
+            return Err(StorageError::InvalidInput(
+                "migration_foreign_key_violation".into(),
+            ));
+        }
+    }
+    Ok(applied)
+}
+
+fn apply_pending(
     conn: &mut Connection,
     clock: &dyn Clock,
 ) -> Result<Vec<AppliedMigration>, StorageError> {

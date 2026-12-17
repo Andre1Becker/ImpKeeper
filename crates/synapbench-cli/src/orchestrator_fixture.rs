@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use clap::ValueEnum;
 use serde_json::{Value, json};
 use synapbench_core::ORCHESTRATOR_CONTRACT_VERSION;
+use synapbench_core::SESSION_HANDOVER_CONTRACT_VERSION;
 use synapbench_core::clock::{Clock, FixedClock};
 use synapbench_core::event::{EventType, NewEvent};
 use synapbench_core::ids::DeterministicRandom;
@@ -25,11 +26,14 @@ use synapbench_orchestrator::delegation::{
     Usage, Worker, delegation_approval_scope,
 };
 use synapbench_orchestrator::{
-    AuthorityStores, CheckpointDraft, EmergencyTaskRef, FinishRequest, LinkedCheckpointRequest,
-    MissedPolicy, Orchestrator, OrchestratorError, RecoveryAuthority, SteerUpdate, StepKind,
-    StepOutcomeInput, StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation, TriggerControl,
-    TriggerDraft, TriggerKind,
+    AuthorityStores, CheckpointDraft, ContextEntryDraft, ContextSnapshotDraft, EmergencyTaskRef,
+    FinishRequest, HandoverDraft, LinkedCheckpointRequest, MissedPolicy, Orchestrator,
+    OrchestratorError, RecoveryAuthority, SteerUpdate, StepKind, StepOutcomeInput,
+    StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation, TriggerControl, TriggerDraft,
+    TriggerKind, protected_context_floor,
 };
+use synapbench_providers::capability::{CapabilityRegistry, ModelCapabilities, ModelDescriptor};
+use synapbench_providers::contract::ProviderKind;
 use synapbench_security::approvals::{ApprovalScope, ApprovalStatus, ApprovalStore};
 use synapbench_security::audit::AuditLog;
 use synapbench_security::broker::{Broker, CredentialState, Grant, TargetRule};
@@ -66,6 +70,7 @@ pub enum Scenario {
     LoopDetection,
     TriggersScheduler,
     EmergencyStop,
+    SessionHandover,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -240,6 +245,7 @@ pub fn run(
         Scenario::LoopDetection => loop_detection(),
         Scenario::TriggersScheduler => triggers_scheduler(),
         Scenario::EmergencyStop => emergency_stop(),
+        Scenario::SessionHandover => session_handover(),
     }
 }
 
@@ -5253,6 +5259,784 @@ fn emergency_stop() -> Result<Value, Box<dyn std::error::Error>> {
     out.insert(
         "receiver_read_back_calls".into(),
         json!(receiver.read_back.get()),
+    );
+    Ok(Value::Object(out))
+}
+
+#[derive(Default)]
+struct HandoverFixtureReceiver {
+    dispatch: Cell<usize>,
+    read_back: Cell<usize>,
+}
+
+impl EffectReceiver for HandoverFixtureReceiver {
+    fn dispatch(
+        &mut self,
+        _idem_key: &str,
+        _effect_id: &str,
+        _payload_json: &str,
+    ) -> Result<Value, ReceiverError> {
+        self.dispatch.set(self.dispatch.get() + 1);
+        Ok(json!({"ok": true}))
+    }
+
+    fn read_back(&self, _idem_key: &str) -> ReadBack {
+        self.read_back.set(self.read_back.get() + 1);
+        ReadBack::Applied {
+            receipt: json!({"ok": true}),
+        }
+    }
+}
+
+fn fixture_handover_draft<'a>(
+    task_id: &'a str,
+    expected_task_version: u32,
+    checkpoint_version: u32,
+    context_version: u32,
+    capacity: Option<u64>,
+) -> HandoverDraft<'a> {
+    HandoverDraft {
+        project_id: PROJECT,
+        task_id,
+        expected_task_version,
+        kind: "provider_change",
+        source_provider: "openai",
+        source_model: "source-model",
+        target_provider: "anthropic",
+        target_model: "target-model",
+        source_session: "host-session-a",
+        target_session: "host-session-b",
+        checkpoint_version,
+        context_version,
+        target_context_tokens: capacity,
+        actor: "owner",
+        note: "rotate provider",
+    }
+}
+
+fn session_handover() -> Result<Value, Box<dyn std::error::Error>> {
+    const TASK: &str = "task-handover";
+    const REVOKED_TASK: &str = "task-revoked";
+    const CANARY: &str = "fixture-handover-canary-wp05";
+
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("orchestrator.sqlite");
+    let clock = FixedClock::new(NOW);
+    let redactor = Redactor::empty();
+    let canary_redactor = Redactor::new([CANARY])?;
+    let security = security_environment(dir.path())?;
+    security
+        .broker
+        .store_grant(fixture_grant("grant-live", Some(TASK), "cred-active", None))?;
+    security.broker.store_grant(fixture_grant(
+        "grant-revoked",
+        Some(REVOKED_TASK),
+        "cred-active",
+        None,
+    ))?;
+    let pending_id = submit_pending(&security.approvals, TASK, None)?;
+    let pending_scope = security
+        .approvals
+        .get(&pending_id)
+        .ok_or("pending approval missing")?
+        .scope;
+
+    // WP03 catalog fixture supplies the trusted target-model capacities.
+    let catalog_path = dir.path().join("catalog.sqlite");
+    let clock_dyn: Arc<dyn Clock> = Arc::new(SharedClock(security.clock.clone()));
+    let registry = CapabilityRegistry::open(&catalog_path, clock_dyn)?;
+    let source_caps = ModelCapabilities {
+        context_tokens: Some(8_192),
+        ..ModelCapabilities::fixture_for(ProviderKind::OpenAi)
+    };
+    let target_caps = ModelCapabilities {
+        context_tokens: Some(8_192),
+        ..ModelCapabilities::fixture_for(ProviderKind::Anthropic)
+    };
+    let tiny_caps = ModelCapabilities {
+        context_tokens: Some(8),
+        ..ModelCapabilities::fixture_for(ProviderKind::Anthropic)
+    };
+    registry.apply_refresh(
+        ProviderKind::OpenAi,
+        "acct-1",
+        "fixture",
+        Ok(vec![ModelDescriptor {
+            provider: ProviderKind::OpenAi,
+            account_id: "acct-1".into(),
+            model_id: "source-model".into(),
+            model_version: "v1".into(),
+            capabilities: source_caps,
+        }]),
+    )?;
+    registry.apply_refresh(
+        ProviderKind::Anthropic,
+        "acct-1",
+        "fixture",
+        Ok(vec![
+            ModelDescriptor {
+                provider: ProviderKind::Anthropic,
+                account_id: "acct-1".into(),
+                model_id: "target-model".into(),
+                model_version: "v1".into(),
+                capabilities: target_caps,
+            },
+            ModelDescriptor {
+                provider: ProviderKind::Anthropic,
+                account_id: "acct-1".into(),
+                model_id: "tiny-model".into(),
+                model_version: "v1".into(),
+                capabilities: tiny_caps,
+            },
+        ]),
+    )?;
+    let source_capacity = registry
+        .latest_model(ProviderKind::OpenAi, "acct-1", "source-model", "v1")?
+        .and_then(|model| model.capabilities.context_tokens)
+        .ok_or("source catalog capacity missing")?;
+    let target_capacity = registry
+        .latest_model(ProviderKind::Anthropic, "acct-1", "target-model", "v1")?
+        .and_then(|model| model.capabilities.context_tokens);
+    let tiny_capacity = registry
+        .latest_model(ProviderKind::Anthropic, "acct-1", "tiny-model", "v1")?
+        .and_then(|model| model.capabilities.context_tokens);
+    let _ = source_capacity;
+
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let schema_version = orch.database().schema_version()?;
+    orch.database_mut()
+        .create_task(PROJECT, TASK, &clock, &redactor)?;
+    let claim = orch
+        .claim_next(PROJECT, "worker-1", 30, &clock, &redactor)?
+        .ok_or("claim missing")?;
+    let fence = DelegationFence::from_claim(&claim)?;
+    orch.database_mut()
+        .start_delegation(fence, "slot-1", true, &clock)?;
+    orch.database_mut().settle_verified_delegation(
+        fence,
+        "slot-1",
+        &[NonZeroU32::new(41).ok_or("receipt")?],
+        &clock,
+    )?;
+    let linked_draft = CheckpointDraft::minimal(1, "handover goal", "continue");
+    let _first_checkpoint = orch.checkpoint_with_evidence(
+        LinkedCheckpointRequest {
+            project_id: PROJECT,
+            task_id: TASK,
+            expected_task_version: claim.task.version,
+            draft: &linked_draft,
+            slots: &["slot-1"],
+        },
+        &clock,
+        &redactor,
+    )?;
+    orch.database_mut().prepare_effect(
+        &NewEffect {
+            project_id: PROJECT,
+            task_id: TASK,
+            idem_key: "idem-conf",
+            effect_id: "effect-conf",
+            payload: &json!({"step": "confirmed"}),
+        },
+        &clock,
+        &redactor,
+    )?;
+    orch.database_mut()
+        .try_mark_dispatched("idem-conf", &clock, &redactor)?;
+    orch.database_mut()
+        .confirm_effect("idem-conf", &json!({"ok": true}), &clock, &redactor)?;
+    orch.database_mut().prepare_effect(
+        &NewEffect {
+            project_id: PROJECT,
+            task_id: TASK,
+            idem_key: "idem-unc",
+            effect_id: "effect-unc",
+            payload: &json!({"step": "uncertain"}),
+        },
+        &clock,
+        &redactor,
+    )?;
+    orch.database_mut()
+        .try_mark_dispatched("idem-unc", &clock, &redactor)?;
+
+    let entries = [
+        ContextEntryDraft {
+            kind: "goal",
+            content: &format!("canonical goal canary {CANARY}"),
+        },
+        ContextEntryDraft {
+            kind: "progress",
+            content: "verified checkpoint retained",
+        },
+    ];
+    let loss_note = format!("provider-native reasoning summary omitted {CANARY}");
+    let loss_notes = [loss_note.as_str()];
+    let snapshot = orch.record_context_snapshot(
+        ContextSnapshotDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            entries: &entries,
+            loss_notes: &loss_notes,
+        },
+        &clock,
+        &canary_redactor,
+    )?;
+    let paused_version = orch.database().get_task(PROJECT, TASK)?.version;
+    orch.pause(
+        PROJECT,
+        TASK,
+        paused_version,
+        &CheckpointDraft::minimal(2, "paused for handover", "continue on target"),
+        &clock,
+        &redactor,
+    )?;
+    let task_before = orch.database().get_task(PROJECT, TASK)?;
+    let checkpoints_before = orch.database().list_checkpoint_history(PROJECT, TASK)?;
+    let attempts_before = orch.database().list_attempts(PROJECT, TASK)?;
+    let linked_before = orch
+        .read_checkpoint_with_evidence(PROJECT, TASK, 1)?
+        .ok_or("linked checkpoint missing")?;
+    let receipts_before = orch.list_delegation_receipts(PROJECT, TASK, "slot-1")?;
+    let delegations_before = format!("{:?}", orch.list_delegations(PROJECT, TASK, &clock)?);
+    let journal_conf_before = format!("{:?}", orch.database().get_journal("idem-conf")?);
+    let journal_unc_before = format!("{:?}", orch.database().get_journal("idem-unc")?);
+    let events_before = match orch.database().replay(PROJECT, TASK, None)? {
+        ReplayOutcome::Events(page) => page.events.len(),
+        ReplayOutcome::ResyncRequired { .. } => return Err("unexpected resync".into()),
+    };
+    let snapshot_state = |orch: &Orchestrator| -> Result<String, Box<dyn std::error::Error>> {
+        Ok(format!(
+            "{}|{:?}|{}|{:?}|{}|{:?}|{:?}|{:?}",
+            serde_json::to_string(&orch.database().get_task(PROJECT, TASK)?)?,
+            orch.database().list_attempts(PROJECT, TASK)?,
+            serde_json::to_string(&orch.database().list_checkpoint_history(PROJECT, TASK)?)?,
+            orch.list_handovers(PROJECT, TASK)?,
+            match orch.database().replay(PROJECT, TASK, None)? {
+                ReplayOutcome::Events(page) => page.events.len(),
+                ReplayOutcome::ResyncRequired { .. } => 0,
+            },
+            orch.database().get_journal("idem-conf")?,
+            orch.database().get_journal("idem-unc")?,
+            orch.list_delegations(PROJECT, TASK, &clock)?
+        ))
+    };
+    let before_rejections = snapshot_state(&orch)?;
+
+    let checkpoint_version = checkpoints_before
+        .last()
+        .ok_or("checkpoint missing")?
+        .version;
+    let context_version = snapshot.version;
+    let version = task_before.version;
+    let mut rejections = serde_json::Map::new();
+    let mut stale = fixture_handover_draft(
+        TASK,
+        version.saturating_sub(1),
+        checkpoint_version,
+        context_version,
+        target_capacity,
+    );
+    stale.actor = "bad actor!";
+    rejections.insert(
+        "stale_version".into(),
+        json!(error_label(orch.handover_task(stale, &clock, &redactor))),
+    );
+    let mut actor = fixture_handover_draft(
+        TASK,
+        version,
+        checkpoint_version,
+        context_version,
+        target_capacity,
+    );
+    actor.actor = "bad actor!";
+    actor.kind = "bogus";
+    rejections.insert(
+        "bad_actor".into(),
+        json!(error_label(orch.handover_task(actor, &clock, &redactor))),
+    );
+    let mut kind = fixture_handover_draft(
+        TASK,
+        version,
+        checkpoint_version,
+        context_version,
+        target_capacity,
+    );
+    kind.kind = "bogus";
+    rejections.insert(
+        "bad_kind".into(),
+        json!(error_label(orch.handover_task(kind, &clock, &redactor))),
+    );
+    let mut route = fixture_handover_draft(
+        TASK,
+        version,
+        checkpoint_version,
+        context_version,
+        target_capacity,
+    );
+    route.target_provider = "bad route";
+    rejections.insert(
+        "bad_route".into(),
+        json!(error_label(orch.handover_task(route, &clock, &redactor))),
+    );
+    let mut session = fixture_handover_draft(
+        TASK,
+        version,
+        checkpoint_version,
+        context_version,
+        target_capacity,
+    );
+    session.target_session = "bad session";
+    rejections.insert(
+        "bad_session".into(),
+        json!(error_label(orch.handover_task(session, &clock, &redactor))),
+    );
+    let mut unchanged = fixture_handover_draft(
+        TASK,
+        version,
+        checkpoint_version,
+        context_version,
+        target_capacity,
+    );
+    unchanged.target_provider = "openai";
+    unchanged.target_model = "source-model";
+    rejections.insert(
+        "unchanged_route".into(),
+        json!(error_label(
+            orch.handover_task(unchanged, &clock, &redactor)
+        )),
+    );
+    let missing_checkpoint =
+        fixture_handover_draft(TASK, version, 99, context_version, target_capacity);
+    rejections.insert(
+        "missing_checkpoint".into(),
+        json!(error_label(orch.handover_task(
+            missing_checkpoint,
+            &clock,
+            &redactor
+        ))),
+    );
+    let missing_context =
+        fixture_handover_draft(TASK, version, checkpoint_version, 99, target_capacity);
+    rejections.insert(
+        "missing_context".into(),
+        json!(error_label(orch.handover_task(
+            missing_context,
+            &clock,
+            &redactor
+        ))),
+    );
+    let mut cross_project = fixture_handover_draft(
+        TASK,
+        version,
+        checkpoint_version,
+        context_version,
+        target_capacity,
+    );
+    cross_project.project_id = "project-b";
+    rejections.insert(
+        "cross_project".into(),
+        json!(error_label(orch.handover_task(
+            cross_project,
+            &clock,
+            &redactor
+        ))),
+    );
+    let too_small = fixture_handover_draft(
+        TASK,
+        version,
+        checkpoint_version,
+        context_version,
+        tiny_capacity,
+    );
+    rejections.insert(
+        "context_too_small".into(),
+        json!(error_label(
+            orch.handover_task(too_small, &clock, &redactor)
+        )),
+    );
+    let mut bad_note = fixture_handover_draft(
+        TASK,
+        version,
+        checkpoint_version,
+        context_version,
+        target_capacity,
+    );
+    bad_note.note = "bad\nnote";
+    rejections.insert(
+        "bad_note".into(),
+        json!(error_label(orch.handover_task(bad_note, &clock, &redactor))),
+    );
+    let rejections_left_no_effect = snapshot_state(&orch)? == before_rejections;
+
+    let handover_note = format!("handover rotate with canary {CANARY}");
+    let mut draft = fixture_handover_draft(
+        TASK,
+        version,
+        checkpoint_version,
+        context_version,
+        target_capacity,
+    );
+    draft.note = &handover_note;
+    let outcome = orch.handover_task(draft, &clock, &canary_redactor)?;
+    let attempts_after = orch.database().list_attempts(PROJECT, TASK)?;
+    let listed = orch.list_handovers(PROJECT, TASK)?;
+    let context_after = orch
+        .context_snapshot(PROJECT, TASK, context_version)?
+        .ok_or("context readback missing")?;
+    let prior_evidence_preserved = checkpoints_before
+        == orch.database().list_checkpoint_history(PROJECT, TASK)?
+        && linked_before
+            == orch
+                .read_checkpoint_with_evidence(PROJECT, TASK, 1)?
+                .ok_or("linked checkpoint missing")?
+        && receipts_before == orch.list_delegation_receipts(PROJECT, TASK, "slot-1")?
+        && delegations_before == format!("{:?}", orch.list_delegations(PROJECT, TASK, &clock)?)
+        && journal_conf_before == format!("{:?}", orch.database().get_journal("idem-conf")?)
+        && journal_unc_before == format!("{:?}", orch.database().get_journal("idem-unc")?);
+    let pending_preserved = approval_status_label(
+        &security
+            .approvals
+            .get(&pending_id)
+            .ok_or("pending approval missing")?
+            .status,
+    ) == "pending";
+    let events = match orch.database().replay(PROJECT, TASK, None)? {
+        ReplayOutcome::Events(page) => page.events,
+        ReplayOutcome::ResyncRequired { .. } => return Err("unexpected resync".into()),
+    };
+    let handover_event = events
+        .iter()
+        .find(|event| event.event_type == EventType::TaskHandoverRecorded)
+        .ok_or("handover event missing")?;
+    let combined = format!(
+        "{}|{}|{}|{}",
+        serde_json::to_string(&listed)?,
+        serde_json::to_string(&context_after)?,
+        serde_json::to_string(&handover_event.payload)?,
+        serde_json::to_string(&outcome.attempt.settings)?
+    );
+    let provider_native_fields_absent = [
+        "provider_session_id",
+        "session_id",
+        "cache_key",
+        "reasoning_handle",
+        "hidden_reasoning",
+    ]
+    .iter()
+    .all(|field| !combined.contains(field));
+
+    drop(orch);
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let reopen_handovers = orch.list_handovers(PROJECT, TASK)?;
+    let reopen_context = orch
+        .context_snapshot(PROJECT, TASK, context_version)?
+        .ok_or("context missing after reopen")?;
+    let reopen_attempts = orch.database().list_attempts(PROJECT, TASK)?;
+    let durable_after_reopen = reopen_handovers == listed
+        && reopen_context == snapshot
+        && context_after == snapshot
+        && reopen_attempts.len() == 2
+        && reopen_attempts[0].ended_at.is_some()
+        && reopen_attempts[1].handover_seq == Some(1)
+        && orch.database().get_task(PROJECT, TASK)?.status == TaskStatus::Queued;
+
+    let mut checks = HashMap::new();
+    checks.insert(TASK.to_string(), TaskRevalidation::all_clear());
+    let mut refs = HashMap::new();
+    refs.insert(
+        TASK.to_string(),
+        TaskAuthorityRefs {
+            approval_ids: vec![pending_id.clone()],
+            grant_ids: vec!["grant-live".to_string()],
+            credential_id: Some("cred-active".to_string()),
+        },
+    );
+    let mut receiver = HandoverFixtureReceiver::default();
+    let authority = RecoveryAuthority {
+        stores: AuthorityStores {
+            approvals: security.approvals.as_ref(),
+            broker: &security.broker,
+        },
+        refs: &refs,
+    };
+    let blocked_recovery = orch.recover(
+        PROJECT,
+        &mut receiver,
+        &checks,
+        Some(&authority),
+        &clock,
+        &redactor,
+    )?;
+    let pending_blocks_recovery = blocked_recovery.resumed.is_empty()
+        && blocked_recovery
+            .blocked
+            .iter()
+            .any(|entry| entry.task_id == TASK && entry.reason == "approval_pending");
+    let pending_recovery_receiver_zero =
+        receiver.dispatch.get() == 0 && receiver.read_back.get() == 0;
+    security
+        .approvals
+        .approve(&pending_id, &pending_scope, "owner", None)?;
+    let blocked_version = orch.database().get_task(PROJECT, TASK)?.version;
+    orch.resume(PROJECT, TASK, blocked_version, &clock, &redactor)?;
+    let clear_recovery = orch.recover(
+        PROJECT,
+        &mut receiver,
+        &checks,
+        Some(&authority),
+        &clock,
+        &redactor,
+    )?;
+    let recovery_resumed = clear_recovery.resumed.len() == 1
+        && clear_recovery.resumed[0].task_id == TASK
+        && clear_recovery.resumed[0].reason == "queued";
+    let approval_after = approval_status_label(
+        &security
+            .approvals
+            .get(&pending_id)
+            .ok_or("approval missing")?
+            .status,
+    );
+    let confirmed_not_repeated =
+        orch.database().get_journal("idem-conf")?.state.as_str() == "confirmed";
+    let claimed = orch.claim_next(PROJECT, "worker-2", 30, &clock, &redactor)?;
+    let claimed = claimed.ok_or("handover claim missing")?;
+    let claim_mode = claimed.attempt.mode.as_str().to_string();
+    let claim_handover_seq = claimed.attempt.handover_seq;
+
+    // Second task: revoke its grant between sessions; recovery blocks with
+    // grant_revoked while the replacement attempt stays unclaimable.
+    orch.database_mut()
+        .create_task(PROJECT, REVOKED_TASK, &clock, &redactor)?;
+    let revoked_entries = [ContextEntryDraft {
+        kind: "goal",
+        content: "revoked task goal",
+    }];
+    orch.record_context_snapshot(
+        ContextSnapshotDraft {
+            project_id: PROJECT,
+            task_id: REVOKED_TASK,
+            entries: &revoked_entries,
+            loss_notes: &[],
+        },
+        &clock,
+        &redactor,
+    )?;
+    let revoked_paused = orch.database().get_task(PROJECT, REVOKED_TASK)?.version;
+    orch.pause(
+        PROJECT,
+        REVOKED_TASK,
+        revoked_paused,
+        &CheckpointDraft::minimal(1, "revoked goal", "next"),
+        &clock,
+        &redactor,
+    )?;
+    let revoked_task = orch.database().get_task(PROJECT, REVOKED_TASK)?;
+    let revoked_cp = orch
+        .database()
+        .latest_checkpoint_version(PROJECT, REVOKED_TASK)?
+        .ok_or("revoked checkpoint missing")?
+        .version;
+    orch.handover_task(
+        fixture_handover_draft(
+            REVOKED_TASK,
+            revoked_task.version,
+            revoked_cp,
+            1,
+            target_capacity,
+        ),
+        &clock,
+        &redactor,
+    )?;
+    security.broker.revoke_grant("grant-revoked")?;
+    checks.insert(REVOKED_TASK.to_string(), TaskRevalidation::all_clear());
+    refs.insert(
+        REVOKED_TASK.to_string(),
+        TaskAuthorityRefs {
+            approval_ids: Vec::new(),
+            grant_ids: vec!["grant-revoked".to_string()],
+            credential_id: Some("cred-active".to_string()),
+        },
+    );
+    let revoked_authority = RecoveryAuthority {
+        stores: AuthorityStores {
+            approvals: security.approvals.as_ref(),
+            broker: &security.broker,
+        },
+        refs: &refs,
+    };
+    let revoked_recovery = orch.recover(
+        PROJECT,
+        &mut receiver,
+        &checks,
+        Some(&revoked_authority),
+        &clock,
+        &redactor,
+    )?;
+    let revoked_grant_block = revoked_recovery
+        .blocked
+        .iter()
+        .find(|entry| entry.task_id == REVOKED_TASK)
+        .map(|entry| entry.reason.clone())
+        .unwrap_or_default();
+
+    drop(orch);
+    let files: Vec<PathBuf> = std::fs::read_dir(dir.path())?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.is_file())
+        .collect();
+    let canary_absent_from_storage = files
+        .iter()
+        .all(|path| !bytes_contain(&std::fs::read(path).unwrap_or_default(), CANARY.as_bytes()));
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert(
+        "session_handover_contract_version".into(),
+        json!(SESSION_HANDOVER_CONTRACT_VERSION),
+    );
+    out.insert("schema_version".into(), json!(schema_version));
+    out.insert("target_capacity".into(), json!(target_capacity));
+    out.insert("tiny_capacity".into(), json!(tiny_capacity));
+    out.insert(
+        "protected_context_floor".into(),
+        json!(protected_context_floor(&snapshot.entries)),
+    );
+    out.insert("rejections".into(), Value::Object(rejections));
+    out.insert(
+        "rejections_left_no_effect".into(),
+        json!(rejections_left_no_effect),
+    );
+    out.insert("handover_seq".into(), json!(outcome.handover.handover_seq));
+    out.insert(
+        "handover_kind".into(),
+        json!(outcome.handover.kind.as_str()),
+    );
+    out.insert(
+        "source_route".into(),
+        json!([
+            outcome.handover.source_provider,
+            outcome.handover.source_model
+        ]),
+    );
+    out.insert(
+        "target_route".into(),
+        json!([
+            outcome.handover.target_provider,
+            outcome.handover.target_model
+        ]),
+    );
+    out.insert(
+        "note_redacted".into(),
+        json!(
+            !outcome.handover.note.contains(CANARY) && outcome.handover.note.contains("[REDACTED]")
+        ),
+    );
+    out.insert("attempt_count".into(), json!(attempts_after.len()));
+    out.insert(
+        "attempt_modes".into(),
+        json!(
+            attempts_after
+                .iter()
+                .map(|attempt| attempt.mode.as_str())
+                .collect::<Vec<_>>()
+        ),
+    );
+    out.insert(
+        "old_attempt_closed".into(),
+        json!(
+            attempts_after
+                .first()
+                .is_some_and(|attempt| attempt.ended_at.is_some())
+                && attempts_before
+                    .first()
+                    .is_some_and(|attempt| attempt.ended_at.is_none())
+        ),
+    );
+    out.insert(
+        "new_attempt_handover_seq".into(),
+        json!(
+            attempts_after
+                .last()
+                .and_then(|attempt| attempt.handover_seq)
+        ),
+    );
+    out.insert(
+        "new_attempt_settings".into(),
+        json!(outcome.attempt.settings),
+    );
+    out.insert(
+        "new_task_status".into(),
+        json!(outcome.task.status.as_str()),
+    );
+    out.insert(
+        "prior_evidence_preserved".into(),
+        json!(prior_evidence_preserved),
+    );
+    out.insert(
+        "pending_approval_preserved".into(),
+        json!(pending_preserved),
+    );
+    out.insert(
+        "context_exact_readback".into(),
+        json!(context_after == snapshot && snapshot.entries[0].content.contains("[REDACTED]")),
+    );
+    out.insert(
+        "loss_note_present".into(),
+        json!(snapshot.loss_notes.len() == 1 && snapshot.loss_notes[0].contains("[REDACTED]")),
+    );
+    out.insert("durable_after_reopen".into(), json!(durable_after_reopen));
+    out.insert(
+        "pending_blocks_recovery".into(),
+        json!(pending_blocks_recovery),
+    );
+    out.insert(
+        "pending_recovery_receiver_zero".into(),
+        json!(pending_recovery_receiver_zero),
+    );
+    out.insert("recovery_resumed".into(), json!(recovery_resumed));
+    out.insert(
+        "recovery_dispatch_calls".into(),
+        json!(receiver.dispatch.get()),
+    );
+    out.insert(
+        "recovery_read_back_calls".into(),
+        json!(receiver.read_back.get()),
+    );
+    out.insert(
+        "confirmed_effect_not_repeated".into(),
+        json!(confirmed_not_repeated),
+    );
+    out.insert("approval_after".into(), json!(approval_after));
+    out.insert("claim_attempt_mode".into(), json!(claim_mode));
+    out.insert(
+        "claim_attempt_handover_seq".into(),
+        json!(claim_handover_seq),
+    );
+    out.insert(
+        "handover_event_count".into(),
+        json!(
+            events
+                .iter()
+                .filter(|event| event.event_type == EventType::TaskHandoverRecorded)
+                .count()
+        ),
+    );
+    out.insert(
+        "provider_native_fields_absent".into(),
+        json!(provider_native_fields_absent),
+    );
+    out.insert("revoked_grant_block".into(), json!(revoked_grant_block));
+    out.insert(
+        "canary_absent_from_storage".into(),
+        json!(canary_absent_from_storage),
+    );
+    out.insert(
+        "post_handover_event_count".into(),
+        json!(events.len().saturating_sub(events_before)),
     );
     Ok(Value::Object(out))
 }

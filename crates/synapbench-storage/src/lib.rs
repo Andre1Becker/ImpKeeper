@@ -7,6 +7,7 @@ pub mod delegation;
 pub mod emergency_stop;
 pub mod error;
 mod evidence;
+pub mod handover;
 pub mod loop_detection;
 pub mod migrations;
 pub mod orchestrator;
@@ -35,6 +36,13 @@ pub use error::StorageError;
 pub use evidence::{
     CheckpointDelegationLink, CheckpointEvidenceRequest, DelegationReceipt, LinkedCheckpoint,
     MAX_CHECKPOINT_DELEGATION_LINKS,
+};
+pub use handover::{
+    ContextEntry, ContextEntryDraft, ContextSnapshotDraft, HandoverDraft, HandoverKind,
+    HandoverOutcome, MAX_CONTEXT_ENTRIES, MAX_CONTEXT_ENTRY_CHARS, MAX_CONTEXT_ENTRY_KIND_CHARS,
+    MAX_HANDOVER_ACTOR_CHARS, MAX_HANDOVER_LIST, MAX_HANDOVER_NOTE_CHARS, MAX_HANDOVER_ROUTE_CHARS,
+    MAX_HANDOVER_SESSION_CHARS, MAX_LOSS_NOTE_CHARS, MAX_LOSS_NOTES,
+    SESSION_HANDOVER_SCHEMA_REASON, TaskContextSnapshot, TaskHandover, protected_context_floor,
 };
 pub use loop_detection::{
     LOOP_ESCALATION_STOPS, LOOP_STOP_REASON, LoopEvidence, LoopStop, LoopTrigger,

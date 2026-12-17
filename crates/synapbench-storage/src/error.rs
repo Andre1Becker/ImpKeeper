@@ -97,6 +97,8 @@ pub enum StorageError {
     Trigger(&'static str),
     #[error("emergency stop rule violation: {0}")]
     Emergency(&'static str),
+    #[error("session handover rule violation: {0}")]
+    Handover(&'static str),
     #[error("version conflict for trigger {trigger_id}: expected {expected}, found {found}")]
     TriggerVersionConflict {
         trigger_id: String,

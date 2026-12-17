@@ -1156,3 +1156,99 @@ fn emergency_stop_fixture_proves_containment_restart_and_selective_release() {
     assert_eq!(out["receiver_dispatch_calls"], 0);
     assert_eq!(out["receiver_read_back_calls"], 0);
 }
+
+#[test]
+fn session_handover_fixture_proves_provider_neutral_continuation() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "session-handover"])
+        .output()
+        .expect("run session-handover fixture");
+    let canary = b"fixture-handover-canary-wp05";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["session_handover_contract_version"],
+        synapbench_core::SESSION_HANDOVER_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(out["target_capacity"], 8_192);
+    assert_eq!(out["tiny_capacity"], 8);
+    assert!(
+        out["protected_context_floor"].as_u64().expect("floor") > 8,
+        "protected floor must exceed tiny capacity"
+    );
+    assert_eq!(out["rejections"]["stale_version"], "version_conflict");
+    assert_eq!(out["rejections"]["bad_actor"], "handover_actor");
+    assert_eq!(out["rejections"]["bad_kind"], "handover_kind");
+    assert_eq!(out["rejections"]["bad_route"], "handover_route");
+    assert_eq!(out["rejections"]["bad_session"], "handover_session");
+    assert_eq!(out["rejections"]["unchanged_route"], "handover_unchanged");
+    assert_eq!(
+        out["rejections"]["missing_checkpoint"],
+        "handover_checkpoint_missing"
+    );
+    assert_eq!(
+        out["rejections"]["missing_context"],
+        "handover_context_missing"
+    );
+    assert_eq!(out["rejections"]["cross_project"], "project_mismatch");
+    assert_eq!(
+        out["rejections"]["context_too_small"],
+        "handover_context_too_small"
+    );
+    assert_eq!(out["rejections"]["bad_note"], "handover_note");
+    assert_eq!(out["rejections_left_no_effect"], true);
+    assert_eq!(out["handover_seq"], 1);
+    assert_eq!(out["handover_kind"], "provider_change");
+    assert_eq!(
+        out["source_route"],
+        serde_json::json!(["openai", "source-model"])
+    );
+    assert_eq!(
+        out["target_route"],
+        serde_json::json!(["anthropic", "target-model"])
+    );
+    assert_eq!(out["note_redacted"], true);
+    assert_eq!(out["attempt_count"], 2);
+    assert_eq!(
+        out["attempt_modes"],
+        serde_json::json!(["initial", "handover"])
+    );
+    assert_eq!(out["old_attempt_closed"], true);
+    assert_eq!(out["new_attempt_handover_seq"], 1);
+    assert_eq!(
+        out["new_attempt_settings"],
+        serde_json::json!({"handover_seq": 1, "checkpoint_version": 2, "context_version": 1})
+    );
+    assert_eq!(out["new_task_status"], "queued");
+    assert_eq!(out["prior_evidence_preserved"], true);
+    assert_eq!(out["pending_approval_preserved"], true);
+    assert_eq!(out["context_exact_readback"], true);
+    assert_eq!(out["loss_note_present"], true);
+    assert_eq!(out["durable_after_reopen"], true);
+    assert_eq!(out["pending_blocks_recovery"], true);
+    assert_eq!(out["pending_recovery_receiver_zero"], true);
+    assert_eq!(out["recovery_resumed"], true);
+    assert_eq!(out["recovery_dispatch_calls"], 0);
+    assert_eq!(out["recovery_read_back_calls"], 1);
+    assert_eq!(out["confirmed_effect_not_repeated"], true);
+    assert_eq!(out["approval_after"], "approved");
+    assert_eq!(out["claim_attempt_mode"], "handover");
+    assert_eq!(out["claim_attempt_handover_seq"], 1);
+    assert_eq!(out["handover_event_count"], 1);
+    assert_eq!(out["provider_native_fields_absent"], true);
+    assert_eq!(out["revoked_grant_block"], "grant_revoked");
+    assert_eq!(out["canary_absent_from_storage"], true);
+    assert_eq!(out["post_handover_event_count"], 2);
+}

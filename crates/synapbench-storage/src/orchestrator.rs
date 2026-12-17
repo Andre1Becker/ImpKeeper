@@ -50,6 +50,7 @@ pub enum AttemptMode {
     Initial,
     Retry,
     Restart,
+    Handover,
 }
 
 impl AttemptMode {
@@ -58,6 +59,7 @@ impl AttemptMode {
             Self::Initial => "initial",
             Self::Retry => "retry",
             Self::Restart => "restart",
+            Self::Handover => "handover",
         }
     }
 }
@@ -80,6 +82,7 @@ impl FromStr for AttemptMode {
             "initial" => Ok(Self::Initial),
             "retry" => Ok(Self::Retry),
             "restart" => Ok(Self::Restart),
+            "handover" => Ok(Self::Handover),
             other => Err(UnknownAttemptMode(other.to_string())),
         }
     }
@@ -95,6 +98,7 @@ pub struct TaskAttempt {
     pub settings: Value,
     pub created_at: i64,
     pub ended_at: Option<i64>,
+    pub handover_seq: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -236,29 +240,45 @@ fn load_attempt_tx(
     task_id: &str,
     attempt_number: u32,
 ) -> Result<TaskAttempt, StorageError> {
+    let has_handover = column_exists(conn, "task_attempts", "handover_seq")?;
+    let query = if has_handover {
+        "SELECT attempt_id, project_id, task_id, attempt_number, mode,
+                settings_json, created_at, ended_at, handover_seq
+         FROM task_attempts WHERE task_id = ?1 AND attempt_number = ?2"
+    } else {
+        "SELECT attempt_id, project_id, task_id, attempt_number, mode,
+                settings_json, created_at, ended_at
+         FROM task_attempts WHERE task_id = ?1 AND attempt_number = ?2"
+    };
     let row = conn
-        .query_row(
-            "SELECT attempt_id, project_id, task_id, attempt_number, mode,
-                    settings_json, created_at, ended_at
-             FROM task_attempts WHERE task_id = ?1 AND attempt_number = ?2",
-            params![task_id, i64::from(attempt_number)],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, i64>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
-                    row.get::<_, i64>(6)?,
-                    row.get::<_, Option<i64>>(7)?,
-                ))
-            },
-        )
+        .query_row(query, params![task_id, i64::from(attempt_number)], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, Option<i64>>(7)?,
+                if has_handover {
+                    row.get::<_, Option<i64>>(8)?
+                } else {
+                    None
+                },
+            ))
+        })
         .optional()?
         .ok_or_else(|| StorageError::InvalidInput("missing_attempt".to_string()))?;
     let mode = AttemptMode::from_str(&row.4)
         .map_err(|err| StorageError::InvalidStoredValue(err.to_string()))?;
+    let handover_seq = row
+        .8
+        .map(|value| {
+            u32::try_from(value)
+                .map_err(|_| StorageError::InvalidStoredValue("handover_seq".into()))
+        })
+        .transpose()?;
     Ok(TaskAttempt {
         attempt_id: row.0,
         project_id: row.1,
@@ -268,6 +288,7 @@ fn load_attempt_tx(
         settings: serde_json::from_str(&row.5)?,
         created_at: row.6,
         ended_at: row.7,
+        handover_seq,
     })
 }
 
@@ -1896,21 +1917,40 @@ fn schedule_attempt_tx(
          WHERE project_id = ?2 AND task_id = ?3 AND ended_at IS NULL",
         params![now, task.project_id, task.task_id],
     )?;
-    tx.execute(
-        "INSERT INTO task_attempts
-            (attempt_id, project_id, task_id, attempt_number, mode,
-             settings_json, created_at, ended_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
-        params![
-            attempt_key(&task.task_id, new_attempt),
-            task.project_id,
-            task.task_id,
-            i64::from(new_attempt),
-            mode.as_str(),
-            settings_json,
-            now
-        ],
-    )?;
+    let has_handover = column_exists(tx, "task_attempts", "handover_seq")?;
+    if has_handover {
+        tx.execute(
+            "INSERT INTO task_attempts
+                (attempt_id, project_id, task_id, attempt_number, mode,
+                 settings_json, created_at, ended_at, handover_seq)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL)",
+            params![
+                attempt_key(&task.task_id, new_attempt),
+                task.project_id,
+                task.task_id,
+                i64::from(new_attempt),
+                mode.as_str(),
+                settings_json,
+                now
+            ],
+        )?;
+    } else {
+        tx.execute(
+            "INSERT INTO task_attempts
+                (attempt_id, project_id, task_id, attempt_number, mode,
+                 settings_json, created_at, ended_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
+            params![
+                attempt_key(&task.task_id, new_attempt),
+                task.project_id,
+                task.task_id,
+                i64::from(new_attempt),
+                mode.as_str(),
+                settings_json,
+                now
+            ],
+        )?;
+    }
     tx.execute(
         "DELETE FROM task_leases WHERE task_id = ?1",
         params![task.task_id],

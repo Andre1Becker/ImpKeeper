@@ -1192,11 +1192,12 @@ fn schema_nine_fails_closed_then_upgrades_without_inventing_loop_records() {
     assert_eq!(retried.attempt, 2);
 
     let applied = db.migrate(&clock).expect("migrate");
-    assert_eq!(applied.len(), 3);
+    assert_eq!(applied.len(), 4);
     assert_eq!(applied[0].name, "0010_loop_detection");
     assert_eq!(applied[1].name, "0011_triggers_scheduler");
     assert_eq!(applied[2].name, "0012_emergency_stop");
-    assert_eq!(db.schema_version().expect("schema"), 12);
+    assert_eq!(applied[3].name, "0013_session_handover");
+    assert_eq!(db.schema_version().expect("schema"), 13);
     assert!(
         db.list_step_outcomes(PROJECT, TASK)
             .expect("outcomes")

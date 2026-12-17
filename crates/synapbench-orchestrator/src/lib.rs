@@ -26,20 +26,28 @@ use thiserror::Error;
 pub mod conflicts;
 pub mod delegation;
 pub mod emergency_stop;
+pub mod handover;
 pub mod loop_detection;
 pub mod triggers;
 
+pub use synapbench_core::SESSION_HANDOVER_CONTRACT_VERSION;
 pub use synapbench_storage::{
-    DelegationJoin, DelegationReceipt, DelegationSlot, DelegationState, EMERGENCY_ACTIVE_LABEL,
+    AttemptMode, ContextEntry, ContextEntryDraft, ContextSnapshotDraft, DelegationJoin,
+    DelegationReceipt, DelegationSlot, DelegationState, EMERGENCY_ACTIVE_LABEL,
     EMERGENCY_NOT_RELEASED_LABEL, EMERGENCY_SCHEMA_REASON, EmergencyInterruptedTask,
     EmergencyStopHistoryEntry, EmergencyStopReport, EmergencyStopState, EmergencyTaskRef,
-    EmergencyTriggerRef, EmergencyUncertainEffect, LinkedCheckpoint, LoopEvidence, LoopStop,
-    LoopTrigger, MAX_EMERGENCY_ACTOR_CHARS, MAX_EMERGENCY_HISTORY, MAX_EMERGENCY_REPORT_ROWS,
-    MAX_EMERGENCY_SELECTION, MissedPolicy, SteerUpdate, SteeringRecord, StepKind, StepOutcome,
-    StepOutcomeInput, StepOutcomeResult, StrategyChange, StrategyChangeRequest, TriggerControl,
-    TriggerDefinition, TriggerDraft, TriggerFiring, TriggerKind, TriggerOutcome, TriggerPlan,
-    TriggerPlanOutcome, TriggerState, TriggerUpdateRequest, WriteCandidate, WriteCandidateInput,
-    WriteConflict, WriteConflictState,
+    EmergencyTriggerRef, EmergencyUncertainEffect, HandoverDraft, HandoverKind, HandoverOutcome,
+    LinkedCheckpoint, LoopEvidence, LoopStop, LoopTrigger, MAX_CONTEXT_ENTRIES,
+    MAX_CONTEXT_ENTRY_CHARS, MAX_CONTEXT_ENTRY_KIND_CHARS, MAX_EMERGENCY_ACTOR_CHARS,
+    MAX_EMERGENCY_HISTORY, MAX_EMERGENCY_REPORT_ROWS, MAX_EMERGENCY_SELECTION,
+    MAX_HANDOVER_ACTOR_CHARS, MAX_HANDOVER_LIST, MAX_HANDOVER_NOTE_CHARS, MAX_HANDOVER_ROUTE_CHARS,
+    MAX_HANDOVER_SESSION_CHARS, MAX_LOSS_NOTE_CHARS, MAX_LOSS_NOTES, MissedPolicy,
+    SESSION_HANDOVER_SCHEMA_REASON, SteerUpdate, SteeringRecord, StepKind, StepOutcome,
+    StepOutcomeInput, StepOutcomeResult, StrategyChange, StrategyChangeRequest, TaskAttempt,
+    TaskContextSnapshot, TaskHandover, TriggerControl, TriggerDefinition, TriggerDraft,
+    TriggerFiring, TriggerKind, TriggerOutcome, TriggerPlan, TriggerPlanOutcome, TriggerState,
+    TriggerUpdateRequest, WriteCandidate, WriteCandidateInput, WriteConflict, WriteConflictState,
+    protected_context_floor,
 };
 
 pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;
@@ -100,6 +108,7 @@ impl OrchestratorError {
             Self::Storage(StorageError::Loop(reason)) => reason,
             Self::Storage(StorageError::Trigger(reason)) => reason,
             Self::Storage(StorageError::Emergency(reason)) => reason,
+            Self::Storage(StorageError::Handover(reason)) => reason,
             Self::Storage(StorageError::TriggerVersionConflict { .. }) => "version_conflict",
             Self::Storage(StorageError::Redaction(_)) => "redaction_failed",
             Self::Storage(StorageError::JournalConflict { .. }) => "journal_conflict",

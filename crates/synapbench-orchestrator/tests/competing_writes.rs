@@ -2021,14 +2021,16 @@ fn schema_eight_fails_closed_then_upgrades_without_inventing_conflicts() {
             applied[0].name.as_str(),
             applied[1].name.as_str(),
             applied[2].name.as_str(),
-            applied[3].name.as_str()
+            applied[3].name.as_str(),
+            applied[4].name.as_str()
         ),
         (
-            4,
+            5,
             "0009_competing_writes",
             "0010_loop_detection",
             "0011_triggers_scheduler",
-            "0012_emergency_stop"
+            "0012_emergency_stop",
+            "0013_session_handover"
         )
     );
     let claim = db
