@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -301,7 +302,9 @@ fn lists_interrupted_slots_and_reconciles_only_by_explicit_host_outcome() {
             },
             &clock,
             |id, _, worker, _| success(id, worker),
-            |_, _, receipt| receipt.reference == "fixture-receipt",
+            |_, _, receipt| {
+                (receipt.reference == "fixture-receipt").then(|| NonZeroU32::new(1).unwrap())
+            },
         )
         .unwrap();
     assert!(matches!(replacement, Resolution::Verified(_)));

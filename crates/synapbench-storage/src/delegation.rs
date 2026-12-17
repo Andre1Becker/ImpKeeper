@@ -1,10 +1,14 @@
 //! Durable slot reservations for trusted root delegation fixtures.
 
+use std::num::NonZeroU32;
+
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use synapbench_core::MAX_DELEGATION_RECEIPTS;
 use synapbench_core::clock::Clock;
 
 use crate::StorageError;
 use crate::db::{Database, Task, load_task};
+use crate::evidence::require_evidence_schema;
 use crate::orchestrator::{ClaimedTask, LeaseProof, column_exists, load_lease_tx};
 
 const MAX_NESTING_DEPTH: u8 = 2;
@@ -281,6 +285,35 @@ impl Database {
         state: DelegationState,
         clock: &dyn Clock,
     ) -> Result<(), StorageError> {
+        self.settle_delegation_inner(fence, slot, state, &[], clock)
+    }
+
+    /// Atomically settle under the original fence and retain the ordered IDs
+    /// from the host verifier. The IDs are not supplied by the worker.
+    pub fn settle_verified_delegation(
+        &mut self,
+        fence: DelegationFence<'_>,
+        slot: &str,
+        evidence: &[NonZeroU32],
+        clock: &dyn Clock,
+    ) -> Result<(), StorageError> {
+        require_evidence_schema(&self.conn)?;
+        if evidence.is_empty() || evidence.len() > MAX_DELEGATION_RECEIPTS {
+            return Err(StorageError::InvalidInput(
+                "delegation_evidence_count".into(),
+            ));
+        }
+        self.settle_delegation_inner(fence, slot, DelegationState::Verified, evidence, clock)
+    }
+
+    fn settle_delegation_inner(
+        &mut self,
+        fence: DelegationFence<'_>,
+        slot: &str,
+        state: DelegationState,
+        evidence: &[NonZeroU32],
+        clock: &dyn Clock,
+    ) -> Result<(), StorageError> {
         validate_slot(slot)?;
         if state == DelegationState::Started {
             return Err(StorageError::DelegationConflict);
@@ -304,6 +337,23 @@ impl Database {
         )?;
         if count != 1 {
             return Err(StorageError::DelegationConflict);
+        }
+        for (index, id) in evidence.iter().enumerate() {
+            let inserted = tx.execute(
+                "INSERT INTO delegation_receipts
+                    (project_id, task_id, slot, criterion_index, evidence_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    fence.project_id,
+                    fence.task_id,
+                    slot,
+                    index as u32,
+                    id.get()
+                ],
+            )?;
+            if inserted != 1 {
+                return Err(StorageError::DelegationConflict);
+            }
         }
         tx.commit()?;
         Ok(())
@@ -584,7 +634,7 @@ fn children_blocked(
     Ok(child_started || (outcome == DelegationState::Verified && required_child_unverified))
 }
 
-fn validate_slot(slot: &str) -> Result<(), StorageError> {
+pub(crate) fn validate_slot(slot: &str) -> Result<(), StorageError> {
     if slot.is_empty()
         || slot.len() > 128
         || !slot

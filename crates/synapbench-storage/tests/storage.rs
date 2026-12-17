@@ -54,7 +54,7 @@ fn migrations_are_idempotent_and_fts5_is_project_scoped() {
     let clock = FixedClock::new(NOW);
     let mut db = Database::open(&path).expect("open");
     let applied = db.migrate(&clock).expect("migrate");
-    assert_eq!(applied.len(), 7);
+    assert_eq!(applied.len(), synapbench_storage::MIGRATIONS.len());
     assert_eq!(applied[0].name, "0001_foundation");
     assert_eq!(applied[1].name, "0002_security");
     assert_eq!(applied[2].name, "0003_provider_catalog");
@@ -62,7 +62,11 @@ fn migrations_are_idempotent_and_fts5_is_project_scoped() {
     assert_eq!(applied[4].name, "0005_steering");
     assert_eq!(applied[5].name, "0006_delegation");
     assert_eq!(applied[6].name, "0007_nested_delegation");
-    assert_eq!(db.schema_version().expect("version"), 7);
+    assert_eq!(applied[7].name, "0008_delegation_evidence");
+    assert_eq!(
+        db.schema_version().expect("version"),
+        i64::from(synapbench_core::DB_SCHEMA_VERSION)
+    );
     assert!(db.migrate(&clock).expect("re-migrate").is_empty());
 
     let redactor = Redactor::empty();

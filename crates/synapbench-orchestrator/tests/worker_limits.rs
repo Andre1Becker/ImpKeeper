@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -524,7 +525,7 @@ fn durable_worker_uses_meter_and_rejects_nesting_and_violations() {
             },
             |_, _, _| {
                 verified.set(verified.get() + 1);
-                true
+                NonZeroU32::new(1)
             }
         ),
         Ok(Resolution::Verified(_))
@@ -579,7 +580,7 @@ fn durable_worker_uses_meter_and_rejects_nesting_and_violations() {
             },
             |_, _, _| {
                 verified.set(verified.get() + 1);
-                true
+                NonZeroU32::new(1)
             }
         ),
         Ok(Resolution::Verified(_))

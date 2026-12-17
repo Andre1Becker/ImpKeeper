@@ -18,18 +18,27 @@ use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use synapbench_security::approvals::{ApprovalError, ApprovalStatus, ApprovalStore};
 use synapbench_security::broker::{Broker, CredentialState};
 use synapbench_storage::{
-    CheckpointVersion, ClaimedTask, Database, EffectReceiver, FinishOutcome, LeaseProof,
-    RecoveryOutcome, StorageError, Task, TaskLease, WaitRequest,
+    CheckpointEvidenceRequest, CheckpointVersion, ClaimedTask, Database, EffectReceiver,
+    FinishOutcome, LeaseProof, RecoveryOutcome, StorageError, Task, TaskLease, WaitRequest,
 };
 use thiserror::Error;
 
 pub mod delegation;
 
 pub use synapbench_storage::{
-    DelegationJoin, DelegationSlot, DelegationState, SteerUpdate, SteeringRecord,
+    DelegationJoin, DelegationReceipt, DelegationSlot, DelegationState, LinkedCheckpoint,
+    SteerUpdate, SteeringRecord,
 };
 
 pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;
+
+pub struct LinkedCheckpointRequest<'a> {
+    pub project_id: &'a str,
+    pub task_id: &'a str,
+    pub expected_task_version: u32,
+    pub draft: &'a CheckpointDraft,
+    pub slots: &'a [&'a str],
+}
 
 const MAX_TEXT_CHARS: usize = 512;
 const MAX_ITEM_CHARS: usize = 256;
@@ -302,6 +311,50 @@ impl Orchestrator {
         self.db
             .latest_checkpoint_version(project_id, task_id)?
             .ok_or(OrchestratorError::InvalidCheckpoint("not_persisted"))
+    }
+
+    pub fn checkpoint_with_evidence(
+        &mut self,
+        request: LinkedCheckpointRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<CheckpointVersion, OrchestratorError> {
+        validate_checkpoint(request.draft)?;
+        let state = checkpoint_state(request.draft)?;
+        Ok(self.db.save_checkpoint_with_evidence(
+            CheckpointEvidenceRequest {
+                project_id: request.project_id,
+                task_id: request.task_id,
+                expected_task_version: request.expected_task_version,
+                step: request.draft.step,
+                state: &state,
+                slots: request.slots,
+            },
+            clock,
+            redactor,
+        )?)
+    }
+
+    pub fn read_checkpoint_with_evidence(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        version: u32,
+    ) -> Result<Option<LinkedCheckpoint>, OrchestratorError> {
+        Ok(self
+            .db
+            .checkpoint_with_evidence(project_id, task_id, version)?)
+    }
+
+    pub fn list_delegation_receipts(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        slot: &str,
+    ) -> Result<Vec<DelegationReceipt>, OrchestratorError> {
+        Ok(self
+            .db
+            .list_delegation_receipts(project_id, task_id, slot)?)
     }
 
     /// Pause checkpoints at a safe point before leaving execution states. The

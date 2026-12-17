@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -21,8 +22,8 @@ use synapbench_orchestrator::delegation::{
     Usage, Worker, delegation_approval_scope,
 };
 use synapbench_orchestrator::{
-    AuthorityStores, CheckpointDraft, FinishRequest, Orchestrator, OrchestratorError,
-    RecoveryAuthority, SteerUpdate, TaskAuthorityRefs, TaskRevalidation,
+    AuthorityStores, CheckpointDraft, FinishRequest, LinkedCheckpointRequest, Orchestrator,
+    OrchestratorError, RecoveryAuthority, SteerUpdate, TaskAuthorityRefs, TaskRevalidation,
 };
 use synapbench_security::approvals::{ApprovalScope, ApprovalStatus, ApprovalStore};
 use synapbench_security::audit::AuditLog;
@@ -53,6 +54,7 @@ pub enum Scenario {
     DelegationAuthority,
     DelegationWorkerLimits,
     DelegationNesting,
+    DelegationEvidence,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -222,6 +224,7 @@ pub fn run(
         Scenario::DelegationAuthority => delegation_authority(),
         Scenario::DelegationWorkerLimits => delegation_worker_limits(),
         Scenario::DelegationNesting => delegation_nesting(),
+        Scenario::DelegationEvidence => delegation_evidence(),
     }
 }
 
@@ -2338,7 +2341,9 @@ fn delegation_authority() -> Result<Value, Box<dyn std::error::Error>> {
                 dispatched.set(dispatched.get() + 1);
                 success(id, worker)
             },
-            |_, _, receipt| receipt.reference == "fixture-receipt",
+            |_, _, receipt| {
+                (receipt.reference == "fixture-receipt").then(|| NonZeroU32::new(1).unwrap())
+            },
         );
         let label = match outcome {
             Ok(Resolution::Verified(_)) => "verified".to_string(),
@@ -2960,6 +2965,157 @@ fn delegation_worker_limits() -> Result<Value, Box<dyn std::error::Error>> {
     }))
 }
 
+fn delegation_evidence() -> Result<Value, Box<dyn std::error::Error>> {
+    const TASK: &str = "evidence-task";
+    const CANARY: &str = "fixture-worker-reference-canary-wp05";
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("orchestrator.sqlite");
+    let clock = FixedClock::new(NOW);
+    let redactor = Redactor::empty();
+    let mut orch = new_orchestrator(&path, &clock)?;
+    orch.database_mut()
+        .create_task(PROJECT, TASK, &clock, &redactor)?;
+    let claim = orch
+        .claim_next(PROJECT, "worker-1", 60, &clock, &redactor)?
+        .ok_or("claim missing")?;
+    let fence = DelegationFence::from_claim(&claim)?;
+    let origin = Instant::now();
+    let now = || origin;
+    let pool = DelegationPool::new(&now);
+    let root = pool
+        .root(DelegationBudget {
+            tokens: 10,
+            seconds: 30,
+            micros_eur: 0,
+        })
+        .map_err(|_| "root admission rejected")?;
+    let assignment = Assignment {
+        specialist: "reviewer".into(),
+        objective: "fixture-review".into(),
+        scope: "test-scope".into(),
+        model_policy: "fixture-model".into(),
+        tool_policy: "read-only".into(),
+        inputs: vec![],
+        dependencies: vec![],
+        criteria: vec!["tests".into(), "audit".into()],
+        required: true,
+        expensive: false,
+        risk: RiskTier::R2Modify,
+        budget: DelegationBudget {
+            tokens: 5,
+            seconds: 10,
+            micros_eur: 0,
+        },
+    };
+    let child = Assignment {
+        criteria: vec!["tests".into()],
+        budget: DelegationBudget {
+            tokens: 1,
+            seconds: 5,
+            micros_eur: 0,
+        },
+        ..assignment.clone()
+    };
+    let authority = DelegationAuthority {
+        stores: None,
+        refs: TaskAuthorityRefs::default(),
+    };
+    let claim_evidence = |id, criteria: &[&str]| Claim::Succeeded {
+        evidence: criteria
+            .iter()
+            .map(|criterion| Receipt {
+                assignment: id,
+                criterion: (*criterion).into(),
+                reference: CANARY.into(),
+            })
+            .collect(),
+    };
+    let outcome = root.run_durable(
+        orch.database_mut(),
+        DurableAssignment {
+            fence,
+            slot: "root",
+            assignment: &assignment,
+            authority: &authority,
+        },
+        &clock,
+        |id, _, _, durable| {
+            let nested = durable.run(
+                "child",
+                &child,
+                &authority,
+                |id, _, _, _| claim_evidence(id, &["tests"]),
+                |_, _, receipt| match (receipt.criterion.as_str(), receipt.reference.as_str()) {
+                    ("tests", CANARY) => NonZeroU32::new(73),
+                    _ => None,
+                },
+            );
+            if matches!(nested, Ok(Resolution::Verified(_))) {
+                claim_evidence(id, &["audit", "tests"])
+            } else {
+                Claim::Failed
+            }
+        },
+        |_, _, receipt| match (receipt.criterion.as_str(), receipt.reference.as_str()) {
+            ("tests", CANARY) => NonZeroU32::new(41),
+            ("audit", CANARY) => NonZeroU32::new(57),
+            _ => None,
+        },
+    )?;
+    if !matches!(outcome, Resolution::Verified(_)) {
+        return Err("fixture tree did not verify".into());
+    }
+    let post_settlement = orch.database().get_task(PROJECT, TASK)?.version;
+    let committed = orch.checkpoint_with_evidence(
+        LinkedCheckpointRequest {
+            project_id: PROJECT,
+            task_id: TASK,
+            expected_task_version: claim.task.version,
+            draft: &CheckpointDraft::minimal(1, "reviewed fixture", "confirm"),
+            slots: &["root", "child"],
+        },
+        &clock,
+        &redactor,
+    )?;
+    let latest = orch.checkpoint(
+        PROJECT,
+        TASK,
+        &CheckpointDraft::minimal(2, "ordinary checkpoint", "confirm"),
+        &clock,
+        &redactor,
+    )?;
+    drop(orch);
+    let orch = new_orchestrator(&path, &clock)?;
+    let exact = orch
+        .read_checkpoint_with_evidence(PROJECT, TASK, committed.version)?
+        .ok_or("checkpoint missing")?;
+    let latest = orch
+        .read_checkpoint_with_evidence(PROJECT, TASK, latest.version)?
+        .ok_or("latest checkpoint missing")?;
+    let project_refusal = orch
+        .list_delegation_receipts("unrelated-project", TASK, "root")
+        .err()
+        .map(|e| e.label());
+    let receipts = |slot| -> Result<Vec<_>, OrchestratorError> {
+        Ok(orch.list_delegation_receipts(PROJECT, TASK, slot)?.into_iter().map(|r|
+            json!({"criterion_index": r.criterion_index, "evidence_id": r.evidence_id.get(), "attempt": r.attempt})
+        ).collect())
+    };
+    Ok(json!({
+        "contract_version": ORCHESTRATOR_CONTRACT_VERSION,
+        "schema_version": orch.database().schema_version()?,
+        "receipt_only_version_unchanged": post_settlement == claim.task.version,
+        "root_receipts": receipts("root")?,
+        "child_receipts": receipts("child")?,
+        "project_refusal": project_refusal,
+        "checkpoint_version": exact.checkpoint.version,
+        "checkpoint_matches_commit": exact.checkpoint == committed,
+        "checkpoint_slots": exact.links.iter().map(|l| l.slot.as_str()).collect::<Vec<_>>(),
+        "latest_checkpoint_version": latest.checkpoint.version,
+        "latest_checkpoint_links": latest.links.len(),
+    }))
+}
+
 fn delegation_nesting() -> Result<Value, Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let clock = FixedClock::new(NOW);
@@ -3078,7 +3234,7 @@ fn delegation_nesting() -> Result<Value, Box<dyn std::error::Error>> {
                 },
                 |_, _, _| {
                     verified_child.set(verified_child.get() + 1);
-                    true
+                    NonZeroU32::new(1)
                 },
             );
             if !matches!(nested, Ok(Resolution::Verified(_))) {
@@ -3089,7 +3245,7 @@ fn delegation_nesting() -> Result<Value, Box<dyn std::error::Error>> {
         },
         |_, _, _| {
             verified_root.set(verified_root.get() + 1);
-            true
+            NonZeroU32::new(1)
         },
     ));
 
@@ -3121,7 +3277,7 @@ fn delegation_nesting() -> Result<Value, Box<dyn std::error::Error>> {
             auth_remaining = worker.remaining().tokens;
             charged(id, worker)
         },
-        |_, _, _| true,
+        |_, _, _| NonZeroU32::new(1),
     ));
 
     let optional_root = make_assignment(false, 20, 20);
@@ -3153,7 +3309,7 @@ fn delegation_nesting() -> Result<Value, Box<dyn std::error::Error>> {
         },
         |_, _, _| {
             contained_verified.set(contained_verified.get() + 1);
-            true
+            NonZeroU32::new(1)
         },
     ));
 

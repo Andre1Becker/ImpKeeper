@@ -4,6 +4,7 @@
 pub mod db;
 pub mod delegation;
 pub mod error;
+mod evidence;
 pub mod migrations;
 pub mod orchestrator;
 pub mod receiver;
@@ -16,6 +17,10 @@ pub use delegation::{
     DelegationFence, DelegationJoin, DelegationRecord, DelegationSlot, DelegationState,
 };
 pub use error::StorageError;
+pub use evidence::{
+    CheckpointDelegationLink, CheckpointEvidenceRequest, DelegationReceipt, LinkedCheckpoint,
+    MAX_CHECKPOINT_DELEGATION_LINKS,
+};
 pub use migrations::{AppliedMigration, MIGRATIONS};
 pub use orchestrator::{
     AttemptMode, CheckpointVersion, ClaimedTask, FinishOutcome, LeaseProof, SteerUpdate,

@@ -1,3 +1,4 @@
+use std::num::NonZeroU32;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
@@ -121,7 +122,8 @@ fn reserves_before_callback_and_records_host_verified_outcomes() {
                 assert_eq!(row.finished_at, None);
                 success(id, worker)
             },
-            |_, _, receipt| receipt.reference == "fixture-receipt"
+            |_, _, receipt| (receipt.reference == "fixture-receipt")
+                .then(|| NonZeroU32::new(1).unwrap())
         ),
         Ok(Resolution::Verified(_))
     ));
@@ -150,7 +152,7 @@ fn reserves_before_callback_and_records_host_verified_outcomes() {
                 job("required"),
                 &clock,
                 |id, _, worker, _| success(id, worker),
-                |_, _, _| false
+                |_, _, _| None
             )
             .unwrap(),
         Resolution::RequiredFailed
@@ -238,7 +240,7 @@ fn keeps_interrupted_and_expired_slots_unsettled_across_reopen_and_reclaim() {
                 clock.advance(10);
                 success(id, worker)
             },
-            |_, _, _| true
+            |_, _, _| NonZeroU32::new(1)
         ),
         Err(DurableError::Storage(StorageError::LeaseExpired { .. }))
     ));
@@ -435,7 +437,7 @@ fn two_connections_racing_for_a_slot_dispatch_exactly_once() {
                     dispatched.fetch_add(1, Ordering::SeqCst);
                     success(id, worker)
                 },
-                |_, _, _| true,
+                |_, _, _| NonZeroU32::new(1),
             )
         };
         let first = threads.spawn(move || run(db));
@@ -628,9 +630,10 @@ fn upgrades_schema_five_without_rewriting_current_attempt_or_lease() {
     );
     assert_eq!(db.schema_version().unwrap(), 5);
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 2);
+    assert_eq!(applied.len(), 3);
     assert_eq!(applied[0].name, "0006_delegation");
     assert_eq!(applied[1].name, "0007_nested_delegation");
+    assert_eq!(applied[2].name, "0008_delegation_evidence");
     assert!(db.migrate(&clock).unwrap().is_empty());
     assert_eq!(db.get_task("project", "task").unwrap(), claim.task);
     db.start_delegation(fence(&claim), "first-slot", true, &clock)
@@ -677,7 +680,7 @@ fn steering_during_callback_fences_off_the_original_result() {
                 .unwrap();
             success(id, worker)
         },
-        |_, _, _| true,
+        |_, _, _| NonZeroU32::new(1),
     );
     assert!(matches!(
         result,

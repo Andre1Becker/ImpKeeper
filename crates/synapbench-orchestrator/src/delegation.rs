@@ -1,12 +1,14 @@
 //! Fixture-only delegation admission and host-metered worker limits. This is not an authority boundary.
 
 use std::collections::HashSet;
+use std::num::NonZeroU32;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use std::time::{Duration, Instant};
 
 use serde_json::json;
+use synapbench_core::MAX_DELEGATION_RECEIPTS;
 use synapbench_core::clock::Clock;
 use synapbench_security::approvals::ApprovalScope;
 use synapbench_security::policy::RiskTier;
@@ -254,7 +256,7 @@ impl<'pool, 'clock> Scope<'pool, 'clock> {
             &Worker<'_, '_, 'clock>,
             &mut DurableWorker<'_, 'pool, 'clock>,
         ) -> Claim,
-        verify: impl Fn(AssignmentId, &Assignment, &Receipt) -> bool,
+        verify: impl Fn(AssignmentId, &Assignment, &Receipt) -> Option<NonZeroU32>,
     ) -> Result<Resolution, DurableError> {
         let fence = request.fence;
         let result = self.run_durable(db, request, clock, worker, verify);
@@ -277,7 +279,7 @@ impl<'pool, 'clock> Scope<'pool, 'clock> {
             &Worker<'_, '_, 'clock>,
             &mut DurableWorker<'_, 'pool, 'clock>,
         ) -> Claim,
-        verify: impl Fn(AssignmentId, &Assignment, &Receipt) -> bool,
+        verify: impl Fn(AssignmentId, &Assignment, &Receipt) -> Option<NonZeroU32>,
     ) -> Result<Resolution, DurableError> {
         if self.depth != 0 {
             return Err(Rejection::Depth.into());
@@ -311,7 +313,7 @@ impl<'pool, 'clock> Scope<'pool, 'clock> {
             &Worker<'_, '_, 'clock>,
             &mut DurableWorker<'_, 'pool, 'clock>,
         ) -> Claim,
-        verify: impl Fn(AssignmentId, &Assignment, &Receipt) -> bool,
+        verify: impl Fn(AssignmentId, &Assignment, &Receipt) -> Option<NonZeroU32>,
     ) -> Result<Resolution, DurableError> {
         validate(assignment)?;
         if self.depth >= MAX_DEPTH {
@@ -352,43 +354,37 @@ impl<'pool, 'clock> Scope<'pool, 'clock> {
             };
             worker(id, assignment, &handle, &mut durable)
         };
-        let failure = if assignment.required {
-            Resolution::RequiredFailed
-        } else {
-            Resolution::OptionalFailed
-        };
-        let resolution = match claim {
-            Claim::Failed => failure,
-            Claim::Succeeded { evidence } => {
-                if child.violation().is_some()
-                    || (self.pool.now)() >= child_deadline
-                    || !matches_criteria(id, assignment, &evidence)
-                    || !db.delegation_children_ready(fence.project_id(), fence.task_id(), slot)?
-                {
-                    failure
-                } else {
-                    let mut verified = true;
-                    for receipt in &evidence {
-                        if (self.pool.now)() >= child_deadline || !verify(id, assignment, receipt) {
-                            verified = false;
-                            break;
-                        }
+        if let Claim::Succeeded { evidence } = claim
+            && child.violation().is_none()
+            && (self.pool.now)() < child_deadline
+            && matches_criteria(id, assignment, &evidence)
+            && db.delegation_children_ready(fence.project_id(), fence.task_id(), slot)?
+        {
+            let host_ids = assignment
+                .criteria
+                .iter()
+                .map(|criterion| {
+                    if (self.pool.now)() >= child_deadline {
+                        return None;
                     }
-                    if verified && (self.pool.now)() < child_deadline {
-                        Resolution::Verified(evidence)
-                    } else {
-                        failure
-                    }
-                }
+                    let receipt = evidence.iter().find(|r| r.criterion == *criterion)?;
+                    verify(id, assignment, receipt)
+                })
+                .collect::<Option<Vec<_>>>();
+            if let Some(host_ids) = host_ids
+                && (self.pool.now)() < child_deadline
+            {
+                db.settle_verified_delegation(fence, slot, &host_ids, clock)?;
+                return Ok(Resolution::Verified(evidence));
             }
-        };
-        let state = match &resolution {
-            Resolution::Verified(_) => DelegationState::Verified,
-            Resolution::RequiredFailed => DelegationState::RequiredFailed,
-            Resolution::OptionalFailed => DelegationState::OptionalFailed,
+        }
+        let (state, failure) = if assignment.required {
+            (DelegationState::RequiredFailed, Resolution::RequiredFailed)
+        } else {
+            (DelegationState::OptionalFailed, Resolution::OptionalFailed)
         };
         db.settle_delegation(fence, slot, state, clock)?;
-        Ok(resolution)
+        Ok(failure)
     }
 
     fn run_inner<E: From<Rejection>>(
@@ -579,7 +575,7 @@ impl<'a, 'pool, 'clock> DurableWorker<'a, 'pool, 'clock> {
             &Worker<'_, '_, 'clock>,
             &mut DurableWorker<'_, 'pool, 'clock>,
         ) -> Claim,
-        verify: impl Fn(AssignmentId, &Assignment, &Receipt) -> bool,
+        verify: impl Fn(AssignmentId, &Assignment, &Receipt) -> Option<NonZeroU32>,
     ) -> Result<Resolution, DurableError> {
         if let Some(violation) = self.scope.violation() {
             return Err(violation.into());
@@ -733,13 +729,13 @@ fn validate(assignment: &Assignment) -> Result<(), Rejection> {
     if !fields.into_iter().all(|field| token(field)) || assignment.criteria.is_empty() {
         return Err(Rejection::Invalid);
     }
-    for list in [
-        &assignment.inputs,
-        &assignment.dependencies,
-        &assignment.criteria,
+    for (list, limit) in [
+        (&assignment.inputs, MAX_REFS),
+        (&assignment.dependencies, MAX_REFS),
+        (&assignment.criteria, MAX_DELEGATION_RECEIPTS),
     ] {
         let mut seen = HashSet::new();
-        if list.len() > MAX_REFS || !list.iter().all(|value| token(value) && seen.insert(value)) {
+        if list.len() > limit || !list.iter().all(|value| token(value) && seen.insert(value)) {
             return Err(Rejection::Invalid);
         }
     }

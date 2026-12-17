@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -13,8 +14,8 @@ use synapbench_security::broker::Broker;
 use synapbench_security::policy::RiskTier;
 use synapbench_security::vault::{KdfParams, UnlockMode, Vault};
 use synapbench_storage::{
-    ClaimedTask, Database, DelegationFence, DelegationJoin, DelegationState, FinishOutcome,
-    LeaseProof, StorageError,
+    CheckpointEvidenceRequest, ClaimedTask, Database, DelegationFence, DelegationJoin,
+    DelegationState, FinishOutcome, LeaseProof, StorageError,
 };
 
 const NOW: i64 = 1_767_225_600;
@@ -130,7 +131,8 @@ fn nested_slots_persist_parent_depth_and_verify_with_host_accounting() {
     let now = tick.source();
     let pool = DelegationPool::new(&now);
     let scope = pool.root(budget(100, 0, 60)).unwrap();
-    let root_assignment = assignment(true, budget(30, 0, 20));
+    let mut root_assignment = assignment(true, budget(30, 0, 20));
+    root_assignment.criteria.push("audit".into());
     let child_assignment = assignment(true, budget(10, 0, 5));
     let authority = clear_authority();
     let check = Database::open(dir.path().join("db.sqlite")).unwrap();
@@ -170,22 +172,39 @@ fn nested_slots_persist_parent_depth_and_verify_with_host_accounting() {
                     },
                     |_, _, receipt| {
                         child_verified.set(child_verified.get() + 1);
-                        receipt.reference == "fixture-receipt"
+                        (receipt.reference == "fixture-receipt")
+                            .then(|| NonZeroU32::new(17).unwrap())
                     },
                 )
                 .unwrap();
             assert!(matches!(nested, Resolution::Verified(ref receipts) if receipts.len() == 1));
             seen_remaining.set(Some(worker.remaining().tokens));
-            charged(id, worker)
+            let Claim::Succeeded { mut evidence } = charged(id, worker) else {
+                unreachable!()
+            };
+            evidence.insert(
+                0,
+                Receipt {
+                    assignment: id,
+                    criterion: "audit".into(),
+                    reference: "fixture-audit-canary".into(),
+                },
+            );
+            Claim::Succeeded { evidence }
         },
         |_, _, receipt| {
             root_verified.set(root_verified.get() + 1);
-            receipt.reference == "fixture-receipt"
+            match (receipt.criterion.as_str(), receipt.reference.as_str()) {
+                ("tests", "fixture-receipt") => NonZeroU32::new(29),
+                ("audit", "fixture-audit-canary") => NonZeroU32::new(31),
+                _ => None,
+            }
         },
     );
-    assert!(matches!(outcome, Ok(Resolution::Verified(_))));
+    assert!(matches!(outcome, Ok(Resolution::Verified(ref receipts))
+        if receipts.iter().map(|r| r.criterion.as_str()).eq(["audit", "tests"])));
     assert_eq!(child_verified.get(), 1);
-    assert_eq!(root_verified.get(), 1);
+    assert_eq!(root_verified.get(), 2);
     // Root admission debited 30 of 100; nested admission debits 10 of the
     // remaining 30 even though the child only charged 1 against its own scope.
     assert_eq!(seen_remaining.get(), Some(20));
@@ -200,6 +219,60 @@ fn nested_slots_persist_parent_depth_and_verify_with_host_accounting() {
         (2, Some("root".into()))
     );
     assert_eq!(child.state, DelegationState::Verified);
+
+    let reopened = Database::open(dir.path().join("db.sqlite")).unwrap();
+    assert_eq!(
+        reopened.get_task("project", "task").unwrap().version,
+        claim.task.version
+    );
+    for (slot, expected) in [("child", &[17][..]), ("root", &[29, 31][..])] {
+        let rows = reopened
+            .list_delegation_receipts("project", "task", slot)
+            .unwrap();
+        assert!(
+            rows.iter()
+                .map(|r| r.evidence_id.get())
+                .eq(expected.iter().copied())
+        );
+        assert!(
+            rows.iter()
+                .map(|r| r.criterion_index)
+                .eq(0..rows.len() as u32)
+        );
+        assert!(
+            rows.iter()
+                .all(|r| r.attempt == claim.attempt.attempt_number)
+        );
+    }
+    let checkpoint = db
+        .save_checkpoint_with_evidence(
+            CheckpointEvidenceRequest {
+                project_id: "project",
+                task_id: "task",
+                expected_task_version: claim.task.version,
+                step: 1,
+                state: &serde_json::json!({"fixture": "safe"}),
+                slots: &["root", "child"],
+            },
+            &clock,
+            &Redactor::empty(),
+        )
+        .unwrap();
+    let links = reopened
+        .checkpoint_with_evidence("project", "task", checkpoint.version)
+        .unwrap()
+        .unwrap()
+        .links;
+    assert!(links.iter().map(|l| l.slot.as_str()).eq(["child", "root"]));
+    drop((check, reopened, db));
+    // Closing the last connection checkpoints the WAL; inspect the actual SQLite bytes.
+    let bytes = std::fs::read(dir.path().join("db.sqlite")).unwrap();
+    for canary in [
+        b"fixture-audit-canary".as_slice(),
+        b"fixture-receipt".as_slice(),
+    ] {
+        assert!(!bytes.windows(canary.len()).any(|window| window == canary));
+    }
 }
 
 #[test]
@@ -243,7 +316,7 @@ fn nested_authority_denial_is_read_only_and_does_not_block_parent() {
                 },
                 |_, _, _| {
                     child_verified.set(child_verified.get() + 1);
-                    true
+                    NonZeroU32::new(1)
                 },
             );
             assert!(matches!(
@@ -259,7 +332,7 @@ fn nested_authority_denial_is_read_only_and_does_not_block_parent() {
             remaining_after.set(Some(worker.remaining().tokens));
             charged(id, worker)
         },
-        |_, _, _| true,
+        |_, _, _| NonZeroU32::new(1),
     );
     assert!(matches!(outcome, Ok(Resolution::Verified(_))));
     assert_eq!(child_dispatched.get(), 0);
@@ -406,13 +479,13 @@ fn nested_authority_binds_exact_child_slot_scope_read_only() {
                         dispatched.set(dispatched.get() + 1);
                         charged(nested_id, nested_worker)
                     },
-                    |_, _, _| true,
+                    |_, _, _| NonZeroU32::new(1),
                 )
                 .unwrap();
             assert!(matches!(nested, Resolution::Verified(_)));
             charged(id, worker)
         },
-        |_, _, _| true,
+        |_, _, _| NonZeroU32::new(1),
     );
     assert!(matches!(outcome, Ok(Resolution::Verified(_))));
     assert_eq!(dispatched.get(), 1);
@@ -488,13 +561,13 @@ fn depth_and_sticky_violation_precede_nested_reservation_and_debit() {
                         depth_remaining.set(Some(nested_worker.remaining().tokens));
                         charged(nested_id, nested_worker)
                     },
-                    |_, _, _| true,
+                    |_, _, _| NonZeroU32::new(1),
                 )
                 .unwrap();
             assert!(matches!(nested, Resolution::Verified(_)));
             charged(id, worker)
         },
-        |_, _, _| true,
+        |_, _, _| NonZeroU32::new(1),
     );
     assert!(matches!(outcome, Ok(Resolution::Verified(_))));
     assert_eq!(dispatched.get(), 0);
@@ -599,7 +672,7 @@ fn parent_success_requires_required_children_verified_and_contains_optional_root
         },
         |_, _, _| {
             parent_verified.set(parent_verified.get() + 1);
-            true
+            NonZeroU32::new(1)
         },
     );
     assert_eq!(outcome.unwrap(), Resolution::RequiredFailed);
@@ -657,7 +730,7 @@ fn parent_success_requires_required_children_verified_and_contains_optional_root
         },
         |_, _, _| {
             contained_verified.set(contained_verified.get() + 1);
-            true
+            NonZeroU32::new(1)
         },
     );
     assert_eq!(outcome.unwrap(), Resolution::OptionalFailed);
@@ -729,7 +802,7 @@ fn parent_success_requires_required_children_verified_and_contains_optional_root
             );
             charged(id, worker)
         },
-        |_, _, _| true,
+        |_, _, _| NonZeroU32::new(1),
     );
     assert!(matches!(outcome, Ok(Resolution::Verified(_))));
     assert_eq!(
@@ -800,7 +873,7 @@ fn nested_budget_and_deadline_enforce_parent_allowance() {
             );
             charged(id, worker)
         },
-        |_, _, _| true,
+        |_, _, _| NonZeroU32::new(1),
     );
     assert!(matches!(outcome, Ok(Resolution::Verified(_))));
 
@@ -840,7 +913,7 @@ fn nested_budget_and_deadline_enforce_parent_allowance() {
         },
         |_, _, _| {
             parent_verified.set(parent_verified.get() + 1);
-            true
+            NonZeroU32::new(1)
         },
     );
     assert_eq!(outcome.unwrap(), Resolution::RequiredFailed);
@@ -1024,7 +1097,7 @@ fn direct_started_child_prevents_parent_verification_and_settlement() {
         },
         |_, _, _| {
             verified.set(verified.get() + 1);
-            true
+            NonZeroU32::new(1)
         },
     );
     assert!(
@@ -1148,9 +1221,13 @@ fn schema_six_upgrades_root_slots_and_keeps_old_guards() {
         .unwrap();
     assert_eq!(reclaimed.task.task_id, "legacy-task");
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 1);
+    assert_eq!(applied.len(), 2);
     assert_eq!(applied[0].name, "0007_nested_delegation");
-    assert_eq!(db.schema_version().unwrap(), 7);
+    assert_eq!(applied[1].name, "0008_delegation_evidence");
+    assert_eq!(
+        db.schema_version().unwrap(),
+        i64::from(synapbench_core::DB_SCHEMA_VERSION)
+    );
     for (slot, expected) in [
         ("legacy-root", DelegationState::Verified),
         ("legacy-open", DelegationState::Verified),
@@ -1251,8 +1328,9 @@ fn migration_six_to_seven_preserves_root_and_enables_nested() {
         "nested start fails closed before schema 7"
     );
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 1);
+    assert_eq!(applied.len(), 2);
     assert_eq!(applied[0].name, "0007_nested_delegation");
+    assert_eq!(applied[1].name, "0008_delegation_evidence");
     let root = db
         .get_delegation("project", "task", "root")
         .unwrap()

@@ -35,3 +35,4 @@
 | [0031](0031-wp05-worker-budget-deadline-meter.md) | Enforce worker token, cost and deadline limits through a host-owned meter |
 | [0032](0032-wp05-dispatch-denial-block.md) | Block a parent on denied host dispatch |
 | [0033](0033-wp05-nested-delegation-slots.md) | Persist nested delegation slots under one parent fence |
+| [0034](0034-wp05-verified-delegation-evidence.md) | Retain verified delegation evidence separately from checkpoint text |

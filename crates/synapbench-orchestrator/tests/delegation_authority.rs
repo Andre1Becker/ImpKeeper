@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -246,7 +247,9 @@ fn dispatch_on(
             dispatched.set(dispatched.get() + 1);
             success(id, worker)
         },
-        |_, _, receipt| receipt.reference == "fixture-receipt",
+        |_, _, receipt| {
+            (receipt.reference == "fixture-receipt").then(|| NonZeroU32::new(1).unwrap())
+        },
     );
     if matches!(outcome, Err(DurableError::Authority(_))) {
         assert_eq!(
@@ -1028,7 +1031,9 @@ fn host_reuses_full_allowance_after_denial_on_another_parent() {
         other.clock.as_ref(),
         &redactor,
         |id, _, worker, _| success(id, worker),
-        |_, _, receipt| receipt.reference == "fixture-receipt",
+        |_, _, receipt| {
+            (receipt.reference == "fixture-receipt").then(|| NonZeroU32::new(1).unwrap())
+        },
     );
     assert!(matches!(result, Ok(Resolution::Verified(_))));
     assert!(matches!(

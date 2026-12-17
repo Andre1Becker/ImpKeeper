@@ -1742,7 +1742,9 @@ pub(crate) fn column_exists(
     Ok(false)
 }
 
-fn map_checkpoint_version(row: &rusqlite::Row<'_>) -> rusqlite::Result<CheckpointVersion> {
+pub(crate) fn map_checkpoint_version(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<CheckpointVersion> {
     let state_json: String = row.get(4)?;
     let state: Value = serde_json::from_str(&state_json).map_err(|err| {
         rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(err))
