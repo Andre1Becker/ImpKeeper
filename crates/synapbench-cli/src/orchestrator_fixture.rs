@@ -22,8 +22,8 @@ use synapbench_security::broker::{Broker, CredentialState, Grant, TargetRule};
 use synapbench_security::policy::RiskTier;
 use synapbench_security::vault::{KdfParams, UnlockMode, Vault};
 use synapbench_storage::{
-    EffectReceiver, FinishOutcome, LeaseProof, NewEffect, ReadBackMode, ReplayOutcome,
-    SqliteEffectReceiver, Transition, WaitRequest,
+    DelegationFence, DelegationSlot, DelegationState, EffectReceiver, FinishOutcome, LeaseProof,
+    NewEffect, ReadBackMode, ReplayOutcome, SqliteEffectReceiver, Transition, WaitRequest,
 };
 
 const PROJECT: &str = "project-a";
@@ -39,6 +39,7 @@ pub enum Scenario {
     JournalRecovery,
     SteeringInvalidation,
     WaitRevalidation,
+    DelegationReconciliation,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -203,6 +204,7 @@ pub fn run(
         Scenario::JournalRecovery => journal_recovery(),
         Scenario::SteeringInvalidation => steering_invalidation(),
         Scenario::WaitRevalidation => wait_revalidation(),
+        Scenario::DelegationReconciliation => delegation_reconciliation(),
     }
 }
 
@@ -1833,5 +1835,136 @@ fn wait_revalidation() -> Result<Value, Box<dyn std::error::Error>> {
         "wait_no_context_reason": no_context_task.wait_reason,
         "claim": claim,
         "second_claim_none": second_claim.is_none()
+    }))
+}
+
+fn delegation_reconciliation() -> Result<Value, Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("orchestrator.sqlite");
+    let clock = FixedClock::new(NOW);
+    let redactor = Redactor::empty();
+    let mut orch = new_orchestrator(&path, &clock)?;
+    orch.database_mut()
+        .create_task(PROJECT, "task-1", &clock, &redactor)?;
+    let claim = orch
+        .claim_next(PROJECT, "worker-1", 30, &clock, &redactor)?
+        .ok_or("claim missing")?;
+    let fence = DelegationFence::from_claim(&claim)?;
+    orch.database_mut()
+        .start_delegation(fence, "active-required", true, &clock)?;
+    orch.database_mut()
+        .start_delegation(fence, "settled-optional", false, &clock)?;
+    orch.database_mut().settle_delegation(
+        fence,
+        "settled-optional",
+        DelegationState::Verified,
+        &clock,
+    )?;
+
+    let active_slots = orch.list_delegations(PROJECT, "task-1", &clock)?;
+    let active_interrupted = active_slots.iter().filter(|slot| slot.interrupted).count();
+    let live_reconcile = error_label(orch.reconcile_delegation(
+        PROJECT,
+        "task-1",
+        "active-required",
+        DelegationState::Verified,
+        &clock,
+    ));
+
+    clock.advance(31);
+    drop(orch);
+    let mut orch = new_orchestrator(&path, &clock)?;
+    let interrupted_after_restart = orch.list_interrupted_delegations(PROJECT, &clock)?;
+    let mut checks = HashMap::new();
+    checks.insert("task-1".to_string(), TaskRevalidation::all_clear());
+    let mut receiver = SqliteEffectReceiver::open(
+        dir.path().join("receiver.sqlite"),
+        ReadBackMode::Authoritative,
+    )?;
+    let report = orch.recover(PROJECT, &mut receiver, &checks, None, &clock, &redactor)?;
+    let after_recovery = orch.list_delegations(PROJECT, "task-1", &clock)?;
+    let slot_after_recovery = after_recovery
+        .iter()
+        .find(|slot| slot.slot == "active-required")
+        .ok_or("slot missing after recovery")?;
+    let slot_state_after_recovery = slot_after_recovery.state.as_str();
+    let interrupted_after_recovery = orch.list_interrupted_delegations(PROJECT, &clock)?.len();
+
+    let task_before = orch.database().get_task(PROJECT, "task-1")?;
+    let reconciled = orch.reconcile_delegation(
+        PROJECT,
+        "task-1",
+        "active-required",
+        DelegationState::Verified,
+        &clock,
+    )?;
+    let task_after = orch.database().get_task(PROJECT, "task-1")?;
+    let interrupted_after_reconcile = orch.list_interrupted_delegations(PROJECT, &clock)?.len();
+    let repeat_reconcile = error_label(orch.reconcile_delegation(
+        PROJECT,
+        "task-1",
+        "active-required",
+        DelegationState::Verified,
+        &clock,
+    ));
+
+    let next_claim = orch
+        .claim_next(PROJECT, "worker-2", 30, &clock, &redactor)?
+        .ok_or("replacement claim missing")?;
+    let replay = match orch.database_mut().start_delegation(
+        DelegationFence::from_claim(&next_claim)?,
+        "active-required",
+        true,
+        &clock,
+    ) {
+        Ok(()) => "ok".to_string(),
+        Err(error) => OrchestratorError::from(error).label().to_string(),
+    };
+    orch.database_mut().start_delegation(
+        DelegationFence::from_claim(&next_claim)?,
+        "replacement-work",
+        true,
+        &clock,
+    )?;
+
+    let new_slot_started = orch
+        .list_delegations(PROJECT, "task-1", &clock)?
+        .iter()
+        .any(|slot| {
+            slot.slot == "replacement-work"
+                && slot.state == DelegationState::Started
+                && !slot.interrupted
+        });
+    let summarize = |slot: &DelegationSlot| {
+        json!({
+            "task_id": slot.task_id,
+            "slot": slot.slot,
+            "attempt": slot.attempt,
+            "required": slot.required,
+            "state": slot.state.as_str(),
+            "interrupted": slot.interrupted,
+            "started_at": slot.started_at,
+            "finished_at": slot.finished_at
+        })
+    };
+    let restart_summary: Vec<Value> = interrupted_after_restart.iter().map(&summarize).collect();
+
+    Ok(json!({
+        "active_interrupted_count": active_interrupted,
+        "live_reconcile": live_reconcile,
+        "interrupted_after_restart": restart_summary,
+        "recovery_resumed": report.resumed,
+        "recovery_blocked": report.blocked,
+        "slot_state_after_recovery": slot_state_after_recovery,
+        "interrupted_after_recovery": interrupted_after_recovery,
+        "reconciled_state": reconciled.state.as_str(),
+        "reconciled_finished_at": reconciled.finished_at,
+        "interrupted_after_reconcile": interrupted_after_reconcile,
+        "reconcile_changed_task": task_before != task_after,
+        "repeat_reconcile": repeat_reconcile,
+        "replacement_epoch": next_claim.lease.lease_epoch,
+        "replay_error": replay,
+        "new_slot_started": new_slot_started,
+        "contract_version": ORCHESTRATOR_CONTRACT_VERSION
     }))
 }

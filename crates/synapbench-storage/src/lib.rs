@@ -12,7 +12,7 @@ pub use db::{
     Checkpoint, Database, JournalEntry, JournalState, NewEffect, RecoveryOutcome, ReplayOutcome,
     Task, Transition,
 };
-pub use delegation::{DelegationFence, DelegationRecord, DelegationState};
+pub use delegation::{DelegationFence, DelegationRecord, DelegationSlot, DelegationState};
 pub use error::StorageError;
 pub use migrations::{AppliedMigration, MIGRATIONS};
 pub use orchestrator::{

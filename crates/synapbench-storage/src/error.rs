@@ -75,6 +75,8 @@ pub enum StorageError {
     InvalidStoredValue(String),
     #[error("delegation slot is already reserved or cannot be settled")]
     DelegationConflict,
+    #[error("delegation slot was not found")]
+    DelegationNotFound,
     #[error("delegation attempt fence is not current and open")]
     DelegationFence,
     #[error("invalid steering update: {0}")]

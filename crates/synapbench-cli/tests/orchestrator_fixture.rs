@@ -508,3 +508,44 @@ fn waiting_tasks_revalidate_against_wp02_authority_before_auto_resume() {
     assert_eq!(out["claim"], "wait-clear");
     assert_eq!(out["second_claim_none"], true);
 }
+
+#[test]
+fn delegation_reconciliation_fixture_lists_and_settles_interrupted_slots_explicitly() {
+    let out = run_scenario("delegation-reconciliation");
+    assert_eq!(out["active_interrupted_count"], 0);
+    assert_eq!(out["live_reconcile"], "delegation_conflict");
+    assert_eq!(
+        out["interrupted_after_restart"],
+        serde_json::json!([{
+            "attempt": 1,
+            "finished_at": null,
+            "interrupted": true,
+            "required": true,
+            "slot": "active-required",
+            "started_at": 1_767_225_600_i64,
+            "state": "started",
+            "task_id": "task-1"
+        }])
+    );
+    assert_eq!(
+        out["recovery_resumed"],
+        serde_json::json!([{
+            "attempt": 1,
+            "reason": "stale_lease_reclaimed",
+            "status": "queued",
+            "task_id": "task-1"
+        }])
+    );
+    assert_eq!(out["recovery_blocked"], serde_json::json!([]));
+    assert_eq!(out["slot_state_after_recovery"], "started");
+    assert_eq!(out["interrupted_after_recovery"], 1);
+    assert_eq!(out["reconciled_state"], "verified");
+    assert_eq!(out["reconciled_finished_at"], 1_767_225_631_i64);
+    assert_eq!(out["interrupted_after_reconcile"], 0);
+    assert_eq!(out["reconcile_changed_task"], false);
+    assert_eq!(out["repeat_reconcile"], "delegation_conflict");
+    assert_eq!(out["replacement_epoch"], 2);
+    assert_eq!(out["replay_error"], "delegation_conflict");
+    assert_eq!(out["new_slot_started"], true);
+    assert_eq!(out["contract_version"], 2);
+}

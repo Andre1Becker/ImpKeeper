@@ -25,7 +25,7 @@ use thiserror::Error;
 
 pub mod delegation;
 
-pub use synapbench_storage::{SteerUpdate, SteeringRecord};
+pub use synapbench_storage::{DelegationSlot, DelegationState, SteerUpdate, SteeringRecord};
 
 pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;
 
@@ -63,6 +63,9 @@ impl OrchestratorError {
             Self::Storage(StorageError::ProjectMismatch { .. }) => "project_mismatch",
             Self::Storage(StorageError::InvalidInput(_)) => "invalid_input",
             Self::Storage(StorageError::InvalidSteer(_)) => "invalid_steer",
+            Self::Storage(StorageError::DelegationConflict) => "delegation_conflict",
+            Self::Storage(StorageError::DelegationNotFound) => "delegation_not_found",
+            Self::Storage(StorageError::DelegationFence) => "delegation_fence",
             Self::Storage(StorageError::Redaction(_)) => "redaction_failed",
             Self::Storage(StorageError::JournalConflict { .. }) => "journal_conflict",
             Self::Storage(_) => "storage_error",
@@ -512,6 +515,38 @@ impl Orchestrator {
             clock,
             redactor,
         )?)
+    }
+
+    pub fn list_delegations(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        clock: &dyn Clock,
+    ) -> Result<Vec<DelegationSlot>, OrchestratorError> {
+        Ok(self.db.list_delegations(project_id, task_id, clock)?)
+    }
+
+    pub fn list_interrupted_delegations(
+        &self,
+        project_id: &str,
+        clock: &dyn Clock,
+    ) -> Result<Vec<DelegationSlot>, OrchestratorError> {
+        Ok(self.db.list_interrupted_delegations(project_id, clock)?)
+    }
+
+    /// Trusted host reconciliation for a started slot whose original fence is
+    /// gone. It records a fixed host-verified outcome and never replays work.
+    pub fn reconcile_delegation(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        slot: &str,
+        state: DelegationState,
+        clock: &dyn Clock,
+    ) -> Result<DelegationSlot, OrchestratorError> {
+        Ok(self
+            .db
+            .reconcile_delegation(project_id, task_id, slot, state, clock)?)
     }
 
     /// Restart recovery pass: validates the schema version, reclaims only

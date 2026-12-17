@@ -55,7 +55,7 @@ pub enum DelegationState {
 }
 
 impl DelegationState {
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Started => "started",
             Self::Verified => "verified",
@@ -84,6 +84,39 @@ pub struct DelegationRecord {
     pub state: DelegationState,
     pub started_at: i64,
     pub finished_at: Option<i64>,
+}
+
+/// Read-only view of one durable slot. `interrupted` is derived from the
+/// current task/attempt/lease claim and injected clock; it is not stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelegationSlot {
+    pub project_id: String,
+    pub task_id: String,
+    pub slot: String,
+    pub attempt: u32,
+    pub task_version: u32,
+    pub lease_epoch: u32,
+    pub lease_owner: String,
+    pub required: bool,
+    pub state: DelegationState,
+    pub interrupted: bool,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+struct SlotRow {
+    project_id: String,
+    task_id: String,
+    slot: String,
+    attempt: u32,
+    task_version: u32,
+    lease_epoch: u32,
+    lease_owner: String,
+    required: bool,
+    state: String,
+    started_at: i64,
+    finished_at: Option<i64>,
 }
 
 impl Database {
@@ -159,6 +192,132 @@ impl Database {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// List every durable slot for one task in start-time then slot order. The
+    /// interrupted flag is derived read-only from the current fence and clock.
+    pub fn list_delegations(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        clock: &dyn Clock,
+    ) -> Result<Vec<DelegationSlot>, StorageError> {
+        let _task = load_task(&self.conn, project_id, task_id)?;
+        let now = clock.now_unix_seconds();
+        let mut stmt = self.conn.prepare(
+            "SELECT project_id, task_id, slot, attempt, task_version, lease_epoch,
+                    lease_owner, required, state, started_at, finished_at
+             FROM task_delegations
+             WHERE project_id = ?1 AND task_id = ?2
+             ORDER BY started_at ASC, slot ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![project_id, task_id], read_slot_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|row| materialize_slot(&self.conn, row, now))
+            .collect()
+    }
+
+    /// List every interrupted (`started` with a non-current fence) slot in one
+    /// project, ordered by task insertion order then slot time/name.
+    pub fn list_interrupted_delegations(
+        &self,
+        project_id: &str,
+        clock: &dyn Clock,
+    ) -> Result<Vec<DelegationSlot>, StorageError> {
+        let now = clock.now_unix_seconds();
+        let mut stmt = self.conn.prepare(
+            "SELECT d.project_id, d.task_id, d.slot, d.attempt, d.task_version,
+                    d.lease_epoch, d.lease_owner, d.required, d.state,
+                    d.started_at, d.finished_at
+             FROM task_delegations d
+             JOIN tasks t ON t.project_id = d.project_id AND t.task_id = d.task_id
+             WHERE d.project_id = ?1 AND d.state = 'started'
+             ORDER BY t.rowid ASC, d.started_at ASC, d.slot ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![project_id], read_slot_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut interrupted = Vec::new();
+        for row in rows {
+            let slot = materialize_slot(&self.conn, row, now)?;
+            if slot.interrupted {
+                interrupted.push(slot);
+            }
+        }
+        Ok(interrupted)
+    }
+
+    /// Trusted host reconciliation for an interrupted slot. A slot whose
+    /// original fence is still current must be settled by the original worker;
+    /// a started slot is never replayed or settled automatically here.
+    pub fn reconcile_delegation(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        slot: &str,
+        state: DelegationState,
+        clock: &dyn Clock,
+    ) -> Result<DelegationSlot, StorageError> {
+        validate_slot(slot)?;
+        if state == DelegationState::Started {
+            return Err(StorageError::DelegationConflict);
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let _task = load_task(&tx, project_id, task_id)?;
+        let now = clock.now_unix_seconds();
+        let row = tx
+            .query_row(
+                "SELECT project_id, task_id, slot, attempt, task_version, lease_epoch,
+                        lease_owner, required, state, started_at, finished_at
+                 FROM task_delegations
+                 WHERE project_id = ?1 AND task_id = ?2 AND slot = ?3",
+                params![project_id, task_id, slot],
+                read_slot_row,
+            )
+            .optional()?
+            .ok_or(StorageError::DelegationNotFound)?;
+        if DelegationState::parse(&row.state)? != DelegationState::Started {
+            return Err(StorageError::DelegationConflict);
+        }
+        match state {
+            DelegationState::RequiredFailed if !row.required => {
+                return Err(StorageError::DelegationConflict);
+            }
+            DelegationState::OptionalFailed if row.required => {
+                return Err(StorageError::DelegationConflict);
+            }
+            _ => {}
+        }
+        if recorded_fence_current(&tx, &row, now)? {
+            return Err(StorageError::DelegationConflict);
+        }
+        let count = tx.execute(
+            "UPDATE task_delegations SET state = ?1, finished_at = ?2
+             WHERE project_id = ?3 AND task_id = ?4 AND slot = ?5 AND state = 'started'",
+            params![state.as_str(), now, project_id, task_id, slot],
+        )?;
+        if count != 1 {
+            return Err(StorageError::DelegationConflict);
+        }
+        tx.commit()?;
+        Ok(DelegationSlot {
+            project_id: row.project_id,
+            task_id: row.task_id,
+            slot: row.slot,
+            attempt: row.attempt,
+            task_version: row.task_version,
+            lease_epoch: row.lease_epoch,
+            lease_owner: row.lease_owner,
+            required: row.required,
+            state,
+            interrupted: false,
+            started_at: row.started_at,
+            finished_at: Some(now),
+        })
     }
 
     pub fn get_delegation(
@@ -245,4 +404,81 @@ fn require_fence(
         return Err(StorageError::DelegationFence);
     }
     Ok(())
+}
+
+fn read_slot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SlotRow> {
+    Ok(SlotRow {
+        project_id: row.get(0)?,
+        task_id: row.get(1)?,
+        slot: row.get(2)?,
+        attempt: row.get::<_, i64>(3)? as u32,
+        task_version: row.get::<_, i64>(4)? as u32,
+        lease_epoch: row.get::<_, i64>(5)? as u32,
+        lease_owner: row.get(6)?,
+        required: row.get(7)?,
+        state: row.get(8)?,
+        started_at: row.get(9)?,
+        finished_at: row.get(10)?,
+    })
+}
+
+fn materialize_slot(
+    conn: &Connection,
+    row: SlotRow,
+    now: i64,
+) -> Result<DelegationSlot, StorageError> {
+    let state = DelegationState::parse(&row.state)?;
+    let interrupted =
+        state == DelegationState::Started && !recorded_fence_current(conn, &row, now)?;
+    Ok(DelegationSlot {
+        project_id: row.project_id,
+        task_id: row.task_id,
+        slot: row.slot,
+        attempt: row.attempt,
+        task_version: row.task_version,
+        lease_epoch: row.lease_epoch,
+        lease_owner: row.lease_owner,
+        required: row.required,
+        state,
+        interrupted,
+        started_at: row.started_at,
+        finished_at: row.finished_at,
+    })
+}
+
+fn recorded_fence_current(
+    conn: &Connection,
+    row: &SlotRow,
+    now: i64,
+) -> Result<bool, StorageError> {
+    let task = match load_task(conn, &row.project_id, &row.task_id) {
+        Ok(task) => task,
+        Err(StorageError::TaskNotFound { .. }) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if task.version != row.task_version
+        || task.attempt != row.attempt
+        || !task.status.requires_lease()
+    {
+        return Ok(false);
+    }
+    let Some(lease) = load_lease_tx(conn, &row.task_id)? else {
+        return Ok(false);
+    };
+    if lease.project_id != row.project_id
+        || lease.owner != row.lease_owner
+        || lease.lease_epoch != row.lease_epoch
+        || lease.lease_epoch != task.lease_epoch
+        || now >= lease.expires_at
+    {
+        return Ok(false);
+    }
+    let open = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM task_attempts
+                        WHERE task_id = ?1 AND project_id = ?2
+                          AND attempt_number = ?3 AND ended_at IS NULL)",
+        params![&row.task_id, &row.project_id, row.attempt],
+        |row| row.get::<_, bool>(0),
+    )?;
+    Ok(open)
 }
