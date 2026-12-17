@@ -428,6 +428,8 @@ impl Orchestrator {
             if evaluation.eligible {
                 continue;
             }
+            // Deterministic cap: the decision record keeps the first 16
+            // provider/model/reason entries in evaluation and reason order.
             for reason in &evaluation.reasons {
                 if exclusion_owned.len() >= MAX_FAILOVER_EXCLUSIONS {
                     break;
