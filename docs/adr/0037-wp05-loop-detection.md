@@ -1,6 +1,6 @@
 # ADR 0037 — Detect repeated step outcomes durably and enforce bounded loop stops
 
-- Status: accepted; owner approved scope on 2026-12-17, local fixture implementation recorded pending review
+- Status: accepted; owner accepted the local fixture implementation on 2026-12-17
 - Decision scope: WP05, orchestrator contract 10, SQLite schema 10; checkpoint payload schema remains 1
 
 ## Context
