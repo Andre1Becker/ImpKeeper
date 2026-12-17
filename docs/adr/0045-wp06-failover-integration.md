@@ -1,6 +1,6 @@
 # ADR 0045 — Wire failover gates over live WP02 authority, durable quota state and atomic decision+action records
 
-- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP06 brief](../packages/WP06-quota-failover.md); owner review pending
+- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP06 brief](../packages/WP06-quota-failover.md); passing remote CI run [50185696304](https://github.com/Andre1Becker/SynapBench/actions/runs/50185696304) on `1dd1ba1`; owner review pending
 - Decision scope: WP06 scope item 2, orchestrator contract 16, quota/failover contract 2, SQLite schema 15 (unchanged); checkpoint payload schema remains 1
 - Related: [quota/failover contracts](../contracts/quota-failover-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [provider contracts](../contracts/provider-contracts.md), [session handover contract](../contracts/session-handover-contracts.md), [WP06 brief](../packages/WP06-quota-failover.md), [Round 3 decisions](../round-3-decisions.md), [Round 5 decisions](../round-5-decisions.md), [Round 12 decisions](../round-12-decisions.md)
 
