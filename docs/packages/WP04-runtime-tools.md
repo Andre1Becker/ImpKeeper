@@ -1,6 +1,6 @@
 # WP04 — Runtime and tools
 
-- Status: in progress — owner approved the proposed scope and budget; starting the read-only slice
+- Status: complete — fixture-scoped implementation, local acceptance checks and remote CI (runs 50003147221 and 50003574437 on `10c7e22`/`12a5f31`) complete; owner accepted the results and closed the package on 2026-12-17; real toolchain execution and WP05 persistence integration carried forward
 - Dependencies: WP01 [foundation contracts](../contracts/foundation-contracts.md), WP02 [security contracts](../contracts/security-contracts.md), WP03 [provider contracts](../contracts/provider-contracts.md) (all complete)
 - Reviewer: owner for scope and close-out; independent review of the tool dispatch and data-flow boundary before close-out
 
