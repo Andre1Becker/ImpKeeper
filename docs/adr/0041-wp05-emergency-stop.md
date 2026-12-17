@@ -1,6 +1,6 @@
 # ADR 0041 — Persist a global emergency stop with selective owner release
 
-- Status: accepted; owner approved scope on 2026-12-17, local fixture implementation recorded pending review
+- Status: accepted; owner accepted the local fixture implementation on 2026-12-17
 - Decision scope: WP05, orchestrator contract 12, SQLite schema 12; checkpoint payload schema remains 1
 
 ## Context
