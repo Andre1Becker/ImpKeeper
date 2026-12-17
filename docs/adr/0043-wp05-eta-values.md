@@ -1,0 +1,33 @@
+# ADR 0043 — Derive and persist source-labelled ETA values from recorded bounds
+
+- Status: proposed; local fixture evidence recorded, remote CI and owner review pending
+- Decision scope: WP05, orchestrator contract 14, ETA contract 1, SQLite schema 14; checkpoint payload schema remains 1
+- Related: [ETA contracts](../contracts/eta-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [WP05 brief](../packages/WP05-orchestrator.md), [Round 18 decisions](../round-18-decisions.md)
+
+## Context
+
+Round 18 (Q245–Q256) decided a source-labelled ETA for Task, Attempt or delegation slot and Goal, displayed as an estimated clock time rounded to 5 minutes with "ca." wording, never "~", never invented and never a control. The first slice was approved by the owner on 2026-12-17 in the WP05 and WP12 briefs for scope, contract and budget. Until now tasks, attempts and delegation slots kept timestamps and statuses but nothing durable recorded an ETA, its source label or a replayable `eta_updated` event; the worker meter only reported a deadline-based remaining time in memory. The first slice adds only the derived value, source, timestamp, event and persistence in WP05 plus the typed read model the shared WP12 components consume; historical statistical estimation waits for WP10 duration telemetry (Q252), Goal aggregation waits for Goal/dependency persistence (Q253) and the WP12 presentation slice waits for the shell task views.
+
+## Decision
+
+- One forward-only migration, `0014_eta.sql`, raises `DB_SCHEMA_VERSION` to 14 and adds STRICT `eta_bounds` (per task or open delegation slot: exactly one of an absolute `deadline_at` or an active-work `time_budget_seconds` in `1..=366 days`, plus `active_seconds` and `last_accounted_at`) append-only `eta_values` (per project/task/scope/scope_ref/seq: `source`, `computed_at`, `estimated_at`, `remaining_seconds`, `earliest_at`, `latest_at`, optional agent hint columns and `sample_size`) and `eta_agent_hints` (keyed by project/task/attempt, replaced or cleared by the checkpoint of that same attempt so a later attempt never inherits an earlier attempt's hint reference). Bounds and derived rows are never deleted and no rows are backfilled.
+- A separate versioned contract at `docs/contracts/eta-contracts.md` (`ETA_CONTRACT_VERSION = 1`) records the exact source labels (`deadline`, `historical`, `agent estimate`, `unknown`), the `unknown` representation (never zero or a placeholder), the read-model fields, the task/attempt/slot derivation (task configured bound wins; otherwise open started children combine as the latest child upper bound only when every started child has a bound; attempts inherit only while actively executing; settled or unbounded slots are unknown), the recomputation triggers and one-event rule, the display semantics WP12 consumes and the schema/redaction boundary. The core `EventType` gains `eta_updated` with `as_str`/`FromStr` round-trip and the foundation contract event list is updated.
+- `set_eta_bound` is an explicit trusted-host call with fixed validation order and labels (`eta_schema`, task load, `eta_scope`, `eta_slot_missing`/`eta_slot_settled`, `eta_bound`) that upserts the bound and recomputes in one immediate transaction without changing any task status, version, lease, approval, grant, budget or queue order.
+- Time budgets count active work only (`planning`, `running`, `verifying`, and a `started` slot only while its task is in one of those statuses); waits, pauses, stops, reconciling and the queued gap after resume or lease reclamation consume no budget seconds and suppressed statuses store `unknown` with the wait or pause reason shown instead and a known quota reset kept separately on `next_eligible_at`. An absolute deadline is wall-clock; the Round 12 open question of waiting-time accounting against an absolute deadline or budget remains an explicit owner decision required before acceptance, and until then every wait stores `unknown`.
+- The agent estimate is accepted only through the optional bounded structured checkpoint field `agent_estimate = { remaining_seconds, model }`, validated and redaction-checked at both the orchestrator and storage boundaries, stored as an inspector-only hint with model and attempt reference, never parsed from free text and never the primary value.
+- Recomputation runs only inside approved recorded triggers (task/attempt start and end, status changes including journal uncertainty marking, checkpoints, steering, handover/rotation and bound changes); heartbeats, unrelated events, delegation slot start/settlement alone and clock advances recompute nothing, and slot scopes become visible through bound configuration or the next task-level trigger. Every recomputation path is redaction-checked and fail-closed. A new `eta_values` row is written when the value, source or hint changes, and one `eta_updated` event is emitted only when the rounded value or the source changes.
+- Every schema-14 ETA API fails closed with `InvalidInput("eta_schema")` before migration 0014; guarded pre-migration paths keep working by skipping recomputation silently, and upgrades backfill no ETA row or event.
+
+## Consequences
+
+- Workbench, replay and later WP10/office surfaces can read one persisted, source-labelled ETA value per durable scope; most tasks show `unknown` or only a deadline upper bound until durations are recorded.
+- Redaction failures fail closed and a canary never appears in ETA rows, events, listings or fixture output; ETA writes alter no authority, status, lease, budget, ordering or achievement.
+- The schema bump touches every legacy upgrade test's applied migration list and schema number; those assertions were updated together.
+- Carried forward: historical statistical estimate (Q252), Goal aggregation (Q253), WP12 presentation and product API surfaces, activity office, owner decision on waiting-time accounting, WP06/WP07 handover. Local fixture evidence and green CI alone do not close WP05 or Gate C.
+
+## Alternatives rejected
+
+- Machine-learning or free-text ETA extraction from agent output: contradicts Q255 (structured numeric field only) and invents values from unvalidated text.
+- Showing the agent hint as the primary display: contradicts Q245/Q255 and would present a model guess as a bounded estimate; it stays inspector-only detail.
+- Storing an ETA without a source label or emitting it on every event: loses the basis required by Q245/Q250 and would violate the one-event-per-rounded-or-source-change rule of Q254.
+- Backfilling deadlines or estimates for existing tasks on upgrade: fabricates values the owner never configured.

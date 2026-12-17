@@ -929,6 +929,7 @@ fn create_triggered_task(
         now,
         redactor,
     )?;
+    crate::eta::recompute_eta_tx(tx, &def.project_id, task_id, redactor, now)?;
     Ok(())
 }
 

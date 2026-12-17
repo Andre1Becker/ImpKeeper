@@ -6,6 +6,7 @@ pub mod db;
 pub mod delegation;
 pub mod emergency_stop;
 pub mod error;
+pub mod eta;
 mod evidence;
 pub mod handover;
 pub mod loop_detection;
@@ -33,6 +34,11 @@ pub use emergency_stop::{
     MAX_EMERGENCY_HISTORY, MAX_EMERGENCY_REPORT_ROWS, MAX_EMERGENCY_SELECTION,
 };
 pub use error::StorageError;
+pub use eta::{
+    ETA_ROUNDING_SECONDS, ETA_SCHEMA_REASON, EtaAgentHint, EtaBoundDraft, EtaScope, EtaSource,
+    EtaStage, EtaValue, MAX_AGENT_ESTIMATE_SECONDS, MAX_ETA_BOUND_SECONDS, MAX_ETA_HISTORY,
+    MAX_ETA_MODEL_CHARS, MAX_ETA_SLOT_CHARS, round_eta_to_5_min, validate_eta_model,
+};
 pub use evidence::{
     CheckpointDelegationLink, CheckpointEvidenceRequest, DelegationReceipt, LinkedCheckpoint,
     MAX_CHECKPOINT_DELEGATION_LINKS,

@@ -43,7 +43,7 @@ Invariants:
 
 ## Event types and task states
 
-Current `EventType` values: `task_created`, `task_status_changed`, `task_steered`, `task_strategy_changed`, `task_handover_recorded`, `checkpoint_saved`, `effect_prepared`, `effect_dispatched`, `effect_confirmed`, `effect_rejected`, `effect_uncertain`, `effect_reconciled`, `effect_compensated`.
+Current `EventType` values: `task_created`, `task_status_changed`, `task_steered`, `task_strategy_changed`, `task_handover_recorded`, `eta_updated`, `checkpoint_saved`, `effect_prepared`, `effect_dispatched`, `effect_confirmed`, `effect_rejected`, `effect_uncertain`, `effect_reconciled`, `effect_compensated`.
 
 Current `TaskStatus` values: `draft`, `queued`, `planning`, `running`, `waiting`, `waiting_for_approval`, `waiting_for_quota`, `retrying`, `verifying`, `paused`, `reconciling`, `stopped`, `completed`, `failed`, `cancelled`, `blocked` (WP05 added `draft`, `planning`, `waiting`, `retrying`, `verifying` and `stopped`; see the [orchestrator contracts](orchestrator-contracts.md) for wait reasons and resume policies).
 

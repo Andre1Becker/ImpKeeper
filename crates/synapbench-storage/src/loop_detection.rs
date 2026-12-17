@@ -441,6 +441,7 @@ impl Database {
             now,
             redactor,
         )?;
+        crate::eta::recompute_eta_tx(&tx, &task.project_id, &task.task_id, redactor, now)?;
         tx.commit()?;
         let stop = LoopStop {
             project_id: task.project_id,

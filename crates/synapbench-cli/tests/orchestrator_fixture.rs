@@ -1252,3 +1252,80 @@ fn session_handover_fixture_proves_provider_neutral_continuation() {
     assert_eq!(out["canary_absent_from_storage"], true);
     assert_eq!(out["post_handover_event_count"], 2);
 }
+
+#[test]
+fn eta_values_fixture_proves_source_labelled_values() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "eta-values"])
+        .output()
+        .expect("run eta-values fixture");
+    let canary = b"fixture-eta-canary-wp05";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["eta_contract_version"],
+        synapbench_core::ETA_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(
+        out["source_labels"],
+        serde_json::json!(["deadline", "historical", "agent estimate", "unknown"])
+    );
+    assert_eq!(out["unknown_without_basis"], true);
+    assert_eq!(out["deadline_source"], "deadline");
+    assert_eq!(out["deadline_estimated_at"], 1_767_225_600 + 7200);
+    assert_eq!(out["deadline_rounded_estimated_at"], 1_767_225_600 + 7200);
+    assert_eq!(out["deadline_remaining_seconds"], 7200);
+    assert_eq!(out["deadline_latest_at"], 1_767_225_600 + 7200);
+    assert_eq!(out["deadline_coarse_stage"], "under_4_hours");
+    assert_eq!(out["deadline_event_count"], 1);
+    assert_eq!(out["deadline_event_payload"]["source"], "deadline");
+    assert_eq!(
+        out["deadline_event_payload"]["rounded_estimated_at"],
+        1_767_225_600 + 7200
+    );
+    assert_eq!(out["rejections"]["invalid_bound"], "eta_bound");
+    assert_eq!(out["rejections"]["invalid_scope"], "eta_scope");
+    assert_eq!(out["rejections"]["invalid_slot"], "eta_slot_missing");
+    assert_eq!(out["rejections"]["estimate_zero"], "invalid_checkpoint");
+    assert_eq!(out["rejections"]["estimate_model"], "invalid_checkpoint");
+    assert_eq!(
+        out["rejections"]["estimate_redactor"],
+        "eta_estimate_redaction"
+    );
+    assert_eq!(out["hint_primary_stays_deadline"], true);
+    assert_eq!(out["hint_seconds"], 1800);
+    assert_eq!(out["hint_model"], "fixture-model");
+    assert_eq!(out["hint_attempt"], 1);
+    assert_eq!(out["free_text_hint_absent"], true);
+    assert_eq!(out["budget_stable_while_active"], true);
+    assert_eq!(out["paused_unknown"], true);
+    assert_eq!(out["budget_excludes_wait"], true);
+    assert_eq!(
+        out["budget_resumed_estimated_at"],
+        1_767_225_600 + 1600 + 3000
+    );
+    assert_eq!(out["wait_quota_unknown"], true);
+    assert_eq!(out["quota_reset_separate"], true);
+    assert_eq!(out["slot_source"], "deadline");
+    assert_eq!(out["slot_estimated_at"], 1_767_225_600 + 1800);
+    assert_eq!(out["task_combines_slot"], true);
+    assert_eq!(out["slot_settled_unknown"], true);
+    assert_eq!(out["unrelated_event_no_recompute"], true);
+    assert_eq!(out["eta_changed_no_authority"], true);
+    assert_eq!(out["ordering_unchanged"], true);
+    assert_eq!(out["reopen_equal"], true);
+    assert_eq!(out["replay_eta_event"], true);
+    assert_eq!(out["canary_absent_from_storage"], true);
+}

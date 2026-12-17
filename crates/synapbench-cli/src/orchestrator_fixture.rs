@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use clap::ValueEnum;
 use serde_json::{Value, json};
+use synapbench_core::ETA_CONTRACT_VERSION;
 use synapbench_core::ORCHESTRATOR_CONTRACT_VERSION;
 use synapbench_core::SESSION_HANDOVER_CONTRACT_VERSION;
 use synapbench_core::clock::{Clock, FixedClock};
@@ -26,11 +27,11 @@ use synapbench_orchestrator::delegation::{
     Usage, Worker, delegation_approval_scope,
 };
 use synapbench_orchestrator::{
-    AuthorityStores, CheckpointDraft, ContextEntryDraft, ContextSnapshotDraft, EmergencyTaskRef,
-    FinishRequest, HandoverDraft, LinkedCheckpointRequest, MissedPolicy, Orchestrator,
-    OrchestratorError, RecoveryAuthority, SteerUpdate, StepKind, StepOutcomeInput,
-    StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation, TriggerControl, TriggerDraft,
-    TriggerKind, protected_context_floor,
+    AgentEstimate, AuthorityStores, CheckpointDraft, ContextEntryDraft, ContextSnapshotDraft,
+    EmergencyTaskRef, EtaBoundDraft, EtaSource, FinishRequest, HandoverDraft,
+    LinkedCheckpointRequest, MissedPolicy, Orchestrator, OrchestratorError, RecoveryAuthority,
+    SteerUpdate, StepKind, StepOutcomeInput, StrategyChangeRequest, TaskAuthorityRefs,
+    TaskRevalidation, TriggerControl, TriggerDraft, TriggerKind, protected_context_floor,
 };
 use synapbench_providers::capability::{CapabilityRegistry, ModelCapabilities, ModelDescriptor};
 use synapbench_providers::contract::ProviderKind;
@@ -71,6 +72,7 @@ pub enum Scenario {
     TriggersScheduler,
     EmergencyStop,
     SessionHandover,
+    EtaValues,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -246,6 +248,7 @@ pub fn run(
         Scenario::TriggersScheduler => triggers_scheduler(),
         Scenario::EmergencyStop => emergency_stop(),
         Scenario::SessionHandover => session_handover(),
+        Scenario::EtaValues => eta_values(),
     }
 }
 
@@ -6039,4 +6042,511 @@ fn session_handover() -> Result<Value, Box<dyn std::error::Error>> {
         json!(events.len().saturating_sub(events_before)),
     );
     Ok(Value::Object(out))
+}
+
+fn fixture_events(
+    orch: &Orchestrator,
+    task: &str,
+) -> Result<Vec<synapbench_core::event::EventEnvelope>, Box<dyn std::error::Error>> {
+    match orch.database().replay(PROJECT, task, None)? {
+        ReplayOutcome::Events(page) => Ok(page.events),
+        ReplayOutcome::ResyncRequired { .. } => Err("unexpected resync".into()),
+    }
+}
+
+fn eta_event_count(orch: &Orchestrator, task: &str) -> Result<usize, Box<dyn std::error::Error>> {
+    Ok(fixture_events(orch, task)?
+        .iter()
+        .filter(|event| event.event_type == EventType::EtaUpdated)
+        .count())
+}
+
+fn eta_values() -> Result<Value, Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("orchestrator.sqlite");
+    let clock = FixedClock::new(NOW);
+    let canary = "fixture-eta-canary-wp05";
+    let redactor = Redactor::new([canary])?;
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+
+    // Unknown without a basis, then a deadline upper bound with exact labels.
+    orch.database_mut()
+        .create_task(PROJECT, "eta-deadline", &clock, &redactor)?;
+    let initial = orch.task_eta(PROJECT, "eta-deadline")?;
+    let unknown_without_basis = initial.source == EtaSource::Unknown
+        && initial.estimated_at.is_none()
+        && initial.rounded_estimated_at.is_none()
+        && initial.remaining_seconds.is_none()
+        && initial.latest_at.is_none();
+    let deadline = NOW + 7200;
+    let configured = orch.set_eta_bound(
+        EtaBoundDraft {
+            project_id: PROJECT,
+            task_id: "eta-deadline",
+            scope: "task",
+            slot: "",
+            deadline_at: Some(deadline),
+            time_budget_seconds: None,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let deadline_event_count = eta_event_count(&orch, "eta-deadline")?;
+    let events = fixture_events(&orch, "eta-deadline")?;
+    let deadline_payload = events
+        .iter()
+        .find(|event| event.event_type == EventType::EtaUpdated)
+        .map(|event| event.payload.clone())
+        .unwrap_or(Value::Null);
+
+    let invalid_bound = error_label(orch.set_eta_bound(
+        EtaBoundDraft {
+            project_id: PROJECT,
+            task_id: "eta-deadline",
+            scope: "task",
+            slot: "",
+            deadline_at: None,
+            time_budget_seconds: None,
+        },
+        &clock,
+        &redactor,
+    ));
+    let invalid_scope = error_label(orch.set_eta_bound(
+        EtaBoundDraft {
+            project_id: PROJECT,
+            task_id: "eta-deadline",
+            scope: "bogus",
+            slot: "",
+            deadline_at: Some(deadline + 300),
+            time_budget_seconds: None,
+        },
+        &clock,
+        &redactor,
+    ));
+    let invalid_slot = error_label(orch.set_eta_bound(
+        EtaBoundDraft {
+            project_id: PROJECT,
+            task_id: "eta-deadline",
+            scope: "slot",
+            slot: "slot-missing",
+            deadline_at: Some(deadline + 300),
+            time_budget_seconds: None,
+        },
+        &clock,
+        &redactor,
+    ));
+
+    // Agent hint: only a bounded structured checkpoint field, inspector-only.
+    let claim = orch
+        .claim_next(PROJECT, "worker", 3600, &clock, &redactor)?
+        .ok_or("deadline task claim missing")?;
+    if claim.task.task_id != "eta-deadline" {
+        return Err("unexpected claim order".into());
+    }
+    let events_before_hint = eta_event_count(&orch, "eta-deadline")?;
+    let mut hint = CheckpointDraft::minimal(1, "eta goal", "continue");
+    hint.progress = vec![format!("secret {canary}")];
+    hint.agent_estimate = Some(AgentEstimate {
+        remaining_seconds: 1800,
+        model: "fixture-model".to_string(),
+    });
+    orch.checkpoint(PROJECT, "eta-deadline", &hint, &clock, &redactor)?;
+    let hinted = orch.task_eta(PROJECT, "eta-deadline")?;
+    let hint_payload = hinted.agent_hint.clone();
+    let hint_primary_stays_deadline = hinted.source == EtaSource::Deadline
+        && hinted.estimated_at == Some(deadline)
+        && eta_event_count(&orch, "eta-deadline")? == events_before_hint;
+    let estimate_zero = error_label(orch.checkpoint(
+        PROJECT,
+        "eta-deadline",
+        &{
+            let mut draft = CheckpointDraft::minimal(2, "eta goal", "continue");
+            draft.agent_estimate = Some(AgentEstimate {
+                remaining_seconds: 0,
+                model: "fixture-model".to_string(),
+            });
+            draft
+        },
+        &clock,
+        &redactor,
+    ));
+    let estimate_model = error_label(orch.checkpoint(
+        PROJECT,
+        "eta-deadline",
+        &{
+            let mut draft = CheckpointDraft::minimal(3, "eta goal", "continue");
+            draft.agent_estimate = Some(AgentEstimate {
+                remaining_seconds: 60,
+                model: "bad model".to_string(),
+            });
+            draft
+        },
+        &clock,
+        &redactor,
+    ));
+    let estimate_redactor = error_label(orch.checkpoint(
+        PROJECT,
+        "eta-deadline",
+        &{
+            let mut draft = CheckpointDraft::minimal(4, "eta goal", "continue");
+            draft.agent_estimate = Some(AgentEstimate {
+                remaining_seconds: 60,
+                model: canary.to_string(),
+            });
+            draft
+        },
+        &clock,
+        &redactor,
+    ));
+
+    // Free text is never parsed into an estimate.
+    orch.database_mut()
+        .create_task(PROJECT, "eta-freetext", &clock, &redactor)?;
+    let free_claim = orch
+        .claim_next(PROJECT, "worker", 3600, &clock, &redactor)?
+        .ok_or("freetext claim missing")?;
+    if free_claim.task.task_id != "eta-freetext" {
+        return Err("unexpected claim order".into());
+    }
+    let mut free_text = CheckpointDraft::minimal(1, "eta goal", "continue");
+    free_text.progress = vec!["ETA 300 seconds remaining".to_string()];
+    orch.checkpoint(PROJECT, "eta-freetext", &free_text, &clock, &redactor)?;
+    let free_value = orch.task_eta(PROJECT, "eta-freetext")?;
+    let free_text_hint_absent =
+        free_value.agent_hint.is_none() && free_value.source == EtaSource::Unknown;
+
+    // Active-work time budget excludes waits and recomputes after resume.
+    orch.database_mut()
+        .create_task(PROJECT, "eta-budget", &clock, &redactor)?;
+    let budget_value = orch.set_eta_bound(
+        EtaBoundDraft {
+            project_id: PROJECT,
+            task_id: "eta-budget",
+            scope: "task",
+            slot: "",
+            deadline_at: None,
+            time_budget_seconds: Some(3600),
+        },
+        &clock,
+        &redactor,
+    )?;
+    let budget_claim = orch
+        .claim_next(PROJECT, "worker", 3600, &clock, &redactor)?
+        .ok_or("budget claim missing")?;
+    if budget_claim.task.task_id != "eta-budget" {
+        return Err("unexpected claim order".into());
+    }
+    clock.advance(600);
+    orch.checkpoint(
+        PROJECT,
+        "eta-budget",
+        &CheckpointDraft::minimal(1, "eta goal", "continue"),
+        &clock,
+        &redactor,
+    )?;
+    let budget_active_estimate = orch.task_eta(PROJECT, "eta-budget")?;
+    let budget_stable_while_active = budget_active_estimate.estimated_at == Some(NOW + 3600)
+        && budget_value.estimated_at == Some(NOW + 3600);
+    let budget_version = orch.database().get_task(PROJECT, "eta-budget")?.version;
+    orch.pause(
+        PROJECT,
+        "eta-budget",
+        budget_version,
+        &CheckpointDraft::minimal(2, "eta goal", "after resume"),
+        &clock,
+        &redactor,
+    )?;
+    let paused_unknown = orch.task_eta(PROJECT, "eta-budget")?.source == EtaSource::Unknown;
+    clock.advance(1000);
+    let resume_version = orch.database().get_task(PROJECT, "eta-budget")?.version;
+    orch.resume(PROJECT, "eta-budget", resume_version, &clock, &redactor)?;
+    let resumed = orch.task_eta(PROJECT, "eta-budget")?;
+    let budget_excludes_wait =
+        resumed.source == EtaSource::Deadline && resumed.estimated_at == Some(NOW + 1600 + 3000);
+    let second_claim = orch
+        .claim_next(PROJECT, "worker", 3600, &clock, &redactor)?
+        .ok_or("budget reclaim missing")?;
+    if second_claim.task.task_id != "eta-budget" {
+        return Err("unexpected claim order".into());
+    }
+    let reset_at = NOW + 2200;
+    let wait_version = orch.database().get_task(PROJECT, "eta-budget")?.version;
+    orch.database_mut().mark_waiting(
+        &WaitRequest {
+            project_id: PROJECT,
+            task_id: "eta-budget",
+            expected_version: wait_version,
+            reason: WaitReason::Quota,
+            resume_policy: ResumePolicy::Manual,
+            next_eligible_at: Some(reset_at),
+        },
+        &clock,
+        &redactor,
+    )?;
+    let wait_task = orch.database().get_task(PROJECT, "eta-budget")?;
+    let wait_quota_unknown = orch.task_eta(PROJECT, "eta-budget")?.source == EtaSource::Unknown
+        && orch.attempt_eta(PROJECT, "eta-budget", 1)?.source == EtaSource::Unknown;
+    let quota_reset_separate = wait_task.next_eligible_at == Some(reset_at);
+
+    // Delegation slot bounds and task child aggregation.
+    orch.database_mut()
+        .create_task(PROJECT, "eta-slots", &clock, &redactor)?;
+    let slot_claim = orch
+        .claim_next(PROJECT, "worker", 3600, &clock, &redactor)?
+        .ok_or("slot claim missing")?;
+    if slot_claim.task.task_id != "eta-slots" {
+        return Err("unexpected claim order".into());
+    }
+    let fence = DelegationFence::from_claim(&slot_claim)?;
+    orch.database_mut()
+        .start_delegation(fence, "slot-a", true, &clock)?;
+    let slot_deadline = NOW + 1800;
+    let slot_value = orch.set_eta_bound(
+        EtaBoundDraft {
+            project_id: PROJECT,
+            task_id: "eta-slots",
+            scope: "slot",
+            slot: "slot-a",
+            deadline_at: Some(slot_deadline),
+            time_budget_seconds: None,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let task_combines_slot = {
+        let task_value = orch.task_eta(PROJECT, "eta-slots")?;
+        task_value.source == EtaSource::Deadline && task_value.estimated_at == Some(slot_deadline)
+    };
+    orch.database_mut()
+        .settle_delegation(fence, "slot-a", DelegationState::Verified, &clock)?;
+    orch.checkpoint(
+        PROJECT,
+        "eta-slots",
+        &CheckpointDraft::minimal(1, "eta goal", "next"),
+        &clock,
+        &redactor,
+    )?;
+    let slot_settled_unknown = orch.slot_eta(PROJECT, "eta-slots", "slot-a")?.source
+        == EtaSource::Unknown
+        && orch.task_eta(PROJECT, "eta-slots")?.source == EtaSource::Unknown;
+
+    // ETA writes change no authority or queue order; unrelated events do not
+    // recompute the value.
+    let before_history = orch.list_eta_history(PROJECT, "eta-deadline")?.len();
+    let before_unrelated_events = eta_event_count(&orch, "eta-deadline")?;
+    let unrelated = json!({"read": "report"});
+    orch.database_mut().prepare_effect(
+        &NewEffect {
+            project_id: PROJECT,
+            task_id: "eta-deadline",
+            idem_key: "idem-eta-fixture",
+            effect_id: "effect-eta-fixture",
+            payload: &unrelated,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let unrelated_event_no_recompute = eta_event_count(&orch, "eta-deadline")?
+        == before_unrelated_events
+        && orch.list_eta_history(PROJECT, "eta-deadline")?.len() == before_history;
+
+    orch.database_mut()
+        .create_task(PROJECT, "eta-order-a", &clock, &redactor)?;
+    orch.database_mut()
+        .create_task(PROJECT, "eta-order-b", &clock, &redactor)?;
+    orch.set_eta_bound(
+        EtaBoundDraft {
+            project_id: PROJECT,
+            task_id: "eta-order-b",
+            scope: "task",
+            slot: "",
+            deadline_at: Some(NOW + 5000),
+            time_budget_seconds: None,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let order_b_task = orch.database().get_task(PROJECT, "eta-order-b")?;
+    let order_b_events: Vec<_> = fixture_events(&orch, "eta-order-b")?
+        .into_iter()
+        .map(|event| event.event_type.as_str().to_string())
+        .collect();
+    let eta_changed_no_authority = order_b_task.status == TaskStatus::Queued
+        && order_b_task.version == 1
+        && order_b_task.wait_reason.is_none()
+        && orch.database().get_lease(PROJECT, "eta-order-b")?.is_none()
+        && order_b_events == vec!["task_created", "eta_updated"];
+    let ordered_claim = orch
+        .claim_next(PROJECT, "worker", 3600, &clock, &redactor)?
+        .ok_or("order claim missing")?;
+    let ordering_unchanged = ordered_claim.task.task_id == "eta-order-a";
+
+    // Persistence across reopen and replay.
+    let stored_before = orch.task_eta(PROJECT, "eta-deadline")?;
+    drop(orch);
+    let reopened = new_orchestrator(&db_path, &clock)?;
+    let stored_after = reopened.task_eta(PROJECT, "eta-deadline")?;
+    let reopen_equal = stored_before == stored_after;
+    let replayed_events = fixture_events(&reopened, "eta-deadline")?;
+    let replay_eta_event = replayed_events
+        .iter()
+        .any(|event| event.event_type == EventType::EtaUpdated);
+
+    // Canary absence across listings, events and stored bytes.
+    let mut canary_absent_from_storage = true;
+    for task in [
+        "eta-deadline",
+        "eta-freetext",
+        "eta-budget",
+        "eta-slots",
+        "eta-order-a",
+        "eta-order-b",
+    ] {
+        if !orch_canary_absent(&reopened, task, canary)? {
+            canary_absent_from_storage = false;
+        }
+    }
+    let db_bytes = std::fs::read(&db_path)?;
+    if db_bytes
+        .windows(canary.len())
+        .any(|window| window == canary.as_bytes())
+    {
+        canary_absent_from_storage = false;
+    }
+    let wal = Path::new(&format!("{}-wal", db_path.display())).to_path_buf();
+    if let Ok(wal_bytes) = std::fs::read(&wal)
+        && wal_bytes
+            .windows(canary.len())
+            .any(|window| window == canary.as_bytes())
+    {
+        canary_absent_from_storage = false;
+    }
+
+    let source_labels = [
+        EtaSource::Deadline.as_str(),
+        EtaSource::Historical.as_str(),
+        EtaSource::AgentEstimate.as_str(),
+        EtaSource::Unknown.as_str(),
+    ];
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert("eta_contract_version".into(), json!(ETA_CONTRACT_VERSION));
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    out.insert("source_labels".into(), json!(source_labels));
+    out.insert("unknown_without_basis".into(), json!(unknown_without_basis));
+    out.insert("deadline_source".into(), json!(configured.source.as_str()));
+    out.insert(
+        "deadline_estimated_at".into(),
+        json!(configured.estimated_at),
+    );
+    out.insert(
+        "deadline_rounded_estimated_at".into(),
+        json!(configured.rounded_estimated_at),
+    );
+    out.insert(
+        "deadline_remaining_seconds".into(),
+        json!(configured.remaining_seconds),
+    );
+    out.insert("deadline_latest_at".into(), json!(configured.latest_at));
+    out.insert(
+        "deadline_coarse_stage".into(),
+        json!(configured.coarse_stage.as_str()),
+    );
+    out.insert("deadline_event_count".into(), json!(deadline_event_count));
+    out.insert(
+        "deadline_event_payload".into(),
+        json!({
+            "source": deadline_payload["source"],
+            "rounded_estimated_at": deadline_payload["rounded_estimated_at"],
+            "scope": deadline_payload["scope"],
+        }),
+    );
+    out.insert(
+        "rejections".into(),
+        json!({
+            "invalid_bound": invalid_bound,
+            "invalid_scope": invalid_scope,
+            "invalid_slot": invalid_slot,
+            "estimate_zero": estimate_zero,
+            "estimate_model": estimate_model,
+            "estimate_redactor": estimate_redactor,
+        }),
+    );
+    out.insert(
+        "hint_primary_stays_deadline".into(),
+        json!(hint_primary_stays_deadline),
+    );
+    out.insert(
+        "hint_seconds".into(),
+        json!(hint_payload.as_ref().map(|hint| hint.remaining_seconds)),
+    );
+    out.insert(
+        "hint_model".into(),
+        json!(hint_payload.as_ref().map(|hint| hint.model.clone())),
+    );
+    out.insert(
+        "hint_attempt".into(),
+        json!(hint_payload.as_ref().map(|hint| hint.attempt)),
+    );
+    out.insert("free_text_hint_absent".into(), json!(free_text_hint_absent));
+    out.insert(
+        "budget_stable_while_active".into(),
+        json!(budget_stable_while_active),
+    );
+    out.insert("paused_unknown".into(), json!(paused_unknown));
+    out.insert("budget_excludes_wait".into(), json!(budget_excludes_wait));
+    out.insert(
+        "budget_resumed_estimated_at".into(),
+        json!(resumed.estimated_at),
+    );
+    out.insert("wait_quota_unknown".into(), json!(wait_quota_unknown));
+    out.insert("quota_reset_separate".into(), json!(quota_reset_separate));
+    out.insert("slot_source".into(), json!(slot_value.source.as_str()));
+    out.insert("slot_estimated_at".into(), json!(slot_value.estimated_at));
+    out.insert("task_combines_slot".into(), json!(task_combines_slot));
+    out.insert("slot_settled_unknown".into(), json!(slot_settled_unknown));
+    out.insert(
+        "unrelated_event_no_recompute".into(),
+        json!(unrelated_event_no_recompute),
+    );
+    out.insert(
+        "eta_changed_no_authority".into(),
+        json!(eta_changed_no_authority),
+    );
+    out.insert("ordering_unchanged".into(), json!(ordering_unchanged));
+    out.insert("reopen_equal".into(), json!(reopen_equal));
+    out.insert("replay_eta_event".into(), json!(replay_eta_event));
+    out.insert(
+        "canary_absent_from_storage".into(),
+        json!(canary_absent_from_storage),
+    );
+    Ok(Value::Object(out))
+}
+
+fn orch_canary_absent(
+    orch: &Orchestrator,
+    task: &str,
+    canary: &str,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let task_value = serde_json::to_string(&orch.task_eta(PROJECT, task)?)?;
+    if task_value.contains(canary) {
+        return Ok(false);
+    }
+    for value in orch.list_eta_history(PROJECT, task)? {
+        if serde_json::to_string(&value)?.contains(canary) {
+            return Ok(false);
+        }
+    }
+    for event in fixture_events(orch, task)? {
+        if event.payload.to_string().contains(canary) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }

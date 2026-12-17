@@ -282,6 +282,7 @@ impl Database {
             now,
             redactor,
         )?;
+        crate::eta::recompute_eta_tx(&tx, project_id, task_id, redactor, now)?;
         tx.commit()?;
         Ok(event)
     }
@@ -336,6 +337,13 @@ impl Database {
                 redactor,
             )?);
         }
+        crate::eta::recompute_eta_tx(
+            &tx,
+            transition.project_id,
+            transition.task_id,
+            redactor,
+            now,
+        )?;
         tx.commit()?;
         Ok(events)
     }
@@ -805,6 +813,7 @@ impl Database {
             now,
             redactor,
         )?;
+        crate::eta::recompute_eta_tx(&tx, &entry.project_id, &entry.task_id, redactor, now)?;
         tx.commit()?;
         entry.state = JournalState::Uncertain;
         entry.updated_at = now;
@@ -1157,6 +1166,17 @@ pub(crate) fn save_checkpoint_tx(
     let new_version = task.version + 1;
     let now = clock.now_unix_seconds();
     let redacted_state = redactor.redact(state)?;
+    if crate::eta::eta_schema_present(tx)? {
+        crate::eta::validate_checkpoint_agent_estimate(state, &redacted_state)?;
+        crate::eta::record_checkpoint_agent_hint(
+            tx,
+            project_id,
+            task_id,
+            task.attempt,
+            state,
+            now,
+        )?;
+    }
     let state_json = serde_json::to_string(&redacted_state)?;
     let checkpoint_version: i64 = tx.query_row(
         "SELECT COALESCE(MAX(version), 0) + 1
@@ -1214,6 +1234,7 @@ pub(crate) fn save_checkpoint_tx(
         event_seq: event.seq,
         updated_at: now,
     };
+    crate::eta::recompute_eta_tx(tx, project_id, task_id, redactor, now)?;
     Ok((checkpoint, event, checkpoint_version))
 }
 
@@ -1313,7 +1334,32 @@ pub(crate) fn insert_event_tx(
 ) -> Result<EventEnvelope, StorageError> {
     let redacted = redactor.redact(&payload)?;
     let payload_json = serde_json::to_string(&redacted)?;
-    tx.execute(
+    insert_event_row_tx(
+        tx,
+        project_id,
+        task_id,
+        event_type,
+        redacted,
+        &payload_json,
+        state_version,
+        created_at,
+    )
+}
+
+/// Inserts an already-redacted event payload inside the caller's connection or
+/// transaction.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn insert_event_row_tx(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+    event_type: EventType,
+    redacted: Value,
+    payload_json: &str,
+    state_version: u32,
+    created_at: i64,
+) -> Result<EventEnvelope, StorageError> {
+    conn.execute(
         "INSERT INTO events
             (project_id, task_id, type, payload_json, state_version, created_at, schema_version)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -1327,8 +1373,8 @@ pub(crate) fn insert_event_tx(
             i64::from(EVENT_SCHEMA_VERSION)
         ],
     )?;
-    let seq = tx.last_insert_rowid();
-    tx.execute(
+    let seq = conn.last_insert_rowid();
+    conn.execute(
         "INSERT INTO events_fts (rowid, project_id, task_id, event_type, text)
          VALUES (?1, ?2, ?3, ?4, ?5)",
         params![seq, project_id, task_id, event_type.as_str(), payload_json],

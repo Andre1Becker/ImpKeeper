@@ -1174,10 +1174,11 @@ fn schema_eleven_fails_closed_then_upgrades_without_backfill() {
     );
 
     let applied = legacy.migrate(&clock).expect("migrate");
-    assert_eq!(applied.len(), 2);
+    assert_eq!(applied.len(), 3);
     assert_eq!(applied[0].name, "0012_emergency_stop");
     assert_eq!(applied[1].name, "0013_session_handover");
-    assert_eq!(legacy.schema_version().expect("schema"), 13);
+    assert_eq!(applied[2].name, "0014_eta");
+    assert_eq!(legacy.schema_version().expect("schema"), 14);
     let state = legacy.emergency_stop_state().expect("state");
     assert!(!state.active);
     assert_eq!((state.version, state.stop_epoch), (0, 0));

@@ -1221,7 +1221,7 @@ fn schema_six_upgrades_root_slots_and_keeps_old_guards() {
         .unwrap();
     assert_eq!(reclaimed.task.task_id, "legacy-task");
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 7);
+    assert_eq!(applied.len(), 8);
     assert_eq!(applied[0].name, "0007_nested_delegation");
     assert_eq!(applied[1].name, "0008_delegation_evidence");
     assert_eq!(applied[2].name, "0009_competing_writes");
@@ -1229,6 +1229,7 @@ fn schema_six_upgrades_root_slots_and_keeps_old_guards() {
     assert_eq!(applied[4].name, "0011_triggers_scheduler");
     assert_eq!(applied[5].name, "0012_emergency_stop");
     assert_eq!(applied[6].name, "0013_session_handover");
+    assert_eq!(applied[7].name, "0014_eta");
     assert_eq!(
         db.schema_version().unwrap(),
         i64::from(synapbench_core::DB_SCHEMA_VERSION)
@@ -1333,7 +1334,7 @@ fn migration_six_to_seven_preserves_root_and_enables_nested() {
         "nested start fails closed before schema 7"
     );
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 7);
+    assert_eq!(applied.len(), 8);
     assert_eq!(applied[0].name, "0007_nested_delegation");
     assert_eq!(applied[1].name, "0008_delegation_evidence");
     assert_eq!(applied[2].name, "0009_competing_writes");
@@ -1341,6 +1342,7 @@ fn migration_six_to_seven_preserves_root_and_enables_nested() {
     assert_eq!(applied[4].name, "0011_triggers_scheduler");
     assert_eq!(applied[5].name, "0012_emergency_stop");
     assert_eq!(applied[6].name, "0013_session_handover");
+    assert_eq!(applied[7].name, "0014_eta");
     let root = db
         .get_delegation("project", "task", "root")
         .unwrap()

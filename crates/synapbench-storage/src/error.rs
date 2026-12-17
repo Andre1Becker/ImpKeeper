@@ -73,6 +73,8 @@ pub enum StorageError {
     LeaseActive { task_id: String },
     #[error("invalid stored value: {0}")]
     InvalidStoredValue(String),
+    #[error("eta error: {0}")]
+    Eta(&'static str),
     #[error("delegation slot is already reserved or cannot be settled")]
     DelegationConflict,
     #[error("delegation slot was not found")]

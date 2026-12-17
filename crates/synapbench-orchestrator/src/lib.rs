@@ -26,28 +26,30 @@ use thiserror::Error;
 pub mod conflicts;
 pub mod delegation;
 pub mod emergency_stop;
+pub mod eta;
 pub mod handover;
 pub mod loop_detection;
 pub mod triggers;
 
-pub use synapbench_core::SESSION_HANDOVER_CONTRACT_VERSION;
+pub use synapbench_core::{ETA_CONTRACT_VERSION, SESSION_HANDOVER_CONTRACT_VERSION};
 pub use synapbench_storage::{
     AttemptMode, ContextEntry, ContextEntryDraft, ContextSnapshotDraft, DelegationJoin,
     DelegationReceipt, DelegationSlot, DelegationState, EMERGENCY_ACTIVE_LABEL,
     EMERGENCY_NOT_RELEASED_LABEL, EMERGENCY_SCHEMA_REASON, EmergencyInterruptedTask,
     EmergencyStopHistoryEntry, EmergencyStopReport, EmergencyStopState, EmergencyTaskRef,
-    EmergencyTriggerRef, EmergencyUncertainEffect, HandoverDraft, HandoverKind, HandoverOutcome,
-    LinkedCheckpoint, LoopEvidence, LoopStop, LoopTrigger, MAX_CONTEXT_ENTRIES,
+    EmergencyTriggerRef, EmergencyUncertainEffect, EtaAgentHint, EtaBoundDraft, EtaScope,
+    EtaSource, EtaStage, EtaValue, HandoverDraft, HandoverKind, HandoverOutcome, LinkedCheckpoint,
+    LoopEvidence, LoopStop, LoopTrigger, MAX_AGENT_ESTIMATE_SECONDS, MAX_CONTEXT_ENTRIES,
     MAX_CONTEXT_ENTRY_CHARS, MAX_CONTEXT_ENTRY_KIND_CHARS, MAX_EMERGENCY_ACTOR_CHARS,
     MAX_EMERGENCY_HISTORY, MAX_EMERGENCY_REPORT_ROWS, MAX_EMERGENCY_SELECTION,
-    MAX_HANDOVER_ACTOR_CHARS, MAX_HANDOVER_LIST, MAX_HANDOVER_NOTE_CHARS, MAX_HANDOVER_ROUTE_CHARS,
-    MAX_HANDOVER_SESSION_CHARS, MAX_LOSS_NOTE_CHARS, MAX_LOSS_NOTES, MissedPolicy,
-    SESSION_HANDOVER_SCHEMA_REASON, SteerUpdate, SteeringRecord, StepKind, StepOutcome,
-    StepOutcomeInput, StepOutcomeResult, StrategyChange, StrategyChangeRequest, TaskAttempt,
-    TaskContextSnapshot, TaskHandover, TriggerControl, TriggerDefinition, TriggerDraft,
-    TriggerFiring, TriggerKind, TriggerOutcome, TriggerPlan, TriggerPlanOutcome, TriggerState,
-    TriggerUpdateRequest, WriteCandidate, WriteCandidateInput, WriteConflict, WriteConflictState,
-    protected_context_floor,
+    MAX_ETA_BOUND_SECONDS, MAX_ETA_HISTORY, MAX_HANDOVER_ACTOR_CHARS, MAX_HANDOVER_LIST,
+    MAX_HANDOVER_NOTE_CHARS, MAX_HANDOVER_ROUTE_CHARS, MAX_HANDOVER_SESSION_CHARS,
+    MAX_LOSS_NOTE_CHARS, MAX_LOSS_NOTES, MissedPolicy, SESSION_HANDOVER_SCHEMA_REASON, SteerUpdate,
+    SteeringRecord, StepKind, StepOutcome, StepOutcomeInput, StepOutcomeResult, StrategyChange,
+    StrategyChangeRequest, TaskAttempt, TaskContextSnapshot, TaskHandover, TriggerControl,
+    TriggerDefinition, TriggerDraft, TriggerFiring, TriggerKind, TriggerOutcome, TriggerPlan,
+    TriggerPlanOutcome, TriggerState, TriggerUpdateRequest, WriteCandidate, WriteCandidateInput,
+    WriteConflict, WriteConflictState, protected_context_floor, validate_eta_model,
 };
 
 pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;
@@ -109,6 +111,7 @@ impl OrchestratorError {
             Self::Storage(StorageError::Trigger(reason)) => reason,
             Self::Storage(StorageError::Emergency(reason)) => reason,
             Self::Storage(StorageError::Handover(reason)) => reason,
+            Self::Storage(StorageError::Eta(reason)) => reason,
             Self::Storage(StorageError::TriggerVersionConflict { .. }) => "version_conflict",
             Self::Storage(StorageError::Redaction(_)) => "redaction_failed",
             Self::Storage(StorageError::JournalConflict { .. }) => "journal_conflict",
@@ -142,6 +145,16 @@ pub struct CheckpointUsage {
     pub estimated_cost_micros_eur: u64,
 }
 
+/// Optional bounded structured agent ETA hint accepted only inside a
+/// checkpoint. It is stored as an inspector-only `agent estimate` hint with its
+/// model and attempt reference and never becomes the primary ETA value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentEstimate {
+    pub remaining_seconds: u64,
+    pub model: String,
+}
+
 /// Versioned checkpoint evidence. The struct deliberately offers no field for
 /// credentials, grants or private reasoning, and unknown fields are rejected
 /// at every level; a checkpoint never carries authority.
@@ -160,6 +173,8 @@ pub struct CheckpointDraft {
     pub pending_approvals: Vec<String>,
     pub external_effects: Vec<String>,
     pub next_step: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_estimate: Option<AgentEstimate>,
 }
 
 impl CheckpointDraft {
@@ -177,6 +192,7 @@ impl CheckpointDraft {
             pending_approvals: Vec::new(),
             external_effects: Vec::new(),
             next_step: next_step.to_string(),
+            agent_estimate: None,
         }
     }
 }
@@ -1212,6 +1228,16 @@ fn validate_checkpoint(draft: &CheckpointDraft) -> Result<(), OrchestratorError>
     for artifact in &draft.artifacts {
         validate_reference(&artifact.reference)?;
         validate_token(&artifact.integrity)?;
+    }
+    if let Some(estimate) = &draft.agent_estimate {
+        if estimate.remaining_seconds == 0
+            || estimate.remaining_seconds > MAX_AGENT_ESTIMATE_SECONDS
+        {
+            return Err(OrchestratorError::InvalidCheckpoint("agent_estimate"));
+        }
+        if !validate_eta_model(&estimate.model) {
+            return Err(OrchestratorError::InvalidCheckpoint("agent_model"));
+        }
     }
     Ok(())
 }

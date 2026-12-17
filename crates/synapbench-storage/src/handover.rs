@@ -627,6 +627,7 @@ impl Database {
             now,
             redactor,
         )?;
+        crate::eta::recompute_eta_tx(&tx, draft.project_id, draft.task_id, redactor, now)?;
         tx.commit()?;
 
         let handover = TaskHandover {

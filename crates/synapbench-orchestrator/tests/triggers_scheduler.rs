@@ -1184,16 +1184,18 @@ fn validation_schema_upgrade_dry_run_and_canary_redaction_fail_closed() {
             applied.len(),
             applied[0].name.as_str(),
             applied[1].name.as_str(),
-            applied[2].name.as_str()
+            applied[2].name.as_str(),
+            applied[3].name.as_str()
         ),
         (
-            3,
+            4,
             "0011_triggers_scheduler",
             "0012_emergency_stop",
-            "0013_session_handover"
+            "0013_session_handover",
+            "0014_eta"
         )
     );
-    assert_eq!(legacy.schema_version().expect("schema"), 13);
+    assert_eq!(legacy.schema_version().expect("schema"), 14);
     assert!(legacy.list_triggers(PROJECT).expect("triggers").is_empty());
     assert!(matches!(
         legacy.list_trigger_firings(PROJECT, "legacy").unwrap_err(),

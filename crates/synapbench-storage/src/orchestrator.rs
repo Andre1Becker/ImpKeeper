@@ -435,6 +435,7 @@ impl Database {
             redactor,
         )?;
         let attempt = load_attempt_tx(&tx, &task_id, task.attempt)?;
+        crate::eta::recompute_eta_tx(&tx, project_id, &task_id, redactor, now)?;
         tx.commit()?;
         let lease = TaskLease {
             task_id: task.task_id.clone(),
@@ -572,6 +573,7 @@ impl Database {
             now,
             redactor,
         )?;
+        crate::eta::recompute_eta_tx(&tx, project_id, task_id, redactor, now)?;
         tx.commit()?;
         Ok(Task {
             status: TaskStatus::Queued,
@@ -686,6 +688,7 @@ impl Database {
             now,
             redactor,
         )?;
+        crate::eta::recompute_eta_tx(&tx, project_id, task_id, redactor, now)?;
         tx.commit()?;
         Ok(Task {
             status: TaskStatus::Paused,
@@ -744,6 +747,7 @@ impl Database {
             now,
             redactor,
         )?;
+        crate::eta::recompute_eta_tx(&tx, project_id, task_id, redactor, now)?;
         tx.commit()?;
         Ok((
             CheckpointVersion {
@@ -806,6 +810,7 @@ impl Database {
             now,
             redactor,
         )?;
+        crate::eta::recompute_eta_tx(&tx, project_id, task_id, redactor, now)?;
         tx.commit()?;
         Ok(Task {
             status: TaskStatus::Stopped,
@@ -863,6 +868,7 @@ impl Database {
             now,
             redactor,
         )?;
+        crate::eta::recompute_eta_tx(&tx, project_id, task_id, redactor, now)?;
         tx.commit()?;
         Ok((
             CheckpointVersion {
@@ -925,6 +931,7 @@ impl Database {
             now,
             redactor,
         )?;
+        crate::eta::recompute_eta_tx(&tx, project_id, task_id, redactor, now)?;
         tx.commit()?;
         Ok(Task {
             status: TaskStatus::Cancelled,
@@ -1000,6 +1007,7 @@ impl Database {
             redactor,
         )?;
         crate::emergency_stop::release_task_halt_explicit(&tx, project_id, task_id)?;
+        crate::eta::recompute_eta_tx(&tx, project_id, task_id, redactor, now)?;
         tx.commit()?;
         Ok(Task {
             status: TaskStatus::Queued,
@@ -1192,6 +1200,7 @@ impl Database {
             redactor,
         )?;
         crate::emergency_stop::release_task_halt_explicit(&tx, project_id, task_id)?;
+        crate::eta::recompute_eta_tx(&tx, project_id, task_id, redactor, now)?;
         tx.commit()?;
         Ok(Task {
             status: TaskStatus::Retrying,
@@ -1250,6 +1259,7 @@ impl Database {
             now,
             redactor,
         )?;
+        crate::eta::recompute_eta_tx(&tx, project_id, task_id, redactor, now)?;
         tx.commit()?;
         Ok(Task {
             status: TaskStatus::Reconciling,
@@ -1371,6 +1381,7 @@ impl Database {
             now,
             redactor,
         )?;
+        crate::eta::recompute_eta_tx(&tx, project_id, task_id, redactor, now)?;
         tx.commit()?;
         Ok(Task {
             status: new_status,
@@ -1439,6 +1450,7 @@ impl Database {
             now,
             redactor,
         )?;
+        crate::eta::recompute_eta_tx(&tx, request.project_id, request.task_id, redactor, now)?;
         tx.commit()?;
         Ok(Task {
             status: TaskStatus::Waiting,
@@ -1522,6 +1534,7 @@ impl Database {
             now,
             redactor,
         )?;
+        crate::eta::recompute_eta_tx(&tx, project_id, task_id, redactor, now)?;
         tx.commit()?;
         Ok(Task {
             status: TaskStatus::Blocked,
@@ -1614,6 +1627,7 @@ impl Database {
             now,
             redactor,
         )?;
+        crate::eta::recompute_eta_tx(&tx, project_id, task_id, redactor, now)?;
         tx.commit()?;
         let record = SteeringRecord {
             project_id: project_id.to_string(),
@@ -1745,6 +1759,7 @@ impl Database {
             now,
             redactor,
         )?;
+        crate::eta::recompute_eta_tx(&tx, project_id, task_id, redactor, now)?;
         tx.commit()?;
         Ok(Task {
             status: TaskStatus::Queued,
@@ -1982,5 +1997,6 @@ fn schedule_attempt_tx(
         now,
         redactor,
     )?;
+    crate::eta::recompute_eta_tx(tx, &task.project_id, &task.task_id, redactor, now)?;
     Ok(())
 }

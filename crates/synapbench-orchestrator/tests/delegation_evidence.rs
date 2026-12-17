@@ -706,13 +706,14 @@ fn schema_seven_upgrade_preserves_started_and_verified_without_backfilling_evide
         DelegationState::Started
     );
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 6);
+    assert_eq!(applied.len(), 7);
     assert_eq!(applied[0].name, "0008_delegation_evidence");
     assert_eq!(applied[1].name, "0009_competing_writes");
     assert_eq!(applied[2].name, "0010_loop_detection");
     assert_eq!(applied[3].name, "0011_triggers_scheduler");
     assert_eq!(applied[4].name, "0012_emergency_stop");
     assert_eq!(applied[5].name, "0013_session_handover");
+    assert_eq!(applied[6].name, "0014_eta");
     drop(db);
     let mut db = Database::open(&path).unwrap();
     assert_eq!(db.list_delegations(PROJECT, TASK, &clock).unwrap(), before);
