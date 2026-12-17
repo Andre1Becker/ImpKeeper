@@ -8,6 +8,7 @@ pub mod emergency_stop;
 pub mod error;
 pub mod eta;
 mod evidence;
+pub mod failover;
 pub mod handover;
 pub mod loop_detection;
 pub mod migrations;
@@ -43,6 +44,10 @@ pub use eta::{
 pub use evidence::{
     CheckpointDelegationLink, CheckpointEvidenceRequest, DelegationReceipt, LinkedCheckpoint,
     MAX_CHECKPOINT_DELEGATION_LINKS,
+};
+pub use failover::{
+    FailoverActionDraft, FailoverApplication, FailoverAppliedAction, FailoverApplyDraft,
+    FailoverHandoverDraft,
 };
 pub use handover::{
     ContextEntry, ContextEntryDraft, ContextSnapshotDraft, HandoverDraft, HandoverKind,

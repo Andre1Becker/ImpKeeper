@@ -1472,3 +1472,54 @@ fn quota_failover_fixture_proves_ledger_wait_decisions_and_breakers() {
     assert_eq!(out["mode_resolution_ok"], true);
     assert_eq!(out["canary_absent"], true);
 }
+
+#[test]
+fn quota_failover_integration_fixture_proves_gates_failover_and_resume() {
+    let output = synapbench()
+        .args([
+            "orchestrator-fixture",
+            "--scenario",
+            "quota-failover-integration",
+        ])
+        .output()
+        .expect("run quota-failover-integration fixture");
+    let canary = b"fixture-failover-canary-wp06";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["quota_failover_contract_version"],
+        synapbench_core::QUOTA_FAILOVER_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(out["gate_admitted"], true);
+    assert_eq!(out["gate_settled"], true);
+    assert_eq!(out["gate_over"], "quota_exceeded");
+    assert_eq!(out["gate_checkpoint_required"], "missing_checkpoint");
+    assert_eq!(out["gate_threshold_ok"], true);
+    assert_eq!(out["gate_moved"], "new_work_moved");
+    assert_eq!(out["gate_authority"], "grant_revoked");
+    assert_eq!(out["gate_no_partial"], true);
+    assert_eq!(out["wait_persisted"], true);
+    assert_eq!(out["wait_lease_released"], true);
+    assert_eq!(out["early_resume"], "quota_wait_not_due");
+    assert_eq!(out["resume_blocked"], "grant_revoked");
+    assert_eq!(out["resume_kept_waiting"], true);
+    assert_eq!(out["wait_resumed"], true);
+    assert_eq!(out["failover_selected"], true);
+    assert_eq!(out["failover_handover"], true);
+    assert_eq!(out["references_only"], true);
+    assert_eq!(out["failover_canary_absent"], true);
+    assert_eq!(out["blocked_label"], "grant_revoked");
+    assert_eq!(out["blocked_no_partial"], true);
+}

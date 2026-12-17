@@ -27,11 +27,16 @@ pub mod conflicts;
 pub mod delegation;
 pub mod emergency_stop;
 pub mod eta;
+pub mod failover;
 pub mod handover;
 pub mod loop_detection;
 pub mod quota;
 pub mod triggers;
 
+pub use failover::{
+    FailoverHandoverFields, FailoverResolution, ProviderFailureDraft, ProviderFailureInput,
+    ProviderRequestAdmission, ProviderRequestDraft, QuotaResumeDraft, route_breaker_key,
+};
 pub use synapbench_core::quota::{
     FailureClass, LimitScope, ProjectPolicy, QuotaLabel, QuotaWindow, ReservationState, RouteMode,
     ThresholdStage,
@@ -46,9 +51,10 @@ pub use synapbench_storage::{
     EMERGENCY_NOT_RELEASED_LABEL, EMERGENCY_SCHEMA_REASON, EmergencyInterruptedTask,
     EmergencyStopHistoryEntry, EmergencyStopReport, EmergencyStopState, EmergencyTaskRef,
     EmergencyTriggerRef, EmergencyUncertainEffect, EtaAgentHint, EtaBoundDraft, EtaScope,
-    EtaSource, EtaStage, EtaValue, FailoverDecision, FailoverDecisionDraft, HandoverDraft,
-    HandoverKind, HandoverOutcome, LinkedCheckpoint, LoopEvidence, LoopStop, LoopTrigger,
-    MAX_AGENT_ESTIMATE_SECONDS, MAX_BREAKER_CONSECUTIVE_FAILURES, MAX_CONTEXT_ENTRIES,
+    EtaSource, EtaStage, EtaValue, FailoverActionDraft, FailoverApplication, FailoverAppliedAction,
+    FailoverApplyDraft, FailoverDecision, FailoverDecisionDraft, FailoverHandoverDraft,
+    HandoverDraft, HandoverKind, HandoverOutcome, LinkedCheckpoint, LoopEvidence, LoopStop,
+    LoopTrigger, MAX_AGENT_ESTIMATE_SECONDS, MAX_BREAKER_CONSECUTIVE_FAILURES, MAX_CONTEXT_ENTRIES,
     MAX_CONTEXT_ENTRY_CHARS, MAX_CONTEXT_ENTRY_KIND_CHARS, MAX_EMERGENCY_ACTOR_CHARS,
     MAX_EMERGENCY_HISTORY, MAX_EMERGENCY_REPORT_ROWS, MAX_EMERGENCY_SELECTION,
     MAX_ETA_BOUND_SECONDS, MAX_ETA_HISTORY, MAX_HANDOVER_ACTOR_CHARS, MAX_HANDOVER_LIST,
@@ -92,6 +98,8 @@ pub enum OrchestratorError {
     Authority(&'static str),
     #[error("reconciliation required")]
     ReconciliationRequired,
+    #[error("failover rejected: {0}")]
+    Failover(&'static str),
 }
 
 impl OrchestratorError {
@@ -133,6 +141,7 @@ impl OrchestratorError {
             Self::Approval(_) => "approval_error",
             Self::Authority(label) => label,
             Self::ReconciliationRequired => "reconciliation_required",
+            Self::Failover(label) => label,
         }
     }
 }

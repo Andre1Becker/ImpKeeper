@@ -54,6 +54,116 @@ pub(crate) fn require_quota_schema(conn: &Connection) -> Result<(), StorageError
     Ok(())
 }
 
+pub(crate) fn validate_wait_fields(
+    draft: &QuotaWaitDraft<'_>,
+    now: i64,
+) -> Result<(), StorageError> {
+    if !matches!(draft.reason, WaitReason::Quota | WaitReason::Budget) {
+        return Err(StorageError::Quota("quota_wait_reason"));
+    }
+    if !WAIT_SOURCES.contains(&draft.wait_source) {
+        return Err(StorageError::Quota("quota_wait_source"));
+    }
+    match draft.wait_source {
+        "manual" => {
+            if draft.next_eligible_at.is_some() {
+                return Err(StorageError::Quota("quota_wait_time"));
+            }
+        }
+        "reported_reset" => match draft.next_eligible_at {
+            Some(at) if at >= now => {}
+            _ => return Err(StorageError::Quota("quota_wait_time")),
+        },
+        _ => match draft.next_eligible_at {
+            Some(at) if at > now && at.saturating_sub(now) <= MAX_QUOTA_WAIT_SECONDS => {}
+            _ => return Err(StorageError::Quota("quota_wait_time")),
+        },
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_wait_task(task: &Task, expected_version: u32) -> Result<(), StorageError> {
+    if task.version != expected_version {
+        return Err(StorageError::VersionConflict {
+            task_id: task.task_id.clone(),
+            expected: expected_version,
+            found: task.version,
+        });
+    }
+    if task.status.is_terminal()
+        || matches!(
+            task.status,
+            TaskStatus::Draft | TaskStatus::Paused | TaskStatus::Stopped | TaskStatus::Reconciling
+        )
+    {
+        return Err(StorageError::InvalidTaskTransition {
+            task_id: task.task_id.clone(),
+            from: task.status.as_str().to_string(),
+            to: "waiting_for_quota".to_string(),
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn write_wait_tx(
+    tx: &Connection,
+    draft: &QuotaWaitDraft<'_>,
+    task: &Task,
+    now: i64,
+    redactor: &dyn PayloadRedactor,
+) -> Result<Task, StorageError> {
+    let new_version = task.version + 1;
+    tx.execute(
+        "DELETE FROM task_leases WHERE task_id = ?1",
+        params![draft.task_id],
+    )?;
+    tx.execute(
+        "UPDATE tasks
+         SET status = 'waiting_for_quota', wait_reason = ?1, resume_policy = ?2,
+             next_eligible_at = ?3, version = ?4, updated_at = ?5
+         WHERE task_id = ?6",
+        params![
+            draft.reason.as_str(),
+            draft.resume_policy.as_str(),
+            draft.next_eligible_at,
+            i64::from(new_version),
+            now,
+            draft.task_id
+        ],
+    )?;
+    let payload = json!({
+        "from": task.status.as_str(),
+        "to": "waiting_for_quota",
+        "reason": draft.reason.as_str(),
+        "resume_policy": draft.resume_policy.as_str(),
+        "next_eligible_at": draft.next_eligible_at,
+        "wait_source": draft.wait_source,
+    });
+    let payload =
+        redact_unchanged(redactor, &payload).map_err(|_| StorageError::Quota("quota_redaction"))?;
+    let payload_json = serde_json::to_string(&payload)?;
+    insert_event_row_tx(
+        tx,
+        draft.project_id,
+        draft.task_id,
+        EventType::TaskStatusChanged,
+        payload,
+        &payload_json,
+        new_version,
+        now,
+    )?;
+    crate::eta::recompute_eta_tx(tx, draft.project_id, draft.task_id, redactor, now)?;
+    Ok(Task {
+        status: TaskStatus::WaitingForQuota,
+        version: new_version,
+        wait_reason: Some(draft.reason.as_str().to_string()),
+        resume_policy: draft.resume_policy,
+        next_eligible_at: draft.next_eligible_at,
+        updated_at: now,
+        ..task.clone()
+    })
+}
+
 fn is_token(value: &str, max_chars: usize) -> bool {
     !value.is_empty()
         && value.chars().count() <= max_chars
@@ -160,6 +270,12 @@ fn snapshot_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QuotaSnapshot>
 }
 
 impl Database {
+    /// Explicit schema gate for the quota/failover tables. Fails closed with
+    /// `InvalidInput("quota_failover_schema")` before migration 0015.
+    pub fn ensure_quota_failover_schema(&self) -> Result<(), StorageError> {
+        require_quota_schema(&self.conn)
+    }
+
     pub fn record_quota_snapshot(
         &mut self,
         draft: QuotaSnapshotDraft<'_>,
@@ -682,105 +798,16 @@ impl Database {
         redactor: &dyn PayloadRedactor,
     ) -> Result<Task, StorageError> {
         require_quota_schema(&self.conn)?;
-        if !matches!(draft.reason, WaitReason::Quota | WaitReason::Budget) {
-            return Err(StorageError::Quota("quota_wait_reason"));
-        }
-        if !WAIT_SOURCES.contains(&draft.wait_source) {
-            return Err(StorageError::Quota("quota_wait_source"));
-        }
         let now = clock.now_unix_seconds();
-        match draft.wait_source {
-            "manual" => {
-                if draft.next_eligible_at.is_some() {
-                    return Err(StorageError::Quota("quota_wait_time"));
-                }
-            }
-            "reported_reset" => match draft.next_eligible_at {
-                Some(at) if at >= now => {}
-                _ => return Err(StorageError::Quota("quota_wait_time")),
-            },
-            _ => match draft.next_eligible_at {
-                Some(at) if at > now && at.saturating_sub(now) <= MAX_QUOTA_WAIT_SECONDS => {}
-                _ => return Err(StorageError::Quota("quota_wait_time")),
-            },
-        }
+        validate_wait_fields(&draft, now)?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = load_task(&tx, draft.project_id, draft.task_id)?;
-        if task.version != draft.expected_version {
-            return Err(StorageError::VersionConflict {
-                task_id: draft.task_id.to_string(),
-                expected: draft.expected_version,
-                found: task.version,
-            });
-        }
-        if task.status.is_terminal()
-            || matches!(
-                task.status,
-                TaskStatus::Draft
-                    | TaskStatus::Paused
-                    | TaskStatus::Stopped
-                    | TaskStatus::Reconciling
-            )
-        {
-            return Err(StorageError::InvalidTaskTransition {
-                task_id: draft.task_id.to_string(),
-                from: task.status.as_str().to_string(),
-                to: "waiting_for_quota".to_string(),
-            });
-        }
-        let new_version = task.version + 1;
-        tx.execute(
-            "DELETE FROM task_leases WHERE task_id = ?1",
-            params![draft.task_id],
-        )?;
-        tx.execute(
-            "UPDATE tasks
-             SET status = 'waiting_for_quota', wait_reason = ?1, resume_policy = ?2,
-                 next_eligible_at = ?3, version = ?4, updated_at = ?5
-             WHERE task_id = ?6",
-            params![
-                draft.reason.as_str(),
-                draft.resume_policy.as_str(),
-                draft.next_eligible_at,
-                i64::from(new_version),
-                now,
-                draft.task_id
-            ],
-        )?;
-        let payload = json!({
-            "from": task.status.as_str(),
-            "to": "waiting_for_quota",
-            "reason": draft.reason.as_str(),
-            "resume_policy": draft.resume_policy.as_str(),
-            "next_eligible_at": draft.next_eligible_at,
-            "wait_source": draft.wait_source,
-        });
-        let payload = redact_unchanged(redactor, &payload)
-            .map_err(|_| StorageError::Quota("quota_redaction"))?;
-        let payload_json = serde_json::to_string(&payload)?;
-        insert_event_row_tx(
-            &tx,
-            draft.project_id,
-            draft.task_id,
-            EventType::TaskStatusChanged,
-            payload,
-            &payload_json,
-            new_version,
-            now,
-        )?;
-        crate::eta::recompute_eta_tx(&tx, draft.project_id, draft.task_id, redactor, now)?;
+        validate_wait_task(&task, draft.expected_version)?;
+        let updated = write_wait_tx(&tx, &draft, &task, now, redactor)?;
         tx.commit()?;
-        Ok(Task {
-            status: TaskStatus::WaitingForQuota,
-            version: new_version,
-            wait_reason: Some(draft.reason.as_str().to_string()),
-            resume_policy: draft.resume_policy,
-            next_eligible_at: draft.next_eligible_at,
-            updated_at: now,
-            ..task
-        })
+        Ok(updated)
     }
 }
 
@@ -882,6 +909,153 @@ const DECISION_SELECT: &str = "SELECT project_id, task_id, seq, failure_class, r
         paid_fallback_authorized, paid_fallback_billed, exclusions_json, note, recorded_at
     FROM failover_decisions";
 
+pub(crate) fn validate_decision_fields(
+    draft: &FailoverDecisionDraft<'_>,
+    redactor: &dyn PayloadRedactor,
+) -> Result<(String, Vec<DecisionExclusion>), StorageError> {
+    match (draft.selected_provider, draft.selected_model) {
+        (None, None) => {
+            if draft.selected_effort.is_some() {
+                return Err(StorageError::Quota("failover_selection"));
+            }
+        }
+        (Some(provider), Some(model)) => {
+            validate_token("failover_selection", provider, MAX_QUOTA_TOKEN_CHARS)?;
+            validate_token("failover_selection", model, MAX_QUOTA_TOKEN_CHARS)?;
+            if let Some(effort) = draft.selected_effort {
+                validate_token("failover_selection", effort, MAX_QUOTA_TOKEN_CHARS)?;
+            }
+        }
+        _ => return Err(StorageError::Quota("failover_selection")),
+    }
+    if draft.exclusions.len() > MAX_FAILOVER_EXCLUSIONS {
+        return Err(StorageError::Quota("failover_exclusion"));
+    }
+    for exclusion in draft.exclusions {
+        validate_token(
+            "failover_exclusion",
+            exclusion.provider,
+            MAX_QUOTA_TOKEN_CHARS,
+        )?;
+        validate_token("failover_exclusion", exclusion.model, MAX_QUOTA_TOKEN_CHARS)?;
+        validate_token(
+            "failover_exclusion",
+            exclusion.reason,
+            MAX_QUOTA_TOKEN_CHARS,
+        )?;
+    }
+    if draft.paid_fallback_billed && !draft.paid_fallback_authorized {
+        return Err(StorageError::Quota("failover_billing"));
+    }
+    validate_note(draft.note)?;
+    let note = redact_text(redactor, draft.note)?;
+    // Redaction may expand or otherwise alter the note; the persisted
+    // redacted note must satisfy the same bound or fail closed.
+    validate_note(&note).map_err(|_| StorageError::Quota("failover_redaction"))?;
+    let exclusions: Vec<DecisionExclusion> = draft
+        .exclusions
+        .iter()
+        .map(|entry| DecisionExclusion {
+            provider: entry.provider.to_string(),
+            model: entry.model.to_string(),
+            reason: entry.reason.to_string(),
+        })
+        .collect();
+    Ok((note, exclusions))
+}
+
+pub(crate) fn next_decision_seq(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+) -> Result<i64, StorageError> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(MAX(seq), 0) + 1 FROM failover_decisions
+         WHERE project_id = ?1 AND task_id = ?2",
+        params![project_id, task_id],
+        |row| row.get(0),
+    )?)
+}
+
+pub(crate) fn build_decision_payload(
+    seq: i64,
+    draft: &FailoverDecisionDraft<'_>,
+    exclusions: &[DecisionExclusion],
+    note: &str,
+    now: i64,
+    redactor: &dyn PayloadRedactor,
+) -> Result<Value, StorageError> {
+    let payload = json!({
+        "seq": seq,
+        "failure_class": draft.failure_class.as_str(),
+        "route_mode": draft.route_mode.as_str(),
+        "policy": draft.policy.as_str(),
+        "selected_provider": draft.selected_provider,
+        "selected_model": draft.selected_model,
+        "selected_effort": draft.selected_effort,
+        "threshold_stage": draft.threshold_stage.as_str(),
+        "paid_fallback_authorized": draft.paid_fallback_authorized,
+        "paid_fallback_billed": draft.paid_fallback_billed,
+        "exclusions": exclusions,
+        "note": note,
+        "recorded_at": now,
+    });
+    // Identity fields and the already-redacted note must survive a second
+    // redaction unchanged; check before any row is written so a
+    // canary-shaped token never reaches the database or WAL.
+    redact_unchanged(redactor, &payload)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_decision_row_tx(
+    tx: &Connection,
+    draft: &FailoverDecisionDraft<'_>,
+    seq: i64,
+    redacted: &Value,
+    task_version: u32,
+    now: i64,
+) -> Result<(), StorageError> {
+    tx.execute(
+        "INSERT INTO failover_decisions
+            (project_id, task_id, seq, failure_class, route_mode, policy,
+             selected_provider, selected_model, selected_effort, threshold_stage,
+             paid_fallback_authorized, paid_fallback_billed, exclusions_json, note,
+             recorded_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        params![
+            draft.project_id,
+            draft.task_id,
+            seq,
+            draft.failure_class.as_str(),
+            draft.route_mode.as_str(),
+            draft.policy.as_str(),
+            draft.selected_provider,
+            draft.selected_model,
+            draft.selected_effort,
+            draft.threshold_stage.as_str(),
+            i64::from(draft.paid_fallback_authorized),
+            i64::from(draft.paid_fallback_billed),
+            serde_json::to_string(&redacted["exclusions"])?,
+            redacted["note"]
+                .as_str()
+                .ok_or(StorageError::Quota("failover_redaction"))?,
+            now
+        ],
+    )?;
+    let payload_json = serde_json::to_string(redacted)?;
+    insert_event_row_tx(
+        tx,
+        draft.project_id,
+        draft.task_id,
+        EventType::FailoverDecisionRecorded,
+        redacted.clone(),
+        &payload_json,
+        task_version,
+        now,
+    )?;
+    Ok(())
+}
+
 impl Database {
     /// Appends one durable failover decision/explanation record and one
     /// `failover_decision_recorded` event. Changes no task status, version,
@@ -894,122 +1068,15 @@ impl Database {
         redactor: &dyn PayloadRedactor,
     ) -> Result<FailoverDecision, StorageError> {
         require_quota_schema(&self.conn)?;
-        match (draft.selected_provider, draft.selected_model) {
-            (None, None) => {
-                if draft.selected_effort.is_some() {
-                    return Err(StorageError::Quota("failover_selection"));
-                }
-            }
-            (Some(provider), Some(model)) => {
-                validate_token("failover_selection", provider, MAX_QUOTA_TOKEN_CHARS)?;
-                validate_token("failover_selection", model, MAX_QUOTA_TOKEN_CHARS)?;
-                if let Some(effort) = draft.selected_effort {
-                    validate_token("failover_selection", effort, MAX_QUOTA_TOKEN_CHARS)?;
-                }
-            }
-            _ => return Err(StorageError::Quota("failover_selection")),
-        }
-        if draft.exclusions.len() > MAX_FAILOVER_EXCLUSIONS {
-            return Err(StorageError::Quota("failover_exclusion"));
-        }
-        for exclusion in draft.exclusions {
-            validate_token(
-                "failover_exclusion",
-                exclusion.provider,
-                MAX_QUOTA_TOKEN_CHARS,
-            )?;
-            validate_token("failover_exclusion", exclusion.model, MAX_QUOTA_TOKEN_CHARS)?;
-            validate_token(
-                "failover_exclusion",
-                exclusion.reason,
-                MAX_QUOTA_TOKEN_CHARS,
-            )?;
-        }
-        if draft.paid_fallback_billed && !draft.paid_fallback_authorized {
-            return Err(StorageError::Quota("failover_billing"));
-        }
-        validate_note(draft.note)?;
-        let note = redact_text(redactor, draft.note)?;
-        // Redaction may expand or otherwise alter the note; the persisted
-        // redacted note must satisfy the same bound or fail closed.
-        validate_note(&note).map_err(|_| StorageError::Quota("failover_redaction"))?;
-        let exclusions: Vec<DecisionExclusion> = draft
-            .exclusions
-            .iter()
-            .map(|entry| DecisionExclusion {
-                provider: entry.provider.to_string(),
-                model: entry.model.to_string(),
-                reason: entry.reason.to_string(),
-            })
-            .collect();
+        let (note, exclusions) = validate_decision_fields(&draft, redactor)?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = load_task(&tx, draft.project_id, draft.task_id)?;
         let now = clock.now_unix_seconds();
-        let next_seq: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(seq), 0) + 1 FROM failover_decisions
-             WHERE project_id = ?1 AND task_id = ?2",
-            params![draft.project_id, draft.task_id],
-            |row| row.get(0),
-        )?;
-        let payload = json!({
-            "seq": next_seq,
-            "failure_class": draft.failure_class.as_str(),
-            "route_mode": draft.route_mode.as_str(),
-            "policy": draft.policy.as_str(),
-            "selected_provider": draft.selected_provider,
-            "selected_model": draft.selected_model,
-            "selected_effort": draft.selected_effort,
-            "threshold_stage": draft.threshold_stage.as_str(),
-            "paid_fallback_authorized": draft.paid_fallback_authorized,
-            "paid_fallback_billed": draft.paid_fallback_billed,
-            "exclusions": exclusions,
-            "note": note,
-            "recorded_at": now,
-        });
-        // Identity fields and the already-redacted note must survive a second
-        // redaction unchanged; check before any row is written so a
-        // canary-shaped token never reaches the database or WAL.
-        let redacted = redact_unchanged(redactor, &payload)?;
-        tx.execute(
-            "INSERT INTO failover_decisions
-                (project_id, task_id, seq, failure_class, route_mode, policy,
-                 selected_provider, selected_model, selected_effort, threshold_stage,
-                 paid_fallback_authorized, paid_fallback_billed, exclusions_json, note,
-                 recorded_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-            params![
-                draft.project_id,
-                draft.task_id,
-                next_seq,
-                draft.failure_class.as_str(),
-                draft.route_mode.as_str(),
-                draft.policy.as_str(),
-                draft.selected_provider,
-                draft.selected_model,
-                draft.selected_effort,
-                draft.threshold_stage.as_str(),
-                i64::from(draft.paid_fallback_authorized),
-                i64::from(draft.paid_fallback_billed),
-                serde_json::to_string(&redacted["exclusions"])?,
-                redacted["note"]
-                    .as_str()
-                    .ok_or(StorageError::Quota("failover_redaction"))?,
-                now
-            ],
-        )?;
-        let payload_json = serde_json::to_string(&redacted)?;
-        insert_event_row_tx(
-            &tx,
-            draft.project_id,
-            draft.task_id,
-            EventType::FailoverDecisionRecorded,
-            redacted,
-            &payload_json,
-            task.version,
-            now,
-        )?;
+        let next_seq = next_decision_seq(&tx, draft.project_id, draft.task_id)?;
+        let redacted = build_decision_payload(next_seq, &draft, &exclusions, &note, now, redactor)?;
+        write_decision_row_tx(&tx, &draft, next_seq, &redacted, task.version, now)?;
         tx.commit()?;
         Ok(FailoverDecision {
             project_id: draft.project_id.to_string(),
@@ -1210,6 +1277,18 @@ impl Database {
     /// Records a normalized failure class for a durable breaker. Transient
     /// classes (`throttling`, `network`, `outage`) count toward the threshold;
     /// persistent classes require corrective action and change nothing.
+    /// Read-only breaker lookup that never moves an expired `open` breaker
+    /// and never writes. A missing row reads as closed. Schema-gated.
+    pub fn read_breaker_state(
+        &self,
+        project_id: &str,
+        breaker_key: &str,
+    ) -> Result<CircuitBreakerRecord, StorageError> {
+        require_quota_schema(&self.conn)?;
+        validate_breaker_key(breaker_key)?;
+        read_breaker(&self.conn, project_id, breaker_key)
+    }
+
     pub fn record_breaker_failure(
         &mut self,
         project_id: &str,

@@ -208,7 +208,7 @@ fn validate_text(label: &'static str, value: &str, max_chars: usize) -> Result<(
     Ok(())
 }
 
-fn checkpoint_exists(
+pub(crate) fn checkpoint_exists(
     conn: &Connection,
     project_id: &str,
     task_id: &str,
@@ -416,262 +416,288 @@ impl Database {
             });
         }
         crate::emergency_stop::require_task_emergency_clear(&tx, draft.project_id, draft.task_id)?;
-        if !matches!(
-            task.status,
-            TaskStatus::Paused | TaskStatus::Stopped | TaskStatus::Failed | TaskStatus::Cancelled
-        ) {
-            return Err(StorageError::Handover("handover_task_state"));
+        let (kind, note) = validate_handover_fields(&tx, &task, &draft, redactor)?;
+        let now = clock.now_unix_seconds();
+        let outcome = write_handover_tx(&tx, &task, &draft, kind, note, now, redactor)?;
+        tx.commit()?;
+        Ok(outcome)
+    }
+}
+
+/// Validates every handover status, token, route/session, checkpoint,
+/// canonical-context, capacity, note and redaction rule in the recorded fixed
+/// order. Shared by `handover_task` and the atomic failover application.
+pub(crate) fn validate_handover_fields(
+    tx: &Connection,
+    task: &Task,
+    draft: &HandoverDraft<'_>,
+    redactor: &dyn PayloadRedactor,
+) -> Result<(HandoverKind, String), StorageError> {
+    if !matches!(
+        task.status,
+        TaskStatus::Paused | TaskStatus::Stopped | TaskStatus::Failed | TaskStatus::Cancelled
+    ) {
+        return Err(StorageError::Handover("handover_task_state"));
+    }
+    if !is_token(draft.actor, MAX_HANDOVER_ACTOR_CHARS) {
+        return Err(StorageError::Handover("handover_actor"));
+    }
+    let kind =
+        HandoverKind::from_str(draft.kind).map_err(|_| StorageError::Handover("handover_kind"))?;
+    for route in [
+        draft.source_provider,
+        draft.source_model,
+        draft.target_provider,
+        draft.target_model,
+    ] {
+        if !is_token(route, MAX_HANDOVER_ROUTE_CHARS) {
+            return Err(StorageError::Handover("handover_route"));
         }
-        if !is_token(draft.actor, MAX_HANDOVER_ACTOR_CHARS) {
-            return Err(StorageError::Handover("handover_actor"));
+    }
+    for session in [draft.source_session, draft.target_session] {
+        if !is_token(session, MAX_HANDOVER_SESSION_CHARS) {
+            return Err(StorageError::Handover("handover_session"));
         }
-        let kind = HandoverKind::from_str(draft.kind)
-            .map_err(|_| StorageError::Handover("handover_kind"))?;
-        for route in [
-            draft.source_provider,
-            draft.source_model,
-            draft.target_provider,
-            draft.target_model,
-        ] {
-            if !is_token(route, MAX_HANDOVER_ROUTE_CHARS) {
-                return Err(StorageError::Handover("handover_route"));
+    }
+    let route_changed =
+        draft.source_provider != draft.target_provider || draft.source_model != draft.target_model;
+    let session_changed = draft.source_session != draft.target_session;
+    match kind {
+        HandoverKind::SessionRotation => {
+            if route_changed {
+                return Err(StorageError::Handover("handover_kind"));
+            }
+            if !session_changed {
+                return Err(StorageError::Handover("handover_unchanged"));
             }
         }
-        for session in [draft.source_session, draft.target_session] {
-            if !is_token(session, MAX_HANDOVER_SESSION_CHARS) {
-                return Err(StorageError::Handover("handover_session"));
+        HandoverKind::ProviderChange => {
+            if !route_changed {
+                return Err(StorageError::Handover("handover_unchanged"));
             }
         }
-        let route_changed = draft.source_provider != draft.target_provider
-            || draft.source_model != draft.target_model;
-        let session_changed = draft.source_session != draft.target_session;
-        match kind {
-            HandoverKind::SessionRotation => {
-                if route_changed {
-                    return Err(StorageError::Handover("handover_kind"));
-                }
-                if !session_changed {
-                    return Err(StorageError::Handover("handover_unchanged"));
-                }
-            }
-            HandoverKind::ProviderChange => {
-                if !route_changed {
-                    return Err(StorageError::Handover("handover_unchanged"));
-                }
-            }
-            HandoverKind::Failover => {
-                if !route_changed && !session_changed {
-                    return Err(StorageError::Handover("handover_unchanged"));
-                }
+        HandoverKind::Failover => {
+            if !route_changed && !session_changed {
+                return Err(StorageError::Handover("handover_unchanged"));
             }
         }
-        if draft.checkpoint_version == 0
-            || !checkpoint_exists(
-                &tx,
-                draft.project_id,
-                draft.task_id,
-                draft.checkpoint_version,
-            )?
-        {
-            return Err(StorageError::Handover("handover_checkpoint_missing"));
-        }
-        let snapshot = load_context_snapshot_conn(
-            &tx,
+    }
+    if draft.checkpoint_version == 0
+        || !checkpoint_exists(
+            tx,
             draft.project_id,
             draft.task_id,
-            draft.context_version,
+            draft.checkpoint_version,
         )?
-        .ok_or(StorageError::Handover("handover_context_missing"))?;
-        let floor = protected_context_floor(&snapshot.entries);
-        if draft
-            .target_context_tokens
-            .is_none_or(|capacity| capacity < floor)
-        {
-            return Err(StorageError::Handover("handover_context_too_small"));
-        }
-        validate_text("handover_note", draft.note, MAX_HANDOVER_NOTE_CHARS)?;
-        redact_unchanged(redactor, draft.actor)?;
-        redact_unchanged(redactor, kind.as_str())?;
-        for token in [
+    {
+        return Err(StorageError::Handover("handover_checkpoint_missing"));
+    }
+    let snapshot =
+        load_context_snapshot_conn(tx, draft.project_id, draft.task_id, draft.context_version)?
+            .ok_or(StorageError::Handover("handover_context_missing"))?;
+    let floor = protected_context_floor(&snapshot.entries);
+    if draft
+        .target_context_tokens
+        .is_none_or(|capacity| capacity < floor)
+    {
+        return Err(StorageError::Handover("handover_context_too_small"));
+    }
+    validate_text("handover_note", draft.note, MAX_HANDOVER_NOTE_CHARS)?;
+    redact_unchanged(redactor, draft.actor)?;
+    redact_unchanged(redactor, kind.as_str())?;
+    for token in [
+        draft.source_provider,
+        draft.source_model,
+        draft.target_provider,
+        draft.target_model,
+        draft.source_session,
+        draft.target_session,
+    ] {
+        redact_unchanged(redactor, token)?;
+    }
+    for entry in &snapshot.entries {
+        redact_unchanged(redactor, &entry.kind)?;
+        redact_unchanged(redactor, &entry.content)?;
+    }
+    for note in &snapshot.loss_notes {
+        redact_unchanged(redactor, note)?;
+    }
+    let note = redact_text(redactor, draft.note)?;
+    if note.chars().count() > MAX_HANDOVER_NOTE_CHARS {
+        return Err(StorageError::Handover("handover_note"));
+    }
+    Ok((kind, note))
+}
+
+/// Writes the validated handover transition inside the caller's immediate
+/// transaction: closes the open attempt, opens the next `handover` attempt
+/// with reference-only settings, queues the task, records the handover and
+/// appends events. Shared by `handover_task` and the atomic failover
+/// application.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_handover_tx(
+    tx: &rusqlite::Transaction<'_>,
+    task: &Task,
+    draft: &HandoverDraft<'_>,
+    kind: HandoverKind,
+    note: String,
+    now: i64,
+    redactor: &dyn PayloadRedactor,
+) -> Result<HandoverOutcome, StorageError> {
+    let handover_seq: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(handover_seq), 0) + 1 FROM task_handovers
+         WHERE project_id = ?1 AND task_id = ?2",
+        params![draft.project_id, draft.task_id],
+        |row| row.get(0),
+    )?;
+    let handover_seq_u32 = u32::try_from(handover_seq)
+        .map_err(|_| StorageError::InvalidStoredValue("handover_seq".into()))?;
+    let new_attempt = task.attempt + 1;
+    let new_version = task.version + 1;
+    tx.execute(
+        "UPDATE task_attempts SET ended_at = ?1
+         WHERE project_id = ?2 AND task_id = ?3 AND ended_at IS NULL",
+        params![now, draft.project_id, draft.task_id],
+    )?;
+    let references = json!({
+        "handover_seq": handover_seq,
+        "checkpoint_version": draft.checkpoint_version,
+        "context_version": draft.context_version,
+    });
+    let settings_json = serde_json::to_string(&references)?;
+    tx.execute(
+        "INSERT INTO task_attempts
+            (attempt_id, project_id, task_id, attempt_number, mode,
+             settings_json, created_at, ended_at, handover_seq)
+         VALUES (?1, ?2, ?3, ?4, 'handover', ?5, ?6, NULL, ?7)",
+        params![
+            attempt_key(draft.task_id, new_attempt),
+            draft.project_id,
+            draft.task_id,
+            i64::from(new_attempt),
+            settings_json,
+            now,
+            handover_seq
+        ],
+    )?;
+    tx.execute(
+        "UPDATE tasks
+         SET status = 'queued', wait_reason = NULL, next_eligible_at = NULL,
+             resume_policy = 'auto', attempt = ?1, version = ?2, updated_at = ?3
+         WHERE task_id = ?4",
+        params![
+            i64::from(new_attempt),
+            i64::from(new_version),
+            now,
+            draft.task_id
+        ],
+    )?;
+    tx.execute(
+        "INSERT INTO task_handovers
+            (project_id, task_id, handover_seq, kind, source_provider, source_model,
+             target_provider, target_model, source_session, target_session, note,
+             checkpoint_version, context_version, actor, recorded_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        params![
+            draft.project_id,
+            draft.task_id,
+            handover_seq,
+            kind.as_str(),
             draft.source_provider,
             draft.source_model,
             draft.target_provider,
             draft.target_model,
             draft.source_session,
             draft.target_session,
-        ] {
-            redact_unchanged(redactor, token)?;
-        }
-        for entry in &snapshot.entries {
-            redact_unchanged(redactor, &entry.kind)?;
-            redact_unchanged(redactor, &entry.content)?;
-        }
-        for note in &snapshot.loss_notes {
-            redact_unchanged(redactor, note)?;
-        }
-        let note = redact_text(redactor, draft.note)?;
-        if note.chars().count() > MAX_HANDOVER_NOTE_CHARS {
-            return Err(StorageError::Handover("handover_note"));
-        }
-
-        let now = clock.now_unix_seconds();
-        let handover_seq: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(handover_seq), 0) + 1 FROM task_handovers
-             WHERE project_id = ?1 AND task_id = ?2",
-            params![draft.project_id, draft.task_id],
-            |row| row.get(0),
-        )?;
-        let handover_seq_u32 = u32::try_from(handover_seq)
-            .map_err(|_| StorageError::InvalidStoredValue("handover_seq".into()))?;
-        let new_attempt = task.attempt + 1;
-        let new_version = task.version + 1;
-        tx.execute(
-            "UPDATE task_attempts SET ended_at = ?1
-             WHERE project_id = ?2 AND task_id = ?3 AND ended_at IS NULL",
-            params![now, draft.project_id, draft.task_id],
-        )?;
-        let references = json!({
+            note,
+            i64::from(draft.checkpoint_version),
+            i64::from(draft.context_version),
+            draft.actor,
+            now
+        ],
+    )?;
+    insert_event_tx(
+        tx,
+        draft.project_id,
+        draft.task_id,
+        EventType::TaskHandoverRecorded,
+        json!({
             "handover_seq": handover_seq,
+            "kind": kind.as_str(),
+            "source_provider": draft.source_provider,
+            "source_model": draft.source_model,
+            "target_provider": draft.target_provider,
+            "target_model": draft.target_model,
+            "source_session": draft.source_session,
+            "target_session": draft.target_session,
             "checkpoint_version": draft.checkpoint_version,
             "context_version": draft.context_version,
-        });
-        let settings_json = serde_json::to_string(&references)?;
-        tx.execute(
-            "INSERT INTO task_attempts
-                (attempt_id, project_id, task_id, attempt_number, mode,
-                 settings_json, created_at, ended_at, handover_seq)
-             VALUES (?1, ?2, ?3, ?4, 'handover', ?5, ?6, NULL, ?7)",
-            params![
-                attempt_key(draft.task_id, new_attempt),
-                draft.project_id,
-                draft.task_id,
-                i64::from(new_attempt),
-                settings_json,
-                now,
-                handover_seq
-            ],
-        )?;
-        tx.execute(
-            "UPDATE tasks
-             SET status = 'queued', wait_reason = NULL, next_eligible_at = NULL,
-                 resume_policy = 'auto', attempt = ?1, version = ?2, updated_at = ?3
-             WHERE task_id = ?4",
-            params![
-                i64::from(new_attempt),
-                i64::from(new_version),
-                now,
-                draft.task_id
-            ],
-        )?;
-        tx.execute(
-            "INSERT INTO task_handovers
-                (project_id, task_id, handover_seq, kind, source_provider, source_model,
-                 target_provider, target_model, source_session, target_session, note,
-                 checkpoint_version, context_version, actor, recorded_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-            params![
-                draft.project_id,
-                draft.task_id,
-                handover_seq,
-                kind.as_str(),
-                draft.source_provider,
-                draft.source_model,
-                draft.target_provider,
-                draft.target_model,
-                draft.source_session,
-                draft.target_session,
-                note,
-                i64::from(draft.checkpoint_version),
-                i64::from(draft.context_version),
-                draft.actor,
-                now
-            ],
-        )?;
-        insert_event_tx(
-            &tx,
-            draft.project_id,
-            draft.task_id,
-            EventType::TaskHandoverRecorded,
-            json!({
-                "handover_seq": handover_seq,
-                "kind": kind.as_str(),
-                "source_provider": draft.source_provider,
-                "source_model": draft.source_model,
-                "target_provider": draft.target_provider,
-                "target_model": draft.target_model,
-                "source_session": draft.source_session,
-                "target_session": draft.target_session,
-                "checkpoint_version": draft.checkpoint_version,
-                "context_version": draft.context_version,
-                "actor": draft.actor,
-                "note": note,
-                "attempt": new_attempt
-            }),
-            new_version,
-            now,
-            redactor,
-        )?;
-        insert_event_tx(
-            &tx,
-            draft.project_id,
-            draft.task_id,
-            EventType::TaskStatusChanged,
-            json!({
-                "from": task.status.as_str(),
-                "to": "queued",
-                "reason": "handover_scheduled",
-                "attempt": new_attempt,
-                "handover_seq": handover_seq
-            }),
-            new_version,
-            now,
-            redactor,
-        )?;
-        crate::eta::recompute_eta_tx(&tx, draft.project_id, draft.task_id, redactor, now)?;
-        tx.commit()?;
-
-        let handover = TaskHandover {
-            project_id: draft.project_id.to_string(),
-            task_id: draft.task_id.to_string(),
-            handover_seq: handover_seq_u32,
-            kind,
-            source_provider: draft.source_provider.to_string(),
-            source_model: draft.source_model.to_string(),
-            target_provider: draft.target_provider.to_string(),
-            target_model: draft.target_model.to_string(),
-            source_session: draft.source_session.to_string(),
-            target_session: draft.target_session.to_string(),
-            note,
-            checkpoint_version: draft.checkpoint_version,
-            context_version: draft.context_version,
-            actor: draft.actor.to_string(),
-            recorded_at: now,
-        };
-        let updated = Task {
-            status: TaskStatus::Queued,
-            version: new_version,
-            wait_reason: None,
-            next_eligible_at: None,
-            resume_policy: synapbench_core::task::ResumePolicy::Auto,
-            attempt: new_attempt,
-            updated_at: now,
-            ..task
-        };
-        let attempt = crate::orchestrator::TaskAttempt {
-            attempt_id: attempt_key(draft.task_id, new_attempt),
-            project_id: draft.project_id.to_string(),
-            task_id: draft.task_id.to_string(),
-            attempt_number: new_attempt,
-            mode: crate::orchestrator::AttemptMode::Handover,
-            settings: references,
-            created_at: now,
-            ended_at: None,
-            handover_seq: Some(handover_seq_u32),
-        };
-        Ok(HandoverOutcome {
-            handover,
-            task: updated,
-            attempt,
-        })
-    }
+            "actor": draft.actor,
+            "note": note,
+            "attempt": new_attempt
+        }),
+        new_version,
+        now,
+        redactor,
+    )?;
+    insert_event_tx(
+        tx,
+        draft.project_id,
+        draft.task_id,
+        EventType::TaskStatusChanged,
+        json!({
+            "from": task.status.as_str(),
+            "to": "queued",
+            "reason": "handover_scheduled",
+            "attempt": new_attempt,
+            "handover_seq": handover_seq
+        }),
+        new_version,
+        now,
+        redactor,
+    )?;
+    crate::eta::recompute_eta_tx(tx, draft.project_id, draft.task_id, redactor, now)?;
+    let handover = TaskHandover {
+        project_id: draft.project_id.to_string(),
+        task_id: draft.task_id.to_string(),
+        handover_seq: handover_seq_u32,
+        kind,
+        source_provider: draft.source_provider.to_string(),
+        source_model: draft.source_model.to_string(),
+        target_provider: draft.target_provider.to_string(),
+        target_model: draft.target_model.to_string(),
+        source_session: draft.source_session.to_string(),
+        target_session: draft.target_session.to_string(),
+        note,
+        checkpoint_version: draft.checkpoint_version,
+        context_version: draft.context_version,
+        actor: draft.actor.to_string(),
+        recorded_at: now,
+    };
+    let updated = Task {
+        status: TaskStatus::Queued,
+        version: new_version,
+        wait_reason: None,
+        next_eligible_at: None,
+        resume_policy: synapbench_core::task::ResumePolicy::Auto,
+        attempt: new_attempt,
+        updated_at: now,
+        ..task.clone()
+    };
+    let attempt = crate::orchestrator::TaskAttempt {
+        attempt_id: attempt_key(draft.task_id, new_attempt),
+        project_id: draft.project_id.to_string(),
+        task_id: draft.task_id.to_string(),
+        attempt_number: new_attempt,
+        mode: crate::orchestrator::AttemptMode::Handover,
+        settings: references,
+        created_at: now,
+        ended_at: None,
+        handover_seq: Some(handover_seq_u32),
+    };
+    Ok(HandoverOutcome {
+        handover,
+        task: updated,
+        attempt,
+    })
 }

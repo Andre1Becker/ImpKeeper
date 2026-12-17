@@ -46,3 +46,4 @@
 | [0042](0042-wp05-session-handover.md) | Persist versioned session rotation and provider-change handover |
 | [0043](0043-wp05-eta-values.md) | Derive and persist source-labelled ETA values from recorded bounds |
 | [0044](0044-wp06-quota-failover-engine.md) | Persist a quota ledger, waiting-for-quota state and failover explanations over a deterministic fixture evaluator |
+| [0045](0045-wp06-failover-integration.md) | Wire failover gates over live WP02 authority, durable quota state and atomic decision+action records |

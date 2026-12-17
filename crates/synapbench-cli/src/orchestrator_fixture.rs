@@ -30,16 +30,18 @@ use synapbench_orchestrator::delegation::{
 use synapbench_orchestrator::{
     AgentEstimate, AuthorityStores, BreakerState, CheckpointDraft, ContextEntryDraft,
     ContextSnapshotDraft, DecisionExclusionDraft, EmergencyTaskRef, EtaBoundDraft, EtaSource,
-    FailoverDecisionDraft, FailureClass, FinishRequest, HandoverDraft, LimitScope,
-    LinkedCheckpointRequest, MissedPolicy, Orchestrator, OrchestratorError, ProjectPolicy,
-    QuotaLabel, QuotaLineDraft, QuotaReserveDraft, QuotaSnapshotDraft, QuotaWaitDraft, QuotaWindow,
-    RecoveryAuthority, ReservationState, RouteMode, SteerUpdate, StepKind, StepOutcomeInput,
-    StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation, ThresholdStage, TriggerControl,
-    TriggerDraft, TriggerKind, protected_context_floor,
+    FailoverDecisionDraft, FailoverHandoverFields, FailoverResolution, FailureClass, FinishRequest,
+    HandoverDraft, LimitScope, LinkedCheckpointRequest, MissedPolicy, Orchestrator,
+    OrchestratorError, ProjectPolicy, ProviderFailureDraft, ProviderFailureInput,
+    ProviderRequestDraft, QuotaLabel, QuotaLineDraft, QuotaReserveDraft, QuotaResumeDraft,
+    QuotaSnapshotDraft, QuotaWaitDraft, QuotaWindow, RecoveryAuthority, ReservationState,
+    RouteMode, SteerUpdate, StepKind, StepOutcomeInput, StrategyChangeRequest, TaskAuthorityRefs,
+    TaskRevalidation, ThresholdStage, TriggerControl, TriggerDraft, TriggerKind,
+    protected_context_floor, route_breaker_key,
 };
 use synapbench_providers::backoff::BackoffPolicy;
 use synapbench_providers::capability::{CapabilityRegistry, ModelCapabilities, ModelDescriptor};
-use synapbench_providers::contract::{Effort, ProviderKind, RouteClass};
+use synapbench_providers::contract::{Effort, ErrorKind, ProviderKind, RouteClass};
 use synapbench_providers::quota_failover::{
     QuotaState, RouteCandidate, RouteRequirements, evaluate_quota, evaluate_routes,
     plan_quota_wait, resolve_route_mode,
@@ -83,6 +85,7 @@ pub enum Scenario {
     SessionHandover,
     EtaValues,
     QuotaFailover,
+    QuotaFailoverIntegration,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -260,6 +263,7 @@ pub fn run(
         Scenario::SessionHandover => session_handover(),
         Scenario::EtaValues => eta_values(),
         Scenario::QuotaFailover => quota_failover(),
+        Scenario::QuotaFailoverIntegration => quota_failover_integration(),
     }
 }
 
@@ -7622,5 +7626,615 @@ fn quota_failover() -> Result<Value, Box<dyn std::error::Error>> {
     out.insert("economy_ok".into(), json!(economy_ok));
     out.insert("mode_resolution_ok".into(), json!(mode_resolution_ok));
     out.insert("canary_absent".into(), json!(canary_absent));
+    Ok(Value::Object(out))
+}
+
+fn fixture_route_candidate(provider: ProviderKind, account: &str, model: &str) -> RouteCandidate {
+    RouteCandidate {
+        provider,
+        account_id: account.to_string(),
+        model: model.to_string(),
+        effort: Some(Effort::Medium),
+        route_class: RouteClass::Official,
+        experimental_opted_in: false,
+        external: !provider.is_local(),
+        consented: true,
+        manual_selected: false,
+        supports_tools: true,
+        supports_structured: true,
+        context_tokens: 200_000,
+        quality_tier: 3,
+        subscription: false,
+        available: true,
+        breaker_open: false,
+        quota: QuotaState::unknown(),
+        cost_micros: 100,
+        fallback_billed: false,
+    }
+}
+
+fn fixture_provider_snapshot(
+    orch: &mut Orchestrator,
+    clock: &FixedClock,
+    scope_ref: &str,
+    limit: u64,
+    used: u64,
+    reset_at: Option<i64>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    orch.record_quota_snapshot(
+        QuotaSnapshotDraft {
+            project_id: PROJECT,
+            scope: LimitScope::Provider,
+            scope_ref,
+            window: QuotaWindow::Request,
+            label: QuotaLabel::Reported,
+            limit_value: Some(limit),
+            used_value: Some(used),
+            reset_at,
+        },
+        clock,
+    )?;
+    Ok(())
+}
+
+fn fixture_create_claim(
+    orch: &mut Orchestrator,
+    clock: &FixedClock,
+    task: &str,
+) -> Result<(u32, u32, String), Box<dyn std::error::Error>> {
+    orch.database_mut()
+        .create_task(PROJECT, task, clock, &Redactor::empty())?;
+    let claimed = orch
+        .claim_next(PROJECT, "worker", 600, clock, &Redactor::empty())?
+        .ok_or("no claimable task")?;
+    Ok((
+        claimed.task.version,
+        claimed.lease.lease_epoch,
+        claimed.lease.owner.clone(),
+    ))
+}
+
+fn quota_failover_integration() -> Result<Value, Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("quota-integration.sqlite");
+    let clock = FixedClock::new(NOW);
+    let canary = "fixture-failover-canary-wp06";
+    let redactor = Redactor::new([canary])?;
+    let env = security_environment(dir.path())?;
+    let stores = AuthorityStores {
+        approvals: env.approvals.as_ref(),
+        broker: &env.broker,
+    };
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let clear_refs = TaskAuthorityRefs::default();
+    let requirements = RouteRequirements::default();
+    let openai = fixture_route_candidate(ProviderKind::OpenAi, "acct-a", "gpt");
+    let anthropic = fixture_route_candidate(ProviderKind::Anthropic, "acct-b", "claude");
+    let policy = BackoffPolicy::default();
+
+    // --- Pre-request gate, reservation, settlement and thresholds --------
+    let (mut gate_version, gate_epoch, gate_owner) =
+        fixture_create_claim(&mut orch, &clock, "gate-task")?;
+    fixture_provider_snapshot(&mut orch, &clock, "openai", 100, 10, None)?;
+    let gate_lines = [QuotaLineDraft {
+        scope: LimitScope::Provider,
+        scope_ref: "openai",
+        window: QuotaWindow::Request,
+        amount: 20,
+    }];
+    let admission = orch.admit_provider_request(
+        ProviderRequestDraft {
+            project_id: PROJECT,
+            task_id: "gate-task",
+            expected_task_version: gate_version,
+            proof: LeaseProof {
+                owner: &gate_owner,
+                lease_epoch: gate_epoch,
+            },
+            reservation_id: "gate-r1",
+            lines: &gate_lines,
+            candidates: std::slice::from_ref(&openai),
+            requirements: &requirements,
+        },
+        Some(&stores),
+        &clear_refs,
+        &clock,
+    )?;
+    let gate_admitted = admission.route.provider == ProviderKind::OpenAi
+        && admission.threshold_stage == ThresholdStage::Normal
+        && admission.reservation.len() == 1
+        && admission.reservation[0].state == ReservationState::Reserved;
+    let settled = orch.complete_provider_request(PROJECT, "gate-r1", &[12], &clock)?;
+    let gate_settled =
+        settled[0].state == ReservationState::Settled && settled[0].actual_amount == Some(12);
+    let over_lines = [QuotaLineDraft {
+        scope: LimitScope::Provider,
+        scope_ref: "openai",
+        window: QuotaWindow::Request,
+        amount: 89,
+    }];
+    let gate_over = error_label(orch.admit_provider_request(
+        ProviderRequestDraft {
+            project_id: PROJECT,
+            task_id: "gate-task",
+            expected_task_version: gate_version,
+            proof: LeaseProof {
+                owner: &gate_owner,
+                lease_epoch: gate_epoch,
+            },
+            reservation_id: "gate-r2",
+            lines: &over_lines,
+            candidates: std::slice::from_ref(&openai),
+            requirements: &requirements,
+        },
+        Some(&stores),
+        &clear_refs,
+        &clock,
+    ));
+    fixture_provider_snapshot(&mut orch, &clock, "openai", 100, 80, None)?;
+    let gate_checkpoint_required = error_label(orch.admit_provider_request(
+        ProviderRequestDraft {
+            project_id: PROJECT,
+            task_id: "gate-task",
+            expected_task_version: gate_version,
+            proof: LeaseProof {
+                owner: &gate_owner,
+                lease_epoch: gate_epoch,
+            },
+            reservation_id: "gate-r3",
+            lines: &gate_lines,
+            candidates: std::slice::from_ref(&openai),
+            requirements: &requirements,
+        },
+        Some(&stores),
+        &clear_refs,
+        &clock,
+    ));
+    orch.checkpoint(
+        PROJECT,
+        "gate-task",
+        &CheckpointDraft::minimal(1, "gate goal", "next"),
+        &clock,
+        &redactor,
+    )?;
+    gate_version = orch.database().get_task(PROJECT, "gate-task")?.version;
+    let threshold_admission = orch.admit_provider_request(
+        ProviderRequestDraft {
+            project_id: PROJECT,
+            task_id: "gate-task",
+            expected_task_version: gate_version,
+            proof: LeaseProof {
+                owner: &gate_owner,
+                lease_epoch: gate_epoch,
+            },
+            reservation_id: "gate-r4",
+            lines: &gate_lines,
+            candidates: std::slice::from_ref(&openai),
+            requirements: &requirements,
+        },
+        Some(&stores),
+        &clear_refs,
+        &clock,
+    )?;
+    let gate_threshold_ok =
+        threshold_admission.threshold_stage == ThresholdStage::PrepareCheckpoint;
+    fixture_provider_snapshot(&mut orch, &clock, "openai", 100, 90, None)?;
+    let gate_moved = error_label(orch.admit_provider_request(
+        ProviderRequestDraft {
+            project_id: PROJECT,
+            task_id: "gate-task",
+            expected_task_version: gate_version,
+            proof: LeaseProof {
+                owner: &gate_owner,
+                lease_epoch: gate_epoch,
+            },
+            reservation_id: "gate-r5",
+            lines: &gate_lines,
+            candidates: std::slice::from_ref(&openai),
+            requirements: &requirements,
+        },
+        Some(&stores),
+        &clear_refs,
+        &clock,
+    ));
+    env.broker.store_grant(fixture_grant(
+        "g-gate",
+        Some("gate-task"),
+        "cred-active",
+        None,
+    ))?;
+    env.broker.revoke_grant("g-gate")?;
+    let revoked_refs = TaskAuthorityRefs {
+        grant_ids: vec!["g-gate".into()],
+        ..TaskAuthorityRefs::default()
+    };
+    let gate_authority = error_label(orch.admit_provider_request(
+        ProviderRequestDraft {
+            project_id: PROJECT,
+            task_id: "gate-task",
+            expected_task_version: gate_version,
+            proof: LeaseProof {
+                owner: &gate_owner,
+                lease_epoch: gate_epoch,
+            },
+            reservation_id: "gate-r6",
+            lines: &gate_lines,
+            candidates: std::slice::from_ref(&openai),
+            requirements: &requirements,
+        },
+        Some(&stores),
+        &revoked_refs,
+        &clock,
+    ));
+    let gate_no_partial = error_label(orch.quota_reservation_lines(PROJECT, "gate-r2"))
+        == "quota_reservation_missing"
+        && error_label(orch.quota_reservation_lines(PROJECT, "gate-r6"))
+            == "quota_reservation_missing";
+
+    // --- Quota wait transition and revalidated resume --------------------
+    let (_, _, _) = fixture_create_claim(&mut orch, &clock, "wait-task")?;
+    orch.checkpoint(
+        PROJECT,
+        "wait-task",
+        &CheckpointDraft::minimal(1, "wait goal", "next"),
+        &clock,
+        &redactor,
+    )?;
+    let wait_version = orch.database().get_task(PROJECT, "wait-task")?.version;
+    fixture_provider_snapshot(&mut orch, &clock, "openai", 100, 100, Some(NOW + 30))?;
+    let wait_resolution = orch.handle_provider_failure(
+        ProviderFailureDraft {
+            project_id: PROJECT,
+            task_id: "wait-task",
+            expected_task_version: wait_version,
+            failure: ProviderFailureInput::Normalized(ErrorKind::QuotaExhausted),
+            breaker_key: &route_breaker_key(ProviderKind::OpenAi, "acct-a", "gpt"),
+            breaker_failure_threshold: 2,
+            breaker_open_duration_s: 600,
+            quota_reset_at: Some(NOW + 30),
+            wait_attempt: 0,
+            wait_policy: &policy,
+            wait_limit_seconds: 3_600,
+            wait_resume_policy: ResumePolicy::Auto,
+            candidates: std::slice::from_ref(&openai),
+            requirements: &requirements,
+            handover: None,
+            decision_note: &format!("quota wait {canary}"),
+            authority: Some(&stores),
+            authority_refs: &clear_refs,
+        },
+        &clock,
+        &mut DeterministicRandom::new(5),
+        &redactor,
+    )?;
+    let (wait_decision, waiting_task) = match wait_resolution {
+        FailoverResolution::Waiting { decision, task } => (decision, task),
+        other => return Err(format!("expected quota wait, got {other:?}").into()),
+    };
+    let wait_persisted = waiting_task.status == TaskStatus::WaitingForQuota
+        && waiting_task.wait_reason.as_deref() == Some("quota")
+        && waiting_task.next_eligible_at == Some(NOW + 30)
+        && wait_decision.exclusions.iter().any(|entry| {
+            entry.provider == "openai" && entry.model == "gpt" && entry.reason == "quota_exhausted"
+        })
+        && !wait_decision.note.contains(canary);
+    let wait_lease_released = orch.database().get_lease(PROJECT, "wait-task")?.is_none();
+    let early_resume = error_label(orch.resume_quota_wait(
+        QuotaResumeDraft {
+            project_id: PROJECT,
+            task_id: "wait-task",
+            expected_task_version: waiting_task.version,
+            authority: Some(&stores),
+            authority_refs: &clear_refs,
+            candidates: std::slice::from_ref(&openai),
+            requirements: &requirements,
+        },
+        &clock,
+        &redactor,
+    ));
+    clock.advance(30);
+    fixture_provider_snapshot(&mut orch, &clock, "openai", 100, 10, None)?;
+    env.broker.store_grant(fixture_grant(
+        "g-resume",
+        Some("wait-task"),
+        "cred-active",
+        None,
+    ))?;
+    env.broker.revoke_grant("g-resume")?;
+    let resume_revoked_refs = TaskAuthorityRefs {
+        grant_ids: vec!["g-resume".into()],
+        ..TaskAuthorityRefs::default()
+    };
+    let resume_blocked = error_label(orch.resume_quota_wait(
+        QuotaResumeDraft {
+            project_id: PROJECT,
+            task_id: "wait-task",
+            expected_task_version: waiting_task.version,
+            authority: Some(&stores),
+            authority_refs: &resume_revoked_refs,
+            candidates: std::slice::from_ref(&openai),
+            requirements: &requirements,
+        },
+        &clock,
+        &redactor,
+    ));
+    let resume_kept_waiting =
+        orch.database().get_task(PROJECT, "wait-task")?.status == TaskStatus::WaitingForQuota;
+    let resumed = orch.resume_quota_wait(
+        QuotaResumeDraft {
+            project_id: PROJECT,
+            task_id: "wait-task",
+            expected_task_version: waiting_task.version,
+            authority: Some(&stores),
+            authority_refs: &clear_refs,
+            candidates: std::slice::from_ref(&openai),
+            requirements: &requirements,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let wait_resumed = resumed.status == TaskStatus::Queued && resumed.wait_reason.is_none();
+
+    // --- Provider-neutral failover handover ------------------------------
+    let (_, _, _) = fixture_create_claim(&mut orch, &clock, "failover-int")?;
+    let checkpoint_version = orch
+        .checkpoint(
+            PROJECT,
+            "failover-int",
+            &CheckpointDraft::minimal(1, "failover goal", "continue"),
+            &clock,
+            &redactor,
+        )?
+        .version;
+    let entries = [
+        ContextEntryDraft {
+            kind: "goal",
+            content: "fail over to another authorized provider",
+        },
+        ContextEntryDraft {
+            kind: "progress",
+            content: "checkpoint retained",
+        },
+    ];
+    let snapshot = orch.record_context_snapshot(
+        ContextSnapshotDraft {
+            project_id: PROJECT,
+            task_id: "failover-int",
+            entries: &entries,
+            loss_notes: &["provider-native reasoning summary omitted"],
+        },
+        &clock,
+        &redactor,
+    )?;
+    let stop_version = orch.database().get_task(PROJECT, "failover-int")?.version;
+    let stopped = orch.stop(
+        PROJECT,
+        "failover-int",
+        stop_version,
+        Some(&CheckpointDraft::minimal(
+            2,
+            "failover",
+            "continue on target",
+        )),
+        &clock,
+        &redactor,
+    )?;
+    fixture_provider_snapshot(&mut orch, &clock, "openai", 100, 100, None)?;
+    fixture_provider_snapshot(&mut orch, &clock, "anthropic", 100, 0, None)?;
+    let fo_candidates = [openai.clone(), anthropic.clone()];
+    let fo_handover_fields = FailoverHandoverFields {
+        source_provider: "openai",
+        source_model: "gpt",
+        source_session: "host-session-a",
+        target_session: "host-session-b",
+        checkpoint_version,
+        context_version: snapshot.version,
+        target_context_tokens: Some(10_000),
+        actor: "owner",
+        note: &format!("failover {canary}"),
+    };
+    let failover_resolution = orch.handle_provider_failure(
+        ProviderFailureDraft {
+            project_id: PROJECT,
+            task_id: "failover-int",
+            expected_task_version: stopped.version,
+            failure: ProviderFailureInput::Normalized(ErrorKind::QuotaExhausted),
+            breaker_key: &route_breaker_key(ProviderKind::OpenAi, "acct-a", "gpt"),
+            breaker_failure_threshold: 3,
+            breaker_open_duration_s: 600,
+            quota_reset_at: None,
+            wait_attempt: 0,
+            wait_policy: &policy,
+            wait_limit_seconds: 3_600,
+            wait_resume_policy: ResumePolicy::Auto,
+            candidates: &fo_candidates,
+            requirements: &requirements,
+            handover: Some(&fo_handover_fields),
+            decision_note: &format!("route failover {canary}"),
+            authority: Some(&stores),
+            authority_refs: &clear_refs,
+        },
+        &clock,
+        &mut DeterministicRandom::new(7),
+        &redactor,
+    )?;
+    let (decision, outcome) = match failover_resolution {
+        FailoverResolution::Handover { decision, outcome } => (decision, outcome),
+        other => return Err(format!("expected failover handover, got {other:?}").into()),
+    };
+    let failover_selected = decision.selected_provider.as_deref() == Some("anthropic")
+        && decision.selected_model.as_deref() == Some("claude")
+        && !decision.paid_fallback_billed
+        && decision
+            .exclusions
+            .iter()
+            .any(|entry| entry.provider == "openai" && entry.reason == "quota_exhausted");
+    let failover_handover = outcome.handover.kind
+        == synapbench_orchestrator::HandoverKind::Failover
+        && outcome.handover.source_provider == "openai"
+        && outcome.handover.target_provider == "anthropic"
+        && outcome.handover.target_model == "claude"
+        && outcome.task.status == TaskStatus::Queued
+        && outcome.task.attempt == 2;
+    let attempts = orch.database().list_attempts(PROJECT, "failover-int")?;
+    let references_only = attempts.len() == 2
+        && attempts[1]
+            .settings
+            .as_object()
+            .map(|settings| {
+                settings.len() == 3
+                    && settings.contains_key("handover_seq")
+                    && settings.contains_key("checkpoint_version")
+                    && settings.contains_key("context_version")
+            })
+            .unwrap_or(false);
+    let mut serialized = String::new();
+    for entry in orch.list_failover_decisions(PROJECT, "failover-int")? {
+        serialized.push_str(&serde_json::to_string(&entry)?);
+    }
+    for entry in orch.list_handovers(PROJECT, "failover-int")? {
+        serialized.push_str(&serde_json::to_string(&entry)?);
+    }
+    for event in fixture_events(&orch, "failover-int")? {
+        serialized.push_str(&event.payload.to_string());
+    }
+    let failover_canary_absent = !decision.note.contains(canary)
+        && !outcome.handover.note.contains(canary)
+        && !serialized.contains(canary);
+
+    // --- Shared authority blocks the whole failover ----------------------
+    let (_, _, _) = fixture_create_claim(&mut orch, &clock, "blocked-failover")?;
+    let blocked_checkpoint = orch
+        .checkpoint(
+            PROJECT,
+            "blocked-failover",
+            &CheckpointDraft::minimal(1, "blocked goal", "continue"),
+            &clock,
+            &redactor,
+        )?
+        .version;
+    let blocked_snapshot = orch.record_context_snapshot(
+        ContextSnapshotDraft {
+            project_id: PROJECT,
+            task_id: "blocked-failover",
+            entries: &entries,
+            loss_notes: &[],
+        },
+        &clock,
+        &redactor,
+    )?;
+    let blocked_stop_version = orch
+        .database()
+        .get_task(PROJECT, "blocked-failover")?
+        .version;
+    let blocked_stopped = orch.stop(
+        PROJECT,
+        "blocked-failover",
+        blocked_stop_version,
+        Some(&CheckpointDraft::minimal(2, "failover", "continue")),
+        &clock,
+        &redactor,
+    )?;
+    env.broker.store_grant(fixture_grant(
+        "g-blocked",
+        Some("blocked-failover"),
+        "cred-active",
+        None,
+    ))?;
+    env.broker.revoke_grant("g-blocked")?;
+    let blocked_refs = TaskAuthorityRefs {
+        grant_ids: vec!["g-blocked".into()],
+        ..TaskAuthorityRefs::default()
+    };
+    let blocked_handover_fields = FailoverHandoverFields {
+        source_provider: "openai",
+        source_model: "gpt",
+        source_session: "host-session-c",
+        target_session: "host-session-d",
+        checkpoint_version: blocked_checkpoint,
+        context_version: blocked_snapshot.version,
+        target_context_tokens: Some(10_000),
+        actor: "owner",
+        note: "blocked failover",
+    };
+    let blocked_label = error_label(orch.handle_provider_failure(
+        ProviderFailureDraft {
+            project_id: PROJECT,
+            task_id: "blocked-failover",
+            expected_task_version: blocked_stopped.version,
+            failure: ProviderFailureInput::Normalized(ErrorKind::ServerError),
+            breaker_key: &route_breaker_key(ProviderKind::OpenAi, "acct-a", "gpt"),
+            breaker_failure_threshold: 3,
+            breaker_open_duration_s: 600,
+            quota_reset_at: None,
+            wait_attempt: 0,
+            wait_policy: &policy,
+            wait_limit_seconds: 3_600,
+            wait_resume_policy: ResumePolicy::Auto,
+            candidates: std::slice::from_ref(&anthropic),
+            requirements: &requirements,
+            handover: Some(&blocked_handover_fields),
+            decision_note: "blocked failover",
+            authority: Some(&stores),
+            authority_refs: &blocked_refs,
+        },
+        &clock,
+        &mut DeterministicRandom::new(9),
+        &redactor,
+    ));
+    let blocked_no_partial = orch
+        .list_failover_decisions(PROJECT, "blocked-failover")?
+        .is_empty()
+        && orch.list_handovers(PROJECT, "blocked-failover")?.is_empty()
+        && orch
+            .database()
+            .get_task(PROJECT, "blocked-failover")?
+            .status
+            == TaskStatus::Stopped
+        && orch
+            .database()
+            .list_attempts(PROJECT, "blocked-failover")?
+            .len()
+            == 1;
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert(
+        "quota_failover_contract_version".into(),
+        json!(QUOTA_FAILOVER_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    out.insert("gate_admitted".into(), json!(gate_admitted));
+    out.insert("gate_settled".into(), json!(gate_settled));
+    out.insert("gate_over".into(), json!(gate_over));
+    out.insert(
+        "gate_checkpoint_required".into(),
+        json!(gate_checkpoint_required),
+    );
+    out.insert("gate_threshold_ok".into(), json!(gate_threshold_ok));
+    out.insert("gate_moved".into(), json!(gate_moved));
+    out.insert("gate_authority".into(), json!(gate_authority));
+    out.insert("gate_no_partial".into(), json!(gate_no_partial));
+    out.insert("wait_persisted".into(), json!(wait_persisted));
+    out.insert("wait_lease_released".into(), json!(wait_lease_released));
+    out.insert("early_resume".into(), json!(early_resume));
+    out.insert("resume_blocked".into(), json!(resume_blocked));
+    out.insert("resume_kept_waiting".into(), json!(resume_kept_waiting));
+    out.insert("wait_resumed".into(), json!(wait_resumed));
+    out.insert("failover_selected".into(), json!(failover_selected));
+    out.insert("failover_handover".into(), json!(failover_handover));
+    out.insert("references_only".into(), json!(references_only));
+    out.insert(
+        "failover_canary_absent".into(),
+        json!(failover_canary_absent),
+    );
+    out.insert("blocked_label".into(), json!(blocked_label));
+    out.insert("blocked_no_partial".into(), json!(blocked_no_partial));
     Ok(Value::Object(out))
 }

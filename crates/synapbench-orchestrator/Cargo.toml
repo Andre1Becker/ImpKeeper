@@ -12,6 +12,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 synapbench-security = { path = "../synapbench-security", version = "0.1.0" }
+synapbench-providers = { path = "../synapbench-providers", version = "0.1.0" }
 
 [dev-dependencies]
 tempfile.workspace = true

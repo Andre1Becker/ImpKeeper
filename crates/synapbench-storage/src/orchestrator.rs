@@ -1811,6 +1811,32 @@ impl Database {
             .optional()?;
         Ok(found.is_some())
     }
+
+    /// True while any journal effect of the task is still unresolved
+    /// (`prepared`, `dispatched` or `uncertain`). Confirmed, rejected,
+    /// reconciled and compensated effects are resolved. Used as a
+    /// fail-closed failover gate so no replacement attempt starts while an
+    /// effect awaits read-back reconciliation.
+    pub fn has_unreconciled_journal(
+        &self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<bool, StorageError> {
+        crate::quota::require_quota_schema(&self.conn)?;
+        let _task = load_task(&self.conn, project_id, task_id)?;
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM journal
+                 WHERE project_id = ?1 AND task_id = ?2
+                   AND state IN ('prepared', 'dispatched', 'uncertain')
+                 LIMIT 1",
+                params![project_id, task_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
 }
 
 pub(crate) fn table_exists(conn: &rusqlite::Connection, table: &str) -> Result<bool, StorageError> {
