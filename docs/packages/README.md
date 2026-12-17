@@ -10,7 +10,7 @@ Mobile companion track: Rounds 13–16 decided the Android-only React Native/Exp
 
 Activity office and achievements track: Round 17 ([decisions](../round-17-decisions.md)) decided the pixel-art activity office as a project-scoped Workbench view driven by a deterministic projection of recorded WP01 events and verified receipts, and the app-wide profile achievements system with the 17-goal catalogue; the [WP17 — Activity office and app-wide achievements](WP17-activity-office-achievements.md) brief is proposed and awaits owner approval. No implementation is authorized.
 
-ETA display track: Round 18 ([decisions](../round-18-decisions.md)) decided a source-labelled ETA for Task, Attempt/delegation slot and Goal; the first slice is proposed in the [WP05 brief](WP05-orchestrator.md#next-slice--source-labelled-eta-values-with-wp12) (derived value, event, persistence, contract) and the [WP12 brief](WP12-interface.md#next-slice--eta-presentation-in-shared-task-components) (shared task-component presentation). The proposals await owner scope and budget approval; no implementation is authorized.
+ETA display track: Round 18 ([decisions](../round-18-decisions.md)) decided a source-labelled ETA for Task, Attempt/delegation slot and Goal; the first slice is approved by the owner on 2026-12-17 in the [WP05 brief](WP05-orchestrator.md#next-slice--source-labelled-eta-values-with-wp12) (derived value, event, persistence, contract) and the [WP12 brief](WP12-interface.md#next-slice--eta-presentation-in-shared-task-components) (shared task-component presentation). Implementation has not started and runs as a separate task.
 
 ## Template
 
