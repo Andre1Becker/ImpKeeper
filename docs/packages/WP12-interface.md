@@ -1,6 +1,6 @@
 # WP12 — Interface concepts and shared shell
 
-- Status: in progress — Workbench selected as the default; design interview closed in [Round 11](../round-11-decisions.md); local high-fidelity prototype complete; [productive shell scope and acceptance tests proposed](#proposed-shell-slice--workbench-shell-over-wp01-contracts-awaiting-owner-acceptance) 2026-12-17 and awaiting owner acceptance; shell not started.
+- Status: in progress — Workbench selected as the default; design interview closed in [Round 11](../round-11-decisions.md); local high-fidelity prototype complete; [productive shell slice](#shell-slice--workbench-shell-over-wp01-contracts) approved by the owner on 2026-12-17 (implementation authorized, not started; first sub-slice is stack/editor validation).
 - Dependencies: WP00 accepted for concepts; WP01 contracts for the shell. The [work plan](../work-plan.md#delivery-sequence) allows design alongside WP05.
 - Reviewer: project owner for scope and visual choice; independent accessibility and authorization review before shell acceptance.
 
@@ -34,16 +34,16 @@ Record actions to reach each outcome, errors and trade-offs by concept. Check ke
 
 Approved cap for the concept slice: 6 agent-hours, €0 external spend, local fixtures only. Stop for review at the cap or if external access is needed. Record elapsed time, token use if available, costs and untested checks with results.
 
-## Proposed shell slice — Workbench shell over WP01 contracts (awaiting owner acceptance)
+## Shell slice — Workbench shell over WP01 contracts
 
-**Status: proposed 2026-12-17; not accepted, not started.** Reviewer: owner for scope and budget; independent accessibility and authorization review before shell acceptance. This section proposes the WP01-backed shell scope and acceptance tests that the [work plan](../work-plan.md#interface-acceptance-checks), [roadmap](../roadmap.md) and owner decision ask for before any productive shell implementation. It does not accept prior results, does not re-open the concept or design rounds, and authorizes no code until the owner accepts this scope. Budget context from the owner on 2026-12-17: productive shell scope and budget are open upward (no upper cap).
+**Status: owner-approved 2026-12-17; implementation authorized, not started.** Reviewer: owner for scope and budget; independent accessibility and authorization review before shell acceptance. The owner approved this WP01-backed shell scope, its acceptance tests and budget on 2026-12-17 (see the decision below) after the proposal of the same day; implementation starts with the [first ordered item](#shell-scope) (stack and editor validation) in recorded sub-slices, each stopping for owner review. The approval leaves prior concept and prototype results unchanged and does not re-open the concept or design rounds.
 
 - **Objective:** turn the selected Workbench direction and the [Round 9](../round-9-decisions.md) and [Round 11](../round-11-decisions.md) interface decisions into the productive shared shell: one design system and one UI package for browser and desktop, a typed read-only client bound to WP01's versioned event envelope and signed replay cursor, the Workbench layout by default with Focus and Control Center as permission-neutral presets over the same views, validated UI stack and editor/diff component choice, Linux WebKit desktop parity, release resource measurements and automated accessibility and CI gates. All data is labelled fixture data; the shell renders events and never decides authority.
 - **Non-goals (carried forward, not proved by this slice):** no live provider accounts, credentials, paid calls, remote deployment or external requests; no real approvals, steering, task controls, pause/stop/cancel or emergency stop (WP13); no live streaming, reconnect/replay UX, composer steering, approval inbox, mobile flows or management views (WP13 and WP02/WP08/WP09/WP10); no interactive terminal or supervised browser workspace; no WP14/WP15 work. The UI is not an authorization mechanism: any missing server capability renders as unavailable or unknown, never as a simulated grant or success.
 
-### Shell scope (proposed)
+### Shell scope
 
-Allowed files and tools after acceptance:
+Allowed files and tools:
 
 - A new TypeScript UI workspace (for example `ui/` with Vite, React and TypeScript) carrying only real, tested content; one shared design-token and component package used by both the browser client and the desktop wrapper; a Tauri 2 desktop wrapper (Linux WebKitGTK) whose path is agreed before parallel work. Playwright tests, bundled OFL fonts (Geist, Geist Mono, Phosphor) with licence files and attribution/SBOM entries per [ADR 0013](../adr/0013-third-party-reuse-boundaries.md) and Q184.
 - A typed read-only event client bound to WP01 contracts: `EventType`, `TaskStatus`, the event envelope fields (`seq`, `project_id`, `task_id`, `type`, `payload`, `state_version`, `created_at`, `schema_version`), `EVENT_SCHEMA_VERSION`, signed replay cursors and `API_SCHEMA_VERSION` from the [foundation contracts](../contracts/foundation-contracts.md). API-side work is limited to a read-only fixture replay endpoint or CLI JSON fixture agreed in a contract document before parallel work; the existing [`shell-contracts.md`](../contracts/shell-contracts.md) is the WP04 shell-command tool contract, so the UI contract gets its own file (for example `docs/contracts/interface-contracts.md`). A real product API and live WP13 integration stay carried forward.
@@ -59,7 +59,7 @@ Scope items and order inside the slice (stop for owner review after the stack/ed
 5. **Desktop and web parity.** The same UI package serves the browser client and the Tauri 2 desktop wrapper; a Linux WebKitGTK smoke test and the three scenarios run on both; release resource measurements (binary size, startup, memory, responsiveness on real hardware) are recorded as build evidence per ADR 0012, never inferred from debug builds.
 6. **Accessibility and CI gates.** Automated accessibility checks, keyboard-only review, visible focus, grouped screen-reader announcements without per-token chatter, 200 % zoom, contrast in both themes across every palette, reduced motion and status never by colour alone (WCAG 2.2 AA target, Q162). CI runs TypeScript formatting, lint, type checks, unit/contract tests, Playwright web checks, automated accessibility checks and the Linux desktop and web builds; default CI still rejects live provider calls. Flake policy: at most one non-critical flaky test quarantined with a named owner; a critical test that flakes keeps the release gate blocked.
 
-### Shell acceptance tests (proposed)
+### Shell acceptance tests
 
 Every row is exercised on the recorded fixture and labelled as local fixture/build evidence; manual assistive-technology and OS-input checks are labelled manual. Later WP13 rows stay carried forward.
 
@@ -76,7 +76,7 @@ Every row is exercised on the recorded fixture and labelled as local fixture/bui
 | CI and flaky-test policy ([work plan](../work-plan.md#development-and-release-acceptance-checks), Q170) | CI runs the TypeScript gates, Playwright web checks, automated accessibility checks and the Linux desktop and web builds; default CI makes no live provider call; a deliberately failing or flaky critical test blocks the gate; one quarantined non-critical flaky test names its owner and is listed in the brief. |
 | Docs and contracts | The interface contract, ADR(s), brief result and docs-link check are updated; every claimed check names the executed command or manual review, separating fixture, build and live evidence. |
 
-### Shell budget (proposed)
+### Shell budget
 
 - Time: no upper cap per the owner's 2026-12-17 decision (scope and budget open upward); stop for owner review at each recorded sub-slice boundary and record elapsed wall-clock time in the Result.
 - Cost: €0 external spend; no live accounts, credentials, paid calls or remote deployment. Local fixtures, local browser/WebKit and pinned package downloads only.
@@ -126,4 +126,8 @@ The owner considers the local prototype complete. The productive shell scope and
 
 ### Shell scope proposal, 2026-12-17
 
-Drafted the [proposed shell slice](#proposed-shell-slice--workbench-shell-over-wp01-contracts-awaiting-owner-acceptance) above: objective, non-goals, allowed files and tools, contract boundary (WP01 event envelope and replay cursor split from the WP04 command shell contract), six ordered scope items, the shell acceptance-test table mapping the work plan, Round 9/11 and ADR 0012 checks, and the budget under the owner's no-cap decision with €0 external spend. Documentation only; no code, test or CI change, and the shell stays unauthorized until the owner accepts the scope. Local check: `cargo test --locked -p synapbench-core --test docs_links` passed (1 test); `scripts/check-commits.sh HEAD^..HEAD` passed; remote CI run [50069725523](https://github.com/Andre1Becker/SynapBench/actions/runs/50069725523) passed on `7a77170` (commit-policy and checks jobs).
+Drafted the [proposed shell slice](#shell-slice--workbench-shell-over-wp01-contracts) above: objective, non-goals, allowed files and tools, contract boundary (WP01 event envelope and replay cursor split from the WP04 command shell contract), six ordered scope items, the shell acceptance-test table mapping the work plan, Round 9/11 and ADR 0012 checks, and the budget under the owner's no-cap decision with €0 external spend. Documentation only; no code, test or CI change, and the shell stays unauthorized until the owner accepts the scope. Local check: `cargo test --locked -p synapbench-core --test docs_links` passed (1 test); `scripts/check-commits.sh HEAD^..HEAD` passed; remote CI run [50069725523](https://github.com/Andre1Becker/SynapBench/actions/runs/50069725523) passed on `7a77170` (commit-policy and checks jobs).
+
+### Owner decision — shell slice approved, 2026-12-17
+
+The owner gave approval ("Freigabe") on 2026-12-17 for the shell slice proposed above: the WP01-backed scope, the ordered scope items, the shell acceptance-test table and the budget (time open upward per the earlier owner statement, €0 external spend, local-only, stop for owner review at each recorded sub-slice boundary). This authorizes implementation of the shell slice from the first ordered item (stack and editor validation, recorded in an ADR) in recorded sub-slices; it does not accept prior concept or prototype results on the owner's behalf and does not widen scope to live accounts, credentials, spending, remote deployment or WP13 integration. No shell code exists yet; the next step is the stack/editor validation ADR and the first implementation sub-slice.

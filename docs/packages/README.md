@@ -4,7 +4,7 @@ Create `WPxx-<slug>.md` here when a package starts and keep it updated at comple
 
 The next package is [WP05 — Orchestrator](WP05-orchestrator.md) (persistent tasks, recovery, delegation, scheduler and emergency stop); its brief was created 2026-12-17 and is in progress. Host dispatch denial blocking and nested durable slots have local and remote CI evidence; owner review is pending. The [durable receipt and checkpoint slice](WP05-orchestrator.md#accepted-slice--durable-verified-receipts-and-checkpoint-links) has local fixture evidence and passing remote CI under ADR 0034; owner accepted it on 2026-12-17. The [competing-write conflict records and explicit promotion slice](WP05-orchestrator.md#next-slice--competing-write-conflict-records-and-explicit-promotion) is proposed for separate schema and contract scope review. WP05 remains in progress.
 
-Parallel UI track: [WP12 — Interface concepts and shared shell](WP12-interface.md) is in progress. The owner selected Workbench as the default from the [three local layouts](../../prototypes/wp12/index.html). The productive shell scope and acceptance tests are [proposed in the brief](WP12-interface.md#proposed-shell-slice--workbench-shell-over-wp01-contracts-awaiting-owner-acceptance) and await owner acceptance; shell not started.
+Parallel UI track: [WP12 — Interface concepts and shared shell](WP12-interface.md) is in progress. The owner selected Workbench as the default from the [three local layouts](../../prototypes/wp12/index.html). The owner approved the [shell slice scope and acceptance tests](WP12-interface.md#shell-slice--workbench-shell-over-wp01-contracts) on 2026-12-17; implementation is authorized and starts with stack/editor validation.
 
 ## Template
 
