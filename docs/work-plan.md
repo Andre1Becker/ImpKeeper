@@ -137,6 +137,10 @@ Package placement: WP16 (Round 14 Q218, planned; no brief or budget yet). These 
 - Mobile companion (Q225): Verify a WP16 brief approved by the owner exists before any implementation; verify the first slice is fixture-backed only and explicitly blocks implementation until the WP02 passkey amendment and versioned product API/event-stream contract exist.
 - Mobile companion (Q226): Re-run the study check (`check-mobile-study.cjs`) and confirm the three lettered layouts still render at 1280 px and 390 px with no external requests; record the owner's letter choice separately and keep study tokens out of the shell token gate.
 
+### Mobile companion acceptance checks (Round 16, planned — not results)
+
+- Mobile companion (Q227): In the WP16 fixture-backed slice, verify the Quiet compact layout: conversation-first single column, slim project/state header, compact approval card opening a review sheet, collapsed activity rows, bottom navigation to Tasks and Approvals badge, always-reachable hold-to-stop, and full-screen read-only code/diff. Verify shared token roles match the web shell and that no web-shell React component is imported. Real contrast, accessibility and device checks remain for the slice gate.
+
 ## Delivery sequence
 
 ## Telemetry measurement requirements

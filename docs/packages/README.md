@@ -6,6 +6,8 @@ The next package is [WP05 — Orchestrator](WP05-orchestrator.md) (persistent ta
 
 Parallel UI track: [WP12 — Interface concepts and shared shell](WP12-interface.md) is in progress. The owner selected Workbench as the default from the [three local layouts](../../prototypes/wp12/index.html). The owner approved the [shell slice scope and acceptance tests](WP12-interface.md#shell-slice--workbench-shell-over-wp01-contracts) on 2026-12-17; sub-slice 1 (stack and editor validation, [ADR 0035](../adr/0035-wp12-shell-stack-and-editor-validation.md)) is complete and awaits owner review; next sub-slice is the design system and shell structure.
 
+Mobile companion track: Rounds 13–16 decided the Android-only React Native/Expo pure client ([ADR 0038](../adr/0038-mobile-companion-react-native.md), [ADR 0039](../adr/0039-mobile-passkey-reauth.md)) and selected Quiet compact (Round 16 Q227); the [WP16 — Mobile companion](WP16-mobile-companion.md) brief is proposed and awaits owner approval. No implementation is authorized.
+
 ## Template
 
 ```markdown
