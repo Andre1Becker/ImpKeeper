@@ -23,6 +23,8 @@ use synapbench_storage::{
 };
 use thiserror::Error;
 
+pub mod delegation;
+
 pub use synapbench_storage::{SteerUpdate, SteeringRecord};
 
 pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;
