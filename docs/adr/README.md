@@ -19,3 +19,4 @@
 | [0015](0015-wp03-provider-contract.md) | Gate provider calls through fixture transports, persisted consent and advice-only decision routes |
 | [0016](0016-wp04-dispatch-safety-boundary.md) | Gate WP04 tool dispatch on revalidated approval, credential grants and an injected-clock deadline |
 | [0017](0017-wp04-process-worker-boundary.md) | Run the read-only report worker as a sandboxed child process with kill deadlines |
+| [0018](0018-wp04-mcp-client-boundary.md) | Bound the WP04 MCP client to the recorded 2026-07-28 revision |

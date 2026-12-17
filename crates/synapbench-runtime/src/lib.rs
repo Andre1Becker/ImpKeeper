@@ -1,6 +1,8 @@
 //! Bounded, read-only report runs over WP03 normalized provider events.
 //! No transport, filesystem path selection or credential access is granted here.
 
+pub mod mcp;
+
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
