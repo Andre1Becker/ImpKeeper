@@ -16,6 +16,9 @@ A unit of work tracked through completion, failure or cancellation. It can outli
 **Attempt**:
 One effort to complete a task. An attempt can span multiple sessions; a retry starts another attempt.
 
+**ETA**:
+A derived estimate of when a work unit will finish, labelled with its source. It is a projection, not a deadline, commitment or permission.
+
 **Steering**:
 A user instruction that changes ongoing work while preserving progress that remains valid.
 

@@ -151,6 +151,17 @@ Package placement: [WP17](packages/WP17-activity-office-achievements.md) (propos
 - Office controls (Q243): Verify view-only pause/resume motion, jump to live and replay from an earlier recorded point; no 2x speed; reduced motion starts paused; selecting a worker opens the existing inspector; office controls never pause, stop, steer or resume tasks or change authority.
 - App-wide achievements (Q233/Q234/Q236/Q241/Q242/Q244): Verify the 17-goal catalogue (11 visible, 6 hidden) unlocks only from recorded events and verified receipts; hidden goals stay masked as "???" until unlock without leaking title, hint or progress; visible progress uses only bounded recorded events/receipts; unlocked goals keep their timestamp; one profile-wide unlock set persists across restarts, projects and sessions; the Achievements page is reachable from the app-shell profile/account menu with a non-blocking unlock toast and unseen marker; the Android companion exposes the page and notices; tool-call counts, token spend, streaks and retry volume never unlock a goal.
 
+### ETA display acceptance checks (Round 18, planned — not results)
+
+Package placement is not yet decided; no package scope, budget or implementation is authorized. These checks are planned, not executed.
+
+- ETA source labelling (Q245/Q250): Verify every ETA carries a source label (`deadline`, `historical`, `agent estimate` or `unknown`); a configured deadline or time budget appears only as upper bound; a historical estimate carries its sample size; an agent checkpoint estimate is only a labelled hint and never the primary number; no value is invented; an ETA never cancels, retries, reorders, reprioritizes, authorizes spending or unlocks an achievement.
+- ETA work units (Q246): Verify Task, Attempt or delegation slot and Goal show an ETA where a basis exists; Sessions, work packages and workflow templates do not; a trigger exposes only its deterministic next fire time, not an ETA.
+- ETA presentation (Q247, replacement pending Q251): Verify range, source label, coarse stage in lists, detail window and basis/sample in the inspector, "unknown" shown as unknown (Q148) and never 0 or a placeholder, and no estimated percent bar unless derived from a bounded value.
+- ETA surfaces (Q248): Verify the ETA appears in the shared Workbench task views (list, board, timeline, inspector) and through the product API in the Android companion; it is absent from activity-office speech bubbles (inspector only) and is not an independent status-bar field.
+- ETA waiting and pause states (Q249): Verify the ETA counts active work only; while a task waits for approval, clarification (Q206), credential or quota with unknown reset, or is paused, stopped or blocked, the wait or pause reason is shown instead of an ETA, a known quota reset is shown separately, and the ETA is computed anew after resume.
+- ETA persistence and replay (Q250): Verify the derived value with source label and timestamp is recorded or emitted once per basis change, Workbench, office, replay and WP10 read the same value, and replay reproduces the same ETA.
+
 ## Delivery sequence
 
 ## Telemetry measurement requirements
