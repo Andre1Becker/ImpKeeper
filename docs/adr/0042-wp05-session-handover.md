@@ -1,6 +1,6 @@
 # ADR 0042 — Persist versioned session rotation and provider-change handover
 
-- Status: accepted for implementation; local fixture implementation recorded 2026-12-17, remote CI and owner review pending
+- Status: accepted; owner accepted 2026-12-17 based on local fixture/gate evidence (375 workspace tests across 42 suites, 18 CLI fixture scenarios) and passing remote CI run 50142834406 on `24b497a`
 - Decision scope: WP05, orchestrator contract 13, session handover contract 1, SQLite schema 13; checkpoint payload schema remains 1
 - Related: [session handover contracts](../contracts/session-handover-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [WP05 brief](../packages/WP05-orchestrator.md)
 

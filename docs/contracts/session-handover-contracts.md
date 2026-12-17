@@ -1,6 +1,6 @@
 # Session rotation and provider-change handover contracts — v1
 
-**Status:** version 1 contract (`SESSION_HANDOVER_CONTRACT_VERSION = 1`, orchestrator contract version 13, SQLite schema 13, core event `task_handover_recorded`) recorded 2026-12-17 under [ADR 0042](../adr/0042-wp05-session-handover.md). It extends the [orchestrator contracts](orchestrator-contracts.md) and the [foundation contracts](foundation-contracts.md); the separate [WP04/WP05 handoff contract](handover-contracts.md) covers workflow-plan handoff, not task session/provider handover. Provider-native state (session IDs, caches, reasoning handles) is never authority and never stored; no handover call invokes a model, provider or worker, and no rows are backfilled.
+**Status:** version 1 contract (`SESSION_HANDOVER_CONTRACT_VERSION = 1`, orchestrator contract version 13, SQLite schema 13, core event `task_handover_recorded`) recorded 2026-12-17 under [ADR 0042](../adr/0042-wp05-session-handover.md); owner accepted the slice on 2026-12-17 with remote CI run 50142834406 on `24b497a`. It extends the [orchestrator contracts](orchestrator-contracts.md) and the [foundation contracts](foundation-contracts.md); the separate [WP04/WP05 handoff contract](handover-contracts.md) covers workflow-plan handoff, not task session/provider handover. Provider-native state (session IDs, caches, reasoning handles) is never authority and never stored; no handover call invokes a model, provider or worker, and no rows are backfilled.
 
 ## Durable records
 
