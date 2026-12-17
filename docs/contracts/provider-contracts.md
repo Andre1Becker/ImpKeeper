@@ -105,7 +105,7 @@ Runtime gates in the provider client (before credentials/transport):
 ## Retry and health primitives
 
 - `BackoffPolicy::delay_ms(attempt, random)` performs bounded exponential backoff with deterministic jitter from injected randomness; attempts at/above `max_attempts` return `None`; no wall-clock sleep occurs in the primitive.
-- `CircuitBreaker` counts only transient failures (`rate_limited`, `disconnected`, `timeout`, `server_error`), opens for a configured duration using the injected clock, transitions to half-open after expiry and closes on success. Routing/scheduling decisions using these primitives remain WP06.
+- `CircuitBreaker` counts only transient failures (`rate_limited`, `disconnected`, `timeout`, `server_error`), opens for a configured duration using the injected clock, transitions to half-open after expiry and closes on success. The WP06 quota/failover evaluation over these primitives and the durable breaker state live in the [quota/failover contract](quota-failover-contracts.md).
 
 ## CLI and CI checks
 

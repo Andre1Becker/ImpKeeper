@@ -101,6 +101,8 @@ pub enum StorageError {
     Emergency(&'static str),
     #[error("session handover rule violation: {0}")]
     Handover(&'static str),
+    #[error("quota or failover rule violation: {0}")]
+    Quota(&'static str),
     #[error("version conflict for trigger {trigger_id}: expected {expected}, found {found}")]
     TriggerVersionConflict {
         trigger_id: String,

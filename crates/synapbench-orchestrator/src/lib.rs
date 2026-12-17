@@ -29,22 +29,33 @@ pub mod emergency_stop;
 pub mod eta;
 pub mod handover;
 pub mod loop_detection;
+pub mod quota;
 pub mod triggers;
 
-pub use synapbench_core::{ETA_CONTRACT_VERSION, SESSION_HANDOVER_CONTRACT_VERSION};
+pub use synapbench_core::quota::{
+    FailureClass, LimitScope, ProjectPolicy, QuotaLabel, QuotaWindow, ReservationState, RouteMode,
+    ThresholdStage,
+};
+pub use synapbench_core::{
+    ETA_CONTRACT_VERSION, QUOTA_FAILOVER_CONTRACT_VERSION, SESSION_HANDOVER_CONTRACT_VERSION,
+};
 pub use synapbench_storage::{
-    AttemptMode, ContextEntry, ContextEntryDraft, ContextSnapshotDraft, DelegationJoin,
+    AttemptMode, BreakerState, CircuitBreakerRecord, ContextEntry, ContextEntryDraft,
+    ContextSnapshotDraft, DecisionExclusion, DecisionExclusionDraft, DelegationJoin,
     DelegationReceipt, DelegationSlot, DelegationState, EMERGENCY_ACTIVE_LABEL,
     EMERGENCY_NOT_RELEASED_LABEL, EMERGENCY_SCHEMA_REASON, EmergencyInterruptedTask,
     EmergencyStopHistoryEntry, EmergencyStopReport, EmergencyStopState, EmergencyTaskRef,
     EmergencyTriggerRef, EmergencyUncertainEffect, EtaAgentHint, EtaBoundDraft, EtaScope,
-    EtaSource, EtaStage, EtaValue, HandoverDraft, HandoverKind, HandoverOutcome, LinkedCheckpoint,
-    LoopEvidence, LoopStop, LoopTrigger, MAX_AGENT_ESTIMATE_SECONDS, MAX_CONTEXT_ENTRIES,
+    EtaSource, EtaStage, EtaValue, FailoverDecision, FailoverDecisionDraft, HandoverDraft,
+    HandoverKind, HandoverOutcome, LinkedCheckpoint, LoopEvidence, LoopStop, LoopTrigger,
+    MAX_AGENT_ESTIMATE_SECONDS, MAX_BREAKER_CONSECUTIVE_FAILURES, MAX_CONTEXT_ENTRIES,
     MAX_CONTEXT_ENTRY_CHARS, MAX_CONTEXT_ENTRY_KIND_CHARS, MAX_EMERGENCY_ACTOR_CHARS,
     MAX_EMERGENCY_HISTORY, MAX_EMERGENCY_REPORT_ROWS, MAX_EMERGENCY_SELECTION,
     MAX_ETA_BOUND_SECONDS, MAX_ETA_HISTORY, MAX_HANDOVER_ACTOR_CHARS, MAX_HANDOVER_LIST,
     MAX_HANDOVER_NOTE_CHARS, MAX_HANDOVER_ROUTE_CHARS, MAX_HANDOVER_SESSION_CHARS,
-    MAX_LOSS_NOTE_CHARS, MAX_LOSS_NOTES, MissedPolicy, SESSION_HANDOVER_SCHEMA_REASON, SteerUpdate,
+    MAX_LOSS_NOTE_CHARS, MAX_LOSS_NOTES, MAX_QUOTA_LIST, MAX_QUOTA_SCOPE_REF_CHARS, MissedPolicy,
+    QUOTA_FAILOVER_SCHEMA_REASON, QuotaLineDraft, QuotaReservationLine, QuotaReserveDraft,
+    QuotaSnapshot, QuotaSnapshotDraft, QuotaWaitDraft, SESSION_HANDOVER_SCHEMA_REASON, SteerUpdate,
     SteeringRecord, StepKind, StepOutcome, StepOutcomeInput, StepOutcomeResult, StrategyChange,
     StrategyChangeRequest, TaskAttempt, TaskContextSnapshot, TaskHandover, TriggerControl,
     TriggerDefinition, TriggerDraft, TriggerFiring, TriggerKind, TriggerOutcome, TriggerPlan,
@@ -111,6 +122,7 @@ impl OrchestratorError {
             Self::Storage(StorageError::Trigger(reason)) => reason,
             Self::Storage(StorageError::Emergency(reason)) => reason,
             Self::Storage(StorageError::Handover(reason)) => reason,
+            Self::Storage(StorageError::Quota(reason)) => reason,
             Self::Storage(StorageError::Eta(reason)) => reason,
             Self::Storage(StorageError::TriggerVersionConflict { .. }) => "version_conflict",
             Self::Storage(StorageError::Redaction(_)) => "redaction_failed",

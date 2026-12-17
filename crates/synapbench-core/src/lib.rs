@@ -9,22 +9,26 @@ pub mod cursor;
 pub mod event;
 pub mod ids;
 pub mod live;
+pub mod quota;
 pub mod redaction;
 pub mod task;
 
 /// Version of the stored event envelope and payload contract.
 pub const EVENT_SCHEMA_VERSION: u32 = 1;
 /// Version of the SQLite schema owned by the storage crate.
-pub const DB_SCHEMA_VERSION: u32 = 14;
+pub const DB_SCHEMA_VERSION: u32 = 15;
 /// Version of the WP05 orchestrator lifecycle, queue, lease, checkpoint,
 /// steering, delegation join, evidence, conflict, loop-detection,
-/// trigger/scheduling, emergency-stop, session-handover and ETA contract.
-pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 14;
+/// trigger/scheduling, emergency-stop, session-handover, ETA and quota-wait
+/// contract.
+pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 15;
 /// Version of the provider-neutral session rotation, provider-change and
 /// failover handover contract.
 pub const SESSION_HANDOVER_CONTRACT_VERSION: u32 = 1;
 /// Version of the source-labelled ETA value and display contract.
 pub const ETA_CONTRACT_VERSION: u32 = 1;
+/// Version of the WP06 quota ledger and controlled-failover contract.
+pub const QUOTA_FAILOVER_CONTRACT_VERSION: u32 = 1;
 
 /// Maximum number of criterion positions in a verified delegation receipt set.
 pub const MAX_DELEGATION_RECEIPTS: usize = 16;

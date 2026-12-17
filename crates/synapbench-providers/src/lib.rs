@@ -12,6 +12,7 @@ pub mod client;
 pub mod contract;
 pub mod decision;
 pub mod fixture_server;
+pub mod quota_failover;
 pub mod transport;
 
 /// Version of the provider adapter and stream event contract.

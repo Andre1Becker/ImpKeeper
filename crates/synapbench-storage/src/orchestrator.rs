@@ -971,6 +971,12 @@ impl Database {
             return Err(invalid_transition(&task, "queued"));
         }
         crate::loop_detection::loop_resume_guard(&tx, project_id, task_id, &task)?;
+        let now = clock.now_unix_seconds();
+        if task.status == TaskStatus::WaitingForQuota
+            && task.next_eligible_at.is_some_and(|eligible| eligible > now)
+        {
+            return Err(StorageError::Quota("quota_wait_not_due"));
+        }
         let has_checkpoint: Option<i64> = tx
             .query_row(
                 "SELECT 1 FROM checkpoints WHERE project_id = ?1 AND task_id = ?2",
@@ -983,7 +989,6 @@ impl Database {
                 task_id: task_id.to_string(),
             });
         }
-        let now = clock.now_unix_seconds();
         let new_version = task.version + 1;
         tx.execute(
             "DELETE FROM task_leases WHERE task_id = ?1",

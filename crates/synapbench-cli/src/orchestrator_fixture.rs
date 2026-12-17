@@ -12,6 +12,7 @@ use clap::ValueEnum;
 use serde_json::{Value, json};
 use synapbench_core::ETA_CONTRACT_VERSION;
 use synapbench_core::ORCHESTRATOR_CONTRACT_VERSION;
+use synapbench_core::QUOTA_FAILOVER_CONTRACT_VERSION;
 use synapbench_core::SESSION_HANDOVER_CONTRACT_VERSION;
 use synapbench_core::clock::{Clock, FixedClock};
 use synapbench_core::event::{EventType, NewEvent};
@@ -27,14 +28,22 @@ use synapbench_orchestrator::delegation::{
     Usage, Worker, delegation_approval_scope,
 };
 use synapbench_orchestrator::{
-    AgentEstimate, AuthorityStores, CheckpointDraft, ContextEntryDraft, ContextSnapshotDraft,
-    EmergencyTaskRef, EtaBoundDraft, EtaSource, FinishRequest, HandoverDraft,
-    LinkedCheckpointRequest, MissedPolicy, Orchestrator, OrchestratorError, RecoveryAuthority,
-    SteerUpdate, StepKind, StepOutcomeInput, StrategyChangeRequest, TaskAuthorityRefs,
-    TaskRevalidation, TriggerControl, TriggerDraft, TriggerKind, protected_context_floor,
+    AgentEstimate, AuthorityStores, BreakerState, CheckpointDraft, ContextEntryDraft,
+    ContextSnapshotDraft, DecisionExclusionDraft, EmergencyTaskRef, EtaBoundDraft, EtaSource,
+    FailoverDecisionDraft, FailureClass, FinishRequest, HandoverDraft, LimitScope,
+    LinkedCheckpointRequest, MissedPolicy, Orchestrator, OrchestratorError, ProjectPolicy,
+    QuotaLabel, QuotaLineDraft, QuotaReserveDraft, QuotaSnapshotDraft, QuotaWaitDraft, QuotaWindow,
+    RecoveryAuthority, ReservationState, RouteMode, SteerUpdate, StepKind, StepOutcomeInput,
+    StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation, ThresholdStage, TriggerControl,
+    TriggerDraft, TriggerKind, protected_context_floor,
 };
+use synapbench_providers::backoff::BackoffPolicy;
 use synapbench_providers::capability::{CapabilityRegistry, ModelCapabilities, ModelDescriptor};
-use synapbench_providers::contract::ProviderKind;
+use synapbench_providers::contract::{Effort, ProviderKind, RouteClass};
+use synapbench_providers::quota_failover::{
+    QuotaState, RouteCandidate, RouteRequirements, evaluate_quota, evaluate_routes,
+    plan_quota_wait, resolve_route_mode,
+};
 use synapbench_security::approvals::{ApprovalScope, ApprovalStatus, ApprovalStore};
 use synapbench_security::audit::AuditLog;
 use synapbench_security::broker::{Broker, CredentialState, Grant, TargetRule};
@@ -73,6 +82,7 @@ pub enum Scenario {
     EmergencyStop,
     SessionHandover,
     EtaValues,
+    QuotaFailover,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -249,6 +259,7 @@ pub fn run(
         Scenario::EmergencyStop => emergency_stop(),
         Scenario::SessionHandover => session_handover(),
         Scenario::EtaValues => eta_values(),
+        Scenario::QuotaFailover => quota_failover(),
     }
 }
 
@@ -6549,4 +6560,1067 @@ fn orch_canary_absent(
         }
     }
     Ok(true)
+}
+
+fn quota_failover() -> Result<Value, Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("quota.sqlite");
+    let clock = FixedClock::new(NOW);
+    let canary = "fixture-quota-canary-wp06";
+    let redactor = Redactor::new([canary])?;
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+
+    // --- Quota snapshots and labels -------------------------------------
+    let snapshot = orch.record_quota_snapshot(
+        QuotaSnapshotDraft {
+            project_id: PROJECT,
+            scope: LimitScope::Project,
+            scope_ref: PROJECT,
+            window: QuotaWindow::Daily,
+            label: QuotaLabel::Reported,
+            limit_value: Some(100),
+            used_value: Some(0),
+            reset_at: Some(NOW + 3600),
+        },
+        &clock,
+    )?;
+    let latest = orch
+        .latest_quota_snapshot(PROJECT, LimitScope::Project, PROJECT, QuotaWindow::Daily)?
+        .ok_or("snapshot missing")?;
+    let snapshot_roundtrip =
+        latest.seq == 1 && latest.label == QuotaLabel::Reported && latest.limit_value == Some(100);
+    let snapshot_reset_reported = latest.reset_at == Some(NOW + 3600);
+    let unknown_snapshot = orch.record_quota_snapshot(
+        QuotaSnapshotDraft {
+            project_id: PROJECT,
+            scope: LimitScope::Subagent,
+            scope_ref: "sub-unknown",
+            window: QuotaWindow::Token,
+            label: QuotaLabel::Unknown,
+            limit_value: None,
+            used_value: None,
+            reset_at: None,
+        },
+        &clock,
+    )?;
+    let _ = unknown_snapshot;
+    let snapshot_errors = json!({
+        "unknown_with_values": error_label(orch.record_quota_snapshot(QuotaSnapshotDraft {
+            project_id: PROJECT,
+            scope: LimitScope::Project,
+            scope_ref: PROJECT,
+            window: QuotaWindow::Daily,
+            label: QuotaLabel::Unknown,
+            limit_value: Some(10),
+            used_value: Some(1),
+            reset_at: None,
+        }, &clock)),
+        "unknown_with_reset": error_label(orch.record_quota_snapshot(QuotaSnapshotDraft {
+            project_id: PROJECT,
+            scope: LimitScope::Project,
+            scope_ref: PROJECT,
+            window: QuotaWindow::Daily,
+            label: QuotaLabel::Unknown,
+            limit_value: None,
+            used_value: None,
+            reset_at: Some(NOW + 10),
+        }, &clock)),
+        "reported_missing_used": error_label(orch.record_quota_snapshot(QuotaSnapshotDraft {
+            project_id: PROJECT,
+            scope: LimitScope::Project,
+            scope_ref: PROJECT,
+            window: QuotaWindow::Daily,
+            label: QuotaLabel::Reported,
+            limit_value: Some(100),
+            used_value: None,
+            reset_at: None,
+        }, &clock)),
+        "reported_past_reset": error_label(orch.record_quota_snapshot(QuotaSnapshotDraft {
+            project_id: PROJECT,
+            scope: LimitScope::Project,
+            scope_ref: PROJECT,
+            window: QuotaWindow::Daily,
+            label: QuotaLabel::Reported,
+            limit_value: Some(100),
+            used_value: Some(0),
+            reset_at: Some(NOW),
+        }, &clock)),
+    });
+
+    // --- Reservation and settlement ledger -------------------------------
+    let line = |amount| QuotaLineDraft {
+        scope: LimitScope::Project,
+        scope_ref: PROJECT,
+        window: QuotaWindow::Daily,
+        amount,
+    };
+    let r1_lines = [line(60)];
+    let r1 = orch.reserve_quota(
+        QuotaReserveDraft {
+            project_id: PROJECT,
+            reservation_id: "r1",
+            lines: &r1_lines,
+        },
+        &clock,
+    )?;
+    let r1_reserved =
+        r1.len() == 1 && r1[0].state == ReservationState::Reserved && r1[0].amount == 60;
+    let r2_lines = [line(50)];
+    let r2_refusal = error_label(orch.reserve_quota(
+        QuotaReserveDraft {
+            project_id: PROJECT,
+            reservation_id: "r2",
+            lines: &r2_lines,
+        },
+        &clock,
+    ));
+    let refused_leaves_no_rows =
+        error_label(orch.quota_reservation_lines(PROJECT, "r2")) == "quota_reservation_missing";
+    let r1_settled = orch.settle_quota(PROJECT, "r1", &[40], &clock)?;
+    let settle_refund =
+        r1_settled[0].state == ReservationState::Settled && r1_settled[0].actual_amount == Some(40);
+    let r2_lines = [line(60)];
+    let r2 = orch.reserve_quota(
+        QuotaReserveDraft {
+            project_id: PROJECT,
+            reservation_id: "r2",
+            lines: &r2_lines,
+        },
+        &clock,
+    )?;
+    let r2_reserved_after_refund = r2[0].state == ReservationState::Reserved;
+    let r2_overage_refusal = error_label(orch.settle_quota(PROJECT, "r2", &[70], &clock));
+    let r2_still_reserved =
+        orch.quota_reservation_lines(PROJECT, "r2")?[0].state == ReservationState::Reserved;
+    let r2_released = orch.release_quota(PROJECT, "r2", &clock)?;
+    let release_debits_nothing = r2_released[0].state == ReservationState::Released
+        && r2_released[0].actual_amount == Some(0);
+    let r3_lines = [line(60)];
+    orch.reserve_quota(
+        QuotaReserveDraft {
+            project_id: PROJECT,
+            reservation_id: "r3",
+            lines: &r3_lines,
+        },
+        &clock,
+    )?;
+    let r3_release = orch.release_quota(PROJECT, "r3", &clock)?;
+    let duplicate_reservation = error_label(orch.reserve_quota(
+        QuotaReserveDraft {
+            project_id: PROJECT,
+            reservation_id: "r1",
+            lines: &[line(1)],
+        },
+        &clock,
+    ));
+    let r4_lines = [line(10)];
+    orch.reserve_quota(
+        QuotaReserveDraft {
+            project_id: PROJECT,
+            reservation_id: "r4",
+            lines: &r4_lines,
+        },
+        &clock,
+    )?;
+    let actual_mismatch = error_label(orch.settle_quota(PROJECT, "r4", &[], &clock));
+    orch.settle_quota(PROJECT, "r4", &[10], &clock)?;
+    let release_settled = error_label(orch.release_quota(PROJECT, "r4", &clock));
+
+    // Missing and unknown limits fail closed; a multi-line bundle is atomic.
+    orch.record_quota_snapshot(
+        QuotaSnapshotDraft {
+            project_id: PROJECT,
+            scope: LimitScope::Task,
+            scope_ref: "task-a",
+            window: QuotaWindow::Token,
+            label: QuotaLabel::Reported,
+            limit_value: Some(50),
+            used_value: Some(0),
+            reset_at: None,
+        },
+        &clock,
+    )?;
+    let missing_limit = error_label(orch.reserve_quota(
+        QuotaReserveDraft {
+            project_id: PROJECT,
+            reservation_id: "missing-limit",
+            lines: &[QuotaLineDraft {
+                scope: LimitScope::Provider,
+                scope_ref: "openai",
+                window: QuotaWindow::Token,
+                amount: 1,
+            }],
+        },
+        &clock,
+    ));
+    let unknown_limit = error_label(orch.reserve_quota(
+        QuotaReserveDraft {
+            project_id: PROJECT,
+            reservation_id: "unknown-limit",
+            lines: &[QuotaLineDraft {
+                scope: LimitScope::Subagent,
+                scope_ref: "sub-unknown",
+                window: QuotaWindow::Token,
+                amount: 1,
+            }],
+        },
+        &clock,
+    ));
+    let bundle_lines = [
+        line(60),
+        QuotaLineDraft {
+            scope: LimitScope::Task,
+            scope_ref: "task-a",
+            window: QuotaWindow::Token,
+            amount: 10,
+        },
+    ];
+    let bundle_refusal = error_label(orch.reserve_quota(
+        QuotaReserveDraft {
+            project_id: PROJECT,
+            reservation_id: "bundle-refused",
+            lines: &bundle_lines,
+        },
+        &clock,
+    ));
+    let bundle_atomic = error_label(orch.quota_reservation_lines(PROJECT, "bundle-refused"))
+        == "quota_reservation_missing";
+
+    // Two-connection race against one budget: exactly one reservation wins.
+    let race_path = dir.path().join("race.sqlite");
+    {
+        let mut setup = new_orchestrator(&race_path, &clock)?;
+        setup.record_quota_snapshot(
+            QuotaSnapshotDraft {
+                project_id: PROJECT,
+                scope: LimitScope::Project,
+                scope_ref: PROJECT,
+                window: QuotaWindow::Daily,
+                label: QuotaLabel::Reported,
+                limit_value: Some(100),
+                used_value: Some(0),
+                reset_at: None,
+            },
+            &clock,
+        )?;
+    }
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let handles: Vec<_> = (0..2)
+        .map(|attempt| {
+            let path = race_path.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || -> Result<String, String> {
+                let clock = FixedClock::new(NOW);
+                let mut orch =
+                    Orchestrator::open(&path, &clock, &mut DeterministicRandom::new(1 + attempt))
+                        .map_err(|error| error.to_string())?;
+                let lines = [QuotaLineDraft {
+                    scope: LimitScope::Project,
+                    scope_ref: PROJECT,
+                    window: QuotaWindow::Daily,
+                    amount: 60,
+                }];
+                let reservation_id = format!("race-{attempt}");
+                barrier.wait();
+                match orch.reserve_quota(
+                    QuotaReserveDraft {
+                        project_id: PROJECT,
+                        reservation_id: &reservation_id,
+                        lines: &lines,
+                    },
+                    &clock,
+                ) {
+                    Ok(_) => Ok("ok".to_string()),
+                    Err(error) => Ok(error.label().to_string()),
+                }
+            })
+        })
+        .collect();
+    let mut race_outcomes: Vec<String> = Vec::new();
+    for handle in handles {
+        race_outcomes.push(handle.join().map_err(|_| "race thread panicked")??);
+    }
+    race_outcomes.sort();
+    let race_exactly_one = race_outcomes == vec!["ok".to_string(), "quota_exceeded".to_string()];
+
+    // --- Thresholds (Q30) ------------------------------------------------
+    let stages: Vec<Value> = [64u64, 65, 80, 90, 100]
+        .iter()
+        .map(|used| {
+            let evaluation = evaluate_quota(&QuotaState::reported(100, *used, None));
+            json!({
+                "used": used,
+                "percent": evaluation.percent_used,
+                "stage": evaluation.stage.as_str(),
+                "prepare_alternatives": evaluation.prepare_alternatives,
+                "prepare_checkpoint": evaluation.prepare_checkpoint,
+                "move_new_work": evaluation.move_new_work,
+                "exhausted": evaluation.exhausted,
+                "interrupt": evaluation.interrupt,
+            })
+        })
+        .collect();
+    let unknown_evaluation = evaluate_quota(&QuotaState::unknown());
+    let unknown_quota_never_invents =
+        unknown_evaluation.percent_used.is_none() && unknown_evaluation.reset_at.is_none();
+
+    // --- known/unknown reset wait plans ---------------------------------
+    let backoff = BackoffPolicy::default();
+    let known_plan = plan_quota_wait(
+        Some(NOW + 1800),
+        0,
+        &backoff,
+        NOW,
+        &mut DeterministicRandom::new(21),
+        3600,
+    )?;
+    let mut plan_random_a = DeterministicRandom::new(23);
+    let mut plan_random_b = DeterministicRandom::new(23);
+    let unknown_plan_a = plan_quota_wait(None, 1, &backoff, NOW, &mut plan_random_a, 3600)?;
+    let unknown_plan_b = plan_quota_wait(None, 1, &backoff, NOW, &mut plan_random_b, 3600)?;
+    let backoff_deterministic = unknown_plan_a == unknown_plan_b
+        && unknown_plan_a.source == "backoff_jitter"
+        && unknown_plan_a.delay_seconds > 0
+        && unknown_plan_a.delay_seconds <= 3600;
+    let exhausted_plan = plan_quota_wait(
+        None,
+        backoff.max_attempts,
+        &backoff,
+        NOW,
+        &mut DeterministicRandom::new(24),
+        3600,
+    )?;
+    let backoff_wait_limit =
+        plan_quota_wait(None, 0, &backoff, NOW, &mut DeterministicRandom::new(25), 0).is_err();
+
+    // --- waiting_for_quota persistence and revalidation -----------------
+    orch.database_mut()
+        .create_task(PROJECT, "quota-wait-known", &clock, &redactor)?;
+    orch.set_eta_bound(
+        EtaBoundDraft {
+            project_id: PROJECT,
+            task_id: "quota-wait-known",
+            scope: "task",
+            slot: "",
+            deadline_at: Some(NOW + 7200),
+            time_budget_seconds: None,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let eta_before_wait = orch.task_eta(PROJECT, "quota-wait-known")?;
+    let claim = orch
+        .claim_next(PROJECT, "worker", 3600, &clock, &redactor)?
+        .ok_or("quota-wait-known claim missing")?;
+    if claim.task.task_id != "quota-wait-known" {
+        return Err("unexpected claim order".into());
+    }
+    orch.checkpoint(
+        PROJECT,
+        "quota-wait-known",
+        &CheckpointDraft::minimal(1, "quota goal", "continue"),
+        &clock,
+        &redactor,
+    )?;
+    let wait_version = orch
+        .database()
+        .get_task(PROJECT, "quota-wait-known")?
+        .version;
+    let reset_at = NOW + 1800;
+    let waited = orch.wait_for_quota(
+        QuotaWaitDraft {
+            project_id: PROJECT,
+            task_id: "quota-wait-known",
+            expected_version: wait_version,
+            reason: WaitReason::Quota,
+            resume_policy: ResumePolicy::Manual,
+            next_eligible_at: Some(reset_at),
+            wait_source: "reported_reset",
+        },
+        &clock,
+        &redactor,
+    )?;
+    let wait_recorded = waited.status == TaskStatus::WaitingForQuota
+        && waited.wait_reason.as_deref() == Some("quota")
+        && waited.next_eligible_at == Some(reset_at);
+    let eta_after_wait = orch.task_eta(PROJECT, "quota-wait-known")?;
+    let eta_suppressed_during_wait = eta_before_wait.source == EtaSource::Deadline
+        && eta_after_wait.source == EtaSource::Unknown;
+    let lease_released = orch
+        .claim_next(PROJECT, "worker", 3600, &clock, &redactor)?
+        .is_none();
+    let wait_events = fixture_events(&orch, "quota-wait-known")?;
+    let wait_event = wait_events
+        .iter()
+        .find(|event| {
+            event.event_type == EventType::TaskStatusChanged
+                && event.payload["to"] == "waiting_for_quota"
+        })
+        .map(|event| event.payload.clone())
+        .unwrap_or(Value::Null);
+    let wait_event_ok = wait_event["reason"] == "quota"
+        && wait_event["wait_source"] == "reported_reset"
+        && wait_event["next_eligible_at"] == json!(reset_at);
+
+    // Reopen: persisted waiting state and reason survive.
+    drop(orch);
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let reopened = orch.database().get_task(PROJECT, "quota-wait-known")?;
+    let wait_persisted = reopened.status == TaskStatus::WaitingForQuota
+        && reopened.wait_reason.as_deref() == Some("quota")
+        && reopened.next_eligible_at == Some(reset_at);
+    let resume_before_due = error_label(orch.resume(
+        PROJECT,
+        "quota-wait-known",
+        reopened.version,
+        &clock,
+        &redactor,
+    ));
+    let version_unchanged = orch
+        .database()
+        .get_task(PROJECT, "quota-wait-known")?
+        .version
+        == reopened.version;
+    clock.advance(1800);
+    let resumed = orch.resume(
+        PROJECT,
+        "quota-wait-known",
+        reopened.version,
+        &clock,
+        &redactor,
+    )?;
+    let resume_after_due = resumed.status == TaskStatus::Queued;
+    let reclaimed = orch
+        .claim_next(PROJECT, "worker", 3600, &clock, &redactor)?
+        .ok_or("quota-wait-known reclaim missing")?;
+    let reclaim_same_task = reclaimed.task.task_id == "quota-wait-known";
+
+    // Unknown reset: bounded backoff with deterministic jitter, then due.
+    orch.database_mut()
+        .create_task(PROJECT, "quota-wait-backoff", &clock, &redactor)?;
+    let claim = orch
+        .claim_next(PROJECT, "worker", 3600, &clock, &redactor)?
+        .ok_or("quota-wait-backoff claim missing")?;
+    if claim.task.task_id != "quota-wait-backoff" {
+        return Err("unexpected claim order".into());
+    }
+    orch.checkpoint(
+        PROJECT,
+        "quota-wait-backoff",
+        &CheckpointDraft::minimal(1, "quota goal", "continue"),
+        &clock,
+        &redactor,
+    )?;
+    let backoff_version = orch
+        .database()
+        .get_task(PROJECT, "quota-wait-backoff")?
+        .version;
+    let now_after_known_wait = clock.now_unix_seconds();
+    let mut backoff_random = DeterministicRandom::new(31);
+    let backoff_plan = plan_quota_wait(
+        None,
+        0,
+        &backoff,
+        now_after_known_wait,
+        &mut backoff_random,
+        3600,
+    )?;
+    let waited = orch.wait_for_quota(
+        QuotaWaitDraft {
+            project_id: PROJECT,
+            task_id: "quota-wait-backoff",
+            expected_version: backoff_version,
+            reason: WaitReason::Budget,
+            resume_policy: ResumePolicy::Auto,
+            next_eligible_at: backoff_plan.next_eligible_at,
+            wait_source: backoff_plan.source,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let backoff_wait_recorded = waited.status == TaskStatus::WaitingForQuota
+        && waited.wait_reason.as_deref() == Some("budget")
+        && waited.next_eligible_at == backoff_plan.next_eligible_at;
+    let backoff_resume_early = error_label(orch.resume(
+        PROJECT,
+        "quota-wait-backoff",
+        waited.version,
+        &clock,
+        &redactor,
+    ));
+    clock.advance(backoff_plan.delay_seconds);
+    let backoff_resumed = orch.resume(
+        PROJECT,
+        "quota-wait-backoff",
+        waited.version,
+        &clock,
+        &redactor,
+    )?;
+    let backoff_resume_ok = backoff_resumed.status == TaskStatus::Queued;
+    let backoff_claimed = orch
+        .claim_next(PROJECT, "worker", 3600, &clock, &redactor)?
+        .ok_or("quota-wait-backoff reclaim missing")?;
+    let backoff_reclaim_same = backoff_claimed.task.task_id == "quota-wait-backoff";
+
+    // Manual wait: no scheduled time, explicit resume allowed immediately.
+    orch.database_mut()
+        .create_task(PROJECT, "quota-wait-manual", &clock, &redactor)?;
+    let claim = orch
+        .claim_next(PROJECT, "worker", 3600, &clock, &redactor)?
+        .ok_or("quota-wait-manual claim missing")?;
+    if claim.task.task_id != "quota-wait-manual" {
+        return Err("unexpected claim order".into());
+    }
+    orch.checkpoint(
+        PROJECT,
+        "quota-wait-manual",
+        &CheckpointDraft::minimal(1, "quota goal", "continue"),
+        &clock,
+        &redactor,
+    )?;
+    let manual_version = orch
+        .database()
+        .get_task(PROJECT, "quota-wait-manual")?
+        .version;
+    let waited = orch.wait_for_quota(
+        QuotaWaitDraft {
+            project_id: PROJECT,
+            task_id: "quota-wait-manual",
+            expected_version: manual_version,
+            reason: WaitReason::Budget,
+            resume_policy: ResumePolicy::Manual,
+            next_eligible_at: None,
+            wait_source: "manual",
+        },
+        &clock,
+        &redactor,
+    )?;
+    let manual_status =
+        waited.status == TaskStatus::WaitingForQuota && waited.next_eligible_at.is_none();
+    let manual_resume = orch.resume(
+        PROJECT,
+        "quota-wait-manual",
+        waited.version,
+        &clock,
+        &redactor,
+    )?;
+    let manual_resume_ok = manual_resume.status == TaskStatus::Queued;
+
+    // Wait transition validation labels.
+    orch.database_mut()
+        .create_task(PROJECT, "quota-wait-invalid", &clock, &redactor)?;
+    let invalid_version = orch
+        .database()
+        .get_task(PROJECT, "quota-wait-invalid")?
+        .version;
+    let wait_errors = json!({
+        "wrong_reason": error_label(orch.wait_for_quota(QuotaWaitDraft {
+            project_id: PROJECT,
+            task_id: "quota-wait-invalid",
+            expected_version: invalid_version,
+            reason: WaitReason::Input,
+            resume_policy: ResumePolicy::Manual,
+            next_eligible_at: None,
+            wait_source: "manual",
+        }, &clock, &redactor)),
+        "wrong_source": error_label(orch.wait_for_quota(QuotaWaitDraft {
+            project_id: PROJECT,
+            task_id: "quota-wait-invalid",
+            expected_version: invalid_version,
+            reason: WaitReason::Quota,
+            resume_policy: ResumePolicy::Manual,
+            next_eligible_at: None,
+            wait_source: "bogus",
+        }, &clock, &redactor)),
+        "manual_with_time": error_label(orch.wait_for_quota(QuotaWaitDraft {
+            project_id: PROJECT,
+            task_id: "quota-wait-invalid",
+            expected_version: invalid_version,
+            reason: WaitReason::Quota,
+            resume_policy: ResumePolicy::Manual,
+            next_eligible_at: Some(clock.now_unix_seconds() + 60),
+            wait_source: "manual",
+        }, &clock, &redactor)),
+        "reported_reset_past": error_label(orch.wait_for_quota(QuotaWaitDraft {
+            project_id: PROJECT,
+            task_id: "quota-wait-invalid",
+            expected_version: invalid_version,
+            reason: WaitReason::Quota,
+            resume_policy: ResumePolicy::Manual,
+            next_eligible_at: Some(clock.now_unix_seconds() - 1),
+            wait_source: "reported_reset",
+        }, &clock, &redactor)),
+        "backoff_beyond_limit": error_label(orch.wait_for_quota(QuotaWaitDraft {
+            project_id: PROJECT,
+            task_id: "quota-wait-invalid",
+            expected_version: invalid_version,
+            reason: WaitReason::Quota,
+            resume_policy: ResumePolicy::Manual,
+            next_eligible_at: Some(clock.now_unix_seconds() + 86_401),
+            wait_source: "backoff_jitter",
+        }, &clock, &redactor)),
+    });
+
+    // --- Failover decisions and explanation records ---------------------
+    orch.database_mut()
+        .create_task(PROJECT, "failover-task", &clock, &redactor)?;
+    let failover_version_before = orch.database().get_task(PROJECT, "failover-task")?.version;
+    let exclusions = [
+        DecisionExclusionDraft {
+            provider: "openai",
+            model: "gpt-fixture",
+            reason: "quota_exhausted",
+        },
+        DecisionExclusionDraft {
+            provider: "deepseek",
+            model: "deepseek-fixture",
+            reason: "paid_fallback_not_authorized",
+        },
+    ];
+    let decision = orch.record_failover_decision(
+        FailoverDecisionDraft {
+            project_id: PROJECT,
+            task_id: "failover-task",
+            failure_class: FailureClass::Quota,
+            route_mode: RouteMode::Balanced,
+            policy: ProjectPolicy::Standard,
+            selected_provider: Some("anthropic"),
+            selected_model: Some("claude-fixture"),
+            selected_effort: Some("medium"),
+            threshold_stage: ThresholdStage::Exhausted,
+            paid_fallback_authorized: false,
+            paid_fallback_billed: false,
+            exclusions: &exclusions,
+            note: &format!("failover after quota {canary}"),
+        },
+        &clock,
+        &redactor,
+    )?;
+    let decision_recorded = decision.seq == 1
+        && decision.exclusions.len() == 2
+        && !decision.note.contains(canary)
+        && !decision.paid_fallback_billed;
+    let no_selection = orch.record_failover_decision(
+        FailoverDecisionDraft {
+            project_id: PROJECT,
+            task_id: "failover-task",
+            failure_class: FailureClass::Network,
+            route_mode: RouteMode::Automatic,
+            policy: ProjectPolicy::LocalOnly,
+            selected_provider: None,
+            selected_model: None,
+            selected_effort: None,
+            threshold_stage: ThresholdStage::Normal,
+            paid_fallback_authorized: false,
+            paid_fallback_billed: false,
+            exclusions: &[DecisionExclusionDraft {
+                provider: "openai",
+                model: "gpt-fixture",
+                reason: "policy_local_only",
+            }],
+            note: "all routes excluded",
+        },
+        &clock,
+        &redactor,
+    )?;
+    let decisions = orch.list_failover_decisions(PROJECT, "failover-task")?;
+    let decision_list_ok = decisions.len() == 2
+        && decisions[0].selected_provider.as_deref() == Some("anthropic")
+        && decisions[1].selected_provider.is_none();
+    let decision_event = fixture_events(&orch, "failover-task")?
+        .into_iter()
+        .find(|event| event.event_type == EventType::FailoverDecisionRecorded)
+        .map(|event| event.payload)
+        .unwrap_or(Value::Null);
+    let decision_event_ok = decision_event["seq"] == 1
+        && decision_event["failure_class"] == "quota"
+        && decision_event["paid_fallback_billed"] == false
+        && !decision_event["note"]
+            .as_str()
+            .unwrap_or("")
+            .contains(canary);
+    let failover_errors = json!({
+        "billed_without_authorization": error_label(orch.record_failover_decision(FailoverDecisionDraft {
+            project_id: PROJECT,
+            task_id: "failover-task",
+            failure_class: FailureClass::Quota,
+            route_mode: RouteMode::Automatic,
+            policy: ProjectPolicy::Standard,
+            selected_provider: Some("kimi"),
+            selected_model: Some("kimi-fixture"),
+            selected_effort: None,
+            threshold_stage: ThresholdStage::Exhausted,
+            paid_fallback_authorized: false,
+            paid_fallback_billed: true,
+            exclusions: &[],
+            note: "billed without authorization",
+        }, &clock, &redactor)),
+        "one_sided_selection": error_label(orch.record_failover_decision(FailoverDecisionDraft {
+            project_id: PROJECT,
+            task_id: "failover-task",
+            failure_class: FailureClass::Quota,
+            route_mode: RouteMode::Automatic,
+            policy: ProjectPolicy::Standard,
+            selected_provider: Some("kimi"),
+            selected_model: None,
+            selected_effort: None,
+            threshold_stage: ThresholdStage::Normal,
+            paid_fallback_authorized: false,
+            paid_fallback_billed: false,
+            exclusions: &[],
+            note: "one sided selection",
+        }, &clock, &redactor)),
+        "effort_without_selection": error_label(orch.record_failover_decision(FailoverDecisionDraft {
+            project_id: PROJECT,
+            task_id: "failover-task",
+            failure_class: FailureClass::Quota,
+            route_mode: RouteMode::Automatic,
+            policy: ProjectPolicy::Standard,
+            selected_provider: None,
+            selected_model: None,
+            selected_effort: Some("high"),
+            threshold_stage: ThresholdStage::Normal,
+            paid_fallback_authorized: false,
+            paid_fallback_billed: false,
+            exclusions: &[],
+            note: "effort without selection",
+        }, &clock, &redactor)),
+        "bad_exclusion_reason": error_label(orch.record_failover_decision(FailoverDecisionDraft {
+            project_id: PROJECT,
+            task_id: "failover-task",
+            failure_class: FailureClass::Quota,
+            route_mode: RouteMode::Automatic,
+            policy: ProjectPolicy::Standard,
+            selected_provider: None,
+            selected_model: None,
+            selected_effort: None,
+            threshold_stage: ThresholdStage::Normal,
+            paid_fallback_authorized: false,
+            paid_fallback_billed: false,
+            exclusions: &[DecisionExclusionDraft {
+                provider: "openai",
+                model: "gpt-fixture",
+                reason: "bad reason",
+            }],
+            note: "bad exclusion",
+        }, &clock, &redactor)),
+        "empty_note": error_label(orch.record_failover_decision(FailoverDecisionDraft {
+            project_id: PROJECT,
+            task_id: "failover-task",
+            failure_class: FailureClass::Quota,
+            route_mode: RouteMode::Automatic,
+            policy: ProjectPolicy::Standard,
+            selected_provider: None,
+            selected_model: None,
+            selected_effort: None,
+            threshold_stage: ThresholdStage::Normal,
+            paid_fallback_authorized: false,
+            paid_fallback_billed: false,
+            exclusions: &[],
+            note: "",
+        }, &clock, &redactor)),
+        "canary_selection_redaction": error_label(orch.record_failover_decision(FailoverDecisionDraft {
+            project_id: PROJECT,
+            task_id: "failover-task",
+            failure_class: FailureClass::Quota,
+            route_mode: RouteMode::Automatic,
+            policy: ProjectPolicy::Standard,
+            selected_provider: Some(canary),
+            selected_model: Some("model-fixture"),
+            selected_effort: None,
+            threshold_stage: ThresholdStage::Normal,
+            paid_fallback_authorized: false,
+            paid_fallback_billed: false,
+            exclusions: &[],
+            note: "canary selection token",
+        }, &clock, &redactor)),
+        "missing_task": error_label(orch.record_failover_decision(FailoverDecisionDraft {
+            project_id: PROJECT,
+            task_id: "missing-task",
+            failure_class: FailureClass::Quota,
+            route_mode: RouteMode::Automatic,
+            policy: ProjectPolicy::Standard,
+            selected_provider: None,
+            selected_model: None,
+            selected_effort: None,
+            threshold_stage: ThresholdStage::Normal,
+            paid_fallback_authorized: false,
+            paid_fallback_billed: false,
+            exclusions: &[],
+            note: "missing task",
+        }, &clock, &redactor)),
+    });
+    let decision_leaves_task =
+        orch.database().get_task(PROJECT, "failover-task")?.version == failover_version_before;
+
+    // --- Durable circuit breaker state ----------------------------------
+    let breaker_now = clock.now_unix_seconds();
+    let breaker_key = "anthropic:claude-fixture";
+    let closed = orch.breaker_state(PROJECT, breaker_key, &clock)?;
+    let tripped_once = orch.record_breaker_failure(
+        PROJECT,
+        breaker_key,
+        FailureClass::Throttling,
+        2,
+        60,
+        &clock,
+    )?;
+    let tripped_twice = orch.record_breaker_failure(
+        PROJECT,
+        breaker_key,
+        FailureClass::Throttling,
+        2,
+        60,
+        &clock,
+    )?;
+    let breaker_opened = closed.state == BreakerState::Closed
+        && tripped_once.state == BreakerState::Closed
+        && tripped_twice.state == BreakerState::Open
+        && tripped_twice.open_until == Some(breaker_now + 60);
+    clock.advance(10);
+    let still_open = orch.record_breaker_failure(
+        PROJECT,
+        breaker_key,
+        FailureClass::Throttling,
+        2,
+        60,
+        &clock,
+    )?;
+    let open_unchanged =
+        still_open.state == BreakerState::Open && still_open.open_until == Some(breaker_now + 60);
+    clock.advance(50);
+    let half_open = orch.breaker_state(PROJECT, breaker_key, &clock)?;
+    let half_open_ok = half_open.state == BreakerState::HalfOpen && half_open.open_until.is_none();
+    let reopened =
+        orch.record_breaker_failure(PROJECT, breaker_key, FailureClass::Network, 2, 60, &clock)?;
+    let half_open_failure_reopens = reopened.state == BreakerState::Open;
+    let closed_again = orch.record_breaker_success(PROJECT, breaker_key, &clock)?;
+    let persistent_unchanged =
+        orch.record_breaker_failure(PROJECT, breaker_key, FailureClass::Auth, 2, 60, &clock)?;
+    let breaker_closed_after_success = closed_again.state == BreakerState::Closed
+        && persistent_unchanged.state == BreakerState::Closed
+        && persistent_unchanged.consecutive_failures == 0;
+    let breaker_list = orch.list_breaker_records(PROJECT)?;
+
+    // --- Route evaluation over fixture candidates -----------------------
+    let route_candidate =
+        |provider: ProviderKind, model: &str, tier: u8, cost: u64| RouteCandidate {
+            provider,
+            account_id: "acct-fixture".into(),
+            model: model.into(),
+            effort: Some(Effort::Medium),
+            route_class: RouteClass::Official,
+            experimental_opted_in: false,
+            external: provider != ProviderKind::OllamaLocal,
+            consented: true,
+            manual_selected: false,
+            supports_tools: true,
+            supports_structured: true,
+            context_tokens: 200_000,
+            quality_tier: tier,
+            subscription: false,
+            available: true,
+            breaker_open: false,
+            quota: QuotaState::reported(100, 0, None),
+            cost_micros: cost,
+            fallback_billed: false,
+        };
+    let mut unconsented = route_candidate(ProviderKind::OpenAi, "gpt-fixture", 4, 50);
+    unconsented.consented = false;
+    let mut exhausted = route_candidate(ProviderKind::Gemini, "gemini-fixture", 5, 40);
+    exhausted.quota = QuotaState::reported(100, 100, Some(clock.now_unix_seconds() + 600));
+    let mut billed = route_candidate(ProviderKind::DeepSeek, "deepseek-fixture", 3, 10);
+    billed.fallback_billed = true;
+    let pinned = route_candidate(ProviderKind::Anthropic, "claude-fixture", 4, 80);
+    let local = route_candidate(ProviderKind::OllamaLocal, "local-fixture", 2, 1);
+    let economy_candidates = vec![billed.clone(), pinned.clone()];
+    let candidates = vec![unconsented, exhausted, billed, pinned, local];
+    let requirements = RouteRequirements {
+        route_mode: RouteMode::Automatic,
+        policy: ProjectPolicy::Standard,
+        pinned_provider: Some(ProviderKind::Anthropic),
+        pinned_model: Some("claude-fixture".into()),
+        requires_structured: true,
+        budget_remaining_micros: 1_000,
+        ..RouteRequirements::default()
+    };
+    let route_decision = evaluate_routes(&candidates, &requirements);
+    let selected_provider = route_decision
+        .selected
+        .as_ref()
+        .map(|selection| selection.provider.as_str())
+        .unwrap_or("none");
+    let route_reasons: Vec<Vec<String>> = route_decision
+        .evaluations
+        .iter()
+        .map(|evaluation| evaluation.reasons.clone())
+        .collect();
+    let route_exclusion_ok = route_reasons[0] == vec!["pinned_mismatch", "consent_required"]
+        && route_reasons[1] == vec!["pinned_mismatch", "quota_exhausted"]
+        && route_reasons[2] == vec!["pinned_mismatch", "paid_fallback_not_authorized"]
+        && route_reasons[3].is_empty()
+        && route_reasons[4] == vec!["pinned_mismatch"];
+    let paid_fallback_off = !route_decision.paid_fallback_billed;
+    let economy_authorized = RouteRequirements {
+        route_mode: RouteMode::Economy,
+        paid_fallback_authorized: true,
+        ..RouteRequirements::default()
+    };
+    let economy = evaluate_routes(&economy_candidates, &economy_authorized);
+    let economy_ok = economy
+        .selected
+        .as_ref()
+        .is_some_and(|selection| selection.provider == ProviderKind::DeepSeek)
+        && economy.paid_fallback_billed;
+    let mode_resolution =
+        resolve_route_mode(&[RouteMode::Automatic, RouteMode::Economy, RouteMode::Manual]);
+    let mode_resolution_ok = mode_resolution == RouteMode::Manual
+        && resolve_route_mode(&[RouteMode::Automatic, RouteMode::Pinned]) == RouteMode::Pinned;
+
+    // --- Canary never reaches durable quota/failover output -------------
+    let decisions_json =
+        serde_json::to_string(&orch.list_failover_decisions(PROJECT, "failover-task")?)?;
+    let snapshots_json = serde_json::to_string(&orch.database().list_quota_snapshots(PROJECT)?)?;
+    let breaker_json = serde_json::to_string(&orch.list_breaker_records(PROJECT)?)?;
+    let events_json: String = fixture_events(&orch, "quota-wait-known")?
+        .iter()
+        .chain(fixture_events(&orch, "failover-task")?.iter())
+        .map(|event| event.payload.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut canary_absent = !decisions_json.contains(canary)
+        && !snapshots_json.contains(canary)
+        && !breaker_json.contains(canary)
+        && !events_json.contains(canary);
+    let mut storage_bytes = std::fs::read(&db_path)?;
+    if let Ok(wal) = std::fs::read(db_path.with_extension("sqlite-wal")) {
+        storage_bytes.extend_from_slice(&wal);
+    }
+    canary_absent = canary_absent
+        && !storage_bytes
+            .windows(canary.len())
+            .any(|window| window == canary.as_bytes());
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert(
+        "quota_failover_contract_version".into(),
+        json!(QUOTA_FAILOVER_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    out.insert("snapshot_seq".into(), json!(snapshot.seq));
+    out.insert("snapshot_roundtrip".into(), json!(snapshot_roundtrip));
+    out.insert(
+        "snapshot_reset_reported".into(),
+        json!(snapshot_reset_reported),
+    );
+    out.insert("snapshot_errors".into(), snapshot_errors);
+    out.insert("r1_reserved".into(), json!(r1_reserved));
+    out.insert("r2_refusal".into(), json!(r2_refusal));
+    out.insert(
+        "refused_leaves_no_rows".into(),
+        json!(refused_leaves_no_rows),
+    );
+    out.insert("settle_refund".into(), json!(settle_refund));
+    out.insert(
+        "r2_reserved_after_refund".into(),
+        json!(r2_reserved_after_refund),
+    );
+    out.insert("r2_overage_refusal".into(), json!(r2_overage_refusal));
+    out.insert("r2_still_reserved".into(), json!(r2_still_reserved));
+    out.insert(
+        "release_debits_nothing".into(),
+        json!(release_debits_nothing),
+    );
+    out.insert(
+        "r3_released".into(),
+        json!(r3_release[0].state == ReservationState::Released),
+    );
+    out.insert("duplicate_reservation".into(), json!(duplicate_reservation));
+    out.insert("actual_mismatch".into(), json!(actual_mismatch));
+    out.insert("release_settled".into(), json!(release_settled));
+    out.insert("missing_limit".into(), json!(missing_limit));
+    out.insert("unknown_limit".into(), json!(unknown_limit));
+    out.insert("bundle_refusal".into(), json!(bundle_refusal));
+    out.insert("bundle_atomic".into(), json!(bundle_atomic));
+    out.insert("race_outcomes".into(), json!(race_outcomes));
+    out.insert("race_exactly_one".into(), json!(race_exactly_one));
+    out.insert("threshold_stages".into(), json!(stages));
+    out.insert(
+        "unknown_quota_never_invents".into(),
+        json!(unknown_quota_never_invents),
+    );
+    out.insert(
+        "known_wait".into(),
+        json!({
+            "source": known_plan.source,
+            "delay_seconds": known_plan.delay_seconds,
+            "next_eligible_at": known_plan.next_eligible_at,
+        }),
+    );
+    out.insert(
+        "backoff_wait".into(),
+        json!({
+            "deterministic": backoff_deterministic,
+            "source": unknown_plan_a.source,
+            "delay_seconds": unknown_plan_a.delay_seconds,
+            "next_eligible_at": unknown_plan_a.next_eligible_at,
+            "attempts_exhausted": exhausted_plan.attempts_exhausted,
+            "exhausted_next": exhausted_plan.next_eligible_at,
+            "zero_limit_rejected": backoff_wait_limit,
+        }),
+    );
+    out.insert(
+        "wait_recorded".into(),
+        json!({
+            "recorded": wait_recorded,
+            "eta_suppressed": eta_suppressed_during_wait,
+            "lease_released": lease_released,
+            "event_ok": wait_event_ok,
+            "persisted": wait_persisted,
+            "resume_before_due": resume_before_due,
+            "version_unchanged": version_unchanged,
+            "resume_after_due": resume_after_due,
+            "reclaim_same_task": reclaim_same_task,
+        }),
+    );
+    out.insert("backoff_wait_recorded".into(), json!(backoff_wait_recorded));
+    out.insert("backoff_resume_early".into(), json!(backoff_resume_early));
+    out.insert("backoff_resume_ok".into(), json!(backoff_resume_ok));
+    out.insert("backoff_reclaim_same".into(), json!(backoff_reclaim_same));
+    out.insert("manual_status".into(), json!(manual_status));
+    out.insert("manual_resume_ok".into(), json!(manual_resume_ok));
+    out.insert("wait_errors".into(), wait_errors);
+    out.insert("decision_recorded".into(), json!(decision_recorded));
+    out.insert(
+        "decision_list_ok".into(),
+        json!(decision_list_ok && no_selection.seq == 2),
+    );
+    out.insert("decision_event_ok".into(), json!(decision_event_ok));
+    out.insert("failover_errors".into(), failover_errors);
+    out.insert("decision_leaves_task".into(), json!(decision_leaves_task));
+    out.insert(
+        "breaker".into(),
+        json!({
+            "opened": breaker_opened,
+            "open_unchanged": open_unchanged,
+            "half_open": half_open_ok,
+            "half_open_failure_reopens": half_open_failure_reopens,
+            "closed_after_success": breaker_closed_after_success,
+            "records": breaker_list.len(),
+        }),
+    );
+    out.insert("route_selected".into(), json!(selected_provider));
+    out.insert("route_exclusion_ok".into(), json!(route_exclusion_ok));
+    out.insert("paid_fallback_off".into(), json!(paid_fallback_off));
+    out.insert("economy_ok".into(), json!(economy_ok));
+    out.insert("mode_resolution_ok".into(), json!(mode_resolution_ok));
+    out.insert("canary_absent".into(), json!(canary_absent));
+    Ok(Value::Object(out))
 }

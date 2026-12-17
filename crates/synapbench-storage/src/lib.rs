@@ -12,6 +12,7 @@ pub mod handover;
 pub mod loop_detection;
 pub mod migrations;
 pub mod orchestrator;
+pub mod quota;
 pub mod receiver;
 pub mod triggers;
 
@@ -59,6 +60,12 @@ pub use migrations::{AppliedMigration, MIGRATIONS};
 pub use orchestrator::{
     AttemptMode, CheckpointVersion, ClaimedTask, FinishOutcome, LeaseProof, SteerUpdate,
     SteeringRecord, TaskAttempt, TaskLease, WaitRequest,
+};
+pub use quota::{
+    BreakerState, CircuitBreakerRecord, DecisionExclusion, DecisionExclusionDraft,
+    FailoverDecision, FailoverDecisionDraft, MAX_BREAKER_CONSECUTIVE_FAILURES, MAX_QUOTA_LIST,
+    MAX_QUOTA_SCOPE_REF_CHARS, QUOTA_FAILOVER_SCHEMA_REASON, QuotaLineDraft, QuotaReservationLine,
+    QuotaReserveDraft, QuotaSnapshot, QuotaSnapshotDraft, QuotaWaitDraft,
 };
 pub use receiver::{EffectReceiver, ReadBack, ReadBackMode, ReceiverError, SqliteEffectReceiver};
 pub use triggers::{

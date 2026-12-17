@@ -1329,3 +1329,146 @@ fn eta_values_fixture_proves_source_labelled_values() {
     assert_eq!(out["replay_eta_event"], true);
     assert_eq!(out["canary_absent_from_storage"], true);
 }
+
+#[test]
+fn quota_failover_fixture_proves_ledger_wait_decisions_and_breakers() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "quota-failover"])
+        .output()
+        .expect("run quota-failover fixture");
+    let canary = b"fixture-quota-canary-wp06";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["quota_failover_contract_version"],
+        synapbench_core::QUOTA_FAILOVER_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(out["snapshot_seq"], 1);
+    assert_eq!(out["snapshot_roundtrip"], true);
+    assert_eq!(out["snapshot_reset_reported"], true);
+    assert_eq!(
+        out["snapshot_errors"]["unknown_with_values"],
+        "quota_snapshot"
+    );
+    assert_eq!(out["snapshot_errors"]["unknown_with_reset"], "quota_reset");
+    assert_eq!(
+        out["snapshot_errors"]["reported_missing_used"],
+        "quota_snapshot"
+    );
+    assert_eq!(out["snapshot_errors"]["reported_past_reset"], "quota_reset");
+    assert_eq!(out["r1_reserved"], true);
+    assert_eq!(out["r2_refusal"], "quota_exceeded");
+    assert_eq!(out["refused_leaves_no_rows"], true);
+    assert_eq!(out["settle_refund"], true);
+    assert_eq!(out["r2_reserved_after_refund"], true);
+    assert_eq!(out["r2_overage_refusal"], "quota_exceeded");
+    assert_eq!(out["r2_still_reserved"], true);
+    assert_eq!(out["release_debits_nothing"], true);
+    assert_eq!(out["r3_released"], true);
+    assert_eq!(out["duplicate_reservation"], "quota_duplicate_reservation");
+    assert_eq!(out["actual_mismatch"], "quota_actual_mismatch");
+    assert_eq!(out["release_settled"], "quota_reservation_state");
+    assert_eq!(out["missing_limit"], "quota_limit_missing");
+    assert_eq!(out["unknown_limit"], "quota_limit_unknown");
+    assert_eq!(out["bundle_refusal"], "quota_exceeded");
+    assert_eq!(out["bundle_atomic"], true);
+    assert_eq!(
+        out["race_outcomes"],
+        serde_json::json!(["ok", "quota_exceeded"])
+    );
+    assert_eq!(out["race_exactly_one"], true);
+    let stages = out["threshold_stages"].as_array().expect("stages");
+    assert_eq!(stages.len(), 5);
+    for stage in stages {
+        assert_eq!(stage["interrupt"], false);
+    }
+    assert_eq!(stages[0]["stage"], "normal");
+    assert_eq!(stages[1]["stage"], "prepare_alternatives");
+    assert_eq!(stages[2]["stage"], "prepare_checkpoint");
+    assert_eq!(stages[3]["stage"], "move_new_work");
+    assert_eq!(stages[4]["stage"], "exhausted");
+    assert_eq!(out["unknown_quota_never_invents"], true);
+    assert_eq!(out["known_wait"]["source"], "reported_reset");
+    assert_eq!(out["known_wait"]["delay_seconds"], 1800);
+    assert_eq!(out["backoff_wait"]["deterministic"], true);
+    assert_eq!(out["backoff_wait"]["source"], "backoff_jitter");
+    assert_eq!(out["backoff_wait"]["attempts_exhausted"], true);
+    assert_eq!(out["backoff_wait"]["exhausted_next"], Value::Null);
+    assert_eq!(out["backoff_wait"]["zero_limit_rejected"], true);
+    assert_eq!(out["wait_recorded"]["recorded"], true);
+    assert_eq!(out["wait_recorded"]["eta_suppressed"], true);
+    assert_eq!(out["wait_recorded"]["lease_released"], true);
+    assert_eq!(out["wait_recorded"]["event_ok"], true);
+    assert_eq!(out["wait_recorded"]["persisted"], true);
+    assert_eq!(
+        out["wait_recorded"]["resume_before_due"],
+        "quota_wait_not_due"
+    );
+    assert_eq!(out["wait_recorded"]["version_unchanged"], true);
+    assert_eq!(out["wait_recorded"]["resume_after_due"], true);
+    assert_eq!(out["wait_recorded"]["reclaim_same_task"], true);
+    assert_eq!(out["backoff_wait_recorded"], true);
+    assert_eq!(out["backoff_resume_early"], "quota_wait_not_due");
+    assert_eq!(out["backoff_resume_ok"], true);
+    assert_eq!(out["backoff_reclaim_same"], true);
+    assert_eq!(out["manual_status"], true);
+    assert_eq!(out["manual_resume_ok"], true);
+    assert_eq!(out["wait_errors"]["wrong_reason"], "quota_wait_reason");
+    assert_eq!(out["wait_errors"]["wrong_source"], "quota_wait_source");
+    assert_eq!(out["wait_errors"]["manual_with_time"], "quota_wait_time");
+    assert_eq!(out["wait_errors"]["reported_reset_past"], "quota_wait_time");
+    assert_eq!(
+        out["wait_errors"]["backoff_beyond_limit"],
+        "quota_wait_time"
+    );
+    assert_eq!(out["decision_recorded"], true);
+    assert_eq!(out["decision_list_ok"], true);
+    assert_eq!(out["decision_event_ok"], true);
+    assert_eq!(
+        out["failover_errors"]["billed_without_authorization"],
+        "failover_billing"
+    );
+    assert_eq!(
+        out["failover_errors"]["one_sided_selection"],
+        "failover_selection"
+    );
+    assert_eq!(
+        out["failover_errors"]["effort_without_selection"],
+        "failover_selection"
+    );
+    assert_eq!(
+        out["failover_errors"]["bad_exclusion_reason"],
+        "failover_exclusion"
+    );
+    assert_eq!(out["failover_errors"]["empty_note"], "failover_note");
+    assert_eq!(
+        out["failover_errors"]["canary_selection_redaction"],
+        "failover_redaction"
+    );
+    assert_eq!(out["failover_errors"]["missing_task"], "task_not_found");
+    assert_eq!(out["decision_leaves_task"], true);
+    assert_eq!(out["breaker"]["opened"], true);
+    assert_eq!(out["breaker"]["open_unchanged"], true);
+    assert_eq!(out["breaker"]["half_open"], true);
+    assert_eq!(out["breaker"]["half_open_failure_reopens"], true);
+    assert_eq!(out["breaker"]["closed_after_success"], true);
+    assert_eq!(out["breaker"]["records"], 1);
+    assert_eq!(out["route_selected"], "anthropic");
+    assert_eq!(out["route_exclusion_ok"], true);
+    assert_eq!(out["paid_fallback_off"], true);
+    assert_eq!(out["economy_ok"], true);
+    assert_eq!(out["mode_resolution_ok"], true);
+    assert_eq!(out["canary_absent"], true);
+}
