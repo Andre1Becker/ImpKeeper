@@ -6,6 +6,10 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use std::time::{Duration, Instant};
 
+use synapbench_core::clock::Clock;
+use synapbench_storage::{Database, DelegationFence, DelegationState, StorageError};
+use thiserror::Error;
+
 const MAX_CHILDREN: usize = 4;
 const MAX_DEPTH: u8 = 2;
 const MAX_EXPENSIVE: usize = 2;
@@ -77,6 +81,26 @@ pub enum Rejection {
     IdExhausted,
 }
 
+pub struct DurableAssignment<'a> {
+    pub fence: DelegationFence<'a>,
+    pub slot: &'a str,
+    pub assignment: &'a Assignment,
+}
+
+#[derive(Debug, Error)]
+pub enum DurableError {
+    #[error("delegation admission rejected: {0:?}")]
+    Admission(Rejection),
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+}
+
+impl From<Rejection> for DurableError {
+    fn from(error: Rejection) -> Self {
+        Self::Admission(error)
+    }
+}
+
 pub struct DelegationPool<'clock> {
     now: &'clock (dyn Fn() -> Instant + Sync),
     expensive: AtomicUsize,
@@ -137,21 +161,72 @@ impl<'pool, 'clock> Scope<'pool, 'clock> {
         worker: impl FnOnce(AssignmentId, &Assignment, &Scope<'_, 'clock>) -> Claim,
         verify: impl Fn(AssignmentId, &Assignment, &Receipt) -> bool,
     ) -> Result<Resolution, Rejection> {
+        self.run_inner(
+            assignment,
+            |until| self.check_deadline(until),
+            worker,
+            verify,
+        )
+    }
+
+    /// Run a root fixture under a durable parent fence; nested fixture dispatch is not exposed.
+    pub fn run_durable(
+        &self,
+        db: &mut Database,
+        request: DurableAssignment<'_>,
+        clock: &dyn Clock,
+        worker: impl FnOnce(AssignmentId, &Assignment) -> Claim,
+        verify: impl Fn(AssignmentId, &Assignment, &Receipt) -> bool,
+    ) -> Result<Resolution, DurableError> {
+        if self.depth != 0 {
+            return Err(Rejection::Depth.into());
+        }
+        let resolution = self.run_inner::<DurableError>(
+            request.assignment,
+            |until| {
+                db.start_delegation(
+                    request.fence,
+                    request.slot,
+                    request.assignment.required,
+                    clock,
+                )?;
+                self.check_deadline(until)?;
+                db.check_delegation_fence(request.fence, clock)?;
+                self.check_deadline(until)?;
+                Ok(())
+            },
+            |id, assignment, _| worker(id, assignment),
+            verify,
+        )?;
+        let state = match &resolution {
+            Resolution::Verified(_) => DelegationState::Verified,
+            Resolution::RequiredFailed => DelegationState::RequiredFailed,
+            Resolution::OptionalFailed => DelegationState::OptionalFailed,
+        };
+        db.settle_delegation(request.fence, request.slot, state, clock)?;
+        Ok(resolution)
+    }
+
+    fn run_inner<E: From<Rejection>>(
+        &self,
+        assignment: &Assignment,
+        prepare: impl FnOnce(Instant) -> Result<(), E>,
+        worker: impl FnOnce(AssignmentId, &Assignment, &Scope<'_, 'clock>) -> Claim,
+        verify: impl Fn(AssignmentId, &Assignment, &Receipt) -> bool,
+    ) -> Result<Resolution, E> {
         validate(assignment)?;
         if self.depth >= MAX_DEPTH {
-            return Err(Rejection::Depth);
+            return Err(Rejection::Depth.into());
         }
         let child_deadline = deadline((self.pool.now)(), assignment.budget.seconds)?;
         if child_deadline > self.deadline {
-            return Err(Rejection::Deadline);
+            return Err(Rejection::Deadline.into());
         }
-        // Once admitted, the reservation is charged even if this last check
-        // catches expiry before the callback begins.
+        // Once admitted, the reservation is charged even if a durable slot
+        // conflicts or the last clock check catches expiry before dispatch.
         let (id, _admission) = self.admit(assignment)?;
-        if (self.pool.now)() >= child_deadline {
-            return Err(Rejection::Deadline);
-        }
         let child = Scope::new(self.pool, self.depth + 1, child_deadline, assignment.budget);
+        prepare(child_deadline)?;
         let claim = worker(id, assignment, &child);
         let failure = if assignment.required {
             Resolution::RequiredFailed
@@ -176,6 +251,13 @@ impl<'pool, 'clock> Scope<'pool, 'clock> {
             return Ok(failure);
         }
         Ok(Resolution::Verified(evidence))
+    }
+
+    fn check_deadline(&self, deadline: Instant) -> Result<(), Rejection> {
+        if (self.pool.now)() >= deadline {
+            return Err(Rejection::Deadline);
+        }
+        Ok(())
     }
 
     fn covers(&self, usage: Usage) -> bool {

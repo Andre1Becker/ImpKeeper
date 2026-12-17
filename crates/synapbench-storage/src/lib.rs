@@ -2,6 +2,7 @@
 //! journal-based recovery and the WP05 orchestrator persistence boundary.
 
 pub mod db;
+pub mod delegation;
 pub mod error;
 pub mod migrations;
 pub mod orchestrator;
@@ -11,6 +12,7 @@ pub use db::{
     Checkpoint, Database, JournalEntry, JournalState, NewEffect, RecoveryOutcome, ReplayOutcome,
     Task, Transition,
 };
+pub use delegation::{DelegationFence, DelegationRecord, DelegationState};
 pub use error::StorageError;
 pub use migrations::{AppliedMigration, MIGRATIONS};
 pub use orchestrator::{

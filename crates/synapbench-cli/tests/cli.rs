@@ -35,8 +35,13 @@ fn migrate_and_replay_round_trip_through_cli() {
 
     let out = run(&["migrate", "--db", db_arg]);
     let value = json_stdout(&out);
-    assert_eq!(value["schema_version"], 5);
-    assert_eq!(value["applied"].as_array().expect("applied").len(), 5);
+    assert_eq!(value["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    let applied = value["applied"].as_array().expect("applied");
+    assert_eq!(applied.len(), synapbench_storage::MIGRATIONS.len());
+    assert_eq!(
+        applied.last().expect("latest migration")["name"],
+        "0006_delegation"
+    );
 
     let out = run(&["migrate", "--db", db_arg]);
     let value = json_stdout(&out);

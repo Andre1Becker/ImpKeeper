@@ -73,6 +73,10 @@ pub enum StorageError {
     LeaseActive { task_id: String },
     #[error("invalid stored value: {0}")]
     InvalidStoredValue(String),
+    #[error("delegation slot is already reserved or cannot be settled")]
+    DelegationConflict,
+    #[error("delegation attempt fence is not current and open")]
+    DelegationFence,
     #[error("invalid steering update: {0}")]
     InvalidSteer(&'static str),
     #[error("invalid orchestrator input: {0}")]

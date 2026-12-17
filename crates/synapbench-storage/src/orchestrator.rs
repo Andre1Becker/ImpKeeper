@@ -207,7 +207,7 @@ fn stoppable(task: &Task) -> bool {
         )
 }
 
-fn load_lease_tx(
+pub(crate) fn load_lease_tx(
     conn: &rusqlite::Connection,
     task_id: &str,
 ) -> Result<Option<TaskLease>, StorageError> {
