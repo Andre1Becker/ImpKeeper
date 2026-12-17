@@ -117,3 +117,7 @@ A saved arrangement of the same interface views (for example Focus, Workbench or
 
 **Mobile companion**:
 A pure-client phone app that observes and controls tasks through the authenticated API. It holds no execution runtime, task authority, provider credentials or secret material.
+
+**Fresh reauthentication**:
+An owner proof produced for a specific critical action inside the 120-second freshness window and bound to the device session. A local device unlock alone is not a fresh reauthentication.
+_Avoid_: re-login, biometric unlock

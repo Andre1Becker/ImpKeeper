@@ -1,0 +1,34 @@
+# Round 14 — Mobile companion follow-ups
+
+On 2026-12-17 the owner answered Round 14 (global Q215–Q220). The owner accepted the passkey/WebAuthn reauthentication recommendation (Q215), amended Q216 to exclude iOS support altogether for now, and accepted the remaining recommendations on Android-first build/distribution (Q217), package placement (Q218), shared machine-readable artefacts (Q219) and default notification triggers (Q220). This round records decisions and open points only; it authorizes no implementation, package scope or budget. See [ADR 0039](adr/0039-mobile-passkey-reauth.md).
+
+| Question | Source | Decision |
+|---|---|---|
+| Q215 | Accepted recommendation (interview Q215, owner answered "rest recommendation") | Replace passphrase re-entry for mobile critical R3/R4 actions with a platform passkey/WebAuthn assertion bound to the enrolled device and verified by the server within the 120-second freshness window (Android Credential Manager in the current Android-only scope). The server verifies the assertion against the registered passkey, device session and action context; missing, stale, mismatched or replayed assertions fail closed and leave the action blocked. Local biometric app unlock alone is not accepted as server-side reauthentication. Requires a WP02 security-contract amendment; see [ADR 0039](adr/0039-mobile-passkey-reauth.md). |
+| Q216 | Accepted with owner amendment (interview Q216, owner answered "no iOS support atm") | The mobile companion supports Android only for now. No iOS build target, no APNs path and no iOS notification support are in scope; UnifiedPush is Android-only. This supersedes the open iOS notification point from Round 13 and narrows [ADR 0038](adr/0038-mobile-companion-react-native.md) to Android as the supported target. |
+| Q217 | Accepted recommendation (interview Q217, owner answered "rest recommendation") | Android-first build on the Linux development host using Expo prebuild/development builds (Android SDK/JDK); distribution starts with direct APK/internal install. iOS tooling, macOS/Xcode/Apple signing and cloud build services remain out of scope unless separately authorized later. |
+| Q218 | Accepted recommendation (interview Q218, owner answered "rest recommendation") | The mobile companion becomes its own package, WP16, depending on the versioned product API/event-stream contract and the WP02 reauth amendment. A design/prototype slice may run earlier against recorded fixtures, but implementation is gated on those contracts. No WP16 brief or budget exists yet. |
+| Q219 | Accepted recommendation (interview Q219, owner answered "rest recommendation") | The app consumes shared machine-readable artefacts: a platform-neutral design-token source used by both web/Tailwind and React Native, TypeScript API/event types generated from the OpenAPI/event schema, shared replay-cursor contract fixtures and CI drift checks. No React components are shared with the web/desktop shell. |
+| Q220 | Accepted recommendation (interview Q220, owner answered "rest recommendation") | Once the owner enables the optional UnifiedPush endpoint, default notifications cover only approval requests, clarification questions (Q206), task completion/failure and emergency-stop state changes. Category, quiet-hours and per-project controls follow Q155; payloads are content-free wake-up pings with no task content, secrets or approval parameters, and deep links resolve only after an authenticated fetch. |
+
+## Amendments and boundaries
+
+- **Q215** amends the WP02 remote/security contract for mobile critical-action reauthentication and completes the replacement left open by Q212. Passphrase re-entry is not offered in the app.
+- **Q216** narrows Q208 and ADR 0038 to Android only at present; React Native/Expo remains the framework, but iOS builds, distribution and notifications are not supported and must not be claimed.
+- **Q218** resolves the package-placement point left open in Round 13: WP16 is planned; roadmap, gate and package brief are still to be created and no work is authorized.
+- **Q219** applies the ADR 0038 consequence for drift control without reversing the separate-component decision: tokens, generated contract types and fixture vectors are shared; React components stay separate.
+
+## Open implementation points
+
+- WP02 passkey contract details before implementation: relying-party ID/origin binding across self-hosted hostnames (LAN, VPN, reverse proxy), whether the passkey must be device-bound/non-synced or may be a synced passkey bound via the per-device session, user-verification requirement, challenge lifecycle, and audit metadata for failed assertions; the security-contract version bump must be recorded.
+- Until the WP02 passkey reauthentication amendment is implemented, mobile critical actions fail closed; the existing desktop/web reauth stays unchanged.
+- Q218 WP16 brief, allowed files, dependencies/gate placement and budget remain to be drafted and agreed; design/prototype scope against recorded fixtures is not yet defined.
+- Q219 token-source ownership, code generation pipeline and drift-check location (WP12 shell package versus a shared package) are undecided.
+- Q220 UnifiedPush registration lifecycle (server-side endpoint configuration, device unregistration and revocation behaviour) and open-risk handling when the endpoint is disabled belong in the WP16 brief.
+
+## Planned acceptance checks (not results)
+
+- Mobile companion (Q215): Register a platform passkey on Android during pairing; verify a critical R3/R4 action requires a fresh WebAuthn assertion inside 120 s bound to the device session and action, and that passphrase re-entry is not offered. Verify missing, stale, wrong-action, wrong-session and replayed assertions fail closed and the action stays blocked. Verify local biometric unlock alone is rejected as server proof.
+- Mobile companion (Q216/Q217): Build and install an Android development/prebuild APK on the Linux host with Android SDK/JDK; verify no iOS build target, APNs path or cloud build service is configured or claimed.
+- Mobile companion (Q218/Q219): Verify the shared token source yields identical semantic roles and values for web and React Native, generated API/event types match the contract version, and the shared replay-cursor fixtures (no gaps, no duplicates, tampered/cross-project fail closed) pass on both clients; verify the drift check fails on a deliberate mismatch.
+- Mobile companion (Q220): With UnifiedPush enabled, verify default notifications fire only for approvals, clarification questions, task completion/failure and emergency-stop changes; verify category, quiet-hours and per-project controls are honoured, payloads contain no task content, secrets or approval parameters, and a deep link resolves only after authenticated fetch.
