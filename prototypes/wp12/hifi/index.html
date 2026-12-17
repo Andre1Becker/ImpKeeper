@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'">
+<title>SynapBench | Workbench prototype</title>
+<link rel="stylesheet" href="fonts/phosphor-subset.css">
+<link rel="stylesheet" href="styles.css">
+<script defer src="app.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#conversation">Skip to conversation</a>
+
+<div class="app" id="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"><span class="ph ph-wave-sine"></span></span>
+      <span class="brand-name">SynapBench</span>
+    </div>
+    <button type="button" class="icon-btn" id="toggleLeft" aria-controls="sidebar" aria-expanded="true" aria-label="Toggle projects panel" title="Toggle projects (Ctrl+B)">
+      <span class="ph ph-sidebar-simple" aria-hidden="true"></span>
+    </button>
+    <div class="crumbs" aria-label="Active project">
+      <span class="crumb-project">Tidepool</span>
+      <span class="crumb-branch"><span class="ph ph-git-branch" aria-hidden="true"></span>main</span>
+    </div>
+    <span class="tag"><span class="tag-dot" aria-hidden="true"></span>Local simulation</span>
+    <div class="topbar-spacer"></div>
+    <div class="palette-switch" role="group" aria-label="Palette">
+      <button type="button" class="pal-btn" data-family="relay" aria-pressed="true" title="Relay palette"><span class="swatch swatch-relay" aria-hidden="true"></span><span class="pal-name">Relay</span></button>
+      <button type="button" class="pal-btn" data-family="ion" aria-pressed="false" title="Ion palette"><span class="swatch swatch-ion" aria-hidden="true"></span><span class="pal-name">Ion</span></button>
+      <button type="button" class="pal-btn" data-family="pulsar" aria-pressed="false" title="Pulsar palette"><span class="swatch swatch-pulsar" aria-hidden="true"></span><span class="pal-name">Pulsar</span></button>
+      <button type="button" class="pal-btn" data-family="phosphor" aria-pressed="false" title="Phosphor palette"><span class="swatch swatch-phosphor" aria-hidden="true"></span><span class="pal-name">Phosphor</span></button>
+    </div>
+    <button type="button" class="icon-btn" id="appearanceToggle" aria-label="Toggle light or dark appearance" title="Toggle appearance">
+      <span class="ph ph-sun" id="appearanceIcon" aria-hidden="true"></span>
+    </button>
+    <details class="appearance-menu" id="appearanceMenu">
+      <summary class="icon-btn" aria-haspopup="true" title="Appearance settings"><span class="ph ph-sliders-horizontal" aria-hidden="true"></span><span class="sr-only">Appearance settings</span></summary>
+      <div class="popover">
+        <p class="field-label" id="appearanceLabel">Appearance</p>
+        <div class="seg" role="group" aria-labelledby="appearanceLabel">
+          <button type="button" data-appearance="dark" aria-pressed="true">Dark</button>
+          <button type="button" data-appearance="light" aria-pressed="false">Light</button>
+          <button type="button" data-appearance="system" aria-pressed="false">System</button>
+        </div>
+        <p class="field-label" id="motionLabel">Motion</p>
+        <div class="seg" role="group" aria-labelledby="motionLabel">
+          <button type="button" data-motion="expressive" aria-pressed="true">Expressive</button>
+          <button type="button" data-motion="calm" aria-pressed="false">Calm</button>
+        </div>
+        <label class="check"><input type="checkbox" id="reduceToggle">Simulate reduced motion</label>
+        <p class="menu-note" id="sysMotion">System motion preference: <span>no-preference</span></p>
+      </div>
+    </details>
+    <button type="button" class="icon-btn right-toggle" id="toggleRight" aria-controls="inspector" aria-expanded="true" aria-label="Toggle inspector panel" title="Toggle inspector">
+      <span class="ph ph-sidebar-simple flip" aria-hidden="true"></span>
+    </button>
+  </header>
+
+  <main class="workbench" id="workbench">
+    <nav class="sidebar" id="sidebar" aria-label="Projects and conversations">
+      <div class="sidebar-inner">
+        <div class="side-head"><h2 class="side-title">Projects</h2><span class="side-hint">Local</span></div>
+        <div class="project-block">
+          <div class="project-name"><span class="ph ph-folder-simple" aria-hidden="true"></span><span>Tidepool</span><span class="project-badge">Active</span></div>
+          <p class="project-meta">main · 3 conversations</p>
+        </div>
+        <div class="scenario-list" role="group" aria-label="Conversations">
+          <button type="button" class="scenario-btn" id="nav-question" data-task="question">
+            <span class="scenario-icon" aria-hidden="true"><span class="ph ph-question"></span></span>
+            <span class="scenario-text"><span class="scenario-title">Cache lifetime</span><span class="scenario-sub" id="nav-status-question">Ready</span></span>
+          </button>
+          <button type="button" class="scenario-btn" id="nav-coding" data-task="coding" aria-current="true">
+            <span class="scenario-icon" aria-hidden="true"><span class="ph ph-git-diff"></span></span>
+            <span class="scenario-text"><span class="scenario-title">Keep tide readings fresh</span><span class="scenario-sub" id="nav-status-coding">Pending approval</span></span>
+          </button>
+          <button type="button" class="scenario-btn" id="nav-goal" data-task="goal">
+            <span class="scenario-icon" aria-hidden="true"><span class="ph ph-tree-structure"></span></span>
+            <span class="scenario-text"><span class="scenario-title">Verify the cache change</span><span class="scenario-sub" id="nav-status-goal">Blocked</span></span>
+          </button>
+        </div>
+        <div class="project-muted"><span class="ph ph-folder-simple" aria-hidden="true"></span><span>Harbor Ops</span><small>No active tasks</small></div>
+        <div class="side-foot">
+          <button type="button" class="ghost-btn" id="resetScenario"><span class="ph ph-arrow-clockwise" aria-hidden="true"></span>Reset scenario</button>
+          <p class="fixture-note">Simulation · no files written</p>
+        </div>
+      </div>
+      <div class="resizer" data-resize="left" role="separator" aria-orientation="vertical" aria-label="Resize projects panel" aria-valuemin="200" aria-valuemax="420" aria-valuenow="264" tabindex="0"></div>
+    </nav>
+
+    <section class="conversation" id="conversation" aria-label="Conversation" tabindex="-1">
+      <div class="conv-head">
+        <div class="conv-title-wrap">
+          <p class="conv-kicker" id="convKicker">Code review</p>
+          <h1 class="conv-title" id="sceneTitle">Keep tide readings fresh</h1>
+        </div>
+        <span class="pill" id="statusPill" data-tone="warn"></span>
+      </div>
+      <div class="conv-scroll" id="convScroll">
+        <div class="thread" id="thread"></div>
+      </div>
+      <form class="composer" id="composer">
+        <label class="sr-only" for="prompt">Message</label>
+        <input type="text" id="prompt" class="prompt-input" autocomplete="off" placeholder="Ask a follow-up… (fixture only)">
+        <span class="composer-hint">Fixture</span>
+        <button type="submit" class="send-btn" id="sendBtn" aria-label="Send message"><span class="ph ph-paper-plane-right" aria-hidden="true"></span></button>
+      </form>
+    </section>
+
+    <aside class="inspector" id="inspector" aria-label="Task details">
+      <div class="inspector-inner" id="inspectorInner"></div>
+      <div class="resizer resizer-right" data-resize="right" role="separator" aria-orientation="vertical" aria-label="Resize inspector panel" aria-valuemin="300" aria-valuemax="560" aria-valuenow="388" tabindex="0"></div>
+    </aside>
+  </main>
+
+  <footer class="statusbar" aria-label="Status bar">
+    <span class="sb-item"><span class="ph ph-folder-simple" aria-hidden="true"></span>Tidepool</span>
+    <span class="sb-item"><span class="ph ph-git-branch" aria-hidden="true"></span>main</span>
+    <span class="sb-item"><span class="ph ph-cpu" aria-hidden="true"></span>Fixture model</span>
+    <span class="sb-item"><span class="ph ph-stack" aria-hidden="true"></span>Standard activity</span>
+    <span class="sb-item">tokens n/a</span>
+    <span class="sb-item">cost €0.00</span>
+    <span class="sb-spacer"></span>
+    <span class="sb-item"><span class="ph ph-lock" aria-hidden="true"></span>Local only</span>
+  </footer>
+</div>
+
+<dialog class="dialog" id="approvalDialog" aria-labelledby="dialogTitle" aria-describedby="dialogRisk">
+  <div class="dialog-card">
+    <div class="dialog-head">
+      <span class="dialog-icon" aria-hidden="true"><span class="ph ph-shield-check"></span></span>
+      <div>
+        <p class="conv-kicker">Approval request · Tidepool / Code review</p>
+        <h2 id="dialogTitle">Apply this patch once?</h2>
+      </div>
+    </div>
+    <p class="dialog-copy">Patch author requests a local write to two files:</p>
+    <ul class="dialog-files">
+      <li><code>src/config.js</code><span>TTL 60 → 30 seconds</span></li>
+      <li><code>test/cache.js</code><span>expected TTL 60 → 30</span></li>
+    </ul>
+    <p class="risk" id="dialogRisk"><span class="ph ph-info" aria-hidden="true"></span>Risk: more frequent refreshes. Reversible by restoring both lines. No external data or cost. Simulation only.</p>
+    <div class="dialog-actions">
+      <button type="button" id="dialogDismiss" autofocus>Dismiss</button>
+      <span class="spacer"></span>
+      <button type="button" id="dialogDeny" class="deny-btn"><span class="ph ph-x-circle" aria-hidden="true"></span>Deny</button>
+      <button type="button" id="dialogApprove" class="primary"><span class="ph ph-check-circle" aria-hidden="true"></span>Approve once</button>
+    </div>
+  </div>
+</dialog>
+
+<div class="scrim" id="scrim"></div>
+<div class="sr-only" id="announcer" role="status" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>

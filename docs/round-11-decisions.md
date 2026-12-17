@@ -1,6 +1,6 @@
 # Round 11 — WP12 visual direction and palette families
 
-The owner answered the WP12 design interview on 2026-12-17: Q191–Q204 are decided. The interview continues with one open detail; everything not listed here stays open. This round amends the visual aesthetic of [Round 9](round-9-decisions.md). No shell implementation, budget or other work is authorized.
+The owner answered the WP12 design interview on 2026-12-17: Q191–Q204 are decided; Q205 is still pending. The local high-fidelity prototype was authorized and built; everything else stays open. This round amends the visual aesthetic of [Round 9](round-9-decisions.md). No productive shell, live integration or other budget is authorized.
 
 | Question | Source | Decision |
 |---|---|---|
@@ -37,12 +37,11 @@ The study is a simulation with a resting/running toggle and independent Projects
 - **Q157** — The neutral graphite/charcoal palette, restrained teal accent, minimal-effect direction and "minimal shadow" are superseded by Q191–Q193. Typography, icon set, radii and shadow depth are re-decided in Q199–Q201. The ban on hover-only critical information and on robot avatars stays.
 - **Q158** — Semantic-token themes, custom accent, density, text and code size, content width, panel visibility, reduced motion and later importable theme packages remain. Light is a neutral off-white theme with the family accent (Q196). Per Q202 there is no separate high-contrast theme; the system contrast setting is respected. Custom-accent behaviour is still open.
 - **Q159** — Motion is decided in Q198 and Q203: feedback 80–180 ms, panels 180–320 ms, ambient effects only while a real task is active and disabled under reduced motion; catalogue B is the default, catalogue A stays selectable. Artificial delays, token animation and decorative loops stay forbidden.
-- **Q162** — WCAG 2.2 AA stays required for every palette; contrast audits are still pending.
+- **Q162** — WCAG 2.2 AA stays required for every palette. First contrast sampling of the prototype is recorded below; it is not WCAG conformance evidence.
 
 ## Open items (next frontier)
 
-- custom-accent behaviour (which tokens it may replace)
-- confirmation of the prototype budget and start
+- Q205: custom-accent behaviour (which tokens it may replace)
 
 ## Planned acceptance checks for the high-fidelity prototype (not results)
 
@@ -52,3 +51,19 @@ The study is a simulation with a resting/running toggle and independent Projects
 - Text and status contrast are sampled in every family in both themes; failures are fixed rather than waived; status is never colour alone.
 - Streaming shows no per-token text animation and no fake progress; hidden reasoning is never rendered.
 - No external network requests, no credentials and no live provider calls.
+
+## High-fidelity prototype — owner go and local results (2026-12-17)
+
+The owner gave the go for the Q204 prototype on 2026-12-17 (cap 3 agent-hours, €0 external spend). It lives in [`prototypes/wp12/hifi/`](../prototypes/wp12/hifi/index.html) and opens from `index.html` by file URL or a loopback server. Files: `index.html`, `styles.css`, `app.js`, bundled local fonts (Geist, Geist Mono, Phosphor subset) and `check.cjs`. Local build and verification ran 14:30–14:46 CET; token count unavailable.
+
+Implemented: the Workbench shell (projects sidebar, conversation, inspector, compact status bar) with Relay default, Ion/Pulsar/Phosphor and light switcher, System/Dark/Light appearance, Expressive/Calm motion, reduced-motion simulation, animated collapsing and resizing side panels (pointer and keyboard) and the three WP12 scenarios on fixture data. Composer follow-ups are noted locally without a model call. Q205 custom accent is not part of the prototype.
+
+Run `NODE_PATH=<directory containing playwright> node prototypes/wp12/hifi/check.cjs` with Chromium. The local run (Playwright 1.65.2, Chromium) printed:
+
+    Minimum sampled contrast 5.21
+    Functional, theme, responsive and reduced-motion checks passed
+    Loopback HTTP, initial state parameters and local-only requests passed
+
+Actually exercised: keyboard reachability with visible focus outlines; coding dialog focus on Dismiss, pending after Esc and Dismiss, deny and approve on separate runs, both file diffs; question streaming, grouped activity, announcement sequence and replay; goal blocked gate, prerequisite, finish patch, verification and reset; left/right collapse, Ctrl+B, pointer drag and arrow-key resize with `inert`; eight family/appearance combinations across all three scenarios; calm and expressive motion, simulated and system reduced motion; no horizontal overflow at 320, 390, 640, 1001, 1100, 1280 and 1600 px and at the 200 % zoom equivalent (640 CSS px at device scale 2); no external requests and no page errors in file and loopback HTTP modes.
+
+Limits: these are Chromium fixture checks, not assistive-technology, native zoom or WCAG conformance evidence. Linux WebKit/Tauri, OS input, screen-reader behaviour, mobile soft keyboard and production controls remain untested. The productive shell is still unauthorized.
