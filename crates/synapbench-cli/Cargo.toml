@@ -26,6 +26,10 @@ path = "src/bin/dryrun_worker.rs"
 name = "synapbench-browser-worker"
 path = "src/bin/browser_worker.rs"
 
+[[bin]]
+name = "synapbench-shell-worker"
+path = "src/bin/shell_worker.rs"
+
 [dependencies]
 synapbench-core = { path = "../synapbench-core", version = "0.1.0" }
 synapbench-storage = { path = "../synapbench-storage", version = "0.1.0" }

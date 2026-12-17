@@ -82,6 +82,11 @@ jobs:
           cargo run --locked -p synapbench-cli -- pool-fixture --scenario queue-order
           cargo run --locked -p synapbench-cli -- pool-fixture --scenario queue-head-removal
           cargo run --locked -p synapbench-cli -- pool-fixture --scenario multi-tool
+          cargo run --locked -p synapbench-cli -- shell-fixture --scenario allowed-command
+          cargo run --locked -p synapbench-cli -- shell-fixture --scenario command-denied
+          cargo run --locked -p synapbench-cli -- shell-fixture --scenario approval-approved
+          cargo run --locked -p synapbench-cli -- shell-fixture --scenario timeout
+          cargo run --locked -p synapbench-cli -- shell-fixture --scenario pool-bounded
       - name: Default CI rejects live provider calls
         run: |
           unset SYNAPBENCH_ALLOW_LIVE_CALLS SYNAPBENCH_COST_CEILING_EUR

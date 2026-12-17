@@ -18,6 +18,7 @@ mod pool_fixture;
 mod provider_fixture;
 mod runtime_fixture;
 mod security_fixture;
+mod shell_fixture;
 
 #[derive(Debug, Parser)]
 #[command(name = "synapbench", version, about = "SynapBench foundation CLI")]
@@ -94,6 +95,11 @@ enum Command {
     PoolFixture {
         #[arg(long, value_enum, default_value = "workflow-contention")]
         scenario: pool_fixture::Scenario,
+    },
+    /// Run the offline WP04 allowlisted shell tool fixture.
+    ShellFixture {
+        #[arg(long, value_enum, default_value = "allowed-command")]
+        scenario: shell_fixture::Scenario,
     },
     /// Fail when any canary value appears under a directory.
     ScanCanaries {
@@ -202,6 +208,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::PoolFixture { scenario } => {
             println!("{}", pool_fixture::run(scenario)?);
+        }
+        Command::ShellFixture { scenario } => {
+            println!("{}", shell_fixture::run(scenario)?);
         }
         Command::ScanCanaries { dir, canary } => {
             let scanner = SecretScanner::new([canary])?;

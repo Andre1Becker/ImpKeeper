@@ -24,3 +24,4 @@
 | [0020](0020-wp04-wp05-handoff-boundary.md) | Agree a versioned WP04/WP05 handoff contract and exercise workflow semantics in the runtime fixture |
 | [0021](0021-wp04-browser-tool-boundary.md) | Exercise the WP04 browser tool boundary with isolated profiles, brokered login and sandboxed page reads |
 | [0022](0022-wp04-worker-pool-boundary.md) | Bound WP04 worker processes with a shared, admission-checked pool |
+| [0023](0023-wp04-shell-tool-boundary.md) | Gate WP04 shell tools through a compiled allowlist, exact approvals and a sandboxed worker |

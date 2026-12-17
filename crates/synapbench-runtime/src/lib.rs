@@ -6,6 +6,7 @@ pub mod dryrun;
 pub mod handoff;
 pub mod mcp;
 pub mod pool;
+pub mod shell;
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
