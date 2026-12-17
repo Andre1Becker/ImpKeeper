@@ -1,0 +1,95 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#fcfcfb,#191b1d);
+  --panel: light-dark(#f2f4f4,#212427);
+  --ink: light-dark(#20282c,#edf1f1);
+  --muted: light-dark(#4e5e66,#b9c5cb);
+  --line: light-dark(#d5dcdc,#394246);
+  --teal: light-dark(#00685f,#76ded0);
+  --soft: light-dark(#d9eeea,#163c38);
+  --red: light-dark(#943b37,#ffb5ad);
+  --cut: light-dark(#fcecea,#422927);
+  font: 15px/1.6 Inter,system-ui,sans-serif;
+  background:var(--bg); color:var(--ink);
+}
+:root[data-theme=Dark] {color-scheme:dark}
+:root[data-theme=Light] {color-scheme:light}
+* {box-sizing:border-box; min-width:0}
+[hidden] {display:none!important}
+body {margin:0; min-height:100dvh; display:flex; flex-direction:column; overflow-wrap:anywhere}
+header, footer, .row, .actions, .files, footer div {display:flex; align-items:center; flex-wrap:wrap; gap:.65rem}
+header, footer {padding:.8rem 1.5rem; border-bottom:1px solid var(--line); font-size:.9rem}
+.brand {font-size:1.12rem; letter-spacing:-.04em}
+.brand:before {content:''; display:inline-block; width:.9rem; height:.9rem; margin-right:.65rem; background:repeating-linear-gradient(90deg,var(--teal) 0 3px,transparent 3px 5px); transform:skew(-18deg)}
+.slash, small, label, .label, h2, #scope, details, aside p {color:var(--muted)}
+.tag, #state, code {color:var(--teal); font-weight:600; font-size:.85rem}
+.tag {padding:2px 8px; background:var(--soft); border-radius:4px}
+label, #state, .row code {margin-left:auto}
+button, select, summary {font:600 .88rem/1.4 Inter,system-ui,sans-serif; cursor:pointer; color:inherit}
+button, select {border:1px solid var(--line); background:var(--bg); padding:.58rem .85rem; border-radius:5px}
+select {padding:.35rem; margin-left:.3rem}
+button:hover:not(:disabled), select:hover {border-color:var(--teal)}
+button[aria-pressed=true] {background:var(--soft); color:var(--teal); box-shadow:inset 0 -2px var(--teal); border-color:transparent}
+.primary {background:var(--teal); color:var(--bg); border-color:var(--teal)}
+.primary:hover:not(:disabled) {text-decoration:underline}
+button:disabled {background:var(--panel); color:var(--muted); border:1px dashed var(--muted); cursor:not-allowed}
+:focus-visible {outline:3px solid var(--teal); outline-offset:3px}
+main {flex:1; display:grid; grid-template-columns: minmax(195px,17%) 1fr minmax(340px,34%)}
+nav, aside {background:var(--panel); padding:2rem 1.3rem}
+nav {border-right:1px solid var(--line)}
+nav button {display:block; text-align:left; width:100%; margin-top:.6rem; padding:.8rem; background:transparent; border-color:transparent}
+nav small {display:block; font-size:.82rem; font-weight:400; margin-top:.25rem}
+[data-layout=workbench] #reset {margin-top:2rem}
+#reset {color:var(--muted); text-decoration:underline; text-underline-offset:4px}
+article {padding:2rem clamp(1.5rem,4vw,5rem) 4rem; width:100%; max-width:58rem; justify-self:center}
+h1 {font-size:clamp(1.55rem,2.2vw,2.1rem); line-height:1.2; letter-spacing:-.04em; margin:2rem 0 1.25rem}
+h2,.label {font-size:.77rem; text-transform:uppercase; font-weight:650; letter-spacing:.09em; margin:0}
+h3 {margin:.8rem 0 .4rem; font-size:1rem}
+p {margin:.6rem 0 1.4rem}
+.prompt {border-left:3px solid var(--teal); padding-left:1rem; margin-bottom:2rem}
+#decision {font-weight:550; color:var(--teal)}
+details {border-block:1px solid var(--line); padding:.9rem 0; font-size:.9rem; margin:1.5rem 0}
+summary:hover {color:var(--teal)}
+aside {border-left:1px solid var(--line); padding-inline:clamp(1rem,2vw,2.5rem); font-size:.92rem}
+.files {margin:1.7rem 0 1rem}
+pre,code,.files button {font-family:'JetBrains Mono',ui-monospace,monospace}
+pre {white-space:pre-wrap; margin:0; padding:.6rem; color:var(--teal); background:var(--soft)}
+#diff pre:first-child {background:var(--cut); color:var(--red)}
+.chain section {margin:1.5rem 0 0 .4rem; padding:0 0 .6rem 1.3rem; border-left:2px solid var(--teal)}
+.chain button {display:block; margin-top:1rem}
+.chain h3:before {content:''; display:inline-block; width:.7rem; height:.7rem; border:2px solid var(--teal); background:var(--panel); border-radius:50%; margin-left:-1.85rem; margin-right:.85rem}
+footer {justify-content:center; border-block:1px solid var(--line); background:var(--panel); gap:1.25rem}
+footer div {background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:4px; gap:4px}
+footer button {border-color:transparent}
+dialog {max-width:min(32rem,94vw); color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:2rem}
+dialog::backdrop {background:#0b141a88}
+dialog h3 {font-size:1.4rem}
+#deny {color:var(--red)}
+.sr {position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%)}
+[data-layout=focus] main, [data-layout=control] main {grid-template-columns:1fr; align-content:start}
+[data-layout=focus] article {padding-bottom:1.5rem; font-size:1.1rem}
+[data-layout=focus] aside {width:min(48rem,95%); justify-self:center; border:none; margin-bottom:2rem}
+body:not([data-layout=workbench]) nav {display:flex; align-items:center; flex-wrap:wrap; justify-content:center; gap:.4rem; padding:.6rem; border-bottom:1px solid var(--line)}
+body:not([data-layout=workbench]) nav button {width:auto; margin:0; padding:.55rem .85rem}
+body:not([data-layout=workbench]) nav :is(h2,small) {display:none}
+[data-layout=control] main {grid-template-columns:1.6fr 1fr; align-content:stretch; grid-template-rows:auto 1fr}
+[data-layout=control] nav {grid-column:1/-1}
+[data-layout=control] aside {grid-area:2/1; padding:2rem 4vw; border-right:1px solid var(--line)}
+[data-layout=control] article {padding-inline:2rem}
+[data-layout=control] .chain {display:grid; grid-template-columns:1fr 1fr; gap:1rem}
+[data-layout=control] .chain section {border-top:2px solid var(--teal); border-left:none; padding:1rem 0}
+[data-layout=control] .chain h3:before {margin-left:0}
+@media (max-width:950px) {
+  body main, body[data-layout=control] main {display:flex; flex-direction:column}
+  body nav {display:flex; flex-wrap:wrap; padding:.6rem; justify-content:center; gap:.35rem}
+  nav :is(small,h2) {display:none}
+  body nav button, body nav #reset {margin:0; width:auto; padding:.55rem}
+  body article {padding:1.5rem; margin:auto; flex:1}
+}
+@media (max-width:600px) {
+  header,footer {padding:.7rem; gap:.5rem}
+  header label {margin-left:0}
+  footer button {padding:.5rem .3rem; font-size:.8rem}
+  [data-layout=control] .chain {display:block}
+  [data-layout=control] article {padding:1.5rem}
+}

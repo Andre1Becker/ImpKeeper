@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+<title>SynapBench | Workspace comparison</title>
+<link rel="stylesheet" href="workspace.css">
+<script defer src="workspace.js"></script>
+</head>
+<body>
+<header>
+  <strong class="brand">SynapBench</strong><span class="slash">/</span><b id="project">Tidepool</b>
+  <span class="tag">Local simulation</span>
+  <label>Theme <select id="theme"><option>System</option><option>Light</option><option>Dark</option></select></label>
+</header>
+<main>
+  <nav aria-label="Scenarios">
+    <h2>Scenarios</h2>
+    <button id="question">Question<small>Cache lifetime</small></button>
+    <button id="coding">Code review<small>Change two files</small></button>
+    <button id="goal">Agent goal<small>Verify the patch</small></button>
+    <button id="reset">Reset scenario</button>
+  </nav>
+  <article>
+    <div class="row"><span class="label">Conversation</span><b id="state"></b></div>
+    <section data-task="question">
+      <h1>How long do we cache tide readings?</h1>
+      <button class="primary" id="ask">Ask sample question</button>
+      <p id="answer" aria-live="off"></p>
+    </section>
+    <section data-task="coding">
+      <h1>Keep tide readings fresh</h1>
+      <p class="prompt">Shorten the cache lifetime to 30 seconds. Update the test and show me the patch before writing.</p>
+      <h2>Patch author</h2>
+      <p>The harbor view can show readings up to a minute old. I propose halving the cache lifetime and changing the matching test.</p>
+      <p id="decision"></p>
+    </section>
+    <section data-task="goal">
+      <h1>Verify the cache change</h1>
+      <p class="prompt">Prepare the patch and have a second agent check the new lifetime independently.</p>
+      <h2>Coordinator</h2><p id="report"></p>
+    </section>
+    <details><summary id="activity">Activity</summary><ol id="events"></ol></details>
+    <div class="actions">
+      <button id="inspect" aria-controls="inspector">Show details</button>
+      <button id="review" class="primary">Review request</button>
+    </div>
+  </article>
+  <aside id="inspector" aria-label="Task details">
+    <section data-task="question">
+      <h2>Source file</h2><h3>src/config.js</h3>
+      <pre>export const TTL = 60;</pre><p>Time to live, in seconds. This question uses the original snapshot.</p>
+    </section>
+    <section data-task="coding">
+      <div class="row"><h2>File changes</h2><code>+2 / −2</code></div>
+      <div class="files"><button id="configFile">src/config.js</button><button id="testFile">test/cache.js</button></div>
+      <div id="diff"></div>
+      <p id="scope"></p>
+    </section>
+    <section data-task="goal" id="agents">
+      <h2>Dependency chain</h2>
+      <div class="chain">
+        <section><h3>Patch author</h3><span id="buildState"></span><button id="builder" aria-controls="prerequisite">Inspect prerequisite</button>
+          <div id="prerequisite"><p>Prepare config and test changes in an isolated snapshot. No project writes.</p><button id="finish" class="primary">Finish patch</button></div>
+        </section>
+        <section><h3>Verifier</h3><span id="verifyState"></span><button id="verify" class="primary">Run verification</button></section>
+      </div>
+    </section>
+  </aside>
+</main>
+<footer>
+  <div role="group" aria-label="Compare layouts"><button id="focus">Focus</button><button id="workbench">Workbench</button><button id="control">Control Center</button></div>
+  <small>Fixture only. No files are written.</small>
+</footer>
+<dialog aria-labelledby="request">
+  <h2>Tidepool / Code review</h2><h3 id="request">Apply this patch once?</h3>
+  <p>Patch author requests a local write to two files:</p>
+  <ul><li>src/config.js: TTL from 60 to 30 seconds</li><li>test/cache.js: expected TTL from 60 to 30</li></ul>
+  <p>Risk: more frequent refreshes. Reversible by restoring both lines. No external data or cost. Simulation only.</p>
+  <div class="actions"><button id="close" autofocus>Dismiss</button><button id="deny">Deny</button><button class="primary" id="approve">Approve once</button></div>
+</dialog>
+<div class="sr" role="status" aria-atomic="true"></div>
+</body></html>

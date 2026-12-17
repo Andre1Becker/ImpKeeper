@@ -1,6 +1,6 @@
 # WP12 — Interface concepts and shared shell
 
-- Status: planned — awaiting owner approval of the concept slice and budget.
+- Status: in progress — concept scope and budget approved; awaiting owner layout choice.
 - Dependencies: WP00 accepted for concepts; WP01 contracts for the shell. The [work plan](../work-plan.md#delivery-sequence) allows design alongside WP05.
 - Reviewer: project owner for scope and visual choice; independent accessibility and authorization review before shell acceptance.
 
@@ -32,6 +32,24 @@ Record actions to reach each outcome, errors and trade-offs by concept. Check ke
 
 ## Budget
 
-Proposed cap for the concept slice: 6 agent-hours, €0 external spend, local fixtures only. Stop for review at the cap or if external access is needed. Record elapsed time, token use if available, costs and untested checks with results.
+Approved cap for the concept slice: 6 agent-hours, €0 external spend, local fixtures only. Stop for review at the cap or if external access is needed. Record elapsed time, token use if available, costs and untested checks with results.
 
 ## Result
+
+### Local concept comparison, 2026-12-17
+
+Open [the prototype](../../prototypes/wp12/index.html) directly in a modern browser. Start with Code review, then use the bottom layout controls without resetting. The three scenarios are independent snapshots of the sample Tidepool project. Reload retains the selected scenario and layout but discards all simulated progress and decisions. No provider, real file write or authorization service is involved.
+
+| Layout | Question | Code review | Agent goal |
+|---|---|---|---|
+| Focus | Ask sample question, expand Activity. Source is optional. | Show diffs, switch to test/cache.js, then Review request. | Show agents before inspecting the prerequisite. |
+| Workbench | Ask and expand Activity; source stays on the right. | Compare the initial config line with test/cache.js in the right pane; review in the center. | Inspect the prerequisite in the narrower right pane. |
+| Control Center | Ask and expand Activity; the source takes more space than the answer. | Switch files on the left; review on the right. | Inspect the patch author beside the blocked verifier. |
+
+For each layout, dismiss with Esc, reopen and deny, then reset and approve once. For the goal, confirm verification is unavailable, finish the patch and run verification. Focus needs an extra disclosure for detailed work. Workbench keeps the request and patch together; Control Center gives the dependency chain more room. These are layout observations, not measured user preference or productivity.
+
+Run `node prototypes/wp12/check.cjs` with Playwright resolvable by Node (`NODE_PATH` for an existing external installation) and Chromium at `/usr/bin/chromium` or `CHROMIUM`. The local run used Playwright 1.64.1 and Chromium 159. Keyboard automation exercised all three scenarios in all three layouts in light and dark themes. Checks include focus outlines, dialog dismissal, denial and approval, blocked verification, layout changes, reset during streaming, grouped status mutations and reduced-motion mode. Additional checks sample rendered text contrast, horizontal overflow at 320 and 640 CSS pixels and 200% CSS zoom. The file-based scenario suite observed no non-file requests. Independent review identified mismatched Control Center focus order and stale scenario URLs. Fixed both and tested Tab order at 1280 and 360 pixels and reload selection on local files and an ephemeral loopback server. The fixture emits only sample answers and visible task events, not private reasoning.
+
+Local results: 18 scenario/layout/theme combinations passed. Lowest sampled contrast: 5.52:1 light, 6.86:1 dark. `cargo test --locked -p synapbench-core --test docs_links` passed (1 test); `node --check` passed for both scripts. Implementation and review window approximately 8 minutes (13:26–13:34 CET), €0 external spend, token count unavailable.
+
+Neither status-region checks nor contrast samples prove WCAG conformance. Manual screen-reader testing, native browser zoom, Linux WebKit, desktop parity, production controls and remote CI remain unverified. No shell decision has been made.

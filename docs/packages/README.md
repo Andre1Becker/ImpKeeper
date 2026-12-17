@@ -4,7 +4,7 @@ Create `WPxx-<slug>.md` here when a package starts and keep it updated at comple
 
 The next package is [WP05 — Orchestrator](WP05-orchestrator.md) (persistent tasks, recovery, delegation, scheduler and emergency stop); its brief was created 2026-12-17 and is in progress. Host dispatch denial blocking has local evidence; remote CI and owner review are pending.
 
-Parallel UI track: [WP12 — Interface concepts and shared shell](WP12-interface.md) is planned. The concept brief and budget await owner approval; no visual direction has been selected.
+Parallel UI track: [WP12 — Interface concepts and shared shell](WP12-interface.md) is in progress. The owner approved the concept scope and budget. [Compare the three local layouts](../../prototypes/wp12/index.html) before choosing a direction. The shell is not approved.
 
 ## Template
 
