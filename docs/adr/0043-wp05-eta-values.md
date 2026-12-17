@@ -1,6 +1,6 @@
 # ADR 0043 — Derive and persist source-labelled ETA values from recorded bounds
 
-- Status: proposed; local fixture evidence recorded, remote CI and owner review pending
+- Status: proposed; local fixture evidence recorded and passing remote CI run 50158801298 on `1100ac9`; owner review pending
 - Decision scope: WP05, orchestrator contract 14, ETA contract 1, SQLite schema 14; checkpoint payload schema remains 1
 - Related: [ETA contracts](../contracts/eta-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [WP05 brief](../packages/WP05-orchestrator.md), [Round 18 decisions](../round-18-decisions.md)
 
