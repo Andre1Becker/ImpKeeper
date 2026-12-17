@@ -1,6 +1,6 @@
 # WP05 — Orchestrator
 
-- Status: in progress — owner freed the first slice on 2026-12-17; second slice (steering with targeted invalidation, WP02-backed authority revalidation, automatic `waiting` recovery) implemented with local gate evidence and passing remote CI (run 50015567259 on `213ad67`); awaiting owner review
+- Status: in progress — owner accepted the first and second slices on 2026-12-17. The second slice (steering with targeted invalidation, WP02-backed authority revalidation, automatic `waiting` recovery) has local gate evidence and passing remote CI (run 50015567259 on `213ad67`). The next slice is delegation/subagents with separate budgets and evidence-verified results. WP05 and Gate C remain open.
 - Dependencies: WP01 [foundation contracts](../contracts/foundation-contracts.md), WP02 [security contracts](../contracts/security-contracts.md), WP03 [provider contracts](../contracts/provider-contracts.md) and WP04 [runtime contract](../contracts/runtime-contracts.md) plus [handoff contract](../contracts/handover-contracts.md) (all complete)
 - Reviewer: owner for scope and close-out; independent review of the queue/lease boundary, recovery eligibility and control transitions before close-out
 
