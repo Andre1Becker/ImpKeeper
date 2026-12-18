@@ -1,6 +1,6 @@
 # WP08 — Knowledge and memory
 
-- Status: proposed 2026-12-18; awaits owner approval of scope, acceptance tests and budget; no implementation is authorized.
+- Status: proposed 2026-12-18; awaits owner approval of scope, acceptance tests and budget; no implementation is authorized. Documentation-only proposal CI run [50305311735](https://github.com/Andre1Becker/SynapBench/actions/runs/50305311735) passed on `24335cd`.
 - Dependencies: WP01 event envelope, redacted storage and registered SQLite migrations; WP02 project isolation, policy, grants, approvals and remote-access checks ([security contracts](../contracts/security-contracts.md)); WP03 consent, capability registry and provider limits ([provider contracts](../contracts/provider-contracts.md)); WP04 tool-result sources and fixtures; WP05 task state, checkpoints and session/provider handover; WP06 quota/failover and route policy; WP07 context engine retrieval hooks, redacted retained artifacts and profiles ([context-engine contracts](../contracts/context-engine-contracts.md)). The first slice is fixture-backed and needs no live models, providers, credentials, paid calls, embedding model or vector service.
 - Reviewer: owner for scope and budget; independent review of cross-project isolation and scope-before-search, incremental invalidation and rebuild preservation, provenance/contradiction/preference rules, and deletion/redaction boundaries before slice acceptance.
 
