@@ -1,6 +1,6 @@
 # ADR 0053 — Five-configuration context benchmark, labelled outcomes and savings-claim refusal
 
-- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP07 brief](../packages/WP07-context-engine.md); remote CI and owner review pending
+- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP07 brief](../packages/WP07-context-engine.md); passing remote CI run [50302542722](https://github.com/Andre1Becker/SynapBench/actions/runs/50302542722) on `bd9d885`; owner accepted 2026-12-18 under the standing owner approval
 - Decision scope: WP07 scope item 5, orchestrator contract 24, context-engine contract 5, SQLite schema 20 unchanged with no migration; no new event type
 - Related: [context-engine contracts](../contracts/context-engine-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [WP07 brief](../packages/WP07-context-engine.md), [Round 6 decisions](../round-6-decisions.md), [Round 10 decisions](../round-10-decisions.md)
 
