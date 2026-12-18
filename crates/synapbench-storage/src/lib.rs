@@ -92,8 +92,9 @@ pub use health::{
     PersistentFaultRecord, PersistentFaultState, ProbeOutcome,
 };
 pub use knowledge::{
-    IndexSnapshotOutcome, KNOWLEDGE_SCHEMA_REASON, KNOWLEDGE_TABLES, KnowledgeDeletion,
-    KnowledgeRecordDraft, MAX_KNOWLEDGE_LIST, RebuildOutcome,
+    FreshnessOutcome, IndexScopeState, IndexSnapshotOutcome, KNOWLEDGE_SCHEMA_REASON,
+    KNOWLEDGE_TABLES, KnowledgeDeletion, KnowledgeRecordDraft, MAX_INDEX_SCOPES,
+    MAX_KNOWLEDGE_LIST, PruneOutcome, RebuildOutcome,
 };
 pub use loop_detection::{
     LOOP_ESCALATION_STOPS, LOOP_STOP_REASON, LoopEvidence, LoopStop, LoopTrigger,

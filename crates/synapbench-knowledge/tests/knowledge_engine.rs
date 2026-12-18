@@ -1,18 +1,22 @@
 use std::collections::BTreeSet;
 
 use synapbench_knowledge::{
-    ExclusionReason, IndexEntryKind, InvalidationReason, KnowledgeLayer, KnowledgeOrigin,
-    KnowledgeRecord, KnowledgeSource, MetadataFilter, PreferenceAction, PreferenceSignal,
-    ProjectSnapshot, RETRIEVAL_KIND_ORDER, RetrievalKind, SearchRequest, SearchScope, Sensitivity,
-    VerificationStatus, build_project_index, check_knowledge_change_authorized,
-    compute_invalidation, detect_knowledge_flags, detect_preference, evaluate_global_promotion,
-    exclusion_reason, extract_imports, extract_symbols, parse_project_snapshot, preference_target,
-    search_knowledge, symbol_impact, validate_knowledge_record, validate_project_snapshot,
+    ExclusionReason, FixtureSemanticScorer, IndexEntryKind, InvalidationReason, KnowledgeLayer,
+    KnowledgeOrigin, KnowledgeRecord, KnowledgeSource, MetadataFilter, PreferenceAction,
+    PreferenceSignal, ProjectSnapshot, RETRIEVAL_KIND_ORDER, RetrievalKind, SearchRequest,
+    SearchScope, Sensitivity, VerificationStatus, build_project_index,
+    check_knowledge_change_authorized, compute_invalidation, detect_knowledge_flags,
+    detect_preference, evaluate_global_promotion, exclusion_reason, extract_imports,
+    extract_symbols, parse_project_snapshot, preference_target, search_knowledge,
+    search_knowledge_with_scorer, symbol_impact, validate_knowledge_record,
+    validate_project_snapshot,
 };
 
 const ALPHA_SOURCE: &str = include_str!("../../../fixtures/knowledge/project_alpha.json");
 const BETA_SOURCE: &str = include_str!("../../../fixtures/knowledge/project_beta.json");
 const ALPHA_NEXT_SOURCE: &str = include_str!("../../../fixtures/knowledge/project_alpha_next.json");
+const ALPHA_WORKTREE_SOURCE: &str =
+    include_str!("../../../fixtures/knowledge/project_alpha_worktree.json");
 const CANARY: &str = "fixture-knowledge-canary-wp08";
 
 fn alpha() -> ProjectSnapshot {
@@ -23,6 +27,9 @@ fn beta() -> ProjectSnapshot {
 }
 fn alpha_next() -> ProjectSnapshot {
     parse_project_snapshot(ALPHA_NEXT_SOURCE).expect("alpha next fixture")
+}
+fn alpha_worktree() -> ProjectSnapshot {
+    parse_project_snapshot(ALPHA_WORKTREE_SOURCE).expect("alpha worktree fixture")
 }
 
 fn snapshot(files: &[(&str, &str, &str)], pending: &[&str]) -> ProjectSnapshot {
@@ -410,7 +417,7 @@ fn retrieval_combines_modes_dedups_and_budgets() {
 }
 
 #[test]
-fn semantic_mode_is_skipped_by_default_and_local_when_enabled() {
+fn semantic_mode_requires_injected_scorer_and_stays_local() {
     let alpha_build = build_project_index(&alpha()).expect("alpha index");
     let mut request = search_request("project-alpha", "report recovery");
     request.kinds = vec![RetrievalKind::Semantic, RetrievalKind::FullText];
@@ -429,9 +436,24 @@ fn semantic_mode_is_skipped_by_default_and_local_when_enabled() {
     );
     assert_eq!(disabled.semantic_label, "disabled");
     request.semantic_enabled = true;
-    let enabled = search_knowledge(&alpha_build.entries, &[], &request, &[]).expect("enabled");
+    let missing =
+        search_knowledge(&alpha_build.entries, &[], &request, &[]).expect("missing scorer");
+    assert!(missing.skipped_modes.iter().any(|mode| {
+        mode.kind == RetrievalKind::Semantic && mode.reason == "semantic_scorer_missing"
+    }));
+    assert!(
+        missing
+            .hits
+            .iter()
+            .all(|hit| !hit.matched_kinds.contains(&RetrievalKind::Semantic))
+    );
+    assert_eq!(missing.semantic_label, "semantic_unavailable");
+    let scorer = FixtureSemanticScorer;
+    let enabled =
+        search_knowledge_with_scorer(&alpha_build.entries, &[], &request, &[], Some(&scorer))
+            .expect("enabled");
     assert!(enabled.skipped_modes.is_empty());
-    assert_eq!(enabled.semantic_label, "fixture_local");
+    assert_eq!(enabled.semantic_label, "fixture_semantic_scorer");
     assert_eq!(enabled.external_requests_issued, 0);
     assert!(
         enabled
@@ -448,6 +470,8 @@ fn metadata_filters_and_record_restrictions_apply() {
     request.metadata = MetadataFilter {
         language: Some("markdown".to_string()),
         path_prefix: Some("docs/".to_string()),
+        branch: None,
+        worktree: None,
         tests_only: false,
         changed_only: false,
         pending_edit_only: false,
@@ -709,6 +733,15 @@ fn worktree_change_is_reported_when_branch_is_unchanged() {
     );
     let mut unchanged = first.clone();
     unchanged.revision = "rev-2".to_string();
+    let mut branch_changed = first.clone();
+    branch_changed.branch = "feature".to_string();
+    let branch_invalidation =
+        compute_invalidation(&build.entries, &branch_changed).expect("branch");
+    assert_eq!(branch_invalidation.records.len(), 1);
+    assert_eq!(
+        branch_invalidation.records[0].reason,
+        InvalidationReason::BranchChanged
+    );
     let stable = compute_invalidation(&build.entries, &unchanged).expect("unchanged");
     assert_eq!(stable.unchanged_count, 1);
     assert!(stable.records.is_empty());
@@ -1121,4 +1154,157 @@ fn malformed_global_memory_is_quarantined_and_dedup_keeps_projects_apart() {
             .count(),
         2
     );
+}
+
+#[test]
+fn unresolved_contradiction_is_the_sixth_ordered_flag_and_resolves() {
+    assert_eq!(synapbench_knowledge::KNOWLEDGE_FLAG_ORDER.len(), 6);
+    assert_eq!(
+        synapbench_knowledge::KNOWLEDGE_FLAG_ORDER[5],
+        synapbench_knowledge::KnowledgeFlag::UnresolvedContradiction
+    );
+    let mut record = record(
+        "project-alpha",
+        "contradiction-1",
+        "Flag: contradiction",
+        "contradicted fact content",
+    );
+    record.verification = VerificationStatus::Contradicted;
+    let flags = detect_knowledge_flags(&[record.clone()], &[]);
+    assert!(flags.iter().any(|flag| {
+        flag.knowledge_id == "contradiction-1"
+            && flag.flag == synapbench_knowledge::KnowledgeFlag::UnresolvedContradiction
+            && flag.detail == "verification_contradicted"
+    }));
+    record.verification = VerificationStatus::Verified;
+    let resolved = detect_knowledge_flags(&[record], &[]);
+    assert!(resolved.iter().all(|flag| {
+        flag.knowledge_id != "contradiction-1"
+            || flag.flag != synapbench_knowledge::KnowledgeFlag::UnresolvedContradiction
+    }));
+}
+
+#[test]
+fn metadata_branch_and_worktree_filters_isolate_scope_entries() {
+    let main_build = build_project_index(&alpha()).expect("main index");
+    let worktree_build = build_project_index(&alpha_worktree()).expect("worktree index");
+    let mut all = main_build.entries.clone();
+    all.extend(worktree_build.entries.clone());
+    let mut request = search_request("project-alpha", "report");
+    request.kinds = vec![RetrievalKind::FullText, RetrievalKind::Symbol];
+    let unfiltered = search_knowledge(&all, &[], &request, &[]).expect("unfiltered");
+    assert!(
+        unfiltered
+            .hits
+            .iter()
+            .any(|hit| hit.worktree.as_deref() == Some("main"))
+    );
+    assert!(
+        unfiltered
+            .hits
+            .iter()
+            .any(|hit| hit.worktree.as_deref() == Some("wt-feature"))
+    );
+    request.metadata.branch = Some("feature/index".to_string());
+    request.metadata.worktree = Some("wt-feature".to_string());
+    let filtered = search_knowledge(&all, &[], &request, &[]).expect("filtered");
+    assert!(!filtered.hits.is_empty());
+    assert!(filtered.hits.iter().all(|hit| {
+        hit.branch.as_deref() == Some("feature/index")
+            && hit.worktree.as_deref() == Some("wt-feature")
+    }));
+    let mut invalid = request.clone();
+    invalid.metadata.branch = Some("bad branch!".to_string());
+    assert_eq!(
+        search_knowledge(&all, &[], &invalid, &[])
+            .unwrap_err()
+            .label(),
+        "knowledge_input"
+    );
+}
+
+#[test]
+fn scope_dedup_keys_and_citation_prefix_do_not_collide() {
+    let make_entry = |branch: &str,
+                      worktree: &str,
+                      path: &str,
+                      entry_id: &str,
+                      citation: &str,
+                      content: &str| synapbench_knowledge::IndexEntry {
+        project_id: "project-p".to_string(),
+        entry_id: entry_id.to_string(),
+        path: path.to_string(),
+        language: "rust".to_string(),
+        kind: IndexEntryKind::File,
+        symbol_kind: None,
+        symbol_name: None,
+        signature: None,
+        line: None,
+        imports: vec![],
+        content: content.to_string(),
+        content_sha256: "0".repeat(64),
+        revision: "r1".to_string(),
+        branch: branch.to_string(),
+        worktree: worktree.to_string(),
+        pending_edit: false,
+        is_test: false,
+        citation: citation.to_string(),
+    };
+    let entry_a = make_entry("b", "w:file", "a", "file:a", "a:1", "shared marker");
+    let entry_b = make_entry(
+        "b",
+        "w",
+        "file:a",
+        "file:file:a",
+        "file:a:1",
+        "shared marker",
+    );
+    let mut scope_request = search_request("project-p", "shared marker");
+    scope_request.kinds = vec![RetrievalKind::FullText];
+    let two =
+        search_knowledge(&[entry_a, entry_b], &[], &scope_request, &[]).expect("scoped dedup");
+    assert_eq!(two.hits.len(), 2);
+    assert!(
+        two.hits
+            .iter()
+            .any(|hit| hit.worktree.as_deref() == Some("w:file"))
+    );
+    assert!(
+        two.hits
+            .iter()
+            .any(|hit| hit.worktree.as_deref() == Some("w"))
+    );
+
+    let prefix_entry = make_entry(
+        "b",
+        "w",
+        "knowledge:foo:bar",
+        "file:knowledge:foo:bar",
+        "knowledge:foo:bar:1",
+        "prefix marker entry",
+    );
+    let prefix_record = record(
+        "project-p",
+        "foo:bar:1",
+        "prefix marker title",
+        "prefix marker content",
+    );
+    let mut prefix_request = search_request("project-p", "prefix marker");
+    prefix_request.kinds = vec![RetrievalKind::FullText, RetrievalKind::Decision];
+    let prefixed =
+        search_knowledge(&[prefix_entry], &[prefix_record], &prefix_request, &[]).expect("prefix");
+    assert_eq!(prefixed.hits.len(), 2);
+    let entry_hit = prefixed
+        .hits
+        .iter()
+        .find(|hit| hit.entry_id.is_some())
+        .expect("entry hit");
+    assert!(entry_hit.knowledge_id.is_none());
+    assert_eq!(entry_hit.citation, "knowledge:foo:bar:1");
+    let record_hit = prefixed
+        .hits
+        .iter()
+        .find(|hit| hit.knowledge_id.as_deref() == Some("foo:bar:1"))
+        .expect("record hit");
+    assert!(record_hit.entry_id.is_none());
 }

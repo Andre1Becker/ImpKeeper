@@ -6,10 +6,10 @@ use synapbench_core::clock::FixedClock;
 use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::redaction::{PayloadRedactor, RedactionError, Redactor};
 use synapbench_knowledge::{
-    InvalidationReason, KnowledgeFlag, KnowledgeLayer, KnowledgeOrigin, KnowledgeRecord,
-    KnowledgeSource, MetadataFilter, PreferenceAction, ProjectSnapshot, RetentionClass,
-    RetrievalKind, SearchRequest, SearchScope, Sensitivity, VerificationStatus, detect_preference,
-    evaluate_global_promotion, parse_project_snapshot, preference_target,
+    FixtureSemanticScorer, InvalidationReason, KnowledgeFlag, KnowledgeLayer, KnowledgeOrigin,
+    KnowledgeRecord, KnowledgeSource, MetadataFilter, PreferenceAction, ProjectSnapshot,
+    RetentionClass, RetrievalKind, SearchRequest, SearchScope, Sensitivity, VerificationStatus,
+    detect_preference, evaluate_global_promotion, parse_project_snapshot, preference_target,
 };
 use synapbench_orchestrator::{KnowledgeRecordDraft, Orchestrator, OrchestratorError};
 use synapbench_storage::{KNOWLEDGE_SCHEMA_REASON, MIGRATIONS, ReplayOutcome, StorageError};
@@ -22,6 +22,8 @@ const CANARY: &str = "fixture-knowledge-canary-wp08";
 const ALPHA_SOURCE: &str = include_str!("../../../fixtures/knowledge/project_alpha.json");
 const BETA_SOURCE: &str = include_str!("../../../fixtures/knowledge/project_beta.json");
 const ALPHA_NEXT_SOURCE: &str = include_str!("../../../fixtures/knowledge/project_alpha_next.json");
+const ALPHA_WORKTREE_SOURCE: &str =
+    include_str!("../../../fixtures/knowledge/project_alpha_worktree.json");
 
 fn alpha() -> ProjectSnapshot {
     parse_project_snapshot(ALPHA_SOURCE).expect("alpha fixture")
@@ -31,6 +33,9 @@ fn beta() -> ProjectSnapshot {
 }
 fn alpha_next() -> ProjectSnapshot {
     parse_project_snapshot(ALPHA_NEXT_SOURCE).expect("alpha next fixture")
+}
+fn alpha_worktree() -> ProjectSnapshot {
+    parse_project_snapshot(ALPHA_WORKTREE_SOURCE).expect("alpha worktree fixture")
 }
 
 fn build_legacy_db(path: &Path, up_to: i64) {
@@ -240,9 +245,10 @@ fn knowledge_schema_gate_fails_closed_on_schema_20_and_upgrade_preserves_rows() 
     );
 
     let applied = orch.database_mut().migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 1);
+    assert_eq!(applied.len(), 2);
     assert_eq!(applied[0].name, "0021_project_knowledge");
-    assert_eq!(orch.database().schema_version().unwrap(), 21);
+    assert_eq!(applied[1].name, "0022_knowledge_branch_scopes");
+    assert_eq!(orch.database().schema_version().unwrap(), 22);
     assert!(orch.database().has_knowledge_schema().unwrap());
     let task = orch
         .database()
@@ -537,7 +543,8 @@ fn index_snapshot_search_isolation_rebuild_and_deletion() {
         "alpha-only-marker stays in project alpha"
     );
 
-    let next = alpha_next();
+    let mut next = alpha_next();
+    next.branch = "main".to_string();
     let next_outcome = orch
         .index_project_snapshot(&next, &clock, &canary_redactor)
         .expect("index next");
@@ -551,7 +558,6 @@ fn index_snapshot_search_isolation_rebuild_and_deletion() {
         InvalidationReason::RevisionChanged,
         InvalidationReason::LanguageChanged,
         InvalidationReason::PendingEdit,
-        InvalidationReason::BranchChanged,
         InvalidationReason::Created,
         InvalidationReason::Deleted,
         InvalidationReason::Renamed,
@@ -873,11 +879,18 @@ fn retrieval_modes_semantic_and_budget_are_deterministic() {
 
     let mut semantic = query.clone();
     semantic.semantic_enabled = true;
-    let local = orch
+    let missing = orch
         .search_project_knowledge(&semantic, &[])
-        .expect("semantic local");
+        .expect("semantic without scorer");
+    assert!(missing.skipped_modes.iter().any(|mode| {
+        mode.kind == RetrievalKind::Semantic && mode.reason == "semantic_scorer_missing"
+    }));
+    assert_eq!(missing.semantic_label, "semantic_unavailable");
+    let local = orch
+        .search_project_knowledge_with_scorer(&semantic, &[], Some(&FixtureSemanticScorer))
+        .expect("semantic scorer");
     assert!(local.skipped_modes.is_empty());
-    assert_eq!(local.semantic_label, "fixture_local");
+    assert_eq!(local.semantic_label, "fixture_semantic_scorer");
     assert_eq!(local.external_requests_issued, 0);
     assert!(
         local
@@ -907,6 +920,8 @@ fn retrieval_modes_semantic_and_budget_are_deterministic() {
     markdown.metadata = MetadataFilter {
         language: Some("markdown".to_string()),
         path_prefix: Some("docs/".to_string()),
+        branch: None,
+        worktree: None,
         tests_only: false,
         changed_only: false,
         pending_edit_only: false,
@@ -979,19 +994,27 @@ fn knowledge_fixtures_on_disk_match_embedded_sources() {
         ("project_alpha.json", ALPHA_SOURCE),
         ("project_beta.json", BETA_SOURCE),
         ("project_alpha_next.json", ALPHA_NEXT_SOURCE),
+        ("project_alpha_worktree.json", ALPHA_WORKTREE_SOURCE),
     ] {
         let on_disk = std::fs::read_to_string(directory.join(name))
             .unwrap_or_else(|_| panic!("fixture {name} exists"));
         assert_eq!(on_disk, source, "fixture {name} drifted");
     }
-    assert_eq!(synapbench_core::DB_SCHEMA_VERSION, 21);
-    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 25);
-    assert_eq!(synapbench_core::KNOWLEDGE_CONTRACT_VERSION, 1);
-    assert_eq!(MIGRATIONS.len(), 21);
+    assert_eq!(synapbench_core::DB_SCHEMA_VERSION, 22);
+    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 26);
+    assert_eq!(synapbench_core::KNOWLEDGE_CONTRACT_VERSION, 2);
+    assert_eq!(MIGRATIONS.len(), 22);
     assert_eq!(MIGRATIONS[20].name, "0021_project_knowledge");
     assert_eq!(MIGRATIONS[20].version, 21);
+    assert_eq!(MIGRATIONS[21].name, "0022_knowledge_branch_scopes");
+    assert_eq!(MIGRATIONS[21].version, 22);
     assert!(ALPHA_SOURCE.contains(CANARY));
-    for source in [ALPHA_SOURCE, BETA_SOURCE, ALPHA_NEXT_SOURCE] {
+    for source in [
+        ALPHA_SOURCE,
+        BETA_SOURCE,
+        ALPHA_NEXT_SOURCE,
+        ALPHA_WORKTREE_SOURCE,
+    ] {
         parse_project_snapshot(source).expect("embedded fixture parses");
     }
 }
@@ -1293,5 +1316,437 @@ fn validation_order_and_schema_version_gate_cover_remaining_boundaries() {
     assert_eq!(
         error_label(orch.list_knowledge_records(PROJECT, 10)),
         KNOWLEDGE_SCHEMA_REASON
+    );
+}
+
+#[test]
+fn knowledge_schema_21_fails_closed_and_upgrade_preserves_scope_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("legacy21.sqlite");
+    build_legacy_db(&db_path, 21);
+    let raw = Connection::open(&db_path).unwrap();
+    raw.execute_batch(
+        "INSERT INTO knowledge_records
+            (project_id, knowledge_id, layer, scope_id, origin, title, content,
+             verification, confidence_percent, sensitivity, retention, revision,
+             sources, user_authored, created_at, updated_at, expires_at)
+         VALUES ('project-alpha', 'legacy-rule', 'project_knowledge', 'scope-1', 'explicit',
+                 'Legacy rule', 'legacy rule content', 'verified', 90, 'internal', 'project',
+                 1, '[]', 1, 100, 100, NULL);
+         INSERT INTO project_index_state (project_id, branch, worktree, revision, updated_at)
+         VALUES ('project-alpha', 'main', 'main', 'rev-legend', 100);
+         INSERT INTO project_index_entries
+            (project_id, entry_id, path, language, kind, symbol_kind, symbol_name,
+             signature, line, imports, content, content_sha256, revision, branch,
+             worktree, pending_edit, is_test, citation, updated_at)
+         VALUES ('project-alpha', 'file:src/lib.rs', 'src/lib.rs', 'rust', 'file', NULL, NULL,
+                 NULL, NULL, '[]', 'legacy content', '0000000000000000000000000000000000000000000000000000000000000000',
+                 'a1', 'main', 'main', 0, 0, 'src/lib.rs:1', 100);
+         INSERT INTO knowledge_exclusions (project_id, path, reason, updated_at)
+         VALUES ('project-alpha', '.env', 'sensitive', 100);",
+    )
+    .unwrap();
+    drop(raw);
+    let clock = FixedClock::new(NOW);
+    let mut orch =
+        Orchestrator::from_database(synapbench_storage::Database::open(&db_path).unwrap());
+    assert_eq!(orch.database().schema_version().unwrap(), 21);
+    assert_eq!(
+        storage_label(orch.database().has_knowledge_schema()),
+        KNOWLEDGE_SCHEMA_REASON
+    );
+    assert_eq!(
+        error_label(orch.list_knowledge_records(PROJECT, 64)),
+        KNOWLEDGE_SCHEMA_REASON
+    );
+    assert_eq!(
+        error_label(orch.index_freshness(&alpha())),
+        KNOWLEDGE_SCHEMA_REASON
+    );
+    assert_eq!(
+        error_label(orch.list_index_scopes(PROJECT)),
+        KNOWLEDGE_SCHEMA_REASON
+    );
+    assert_eq!(
+        error_label(orch.prune_index_scope(PROJECT, "main", "main")),
+        KNOWLEDGE_SCHEMA_REASON
+    );
+    let applied = orch.database_mut().migrate(&clock).unwrap();
+    assert_eq!(applied.len(), 1);
+    assert_eq!(applied[0].name, "0022_knowledge_branch_scopes");
+    assert_eq!(orch.database().schema_version().unwrap(), 22);
+    assert!(orch.database().has_knowledge_schema().unwrap());
+    let preserved = orch.get_knowledge_record(PROJECT, "legacy-rule").unwrap();
+    assert_eq!(preserved.content, "legacy rule content");
+    let scopes = orch.list_index_scopes(PROJECT).unwrap();
+    assert_eq!(scopes.len(), 1);
+    assert_eq!(
+        (scopes[0].branch.as_str(), scopes[0].worktree.as_str()),
+        ("main", "main")
+    );
+    assert_eq!(scopes[0].entry_count, 1);
+    assert_eq!(scopes[0].exclusion_count, 1);
+    let exclusions = orch.database().list_knowledge_exclusions(PROJECT).unwrap();
+    assert_eq!(exclusions.len(), 1);
+    assert_eq!(exclusions[0].path, ".env");
+    assert_eq!(
+        exclusions[0].reason,
+        synapbench_knowledge::ExclusionReason::Sensitive
+    );
+    assert_eq!(scopes[0].revision, "rev-legend");
+    assert_eq!(scopes[0].updated_at, 100);
+    let legacy_search = orch
+        .search_project_knowledge(&request(PROJECT, "legacy content"), &[])
+        .unwrap();
+    assert!(legacy_search.hits.iter().any(|hit| {
+        hit.path.as_deref() == Some("src/lib.rs")
+            && hit.citation == "src/lib.rs:1"
+            && hit.revision.as_deref() == Some("a1")
+            && hit.branch.as_deref() == Some("main")
+            && hit.worktree.as_deref() == Some("main")
+    }));
+}
+
+#[test]
+fn branch_worktree_scopes_freshness_prune_and_rebuild_integrity() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut orch, clock, db_path) = open_fresh(dir.path());
+    let redactor = Redactor::new([CANARY]).expect("redactor");
+    let alpha = alpha();
+    let next = alpha_next();
+    let worktree = alpha_worktree();
+    let rule = record_draft(
+        PROJECT,
+        "rule-1",
+        KnowledgeLayer::ProjectKnowledge,
+        "Rule: scopes",
+        "User-authored rule stays preserved",
+    );
+    orch.save_knowledge_record(&rule, &clock, &redactor)
+        .expect("save rule");
+
+    let alpha_outcome = orch
+        .index_project_snapshot(&alpha, &clock, &redactor)
+        .unwrap();
+    clock.advance(1);
+    let next_outcome = orch
+        .index_project_snapshot(&next, &clock, &redactor)
+        .unwrap();
+    clock.advance(1);
+    let worktree_outcome = orch
+        .index_project_snapshot(&worktree, &clock, &redactor)
+        .unwrap();
+    let scopes = orch.list_index_scopes(PROJECT).unwrap();
+    assert_eq!(scopes.len(), 3);
+    assert_eq!(
+        (scopes[0].branch.as_str(), scopes[0].worktree.as_str()),
+        ("feature/index", "main")
+    );
+    assert_eq!(
+        (scopes[1].branch.as_str(), scopes[1].worktree.as_str()),
+        ("feature/index", "wt-feature")
+    );
+    assert_eq!(
+        (scopes[2].branch.as_str(), scopes[2].worktree.as_str()),
+        ("main", "main")
+    );
+    assert_eq!(scopes[0].entry_count, next_outcome.entry_count);
+    assert_eq!(scopes[1].entry_count, worktree_outcome.entry_count);
+    assert_eq!(scopes[2].entry_count, alpha_outcome.entry_count);
+    assert_eq!(scopes[2].exclusion_count, 6);
+    assert_eq!(scopes[1].exclusion_count, 2);
+    let active_exclusions = orch.database().list_knowledge_exclusions(PROJECT).unwrap();
+    assert_eq!(active_exclusions.len(), 2);
+    assert!(
+        active_exclusions
+            .iter()
+            .any(|exclusion| exclusion.path == "docs/drafts/plan.md")
+    );
+    assert!(
+        active_exclusions
+            .iter()
+            .any(|exclusion| exclusion.path == "secrets/credentials.txt")
+    );
+
+    let fresh = orch.index_freshness(&alpha).unwrap();
+    assert_eq!(fresh.status, "fresh");
+    assert!(fresh.fresh);
+    assert!(fresh.invalidation.is_empty());
+    let mut stale_snapshot = alpha.clone();
+    stale_snapshot.files[0]
+        .content
+        .push_str("\n// stale change\n");
+    let stale = orch.index_freshness(&stale_snapshot).unwrap();
+    assert_eq!(stale.status, "stale");
+    assert!(!stale.fresh);
+    assert!(stale.stale_count >= 1);
+    assert!(
+        stale
+            .invalidation
+            .iter()
+            .any(|record| record.path == "src/lib.rs"
+                && record.reason == InvalidationReason::HashChanged)
+    );
+    let mut missing_snapshot = alpha.clone();
+    missing_snapshot.branch = "unindexed".to_string();
+    let missing = orch.index_freshness(&missing_snapshot).unwrap();
+    assert_eq!(missing.status, "index_missing");
+    assert!(!missing.fresh);
+    assert_eq!(orch.list_index_scopes(PROJECT).unwrap(), scopes);
+
+    let default_hit = orch
+        .search_project_knowledge(&request(PROJECT, "worktree-only-marker"), &[])
+        .unwrap();
+    assert!(default_hit.hits.iter().any(|hit| {
+        hit.path.as_deref() == Some("docs/report.md")
+            && hit.worktree.as_deref() == Some("wt-feature")
+    }));
+    let default_scope_search = orch
+        .search_project_knowledge(&request(PROJECT, "report"), &[])
+        .unwrap();
+    assert!(!default_scope_search.hits.is_empty());
+    assert!(default_scope_search.hits.iter().all(|hit| {
+        hit.branch.as_deref() == Some("feature/index")
+            && hit.worktree.as_deref() == Some("wt-feature")
+            && hit.path.as_deref() != Some("src/lib.rs")
+    }));
+    let mut main_request = request(PROJECT, "resolve_report");
+    main_request.metadata.branch = Some("main".to_string());
+    main_request.metadata.worktree = Some("main".to_string());
+    let main_hits = orch.search_project_knowledge(&main_request, &[]).unwrap();
+    assert!(main_hits.hits.iter().any(|hit| {
+        hit.path.as_deref() == Some("src/lib.rs") && hit.branch.as_deref() == Some("main")
+    }));
+    let mut feature_request = request(PROJECT, "resolve_report_v2");
+    feature_request.kinds = vec![RetrievalKind::Symbol];
+    feature_request.metadata.branch = Some("feature/index".to_string());
+    feature_request.metadata.worktree = Some("main".to_string());
+    let feature_hits = orch
+        .search_project_knowledge(&feature_request, &[])
+        .unwrap();
+    assert!(feature_hits.hits.iter().any(|hit| {
+        hit.path.as_deref() == Some("src/lib.rs") && hit.branch.as_deref() == Some("feature/index")
+    }));
+    let mut invalid_filter = request(PROJECT, "report");
+    invalid_filter.metadata.branch = Some("bad branch!".to_string());
+    assert_eq!(
+        error_label(orch.search_project_knowledge(&invalid_filter, &[])),
+        "knowledge_input"
+    );
+
+    let path_rule = record_draft(
+        PROJECT,
+        "path-rule",
+        KnowledgeLayer::ProjectKnowledge,
+        "Rule: lib path",
+        "lib path exists on other branches",
+    );
+    orch.save_knowledge_record(&path_rule, &clock, &redactor)
+        .expect("save path rule");
+    let flags_worktree = orch.knowledge_flags(PROJECT).unwrap();
+    assert!(flags_worktree.iter().any(|flag| {
+        flag.knowledge_id == "path-rule" && flag.flag == KnowledgeFlag::BrokenReference
+    }));
+    clock.advance(1);
+    orch.index_project_snapshot(&next, &clock, &redactor)
+        .unwrap();
+    let flags_feature = orch.knowledge_flags(PROJECT).unwrap();
+    assert!(flags_feature.iter().all(|flag| {
+        !(flag.knowledge_id == "path-rule" && flag.flag == KnowledgeFlag::BrokenReference)
+    }));
+
+    let records_before = orch.list_knowledge_records(PROJECT, 64).unwrap();
+    let scopes_before = orch.list_index_scopes(PROJECT).unwrap();
+    let rebuild = orch
+        .rebuild_project_index(&worktree, &clock, &redactor)
+        .unwrap();
+    assert_eq!(rebuild.entry_count, worktree_outcome.entry_count);
+    assert_eq!(rebuild.knowledge_records_preserved, records_before.len());
+    assert_eq!(
+        orch.list_knowledge_records(PROJECT, 64).unwrap(),
+        records_before
+    );
+    let scopes_after = orch.list_index_scopes(PROJECT).unwrap();
+    assert_eq!(scopes_after[0], scopes_before[0]);
+    assert_eq!(scopes_after[2], scopes_before[2]);
+
+    // Rebuild rollback proof: an injected SQLite failure after index writes
+    // must restore entries, exclusions, state and knowledge records.
+    let raw = Connection::open(&db_path).unwrap();
+    raw.execute_batch(
+        "CREATE TRIGGER inject_rebuild_failure
+         AFTER INSERT ON project_index_entries
+         WHEN NEW.project_id = 'project-alpha' AND NEW.worktree = 'wt-feature'
+         BEGIN
+             SELECT RAISE(ABORT, 'injected_rebuild_failure');
+         END;",
+    )
+    .unwrap();
+    let failed = orch.rebuild_project_index(&worktree, &clock, &redactor);
+    assert!(failed.is_err());
+    assert_eq!(orch.list_index_scopes(PROJECT).unwrap(), scopes_after);
+    assert_eq!(
+        orch.list_knowledge_records(PROJECT, 64).unwrap(),
+        records_before
+    );
+    raw.execute_batch("DROP TRIGGER inject_rebuild_failure;")
+        .unwrap();
+
+    // Rebuild integrity proof: a trigger that mutates user-authored knowledge
+    // during index writes makes the before/after comparison fail closed.
+    raw.execute_batch(
+        "CREATE TRIGGER tamper_knowledge_during_rebuild
+         AFTER INSERT ON project_index_entries
+         WHEN NEW.project_id = 'project-alpha' AND NEW.entry_id = 'file:docs/report.md'
+         BEGIN
+             UPDATE knowledge_records SET content = 'tampered'
+             WHERE project_id = 'project-alpha' AND knowledge_id = 'rule-1';
+         END;",
+    )
+    .unwrap();
+    assert_eq!(
+        error_label(orch.rebuild_project_index(&worktree, &clock, &redactor)),
+        "knowledge_rebuild_integrity"
+    );
+    assert_eq!(
+        orch.list_knowledge_records(PROJECT, 64).unwrap(),
+        records_before
+    );
+    raw.execute_batch("DROP TRIGGER tamper_knowledge_during_rebuild;")
+        .unwrap();
+    drop(raw);
+
+    let prune = orch.prune_index_scope(PROJECT, "main", "main").unwrap();
+    assert_eq!(prune.removed_entries, alpha_outcome.entry_count);
+    assert_eq!(prune.removed_exclusions, 6);
+    assert_eq!(prune.removed_state, 1);
+    assert_eq!(orch.list_index_scopes(PROJECT).unwrap().len(), 2);
+    assert_eq!(
+        error_label(orch.prune_index_scope(PROJECT, "main", "main")),
+        "knowledge_scope_not_found"
+    );
+    assert_eq!(
+        error_label(orch.prune_index_scope(PROJECT, "bad branch!", "main")),
+        "knowledge_identity"
+    );
+    assert_eq!(
+        orch.index_freshness(&alpha).unwrap().status,
+        "index_missing"
+    );
+    assert_eq!(
+        orch.list_knowledge_records(PROJECT, 64).unwrap(),
+        records_before
+    );
+}
+
+#[test]
+fn knowledge_schema_rejects_drifted_exclusions() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = FixedClock::new(NOW);
+    let db_path = dir.path().join("drift-exclusions.sqlite");
+    let mut orch = Orchestrator::open(&db_path, &clock, &mut DeterministicRandom::new(11)).unwrap();
+    orch.database_mut().migrate(&clock).unwrap();
+    assert!(orch.database().has_knowledge_schema().unwrap());
+    let raw = Connection::open(&db_path).unwrap();
+    raw.execute_batch(
+        "DROP TABLE knowledge_exclusions;
+         CREATE TABLE knowledge_exclusions (
+            project_id TEXT NOT NULL,
+            path TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (project_id, path)
+         ) STRICT;",
+    )
+    .unwrap();
+    drop(raw);
+    assert_eq!(
+        storage_label(orch.database().list_knowledge_exclusions(PROJECT)),
+        KNOWLEDGE_SCHEMA_REASON
+    );
+    assert_eq!(
+        storage_label(orch.database().has_knowledge_schema()),
+        KNOWLEDGE_SCHEMA_REASON
+    );
+}
+
+#[test]
+fn schema_21_orphan_exclusion_fails_migration_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("orphan.sqlite");
+    build_legacy_db(&db_path, 21);
+    let raw = Connection::open(&db_path).unwrap();
+    raw.execute_batch(
+        "INSERT INTO knowledge_exclusions (project_id, path, reason, updated_at)
+         VALUES ('orphan-project', '.env', 'sensitive', 100);",
+    )
+    .unwrap();
+    drop(raw);
+    let clock = FixedClock::new(NOW);
+    let mut orch =
+        Orchestrator::from_database(synapbench_storage::Database::open(&db_path).unwrap());
+    assert!(orch.database_mut().migrate(&clock).is_err());
+    assert_eq!(orch.database().schema_version().unwrap(), 21);
+    let raw = Connection::open(&db_path).unwrap();
+    let count: i64 = raw
+        .query_row("SELECT COUNT(*) FROM knowledge_exclusions", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 1);
+    let branch_columns: i64 = raw
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('knowledge_exclusions') WHERE name = 'branch'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(branch_columns, 0);
+}
+
+#[test]
+fn equal_updated_at_scope_tie_breaks_by_branch_then_worktree_and_recency_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut orch, clock, _db_path) = open_fresh(dir.path());
+    let redactor = Redactor::empty();
+    orch.index_project_snapshot(&alpha(), &clock, &redactor)
+        .unwrap();
+    orch.index_project_snapshot(&alpha_next(), &clock, &redactor)
+        .unwrap();
+    orch.index_project_snapshot(&alpha_worktree(), &clock, &redactor)
+        .unwrap();
+    let default_scope = orch
+        .search_project_knowledge(&request(PROJECT, "resolve_report_v2"), &[])
+        .unwrap();
+    assert!(!default_scope.hits.is_empty());
+    assert!(default_scope.hits.iter().all(|hit| {
+        hit.branch.as_deref() == Some("feature/index") && hit.worktree.as_deref() == Some("main")
+    }));
+    assert_eq!(
+        orch.database()
+            .list_knowledge_exclusions(PROJECT)
+            .unwrap()
+            .len(),
+        6
+    );
+    clock.advance(1);
+    orch.index_project_snapshot(&alpha_worktree(), &clock, &redactor)
+        .unwrap();
+    let active = orch
+        .search_project_knowledge(&request(PROJECT, "worktree-only-marker"), &[])
+        .unwrap();
+    assert!(!active.hits.is_empty());
+    assert!(
+        active
+            .hits
+            .iter()
+            .all(|hit| hit.worktree.as_deref() == Some("wt-feature"))
+    );
+    assert_eq!(
+        orch.database()
+            .list_knowledge_exclusions(PROJECT)
+            .unwrap()
+            .len(),
+        2
     );
 }

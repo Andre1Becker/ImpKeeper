@@ -196,7 +196,7 @@ fn validate_language(language: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-'))
 }
 
-fn is_index_reference_token(value: &str, max_chars: usize) -> bool {
+pub fn is_index_reference_token(value: &str, max_chars: usize) -> bool {
     !value.is_empty()
         && value.chars().count() <= max_chars
         && value

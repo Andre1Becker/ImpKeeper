@@ -1,7 +1,8 @@
-//! WP08 slice 1: project-scoped knowledge records and derived project index
-//! storage.
+//! WP08 slice 2: project-scoped knowledge records, scope-keyed derived project
+//! index storage (branch/worktree), on-demand freshness, scope listing and
+//! pruning.
 //!
-//! Every API is an explicit trusted-host call, is schema-21 gated (failing
+//! Every API is an explicit trusted-host call, is schema-22 gated (failing
 //! closed with `knowledge_schema` on older, partial or drifted schemas) and
 //! never calls a provider, model, embedding, vector or network. Search is
 //! read-only; derived index entries are always rebuilt from authoritative
@@ -15,8 +16,9 @@ use synapbench_knowledge::{
     ExclusionReason, IndexEntry, IndexEntryKind, IndexExclusion, InvalidationRecord,
     KnowledgeError, KnowledgeFlagRecord, KnowledgeLayer, KnowledgeOrigin, KnowledgeRecord,
     KnowledgeSource, MAX_KNOWLEDGE_TOKEN_CHARS, ProjectSnapshot, RetentionClass, SearchRequest,
-    SearchResponse, Sensitivity, VerificationStatus, build_project_index, compute_invalidation,
-    detect_knowledge_flags, search_knowledge, validate_knowledge_record,
+    SearchResponse, SemanticScorer, Sensitivity, VerificationStatus, build_project_index,
+    compute_invalidation, detect_knowledge_flags, is_index_reference_token,
+    search_knowledge_with_scorer, validate_knowledge_record, validate_project_snapshot,
 };
 
 use crate::db::Database;
@@ -74,7 +76,14 @@ const INDEX_ENTRY_COLUMNS: [&str; 19] = [
 ];
 const INDEX_STATE_COLUMNS: [&str; 5] =
     ["project_id", "branch", "worktree", "revision", "updated_at"];
-const EXCLUSION_COLUMNS: [&str; 4] = ["project_id", "path", "reason", "updated_at"];
+const EXCLUSION_COLUMNS: [&str; 6] = [
+    "project_id",
+    "branch",
+    "worktree",
+    "path",
+    "reason",
+    "updated_at",
+];
 const DELETION_LOG_COLUMNS: [&str; 6] = [
     "project_id",
     "knowledge_id",
@@ -84,6 +93,7 @@ const DELETION_LOG_COLUMNS: [&str; 6] = [
     "deleted_at",
 ];
 pub const MAX_KNOWLEDGE_LIST: u32 = 64;
+pub const MAX_INDEX_SCOPES: usize = 64;
 const MAX_KNOWLEDGE_ACTOR_CHARS: usize = 128;
 
 fn knowledge_error(error: KnowledgeError) -> StorageError {
@@ -114,7 +124,7 @@ pub(crate) fn has_knowledge_schema(conn: &Connection) -> Result<bool, StorageErr
     } else {
         0
     };
-    if version < 21 {
+    if version < 22 {
         return if present == 0 {
             Ok(false)
         } else {
@@ -238,6 +248,48 @@ pub struct RebuildOutcome {
     pub rebuilt_at: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexScopeState {
+    pub project_id: String,
+    pub branch: String,
+    pub worktree: String,
+    pub revision: String,
+    pub updated_at: i64,
+    pub entry_count: usize,
+    pub file_count: usize,
+    pub symbol_count: usize,
+    pub exclusion_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FreshnessOutcome {
+    pub project_id: String,
+    pub branch: String,
+    pub worktree: String,
+    pub status: &'static str,
+    pub fresh: bool,
+    pub invalidation: Vec<InvalidationRecord>,
+    pub stale_count: usize,
+    pub unchanged_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PruneOutcome {
+    pub project_id: String,
+    pub branch: String,
+    pub worktree: String,
+    pub removed_entries: usize,
+    pub removed_exclusions: usize,
+    pub removed_state: usize,
+}
+
+fn validate_reference_token(label: &'static str, value: &str) -> Result<(), StorageError> {
+    if !is_index_reference_token(value, MAX_KNOWLEDGE_TOKEN_CHARS) {
+        return Err(StorageError::Knowledge(label));
+    }
+    Ok(())
+}
+
 type KnowledgeRow = (
     String,
     String,
@@ -356,20 +408,22 @@ fn decode_record_row(row: KnowledgeRow) -> Result<KnowledgeRecord, StorageError>
     Ok(record)
 }
 
-fn load_index_entries(
+fn load_index_entries_for_scope(
     conn: &Connection,
     project_id: &str,
+    branch: &str,
+    worktree: &str,
 ) -> Result<Vec<IndexEntry>, StorageError> {
     let mut stmt = conn.prepare(
         "SELECT project_id, entry_id, path, language, kind, symbol_kind, symbol_name,
                 signature, line, imports, content, content_sha256, revision, branch,
                 worktree, pending_edit, is_test, citation
          FROM project_index_entries
-         WHERE project_id = ?1
+         WHERE project_id = ?1 AND branch = ?2 AND worktree = ?3
          ORDER BY entry_id ASC",
     )?;
     let rows: Vec<IndexRow> = stmt
-        .query_map(params![project_id], |row| {
+        .query_map(params![project_id, branch, worktree], |row| {
             Ok((
                 row.get(0)?,
                 row.get(1)?,
@@ -393,6 +447,78 @@ fn load_index_entries(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     rows.into_iter().map(decode_index_row).collect()
+}
+
+fn load_index_entries_filtered(
+    conn: &Connection,
+    project_id: &str,
+    branch: Option<&str>,
+    worktree: Option<&str>,
+) -> Result<Vec<IndexEntry>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT project_id, entry_id, path, language, kind, symbol_kind, symbol_name,
+                signature, line, imports, content, content_sha256, revision, branch,
+                worktree, pending_edit, is_test, citation
+         FROM project_index_entries
+         WHERE project_id = ?1
+           AND (?2 IS NULL OR branch = ?2)
+           AND (?3 IS NULL OR worktree = ?3)
+         ORDER BY branch ASC, worktree ASC, entry_id ASC",
+    )?;
+    let rows: Vec<IndexRow> = stmt
+        .query_map(params![project_id, branch, worktree], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
+                row.get(8)?,
+                row.get(9)?,
+                row.get(10)?,
+                row.get(11)?,
+                row.get(12)?,
+                row.get(13)?,
+                row.get(14)?,
+                row.get(15)?,
+                row.get(16)?,
+                row.get(17)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter().map(decode_index_row).collect()
+}
+
+fn active_index_scope(
+    conn: &Connection,
+    project_id: &str,
+) -> Result<Option<(String, String)>, StorageError> {
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT branch, worktree FROM project_index_state
+             WHERE project_id = ?1
+             ORDER BY updated_at DESC, branch ASC, worktree ASC
+             LIMIT 1",
+            params![project_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(row)
+}
+
+fn load_index_entries_active_scope(
+    conn: &Connection,
+    project_id: &str,
+) -> Result<Vec<IndexEntry>, StorageError> {
+    match active_index_scope(conn, project_id)? {
+        Some((branch, worktree)) => {
+            load_index_entries_for_scope(conn, project_id, &branch, &worktree)
+        }
+        None => Ok(Vec::new()),
+    }
 }
 
 fn decode_index_row(row: IndexRow) -> Result<IndexEntry, StorageError> {
@@ -469,12 +595,15 @@ fn insert_index_rows(
     }
     {
         let mut stmt = tx.prepare(
-            "INSERT INTO knowledge_exclusions (project_id, path, reason, updated_at)
-             VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO knowledge_exclusions
+                (project_id, branch, worktree, path, reason, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         )?;
         for exclusion in exclusions {
             stmt.execute(params![
                 snapshot.project_id,
+                snapshot.branch,
+                snapshot.worktree,
                 exclusion.path,
                 exclusion.reason.as_str(),
                 now
@@ -484,9 +613,7 @@ fn insert_index_rows(
     tx.execute(
         "INSERT INTO project_index_state (project_id, branch, worktree, revision, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(project_id) DO UPDATE SET
-            branch = excluded.branch,
-            worktree = excluded.worktree,
+         ON CONFLICT(project_id, branch, worktree) DO UPDATE SET
             revision = excluded.revision,
             updated_at = excluded.updated_at",
         params![
@@ -575,10 +702,19 @@ fn load_all_records(
     rows.into_iter().map(decode_record_row).collect()
 }
 
-fn count_records(conn: &Connection, project_id: &str) -> Result<usize, StorageError> {
+fn count_scope_rows(
+    conn: &Connection,
+    table: &str,
+    project_id: &str,
+    branch: &str,
+    worktree: &str,
+) -> Result<usize, StorageError> {
     let count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM knowledge_records WHERE project_id = ?1",
-        params![project_id],
+        &format!(
+            "SELECT COUNT(*) FROM {table}
+             WHERE project_id = ?1 AND branch = ?2 AND worktree = ?3"
+        ),
+        params![project_id, branch, worktree],
         |row| row.get(0),
     )?;
     usize::try_from(count).map_err(|_| StorageError::Knowledge("knowledge_stored"))
@@ -905,15 +1041,22 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let previous = load_index_entries(&tx, &snapshot.project_id)?;
+        let previous = load_index_entries_for_scope(
+            &tx,
+            &snapshot.project_id,
+            &snapshot.branch,
+            &snapshot.worktree,
+        )?;
         let invalidation = compute_invalidation(&previous, snapshot).map_err(knowledge_error)?;
         tx.execute(
-            "DELETE FROM project_index_entries WHERE project_id = ?1",
-            params![snapshot.project_id],
+            "DELETE FROM project_index_entries
+             WHERE project_id = ?1 AND branch = ?2 AND worktree = ?3",
+            params![snapshot.project_id, snapshot.branch, snapshot.worktree],
         )?;
         tx.execute(
-            "DELETE FROM knowledge_exclusions WHERE project_id = ?1",
-            params![snapshot.project_id],
+            "DELETE FROM knowledge_exclusions
+             WHERE project_id = ?1 AND branch = ?2 AND worktree = ?3",
+            params![snapshot.project_id, snapshot.branch, snapshot.worktree],
         )?;
         insert_index_rows(&tx, &build.entries, &build.exclusions, snapshot, now)?;
         tx.commit()?;
@@ -959,17 +1102,19 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let before = count_records(&tx, &snapshot.project_id)?;
+        let before = load_all_records(&tx, &snapshot.project_id)?;
         tx.execute(
-            "DELETE FROM project_index_entries WHERE project_id = ?1",
-            params![snapshot.project_id],
+            "DELETE FROM project_index_entries
+             WHERE project_id = ?1 AND branch = ?2 AND worktree = ?3",
+            params![snapshot.project_id, snapshot.branch, snapshot.worktree],
         )?;
         tx.execute(
-            "DELETE FROM knowledge_exclusions WHERE project_id = ?1",
-            params![snapshot.project_id],
+            "DELETE FROM knowledge_exclusions
+             WHERE project_id = ?1 AND branch = ?2 AND worktree = ?3",
+            params![snapshot.project_id, snapshot.branch, snapshot.worktree],
         )?;
         insert_index_rows(&tx, &build.entries, &build.exclusions, snapshot, now)?;
-        let after = count_records(&tx, &snapshot.project_id)?;
+        let after = load_all_records(&tx, &snapshot.project_id)?;
         if before != after {
             return Err(StorageError::Knowledge("knowledge_rebuild_integrity"));
         }
@@ -989,8 +1134,176 @@ impl Database {
             file_count,
             symbol_count,
             exclusion_count: build.exclusions.len(),
-            knowledge_records_preserved: after,
+            knowledge_records_preserved: after.len(),
             rebuilt_at: now,
+        })
+    }
+
+    /// Lists bounded deterministic index scopes for one project ordered by
+    /// branch then worktree, with entry, file, symbol and exclusion counts.
+    pub fn list_index_scopes(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<IndexScopeState>, StorageError> {
+        require_knowledge_schema(&self.conn)?;
+        validate_identity_token("knowledge_identity", project_id, MAX_KNOWLEDGE_TOKEN_CHARS)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT project_id, branch, worktree, revision, updated_at
+             FROM project_index_state
+             WHERE project_id = ?1
+             ORDER BY branch ASC, worktree ASC
+             LIMIT ?2",
+        )?;
+        let rows: Vec<(String, String, String, String, i64)> = stmt
+            .query_map(params![project_id, MAX_INDEX_SCOPES as i64], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut scopes = Vec::with_capacity(rows.len());
+        for (id, branch, worktree, revision, updated_at) in rows {
+            let entry_count =
+                count_scope_rows(&self.conn, "project_index_entries", &id, &branch, &worktree)?;
+            let mut stmt = self.conn.prepare(
+                "SELECT
+                     COALESCE(SUM(CASE WHEN kind = 'file' THEN 1 ELSE 0 END), 0),
+                     COALESCE(SUM(CASE WHEN kind = 'symbol' THEN 1 ELSE 0 END), 0)
+                 FROM project_index_entries
+                 WHERE project_id = ?1 AND branch = ?2 AND worktree = ?3",
+            )?;
+            let (file_count, symbol_count): (i64, i64) = stmt
+                .query_row(params![id, branch, worktree], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?;
+            let exclusion_count =
+                count_scope_rows(&self.conn, "knowledge_exclusions", &id, &branch, &worktree)?;
+            scopes.push(IndexScopeState {
+                project_id: id,
+                branch,
+                worktree,
+                revision,
+                updated_at,
+                entry_count,
+                file_count: usize::try_from(file_count)
+                    .map_err(|_| StorageError::Knowledge("knowledge_stored"))?,
+                symbol_count: usize::try_from(symbol_count)
+                    .map_err(|_| StorageError::Knowledge("knowledge_stored"))?,
+                exclusion_count,
+            });
+        }
+        Ok(scopes)
+    }
+
+    /// Read-only on-demand freshness check of one snapshot's scope against the
+    /// stored index. Returns `fresh`, `stale` with invalidation records, or
+    /// `index_missing` for an unindexed scope without writing anything.
+    pub fn index_freshness(
+        &self,
+        snapshot: &ProjectSnapshot,
+    ) -> Result<FreshnessOutcome, StorageError> {
+        require_knowledge_schema(&self.conn)?;
+        validate_identity_token(
+            "knowledge_identity",
+            &snapshot.project_id,
+            MAX_KNOWLEDGE_TOKEN_CHARS,
+        )?;
+        validate_project_snapshot(snapshot).map_err(knowledge_error)?;
+        let exists: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM project_index_state
+                 WHERE project_id = ?1 AND branch = ?2 AND worktree = ?3",
+                params![snapshot.project_id, snapshot.branch, snapshot.worktree],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(FreshnessOutcome {
+                project_id: snapshot.project_id.clone(),
+                branch: snapshot.branch.clone(),
+                worktree: snapshot.worktree.clone(),
+                status: "index_missing",
+                fresh: false,
+                invalidation: Vec::new(),
+                stale_count: 0,
+                unchanged_count: 0,
+            });
+        }
+        let previous = load_index_entries_for_scope(
+            &self.conn,
+            &snapshot.project_id,
+            &snapshot.branch,
+            &snapshot.worktree,
+        )?;
+        let set = compute_invalidation(&previous, snapshot).map_err(knowledge_error)?;
+        let fresh = set.records.is_empty();
+        Ok(FreshnessOutcome {
+            project_id: snapshot.project_id.clone(),
+            branch: snapshot.branch.clone(),
+            worktree: snapshot.worktree.clone(),
+            status: if fresh { "fresh" } else { "stale" },
+            fresh,
+            stale_count: set.records.len(),
+            invalidation: set.records,
+            unchanged_count: set.unchanged_count,
+        })
+    }
+
+    /// Removes one scope's derived index entries, exclusions and state in one
+    /// immediate transaction. Knowledge records and other scopes stay
+    /// untouched; an absent scope fails with `knowledge_scope_not_found`.
+    pub fn prune_index_scope(
+        &mut self,
+        project_id: &str,
+        branch: &str,
+        worktree: &str,
+    ) -> Result<PruneOutcome, StorageError> {
+        require_knowledge_schema(&self.conn)?;
+        validate_identity_token("knowledge_identity", project_id, MAX_KNOWLEDGE_TOKEN_CHARS)?;
+        validate_reference_token("knowledge_identity", branch)?;
+        validate_reference_token("knowledge_identity", worktree)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM project_index_state
+                 WHERE project_id = ?1 AND branch = ?2 AND worktree = ?3",
+                params![project_id, branch, worktree],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(StorageError::Knowledge("knowledge_scope_not_found"));
+        }
+        let removed_entries = tx.execute(
+            "DELETE FROM project_index_entries
+             WHERE project_id = ?1 AND branch = ?2 AND worktree = ?3",
+            params![project_id, branch, worktree],
+        )?;
+        let removed_exclusions = tx.execute(
+            "DELETE FROM knowledge_exclusions
+             WHERE project_id = ?1 AND branch = ?2 AND worktree = ?3",
+            params![project_id, branch, worktree],
+        )?;
+        let removed_state = tx.execute(
+            "DELETE FROM project_index_state
+             WHERE project_id = ?1 AND branch = ?2 AND worktree = ?3",
+            params![project_id, branch, worktree],
+        )?;
+        tx.commit()?;
+        Ok(PruneOutcome {
+            project_id: project_id.to_string(),
+            branch: branch.to_string(),
+            worktree: worktree.to_string(),
+            removed_entries,
+            removed_exclusions,
+            removed_state,
         })
     }
 
@@ -1003,19 +1316,44 @@ impl Database {
         request: &SearchRequest,
         changed_paths: &[String],
     ) -> Result<SearchResponse, StorageError> {
+        self.search_project_knowledge_with_scorer(request, changed_paths, None)
+    }
+
+    /// Same scope-before-search retrieval with an optional injected
+    /// deterministic semantic scorer. When neither branch nor worktree is
+    /// requested, only the most recently indexed scope is searched (ties
+    /// broken by branch then worktree ascending).
+    pub fn search_project_knowledge_with_scorer(
+        &self,
+        request: &SearchRequest,
+        changed_paths: &[String],
+        semantic_scorer: Option<&dyn SemanticScorer>,
+    ) -> Result<SearchResponse, StorageError> {
         require_knowledge_schema(&self.conn)?;
         validate_identity_token(
             "knowledge_identity",
             &request.scope.project_id,
             MAX_KNOWLEDGE_TOKEN_CHARS,
         )?;
-        let entries = load_index_entries(&self.conn, &request.scope.project_id)?;
+        let branch = request.metadata.branch.as_deref();
+        let worktree = request.metadata.worktree.as_deref();
+        for value in [branch, worktree].into_iter().flatten() {
+            if !is_index_reference_token(value, MAX_KNOWLEDGE_TOKEN_CHARS) {
+                return Err(StorageError::Knowledge("knowledge_input"));
+            }
+        }
+        let entries = if branch.is_some() || worktree.is_some() {
+            load_index_entries_filtered(&self.conn, &request.scope.project_id, branch, worktree)?
+        } else {
+            load_index_entries_active_scope(&self.conn, &request.scope.project_id)?
+        };
         let mut records = load_all_records(&self.conn, &request.scope.project_id)?;
         if request.include_global_memory {
             let mut global = load_all_records(&self.conn, "global")?;
             records.append(&mut global);
         }
-        search_knowledge(&entries, &records, request, changed_paths).map_err(knowledge_error)
+        search_knowledge_with_scorer(&entries, &records, request, changed_paths, semantic_scorer)
+            .map_err(knowledge_error)
     }
 
     /// Deterministic provenance/staleness/duplicate/conflict/broken-reference
@@ -1027,7 +1365,7 @@ impl Database {
         require_knowledge_schema(&self.conn)?;
         validate_identity_token("knowledge_identity", project_id, MAX_KNOWLEDGE_TOKEN_CHARS)?;
         let records = load_all_records(&self.conn, project_id)?;
-        let entries = load_index_entries(&self.conn, project_id)?;
+        let entries = load_index_entries_active_scope(&self.conn, project_id)?;
         let indexed_paths: Vec<String> = entries
             .into_iter()
             .filter(|entry| entry.kind == IndexEntryKind::File)
@@ -1042,13 +1380,18 @@ impl Database {
     ) -> Result<Vec<IndexExclusion>, StorageError> {
         require_knowledge_schema(&self.conn)?;
         validate_identity_token("knowledge_identity", project_id, MAX_KNOWLEDGE_TOKEN_CHARS)?;
+        let Some((branch, worktree)) = active_index_scope(&self.conn, project_id)? else {
+            return Ok(Vec::new());
+        };
         let mut stmt = self.conn.prepare(
             "SELECT path, reason FROM knowledge_exclusions
-             WHERE project_id = ?1
+             WHERE project_id = ?1 AND branch = ?2 AND worktree = ?3
              ORDER BY path ASC",
         )?;
         let rows: Vec<(String, String)> = stmt
-            .query_map(params![project_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .query_map(params![project_id, branch, worktree], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         rows.into_iter()
             .map(|(path, reason)| {

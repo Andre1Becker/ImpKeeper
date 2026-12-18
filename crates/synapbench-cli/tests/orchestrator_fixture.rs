@@ -1947,3 +1947,46 @@ fn knowledge_index_fixture_proves_isolation_invalidation_and_redaction() {
     }
     assert!(out["flag_count"].as_u64().is_some_and(|count| count >= 5));
 }
+
+#[test]
+fn knowledge_branches_fixture_proves_scopes_rebuild_and_semantic_boundary() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "knowledge-branches"])
+        .output()
+        .expect("run knowledge-branches fixture");
+    let canary = b"fixture-knowledge-canary-wp08";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["knowledge_contract_version"],
+        synapbench_core::KNOWLEDGE_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(out["scope_count"], 2);
+    for key in [
+        "scopes_ok",
+        "freshness_ok",
+        "search_scope_ok",
+        "semantic_ok",
+        "rebuild_ok",
+        "prune_ok",
+        "isolation_ok",
+        "contradiction_ok",
+        "read_only_ok",
+        "canary_absent",
+    ] {
+        assert_eq!(out[key], true, "{key}");
+    }
+    assert!(out["flag_count"].as_u64().is_some_and(|count| count >= 2));
+}

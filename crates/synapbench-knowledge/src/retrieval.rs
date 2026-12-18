@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::KnowledgeError;
 use crate::index::{
     IndexEntry, IndexEntryKind, MAX_INDEX_FILE_BYTES, extract_diagnostics,
-    validate_project_snapshot,
+    is_index_reference_token, validate_project_snapshot,
 };
 use crate::model::{
     KnowledgeLayer, KnowledgeRecord, MAX_KNOWLEDGE_TOKEN_CHARS, Sensitivity, is_knowledge_token,
@@ -27,7 +27,37 @@ pub const MIN_SEARCH_TOKEN_BUDGET: u32 = 64;
 pub const MAX_SEARCH_EXCERPT_CHARS: usize = 200;
 pub const MAX_SEARCH_RECENT_PATHS: usize = 512;
 pub const SEARCH_LABEL: &str = "fixture_estimate";
-pub const SEARCH_SEMANTIC_LABEL: &str = "fixture_local";
+pub const SEARCH_SEMANTIC_LABEL: &str = "fixture_semantic_scorer";
+
+/// Injected deterministic semantic scorer boundary (Round 19 Q259). The
+/// semantic retrieval kind is exercised only through an injected scorer; no
+/// model, embedding file, download or network request is used.
+pub trait SemanticScorer {
+    /// Returns a bounded relevance score (0..=100) for the query and candidate
+    /// text, or `None` when the candidate is not semantically relevant.
+    fn score(&self, query: &str, candidate: &str) -> Option<u32>;
+}
+
+/// Deterministic fixture scorer: counts normalized query-term occurrences in
+/// the candidate text and scores 5 per match, capped at 100.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FixtureSemanticScorer;
+
+impl SemanticScorer for FixtureSemanticScorer {
+    fn score(&self, query: &str, candidate: &str) -> Option<u32> {
+        let terms = query_terms(query);
+        let lower = candidate.to_lowercase();
+        let matches = terms
+            .iter()
+            .map(|term| count_occurrences(&lower, term))
+            .fold(0u32, |total, value| total.saturating_add(value));
+        if matches == 0 {
+            None
+        } else {
+            Some(matches.saturating_mul(5).min(100))
+        }
+    }
+}
 
 pub const RETRIEVAL_KIND_ORDER: [RetrievalKind; 9] = [
     RetrievalKind::Exact,
@@ -86,6 +116,8 @@ pub struct SearchScope {
 pub struct MetadataFilter {
     pub language: Option<String>,
     pub path_prefix: Option<String>,
+    pub branch: Option<String>,
+    pub worktree: Option<String>,
     pub tests_only: bool,
     pub changed_only: bool,
     pub pending_edit_only: bool,
@@ -282,6 +314,13 @@ fn validate_request(
     {
         return Err(input_error());
     }
+    for optional in [&request.metadata.branch, &request.metadata.worktree] {
+        if let Some(value) = optional
+            && !is_index_reference_token(value, MAX_KNOWLEDGE_TOKEN_CHARS)
+        {
+            return Err(input_error());
+        }
+    }
     if request.recent_change_paths.len() + changed_paths.len() > MAX_SEARCH_RECENT_PATHS
         || changed_paths.iter().any(|path| !validate_source_path(path))
     {
@@ -311,6 +350,16 @@ fn metadata_allows(
     {
         return false;
     }
+    if let Some(branch) = &filter.branch
+        && &entry.branch != branch
+    {
+        return false;
+    }
+    if let Some(worktree) = &filter.worktree
+        && &entry.worktree != worktree
+    {
+        return false;
+    }
     if let Some(prefix) = &filter.path_prefix {
         let trimmed = prefix.trim_end_matches('/');
         if entry.path != trimmed && !entry.path.starts_with(&format!("{trimmed}/")) {
@@ -331,6 +380,7 @@ fn metadata_allows(
 
 struct EntryCandidate {
     entry_id: String,
+    knowledge_id: Option<String>,
     project_id: String,
     kind: RetrievalKind,
     matched_kinds: Vec<RetrievalKind>,
@@ -354,6 +404,7 @@ fn score_entry(
     request: &SearchRequest,
     terms: &[String],
     recent: &BTreeSet<&str>,
+    semantic_scorer: Option<&dyn SemanticScorer>,
 ) -> Option<EntryCandidate> {
     let query = request.query.trim().to_lowercase();
     let content_lower = entry.content.to_lowercase();
@@ -384,7 +435,28 @@ fn score_entry(
                     }
                 }
             }
-            RetrievalKind::FullText | RetrievalKind::Semantic | RetrievalKind::RecentChange => {
+            RetrievalKind::Semantic => {
+                let Some(scorer) = semantic_scorer else {
+                    continue;
+                };
+                let score = scorer
+                    .score(request.query.as_str(), &entry.content)
+                    .or_else(|| scorer.score(request.query.as_str(), &entry.path))
+                    .map(|value| value.min(100))
+                    .unwrap_or(0);
+                if score == 0 {
+                    continue;
+                }
+                matched.push(*kind);
+                evaluate(i32::try_from(score).unwrap_or(100));
+                if best_excerpt.is_empty() {
+                    best_excerpt = truncate_chars(
+                        &entry.signature.clone().unwrap_or(entry.content.clone()),
+                        MAX_SEARCH_EXCERPT_CHARS,
+                    );
+                }
+            }
+            RetrievalKind::FullText | RetrievalKind::RecentChange => {
                 let mut matches = 0u32;
                 let mut first_line: Option<(u32, String)> = None;
                 for term in terms {
@@ -409,7 +481,6 @@ fn score_entry(
                 matched.push(*kind);
                 let score = match kind {
                     RetrievalKind::FullText => i32::try_from(matches.min(10)).unwrap_or(10) * 10,
-                    RetrievalKind::Semantic => 35,
                     _ => 50,
                 };
                 evaluate(score);
@@ -479,6 +550,7 @@ fn score_entry(
     matched.sort();
     Some(EntryCandidate {
         entry_id: entry.entry_id.clone(),
+        knowledge_id: None,
         project_id: entry.project_id.clone(),
         kind,
         matched_kinds: matched,
@@ -545,6 +617,7 @@ fn score_record(
         .unwrap_or_else(|| truncate_chars(&record.title, MAX_SEARCH_EXCERPT_CHARS));
     Some(EntryCandidate {
         entry_id: String::new(),
+        knowledge_id: Some(record.knowledge_id.clone()),
         project_id: record.project_id.clone(),
         kind: wanted_kind,
         matched_kinds: vec![wanted_kind],
@@ -567,13 +640,26 @@ fn score_record(
 /// Runs scope-before-search retrieval. Project scope is validated before any
 /// entry or record is scored; entries and records belonging to another project
 /// are quarantined and can never appear in the response. Semantic retrieval is
-/// skipped with `semantic_disabled` unless explicitly enabled, and even when
-/// enabled it stays local and deterministic with zero external requests.
+/// skipped with `semantic_disabled` when disabled and with
+/// `semantic_scorer_missing` when enabled without an injected scorer; an
+/// injected deterministic scorer stays local with zero external requests.
 pub fn search_knowledge(
     entries: &[IndexEntry],
     records: &[KnowledgeRecord],
     request: &SearchRequest,
     changed_paths: &[String],
+) -> Result<SearchResponse, KnowledgeError> {
+    search_knowledge_with_scorer(entries, records, request, changed_paths, None)
+}
+
+/// Same scope-before-search retrieval with an optional injected deterministic
+/// semantic scorer. No model, embedding, vector or network boundary exists.
+pub fn search_knowledge_with_scorer(
+    entries: &[IndexEntry],
+    records: &[KnowledgeRecord],
+    request: &SearchRequest,
+    changed_paths: &[String],
+    semantic_scorer: Option<&dyn SemanticScorer>,
 ) -> Result<SearchResponse, KnowledgeError> {
     validate_request(request, changed_paths)?;
     let terms = query_terms(&request.query);
@@ -587,15 +673,24 @@ pub fn search_knowledge(
         .iter()
         .copied()
         .filter(|kind| {
-            if *kind == RetrievalKind::Semantic && !request.semantic_enabled {
+            if *kind != RetrievalKind::Semantic {
+                return true;
+            }
+            if !request.semantic_enabled {
                 skipped_modes.push(SkippedMode {
                     kind: RetrievalKind::Semantic,
                     reason: "semantic_disabled",
                 });
-                false
-            } else {
-                true
+                return false;
             }
+            if semantic_scorer.is_none() {
+                skipped_modes.push(SkippedMode {
+                    kind: RetrievalKind::Semantic,
+                    reason: "semantic_scorer_missing",
+                });
+                return false;
+            }
+            true
         })
         .collect();
     kinds.sort_by_key(|kind| {
@@ -622,7 +717,9 @@ pub fn search_knowledge(
         if !metadata_allows(entry, &request.metadata, &request.scope, &recent) {
             continue;
         }
-        if let Some(candidate) = score_entry(entry, &effective_request, &terms, &recent) {
+        if let Some(candidate) =
+            score_entry(entry, &effective_request, &terms, &recent, semantic_scorer)
+        {
             candidates.push(candidate);
         }
     }
@@ -656,14 +753,25 @@ pub fn search_knowledge(
     }
     let candidate_count = candidates.len();
     let dedup_key = |candidate: &EntryCandidate| -> String {
-        if let Some(knowledge_id) = candidate
-            .citation
-            .strip_prefix("knowledge:")
-            .map(str::to_string)
-        {
-            format!("{}:knowledge:{knowledge_id}", candidate.project_id)
+        if let Some(knowledge_id) = &candidate.knowledge_id {
+            format!(
+                "K{}:{}|{}:{}",
+                candidate.project_id.len(),
+                candidate.project_id,
+                knowledge_id.len(),
+                knowledge_id
+            )
         } else {
-            format!("{}:{}", candidate.project_id, candidate.entry_id)
+            format!(
+                "E{}:{}|{}:{}|{}:{}|{}",
+                candidate.project_id.len(),
+                candidate.project_id,
+                candidate.branch.len(),
+                candidate.branch,
+                candidate.worktree.len(),
+                candidate.worktree,
+                candidate.entry_id
+            )
         }
     };
     candidates.sort_by(|a, b| {
@@ -716,10 +824,7 @@ pub fn search_knowledge(
             } else {
                 Some(candidate.entry_id)
             },
-            knowledge_id: candidate
-                .citation
-                .strip_prefix("knowledge:")
-                .map(str::to_string),
+            knowledge_id: candidate.knowledge_id,
             kind: candidate.kind,
             matched_kinds: candidate.matched_kinds,
             path: candidate.path,
@@ -766,10 +871,12 @@ pub fn search_knowledge(
         token_budget: request.token_budget,
         external_requests_issued: 0,
         semantic_enabled: request.semantic_enabled,
-        semantic_label: if request.semantic_enabled {
+        semantic_label: if !request.semantic_enabled {
+            "disabled"
+        } else if semantic_scorer.is_some() {
             SEARCH_SEMANTIC_LABEL
         } else {
-            "disabled"
+            "semantic_unavailable"
         },
         label: SEARCH_LABEL,
     })

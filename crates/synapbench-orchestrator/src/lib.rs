@@ -62,9 +62,10 @@ pub use synapbench_core::{
     QUOTA_FAILOVER_CONTRACT_VERSION, SESSION_HANDOVER_CONTRACT_VERSION,
 };
 pub use synapbench_knowledge::{
-    IndexBuild, IndexEntry, IndexEntryKind, InvalidationRecord, KnowledgeError, KnowledgeFlag,
-    KnowledgeFlagRecord, KnowledgeLayer, KnowledgeOrigin, KnowledgeRecord, KnowledgeSource,
-    ProjectSnapshot, SearchRequest, SearchResponse, SearchScope,
+    FixtureSemanticScorer, IndexBuild, IndexEntry, IndexEntryKind, InvalidationRecord,
+    KnowledgeError, KnowledgeFlag, KnowledgeFlagRecord, KnowledgeLayer, KnowledgeOrigin,
+    KnowledgeRecord, KnowledgeSource, ProjectSnapshot, SearchRequest, SearchResponse, SearchScope,
+    SemanticScorer,
 };
 pub use synapbench_storage::{
     ActiveHealthConfig, ActiveHealthConfigDraft, ActiveHealthProbe, AttemptMode, BreakerState,
@@ -107,8 +108,8 @@ pub use synapbench_storage::{
     rotation_reason_allowed,
 };
 pub use synapbench_storage::{
-    IndexSnapshotOutcome, KNOWLEDGE_SCHEMA_REASON, KnowledgeDeletion, KnowledgeRecordDraft,
-    RebuildOutcome,
+    FreshnessOutcome, IndexScopeState, IndexSnapshotOutcome, KNOWLEDGE_SCHEMA_REASON,
+    KnowledgeDeletion, KnowledgeRecordDraft, MAX_INDEX_SCOPES, PruneOutcome, RebuildOutcome,
 };
 
 pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;

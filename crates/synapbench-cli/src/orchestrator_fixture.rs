@@ -41,10 +41,11 @@ use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::redaction::Redactor;
 use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use synapbench_knowledge::{
-    InvalidationReason, KnowledgeFlag, KnowledgeLayer, KnowledgeOrigin, KnowledgeSource,
-    MetadataFilter, PreferenceAction, PreferenceSignal, ProjectFile, RetentionClass, RetrievalKind,
-    SearchRequest, SearchScope, Sensitivity, VerificationStatus, detect_preference,
-    evaluate_global_promotion, parse_project_snapshot, preference_target,
+    FixtureSemanticScorer, InvalidationReason, KnowledgeFlag, KnowledgeLayer, KnowledgeOrigin,
+    KnowledgeSource, MetadataFilter, PreferenceAction, PreferenceSignal, ProjectFile,
+    RetentionClass, RetrievalKind, SearchRequest, SearchResponse, SearchScope, Sensitivity,
+    VerificationStatus, detect_preference, evaluate_global_promotion, parse_project_snapshot,
+    preference_target,
 };
 use synapbench_orchestrator::conflicts::{
     ConflictPromotionAuthority, ConflictPromotionRequest, conflict_promotion_approval_scope,
@@ -130,6 +131,7 @@ pub enum Scenario {
     ContextCacheInspector,
     ContextBenchmark,
     KnowledgeIndex,
+    KnowledgeBranches,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -317,6 +319,7 @@ pub fn run(
         Scenario::ContextCacheInspector => context_cache_inspector(),
         Scenario::ContextBenchmark => context_benchmark(),
         Scenario::KnowledgeIndex => knowledge_index(),
+        Scenario::KnowledgeBranches => knowledge_branches(),
     }
 }
 
@@ -11012,7 +11015,8 @@ fn knowledge_index() -> Result<Value, Box<dyn std::error::Error>> {
     let task_before = orch.database().get_task(ALPHA, TASK)?;
     let alpha = parse_project_snapshot(ALPHA_SOURCE)?;
     let beta = parse_project_snapshot(BETA_SOURCE)?;
-    let next = parse_project_snapshot(ALPHA_NEXT_SOURCE)?;
+    let mut next = parse_project_snapshot(ALPHA_NEXT_SOURCE)?;
+    next.branch = "main".to_string();
 
     let outcome = orch.index_project_snapshot(&alpha, &clock, &redactor)?;
     let exclusions = orch.database().list_knowledge_exclusions(ALPHA)?;
@@ -11393,7 +11397,6 @@ fn knowledge_index() -> Result<Value, Box<dyn std::error::Error>> {
         && reason(InvalidationReason::RevisionChanged)
         && reason(InvalidationReason::LanguageChanged)
         && reason(InvalidationReason::PendingEdit)
-        && reason(InvalidationReason::BranchChanged)
         && reason(InvalidationReason::Created)
         && reason(InvalidationReason::Deleted)
         && reason(InvalidationReason::Renamed)
@@ -11463,14 +11466,21 @@ fn knowledge_index() -> Result<Value, Box<dyn std::error::Error>> {
     );
     let disabled = orch.search_project_knowledge(&semantic_request, &[])?;
     semantic_request.semantic_enabled = true;
-    let enabled = orch.search_project_knowledge(&semantic_request, &[])?;
+    let missing_scorer = orch.search_project_knowledge(&semantic_request, &[])?;
+    let scorer = FixtureSemanticScorer;
+    let enabled =
+        orch.search_project_knowledge_with_scorer(&semantic_request, &[], Some(&scorer))?;
     let semantic_ok = disabled
         .skipped_modes
         .iter()
         .any(|mode| mode.kind == RetrievalKind::Semantic && mode.reason == "semantic_disabled")
         && disabled.semantic_label == "disabled"
+        && missing_scorer.skipped_modes.iter().any(|mode| {
+            mode.kind == RetrievalKind::Semantic && mode.reason == "semantic_scorer_missing"
+        })
+        && missing_scorer.semantic_label == "semantic_unavailable"
         && enabled.skipped_modes.is_empty()
-        && enabled.semantic_label == "fixture_local"
+        && enabled.semantic_label == "fixture_semantic_scorer"
         && enabled.external_requests_issued == 0
         && enabled
             .hits
@@ -11522,6 +11532,270 @@ fn knowledge_index() -> Result<Value, Box<dyn std::error::Error>> {
         ("deletion_ok", deletion_ok),
         ("semantic_ok", semantic_ok),
         ("local_only_ok", local_only_ok),
+        ("read_only_ok", read_only_ok),
+        ("canary_absent", canary_absent),
+    ] {
+        out.insert(key.into(), json!(value));
+    }
+    Ok(Value::Object(out))
+}
+
+fn knowledge_branches() -> Result<Value, Box<dyn std::error::Error>> {
+    const ALPHA: &str = "project-alpha";
+    const BETA: &str = "project-beta";
+    const CANARY: &str = "fixture-knowledge-canary-wp08";
+    const ALPHA_SOURCE: &str = include_str!("../../../fixtures/knowledge/project_alpha.json");
+    const ALPHA_NEXT_SOURCE: &str =
+        include_str!("../../../fixtures/knowledge/project_alpha_next.json");
+    const ALPHA_WORKTREE_SOURCE: &str =
+        include_str!("../../../fixtures/knowledge/project_alpha_worktree.json");
+    const BETA_SOURCE: &str = include_str!("../../../fixtures/knowledge/project_beta.json");
+
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("knowledge-branches.sqlite");
+    let clock = FixedClock::new(NOW);
+    let empty = Redactor::empty();
+    let redactor = Redactor::new([CANARY])?;
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+    orch.database_mut()
+        .create_task(ALPHA, "branch-task", &clock, &empty)?;
+    let task_before = orch.database().get_task(ALPHA, "branch-task")?;
+    let alpha = parse_project_snapshot(ALPHA_SOURCE)?;
+    let next = parse_project_snapshot(ALPHA_NEXT_SOURCE)?;
+    let worktree = parse_project_snapshot(ALPHA_WORKTREE_SOURCE)?;
+    let beta = parse_project_snapshot(BETA_SOURCE)?;
+    let scorer = FixtureSemanticScorer;
+
+    let mut rule_draft = knowledge_draft(
+        ALPHA,
+        "branch-rule",
+        KnowledgeLayer::ProjectKnowledge,
+        "project:project-alpha",
+        "Rule: branch scopes",
+        "User-authored branch rule stays preserved",
+    );
+    rule_draft.sources = vec![];
+    let saved_rule = orch.save_knowledge_record(&rule_draft, &clock, &redactor)?;
+    let mut contradicted = knowledge_draft(
+        ALPHA,
+        "contradiction-1",
+        KnowledgeLayer::ProjectKnowledge,
+        "project:project-alpha",
+        "Flag: contradiction",
+        "contradicted fact content",
+    );
+    contradicted.verification = VerificationStatus::Contradicted;
+    contradicted.sources = vec![];
+    orch.save_knowledge_record(&contradicted, &clock, &redactor)?;
+    let flags_open = orch.knowledge_flags(ALPHA)?;
+    let contradicted_flagged = flags_open.iter().any(|flag| {
+        flag.knowledge_id == "contradiction-1"
+            && flag.flag == KnowledgeFlag::UnresolvedContradiction
+            && flag.detail == "verification_contradicted"
+    });
+    contradicted.verification = VerificationStatus::Verified;
+    contradicted.authorized_change = true;
+    orch.save_knowledge_record(&contradicted, &clock, &redactor)?;
+    let flags_resolved = orch.knowledge_flags(ALPHA)?;
+    let contradiction_resolved = flags_resolved.iter().all(|flag| {
+        !(flag.knowledge_id == "contradiction-1"
+            && flag.flag == KnowledgeFlag::UnresolvedContradiction)
+    });
+    let contradiction_ok =
+        saved_rule.user_authored && contradicted_flagged && contradiction_resolved;
+
+    let alpha_outcome = orch.index_project_snapshot(&alpha, &clock, &redactor)?;
+    clock.advance(1);
+    let next_outcome = orch.index_project_snapshot(&next, &clock, &redactor)?;
+    clock.advance(1);
+    let worktree_outcome = orch.index_project_snapshot(&worktree, &clock, &redactor)?;
+    let scopes = orch.list_index_scopes(ALPHA)?;
+    let scopes_ok = scopes.len() == 3
+        && scopes[0].branch == "feature/index"
+        && scopes[0].worktree == "main"
+        && scopes[1].branch == "feature/index"
+        && scopes[1].worktree == "wt-feature"
+        && scopes[2].branch == "main"
+        && scopes[2].worktree == "main"
+        && scopes[0].entry_count == next_outcome.entry_count
+        && scopes[1].entry_count == worktree_outcome.entry_count
+        && scopes[2].entry_count == alpha_outcome.entry_count
+        && scopes[2].file_count == 10
+        && scopes[2].exclusion_count == 6
+        && scopes[1].exclusion_count == 2
+        && scopes[0].revision == "rev-alpha-2"
+        && scopes[1].revision == "rev-alpha-wt1"
+        && scopes[2].revision == "rev-alpha-1";
+
+    let fresh_scope = orch.index_freshness(&alpha)?;
+    let mut stale_snapshot = alpha.clone();
+    stale_snapshot.files[0]
+        .content
+        .push_str("\n// freshness change\n");
+    let stale_scope = orch.index_freshness(&stale_snapshot)?;
+    let mut missing_scope_snapshot = alpha.clone();
+    missing_scope_snapshot.branch = "unindexed".to_string();
+    let missing_scope = orch.index_freshness(&missing_scope_snapshot)?;
+    let scopes_after_freshness = orch.list_index_scopes(ALPHA)?;
+    let freshness_ok = fresh_scope.status == "fresh"
+        && fresh_scope.fresh
+        && fresh_scope.stale_count == 0
+        && stale_scope.status == "stale"
+        && !stale_scope.fresh
+        && stale_scope.stale_count >= 1
+        && stale_scope.invalidation.iter().any(|record| {
+            record.path == "src/lib.rs" && record.reason == InvalidationReason::HashChanged
+        })
+        && missing_scope.status == "index_missing"
+        && !missing_scope.fresh
+        && scopes_after_freshness == scopes;
+
+    let default_search = orch.search_project_knowledge(
+        &knowledge_search_request(ALPHA, "worktree-only-marker", vec![RetrievalKind::FullText]),
+        &[],
+    )?;
+    let active_ok = default_search.hits.iter().any(|hit| {
+        hit.path.as_deref() == Some("docs/report.md")
+            && hit.worktree.as_deref() == Some("wt-feature")
+    });
+    let default_scope_search = orch.search_project_knowledge(
+        &knowledge_search_request(ALPHA, "report", vec![RetrievalKind::FullText]),
+        &[],
+    )?;
+    let active_isolated = !default_scope_search.hits.is_empty()
+        && default_scope_search.hits.iter().all(|hit| {
+            hit.branch.as_deref() == Some("feature/index")
+                && hit.worktree.as_deref() == Some("wt-feature")
+                && hit.path.as_deref() != Some("src/lib.rs")
+        });
+    let mut main_request = knowledge_search_request(
+        ALPHA,
+        "resolve_report",
+        vec![RetrievalKind::FullText, RetrievalKind::Symbol],
+    );
+    main_request.metadata.branch = Some("main".to_string());
+    main_request.metadata.worktree = Some("main".to_string());
+    let main_search = orch.search_project_knowledge(&main_request, &[])?;
+    let main_ok = main_search.hits.iter().any(|hit| {
+        hit.path.as_deref() == Some("src/lib.rs") && hit.branch.as_deref() == Some("main")
+    });
+    let mut feature_request =
+        knowledge_search_request(ALPHA, "resolve_report_v2", vec![RetrievalKind::Symbol]);
+    feature_request.metadata.branch = Some("feature/index".to_string());
+    feature_request.metadata.worktree = Some("main".to_string());
+    let feature_search = orch.search_project_knowledge(&feature_request, &[])?;
+    let feature_ok = feature_search.hits.iter().any(|hit| {
+        hit.path.as_deref() == Some("src/lib.rs") && hit.branch.as_deref() == Some("feature/index")
+    });
+    let mut invalid_scope_request =
+        knowledge_search_request(ALPHA, "report", vec![RetrievalKind::FullText]);
+    invalid_scope_request.metadata.branch = Some("bad branch!".to_string());
+    let invalid_scope_refused =
+        error_label(orch.search_project_knowledge(&invalid_scope_request, &[]))
+            == "knowledge_input";
+    let search_scope_ok =
+        active_ok && active_isolated && main_ok && feature_ok && invalid_scope_refused;
+
+    let semantic_kinds = vec![RetrievalKind::FullText, RetrievalKind::Semantic];
+    let mut semantic_request =
+        knowledge_search_request(ALPHA, "worktree-only-marker", semantic_kinds.clone());
+    semantic_request.semantic_enabled = true;
+    let semantic_missing = orch.search_project_knowledge(&semantic_request, &[])?;
+    let semantic_enabled =
+        orch.search_project_knowledge_with_scorer(&semantic_request, &[], Some(&scorer))?;
+    let semantic_ok = semantic_missing.skipped_modes.iter().any(|mode| {
+        mode.kind == RetrievalKind::Semantic && mode.reason == "semantic_scorer_missing"
+    }) && semantic_missing.semantic_label == "semantic_unavailable"
+        && semantic_enabled.skipped_modes.is_empty()
+        && semantic_enabled.semantic_label == "fixture_semantic_scorer"
+        && semantic_enabled.external_requests_issued == 0
+        && semantic_enabled
+            .hits
+            .iter()
+            .any(|hit| hit.matched_kinds.contains(&RetrievalKind::Semantic));
+
+    let records_before_rebuild = orch.list_knowledge_records(ALPHA, 64)?;
+    let scopes_before_rebuild = orch.list_index_scopes(ALPHA)?;
+    let rebuild = orch.rebuild_project_index(&worktree, &clock, &redactor)?;
+    let records_after_rebuild = orch.list_knowledge_records(ALPHA, 64)?;
+    let scopes_after_rebuild = orch.list_index_scopes(ALPHA)?;
+    let rebuild_ok = rebuild.entry_count == worktree_outcome.entry_count
+        && rebuild.knowledge_records_preserved == records_before_rebuild.len()
+        && records_before_rebuild == records_after_rebuild
+        && scopes_after_rebuild[0] == scopes_before_rebuild[0]
+        && scopes_after_rebuild[2] == scopes_before_rebuild[2]
+        && scopes_after_rebuild[1].entry_count == worktree_outcome.entry_count;
+
+    let prune = orch.prune_index_scope(ALPHA, "main", "main")?;
+    let scopes_after_prune = orch.list_index_scopes(ALPHA)?;
+    let prune_missing =
+        error_label(orch.prune_index_scope(ALPHA, "main", "main")) == "knowledge_scope_not_found";
+    let fresh_after_prune = orch.index_freshness(&alpha)?;
+    let prune_ok = prune.removed_entries == alpha_outcome.entry_count
+        && prune.removed_exclusions == 6
+        && prune.removed_state == 1
+        && scopes_after_prune.len() == 2
+        && prune_missing
+        && fresh_after_prune.status == "index_missing"
+        && orch.list_knowledge_records(ALPHA, 64)? == records_after_rebuild;
+
+    orch.index_project_snapshot(&beta, &clock, &redactor)?;
+    let enabled_hit_in_alpha =
+        |probe: &SearchResponse, enabled_probe: &SearchResponse, project: &str| {
+            probe.hits.iter().any(|hit| {
+                hit.project_id == project && hit.path.as_deref() == Some("docs/report.md")
+            }) && enabled_probe.hits.iter().any(|hit| {
+                hit.project_id == project && hit.matched_kinds.contains(&RetrievalKind::Semantic)
+            })
+        };
+    let mut beta_probe = knowledge_search_request(BETA, "worktree", semantic_kinds.clone());
+    let beta_disabled = orch.search_project_knowledge(&beta_probe, &[])?;
+    beta_probe.semantic_enabled = true;
+    let beta_missing = orch.search_project_knowledge(&beta_probe, &[])?;
+    let beta_enabled =
+        orch.search_project_knowledge_with_scorer(&beta_probe, &[], Some(&scorer))?;
+    let isolation_ok = active_ok
+        && enabled_hit_in_alpha(&default_search, &semantic_enabled, ALPHA)
+        && beta_disabled.hits.is_empty()
+        && beta_missing.hits.is_empty()
+        && beta_enabled.hits.is_empty()
+        && beta_disabled
+            .skipped_modes
+            .iter()
+            .any(|mode| mode.kind == RetrievalKind::Semantic && mode.reason == "semantic_disabled")
+        && beta_enabled.semantic_label == "fixture_semantic_scorer"
+        && beta_enabled.external_requests_issued == 0
+        && !serde_json::to_string(&[&beta_disabled, &beta_missing, &beta_enabled])?
+            .contains(CANARY);
+
+    let task_after = orch.database().get_task(ALPHA, "branch-task")?;
+    let read_only_ok = task_before == task_after && records_after_rebuild == records_before_rebuild;
+    let canary_absent = !db_bytes_contain(&db_path, CANARY);
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert(
+        "knowledge_contract_version".into(),
+        json!(KNOWLEDGE_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    out.insert("scope_count".into(), json!(scopes_after_prune.len()));
+    out.insert("flag_count".into(), json!(flags_open.len()));
+    for (key, value) in [
+        ("scopes_ok", scopes_ok),
+        ("freshness_ok", freshness_ok),
+        ("search_scope_ok", search_scope_ok),
+        ("semantic_ok", semantic_ok),
+        ("rebuild_ok", rebuild_ok),
+        ("prune_ok", prune_ok),
+        ("isolation_ok", isolation_ok),
+        ("contradiction_ok", contradiction_ok),
         ("read_only_ok", read_only_ok),
         ("canary_absent", canary_absent),
     ] {

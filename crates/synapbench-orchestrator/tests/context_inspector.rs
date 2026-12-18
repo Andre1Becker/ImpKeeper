@@ -226,10 +226,11 @@ fn context_cache_schema_fails_closed_on_schema_19_and_upgrades_without_backfill(
     );
 
     let applied = orch.database_mut().migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 2);
+    assert_eq!(applied.len(), 3);
     assert_eq!(applied[0].name, "0020_context_inspector_cache");
     assert_eq!(applied[1].name, "0021_project_knowledge");
-    assert_eq!(orch.database().schema_version().unwrap(), 21);
+    assert_eq!(applied[2].name, "0022_knowledge_branch_scopes");
+    assert_eq!(orch.database().schema_version().unwrap(), 22);
     assert!(orch.database().has_context_cache_schema().unwrap());
     let task = orch
         .database()

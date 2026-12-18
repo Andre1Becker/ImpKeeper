@@ -19,7 +19,7 @@ pub use index::{
     MAX_INDEX_PATH_CHARS, MAX_INDEX_SIGNATURE_CHARS, MAX_INDEX_TOTAL_BYTES, MAX_SYMBOLS_PER_FILE,
     ProjectFile, ProjectSnapshot, Symbol, build_project_index, compute_invalidation,
     content_sha256, exclusion_reason, extract_diagnostics, extract_imports, extract_symbols,
-    is_test_path, parse_project_snapshot, validate_project_snapshot,
+    is_index_reference_token, is_test_path, parse_project_snapshot, validate_project_snapshot,
 };
 pub use model::{
     KNOWLEDGE_FLAG_ORDER, KNOWLEDGE_LAYER_ORDER, KNOWLEDGE_ORIGIN_ORDER, KnowledgeFlag,
@@ -34,11 +34,12 @@ pub use model::{
     preference_target, validate_knowledge_record,
 };
 pub use retrieval::{
-    CitationRef, MAX_SEARCH_EXCERPT_CHARS, MAX_SEARCH_QUERY_CHARS, MAX_SEARCH_RECENT_PATHS,
-    MAX_SEARCH_RESULTS, MAX_SEARCH_TERMS, MAX_SEARCH_TOKEN_BUDGET, MIN_SEARCH_TOKEN_BUDGET,
-    MetadataFilter, RETRIEVAL_KIND_ORDER, RetrievalHit, RetrievalKind, SEARCH_LABEL,
-    SEARCH_SEMANTIC_LABEL, SearchRequest, SearchResponse, SearchScope, SkippedMode, SymbolImpact,
-    SymbolRef, estimate_tokens, search_knowledge, symbol_impact,
+    CitationRef, FixtureSemanticScorer, MAX_SEARCH_EXCERPT_CHARS, MAX_SEARCH_QUERY_CHARS,
+    MAX_SEARCH_RECENT_PATHS, MAX_SEARCH_RESULTS, MAX_SEARCH_TERMS, MAX_SEARCH_TOKEN_BUDGET,
+    MIN_SEARCH_TOKEN_BUDGET, MetadataFilter, RETRIEVAL_KIND_ORDER, RetrievalHit, RetrievalKind,
+    SEARCH_LABEL, SEARCH_SEMANTIC_LABEL, SearchRequest, SearchResponse, SearchScope,
+    SemanticScorer, SkippedMode, SymbolImpact, SymbolRef, estimate_tokens, search_knowledge,
+    search_knowledge_with_scorer, symbol_impact,
 };
 
 /// Fixed rule-violation labels exported across the knowledge boundary.

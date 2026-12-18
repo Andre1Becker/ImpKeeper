@@ -50,12 +50,13 @@ pub const RETENTION_CLASS_ORDER: [RetentionClass; 4] = [
     RetentionClass::Persistent,
 ];
 
-pub const KNOWLEDGE_FLAG_ORDER: [KnowledgeFlag; 5] = [
+pub const KNOWLEDGE_FLAG_ORDER: [KnowledgeFlag; 6] = [
     KnowledgeFlag::Duplicate,
     KnowledgeFlag::Conflict,
     KnowledgeFlag::StaleFact,
     KnowledgeFlag::WeakProvenance,
     KnowledgeFlag::BrokenReference,
+    KnowledgeFlag::UnresolvedContradiction,
 ];
 
 pub const PREFERENCE_ACTION_ORDER: [PreferenceAction; 3] = [
@@ -206,6 +207,7 @@ pub enum KnowledgeFlag {
     StaleFact,
     WeakProvenance,
     BrokenReference,
+    UnresolvedContradiction,
 }
 
 impl KnowledgeFlag {
@@ -216,6 +218,7 @@ impl KnowledgeFlag {
             Self::StaleFact => "stale_fact",
             Self::WeakProvenance => "weak_provenance",
             Self::BrokenReference => "broken_reference",
+            Self::UnresolvedContradiction => "unresolved_contradiction",
         }
     }
 }
@@ -361,6 +364,14 @@ pub fn detect_knowledge_flags(
                 knowledge_id: row.knowledge_id.clone(),
                 flag: KnowledgeFlag::StaleFact,
                 detail: "verification_stale",
+            });
+        }
+        if row.verification == VerificationStatus::Contradicted {
+            flags.push(KnowledgeFlagRecord {
+                project_id: row.project_id.clone(),
+                knowledge_id: row.knowledge_id.clone(),
+                flag: KnowledgeFlag::UnresolvedContradiction,
+                detail: "verification_contradicted",
             });
         }
         if row.sources.is_empty()

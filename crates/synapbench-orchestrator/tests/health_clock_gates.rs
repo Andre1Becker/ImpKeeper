@@ -240,13 +240,14 @@ fn health_clock_schema_fails_closed_on_schema_sixteen_then_upgrades() {
     );
 
     let applied = legacy.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 5);
+    assert_eq!(applied.len(), 6);
     assert_eq!(applied[0].name, "0017_route_health_clock");
     assert_eq!(applied[1].name, "0018_context_engine");
     assert_eq!(applied[2].name, "0019_context_profiles");
     assert_eq!(applied[3].name, "0020_context_inspector_cache");
     assert_eq!(applied[4].name, "0021_project_knowledge");
-    assert_eq!(legacy.schema_version().unwrap(), 21);
+    assert_eq!(applied[5].name, "0022_knowledge_branch_scopes");
+    assert_eq!(legacy.schema_version().unwrap(), 22);
     assert!(legacy.has_health_clock_schema().unwrap());
     assert_eq!(
         legacy.get_task(PROJECT, "legacy-task").unwrap().status,

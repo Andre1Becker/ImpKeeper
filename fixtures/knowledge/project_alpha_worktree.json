@@ -1,0 +1,36 @@
+{
+  "project_id": "project-alpha",
+  "branch": "feature/index",
+  "worktree": "wt-feature",
+  "revision": "rev-alpha-wt1",
+  "pending_edits": [],
+  "explicit_exclusions": [
+    "docs/drafts/"
+  ],
+  "files": [
+    {
+      "path": "docs/report.md",
+      "language": "markdown",
+      "content": "# Worktree report guide\n\nWorktree scope marker worktree-only-marker.\n",
+      "revision": "w1"
+    },
+    {
+      "path": "src/wt_feature.rs",
+      "language": "rust",
+      "content": "pub fn worktree_only() -> &'static str {\n    \"worktree-only-marker\"\n}\n",
+      "revision": "w2"
+    },
+    {
+      "path": "secrets/credentials.txt",
+      "language": "text",
+      "content": "fixture sensitive credentials note fixture-knowledge-canary-wp08\n",
+      "revision": "w3"
+    },
+    {
+      "path": "docs/drafts/plan.md",
+      "language": "markdown",
+      "content": "# Draft plan\n",
+      "revision": "w4"
+    }
+  ]
+}
