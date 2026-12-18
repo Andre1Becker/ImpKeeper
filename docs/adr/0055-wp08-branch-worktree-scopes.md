@@ -1,6 +1,6 @@
 # ADR 0055 — Branch/worktree index scopes, rebuild integrity and semantic scorer boundary
 
-- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP08 brief](../packages/WP08-knowledge-memory.md); remote CI and owner acceptance pending
+- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP08 brief](../packages/WP08-knowledge-memory.md); passing remote CI run [50333456778](https://github.com/Andre1Becker/SynapBench/actions/runs/50333456778) on `d1dfe4b`; owner accepted 2026-12-18 under the standing owner approval
 - Decision scope: WP08 scope item 2, orchestrator contract 26, project-knowledge contract 2, SQLite schema 22 via migration `0022_knowledge_branch_scopes.sql`; no new event type
 - Related: [project knowledge contracts](../contracts/project-knowledge-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [WP08 brief](../packages/WP08-knowledge-memory.md), [ADR 0054](0054-wp08-project-knowledge-index.md), [Round 6 decisions](../round-6-decisions.md), [Round 19 decisions](../round-19-decisions.md)
 
