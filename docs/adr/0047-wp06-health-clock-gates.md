@@ -1,6 +1,6 @@
 # ADR 0047 — Record persistent route faults, explicitly configured active health checks and forward-only clock/DST gates
 
-- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP06 brief](../packages/WP06-quota-failover.md); remote CI and owner review pending
+- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP06 brief](../packages/WP06-quota-failover.md); passing remote CI run [50245009217](https://github.com/Andre1Becker/SynapBench/actions/runs/50245009217) on `19eb45e`; owner review pending
 - Decision scope: WP06 scope item 4, orchestrator contract 18, quota/failover contract 4, SQLite schema 17 (migration `0017_route_health_clock.sql`); checkpoint payload schema remains 1
 - Related: [quota/failover contracts](../contracts/quota-failover-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [WP06 brief](../packages/WP06-quota-failover.md), [Round 3 decisions](../round-3-decisions.md)
 
