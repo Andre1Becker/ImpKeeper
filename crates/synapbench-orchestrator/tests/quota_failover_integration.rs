@@ -162,6 +162,7 @@ fn candidate(provider: ProviderKind, account: &str, model: &str) -> RouteCandida
         subscription: false,
         available: true,
         breaker_open: false,
+        persistent_fault: false,
         quota: QuotaState::unknown(),
         cost_micros: 100,
         fallback_billed: false,

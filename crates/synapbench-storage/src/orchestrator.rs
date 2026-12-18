@@ -971,7 +971,12 @@ impl Database {
             return Err(invalid_transition(&task, "queued"));
         }
         crate::loop_detection::loop_resume_guard(&tx, project_id, task_id, &task)?;
-        let now = clock.now_unix_seconds();
+        let raw_now = clock.now_unix_seconds();
+        let now = if crate::health::has_health_clock_schema(&tx)? {
+            crate::health::observe_effective_now_tx(&tx, raw_now)?
+        } else {
+            raw_now
+        };
         if task.status == TaskStatus::WaitingForQuota
             && task.next_eligible_at.is_some_and(|eligible| eligible > now)
         {

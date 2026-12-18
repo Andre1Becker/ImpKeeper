@@ -28,17 +28,18 @@ use synapbench_orchestrator::delegation::{
     Usage, Worker, delegation_approval_scope,
 };
 use synapbench_orchestrator::{
-    AgentEstimate, AuthorityStores, BreakerState, CheckpointDraft, ContextEntryDraft,
-    ContextSnapshotDraft, DecisionExclusionDraft, EmergencyTaskRef, EtaBoundDraft, EtaSource,
-    FailoverDecisionDraft, FailoverHandoverFields, FailoverResolution, FailureClass, FinishRequest,
-    HandoverDraft, LimitScope, LinkedCheckpointRequest, MissedPolicy, Orchestrator,
-    OrchestratorError, PinChangeApproval, ProjectPolicy, ProviderFailureDraft,
-    ProviderFailureInput, ProviderRequestDraft, QuotaLabel, QuotaLineDraft, QuotaReserveDraft,
-    QuotaResumeDraft, QuotaSnapshotDraft, QuotaWaitDraft, QuotaWindow, RecoveryAuthority,
-    ReservationState, RouteExplanationRequest, RouteMode, RouteScopeKind, RouteScopeResolveDraft,
-    SteerUpdate, StepKind, StepOutcomeInput, StrategyChangeRequest, TaskAuthorityRefs,
-    TaskRevalidation, ThresholdStage, TriggerControl, TriggerDraft, TriggerKind,
-    pin_change_approval_scope, protected_context_floor, route_breaker_key,
+    ActiveHealthConfigDraft, AgentEstimate, AuthorityStores, BreakerState, CheckpointDraft,
+    ContextEntryDraft, ContextSnapshotDraft, DecisionExclusionDraft, EmergencyTaskRef,
+    EtaBoundDraft, EtaSource, FailoverDecisionDraft, FailoverHandoverFields, FailoverResolution,
+    FailureClass, FinishRequest, HandoverDraft, LimitScope, LinkedCheckpointRequest, MissedPolicy,
+    Orchestrator, OrchestratorError, PinChangeApproval, ProbeOutcome, ProjectPolicy,
+    ProviderFailureDraft, ProviderFailureInput, ProviderRequestDraft, QuotaLabel, QuotaLineDraft,
+    QuotaReserveDraft, QuotaResumeDraft, QuotaSnapshotDraft, QuotaWaitDraft, QuotaWindow,
+    RecoveryAuthority, ReservationState, ResetWindow, RouteExplanationRequest, RouteMode,
+    RouteScopeKind, RouteScopeResolveDraft, SteerUpdate, StepKind, StepOutcomeInput,
+    StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation, ThresholdStage, TriggerControl,
+    TriggerDraft, TriggerKind, pin_change_approval_scope, protected_context_floor,
+    route_breaker_key,
 };
 use synapbench_providers::backoff::BackoffPolicy;
 use synapbench_providers::capability::{
@@ -47,7 +48,7 @@ use synapbench_providers::capability::{
 use synapbench_providers::contract::{Effort, ErrorKind, ProviderKind, RouteClass};
 use synapbench_providers::quota_failover::{
     QuotaState, RouteCandidate, RouteRequirements, evaluate_quota, evaluate_routes,
-    plan_quota_wait, resolve_route_mode,
+    next_window_reset, plan_quota_wait, resolve_route_mode,
 };
 use synapbench_security::approvals::{ApprovalScope, ApprovalStatus, ApprovalStore};
 use synapbench_security::audit::AuditLog;
@@ -90,6 +91,7 @@ pub enum Scenario {
     QuotaFailover,
     QuotaFailoverIntegration,
     RouteScopePolicy,
+    HealthClockGates,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -269,6 +271,7 @@ pub fn run(
         Scenario::QuotaFailover => quota_failover(),
         Scenario::QuotaFailoverIntegration => quota_failover_integration(),
         Scenario::RouteScopePolicy => route_scope_policy(),
+        Scenario::HealthClockGates => health_clock_gates(),
     }
 }
 
@@ -7431,6 +7434,7 @@ fn quota_failover() -> Result<Value, Box<dyn std::error::Error>> {
             subscription: false,
             available: true,
             breaker_open: false,
+            persistent_fault: false,
             quota: QuotaState::reported(100, 0, None),
             cost_micros: cost,
             fallback_billed: false,
@@ -7654,6 +7658,7 @@ fn fixture_route_candidate(provider: ProviderKind, account: &str, model: &str) -
         subscription: false,
         available: true,
         breaker_open: false,
+        persistent_fault: false,
         quota: QuotaState::unknown(),
         cost_micros: 100,
         fallback_billed: false,
@@ -8558,6 +8563,204 @@ fn route_scope_policy() -> Result<Value, Box<dyn std::error::Error>> {
     out.insert("gate_refused".into(), json!(gate_refused));
     out.insert("gate_no_reservation".into(), json!(gate_no_reservation));
     out.insert("gate_admitted".into(), json!(gate_admitted));
+    out.insert("canary_absent".into(), json!(canary_absent));
+    Ok(Value::Object(out))
+}
+
+fn health_clock_gates() -> Result<Value, Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("health-clock-gates.sqlite");
+    let clock = FixedClock::new(NOW);
+    let canary = "fixture-health-clock-canary-wp06";
+    let redactor = Redactor::new([canary])?;
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let (version, epoch, owner) = fixture_create_claim(&mut orch, &clock, "gate-task")?;
+    orch.record_quota_snapshot(
+        QuotaSnapshotDraft {
+            project_id: PROJECT,
+            scope: LimitScope::Provider,
+            scope_ref: "openai",
+            window: QuotaWindow::Request,
+            label: QuotaLabel::Reported,
+            limit_value: Some(100),
+            used_value: Some(10),
+            reset_at: None,
+        },
+        &clock,
+    )?;
+    let candidate = RouteCandidate {
+        provider: ProviderKind::OpenAi,
+        account_id: "acct-a".to_string(),
+        model: "gpt".to_string(),
+        model_version: "v1".into(),
+        effort: Some(Effort::Medium),
+        route_class: RouteClass::Official,
+        experimental_opted_in: false,
+        external: true,
+        consented: true,
+        manual_selected: false,
+        supports_tools: true,
+        supports_structured: true,
+        context_tokens: 200_000,
+        quality_tier: 3,
+        subscription: false,
+        available: true,
+        breaker_open: false,
+        persistent_fault: false,
+        quota: QuotaState::unknown(),
+        cost_micros: 100,
+        fallback_billed: false,
+    };
+    let requirements = RouteRequirements::default();
+    let lines = [QuotaLineDraft {
+        scope: LimitScope::Provider,
+        scope_ref: "openai",
+        window: QuotaWindow::Request,
+        amount: 20,
+    }];
+    let key = route_breaker_key(ProviderKind::OpenAi, "acct-a", "gpt");
+
+    let fault = orch.record_persistent_fault(PROJECT, &key, FailureClass::Auth, &clock)?;
+    let fault_recorded =
+        fault.state.as_str() == "open" && orch.persistent_fault_open(PROJECT, &key)?;
+    let refusal = error_label(orch.admit_provider_request(
+        ProviderRequestDraft {
+            project_id: PROJECT,
+            task_id: "gate-task",
+            expected_task_version: version,
+            proof: LeaseProof {
+                owner: &owner,
+                lease_epoch: epoch,
+            },
+            reservation_id: "res-fault",
+            lines: &lines,
+            candidates: std::slice::from_ref(&candidate),
+            requirements: &requirements,
+        },
+        None,
+        &TaskAuthorityRefs::default(),
+        &clock,
+    ));
+    let fault_blocked = refusal == "no_eligible_route";
+    let corrected =
+        orch.clear_persistent_fault(PROJECT, &key, "re-authenticated account", &clock, &redactor)?;
+    let fault_corrected =
+        corrected.state.as_str() == "corrected" && !orch.persistent_fault_open(PROJECT, &key)?;
+    let admitted = orch.admit_provider_request(
+        ProviderRequestDraft {
+            project_id: PROJECT,
+            task_id: "gate-task",
+            expected_task_version: version,
+            proof: LeaseProof {
+                owner: &owner,
+                lease_epoch: epoch,
+            },
+            reservation_id: "res-ok",
+            lines: &lines,
+            candidates: std::slice::from_ref(&candidate),
+            requirements: &requirements,
+        },
+        None,
+        &TaskAuthorityRefs::default(),
+        &clock,
+    )?;
+    let gate_admitted = admitted.route.provider == ProviderKind::OpenAi
+        && admitted.reservation[0].state == ReservationState::Reserved;
+
+    let default_label = error_label(orch.reserve_active_health_probe(PROJECT, &key, &clock));
+    let default_passive = default_label == "health_probe_disabled";
+    orch.set_active_health_config(
+        ActiveHealthConfigDraft {
+            project_id: PROJECT,
+            breaker_key: &key,
+            enabled: true,
+            interval_s: 60,
+            window_s: 3600,
+            max_probes_per_window: 2,
+        },
+        &clock,
+    )?;
+    let probe1 = orch.reserve_active_health_probe(PROJECT, &key, &clock)?;
+    let in_flight = error_label(orch.reserve_active_health_probe(PROJECT, &key, &clock));
+    orch.complete_active_health_probe(PROJECT, probe1.seq, ProbeOutcome::Success, 3, 600, &clock)?;
+    let probe_ok = in_flight == "health_probe_in_flight"
+        && orch.breaker_state(PROJECT, &key, &clock)?.state.as_str() == "closed";
+    orch.record_persistent_fault(PROJECT, &key, FailureClass::Quota, &clock)?;
+    clock.advance(60);
+    let probe2 = orch.reserve_active_health_probe(PROJECT, &key, &clock)?;
+    orch.complete_active_health_probe(
+        PROJECT,
+        probe2.seq,
+        ProbeOutcome::Failure(FailureClass::InvalidInput),
+        1,
+        60,
+        &clock,
+    )?;
+    let probe_fault = orch.persistent_fault_open(PROJECT, &key)?
+        && orch.breaker_state(PROJECT, &key, &clock)?.state.as_str() == "closed";
+    clock.advance(60);
+    let limit_label = error_label(orch.reserve_active_health_probe(PROJECT, &key, &clock));
+    let budget_ok = limit_label == "health_probe_limit";
+    let note_label =
+        error_label(orch.clear_persistent_fault(PROJECT, &key, canary, &clock, &redactor));
+    let note_fail_closed = note_label == "health_redaction";
+
+    let dst_ok = next_window_reset(ResetWindow::Daily, 1_774_749_600, "Europe/Berlin")?
+        == 1_774_821_600
+        && next_window_reset(ResetWindow::Daily, 1_792_879_200, "Europe/Berlin")? == 1_792_969_200
+        && next_window_reset(ResetWindow::Daily, 1_774_742_400, "Mars/Olympus").is_err();
+
+    let key_b = route_breaker_key(ProviderKind::OpenAi, "acct-b", "gpt");
+    let failure_at = clock.now_unix_seconds();
+    orch.record_breaker_failure(PROJECT, &key_b, FailureClass::Outage, 1, 30, &clock)?;
+    clock.advance(100);
+    let half_open = orch.breaker_state(PROJECT, &key_b, &clock)?.state.as_str() == "half_open";
+    let watermark = orch.clock_watermark()?;
+    clock.set(failure_at + 10);
+    let effective = orch.effective_now(&clock)?;
+    let backward_ok = half_open
+        && effective == watermark
+        && effective > clock.now_unix_seconds()
+        && orch.breaker_state(PROJECT, &key_b, &clock)?.state.as_str() == "half_open";
+
+    let mut canary_absent = true;
+    for path in [
+        db_path.clone(),
+        PathBuf::from(format!("{}-wal", db_path.display())),
+    ] {
+        if let Ok(bytes) = std::fs::read(&path)
+            && bytes
+                .windows(canary.len())
+                .any(|window| window == canary.as_bytes())
+        {
+            canary_absent = false;
+        }
+    }
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert(
+        "quota_failover_contract_version".into(),
+        json!(QUOTA_FAILOVER_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    out.insert("fault_recorded".into(), json!(fault_recorded));
+    out.insert("fault_blocked".into(), json!(fault_blocked));
+    out.insert("fault_corrected".into(), json!(fault_corrected));
+    out.insert("gate_admitted".into(), json!(gate_admitted));
+    out.insert("default_passive".into(), json!(default_passive));
+    out.insert("probe_ok".into(), json!(probe_ok));
+    out.insert("probe_fault".into(), json!(probe_fault));
+    out.insert("budget_ok".into(), json!(budget_ok));
+    out.insert("note_fail_closed".into(), json!(note_fail_closed));
+    out.insert("dst_ok".into(), json!(dst_ok));
+    out.insert("backward_ok".into(), json!(backward_ok));
     out.insert("canary_absent".into(), json!(canary_absent));
     Ok(Value::Object(out))
 }

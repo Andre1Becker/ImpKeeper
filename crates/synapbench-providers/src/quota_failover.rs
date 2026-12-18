@@ -3,12 +3,16 @@
 //! access, wall-clock sleep or hidden state: every input is supplied by the
 //! caller with an injected clock or randomness source.
 
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::{AmbiguousOffset, TimeZone};
 use serde::{Deserialize, Serialize};
 use synapbench_core::ids::RandomSource;
 use synapbench_core::quota::{
     FailureClass, MAX_QUOTA_WAIT_SECONDS, ProjectPolicy, QUOTA_THRESHOLD_ALTERNATIVES_PERCENT,
     QUOTA_THRESHOLD_CHECKPOINT_PERCENT, QUOTA_THRESHOLD_EXHAUSTED_PERCENT,
-    QUOTA_THRESHOLD_MOVE_NEW_WORK_PERCENT, QuotaLabel, RouteMode, RouteScopeKind, ThresholdStage,
+    QUOTA_THRESHOLD_MOVE_NEW_WORK_PERCENT, QuotaLabel, ResetWindow, RouteMode, RouteScopeKind,
+    ThresholdStage,
 };
 
 use crate::capability::{CapabilityRegistry, ConsentDecision};
@@ -197,6 +201,7 @@ pub enum ExclusionReason {
     ContextTooSmall,
     Unavailable,
     BreakerOpen,
+    PersistentFault,
     PaidFallbackNotAuthorized,
     BudgetInsufficient,
     QuotaExhausted,
@@ -217,6 +222,7 @@ impl ExclusionReason {
             Self::ContextTooSmall => "context_too_small",
             Self::Unavailable => "unavailable",
             Self::BreakerOpen => "breaker_open",
+            Self::PersistentFault => "persistent_fault",
             Self::PaidFallbackNotAuthorized => "paid_fallback_not_authorized",
             Self::BudgetInsufficient => "budget_insufficient",
             Self::QuotaExhausted => "quota_exhausted",
@@ -251,6 +257,7 @@ pub struct RouteCandidate {
     pub subscription: bool,
     pub available: bool,
     pub breaker_open: bool,
+    pub persistent_fault: bool,
     pub quota: QuotaState,
     pub cost_micros: u64,
     pub fallback_billed: bool,
@@ -373,6 +380,9 @@ fn candidate_reasons(
     }
     if candidate.breaker_open {
         reasons.push(ExclusionReason::BreakerOpen);
+    }
+    if candidate.persistent_fault {
+        reasons.push(ExclusionReason::PersistentFault);
     }
     if candidate.fallback_billed && !requirements.paid_fallback_authorized {
         reasons.push(ExclusionReason::PaidFallbackNotAuthorized);
@@ -890,6 +900,130 @@ pub fn narrow_route_with_registry(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Persistent faults, active health checks and DST-aware quota windows (v4)
+// ---------------------------------------------------------------------------
+
+/// True for failure classes that require explicit corrective action and are
+/// never counted as transient breaker failures (Q37).
+pub fn is_persistent_failure(class: FailureClass) -> bool {
+    class.is_persistent()
+}
+
+/// Deterministic, lookup-only active health-check decision for one configured
+/// route key. Passive health stays the default: an absent or disabled
+/// configuration never yields a due probe. Fixed order: disabled,
+/// probe_in_flight, limit_exhausted, not_due, due.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_active_health(
+    enabled: bool,
+    interval_s: i64,
+    window_s: i64,
+    max_probes_per_window: u32,
+    last_reserved_at: Option<i64>,
+    probe_in_flight: bool,
+    probes_in_window: u32,
+    now: i64,
+) -> ActiveHealthDue {
+    if !enabled
+        || interval_s <= 0
+        || window_s <= 0
+        || max_probes_per_window == 0
+        || max_probes_per_window > 32
+    {
+        return ActiveHealthDue::Disabled;
+    }
+    if probe_in_flight {
+        return ActiveHealthDue::ProbeInFlight;
+    }
+    let window_start = now.div_euclid(window_s) * window_s;
+    if probes_in_window >= max_probes_per_window {
+        return ActiveHealthDue::LimitExhausted {
+            next_window_at: window_start.saturating_add(window_s),
+        };
+    }
+    if let Some(last) = last_reserved_at
+        && now < last.saturating_add(interval_s)
+    {
+        return ActiveHealthDue::NotDue {
+            next_due_at: last.saturating_add(interval_s),
+        };
+    }
+    ActiveHealthDue::Due
+}
+
+/// Result of the deterministic active health evaluation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ActiveHealthDue {
+    Disabled,
+    ProbeInFlight,
+    LimitExhausted { next_window_at: i64 },
+    NotDue { next_due_at: i64 },
+    Due,
+}
+
+fn resolve_local_boundary(
+    tz: &TimeZone,
+    date: Date,
+    hour: i8,
+    minute: i8,
+) -> Result<i64, &'static str> {
+    let dt = date.at(hour, minute, 0, 0);
+    let ambiguous = tz.to_ambiguous_timestamp(dt);
+    let offset = match ambiguous.offset() {
+        AmbiguousOffset::Unambiguous { offset } => offset,
+        // Fixed gap/fold choice: a nonexistent local boundary resolves to the
+        // first valid instant after the gap; an ambiguous fold resolves to the
+        // earlier offset.
+        AmbiguousOffset::Gap { before, .. } => before,
+        AmbiguousOffset::Fold { before, .. } => before,
+    };
+    let ts = offset.to_timestamp(dt).map_err(|_| "health_zone")?;
+    Ok(ts.as_second())
+}
+
+/// Next local midnight reset boundary for a daily, weekly (Monday) or monthly
+/// quota window in the configured IANA time zone, computed with the bundled
+/// jiff tz database. A nonexistent boundary uses the pre-transition offset
+/// (shifted forward by the gap duration, equal to the first valid instant for
+/// a midnight gap); a fold uses the earlier offset. Unknown zones and invalid
+/// inputs fail closed.
+pub fn next_window_reset(
+    window: ResetWindow,
+    now_unix_seconds: i64,
+    zone_name: &str,
+) -> Result<i64, &'static str> {
+    if zone_name.is_empty() || zone_name.chars().count() > 128 {
+        return Err("health_zone");
+    }
+    let tz = TimeZone::get(zone_name).map_err(|_| "health_zone")?;
+    let ts = Timestamp::from_second(now_unix_seconds).map_err(|_| "health_zone")?;
+    let date = ts.to_zoned_datetime(tz.clone()).date();
+    let next_date = match window {
+        ResetWindow::Daily => date.tomorrow().map_err(|_| "health_zone")?,
+        ResetWindow::Weekly => {
+            let mut cursor = date;
+            loop {
+                cursor = cursor.tomorrow().map_err(|_| "health_zone")?;
+                if cursor.weekday() == jiff::civil::Weekday::Monday {
+                    break cursor;
+                }
+            }
+        }
+        ResetWindow::Monthly => {
+            let (year, month) = (date.year(), date.month());
+            let (next_year, next_month) = if month == 12 {
+                (year.checked_add(1).ok_or("health_zone")?, 1)
+            } else {
+                (year, month + 1)
+            };
+            Date::new(next_year, next_month, 1).map_err(|_| "health_zone")?
+        }
+    };
+    resolve_local_boundary(&tz, next_date, 0, 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -914,6 +1048,7 @@ mod tests {
             subscription: false,
             available: true,
             breaker_open: false,
+            persistent_fault: false,
             quota: QuotaState::reported(100, 0, None),
             cost_micros: 100,
             fallback_billed: false,
@@ -1461,6 +1596,164 @@ mod tests {
         assert_eq!(
             resolve_route_policy(&[first, second], &request_entry, &request),
             Err("pin_conflict")
+        );
+    }
+}
+
+#[cfg(test)]
+mod health_clock_tests {
+    use super::*;
+
+    #[test]
+    fn persistent_classes_never_count_as_transient() {
+        for class in [
+            FailureClass::Auth,
+            FailureClass::Permission,
+            FailureClass::InvalidInput,
+            FailureClass::Quota,
+            FailureClass::UnavailableModel,
+            FailureClass::MalformedResponse,
+            FailureClass::ContextOrTool,
+        ] {
+            assert!(is_persistent_failure(class));
+            assert!(!class.is_transient());
+        }
+        for class in [
+            FailureClass::Throttling,
+            FailureClass::Network,
+            FailureClass::Outage,
+        ] {
+            assert!(!is_persistent_failure(class));
+            assert!(class.is_transient());
+        }
+    }
+
+    #[test]
+    fn active_health_default_off_and_fixed_decision_order() {
+        assert_eq!(
+            evaluate_active_health(false, 60, 3600, 2, None, false, 0, 1_000),
+            ActiveHealthDue::Disabled
+        );
+        assert_eq!(
+            evaluate_active_health(true, 60, 0, 2, None, false, 0, 1_000),
+            ActiveHealthDue::Disabled
+        );
+        assert_eq!(
+            evaluate_active_health(true, 60, 3600, 0, None, false, 0, 1_000),
+            ActiveHealthDue::Disabled
+        );
+        assert_eq!(
+            evaluate_active_health(true, 60, 3600, 2, Some(1_000), true, 0, 2_000),
+            ActiveHealthDue::ProbeInFlight
+        );
+        // Limit is reported before not-due once the window budget is spent.
+        assert_eq!(
+            evaluate_active_health(true, 600, 3600, 1, Some(1_000), false, 1, 1_100),
+            ActiveHealthDue::LimitExhausted {
+                next_window_at: 3_600
+            }
+        );
+        assert_eq!(
+            evaluate_active_health(true, 60, 3600, 2, Some(1_000), false, 0, 1_030),
+            ActiveHealthDue::NotDue { next_due_at: 1_060 }
+        );
+        assert_eq!(
+            evaluate_active_health(true, 60, 3600, 2, Some(1_000), false, 0, 1_060),
+            ActiveHealthDue::Due
+        );
+        assert_eq!(
+            evaluate_active_health(true, 60, 3600, 2, None, false, 0, 1_060),
+            ActiveHealthDue::Due
+        );
+    }
+
+    #[test]
+    fn persistent_fault_reason_follows_breaker_open() {
+        let candidate = RouteCandidate {
+            provider: ProviderKind::OpenAi,
+            account_id: "acct-a".into(),
+            model: "gpt".into(),
+            model_version: "v1".into(),
+            effort: None,
+            route_class: RouteClass::Official,
+            experimental_opted_in: false,
+            external: false,
+            consented: true,
+            manual_selected: false,
+            supports_tools: true,
+            supports_structured: true,
+            context_tokens: 1_000,
+            quality_tier: 1,
+            subscription: false,
+            available: true,
+            breaker_open: true,
+            persistent_fault: true,
+            quota: QuotaState::unknown(),
+            cost_micros: 0,
+            fallback_billed: false,
+        };
+        let decision = evaluate_routes(&[candidate], &RouteRequirements::default());
+        assert!(decision.selected.is_none());
+        assert_eq!(
+            decision.evaluations[0].reasons,
+            vec!["breaker_open".to_string(), "persistent_fault".to_string()]
+        );
+    }
+
+    #[test]
+    fn dst_window_boundaries_use_local_midnight_not_fixed_seconds() {
+        // Europe/Berlin spring-forward 2026-03-29: 04:00 local is 02:00Z and
+        // the next local midnight is 22:00Z (20 hours later, not 24).
+        assert_eq!(
+            next_window_reset(ResetWindow::Daily, 1_774_749_600, "Europe/Berlin").unwrap(),
+            1_774_821_600
+        );
+        // Europe/Berlin fall-back 2026-10-25: the local day is 25 hours long.
+        assert_eq!(
+            next_window_reset(ResetWindow::Daily, 1_792_879_200, "Europe/Berlin").unwrap(),
+            1_792_969_200
+        );
+        // Weekly resets on Monday 00:00 local; monthly on the first at 00:00.
+        assert_eq!(
+            next_window_reset(ResetWindow::Weekly, 1_797_418_800, "Europe/Berlin").unwrap(),
+            1_797_807_600
+        );
+        assert_eq!(
+            next_window_reset(ResetWindow::Monthly, 1_797_573_600, "Europe/Berlin").unwrap(),
+            1_798_758_000
+        );
+    }
+
+    #[test]
+    fn dst_gap_and_fold_choices_and_invalid_zone_fail_closed() {
+        let tz = TimeZone::get("Europe/Berlin").unwrap();
+        // Gap: 2026-03-29 02:30 does not exist; the pre-transition offset
+        // shifts it forward by the gap duration to 03:30 CEST = 01:30Z.
+        let gap_date = Date::new(2026, 3, 29).unwrap();
+        assert_eq!(
+            resolve_local_boundary(&tz, gap_date, 2, 30).unwrap(),
+            1_774_747_800
+        );
+        // Fold: 2026-10-25 02:30 occurs twice; the earlier offset (+2)
+        // resolves to 00:30Z.
+        let fold_date = Date::new(2026, 10, 25).unwrap();
+        assert_eq!(
+            resolve_local_boundary(&tz, fold_date, 2, 30).unwrap(),
+            1_792_888_200
+        );
+        // Midnight gap in America/Santiago shifts to the first valid instant
+        // after the gap, 01:00 local = 04:00Z.
+        assert_eq!(
+            next_window_reset(ResetWindow::Daily, 1_788_663_600, "America/Santiago").unwrap(),
+            1_788_667_200
+        );
+        assert_eq!(
+            next_window_reset(ResetWindow::Daily, 1_774_742_400, "Mars/Olympus"),
+            Err("health_zone")
+        );
+        assert_eq!(
+            next_window_reset(ResetWindow::Daily, 1_774_742_400, ""),
+            Err("health_zone")
         );
     }
 }

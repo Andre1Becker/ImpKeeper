@@ -172,7 +172,11 @@ fn is_token(value: &str, max_chars: usize) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
 }
 
-fn validate_token(label: &'static str, value: &str, max_chars: usize) -> Result<(), StorageError> {
+pub(crate) fn validate_token(
+    label: &'static str,
+    value: &str,
+    max_chars: usize,
+) -> Result<(), StorageError> {
     if is_token(value, max_chars) {
         Ok(())
     } else {
@@ -798,11 +802,12 @@ impl Database {
         redactor: &dyn PayloadRedactor,
     ) -> Result<Task, StorageError> {
         require_quota_schema(&self.conn)?;
-        let now = clock.now_unix_seconds();
-        validate_wait_fields(&draft, now)?;
+        let raw_now = clock.now_unix_seconds();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = crate::health::observe_effective_now_if_schema(&tx, raw_now)?;
+        validate_wait_fields(&draft, now)?;
         let task = load_task(&tx, draft.project_id, draft.task_id)?;
         validate_wait_task(&task, draft.expected_version)?;
         let updated = write_wait_tx(&tx, &draft, &task, now, redactor)?;
@@ -1073,7 +1078,7 @@ impl Database {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = load_task(&tx, draft.project_id, draft.task_id)?;
-        let now = clock.now_unix_seconds();
+        let now = crate::health::observe_effective_now_if_schema(&tx, clock.now_unix_seconds())?;
         let next_seq = next_decision_seq(&tx, draft.project_id, draft.task_id)?;
         let redacted = build_decision_payload(next_seq, &draft, &exclusions, &note, now, redactor)?;
         write_decision_row_tx(&tx, &draft, next_seq, &redacted, task.version, now)?;
@@ -1192,6 +1197,98 @@ pub(crate) fn is_transient_failure(class: FailureClass) -> bool {
     )
 }
 
+/// Writes a breaker success transition inside an existing transaction.
+pub(crate) fn breaker_success_tx(
+    conn: &Connection,
+    project_id: &str,
+    breaker_key: &str,
+    now: i64,
+) -> Result<CircuitBreakerRecord, StorageError> {
+    conn.execute(
+        "INSERT INTO circuit_breaker_state
+            (project_id, breaker_key, state, consecutive_failures, open_until, updated_at)
+         VALUES (?1, ?2, 'closed', 0, NULL, ?3)
+         ON CONFLICT(project_id, breaker_key) DO UPDATE SET
+            state = 'closed',
+            consecutive_failures = 0,
+            open_until = NULL,
+            updated_at = excluded.updated_at",
+        params![project_id, breaker_key, now],
+    )?;
+    Ok(CircuitBreakerRecord {
+        project_id: project_id.to_string(),
+        breaker_key: breaker_key.to_string(),
+        state: BreakerState::Closed,
+        consecutive_failures: 0,
+        open_until: None,
+        updated_at: now,
+    })
+}
+
+/// Writes a transient breaker failure transition inside an existing
+/// transaction. Persistent classes never reach this helper.
+pub(crate) fn breaker_failure_tx(
+    conn: &Connection,
+    project_id: &str,
+    breaker_key: &str,
+    failure_threshold: u32,
+    open_duration_s: i64,
+    now: i64,
+) -> Result<CircuitBreakerRecord, StorageError> {
+    let row = conn
+        .query_row(
+            &format!("{BREAKER_SELECT} WHERE project_id = ?1 AND breaker_key = ?2"),
+            params![project_id, breaker_key],
+            breaker_from_row,
+        )
+        .optional()?;
+    let record = row.unwrap_or_else(|| missing_breaker(project_id, breaker_key));
+    if record.state == BreakerState::Open && record.open_until.is_some_and(|until| now < until) {
+        return Ok(record);
+    }
+    let was_open = record.state == BreakerState::Open;
+    let was_half_open = record.state == BreakerState::HalfOpen;
+    let failures = record
+        .consecutive_failures
+        .saturating_add(1)
+        .min(MAX_BREAKER_CONSECUTIVE_FAILURES);
+    let open = was_open || was_half_open || failures >= failure_threshold;
+    let (state, open_until) = if open {
+        (
+            BreakerState::Open,
+            Some(now.saturating_add(open_duration_s)),
+        )
+    } else {
+        (BreakerState::Closed, None)
+    };
+    conn.execute(
+        "INSERT INTO circuit_breaker_state
+            (project_id, breaker_key, state, consecutive_failures, open_until, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(project_id, breaker_key) DO UPDATE SET
+            state = excluded.state,
+            consecutive_failures = excluded.consecutive_failures,
+            open_until = excluded.open_until,
+            updated_at = excluded.updated_at",
+        params![
+            project_id,
+            breaker_key,
+            state.as_str(),
+            i64::from(failures),
+            open_until,
+            now
+        ],
+    )?;
+    Ok(CircuitBreakerRecord {
+        project_id: project_id.to_string(),
+        breaker_key: breaker_key.to_string(),
+        state,
+        consecutive_failures: failures,
+        open_until,
+        updated_at: now,
+    })
+}
+
 fn missing_breaker(project_id: &str, breaker_key: &str) -> CircuitBreakerRecord {
     CircuitBreakerRecord {
         project_id: project_id.to_string(),
@@ -1229,10 +1326,15 @@ impl Database {
     ) -> Result<CircuitBreakerRecord, StorageError> {
         require_quota_schema(&self.conn)?;
         validate_breaker_key(breaker_key)?;
-        let now = clock.now_unix_seconds();
+        let raw_now = clock.now_unix_seconds();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = if crate::health::has_health_clock_schema(&tx)? {
+            crate::health::observe_effective_now_tx(&tx, raw_now)?
+        } else {
+            raw_now
+        };
         let row = tx
             .query_row(
                 &format!("{BREAKER_SELECT} WHERE project_id = ?1 AND breaker_key = ?2"),
@@ -1307,70 +1409,30 @@ impl Database {
         {
             return Err(StorageError::Quota("breaker_config"));
         }
-        let now = clock.now_unix_seconds();
         if !is_transient_failure(failure_class) {
             // Persistent classes require corrective action and change nothing,
             // including no open -> half_open expiry write.
             return read_breaker(&self.conn, project_id, breaker_key);
         }
+        let raw_now = clock.now_unix_seconds();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let row = tx
-            .query_row(
-                &format!("{BREAKER_SELECT} WHERE project_id = ?1 AND breaker_key = ?2"),
-                params![project_id, breaker_key],
-                breaker_from_row,
-            )
-            .optional()?;
-        let record = row.unwrap_or_else(|| missing_breaker(project_id, breaker_key));
-        if record.state == BreakerState::Open && record.open_until.is_some_and(|until| now < until)
-        {
-            tx.commit()?;
-            return Ok(record);
-        }
-        let was_open = record.state == BreakerState::Open;
-        let was_half_open = record.state == BreakerState::HalfOpen;
-        let failures = record
-            .consecutive_failures
-            .saturating_add(1)
-            .min(MAX_BREAKER_CONSECUTIVE_FAILURES);
-        let open = was_open || was_half_open || failures >= failure_threshold;
-        let (state, open_until) = if open {
-            (
-                BreakerState::Open,
-                Some(now.saturating_add(open_duration_s)),
-            )
+        let now = if crate::health::has_health_clock_schema(&tx)? {
+            crate::health::observe_effective_now_tx(&tx, raw_now)?
         } else {
-            (BreakerState::Closed, None)
+            raw_now
         };
-        tx.execute(
-            "INSERT INTO circuit_breaker_state
-                (project_id, breaker_key, state, consecutive_failures, open_until, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(project_id, breaker_key) DO UPDATE SET
-                state = excluded.state,
-                consecutive_failures = excluded.consecutive_failures,
-                open_until = excluded.open_until,
-                updated_at = excluded.updated_at",
-            params![
-                project_id,
-                breaker_key,
-                state.as_str(),
-                i64::from(failures),
-                open_until,
-                now
-            ],
+        let record = breaker_failure_tx(
+            &tx,
+            project_id,
+            breaker_key,
+            failure_threshold,
+            open_duration_s,
+            now,
         )?;
         tx.commit()?;
-        Ok(CircuitBreakerRecord {
-            project_id: project_id.to_string(),
-            breaker_key: breaker_key.to_string(),
-            state,
-            consecutive_failures: failures,
-            open_until,
-            updated_at: now,
-        })
+        Ok(record)
     }
 
     pub fn record_breaker_success(
@@ -1381,30 +1443,18 @@ impl Database {
     ) -> Result<CircuitBreakerRecord, StorageError> {
         require_quota_schema(&self.conn)?;
         validate_breaker_key(breaker_key)?;
-        let now = clock.now_unix_seconds();
+        let raw_now = clock.now_unix_seconds();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "INSERT INTO circuit_breaker_state
-                (project_id, breaker_key, state, consecutive_failures, open_until, updated_at)
-             VALUES (?1, ?2, 'closed', 0, NULL, ?3)
-             ON CONFLICT(project_id, breaker_key) DO UPDATE SET
-                state = 'closed',
-                consecutive_failures = 0,
-                open_until = NULL,
-                updated_at = excluded.updated_at",
-            params![project_id, breaker_key, now],
-        )?;
+        let now = if crate::health::has_health_clock_schema(&tx)? {
+            crate::health::observe_effective_now_tx(&tx, raw_now)?
+        } else {
+            raw_now
+        };
+        let record = breaker_success_tx(&tx, project_id, breaker_key, now)?;
         tx.commit()?;
-        Ok(CircuitBreakerRecord {
-            project_id: project_id.to_string(),
-            breaker_key: breaker_key.to_string(),
-            state: BreakerState::Closed,
-            consecutive_failures: 0,
-            open_until: None,
-            updated_at: now,
-        })
+        Ok(record)
     }
 
     pub fn list_breaker_records(

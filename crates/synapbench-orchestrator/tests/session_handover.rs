@@ -1545,12 +1545,13 @@ fn schema_twelve_fails_closed_then_upgrades_without_backfill() {
     assert_eq!(finished.status, TaskStatus::Completed);
 
     let applied = legacy.migrate(&clock).expect("migrate");
-    assert_eq!(applied.len(), 4);
+    assert_eq!(applied.len(), 5);
     assert_eq!(applied[0].name, "0013_session_handover");
     assert_eq!(applied[1].name, "0014_eta");
     assert_eq!(applied[2].name, "0015_quota_failover");
     assert_eq!(applied[3].name, "0016_route_scope_policy");
-    assert_eq!(legacy.schema_version().expect("schema"), 16);
+    assert_eq!(applied[4].name, "0017_route_health_clock");
+    assert_eq!(legacy.schema_version().expect("schema"), 17);
     let attempts = legacy
         .list_attempts(PROJECT, "legacy-task")
         .expect("attempts");

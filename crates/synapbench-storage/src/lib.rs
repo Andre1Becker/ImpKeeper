@@ -10,6 +10,7 @@ pub mod eta;
 mod evidence;
 pub mod failover;
 pub mod handover;
+pub mod health;
 pub mod loop_detection;
 pub mod migrations;
 pub mod orchestrator;
@@ -56,6 +57,10 @@ pub use handover::{
     MAX_HANDOVER_ACTOR_CHARS, MAX_HANDOVER_LIST, MAX_HANDOVER_NOTE_CHARS, MAX_HANDOVER_ROUTE_CHARS,
     MAX_HANDOVER_SESSION_CHARS, MAX_LOSS_NOTE_CHARS, MAX_LOSS_NOTES,
     SESSION_HANDOVER_SCHEMA_REASON, TaskContextSnapshot, TaskHandover, protected_context_floor,
+};
+pub use health::{
+    ActiveHealthConfig, ActiveHealthConfigDraft, ActiveHealthProbe, HEALTH_CLOCK_SCHEMA_REASON,
+    PersistentFaultRecord, PersistentFaultState, ProbeOutcome,
 };
 pub use loop_detection::{
     LOOP_ESCALATION_STOPS, LOOP_STOP_REASON, LoopEvidence, LoopStop, LoopTrigger,

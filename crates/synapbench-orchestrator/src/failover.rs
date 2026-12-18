@@ -31,6 +31,16 @@ use crate::{
     AuthorityStores, Orchestrator, OrchestratorError, TaskAuthorityRefs, evaluate_authority,
 };
 
+/// Effective gate time: `max(raw clock, durable clock watermark)` when the
+/// schema-17 health/clock tables exist, otherwise the previous raw clock.
+fn gate_now(db: &synapbench_storage::Database, clock: &dyn Clock) -> Result<i64, StorageError> {
+    if db.has_health_clock_schema()? {
+        db.effective_now(clock)
+    } else {
+        Ok(clock.now_unix_seconds())
+    }
+}
+
 /// Deterministic breaker key for one provider route candidate.
 pub fn route_breaker_key(provider: ProviderKind, account_id: &str, model: &str) -> String {
     format!(
@@ -217,9 +227,15 @@ fn overlay_candidates(
         } else {
             false
         };
+        let persistent_fault = if breaker_key_is_token(&key) && db.has_health_clock_schema()? {
+            db.persistent_fault_open(project_id, &key)?
+        } else {
+            false
+        };
         let mut route = candidate.clone();
         route.quota = state;
         route.breaker_open = breaker_open;
+        route.persistent_fault = persistent_fault;
         prepared.push(route);
     }
     Ok(prepared)
@@ -311,7 +327,7 @@ impl Orchestrator {
         if self.db.emergency_stop_state()?.active {
             return Err(OrchestratorError::Failover("emergency_stop_active"));
         }
-        let now = clock.now_unix_seconds();
+        let now = gate_now(&self.db, clock)?;
         let task = self.db.get_task(draft.project_id, draft.task_id)?;
         if task.version != draft.expected_task_version {
             return Err(StorageError::VersionConflict {
@@ -448,7 +464,7 @@ impl Orchestrator {
             draft.task_id,
             draft.requirements,
         )?;
-        let now = clock.now_unix_seconds();
+        let now = gate_now(&self.db, clock)?;
         self.db.record_breaker_failure(
             draft.project_id,
             draft.breaker_key,
@@ -681,7 +697,7 @@ impl Orchestrator {
         if self.db.emergency_stop_state()?.active {
             return Err(OrchestratorError::Failover("emergency_stop_active"));
         }
-        let now = clock.now_unix_seconds();
+        let now = gate_now(&self.db, clock)?;
         let task = self.db.get_task(draft.project_id, draft.task_id)?;
         if task.version != draft.expected_task_version {
             return Err(StorageError::VersionConflict {

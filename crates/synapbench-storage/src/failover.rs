@@ -144,7 +144,7 @@ impl Database {
             return Err(StorageError::Quota("failover_identity"));
         }
         let (decision_note, exclusions) = validate_decision_fields(&draft.decision, redactor)?;
-        let now = clock.now_unix_seconds();
+        let now = crate::health::observe_effective_now_if_schema(&tx, clock.now_unix_seconds())?;
         let seq = next_decision_seq(&tx, draft.project_id, draft.task_id)?;
         let payload = build_decision_payload(
             seq,

@@ -92,6 +92,7 @@ fn candidate(
         subscription: false,
         available: true,
         breaker_open: false,
+        persistent_fault: false,
         quota: QuotaState::unknown(),
         cost_micros: 100,
         fallback_billed: false,
@@ -1334,9 +1335,10 @@ fn explanation_validation_rollback_and_schema_upgrade() {
 
     let mut upgraded = Database::open(&db_path).unwrap();
     let applied = upgraded.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 1);
+    assert_eq!(applied.len(), 2);
     assert_eq!(applied[0].name, "0016_route_scope_policy");
-    assert_eq!(upgraded.schema_version().unwrap(), 16);
+    assert_eq!(applied[1].name, "0017_route_health_clock");
+    assert_eq!(upgraded.schema_version().unwrap(), 17);
     assert_eq!(
         upgraded.get_task(PROJECT, "legacy-task").unwrap().status,
         TaskStatus::Running

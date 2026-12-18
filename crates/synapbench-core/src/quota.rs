@@ -28,6 +28,14 @@ pub const MAX_QUOTA_TOKEN_CHARS: usize = 128;
 /// Maximum characters of a decision note.
 pub const MAX_QUOTA_NOTE_CHARS: usize = 256;
 
+/// Bounded active health-check configuration limits (Q37).
+pub const MAX_HEALTH_INTERVAL_SECONDS: i64 = 86_400;
+pub const MIN_HEALTH_WINDOW_SECONDS: i64 = 60;
+pub const MAX_HEALTH_WINDOW_SECONDS: i64 = 86_400;
+pub const MAX_HEALTH_PROBES_PER_WINDOW: u32 = 32;
+/// Maximum length of a persistent-fault corrective-action note.
+pub const MAX_HEALTH_NOTE_CHARS: usize = 256;
+
 #[derive(Debug, Error, PartialEq, Eq)]
 #[error("unknown quota value: {0}")]
 pub struct UnknownQuotaValue(pub String);
@@ -111,6 +119,19 @@ quota_enum!(FailureClass {
     ContextOrTool => "context_or_tool",
 });
 
+impl FailureClass {
+    /// Transient classes count toward temporary circuit breakers (Q37).
+    pub fn is_transient(self) -> bool {
+        matches!(self, Self::Throttling | Self::Network | Self::Outage)
+    }
+
+    /// Persistent faults require explicit corrective action and never count
+    /// toward temporary circuit breakers.
+    pub fn is_persistent(self) -> bool {
+        !self.is_transient()
+    }
+}
+
 quota_enum!(RouteMode {
     Automatic => "automatic",
     Quality => "quality",
@@ -138,8 +159,14 @@ quota_enum!(RouteScopeKind {
     Request => "request",
 });
 
+quota_enum!(ResetWindow {
+    Daily => "daily",
+    Weekly => "weekly",
+    Monthly => "monthly",
+});
+
 /// Fixed order in which route evaluation reports exclusion reasons.
-pub const FIXED_EXCLUSION_REASONS: [&str; 15] = [
+pub const FIXED_EXCLUSION_REASONS: [&str; 16] = [
     "policy_local_only",
     "provider_not_allowed",
     "pin_required",
@@ -152,6 +179,7 @@ pub const FIXED_EXCLUSION_REASONS: [&str; 15] = [
     "context_too_small",
     "unavailable",
     "breaker_open",
+    "persistent_fault",
     "paid_fallback_not_authorized",
     "budget_insufficient",
     "quota_exhausted",

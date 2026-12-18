@@ -1565,3 +1565,42 @@ fn route_scope_policy_fixture_proves_scopes_consent_and_approval() {
     assert_eq!(out["gate_admitted"], true);
     assert_eq!(out["canary_absent"], true);
 }
+
+#[test]
+fn health_clock_gates_fixture_proves_faults_health_and_clock_gates() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "health-clock-gates"])
+        .output()
+        .expect("run health-clock-gates fixture");
+    let canary = b"fixture-health-clock-canary-wp06";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["quota_failover_contract_version"],
+        synapbench_core::QUOTA_FAILOVER_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(out["fault_recorded"], true);
+    assert_eq!(out["fault_blocked"], true);
+    assert_eq!(out["fault_corrected"], true);
+    assert_eq!(out["gate_admitted"], true);
+    assert_eq!(out["default_passive"], true);
+    assert_eq!(out["probe_ok"], true);
+    assert_eq!(out["probe_fault"], true);
+    assert_eq!(out["budget_ok"], true);
+    assert_eq!(out["note_fail_closed"], true);
+    assert_eq!(out["dst_ok"], true);
+    assert_eq!(out["backward_ok"], true);
+    assert_eq!(out["canary_absent"], true);
+}
