@@ -43,11 +43,11 @@ Invariants:
 
 ## Event types and task states
 
-Current `EventType` values: `task_created`, `task_status_changed`, `task_steered`, `task_strategy_changed`, `task_handover_recorded`, `eta_updated`, `failover_decision_recorded`, `route_selection_explained`, `checkpoint_saved`, `effect_prepared`, `effect_dispatched`, `effect_confirmed`, `effect_rejected`, `effect_uncertain`, `effect_reconciled`, `effect_compensated`.
+Current `EventType` values: `task_created`, `task_status_changed`, `task_steered`, `task_strategy_changed`, `task_handover_recorded`, `eta_updated`, `failover_decision_recorded`, `route_selection_explained`, `cost_evidence_recorded`, `checkpoint_saved`, `effect_prepared`, `effect_dispatched`, `effect_confirmed`, `effect_rejected`, `effect_uncertain`, `effect_reconciled`, `effect_compensated`.
 
 Current `TaskStatus` values: `draft`, `queued`, `planning`, `running`, `waiting`, `waiting_for_approval`, `waiting_for_quota`, `retrying`, `verifying`, `paused`, `reconciling`, `stopped`, `completed`, `failed`, `cancelled`, `blocked` (WP05 added `draft`, `planning`, `waiting`, `retrying`, `verifying` and `stopped`; see the [orchestrator contracts](orchestrator-contracts.md) for wait reasons and resume policies).
 
-Reasoning content is never stored as event content; only presence/usage counters may be added later (Round 10 Q190).
+Reasoning content is never stored as event content; only presence/usage counters are recorded through `cost_evidence_recorded` events (WP06 contract version 5, Round 10 Q190).
 
 ## Effect journal and recovery contract
 

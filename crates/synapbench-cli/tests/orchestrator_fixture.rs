@@ -1604,3 +1604,45 @@ fn health_clock_gates_fixture_proves_faults_health_and_clock_gates() {
     assert_eq!(out["backward_ok"], true);
     assert_eq!(out["canary_absent"], true);
 }
+
+#[test]
+fn cost_evidence_fixture_proves_labelled_evidence_and_aggregate() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "cost-evidence"])
+        .output()
+        .expect("run cost-evidence fixture");
+    let canary = b"fixture-cost-evidence-canary-wp06";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["quota_failover_contract_version"],
+        synapbench_core::QUOTA_FAILOVER_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    for key in [
+        "labels_ok",
+        "calculated_ok",
+        "unknown_ok",
+        "summary_ok",
+        "listing_ok",
+        "event_ok",
+        "task_unchanged",
+        "note_refused",
+        "unknown_refused",
+        "limit_refused",
+        "canary_absent",
+    ] {
+        assert_eq!(out[key], true, "{key}");
+    }
+}

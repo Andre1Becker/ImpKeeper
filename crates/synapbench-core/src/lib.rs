@@ -21,14 +21,14 @@ pub const DB_SCHEMA_VERSION: u32 = 17;
 /// steering, delegation join, evidence, conflict, loop-detection,
 /// trigger/scheduling, emergency-stop, session-handover, ETA and quota-wait
 /// contract.
-pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 18;
+pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 19;
 /// Version of the provider-neutral session rotation, provider-change and
 /// failover handover contract.
 pub const SESSION_HANDOVER_CONTRACT_VERSION: u32 = 1;
 /// Version of the source-labelled ETA value and display contract.
 pub const ETA_CONTRACT_VERSION: u32 = 1;
 /// Version of the WP06 quota ledger and controlled-failover contract.
-pub const QUOTA_FAILOVER_CONTRACT_VERSION: u32 = 4;
+pub const QUOTA_FAILOVER_CONTRACT_VERSION: u32 = 5;
 
 /// Maximum number of criterion positions in a verified delegation receipt set.
 pub const MAX_DELEGATION_RECEIPTS: usize = 16;

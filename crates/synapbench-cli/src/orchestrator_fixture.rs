@@ -29,16 +29,17 @@ use synapbench_orchestrator::delegation::{
 };
 use synapbench_orchestrator::{
     ActiveHealthConfigDraft, AgentEstimate, AuthorityStores, BreakerState, CheckpointDraft,
-    ContextEntryDraft, ContextSnapshotDraft, DecisionExclusionDraft, EmergencyTaskRef,
-    EtaBoundDraft, EtaSource, FailoverDecisionDraft, FailoverHandoverFields, FailoverResolution,
-    FailureClass, FinishRequest, HandoverDraft, LimitScope, LinkedCheckpointRequest, MissedPolicy,
-    Orchestrator, OrchestratorError, PinChangeApproval, ProbeOutcome, ProjectPolicy,
-    ProviderFailureDraft, ProviderFailureInput, ProviderRequestDraft, QuotaLabel, QuotaLineDraft,
-    QuotaReserveDraft, QuotaResumeDraft, QuotaSnapshotDraft, QuotaWaitDraft, QuotaWindow,
-    RecoveryAuthority, ReservationState, ResetWindow, RouteExplanationRequest, RouteMode,
-    RouteScopeKind, RouteScopeResolveDraft, SteerUpdate, StepKind, StepOutcomeInput,
-    StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation, ThresholdStage, TriggerControl,
-    TriggerDraft, TriggerKind, pin_change_approval_scope, protected_context_floor,
+    ContextEntryDraft, ContextSnapshotDraft, CostEvidenceDraft, DecisionExclusionDraft,
+    EmergencyTaskRef, EtaBoundDraft, EtaSource, FailoverDecisionDraft, FailoverHandoverFields,
+    FailoverResolution, FailureClass, FinishRequest, HandoverDraft, LimitScope,
+    LinkedCheckpointRequest, MissedPolicy, Orchestrator, OrchestratorError, PinChangeApproval,
+    PricingSnapshotDraft, ProbeOutcome, ProjectPolicy, ProviderFailureDraft, ProviderFailureInput,
+    ProviderRequestDraft, QuotaLabel, QuotaLineDraft, QuotaReserveDraft, QuotaResumeDraft,
+    QuotaSnapshotDraft, QuotaWaitDraft, QuotaWindow, RecoveryAuthority, ReservationState,
+    ResetWindow, RouteExplanationRequest, RouteMode, RouteScopeKind, RouteScopeResolveDraft,
+    SteerUpdate, StepKind, StepOutcomeInput, StrategyChangeRequest, TaskAuthorityRefs,
+    TaskRevalidation, TelemetryLabel, TelemetryPricingRates, TelemetryTokens, ThresholdStage,
+    TriggerControl, TriggerDraft, TriggerKind, pin_change_approval_scope, protected_context_floor,
     route_breaker_key,
 };
 use synapbench_providers::backoff::BackoffPolicy;
@@ -92,6 +93,7 @@ pub enum Scenario {
     QuotaFailoverIntegration,
     RouteScopePolicy,
     HealthClockGates,
+    CostEvidence,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -272,6 +274,7 @@ pub fn run(
         Scenario::QuotaFailoverIntegration => quota_failover_integration(),
         Scenario::RouteScopePolicy => route_scope_policy(),
         Scenario::HealthClockGates => health_clock_gates(),
+        Scenario::CostEvidence => cost_evidence(),
     }
 }
 
@@ -8761,6 +8764,211 @@ fn health_clock_gates() -> Result<Value, Box<dyn std::error::Error>> {
     out.insert("note_fail_closed".into(), json!(note_fail_closed));
     out.insert("dst_ok".into(), json!(dst_ok));
     out.insert("backward_ok".into(), json!(backward_ok));
+    out.insert("canary_absent".into(), json!(canary_absent));
+    Ok(Value::Object(out))
+}
+
+fn cost_evidence() -> Result<Value, Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("cost-evidence.sqlite");
+    let clock = FixedClock::new(NOW);
+    let canary = "fixture-cost-evidence-canary-wp06";
+    let redactor = Redactor::new([canary])?;
+    let empty = Redactor::empty();
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+    orch.database_mut()
+        .create_task(PROJECT, "cost-task", &clock, &empty)?;
+    let before = orch.database().get_task(PROJECT, "cost-task")?;
+    let pricing = || PricingSnapshotDraft {
+        version: "pricing-2026-12",
+        currency: "EUR",
+        rates: TelemetryPricingRates {
+            input_micros_per_million: 2_000_000,
+            output_micros_per_million: 8_000_000,
+            cache_read_micros_per_million: 500_000,
+            cache_write_micros_per_million: 1_000_000,
+        },
+    };
+    let reported = orch.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: PROJECT,
+            task_id: "cost-task",
+            token_label: TelemetryLabel::ProviderReported,
+            tokens: TelemetryTokens {
+                input_tokens: Some(1_000_000),
+                output_tokens: Some(50_000),
+                reasoning_tokens: Some(20_000),
+                cache_read_tokens: Some(200_000),
+                cache_write_tokens: Some(100_000),
+                uncached_tokens: None,
+            },
+            cost_label: TelemetryLabel::ProviderReported,
+            cost_micros: Some(7_500_000),
+            pricing: Some(pricing()),
+            note: Some("fixture provider report"),
+        },
+        &clock,
+        &redactor,
+    )?;
+    let calculated = orch.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: PROJECT,
+            task_id: "cost-task",
+            token_label: TelemetryLabel::ProviderReported,
+            tokens: TelemetryTokens {
+                input_tokens: Some(1_000_000),
+                output_tokens: Some(1_000_000),
+                reasoning_tokens: Some(500_000),
+                cache_read_tokens: Some(0),
+                cache_write_tokens: Some(0),
+                uncached_tokens: None,
+            },
+            cost_label: TelemetryLabel::Calculated,
+            cost_micros: None,
+            pricing: Some(pricing()),
+            note: None,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let unknown = orch.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: PROJECT,
+            task_id: "cost-task",
+            token_label: TelemetryLabel::Unknown,
+            tokens: TelemetryTokens::default(),
+            cost_label: TelemetryLabel::Unknown,
+            cost_micros: None,
+            pricing: None,
+            note: None,
+        },
+        &clock,
+        &redactor,
+    )?;
+
+    let note_refusal = error_label(orch.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: PROJECT,
+            task_id: "cost-task",
+            token_label: TelemetryLabel::ProviderReported,
+            tokens: TelemetryTokens {
+                input_tokens: Some(10),
+                cache_read_tokens: Some(0),
+                cache_write_tokens: Some(0),
+                output_tokens: Some(1),
+                ..Default::default()
+            },
+            cost_label: TelemetryLabel::ProviderReported,
+            cost_micros: Some(1),
+            pricing: Some(pricing()),
+            note: Some(canary),
+        },
+        &clock,
+        &redactor,
+    ));
+    let unknown_refusal = error_label(orch.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: PROJECT,
+            task_id: "cost-task",
+            token_label: TelemetryLabel::Unknown,
+            tokens: TelemetryTokens {
+                input_tokens: Some(1),
+                ..Default::default()
+            },
+            cost_label: TelemetryLabel::Unknown,
+            cost_micros: None,
+            pricing: None,
+            note: None,
+        },
+        &clock,
+        &redactor,
+    ));
+    let limit_refusal = error_label(orch.list_cost_evidence(PROJECT, 0, 257));
+
+    let labels_ok = reported.token_label == TelemetryLabel::ProviderReported
+        && reported.cost_label == TelemetryLabel::ProviderReported
+        && reported.uncached_tokens == Some(800_000)
+        && reported.cost_micros == Some(7_500_000)
+        && reported.pricing_currency.as_deref() == Some("EUR");
+    let calculated_ok = calculated.cost_label == TelemetryLabel::Calculated
+        && calculated.cost_micros == Some(10_000_000);
+    let unknown_ok = unknown.cost_micros.is_none()
+        && unknown.input_tokens.is_none()
+        && unknown.pricing_currency.is_none();
+    let summary = orch.cost_evidence_summary(PROJECT)?;
+    let summary_ok = summary.records == 3
+        && summary.unknown_cost_records == 1
+        && summary.currency_totals.len() == 1
+        && summary.currency_totals[0].currency == "EUR"
+        && summary.currency_totals[0].provider_reported_micros == 7_500_000
+        && summary.currency_totals[0].calculated_micros == 10_000_000;
+    let listing = orch.list_cost_evidence(PROJECT, 0, 256)?;
+    let listing_ok = listing.len() == 3
+        && listing.iter().all(|record| record.project_id == PROJECT)
+        && listing.windows(2).all(|pair| pair[0].seq < pair[1].seq);
+    let after = orch.database().get_task(PROJECT, "cost-task")?;
+    let task_unchanged = before == after;
+    let ReplayOutcome::Events(page) = orch.database().replay(PROJECT, "cost-task", None)? else {
+        return Err("unexpected resync".into());
+    };
+    let event_ok = page
+        .events
+        .iter()
+        .filter(|event| event.event_type == EventType::CostEvidenceRecorded)
+        .count()
+        == 3
+        && page.events.iter().any(|event| {
+            event.event_type == EventType::CostEvidenceRecorded
+                && event.payload["uncached_tokens"] == 800_000
+                && event.payload["pricing_snapshot_version"] == "pricing-2026-12"
+        });
+
+    let mut canary_absent = true;
+    for path in [
+        db_path.clone(),
+        PathBuf::from(format!("{}-wal", db_path.display())),
+    ] {
+        if let Ok(bytes) = std::fs::read(&path)
+            && bytes
+                .windows(canary.len())
+                .any(|window| window == canary.as_bytes())
+        {
+            canary_absent = false;
+        }
+    }
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert(
+        "quota_failover_contract_version".into(),
+        json!(QUOTA_FAILOVER_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    out.insert("labels_ok".into(), json!(labels_ok));
+    out.insert("calculated_ok".into(), json!(calculated_ok));
+    out.insert("unknown_ok".into(), json!(unknown_ok));
+    out.insert("summary_ok".into(), json!(summary_ok));
+    out.insert("listing_ok".into(), json!(listing_ok));
+    out.insert("event_ok".into(), json!(event_ok));
+    out.insert("task_unchanged".into(), json!(task_unchanged));
+    out.insert(
+        "note_refused".into(),
+        json!(note_refusal == "telemetry_redaction"),
+    );
+    out.insert(
+        "unknown_refused".into(),
+        json!(unknown_refusal == "telemetry_tokens"),
+    );
+    out.insert(
+        "limit_refused".into(),
+        json!(limit_refusal == "telemetry_limit"),
+    );
     out.insert("canary_absent".into(), json!(canary_absent));
     Ok(Value::Object(out))
 }

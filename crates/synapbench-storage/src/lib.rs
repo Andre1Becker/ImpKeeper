@@ -17,6 +17,7 @@ pub mod orchestrator;
 pub mod quota;
 pub mod receiver;
 pub mod route_policy;
+pub mod telemetry;
 pub mod triggers;
 
 pub use conflicts::{
@@ -86,6 +87,10 @@ pub use route_policy::{
     RouteExplanationEvaluation, RouteExplanationEvaluationInput, RouteScopeSetting,
     RouteScopeSettingDraft, RouteScopeStackEntry, RouteScopeStackEntryInput, RouteSettingSources,
     route_pin_change_required,
+};
+pub use telemetry::{
+    CostEvidenceDraft, CostEvidenceRecord, CostEvidenceSummary, CurrencyCostTotals, LabelCount,
+    PricingSnapshotDraft, TELEMETRY_LABEL_ORDER, TokenLabelTotals,
 };
 pub use triggers::{
     MAX_TRIGGER_ACTOR_CHARS, MAX_TRIGGER_BUDGET_TOKENS, MAX_TRIGGER_DEADLINE_SECONDS,

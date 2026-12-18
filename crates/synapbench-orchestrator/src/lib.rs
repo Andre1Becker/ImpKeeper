@@ -33,6 +33,7 @@ pub mod health;
 pub mod loop_detection;
 pub mod quota;
 pub mod route_policy;
+pub mod telemetry;
 pub mod triggers;
 
 pub use failover::{
@@ -45,14 +46,16 @@ pub use route_policy::{
 };
 pub use synapbench_core::quota::{
     FailureClass, LimitScope, ProjectPolicy, QuotaLabel, QuotaWindow, ReservationState,
-    ResetWindow, RouteMode, RouteScopeKind, ThresholdStage,
+    ResetWindow, RouteMode, RouteScopeKind, TelemetryLabel, TelemetryPricingRates, TelemetryTokens,
+    ThresholdStage,
 };
 pub use synapbench_core::{
     ETA_CONTRACT_VERSION, QUOTA_FAILOVER_CONTRACT_VERSION, SESSION_HANDOVER_CONTRACT_VERSION,
 };
 pub use synapbench_storage::{
     ActiveHealthConfig, ActiveHealthConfigDraft, ActiveHealthProbe, AttemptMode, BreakerState,
-    CircuitBreakerRecord, ContextEntry, ContextEntryDraft, ContextSnapshotDraft, DecisionExclusion,
+    CircuitBreakerRecord, ContextEntry, ContextEntryDraft, ContextSnapshotDraft, CostEvidenceDraft,
+    CostEvidenceRecord, CostEvidenceSummary, CurrencyCostTotals, DecisionExclusion,
     DecisionExclusionDraft, DelegationJoin, DelegationReceipt, DelegationSlot, DelegationState,
     EMERGENCY_ACTIVE_LABEL, EMERGENCY_NOT_RELEASED_LABEL, EMERGENCY_SCHEMA_REASON,
     EmergencyInterruptedTask, EmergencyStopHistoryEntry, EmergencyStopReport, EmergencyStopState,
@@ -60,21 +63,22 @@ pub use synapbench_storage::{
     EtaScope, EtaSource, EtaStage, EtaValue, FailoverActionDraft, FailoverApplication,
     FailoverAppliedAction, FailoverApplyDraft, FailoverDecision, FailoverDecisionDraft,
     FailoverHandoverDraft, HEALTH_CLOCK_SCHEMA_REASON, HandoverDraft, HandoverKind,
-    HandoverOutcome, LinkedCheckpoint, LoopEvidence, LoopStop, LoopTrigger,
+    HandoverOutcome, LabelCount, LinkedCheckpoint, LoopEvidence, LoopStop, LoopTrigger,
     MAX_AGENT_ESTIMATE_SECONDS, MAX_BREAKER_CONSECUTIVE_FAILURES, MAX_CONTEXT_ENTRIES,
     MAX_CONTEXT_ENTRY_CHARS, MAX_CONTEXT_ENTRY_KIND_CHARS, MAX_EMERGENCY_ACTOR_CHARS,
     MAX_EMERGENCY_HISTORY, MAX_EMERGENCY_REPORT_ROWS, MAX_EMERGENCY_SELECTION,
     MAX_ETA_BOUND_SECONDS, MAX_ETA_HISTORY, MAX_HANDOVER_ACTOR_CHARS, MAX_HANDOVER_LIST,
     MAX_HANDOVER_NOTE_CHARS, MAX_HANDOVER_ROUTE_CHARS, MAX_HANDOVER_SESSION_CHARS,
     MAX_LOSS_NOTE_CHARS, MAX_LOSS_NOTES, MAX_QUOTA_LIST, MAX_QUOTA_SCOPE_REF_CHARS, MissedPolicy,
-    PersistentFaultRecord, PersistentFaultState, ProbeOutcome, QUOTA_FAILOVER_SCHEMA_REASON,
-    QuotaLineDraft, QuotaReservationLine, QuotaReserveDraft, QuotaSnapshot, QuotaSnapshotDraft,
-    QuotaWaitDraft, SESSION_HANDOVER_SCHEMA_REASON, SteerUpdate, SteeringRecord, StepKind,
-    StepOutcome, StepOutcomeInput, StepOutcomeResult, StrategyChange, StrategyChangeRequest,
-    TaskAttempt, TaskContextSnapshot, TaskHandover, TriggerControl, TriggerDefinition,
-    TriggerDraft, TriggerFiring, TriggerKind, TriggerOutcome, TriggerPlan, TriggerPlanOutcome,
-    TriggerState, TriggerUpdateRequest, WriteCandidate, WriteCandidateInput, WriteConflict,
-    WriteConflictState, protected_context_floor, validate_eta_model,
+    PersistentFaultRecord, PersistentFaultState, PricingSnapshotDraft, ProbeOutcome,
+    QUOTA_FAILOVER_SCHEMA_REASON, QuotaLineDraft, QuotaReservationLine, QuotaReserveDraft,
+    QuotaSnapshot, QuotaSnapshotDraft, QuotaWaitDraft, SESSION_HANDOVER_SCHEMA_REASON, SteerUpdate,
+    SteeringRecord, StepKind, StepOutcome, StepOutcomeInput, StepOutcomeResult, StrategyChange,
+    StrategyChangeRequest, TaskAttempt, TaskContextSnapshot, TaskHandover, TokenLabelTotals,
+    TriggerControl, TriggerDefinition, TriggerDraft, TriggerFiring, TriggerKind, TriggerOutcome,
+    TriggerPlan, TriggerPlanOutcome, TriggerState, TriggerUpdateRequest, WriteCandidate,
+    WriteCandidateInput, WriteConflict, WriteConflictState, protected_context_floor,
+    validate_eta_model,
 };
 
 pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;
