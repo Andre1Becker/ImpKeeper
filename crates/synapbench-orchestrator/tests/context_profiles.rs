@@ -172,9 +172,10 @@ fn context_profile_schema_fails_closed_on_schema_18_and_upgrades_without_backfil
     );
 
     let applied = orch.database_mut().migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 1);
+    assert_eq!(applied.len(), 2);
     assert_eq!(applied[0].name, "0019_context_profiles");
-    assert_eq!(orch.database().schema_version().unwrap(), 19);
+    assert_eq!(applied[1].name, "0020_context_inspector_cache");
+    assert_eq!(orch.database().schema_version().unwrap(), 20);
     assert!(orch.database().has_context_engine_schema().unwrap());
     assert!(orch.database().has_context_profile_schema().unwrap());
     let task = orch

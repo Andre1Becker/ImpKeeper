@@ -1800,3 +1800,52 @@ fn context_profiles_compression_fixture_proves_evaluation_local_only_and_profile
         assert_eq!(out[key], true, "{key}");
     }
 }
+
+#[test]
+fn context_cache_inspector_fixture_proves_ordering_inspector_and_manual_rotation() {
+    let output = synapbench()
+        .args([
+            "orchestrator-fixture",
+            "--scenario",
+            "context-cache-inspector",
+        ])
+        .output()
+        .expect("run context-cache-inspector fixture");
+    let canary = b"fixture-context-inspector-canary-wp07";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["context_engine_contract_version"],
+        synapbench_core::CONTEXT_ENGINE_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(out["section_count"], 6);
+    assert_eq!(out["observation_count"], 2);
+    for key in [
+        "ordering_ok",
+        "section_bounds_refused",
+        "reuse_ok",
+        "measurement_ok",
+        "observation_ok",
+        "redaction_refused",
+        "inspector_ok",
+        "inspector_refused",
+        "manual_rotation_ok",
+        "read_only_ok",
+        "task_unchanged",
+        "canary_absent",
+    ] {
+        assert_eq!(out[key], true, "{key}");
+    }
+}

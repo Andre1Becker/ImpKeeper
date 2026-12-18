@@ -90,11 +90,15 @@ pub use synapbench_storage::{
 };
 pub use synapbench_storage::{
     ArtifactAvailability, ArtifactComparison, ArtifactDiagnostics, ArtifactField, ArtifactRange,
-    CONTEXT_ENGINE_SCHEMA_REASON, CONTEXT_PROFILE_SCHEMA_REASON, CompressionRequestDraft,
-    CompressionResult, ContextArtifact, ContextArtifactDraft, ContextContinuation,
-    ContextHandoverDraft, ContextHandoverOutcome, ContextProfileDraft, ContextProfileRecord,
-    ContextRotation, HOST_AUTHORITY_KINDS, ResolvedContextProfile, RetrievedArtifact,
-    RotationDraft, SEMANTIC_KIND_PREFIX, parse_rotation_reason, rotation_reason_allowed,
+    CONTEXT_CACHE_SCHEMA_REASON, CONTEXT_ENGINE_SCHEMA_REASON, CONTEXT_PROFILE_SCHEMA_REASON,
+    CacheObservation, CacheObservationDraft, CompressionRequestDraft, CompressionResult,
+    ContextArtifact, ContextArtifactDraft, ContextContinuation, ContextHandoverDraft,
+    ContextHandoverOutcome, ContextInspector, ContextInspectorDraft, ContextProfileDraft,
+    ContextProfileRecord, ContextRotation, HOST_AUTHORITY_KINDS, InspectorCacheSummary,
+    InspectorCompositionEntry, InspectorRotationReason, InspectorSavings, InspectorSection,
+    InspectorSectionDraft, InspectorUsage, ResolvedContextProfile, RetrievedArtifact,
+    RotationDraft, SEMANTIC_KIND_PREFIX, context_stable_prefix_sha256, parse_rotation_reason,
+    rotation_reason_allowed,
 };
 
 pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;

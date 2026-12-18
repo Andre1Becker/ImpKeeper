@@ -12,12 +12,15 @@ use clap::ValueEnum;
 use serde_json::{Value, json};
 use synapbench_context::{
     AllocationInput, AllocationRequest, COMPRESSION_CANDIDATE_ORDER, CONTEXT_PROFILE_NAMES,
-    CompressionCandidate, CompressionCandidateKind, CompressionEvaluationInput, CompressionOutcome,
-    CompressionSensitivity, ContextProfileName, ContextShareKind, ExternalProcessingKind,
-    FilterCategory, MAX_FILTER_BYTES, ProfileScope, ProfileSettings, RotationReason,
+    CONTEXT_SECTION_KINDS, CacheMeasurementInput, CacheReuseInput, CompressionCandidate,
+    CompressionCandidateKind, CompressionEvaluationInput, CompressionOutcome,
+    CompressionSensitivity, ContextProfileName, ContextSection, ContextSectionKind,
+    ContextShareKind, ExternalProcessingKind, FilterCategory, InspectorSectionKind,
+    MAX_FILTER_BYTES, ProfileScope, ProfileSettings, ProviderCacheReport, RotationReason,
     RotationResource, allocate_context, apply_filter, authorize_external_processing,
-    builtin_profile_settings, descriptor_for, detect_category, evaluate_compression,
-    filter_registry, profile_settings_for, run_fixture_baseline,
+    builtin_profile_settings, check_cache_reuse, descriptor_for, detect_category,
+    evaluate_compression, filter_registry, order_context_sections, profile_settings_for,
+    run_fixture_baseline,
 };
 use synapbench_core::CONTEXT_ENGINE_CONTRACT_VERSION;
 use synapbench_core::ETA_CONTRACT_VERSION;
@@ -39,20 +42,20 @@ use synapbench_orchestrator::delegation::{
 };
 use synapbench_orchestrator::{
     ActiveHealthConfigDraft, AgentEstimate, ArtifactAvailability, AttemptMode, AuthorityStores,
-    BreakerState, CheckpointDraft, CompressionRequestDraft, CompressionResult,
-    ContextArtifactDraft, ContextEntryDraft, ContextHandoverDraft, ContextProfileDraft,
-    ContextSnapshotDraft, CostEvidenceDraft, DecisionExclusionDraft, EmergencyTaskRef,
-    EtaBoundDraft, EtaSource, FailoverDecisionDraft, FailoverHandoverFields, FailoverResolution,
-    FailureClass, FinishRequest, HandoverDraft, HandoverKind, LimitScope, LinkedCheckpointRequest,
-    MissedPolicy, Orchestrator, OrchestratorError, PinChangeApproval, PricingSnapshotDraft,
-    ProbeOutcome, ProjectPolicy, ProviderFailureDraft, ProviderFailureInput, ProviderRequestDraft,
-    QuotaLabel, QuotaLineDraft, QuotaReserveDraft, QuotaResumeDraft, QuotaSnapshotDraft,
-    QuotaWaitDraft, QuotaWindow, RecoveryAuthority, ReservationState, ResetWindow,
-    RouteExplanationRequest, RouteMode, RouteScopeKind, RouteScopeResolveDraft, SteerUpdate,
-    StepKind, StepOutcomeInput, StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation,
-    TelemetryLabel, TelemetryPricingRates, TelemetryTokens, ThresholdStage, TriggerControl,
-    TriggerDraft, TriggerKind, pin_change_approval_scope, protected_context_floor,
-    route_breaker_key,
+    BreakerState, CacheObservationDraft, CheckpointDraft, CompressionRequestDraft,
+    CompressionResult, ContextArtifactDraft, ContextEntryDraft, ContextHandoverDraft,
+    ContextInspectorDraft, ContextProfileDraft, ContextSnapshotDraft, CostEvidenceDraft,
+    DecisionExclusionDraft, EmergencyTaskRef, EtaBoundDraft, EtaSource, FailoverDecisionDraft,
+    FailoverHandoverFields, FailoverResolution, FailureClass, FinishRequest, HandoverDraft,
+    HandoverKind, InspectorSectionDraft, LimitScope, LinkedCheckpointRequest, MissedPolicy,
+    Orchestrator, OrchestratorError, PinChangeApproval, PricingSnapshotDraft, ProbeOutcome,
+    ProjectPolicy, ProviderFailureDraft, ProviderFailureInput, ProviderRequestDraft, QuotaLabel,
+    QuotaLineDraft, QuotaReserveDraft, QuotaResumeDraft, QuotaSnapshotDraft, QuotaWaitDraft,
+    QuotaWindow, RecoveryAuthority, ReservationState, ResetWindow, RouteExplanationRequest,
+    RouteMode, RouteScopeKind, RouteScopeResolveDraft, SteerUpdate, StepKind, StepOutcomeInput,
+    StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation, TelemetryLabel,
+    TelemetryPricingRates, TelemetryTokens, ThresholdStage, TriggerControl, TriggerDraft,
+    TriggerKind, pin_change_approval_scope, protected_context_floor, route_breaker_key,
 };
 use synapbench_providers::backoff::BackoffPolicy;
 use synapbench_providers::capability::{
@@ -73,7 +76,7 @@ use synapbench_storage::{
     DiscardConflictRequest, EffectReceiver, FinishOutcome, LeaseProof, NewEffect, ReadBack,
     ReadBackMode, ReceiverError, ReplayOutcome, RouteScopeSettingDraft, SqliteEffectReceiver,
     StorageError, Transition, WaitRequest, WriteCandidateInput, WriteConflictState,
-    conflict_promotion_idem_key, trigger_task_id,
+    conflict_promotion_idem_key, context_stable_prefix_sha256, trigger_task_id,
 };
 
 const PROJECT: &str = "project-a";
@@ -109,6 +112,7 @@ pub enum Scenario {
     ContextEngine,
     ContextContinuation,
     ContextProfilesCompression,
+    ContextCacheInspector,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -293,6 +297,7 @@ pub fn run(
         Scenario::ContextEngine => context_engine(),
         Scenario::ContextContinuation => context_continuation(),
         Scenario::ContextProfilesCompression => context_profiles_compression(),
+        Scenario::ContextCacheInspector => context_cache_inspector(),
     }
 }
 
@@ -10138,6 +10143,520 @@ fn context_profiles_compression() -> Result<Value, Box<dyn std::error::Error>> {
         ("task_refused", task_refused),
         ("identity_refused", identity_refused),
         ("redaction_refused", redaction_refused),
+        ("task_unchanged", task_unchanged),
+        ("canary_absent", canary_absent),
+    ] {
+        out.insert(key.into(), json!(value));
+    }
+    Ok(Value::Object(out))
+}
+
+fn context_cache_inspector() -> Result<Value, Box<dyn std::error::Error>> {
+    const TASK: &str = "cache-task";
+    const CANARY: &str = "fixture-context-inspector-canary-wp07";
+
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("context-cache-inspector.sqlite");
+    let clock = FixedClock::new(NOW);
+    let empty = Redactor::empty();
+    let redactor = Redactor::new([CANARY])?;
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+    orch.database_mut()
+        .create_task(PROJECT, TASK, &clock, &empty)?;
+    let task_before = orch.database().get_task(PROJECT, TASK)?;
+
+    let section = |kind: ContextSectionKind, id: &str, content: &str| ContextSection {
+        kind,
+        section_id: id.to_string(),
+        content: content.to_string(),
+    };
+    let sections = vec![
+        section(ContextSectionKind::ToolResult, "tool-1", "tool result body"),
+        section(ContextSectionKind::TaskState, "task-1", "task state body"),
+        section(
+            ContextSectionKind::ToolDefinition,
+            "tool-def",
+            "tool definition body",
+        ),
+        section(
+            ContextSectionKind::RecentConversation,
+            "conv-1",
+            "recent conversation body",
+        ),
+        section(
+            ContextSectionKind::ProjectRule,
+            "rule-1",
+            "project rule body",
+        ),
+        section(
+            ContextSectionKind::Instructions,
+            "instructions-1",
+            "stable instructions body",
+        ),
+    ];
+    let ordered = order_context_sections(&sections, true)?;
+    let mut permuted = sections.clone();
+    permuted.reverse();
+    let ordered_permuted = order_context_sections(&permuted, true)?;
+    let ordered_automatic = order_context_sections(&permuted, false)?;
+    let ordered_kinds: Vec<ContextSectionKind> = ordered
+        .order
+        .iter()
+        .map(|entry| entry.kind)
+        .collect::<Vec<_>>();
+    let ordering_ok = ordered == ordered_permuted
+        && ordered_kinds == CONTEXT_SECTION_KINDS
+        && ordered.serialized == ordered_automatic.serialized
+        && ordered.stable_prefix_bytes > 0
+        && ordered.stable_prefix_bytes < ordered.serialized.len()
+        && ordered.order[..2]
+            .iter()
+            .all(|entry| entry.in_stable_prefix)
+        && ordered.order[2..]
+            .iter()
+            .all(|entry| !entry.in_stable_prefix)
+        && ordered.cache_control.as_str() == "explicit_prefix"
+        && ordered_automatic.cache_control.as_str() == "automatic_prefix";
+    let duplicate_sections = vec![
+        section(ContextSectionKind::Instructions, "same", "one"),
+        section(ContextSectionKind::ToolDefinition, "same", "two"),
+    ];
+    let section_bounds_refused = order_context_sections(&duplicate_sections, true)
+        .err()
+        .map(|error| error.label().to_string())
+        .as_deref()
+        == Some("context_section_input")
+        && order_context_sections(
+            &[section(ContextSectionKind::Instructions, "one", "")],
+            true,
+        )
+        .err()
+        .map(|error| error.label().to_string())
+        .as_deref()
+            == Some("context_section_input");
+    let prefix_digest = context_stable_prefix_sha256(&ordered)?;
+    let digest = |seed: char| std::iter::repeat_n(seed, 64).collect::<String>();
+    let reuse_base = CacheReuseInput {
+        cached_prefix_sha256: digest('a'),
+        current_prefix_sha256: digest('a'),
+        cached_instructions_sha256: digest('b'),
+        current_instructions_sha256: digest('b'),
+        cached_rules_sha256: digest('c'),
+        current_rules_sha256: digest('c'),
+        cached_permissions_sha256: digest('d'),
+        current_permissions_sha256: digest('d'),
+    };
+    let mut reuse_changed = reuse_base.clone();
+    reuse_changed.current_permissions_sha256 = digest('e');
+    reuse_changed.current_rules_sha256 = digest('e');
+    reuse_changed.current_instructions_sha256 = digest('e');
+    let instructions_label = check_cache_reuse(&reuse_changed)?.label;
+    reuse_changed.current_instructions_sha256 = digest('b');
+    let rules_label = check_cache_reuse(&reuse_changed)?.label;
+    reuse_changed.current_rules_sha256 = digest('c');
+    let permissions_label = check_cache_reuse(&reuse_changed)?.label;
+    reuse_changed.current_permissions_sha256 = digest('d');
+    reuse_changed.current_prefix_sha256 = digest('f');
+    let prefix_label = check_cache_reuse(&reuse_changed)?.label;
+    let reuse_ok = prefix_digest.len() == 64
+        && check_cache_reuse(&reuse_base)?.label == "cache_reuse_allowed"
+        && instructions_label == "cache_instructions_changed"
+        && rules_label == "cache_rules_changed"
+        && permissions_label == "cache_permissions_changed"
+        && prefix_label == "cache_prefix_changed";
+
+    let reported_measurement = CacheMeasurementInput {
+        reported: Some(ProviderCacheReport {
+            cache_read_tokens: 60,
+            cache_write_tokens: 20,
+            uncached_input_tokens: 20,
+        }),
+        estimated_input_tokens: None,
+    };
+    let estimated_measurement = CacheMeasurementInput {
+        reported: None,
+        estimated_input_tokens: Some(400),
+    };
+    let reported_observation = orch.record_cache_observation(
+        CacheObservationDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            actor: "owner",
+            prefix_sha256: &prefix_digest,
+            measurement: reported_measurement,
+        },
+        &clock,
+        &empty,
+    )?;
+    let estimated_observation = orch.record_cache_observation(
+        CacheObservationDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            actor: "owner",
+            prefix_sha256: &prefix_digest,
+            measurement: estimated_measurement,
+        },
+        &clock,
+        &empty,
+    )?;
+    let observation_ok = reported_observation.label.as_str() == "provider_reported"
+        && reported_observation.cache_hit_rate_percent == Some(60)
+        && reported_observation.cache_read_tokens == Some(60)
+        && reported_observation.cache_write_tokens == Some(20)
+        && reported_observation.uncached_input_tokens == Some(20)
+        && reported_observation.estimated_input_tokens.is_none()
+        && estimated_observation.label.as_str() == "estimated"
+        && estimated_observation.cache_read_tokens.is_none()
+        && estimated_observation.cache_hit_rate_percent.is_none()
+        && estimated_observation.estimated_input_tokens == Some(400);
+    let measurement_ok = synapbench_context::measure_cache_usage(&CacheMeasurementInput {
+        reported: None,
+        estimated_input_tokens: Some(400),
+    })?
+    .label
+    .as_str()
+        == "estimated"
+        && synapbench_context::measure_cache_usage(&CacheMeasurementInput {
+            reported: Some(ProviderCacheReport {
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                uncached_input_tokens: 0,
+            }),
+            estimated_input_tokens: None,
+        })
+        .err()
+        .map(|error| error.label().to_string())
+        .as_deref()
+            == Some("context_cache_input")
+        && synapbench_context::measure_cache_usage(&CacheMeasurementInput {
+            reported: Some(ProviderCacheReport {
+                cache_read_tokens: 1,
+                cache_write_tokens: 1,
+                uncached_input_tokens: 1,
+            }),
+            estimated_input_tokens: Some(3),
+        })
+        .err()
+        .map(|error| error.label().to_string())
+        .as_deref()
+            == Some("context_cache_input");
+    let canary_draft = CacheObservationDraft {
+        project_id: PROJECT,
+        task_id: TASK,
+        actor: CANARY,
+        prefix_sha256: &prefix_digest,
+        measurement: reported_measurement,
+    };
+    let canary_refused =
+        error_label(orch.record_cache_observation(canary_draft, &clock, &redactor))
+            == "context_cache_redaction";
+    let bad_digest_draft = CacheObservationDraft {
+        project_id: PROJECT,
+        task_id: TASK,
+        actor: "owner",
+        prefix_sha256: "not-hex",
+        measurement: reported_measurement,
+    };
+    let digest_refused =
+        error_label(orch.record_cache_observation(bad_digest_draft, &clock, &empty))
+            == "context_cache_input";
+
+    orch.set_context_profile(
+        ContextProfileDraft {
+            scope: ProfileScope::Project,
+            project_id: PROJECT,
+            scope_id: PROJECT,
+            profile: ContextProfileName::Coding,
+            custom: None,
+        },
+        &clock,
+        &empty,
+    )?;
+    let artifact_content = "INFO fixture tool output line retained for diagnostics\n";
+    orch.retain_context_artifact(
+        ContextArtifactDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            artifact_id: "artifact-1",
+            category: FilterCategory::Logs,
+            representation: "text",
+            content: artifact_content,
+            expires_at: NOW + 1_000,
+        },
+        &clock,
+        &empty,
+    )?;
+    let manual = orch.rotate_context(
+        synapbench_orchestrator::RotationDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            reason: RotationReason::Manual,
+            actor: "owner",
+            note: Some("manual rotation requested"),
+            resource: RotationResource {
+                tokens_before: 1_000,
+                tokens_after: 400,
+            },
+        },
+        &clock,
+        &empty,
+    )?;
+    for _ in 0..2 {
+        orch.request_semantic_compression(
+            CompressionRequestDraft {
+                project_id: PROJECT,
+                task_id: TASK,
+                resource: RotationResource {
+                    tokens_before: 500,
+                    tokens_after: 300,
+                },
+            },
+            &clock,
+            &empty,
+        )?;
+    }
+    let inspector_sections = vec![
+        InspectorSectionDraft {
+            kind: InspectorSectionKind::Rules,
+            name: "rules-1",
+            detail: "active project rules summary",
+            token_estimate: Some(100),
+        },
+        InspectorSectionDraft {
+            kind: InspectorSectionKind::Skills,
+            name: "skills-1",
+            detail: "loaded skills summary",
+            token_estimate: Some(50),
+        },
+        InspectorSectionDraft {
+            kind: InspectorSectionKind::Tools,
+            name: "tools-1",
+            detail: "authorized tool definitions summary",
+            token_estimate: Some(200),
+        },
+        InspectorSectionDraft {
+            kind: InspectorSectionKind::Deduplication,
+            name: "dedup-1",
+            detail: "duplicate lines folded",
+            token_estimate: Some(10),
+        },
+        InspectorSectionDraft {
+            kind: InspectorSectionKind::Retrieval,
+            name: "retrieval-1",
+            detail: "retrieved indexed section",
+            token_estimate: Some(20),
+        },
+        InspectorSectionDraft {
+            kind: InspectorSectionKind::Compression,
+            name: "compression-1",
+            detail: "deterministic compression pass",
+            token_estimate: Some(30),
+        },
+        InspectorSectionDraft {
+            kind: InspectorSectionKind::Usage,
+            name: "usage-1",
+            detail: "usage estimate versus provider report",
+            token_estimate: Some(40),
+        },
+        InspectorSectionDraft {
+            kind: InspectorSectionKind::Cache,
+            name: "cache-1",
+            detail: "prefix cache observations",
+            token_estimate: Some(60),
+        },
+        InspectorSectionDraft {
+            kind: InspectorSectionKind::Savings,
+            name: "savings-1",
+            detail: "fixture estimate of deducted tokens",
+            token_estimate: Some(70),
+        },
+        InspectorSectionDraft {
+            kind: InspectorSectionKind::Rotation,
+            name: "rotation-1",
+            detail: "manual rotation visible",
+            token_estimate: Some(15),
+        },
+    ];
+    let events_before = match orch.database().replay(PROJECT, TASK, None)? {
+        ReplayOutcome::Events(page) => page.events.len(),
+        ReplayOutcome::ResyncRequired { .. } => return Err("unexpected resync".into()),
+    };
+    let inspector = orch.context_inspector(
+        ContextInspectorDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            sections: &inspector_sections,
+        },
+        &empty,
+    )?;
+    let mut reversed_sections = inspector_sections.clone();
+    reversed_sections.reverse();
+    let inspector_reversed = orch.context_inspector(
+        ContextInspectorDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            sections: &reversed_sections,
+        },
+        &empty,
+    )?;
+    let artifact_tokens = (artifact_content.len() as u64).div_ceil(4);
+    let composition_layers: Vec<(String, u64)> = inspector
+        .composition
+        .iter()
+        .map(|entry| (entry.layer.clone(), entry.token_estimate))
+        .collect::<Vec<_>>();
+    let expected_layers = vec![
+        ("rules".to_string(), 100),
+        ("skills".to_string(), 50),
+        ("tools".to_string(), 200),
+        ("deduplication".to_string(), 10),
+        ("retrieval".to_string(), 20),
+        ("compression".to_string(), 30),
+        ("usage".to_string(), 40),
+        ("cache".to_string(), 60),
+        ("savings".to_string(), 70),
+        ("rotation".to_string(), 15),
+        ("retained_artifacts".to_string(), artifact_tokens),
+    ];
+    let serialized_inspector = serde_json::to_string(&inspector)?;
+    let value = serde_json::to_value(&inspector)?;
+    let keys: Vec<&str> = value
+        .as_object()
+        .map(|object| object.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    let forbidden_keys_absent = [
+        "hidden_reasoning",
+        "chain_of_thought",
+        "reasoning_handle",
+        "provider_session_id",
+        "cache_key",
+        "internal_prompt",
+    ]
+    .iter()
+    .all(|forbidden| !serialized_inspector.contains(forbidden));
+    let inspector_ok = inspector == inspector_reversed
+        && composition_layers == expected_layers
+        && inspector
+            .composition
+            .iter()
+            .all(|entry| entry.label == "estimate")
+        && inspector.sections.len() == 10
+        && inspector
+            .sections
+            .iter()
+            .map(|section| section.kind)
+            .collect::<Vec<_>>()
+            == synapbench_context::INSPECTOR_SECTION_KINDS
+        && inspector
+            .sections
+            .iter()
+            .all(|section| section.label == "estimate")
+        && inspector.profile == ContextProfileName::Coding
+        && inspector.compression_requests_used == 2
+        && inspector.rotation_reasons.len() == 1
+        && inspector.rotation_reasons[0].reason == RotationReason::Manual
+        && inspector.rotation_reasons[0].actor == "owner"
+        && inspector.rotation_reasons[0].tokens_before == 1_000
+        && inspector.rotation_reasons[0].tokens_after == 400
+        && inspector.usage.estimated_input_tokens == Some(595 + artifact_tokens)
+        && inspector.usage.estimate_label == "estimate"
+        && inspector.usage.provider_reported_input_tokens == Some(100)
+        && inspector.usage.provider_reported_count == 1
+        && inspector.usage.report_label == "provider_reported"
+        && inspector.cache.observation_count == 2
+        && inspector.cache.provider_reported_count == 1
+        && inspector.cache.estimated_count == 1
+        && inspector.cache.cache_read_tokens == Some(60)
+        && inspector.cache.cache_hit_rate_percent == Some(60)
+        && inspector.estimated_savings.estimated_tokens_saved == Some(70)
+        && inspector.estimated_savings.label == "fixture_estimate"
+        && inspector.estimated_savings.fixture_only
+        && !inspector.estimated_savings.production_savings_claim
+        && inspector.manual_rotation_supported
+        && inspector.contract_version == CONTEXT_ENGINE_CONTRACT_VERSION
+        && keys.len() == 13
+        && forbidden_keys_absent;
+    let manual_rotation_ok = manual.rotation_seq == 1 && manual.reason == RotationReason::Manual;
+
+    let bad_section = [InspectorSectionDraft {
+        kind: InspectorSectionKind::Rules,
+        name: "bad name",
+        detail: "detail",
+        token_estimate: Some(1),
+    }];
+    let bad_section_refused = error_label(orch.context_inspector(
+        ContextInspectorDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            sections: &bad_section,
+        },
+        &empty,
+    )) == "context_inspector_input";
+    let canary_section = [InspectorSectionDraft {
+        kind: InspectorSectionKind::Rules,
+        name: "rules-canary",
+        detail: CANARY,
+        token_estimate: Some(1),
+    }];
+    let canary_inspector_refused = error_label(orch.context_inspector(
+        ContextInspectorDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            sections: &canary_section,
+        },
+        &redactor,
+    )) == "context_inspector_redaction";
+    let cross_project_refused = error_label(orch.context_inspector(
+        ContextInspectorDraft {
+            project_id: "other-project",
+            task_id: TASK,
+            sections: &[],
+        },
+        &empty,
+    )) == "project_mismatch";
+    let events_after = match orch.database().replay(PROJECT, TASK, None)? {
+        ReplayOutcome::Events(page) => page.events.len(),
+        ReplayOutcome::ResyncRequired { .. } => return Err("unexpected resync".into()),
+    };
+    let observations_after = orch.list_cache_observations(PROJECT, TASK)?.len();
+    let inspector_refused =
+        bad_section_refused && canary_inspector_refused && cross_project_refused && digest_refused;
+    let task_after = orch.database().get_task(PROJECT, TASK)?;
+    let task_unchanged = task_before == task_after;
+    let read_only_ok = events_before == events_after && observations_after == 2;
+    let canary_absent = canary_refused
+        && !serde_json::to_string(&inspector)?.contains(CANARY)
+        && !db_bytes_contain(&db_path, CANARY);
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert(
+        "context_engine_contract_version".into(),
+        json!(CONTEXT_ENGINE_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    out.insert("section_count".into(), json!(CONTEXT_SECTION_KINDS.len()));
+    out.insert("observation_count".into(), json!(2));
+    for (key, value) in [
+        ("ordering_ok", ordering_ok),
+        ("section_bounds_refused", section_bounds_refused),
+        ("reuse_ok", reuse_ok),
+        ("measurement_ok", measurement_ok),
+        ("observation_ok", observation_ok),
+        (
+            "redaction_refused",
+            canary_refused && canary_inspector_refused,
+        ),
+        ("inspector_ok", inspector_ok),
+        ("inspector_refused", inspector_refused),
+        ("manual_rotation_ok", manual_rotation_ok),
+        ("read_only_ok", read_only_ok),
         ("task_unchanged", task_unchanged),
         ("canary_absent", canary_absent),
     ] {

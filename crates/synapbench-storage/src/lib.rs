@@ -4,6 +4,7 @@
 pub mod conflicts;
 pub mod context_engine;
 pub mod context_handover;
+pub mod context_inspector;
 pub mod context_profiles;
 pub mod db;
 pub mod delegation;
@@ -40,6 +41,12 @@ pub use context_engine::{
 pub use context_handover::{
     ContextContinuation, ContextHandoverDraft, ContextHandoverOutcome, HOST_AUTHORITY_KINDS,
     SEMANTIC_KIND_PREFIX, rotation_reason_allowed,
+};
+pub use context_inspector::{
+    CONTEXT_CACHE_SCHEMA_REASON, CONTEXT_CACHE_TABLES, CacheObservation, CacheObservationDraft,
+    ContextInspector, ContextInspectorDraft, InspectorCacheSummary, InspectorCompositionEntry,
+    InspectorRotationReason, InspectorSavings, InspectorSection, InspectorSectionDraft,
+    InspectorUsage, MAX_CACHE_OBSERVATIONS, context_stable_prefix_sha256,
 };
 pub use context_profiles::{
     CONTEXT_PROFILE_SCHEMA_REASON, CONTEXT_PROFILE_TABLES, ContextProfileDraft,

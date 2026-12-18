@@ -53,3 +53,4 @@
 | [0049](0049-wp07-context-engine.md) | Add deterministic context filters, retained redacted artifacts, budget pressure and the rotation engine |
 | [0050](0050-wp07-context-continuation.md) | Wire provider-neutral context continuation and combined rotation-plus-handover through the session handover contract |
 | [0051](0051-wp07-compression-profiles.md) | Add deterministic compression-candidate evaluation, local-only safety and four-scope context profiles with narrowing precedence |
+| [0052](0052-wp07-cache-inspector.md) | Order stable context before volatile data, label provider cache controls, and expose the authorized read-only context inspector with manual-rotation visibility |

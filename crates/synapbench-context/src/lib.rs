@@ -9,14 +9,23 @@
 use thiserror::Error;
 
 pub mod benchmark;
+pub mod cache;
 pub mod compression;
 pub mod filter;
+pub mod inspector;
 pub mod pressure;
 pub mod profiles;
 
 pub use benchmark::{
     BENCHMARK_FIXTURE_ID, BenchmarkBaseline, BenchmarkRow, fixture_baseline_log,
     run_fixture_baseline,
+};
+pub use cache::{
+    CONTEXT_SECTION_KINDS, CacheControlKind, CacheMeasurement, CacheMeasurementInput,
+    CacheMeasurementLabel, CacheReuseDecision, CacheReuseInput, CacheReuseReason, ContextSection,
+    ContextSectionKind, MAX_CACHE_TOKENS, MAX_CONTEXT_SECTION_BYTES, MAX_CONTEXT_SECTION_ID_CHARS,
+    MAX_CONTEXT_SECTIONS, OrderedContext, OrderedSectionSummary, ProviderCacheReport,
+    SectionStability, check_cache_reuse, measure_cache_usage, order_context_sections,
 };
 pub use compression::{
     COMPRESSION_CANDIDATE_ORDER, CompressionAssessment, CompressionCandidate,
@@ -29,6 +38,11 @@ pub use filter::{
     DEFAULT_FILTER_BYTES, FilterCategory, FilterDescriptor, FilterReport, FilteredText,
     MAX_FILTER_BYTES, MIN_FILTER_BYTES, apply_filter, descriptor_for, detect_category,
     diagnostic_lines, estimate_tokens, filter_registry, is_diagnostic_line,
+};
+pub use inspector::{
+    INSPECTOR_SECTION_KINDS, InspectorSectionKind, MAX_INSPECTOR_SECTION_DETAIL_CHARS,
+    MAX_INSPECTOR_SECTION_NAME_CHARS, MAX_INSPECTOR_SECTIONS, MAX_INSPECTOR_TOKEN_ESTIMATE,
+    validate_inspector_section_input,
 };
 pub use pressure::{
     Allocation, AllocationInput, AllocationLine, AllocationRequest, CompressionDecision,

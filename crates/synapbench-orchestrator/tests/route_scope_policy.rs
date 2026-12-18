@@ -1335,12 +1335,13 @@ fn explanation_validation_rollback_and_schema_upgrade() {
 
     let mut upgraded = Database::open(&db_path).unwrap();
     let applied = upgraded.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 4);
+    assert_eq!(applied.len(), 5);
     assert_eq!(applied[0].name, "0016_route_scope_policy");
     assert_eq!(applied[1].name, "0017_route_health_clock");
     assert_eq!(applied[2].name, "0018_context_engine");
     assert_eq!(applied[3].name, "0019_context_profiles");
-    assert_eq!(upgraded.schema_version().unwrap(), 19);
+    assert_eq!(applied[4].name, "0020_context_inspector_cache");
+    assert_eq!(upgraded.schema_version().unwrap(), 20);
     assert_eq!(
         upgraded.get_task(PROJECT, "legacy-task").unwrap().status,
         TaskStatus::Running

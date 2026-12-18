@@ -7,11 +7,14 @@
 use synapbench_core::clock::Clock;
 use synapbench_core::redaction::PayloadRedactor;
 use synapbench_storage::{
-    ArtifactComparison, ArtifactDiagnostics, ArtifactField, ArtifactRange, CompressionRequestDraft,
-    CompressionResult, ContextArtifact, ContextArtifactDraft, ContextContinuation,
-    ContextHandoverDraft, ContextHandoverOutcome, ContextProfileDraft, ContextProfileRecord,
+    ArtifactComparison, ArtifactDiagnostics, ArtifactField, ArtifactRange, CacheObservation,
+    CacheObservationDraft, CompressionRequestDraft, CompressionResult, ContextArtifact,
+    ContextArtifactDraft, ContextContinuation, ContextHandoverDraft, ContextHandoverOutcome,
+    ContextInspector, ContextInspectorDraft, ContextProfileDraft, ContextProfileRecord,
     ContextRotation, ResolvedContextProfile, RetrievedArtifact, RotationDraft,
 };
+
+pub use synapbench_storage::context_stable_prefix_sha256;
 
 use crate::{Orchestrator, OrchestratorError};
 
@@ -191,5 +194,30 @@ impl Orchestrator {
         Ok(self
             .db
             .resolve_context_profile(project_id, task_id, agent_id)?)
+    }
+
+    pub fn record_cache_observation(
+        &mut self,
+        draft: CacheObservationDraft<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<CacheObservation, OrchestratorError> {
+        Ok(self.db.record_cache_observation(draft, clock, redactor)?)
+    }
+
+    pub fn list_cache_observations(
+        &self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<Vec<CacheObservation>, OrchestratorError> {
+        Ok(self.db.list_cache_observations(project_id, task_id)?)
+    }
+
+    pub fn context_inspector(
+        &self,
+        draft: ContextInspectorDraft<'_>,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ContextInspector, OrchestratorError> {
+        Ok(self.db.context_inspector(draft, redactor)?)
     }
 }

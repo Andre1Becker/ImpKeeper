@@ -1179,21 +1179,13 @@ fn validation_schema_upgrade_dry_run_and_canary_redaction_fail_closed() {
     assert_eq!(claim.task.task_id, "legacy-task");
 
     let applied = legacy.migrate(&legacy_clock).expect("migrate");
+    assert_eq!(applied.len(), 10);
     assert_eq!(
-        (
-            applied.len(),
-            applied[0].name.as_str(),
-            applied[1].name.as_str(),
-            applied[2].name.as_str(),
-            applied[3].name.as_str(),
-            applied[4].name.as_str(),
-            applied[5].name.as_str(),
-            applied[6].name.as_str(),
-            applied[7].name.as_str(),
-            applied[8].name.as_str()
-        ),
-        (
-            9,
+        applied
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        vec![
             "0011_triggers_scheduler",
             "0012_emergency_stop",
             "0013_session_handover",
@@ -1202,10 +1194,11 @@ fn validation_schema_upgrade_dry_run_and_canary_redaction_fail_closed() {
             "0016_route_scope_policy",
             "0017_route_health_clock",
             "0018_context_engine",
-            "0019_context_profiles"
-        )
+            "0019_context_profiles",
+            "0020_context_inspector_cache",
+        ]
     );
-    assert_eq!(legacy.schema_version().expect("schema"), 19);
+    assert_eq!(legacy.schema_version().expect("schema"), 20);
     assert!(legacy.list_triggers(PROJECT).expect("triggers").is_empty());
     assert!(matches!(
         legacy.list_trigger_firings(PROJECT, "legacy").unwrap_err(),

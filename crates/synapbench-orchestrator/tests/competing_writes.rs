@@ -2015,23 +2015,13 @@ fn schema_eight_fails_closed_then_upgrades_without_inventing_conflicts() {
     )
     .unwrap();
     let applied = db.migrate(&clock).unwrap();
+    assert_eq!(applied.len(), 12);
     assert_eq!(
-        (
-            applied.len(),
-            applied[0].name.as_str(),
-            applied[1].name.as_str(),
-            applied[2].name.as_str(),
-            applied[3].name.as_str(),
-            applied[4].name.as_str(),
-            applied[5].name.as_str(),
-            applied[6].name.as_str(),
-            applied[7].name.as_str(),
-            applied[8].name.as_str(),
-            applied[9].name.as_str(),
-            applied[10].name.as_str()
-        ),
-        (
-            11,
+        applied
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        vec![
             "0009_competing_writes",
             "0010_loop_detection",
             "0011_triggers_scheduler",
@@ -2042,8 +2032,9 @@ fn schema_eight_fails_closed_then_upgrades_without_inventing_conflicts() {
             "0016_route_scope_policy",
             "0017_route_health_clock",
             "0018_context_engine",
-            "0019_context_profiles"
-        )
+            "0019_context_profiles",
+            "0020_context_inspector_cache",
+        ]
     );
     let claim = db
         .finish_task(

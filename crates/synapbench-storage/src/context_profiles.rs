@@ -315,47 +315,58 @@ impl Database {
             validate_identity_token("context_identity", agent, MAX_QUOTA_TOKEN_CHARS)?;
         }
         load_task(&self.conn, project_id, task_id)?;
-        let mut keys: Vec<(ProfileScope, String, String)> = vec![
-            (
-                ProfileScope::Global,
-                GLOBAL_SCOPE_ID.to_string(),
-                GLOBAL_SCOPE_ID.to_string(),
-            ),
-            (
-                ProfileScope::Project,
-                project_id.to_string(),
-                project_id.to_string(),
-            ),
-        ];
-        if let Some(agent) = agent_id {
-            keys.push((
-                ProfileScope::Agent,
-                project_id.to_string(),
-                agent.to_string(),
-            ));
-        }
-        keys.push((
-            ProfileScope::Task,
-            project_id.to_string(),
-            task_id.to_string(),
-        ));
-        let mut entries: Vec<(ProfileScope, ProfileSettings)> = Vec::new();
-        let mut sources: Vec<ProfileScope> = Vec::new();
-        let mut profile = ContextProfileName::Automatic;
-        for (scope, key_project, key_scope) in keys {
-            if let Some(record) = load_profile_row(&self.conn, scope, &key_project, &key_scope)? {
-                entries.push((scope, record.settings));
-                sources.push(scope);
-                profile = record.profile;
-            }
-        }
-        let settings = resolve_profile_chain(&entries).map_err(context_error)?;
-        Ok(ResolvedContextProfile {
-            project_id: project_id.to_string(),
-            task_id: task_id.to_string(),
-            profile,
-            settings,
-            sources,
-        })
+        resolve_profile_record(&self.conn, project_id, task_id, agent_id)
     }
+}
+
+/// Read-only stored profile resolution without schema, identity or task
+/// validation; callers validate those first in their own fixed order.
+pub(crate) fn resolve_profile_record(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+    agent_id: Option<&str>,
+) -> Result<ResolvedContextProfile, StorageError> {
+    let mut keys: Vec<(ProfileScope, String, String)> = vec![
+        (
+            ProfileScope::Global,
+            GLOBAL_SCOPE_ID.to_string(),
+            GLOBAL_SCOPE_ID.to_string(),
+        ),
+        (
+            ProfileScope::Project,
+            project_id.to_string(),
+            project_id.to_string(),
+        ),
+    ];
+    if let Some(agent) = agent_id {
+        keys.push((
+            ProfileScope::Agent,
+            project_id.to_string(),
+            agent.to_string(),
+        ));
+    }
+    keys.push((
+        ProfileScope::Task,
+        project_id.to_string(),
+        task_id.to_string(),
+    ));
+    let mut entries: Vec<(ProfileScope, ProfileSettings)> = Vec::new();
+    let mut sources: Vec<ProfileScope> = Vec::new();
+    let mut profile = ContextProfileName::Automatic;
+    for (scope, key_project, key_scope) in keys {
+        if let Some(record) = load_profile_row(conn, scope, &key_project, &key_scope)? {
+            entries.push((scope, record.settings));
+            sources.push(scope);
+            profile = record.profile;
+        }
+    }
+    let settings = resolve_profile_chain(&entries).map_err(context_error)?;
+    Ok(ResolvedContextProfile {
+        project_id: project_id.to_string(),
+        task_id: task_id.to_string(),
+        profile,
+        settings,
+        sources,
+    })
 }

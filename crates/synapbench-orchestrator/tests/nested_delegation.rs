@@ -1221,7 +1221,7 @@ fn schema_six_upgrades_root_slots_and_keeps_old_guards() {
         .unwrap();
     assert_eq!(reclaimed.task.task_id, "legacy-task");
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 13);
+    assert_eq!(applied.len(), 14);
     assert_eq!(applied[0].name, "0007_nested_delegation");
     assert_eq!(applied[1].name, "0008_delegation_evidence");
     assert_eq!(applied[2].name, "0009_competing_writes");
@@ -1235,6 +1235,7 @@ fn schema_six_upgrades_root_slots_and_keeps_old_guards() {
     assert_eq!(applied[10].name, "0017_route_health_clock");
     assert_eq!(applied[11].name, "0018_context_engine");
     assert_eq!(applied[12].name, "0019_context_profiles");
+    assert_eq!(applied[13].name, "0020_context_inspector_cache");
     assert_eq!(
         db.schema_version().unwrap(),
         i64::from(synapbench_core::DB_SCHEMA_VERSION)
@@ -1339,7 +1340,7 @@ fn migration_six_to_seven_preserves_root_and_enables_nested() {
         "nested start fails closed before schema 7"
     );
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 13);
+    assert_eq!(applied.len(), 14);
     assert_eq!(applied[0].name, "0007_nested_delegation");
     assert_eq!(applied[1].name, "0008_delegation_evidence");
     assert_eq!(applied[2].name, "0009_competing_writes");
@@ -1353,6 +1354,7 @@ fn migration_six_to_seven_preserves_root_and_enables_nested() {
     assert_eq!(applied[10].name, "0017_route_health_clock");
     assert_eq!(applied[11].name, "0018_context_engine");
     assert_eq!(applied[12].name, "0019_context_profiles");
+    assert_eq!(applied[13].name, "0020_context_inspector_cache");
     let root = db
         .get_delegation("project", "task", "root")
         .unwrap()
