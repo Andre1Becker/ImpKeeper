@@ -1,6 +1,6 @@
 # ADR 0057 — Deletion, retention, redacted export and cross-project boundary
 
-- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP08 brief](../packages/WP08-knowledge-memory.md); remote CI and owner review pending
+- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP08 brief](../packages/WP08-knowledge-memory.md); passing remote CI run [50365307598](https://github.com/Andre1Becker/SynapBench/actions/runs/50365307598) on `eb0dcb8`; owner accepted 2026-12-18 under the standing owner approval
 - Decision scope: WP08 scope item 4, orchestrator contract 28, project-knowledge contract 4, SQLite schema 24 via migration `0024_knowledge_retention_boundary.sql`; no new event type
 - Related: [project knowledge contracts](../contracts/project-knowledge-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [WP08 brief](../packages/WP08-knowledge-memory.md), [ADR 0056](0056-wp08-memory-lifecycle.md), [Round 6 decisions](../round-6-decisions.md), [Round 7 decisions](../round-7-decisions.md), [Round 19 decisions](../round-19-decisions.md)
 
