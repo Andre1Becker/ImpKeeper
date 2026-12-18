@@ -1,6 +1,6 @@
 # ADR 0056 — Memory lifecycle, provenance, preference capture and promotion review
 
-- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP08 brief](../packages/WP08-knowledge-memory.md); remote CI and owner review pending
+- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP08 brief](../packages/WP08-knowledge-memory.md); passing remote CI run [50347104696](https://github.com/Andre1Becker/SynapBench/actions/runs/50347104696) on `ebf9bb4`; owner accepted 2026-12-18 under the standing owner approval
 - Decision scope: WP08 scope item 3, orchestrator contract 27, project-knowledge contract 3, SQLite schema 23 via migration `0023_knowledge_memory_lifecycle.sql`; no new event type
 - Related: [project knowledge contracts](../contracts/project-knowledge-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [WP08 brief](../packages/WP08-knowledge-memory.md), [ADR 0055](0055-wp08-branch-worktree-scopes.md), [Round 6 decisions](../round-6-decisions.md), [Round 7 decisions](../round-7-decisions.md)
 
