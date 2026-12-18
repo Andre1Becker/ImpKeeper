@@ -56,7 +56,7 @@ pub(crate) fn has_context_engine_schema(conn: &Connection) -> Result<bool, Stora
     }
 }
 
-fn require_context_engine_schema(conn: &Connection) -> Result<(), StorageError> {
+pub(crate) fn require_context_engine_schema(conn: &Connection) -> Result<(), StorageError> {
     if !has_context_engine_schema(conn)? {
         return Err(StorageError::Context(CONTEXT_ENGINE_SCHEMA_REASON));
     }
@@ -71,7 +71,10 @@ fn validate_identity_token(
     validate_token(label, value, max).map_err(|_| StorageError::Context(label))
 }
 
-fn validate_context_identity(project_id: &str, task_id: &str) -> Result<(), StorageError> {
+pub(crate) fn validate_context_identity(
+    project_id: &str,
+    task_id: &str,
+) -> Result<(), StorageError> {
     validate_identity_token("context_identity", project_id, MAX_QUOTA_TOKEN_CHARS)?;
     validate_identity_token("context_identity", task_id, MAX_QUOTA_TOKEN_CHARS)
 }
@@ -220,7 +223,7 @@ fn sha256_hex(content: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
-fn identity_redaction_unchecked(
+pub(crate) fn identity_redaction_unchecked(
     redactor: &dyn PayloadRedactor,
     project_id: &str,
     task_id: &str,
@@ -761,7 +764,7 @@ impl Database {
         Ok(changed as u64)
     }
 
-    fn compression_count(
+    pub(crate) fn compression_count(
         conn: &Connection,
         project_id: &str,
         task_id: &str,

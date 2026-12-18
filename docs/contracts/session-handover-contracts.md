@@ -39,6 +39,7 @@ One immediate transaction closes the open attempt (`ended_at = now`), opens atte
 ## Provider-neutral continuation boundary
 
 The replacement attempt carries only references. Live WP02 revalidation still applies through the existing recovery/authority path: a grant revoked, consumed or expired between sessions blocks with `grant_revoked`/`grant_consumed`/`grant_expired` (existing lifecycle labels keep precedence); pending approvals stay pending and are never approved or consumed by handover; an old-session credential must pass a fresh probe and fails closed until re-probed; a missing WP02 store with non-empty refs fails closed (`authority_missing`). Confirmed effects stay single-effect through their idempotency keys; uncertain/dispatched effects reconcile through read-back with zero duplicate dispatch. A cleared provider cache or omitted provider session state still permits continuation from the canonical snapshot. Neither the API shapes, persisted rows, attempt settings, event payloads, listings nor fixture output contain provider session IDs, cache keys or reasoning handles. `list_handovers(project, task)` returns at most the 64 most recent records oldest first.
+WP07 scope item 2 composes this boundary through `context_handover_task` and the read-only `context_continuation` in the [context-engine contract](context-engine-contracts.md) version 2 (orchestrator contract 21, SQLite schema 18 unchanged); this contract's v1 handover validation, route semantics and fixed labels stay unchanged.
 
 ## Schema boundary
 

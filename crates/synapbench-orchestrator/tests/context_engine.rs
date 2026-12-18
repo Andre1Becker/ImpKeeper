@@ -1168,6 +1168,10 @@ fn context_modules_use_no_sleep_or_ambient_clock() {
             include_str!("../../../crates/synapbench-context/src/benchmark.rs"),
         ),
         (
+            "context-handover-storage",
+            include_str!("../../../crates/synapbench-storage/src/context_handover.rs"),
+        ),
+        (
             "context-orchestrator",
             include_str!("../../../crates/synapbench-orchestrator/src/context.rs"),
         ),

@@ -51,3 +51,4 @@
 | [0047](0047-wp06-health-clock-gates.md) | Record persistent route faults, explicitly configured active health checks and forward-only clock/DST gates |
 | [0048](0048-wp06-telemetry-boundary.md) | Emit labelled quota and cost telemetry evidence into the durable event stream |
 | [0049](0049-wp07-context-engine.md) | Add deterministic context filters, retained redacted artifacts, budget pressure and the rotation engine |
+| [0050](0050-wp07-context-continuation.md) | Wire provider-neutral context continuation and combined rotation-plus-handover through the session handover contract |

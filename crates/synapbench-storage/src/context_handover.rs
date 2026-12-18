@@ -1,0 +1,610 @@
+//! WP07 slice 2: provider-neutral continuation and handover integration.
+//!
+//! The canonical context snapshot is built deterministically from
+//! authoritative runtime records plus bounded host authority and model
+//! semantic entries; a context rotation and the session handover transition
+//! are committed in one immediate transaction for `session_rotation`,
+//! `provider_change` and `failover`; and a read-only continuation returns the
+//! stored canonical snapshot after an authorized provider/model switch without
+//! consulting provider caches, session IDs or reasoning handles.
+//!
+//! Every API is an explicit trusted-host call, is schema-gated (handover
+//! schema 13 plus context schema 18, both failing closed) and never calls a
+//! provider, model, worker or network.
+
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use synapbench_context::{RotationReason, RotationResource};
+use synapbench_core::clock::Clock;
+use synapbench_core::event::EventType;
+use synapbench_core::redaction::PayloadRedactor;
+
+use crate::context_engine::{
+    ContextRotation, identity_redaction_unchecked, require_context_engine_schema,
+    validate_context_identity,
+};
+use crate::db::{Database, insert_event_row_tx, load_task};
+use crate::error::StorageError;
+use crate::handover::{
+    ContextEntry, ContextEntryDraft, HandoverDraft, HandoverEnvelope, HandoverKind,
+    HandoverOutcome, MAX_CONTEXT_ENTRIES, MAX_CONTEXT_ENTRY_CHARS, MAX_CONTEXT_ENTRY_KIND_CHARS,
+    MAX_HANDOVER_NOTE_CHARS, MAX_HANDOVER_ROUTE_CHARS, MAX_LOSS_NOTE_CHARS, MAX_LOSS_NOTES,
+    TaskContextSnapshot, TaskHandover, checkpoint_exists, is_token, latest_handover_conn,
+    load_context_snapshot_conn, protected_context_floor, redact_text, redact_unchanged,
+    require_handover_schema, validate_handover_envelope, validate_text, write_handover_tx,
+};
+use crate::orchestrator::{AttemptMode, TaskAttempt, load_attempt_tx};
+
+/// Fixed host-supplied authoritative entry kinds. The builder itself owns
+/// `task_status`, `checkpoint`, `uncertain_effect` and `loop_stop`; models may
+/// only add entries whose kind starts with `SEMANTIC_KIND_PREFIX`.
+pub const HOST_AUTHORITY_KINDS: [&str; 5] = [
+    "objective",
+    "acceptance_criterion",
+    "project_rule",
+    "confirmed_decision",
+    "pending_approval",
+];
+pub const SEMANTIC_KIND_PREFIX: &str = "semantic.";
+
+#[derive(Debug, Clone, Copy)]
+pub struct ContextHandoverDraft<'a> {
+    pub project_id: &'a str,
+    pub task_id: &'a str,
+    pub expected_task_version: u32,
+    pub kind: &'a str,
+    pub source_provider: &'a str,
+    pub source_model: &'a str,
+    pub target_provider: &'a str,
+    pub target_model: &'a str,
+    pub source_session: &'a str,
+    pub target_session: &'a str,
+    pub checkpoint_version: u32,
+    pub target_context_tokens: Option<u64>,
+    pub actor: &'a str,
+    pub note: &'a str,
+    pub rotation_reason: RotationReason,
+    pub resource: RotationResource,
+    pub authority_entries: &'a [ContextEntryDraft<'a>],
+    pub semantic_entries: &'a [ContextEntryDraft<'a>],
+    pub loss_notes: &'a [&'a str],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ContextHandoverOutcome {
+    pub snapshot: TaskContextSnapshot,
+    pub rotation: ContextRotation,
+    pub handover: TaskHandover,
+    pub task: crate::db::Task,
+    pub attempt: TaskAttempt,
+    pub protected_context_floor: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextContinuation {
+    pub project_id: String,
+    pub task_id: String,
+    pub handover_seq: u32,
+    pub kind: HandoverKind,
+    pub target_provider: String,
+    pub target_model: String,
+    pub checkpoint_version: u32,
+    pub context_version: u32,
+    pub protected_context_floor: u64,
+    pub entries: Vec<ContextEntry>,
+    pub loss_notes: Vec<String>,
+}
+
+/// Rotation reasons compatible with each handover kind: a repository/view
+/// rotation (`session_rotation`) carries a manual or shift-in-work reason, a
+/// provider switch (`provider_change`) carries a provider-change or
+/// unsuitable-model reason, and a failover carries a provider-change reason.
+pub fn rotation_reason_allowed(kind: HandoverKind, reason: RotationReason) -> bool {
+    match kind {
+        HandoverKind::SessionRotation => {
+            matches!(reason, RotationReason::Manual | RotationReason::ShiftInWork)
+        }
+        HandoverKind::ProviderChange => {
+            matches!(
+                reason,
+                RotationReason::ProviderChange | RotationReason::UnsuitableModel
+            )
+        }
+        HandoverKind::Failover => matches!(reason, RotationReason::ProviderChange),
+    }
+}
+
+fn caller_kind_ok(kind: &str, semantic: bool) -> bool {
+    if semantic {
+        kind.starts_with(SEMANTIC_KIND_PREFIX) && is_token(kind, MAX_CONTEXT_ENTRY_KIND_CHARS)
+    } else {
+        HOST_AUTHORITY_KINDS.contains(&kind)
+    }
+}
+
+fn push_caller_entry<'a>(
+    entries: &mut Vec<ContextEntry>,
+    caller_kinds: &mut Vec<&'a str>,
+    entry: &'a ContextEntryDraft<'a>,
+    semantic: bool,
+) -> Result<(), StorageError> {
+    if !caller_kind_ok(entry.kind, semantic) || caller_kinds.contains(&entry.kind) {
+        return Err(StorageError::Handover("context_handover_authority"));
+    }
+    validate_text("handover_context", entry.content, MAX_CONTEXT_ENTRY_CHARS)?;
+    caller_kinds.push(entry.kind);
+    entries.push(ContextEntry {
+        kind: entry.kind.to_string(),
+        content: entry.content.to_string(),
+    });
+    Ok(())
+}
+
+/// Builds the canonical snapshot entries in the recorded fixed order from the
+/// authoritative task row, the referenced checkpoint, the latest loop stop and
+/// the uncertain/dispatched journal effects (sorted by idempotency key), plus
+/// trusted host authority entries and model-supplied `semantic.` entries.
+fn build_snapshot_entries(
+    tx: &rusqlite::Connection,
+    task: &crate::db::Task,
+    draft: &ContextHandoverDraft<'_>,
+) -> Result<Vec<ContextEntry>, StorageError> {
+    let mut entries = Vec::new();
+    entries.push(ContextEntry {
+        kind: "task_status".into(),
+        content: format!(
+            "status={};attempt={};step={};version={}",
+            task.status.as_str(),
+            task.attempt,
+            task.step,
+            task.version
+        ),
+    });
+    let checkpoint_step: i64 = tx.query_row(
+        "SELECT step FROM checkpoint_history
+         WHERE project_id = ?1 AND task_id = ?2 AND version = ?3",
+        params![
+            draft.project_id,
+            draft.task_id,
+            i64::from(draft.checkpoint_version)
+        ],
+        |row| row.get(0),
+    )?;
+    entries.push(ContextEntry {
+        kind: "checkpoint".into(),
+        content: format!(
+            "version={};step={}",
+            draft.checkpoint_version, checkpoint_step
+        ),
+    });
+    let mut caller_kinds: Vec<&str> = Vec::new();
+    for entry in draft.authority_entries {
+        push_caller_entry(&mut entries, &mut caller_kinds, entry, false)?;
+    }
+    let mut stmt = tx.prepare(
+        "SELECT idem_key, effect_id, state FROM journal
+         WHERE project_id = ?1 AND task_id = ?2
+           AND state IN ('dispatched', 'uncertain')
+         ORDER BY idem_key ASC",
+    )?;
+    let effects = stmt
+        .query_map(params![draft.project_id, draft.task_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (idem_key, effect_id, state) in effects {
+        let content = format!("idem={idem_key};effect={effect_id};state={state}");
+        validate_text("handover_context", &content, MAX_CONTEXT_ENTRY_CHARS)?;
+        entries.push(ContextEntry {
+            kind: "uncertain_effect".into(),
+            content,
+        });
+    }
+    let loop_stop: Option<(i64, i64, String)> = tx
+        .query_row(
+            "SELECT ordinal, attempt, trigger FROM loop_stops
+             WHERE project_id = ?1 AND task_id = ?2
+             ORDER BY ordinal DESC LIMIT 1",
+            params![draft.project_id, draft.task_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    if let Some((ordinal, attempt, trigger)) = loop_stop {
+        let content = format!("ordinal={ordinal};attempt={attempt};trigger={trigger}");
+        validate_text("handover_context", &content, MAX_CONTEXT_ENTRY_CHARS)?;
+        entries.push(ContextEntry {
+            kind: "loop_stop".into(),
+            content,
+        });
+    }
+    for entry in draft.semantic_entries {
+        push_caller_entry(&mut entries, &mut caller_kinds, entry, true)?;
+    }
+    if entries.is_empty() || entries.len() > MAX_CONTEXT_ENTRIES {
+        return Err(StorageError::Handover("handover_context"));
+    }
+    Ok(entries)
+}
+
+fn redact_entries(
+    redactor: &dyn PayloadRedactor,
+    entries: &[ContextEntry],
+) -> Result<Vec<ContextEntry>, StorageError> {
+    let mut redacted_entries = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let kind = redact_unchanged(redactor, &entry.kind)?;
+        let content = redact_text(redactor, &entry.content)?;
+        validate_text("handover_redaction", &content, MAX_CONTEXT_ENTRY_CHARS)?;
+        // A redactor that would rewrite its own output is not fail-closed.
+        if redact_text(redactor, &content)? != content {
+            return Err(StorageError::Handover("handover_redaction"));
+        }
+        redacted_entries.push(ContextEntry { kind, content });
+    }
+    Ok(redacted_entries)
+}
+
+fn redact_loss_notes(
+    redactor: &dyn PayloadRedactor,
+    loss_notes: &[String],
+) -> Result<Vec<String>, StorageError> {
+    let mut redacted_notes = Vec::with_capacity(loss_notes.len());
+    for note in loss_notes {
+        let redacted = redact_text(redactor, note)?;
+        validate_text("handover_redaction", &redacted, MAX_LOSS_NOTE_CHARS)?;
+        if redact_text(redactor, &redacted)? != redacted {
+            return Err(StorageError::Handover("handover_redaction"));
+        }
+        redacted_notes.push(redacted);
+    }
+    Ok(redacted_notes)
+}
+
+fn rotation_payload(
+    rotation_seq: u32,
+    reason: RotationReason,
+    compression_requests: u32,
+    resource: RotationResource,
+    actor: &str,
+    note: &str,
+) -> Value {
+    json!({
+        "rotation_seq": i64::from(rotation_seq),
+        "reason": reason.as_str(),
+        "compression_requests": i64::from(compression_requests),
+        "tokens_before": resource.tokens_before as i64,
+        "tokens_after": resource.tokens_after as i64,
+        "actor": actor,
+        "note": note,
+    })
+}
+
+impl Database {
+    /// Explicit trusted-host combined context rotation and session handover:
+    /// builds the canonical provider-neutral snapshot from authoritative
+    /// runtime records plus bounded authority/semantic entries and loss notes,
+    /// validates every field and the protected-context floor before any write,
+    /// then commits snapshot, rotation, counter reset, handover attempt and
+    /// the `context_rotated`, `task_handover_recorded` and
+    /// `task_status_changed` events in one immediate transaction.
+    pub fn context_handover_task(
+        &mut self,
+        draft: ContextHandoverDraft<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ContextHandoverOutcome, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        require_handover_schema(&tx)?;
+        require_context_engine_schema(&tx)?;
+        validate_context_identity(draft.project_id, draft.task_id)?;
+        identity_redaction_unchecked(redactor, draft.project_id, draft.task_id, &[])?;
+        crate::emergency_stop::require_emergency_not_active(&tx)?;
+        let task = load_task(&tx, draft.project_id, draft.task_id)?;
+        if task.version != draft.expected_task_version {
+            return Err(StorageError::VersionConflict {
+                task_id: task.task_id.clone(),
+                expected: draft.expected_task_version,
+                found: task.version,
+            });
+        }
+        crate::emergency_stop::require_task_emergency_clear(&tx, draft.project_id, draft.task_id)?;
+        let kind = validate_handover_envelope(
+            &task,
+            &HandoverEnvelope {
+                kind: draft.kind,
+                source_provider: draft.source_provider,
+                source_model: draft.source_model,
+                target_provider: draft.target_provider,
+                target_model: draft.target_model,
+                source_session: draft.source_session,
+                target_session: draft.target_session,
+                actor: draft.actor,
+            },
+        )?;
+        if draft.checkpoint_version == 0
+            || !checkpoint_exists(
+                &tx,
+                draft.project_id,
+                draft.task_id,
+                draft.checkpoint_version,
+            )?
+        {
+            return Err(StorageError::Handover("handover_checkpoint_missing"));
+        }
+        if !rotation_reason_allowed(kind, draft.rotation_reason) {
+            return Err(StorageError::Context("context_handover_rotation"));
+        }
+        draft
+            .resource
+            .validate()
+            .map_err(|_| StorageError::Context("context_rotation"))?;
+        let entries = build_snapshot_entries(&tx, &task, &draft)?;
+        if draft.loss_notes.len() > MAX_LOSS_NOTES {
+            return Err(StorageError::Handover("handover_context"));
+        }
+        let mut loss_notes = Vec::with_capacity(draft.loss_notes.len());
+        for note in draft.loss_notes {
+            validate_text("handover_context", note, MAX_LOSS_NOTE_CHARS)?;
+            loss_notes.push((*note).to_string());
+        }
+        let redacted_entries = redact_entries(redactor, &entries)?;
+        let redacted_loss_notes = redact_loss_notes(redactor, &loss_notes)?;
+        let floor = protected_context_floor(&redacted_entries);
+        if draft
+            .target_context_tokens
+            .is_none_or(|capacity| capacity < floor)
+        {
+            return Err(StorageError::Handover("handover_context_too_small"));
+        }
+        validate_text("handover_note", draft.note, MAX_HANDOVER_NOTE_CHARS)?;
+        let note = redact_text(redactor, draft.note)?;
+        validate_text("handover_redaction", &note, MAX_HANDOVER_NOTE_CHARS)?;
+        redact_unchanged(redactor, draft.actor)?;
+        redact_unchanged(redactor, kind.as_str())?;
+        for token in [
+            draft.source_provider,
+            draft.source_model,
+            draft.target_provider,
+            draft.target_model,
+            draft.source_session,
+            draft.target_session,
+        ] {
+            redact_unchanged(redactor, token)?;
+        }
+
+        // All validation and pre-write redaction checks are complete; the
+        // first SQLite write happens below inside the one immediate
+        // transaction, so a refusal never leaves a row or WAL trace.
+        let previous_counter = Database::compression_count(&tx, draft.project_id, draft.task_id)?;
+        let next_rotation_seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(rotation_seq), 0) + 1 FROM context_rotations
+             WHERE project_id = ?1 AND task_id = ?2",
+            params![draft.project_id, draft.task_id],
+            |row| row.get(0),
+        )?;
+        let rotation_seq = u32::try_from(next_rotation_seq)
+            .map_err(|_| StorageError::Context("context_rotation"))?;
+        let payload = rotation_payload(
+            rotation_seq,
+            draft.rotation_reason,
+            previous_counter,
+            draft.resource,
+            draft.actor,
+            &note,
+        );
+        if redactor
+            .redact(&payload)
+            .map_err(|_| StorageError::Handover("handover_redaction"))?
+            != payload
+        {
+            return Err(StorageError::Handover("handover_redaction"));
+        }
+        let next_snapshot: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(version), 0) + 1 FROM task_context_snapshots
+             WHERE project_id = ?1 AND task_id = ?2",
+            params![draft.project_id, draft.task_id],
+            |row| row.get(0),
+        )?;
+        let snapshot_version = u32::try_from(next_snapshot)
+            .map_err(|_| StorageError::InvalidStoredValue("context_version".into()))?;
+        let now = clock.now_unix_seconds();
+        let new_version = task.version + 1;
+        let entries_json = serde_json::to_string(&redacted_entries)?;
+        let loss_notes_json = serde_json::to_string(&redacted_loss_notes)?;
+        tx.execute(
+            "INSERT INTO task_context_snapshots
+                (project_id, task_id, version, entries_json, loss_notes_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                draft.project_id,
+                draft.task_id,
+                i64::from(snapshot_version),
+                entries_json,
+                loss_notes_json,
+                now
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO context_rotations
+                (project_id, task_id, rotation_seq, reason, compression_requests,
+                 tokens_before, tokens_after, actor, note, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                draft.project_id,
+                draft.task_id,
+                i64::from(rotation_seq),
+                draft.rotation_reason.as_str(),
+                i64::from(previous_counter),
+                draft.resource.tokens_before as i64,
+                draft.resource.tokens_after as i64,
+                draft.actor,
+                note,
+                now
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO context_rotation_state
+                (project_id, task_id, compression_requests, updated_at)
+             VALUES (?1, ?2, 0, ?3)
+             ON CONFLICT(project_id, task_id) DO UPDATE SET
+                compression_requests = 0,
+                updated_at = excluded.updated_at",
+            params![draft.project_id, draft.task_id, now],
+        )?;
+        let payload_json = serde_json::to_string(&payload)?;
+        insert_event_row_tx(
+            &tx,
+            draft.project_id,
+            draft.task_id,
+            EventType::ContextRotated,
+            payload,
+            &payload_json,
+            new_version,
+            now,
+        )?;
+        let handover_draft = HandoverDraft {
+            project_id: draft.project_id,
+            task_id: draft.task_id,
+            expected_task_version: draft.expected_task_version,
+            kind: draft.kind,
+            source_provider: draft.source_provider,
+            source_model: draft.source_model,
+            target_provider: draft.target_provider,
+            target_model: draft.target_model,
+            source_session: draft.source_session,
+            target_session: draft.target_session,
+            checkpoint_version: draft.checkpoint_version,
+            context_version: snapshot_version,
+            target_context_tokens: draft.target_context_tokens,
+            actor: draft.actor,
+            note: &note,
+        };
+        let outcome: HandoverOutcome = write_handover_tx(
+            &tx,
+            &task,
+            &handover_draft,
+            kind,
+            note.clone(),
+            now,
+            redactor,
+        )?;
+        tx.commit()?;
+        Ok(ContextHandoverOutcome {
+            snapshot: TaskContextSnapshot {
+                project_id: draft.project_id.to_string(),
+                task_id: draft.task_id.to_string(),
+                version: snapshot_version,
+                entries: redacted_entries,
+                loss_notes: redacted_loss_notes,
+                created_at: now,
+            },
+            rotation: ContextRotation {
+                project_id: draft.project_id.to_string(),
+                task_id: draft.task_id.to_string(),
+                rotation_seq,
+                reason: draft.rotation_reason,
+                compression_requests: previous_counter,
+                tokens_before: draft.resource.tokens_before,
+                tokens_after: draft.resource.tokens_after,
+                actor: draft.actor.to_string(),
+                note: Some(note),
+                created_at: now,
+            },
+            handover: outcome.handover,
+            task: outcome.task,
+            attempt: outcome.attempt,
+            protected_context_floor: floor,
+        })
+    }
+
+    /// Read-only continuation after an authorized provider/model switch: reads
+    /// the latest recorded handover, verifies the requested target route and
+    /// the reference-only handover attempt, then returns the stored canonical
+    /// entries, loss notes and references if the target capacity holds the
+    /// protected context floor. No provider cache, session or reasoning handle
+    /// is consulted, and no task state changes.
+    pub fn context_continuation(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        target_provider: &str,
+        target_model: &str,
+        target_context_tokens: Option<u64>,
+    ) -> Result<ContextContinuation, StorageError> {
+        require_handover_schema(&self.conn)?;
+        require_context_engine_schema(&self.conn)?;
+        validate_context_identity(project_id, task_id)?;
+        if !is_token(target_provider, MAX_HANDOVER_ROUTE_CHARS)
+            || !is_token(target_model, MAX_HANDOVER_ROUTE_CHARS)
+        {
+            return Err(StorageError::Context("context_continuation_route"));
+        }
+        let task = load_task(&self.conn, project_id, task_id)?;
+        let handover = latest_handover_conn(&self.conn, project_id, task_id)?
+            .ok_or(StorageError::Context("context_continuation_missing"))?;
+        if handover.target_provider != target_provider || handover.target_model != target_model {
+            return Err(StorageError::Context("context_continuation_route"));
+        }
+        let latest_number: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT attempt_number FROM task_attempts
+                 WHERE project_id = ?1 AND task_id = ?2
+                 ORDER BY attempt_number DESC LIMIT 1",
+                params![project_id, task_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(latest_number) = latest_number else {
+            return Err(StorageError::Context("context_continuation_attempt"));
+        };
+        let attempt_number = u32::try_from(latest_number)
+            .map_err(|_| StorageError::InvalidStoredValue("attempt_number".into()))?;
+        let attempt = load_attempt_tx(&self.conn, task_id, attempt_number)
+            .map_err(|_| StorageError::Context("context_continuation_attempt"))?;
+        let references_ok = attempt.settings.as_object().is_some_and(|settings| {
+            settings.len() == 3
+                && settings.get("handover_seq").and_then(Value::as_u64)
+                    == Some(u64::from(handover.handover_seq))
+                && settings.get("checkpoint_version").and_then(Value::as_u64)
+                    == Some(u64::from(handover.checkpoint_version))
+                && settings.get("context_version").and_then(Value::as_u64)
+                    == Some(u64::from(handover.context_version))
+        });
+        if attempt.mode != AttemptMode::Handover
+            || attempt.handover_seq != Some(handover.handover_seq)
+            || attempt.attempt_number != task.attempt
+            || !references_ok
+        {
+            return Err(StorageError::Context("context_continuation_attempt"));
+        }
+        let snapshot =
+            load_context_snapshot_conn(&self.conn, project_id, task_id, handover.context_version)?
+                .ok_or(StorageError::Handover("handover_context_missing"))?;
+        let floor = protected_context_floor(&snapshot.entries);
+        if target_context_tokens.is_none_or(|capacity| capacity < floor) {
+            return Err(StorageError::Handover("handover_context_too_small"));
+        }
+        Ok(ContextContinuation {
+            project_id: project_id.to_string(),
+            task_id: task_id.to_string(),
+            handover_seq: handover.handover_seq,
+            kind: handover.kind,
+            target_provider: handover.target_provider,
+            target_model: handover.target_model,
+            checkpoint_version: handover.checkpoint_version,
+            context_version: handover.context_version,
+            protected_context_floor: floor,
+            entries: snapshot.entries,
+            loss_notes: snapshot.loss_notes,
+        })
+    }
+}

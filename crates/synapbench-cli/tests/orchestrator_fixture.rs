@@ -1695,3 +1695,52 @@ fn context_engine_fixture_proves_filters_artifacts_rotation_and_local_only() {
         assert_eq!(out[key], true, "{key}");
     }
 }
+
+#[test]
+fn context_continuation_fixture_proves_combined_handover_and_continuation() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "context-continuation"])
+        .output()
+        .expect("run context-continuation fixture");
+    let canary = b"fixture-context-continuation-canary-wp07";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["context_engine_contract_version"],
+        synapbench_core::CONTEXT_ENGINE_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    for key in [
+        "entries_ok",
+        "rotation_ok",
+        "handover_ok",
+        "reference_settings_ok",
+        "events_ok",
+        "authority_refused",
+        "rotation_reason_refused",
+        "floor_refused",
+        "floor_ok",
+        "no_partial_write",
+        "continuation_ok",
+        "missing_cache_ok",
+        "capacity_refused",
+        "route_refused",
+        "missing_handover_refused",
+        "loss_notes_ok",
+        "state_ok",
+        "canary_absent",
+    ] {
+        assert_eq!(out[key], true, "{key}");
+    }
+}

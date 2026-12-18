@@ -35,20 +35,20 @@ use synapbench_orchestrator::delegation::{
     Usage, Worker, delegation_approval_scope,
 };
 use synapbench_orchestrator::{
-    ActiveHealthConfigDraft, AgentEstimate, ArtifactAvailability, AuthorityStores, BreakerState,
-    CheckpointDraft, CompressionRequestDraft, CompressionResult, ContextArtifactDraft,
-    ContextEntryDraft, ContextSnapshotDraft, CostEvidenceDraft, DecisionExclusionDraft,
-    EmergencyTaskRef, EtaBoundDraft, EtaSource, FailoverDecisionDraft, FailoverHandoverFields,
-    FailoverResolution, FailureClass, FinishRequest, HandoverDraft, LimitScope,
-    LinkedCheckpointRequest, MissedPolicy, Orchestrator, OrchestratorError, PinChangeApproval,
-    PricingSnapshotDraft, ProbeOutcome, ProjectPolicy, ProviderFailureDraft, ProviderFailureInput,
-    ProviderRequestDraft, QuotaLabel, QuotaLineDraft, QuotaReserveDraft, QuotaResumeDraft,
-    QuotaSnapshotDraft, QuotaWaitDraft, QuotaWindow, RecoveryAuthority, ReservationState,
-    ResetWindow, RouteExplanationRequest, RouteMode, RouteScopeKind, RouteScopeResolveDraft,
-    SteerUpdate, StepKind, StepOutcomeInput, StrategyChangeRequest, TaskAuthorityRefs,
-    TaskRevalidation, TelemetryLabel, TelemetryPricingRates, TelemetryTokens, ThresholdStage,
-    TriggerControl, TriggerDraft, TriggerKind, pin_change_approval_scope, protected_context_floor,
-    route_breaker_key,
+    ActiveHealthConfigDraft, AgentEstimate, ArtifactAvailability, AttemptMode, AuthorityStores,
+    BreakerState, CheckpointDraft, CompressionRequestDraft, CompressionResult,
+    ContextArtifactDraft, ContextEntryDraft, ContextHandoverDraft, ContextSnapshotDraft,
+    CostEvidenceDraft, DecisionExclusionDraft, EmergencyTaskRef, EtaBoundDraft, EtaSource,
+    FailoverDecisionDraft, FailoverHandoverFields, FailoverResolution, FailureClass, FinishRequest,
+    HandoverDraft, HandoverKind, LimitScope, LinkedCheckpointRequest, MissedPolicy, Orchestrator,
+    OrchestratorError, PinChangeApproval, PricingSnapshotDraft, ProbeOutcome, ProjectPolicy,
+    ProviderFailureDraft, ProviderFailureInput, ProviderRequestDraft, QuotaLabel, QuotaLineDraft,
+    QuotaReserveDraft, QuotaResumeDraft, QuotaSnapshotDraft, QuotaWaitDraft, QuotaWindow,
+    RecoveryAuthority, ReservationState, ResetWindow, RouteExplanationRequest, RouteMode,
+    RouteScopeKind, RouteScopeResolveDraft, SteerUpdate, StepKind, StepOutcomeInput,
+    StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation, TelemetryLabel,
+    TelemetryPricingRates, TelemetryTokens, ThresholdStage, TriggerControl, TriggerDraft,
+    TriggerKind, pin_change_approval_scope, protected_context_floor, route_breaker_key,
 };
 use synapbench_providers::backoff::BackoffPolicy;
 use synapbench_providers::capability::{
@@ -103,6 +103,7 @@ pub enum Scenario {
     HealthClockGates,
     CostEvidence,
     ContextEngine,
+    ContextContinuation,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -285,6 +286,7 @@ pub fn run(
         Scenario::HealthClockGates => health_clock_gates(),
         Scenario::CostEvidence => cost_evidence(),
         Scenario::ContextEngine => context_engine(),
+        Scenario::ContextContinuation => context_continuation(),
     }
 }
 
@@ -9382,6 +9384,345 @@ fn orchestrator_context_expiry_check(
     let metadata = orch.context_artifact_metadata(PROJECT, "artifact-short-lived")?;
     clock.advance(-10);
     Ok(expired_refused && pruned && metadata.availability == ArtifactAvailability::Expired)
+}
+
+fn context_continuation() -> Result<Value, Box<dyn std::error::Error>> {
+    const TASK: &str = "continuation-task";
+    const EMPTY_TASK: &str = "continuation-empty-task";
+    const CANARY: &str = "fixture-context-continuation-canary-wp07";
+
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("context-continuation.sqlite");
+    let clock = FixedClock::new(NOW);
+    let empty = Redactor::empty();
+    let redactor = Redactor::new([CANARY])?;
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+    orch.database_mut()
+        .create_task(PROJECT, TASK, &clock, &empty)?;
+    orch.database_mut()
+        .create_task(PROJECT, EMPTY_TASK, &clock, &empty)?;
+
+    // Dispatched effect so the authoritative builder records an uncertain effect.
+    let payload = json!({"action": "fixture-effect"});
+    orch.database_mut().prepare_effect(
+        &NewEffect {
+            project_id: PROJECT,
+            task_id: TASK,
+            idem_key: "idem-context",
+            effect_id: "effect-context",
+            payload: &payload,
+        },
+        &clock,
+        &empty,
+    )?;
+    orch.database_mut()
+        .mark_dispatched("idem-context", &clock, &empty)?;
+    let task_version = orch.database().get_task(PROJECT, TASK)?.version;
+    orch.pause(
+        PROJECT,
+        TASK,
+        task_version,
+        &CheckpointDraft::minimal(1, "context handover goal", "continue on target"),
+        &clock,
+        &empty,
+    )?;
+    let latest_checkpoint = orch
+        .database()
+        .latest_checkpoint_version(PROJECT, TASK)?
+        .ok_or("checkpoint missing")?;
+
+    let objective_content = format!("finish fixture safely {CANARY}");
+    let authority_entries = [ContextEntryDraft {
+        kind: "objective",
+        content: &objective_content,
+    }];
+    let semantic_entries = [ContextEntryDraft {
+        kind: "semantic.summary",
+        content: "semantic fixture summary",
+    }];
+    let loss_note = format!("lossy-provider-chunk {CANARY}");
+    let loss_notes = [loss_note.as_str()];
+    let note = format!("provider switch {CANARY}");
+    let resource = RotationResource {
+        tokens_before: 900,
+        tokens_after: 300,
+    };
+    let task_before = orch.database().get_task(PROJECT, TASK)?;
+    let draft = ContextHandoverDraft {
+        project_id: PROJECT,
+        task_id: TASK,
+        expected_task_version: task_before.version,
+        kind: "provider_change",
+        source_provider: "openai",
+        source_model: "source-model",
+        target_provider: "anthropic",
+        target_model: "target-model",
+        source_session: "session-a",
+        target_session: "session-a",
+        checkpoint_version: latest_checkpoint.version,
+        target_context_tokens: Some(0),
+        actor: "fixture-host",
+        note: &note,
+        rotation_reason: RotationReason::ProviderChange,
+        resource,
+        authority_entries: &authority_entries,
+        semantic_entries: &semantic_entries,
+        loss_notes: &loss_notes,
+    };
+
+    // Model entries cannot claim authority kinds; rotation reasons must match
+    // the handover kind; a target below the protected floor fails closed.
+    let bad_semantic = [ContextEntryDraft {
+        kind: "objective",
+        content: "model tries authority",
+    }];
+    let bad_authority = [ContextEntryDraft {
+        kind: "task_status",
+        content: "forged task state",
+    }];
+    let authority_refused = error_label(orch.context_handover_task(
+        ContextHandoverDraft {
+            semantic_entries: &bad_semantic,
+            ..draft
+        },
+        &clock,
+        &redactor,
+    )) == "context_handover_authority"
+        && error_label(orch.context_handover_task(
+            ContextHandoverDraft {
+                authority_entries: &bad_authority,
+                ..draft
+            },
+            &clock,
+            &redactor,
+        )) == "context_handover_authority";
+    let rotation_reason_refused = error_label(orch.context_handover_task(
+        ContextHandoverDraft {
+            rotation_reason: RotationReason::Manual,
+            ..draft
+        },
+        &clock,
+        &redactor,
+    )) == "context_handover_rotation";
+    let floor_refused = error_label(orch.context_handover_task(draft, &clock, &redactor))
+        == "handover_context_too_small";
+
+    let after_refusals = orch.database().get_task(PROJECT, TASK)?;
+    let no_partial_write = after_refusals.version == task_before.version
+        && after_refusals.status == task_before.status
+        && orch.list_context_rotations(PROJECT, TASK)?.is_empty()
+        && orch.list_handovers(PROJECT, TASK)?.is_empty()
+        && orch.context_snapshot(PROJECT, TASK, 1)?.is_none()
+        && orch.database().list_attempts(PROJECT, TASK)?.len() == 1;
+
+    let outcome = orch.context_handover_task(
+        ContextHandoverDraft {
+            target_context_tokens: Some(100_000),
+            ..draft
+        },
+        &clock,
+        &redactor,
+    )?;
+    let kinds: Vec<&str> = outcome
+        .snapshot
+        .entries
+        .iter()
+        .map(|entry| entry.kind.as_str())
+        .collect();
+    let entries_ok = kinds
+        == vec![
+            "task_status",
+            "checkpoint",
+            "objective",
+            "uncertain_effect",
+            "semantic.summary",
+        ]
+        && outcome.snapshot.entries[0]
+            .content
+            .contains("status=paused")
+        && outcome.snapshot.entries[0].content.contains("attempt=1")
+        && outcome.snapshot.entries[1].content
+            == format!("version={};step=1", latest_checkpoint.version)
+        && outcome.snapshot.entries[2].content.contains("[REDACTED]")
+        && !outcome.snapshot.entries[2].content.contains(CANARY)
+        && outcome.snapshot.entries[3].content
+            == "idem=idem-context;effect=effect-context;state=dispatched"
+        && outcome.snapshot.entries[4].content == "semantic fixture summary";
+    let floor = outcome.protected_context_floor;
+    let floor_ok = floor == protected_context_floor(&outcome.snapshot.entries) && floor > 0;
+    let rotation_ok = outcome.rotation.rotation_seq == 1
+        && outcome.rotation.reason == RotationReason::ProviderChange
+        && outcome.rotation.compression_requests == 0
+        && outcome.rotation.tokens_before == 900
+        && outcome.rotation.tokens_after == 300
+        && outcome
+            .rotation
+            .note
+            .as_deref()
+            .is_some_and(|value| value.contains("[REDACTED]") && !value.contains(CANARY));
+    let handover_ok = outcome.handover.handover_seq == 1
+        && outcome.handover.kind == HandoverKind::ProviderChange
+        && outcome.handover.target_provider == "anthropic"
+        && outcome.handover.target_model == "target-model"
+        && outcome.handover.context_version == outcome.snapshot.version
+        && outcome.handover.checkpoint_version == latest_checkpoint.version
+        && outcome.task.status == TaskStatus::Queued
+        && outcome.task.version == task_before.version + 1
+        && outcome.attempt.mode == AttemptMode::Handover;
+    let settings = outcome.attempt.settings.as_object().ok_or("settings")?;
+    let reference_settings_ok = settings.len() == 3
+        && settings.get("handover_seq").and_then(Value::as_u64) == Some(1)
+        && settings.get("checkpoint_version").and_then(Value::as_u64)
+            == Some(u64::from(latest_checkpoint.version))
+        && settings.get("context_version").and_then(Value::as_u64)
+            == Some(u64::from(outcome.snapshot.version));
+    let page = match orch.database().replay(PROJECT, TASK, None)? {
+        ReplayOutcome::Events(page) => page,
+        ReplayOutcome::ResyncRequired { .. } => return Err("unexpected resync".into()),
+    };
+    let tail = &page.events[page.events.len() - 3..];
+    let events_ok = tail[0].event_type == EventType::ContextRotated
+        && tail[1].event_type == EventType::TaskHandoverRecorded
+        && tail[2].event_type == EventType::TaskStatusChanged
+        && tail
+            .iter()
+            .all(|event| event.state_version == outcome.task.version)
+        && tail[0].payload["reason"] == "provider_change"
+        && tail[0].payload["note"]
+            .as_str()
+            .is_some_and(|value| value.contains("[REDACTED]") && !value.contains(CANARY))
+        && tail[1].payload["kind"] == "provider_change"
+        && tail[1].payload["attempt"] == 2
+        && tail[2].payload["reason"] == "handover_scheduled"
+        && tail[2].payload["from"] == "paused"
+        && tail[2].payload["to"] == "queued";
+
+    // Continuation reads the stored canonical context without any provider
+    // cache or session state (none exists in this fixture).
+    let continuation =
+        orch.context_continuation(PROJECT, TASK, "anthropic", "target-model", Some(floor))?;
+    let continuation_ok = continuation.handover_seq == outcome.handover.handover_seq
+        && continuation.kind == HandoverKind::ProviderChange
+        && continuation.target_provider == "anthropic"
+        && continuation.target_model == "target-model"
+        && continuation.checkpoint_version == outcome.handover.checkpoint_version
+        && continuation.context_version == outcome.snapshot.version
+        && continuation.protected_context_floor == floor
+        && continuation.entries == outcome.snapshot.entries
+        && continuation.loss_notes == outcome.snapshot.loss_notes;
+    let continuation_json = serde_json::to_value(&continuation)?;
+    let mut continuation_keys: Vec<String> = continuation_json
+        .as_object()
+        .map(|object| object.keys().cloned().collect())
+        .ok_or("continuation object")?;
+    continuation_keys.sort();
+    let continuation_text = serde_json::to_string(&continuation)?;
+    let missing_cache_ok = continuation_keys
+        == [
+            "checkpoint_version",
+            "context_version",
+            "entries",
+            "handover_seq",
+            "kind",
+            "loss_notes",
+            "project_id",
+            "protected_context_floor",
+            "target_model",
+            "target_provider",
+            "task_id",
+        ]
+        && !continuation_text.contains("session")
+        && !continuation_text.contains("cache_key")
+        && !continuation_text.contains("reasoning");
+    let capacity_refused = error_label(orch.context_continuation(
+        PROJECT,
+        TASK,
+        "anthropic",
+        "target-model",
+        Some(floor - 1),
+    )) == "handover_context_too_small"
+        && error_label(orch.context_continuation(PROJECT, TASK, "anthropic", "target-model", None))
+            == "handover_context_too_small";
+    let route_refused = error_label(orch.context_continuation(
+        PROJECT,
+        TASK,
+        "openai",
+        "source-model",
+        Some(floor),
+    )) == "context_continuation_route"
+        && error_label(orch.context_continuation(
+            PROJECT,
+            TASK,
+            "bad route",
+            "target-model",
+            Some(floor),
+        )) == "context_continuation_route";
+    let missing_handover_refused = error_label(orch.context_continuation(
+        PROJECT,
+        EMPTY_TASK,
+        "anthropic",
+        "target-model",
+        Some(floor),
+    )) == "context_continuation_missing";
+    let loss_notes_ok = continuation.loss_notes.len() == 1
+        && continuation.loss_notes[0].contains("lossy-provider-chunk")
+        && continuation.loss_notes[0].contains("[REDACTED]")
+        && !continuation.loss_notes[0].contains(CANARY)
+        && continuation
+            .entries
+            .iter()
+            .all(|entry| !entry.content.contains("lossy-provider-chunk"));
+    let rotations = orch.list_context_rotations(PROJECT, TASK)?;
+    let handovers = orch.list_handovers(PROJECT, TASK)?;
+    let snapshot_readback = orch.context_snapshot(PROJECT, TASK, outcome.snapshot.version)?;
+    let state_ok = snapshot_readback.as_ref() == Some(&outcome.snapshot)
+        && rotations.len() == 1
+        && handovers.len() == 1
+        && orch.compression_request_state(PROJECT, TASK)? == 0;
+    let canary_absent = !serde_json::to_string(&snapshot_readback)?.contains(CANARY)
+        && !serde_json::to_string(&continuation)?.contains(CANARY)
+        && !serde_json::to_string(&rotations)?.contains(CANARY)
+        && !serde_json::to_string(&handovers)?.contains(CANARY)
+        && !serde_json::to_string(&outcome)?.contains(CANARY)
+        && !serde_json::to_string(&page.events)?.contains(CANARY)
+        && !db_bytes_contain(&db_path, CANARY);
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert(
+        "context_engine_contract_version".into(),
+        json!(CONTEXT_ENGINE_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    for (key, value) in [
+        ("entries_ok", entries_ok),
+        ("rotation_ok", rotation_ok),
+        ("handover_ok", handover_ok),
+        ("reference_settings_ok", reference_settings_ok),
+        ("events_ok", events_ok),
+        ("authority_refused", authority_refused),
+        ("rotation_reason_refused", rotation_reason_refused),
+        ("floor_refused", floor_refused),
+        ("floor_ok", floor_ok),
+        ("no_partial_write", no_partial_write),
+        ("continuation_ok", continuation_ok),
+        ("missing_cache_ok", missing_cache_ok),
+        ("capacity_refused", capacity_refused),
+        ("route_refused", route_refused),
+        ("missing_handover_refused", missing_handover_refused),
+        ("loss_notes_ok", loss_notes_ok),
+        ("state_ok", state_ok),
+        ("canary_absent", canary_absent),
+    ] {
+        out.insert(key.into(), json!(value));
+    }
+    Ok(Value::Object(out))
 }
 
 fn db_bytes_contain(path: &Path, needle: &str) -> bool {

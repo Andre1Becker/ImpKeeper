@@ -235,7 +235,7 @@ pub(crate) fn load_lease_tx(
     .map_err(StorageError::from)
 }
 
-fn load_attempt_tx(
+pub(crate) fn load_attempt_tx(
     conn: &rusqlite::Connection,
     task_id: &str,
     attempt_number: u32,

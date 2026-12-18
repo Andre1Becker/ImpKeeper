@@ -8,7 +8,8 @@ use synapbench_core::clock::Clock;
 use synapbench_core::redaction::PayloadRedactor;
 use synapbench_storage::{
     ArtifactComparison, ArtifactDiagnostics, ArtifactField, ArtifactRange, CompressionRequestDraft,
-    CompressionResult, ContextArtifact, ContextArtifactDraft, ContextRotation, RetrievedArtifact,
+    CompressionResult, ContextArtifact, ContextArtifactDraft, ContextContinuation,
+    ContextHandoverDraft, ContextHandoverOutcome, ContextRotation, RetrievedArtifact,
     RotationDraft,
 };
 
@@ -144,5 +145,31 @@ impl Orchestrator {
         task_id: &str,
     ) -> Result<Vec<ContextRotation>, OrchestratorError> {
         Ok(self.db.list_context_rotations(project_id, task_id)?)
+    }
+
+    pub fn context_handover_task(
+        &mut self,
+        draft: ContextHandoverDraft<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ContextHandoverOutcome, OrchestratorError> {
+        Ok(self.db.context_handover_task(draft, clock, redactor)?)
+    }
+
+    pub fn context_continuation(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        target_provider: &str,
+        target_model: &str,
+        target_context_tokens: Option<u64>,
+    ) -> Result<ContextContinuation, OrchestratorError> {
+        Ok(self.db.context_continuation(
+            project_id,
+            task_id,
+            target_provider,
+            target_model,
+            target_context_tokens,
+        )?)
     }
 }

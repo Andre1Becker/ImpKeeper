@@ -21,9 +21,9 @@ pub const DB_SCHEMA_VERSION: u32 = 18;
 /// steering, delegation join, evidence, conflict, loop-detection,
 /// trigger/scheduling, emergency-stop, session-handover, ETA, quota-wait and
 /// context-engine contract.
-pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 20;
+pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 21;
 /// Version of the WP07 context-engine contract.
-pub const CONTEXT_ENGINE_CONTRACT_VERSION: u32 = 1;
+pub const CONTEXT_ENGINE_CONTRACT_VERSION: u32 = 2;
 /// Version of the provider-neutral session rotation, provider-change and
 /// failover handover contract.
 pub const SESSION_HANDOVER_CONTRACT_VERSION: u32 = 1;

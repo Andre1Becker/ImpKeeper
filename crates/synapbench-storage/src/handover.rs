@@ -174,7 +174,7 @@ pub(crate) fn require_handover_schema(conn: &Connection) -> Result<(), StorageEr
     Ok(())
 }
 
-fn is_token(value: &str, max_chars: usize) -> bool {
+pub(crate) fn is_token(value: &str, max_chars: usize) -> bool {
     !value.is_empty()
         && value.chars().count() <= max_chars
         && value
@@ -182,7 +182,10 @@ fn is_token(value: &str, max_chars: usize) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
 }
 
-fn redact_text(redactor: &dyn PayloadRedactor, value: &str) -> Result<String, StorageError> {
+pub(crate) fn redact_text(
+    redactor: &dyn PayloadRedactor,
+    value: &str,
+) -> Result<String, StorageError> {
     let redacted = redactor
         .redact(&Value::String(value.to_string()))
         .map_err(|_| StorageError::Handover("handover_redaction"))?;
@@ -192,7 +195,10 @@ fn redact_text(redactor: &dyn PayloadRedactor, value: &str) -> Result<String, St
         .ok_or(StorageError::Handover("handover_redaction"))
 }
 
-fn redact_unchanged(redactor: &dyn PayloadRedactor, value: &str) -> Result<String, StorageError> {
+pub(crate) fn redact_unchanged(
+    redactor: &dyn PayloadRedactor,
+    value: &str,
+) -> Result<String, StorageError> {
     let redacted = redact_text(redactor, value)?;
     if redacted != value {
         return Err(StorageError::Handover("handover_redaction"));
@@ -200,7 +206,11 @@ fn redact_unchanged(redactor: &dyn PayloadRedactor, value: &str) -> Result<Strin
     Ok(redacted)
 }
 
-fn validate_text(label: &'static str, value: &str, max_chars: usize) -> Result<(), StorageError> {
+pub(crate) fn validate_text(
+    label: &'static str,
+    value: &str,
+    max_chars: usize,
+) -> Result<(), StorageError> {
     if value.is_empty() || value.chars().count() > max_chars || value.chars().any(char::is_control)
     {
         return Err(StorageError::Handover(label));
@@ -225,7 +235,7 @@ pub(crate) fn checkpoint_exists(
     Ok(found.is_some())
 }
 
-fn load_context_snapshot_conn(
+pub(crate) fn load_context_snapshot_conn(
     conn: &Connection,
     project_id: &str,
     task_id: &str,
@@ -253,6 +263,25 @@ fn load_context_snapshot_conn(
         loss_notes,
         created_at,
     }))
+}
+
+pub(crate) fn latest_handover_conn(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+) -> Result<Option<TaskHandover>, StorageError> {
+    conn.query_row(
+        "SELECT project_id, task_id, handover_seq, kind, source_provider, source_model,
+                target_provider, target_model, source_session, target_session, note,
+                checkpoint_version, context_version, actor, recorded_at
+         FROM task_handovers
+         WHERE project_id = ?1 AND task_id = ?2
+         ORDER BY handover_seq DESC LIMIT 1",
+        params![project_id, task_id],
+        map_handover_row,
+    )
+    .optional()
+    .map_err(StorageError::from)
 }
 
 fn map_handover_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskHandover> {
@@ -427,41 +456,53 @@ impl Database {
 /// Validates every handover status, token, route/session, checkpoint,
 /// canonical-context, capacity, note and redaction rule in the recorded fixed
 /// order. Shared by `handover_task` and the atomic failover application.
-pub(crate) fn validate_handover_fields(
-    tx: &Connection,
+pub(crate) struct HandoverEnvelope<'a> {
+    pub kind: &'a str,
+    pub source_provider: &'a str,
+    pub source_model: &'a str,
+    pub target_provider: &'a str,
+    pub target_model: &'a str,
+    pub source_session: &'a str,
+    pub target_session: &'a str,
+    pub actor: &'a str,
+}
+
+/// Validates status eligibility, actor, kind, route/session tokens and kind
+/// semantics in the recorded fixed order with fixed labels. Shared by
+/// `validate_handover_fields` and the WP07 combined context-handover call.
+pub(crate) fn validate_handover_envelope(
     task: &Task,
-    draft: &HandoverDraft<'_>,
-    redactor: &dyn PayloadRedactor,
-) -> Result<(HandoverKind, String), StorageError> {
+    envelope: &HandoverEnvelope<'_>,
+) -> Result<HandoverKind, StorageError> {
     if !matches!(
         task.status,
         TaskStatus::Paused | TaskStatus::Stopped | TaskStatus::Failed | TaskStatus::Cancelled
     ) {
         return Err(StorageError::Handover("handover_task_state"));
     }
-    if !is_token(draft.actor, MAX_HANDOVER_ACTOR_CHARS) {
+    if !is_token(envelope.actor, MAX_HANDOVER_ACTOR_CHARS) {
         return Err(StorageError::Handover("handover_actor"));
     }
-    let kind =
-        HandoverKind::from_str(draft.kind).map_err(|_| StorageError::Handover("handover_kind"))?;
+    let kind = HandoverKind::from_str(envelope.kind)
+        .map_err(|_| StorageError::Handover("handover_kind"))?;
     for route in [
-        draft.source_provider,
-        draft.source_model,
-        draft.target_provider,
-        draft.target_model,
+        envelope.source_provider,
+        envelope.source_model,
+        envelope.target_provider,
+        envelope.target_model,
     ] {
         if !is_token(route, MAX_HANDOVER_ROUTE_CHARS) {
             return Err(StorageError::Handover("handover_route"));
         }
     }
-    for session in [draft.source_session, draft.target_session] {
+    for session in [envelope.source_session, envelope.target_session] {
         if !is_token(session, MAX_HANDOVER_SESSION_CHARS) {
             return Err(StorageError::Handover("handover_session"));
         }
     }
-    let route_changed =
-        draft.source_provider != draft.target_provider || draft.source_model != draft.target_model;
-    let session_changed = draft.source_session != draft.target_session;
+    let route_changed = envelope.source_provider != envelope.target_provider
+        || envelope.source_model != envelope.target_model;
+    let session_changed = envelope.source_session != envelope.target_session;
     match kind {
         HandoverKind::SessionRotation => {
             if route_changed {
@@ -482,6 +523,28 @@ pub(crate) fn validate_handover_fields(
             }
         }
     }
+    Ok(kind)
+}
+
+pub(crate) fn validate_handover_fields(
+    tx: &Connection,
+    task: &Task,
+    draft: &HandoverDraft<'_>,
+    redactor: &dyn PayloadRedactor,
+) -> Result<(HandoverKind, String), StorageError> {
+    let kind = validate_handover_envelope(
+        task,
+        &HandoverEnvelope {
+            kind: draft.kind,
+            source_provider: draft.source_provider,
+            source_model: draft.source_model,
+            target_provider: draft.target_provider,
+            target_model: draft.target_model,
+            source_session: draft.source_session,
+            target_session: draft.target_session,
+            actor: draft.actor,
+        },
+    )?;
     if draft.checkpoint_version == 0
         || !checkpoint_exists(
             tx,

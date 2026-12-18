@@ -3,6 +3,7 @@
 
 pub mod conflicts;
 pub mod context_engine;
+pub mod context_handover;
 pub mod db;
 pub mod delegation;
 pub mod emergency_stop;
@@ -34,6 +35,10 @@ pub use context_engine::{
     MAX_CONTEXT_ARTIFACT_RETENTION_SECONDS, MAX_CONTEXT_ROTATION_ACTOR_CHARS,
     MAX_CONTEXT_ROTATION_NOTE_CHARS, MAX_CONTEXT_ROTATIONS, RetrievedArtifact, RotationDraft,
     parse_rotation_reason,
+};
+pub use context_handover::{
+    ContextContinuation, ContextHandoverDraft, ContextHandoverOutcome, HOST_AUTHORITY_KINDS,
+    SEMANTIC_KIND_PREFIX, rotation_reason_allowed,
 };
 pub use db::{
     Checkpoint, Database, JournalEntry, JournalState, NewEffect, RecoveryOutcome, ReplayOutcome,

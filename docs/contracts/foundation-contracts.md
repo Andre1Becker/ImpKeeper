@@ -47,7 +47,7 @@ Current `EventType` values: `task_created`, `task_status_changed`, `task_steered
 
 Current `TaskStatus` values: `draft`, `queued`, `planning`, `running`, `waiting`, `waiting_for_approval`, `waiting_for_quota`, `retrying`, `verifying`, `paused`, `reconciling`, `stopped`, `completed`, `failed`, `cancelled`, `blocked` (WP05 added `draft`, `planning`, `waiting`, `retrying`, `verifying` and `stopped`; see the [orchestrator contracts](orchestrator-contracts.md) for wait reasons and resume policies).
 
-Reasoning content is never stored as event content; only presence/usage counters are recorded through `cost_evidence_recorded` events (WP06 contract version 5, Round 10 Q190). Rotation decisions are recorded through `context_rotated` events without storing provider session identifiers, cache keys or reasoning handles (WP07 context-engine contract version 1, Round 6 Q83 and Round 12 Q207).
+Reasoning content is never stored as event content; only presence/usage counters are recorded through `cost_evidence_recorded` events (WP06 contract version 5, Round 10 Q190). Rotation decisions are recorded through `context_rotated` events without storing provider session identifiers, cache keys or reasoning handles (WP07 context-engine contract version 2, Round 6 Q83 and Round 12 Q207).
 
 ## Effect journal and recovery contract
 
