@@ -47,3 +47,4 @@
 | [0043](0043-wp05-eta-values.md) | Derive and persist source-labelled ETA values from recorded bounds |
 | [0044](0044-wp06-quota-failover-engine.md) | Persist a quota ledger, waiting-for-quota state and failover explanations over a deterministic fixture evaluator |
 | [0045](0045-wp06-failover-integration.md) | Wire failover gates over live WP02 authority, durable quota state and atomic decision+action records |
+| [0046](0046-wp06-route-policy-scopes.md) | Enforce route-scope policy, pinned-change approvals and stored consent/constraints with durable route explanations |

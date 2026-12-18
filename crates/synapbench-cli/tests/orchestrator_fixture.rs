@@ -1523,3 +1523,45 @@ fn quota_failover_integration_fixture_proves_gates_failover_and_resume() {
     assert_eq!(out["blocked_label"], "grant_revoked");
     assert_eq!(out["blocked_no_partial"], true);
 }
+
+#[test]
+fn route_scope_policy_fixture_proves_scopes_consent_and_approval() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "route-scope-policy"])
+        .output()
+        .expect("run route-scope-policy fixture");
+    let canary = b"fixture-route-scope-canary-wp06";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["quota_failover_contract_version"],
+        synapbench_core::QUOTA_FAILOVER_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(out["narrowing_ok"], true);
+    assert_eq!(out["selection_ok"], true);
+    assert_eq!(out["consent_exclusion_ok"], true);
+    assert_eq!(out["provider_exclusion_ok"], true);
+    assert_eq!(out["local_only_ok"], true);
+    assert_eq!(out["explanation_ok"], true);
+    assert_eq!(out["note_redacted"], true);
+    assert_eq!(out["event_ok"], true);
+    assert_eq!(out["task_version_unchanged"], true);
+    assert_eq!(out["pin_refused"], true);
+    assert_eq!(out["pin_approved"], true);
+    assert_eq!(out["gate_refused"], "no_eligible_route");
+    assert_eq!(out["gate_no_reservation"], true);
+    assert_eq!(out["gate_admitted"], true);
+    assert_eq!(out["canary_absent"], true);
+}

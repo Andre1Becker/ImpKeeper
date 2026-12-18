@@ -103,6 +103,8 @@ pub enum StorageError {
     Handover(&'static str),
     #[error("quota or failover rule violation: {0}")]
     Quota(&'static str),
+    #[error("route policy rule violation: {0}")]
+    RoutePolicy(&'static str),
     #[error("version conflict for trigger {trigger_id}: expected {expected}, found {found}")]
     TriggerVersionConflict {
         trigger_id: String,

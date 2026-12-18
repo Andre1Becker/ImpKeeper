@@ -31,15 +31,20 @@ pub mod failover;
 pub mod handover;
 pub mod loop_detection;
 pub mod quota;
+pub mod route_policy;
 pub mod triggers;
 
 pub use failover::{
     FailoverHandoverFields, FailoverResolution, ProviderFailureDraft, ProviderFailureInput,
     ProviderRequestAdmission, ProviderRequestDraft, QuotaResumeDraft, route_breaker_key,
 };
+pub use route_policy::{
+    PinChangeApproval, ResolvedRouteScope, RouteExplanationRequest, RouteScopeResolveDraft,
+    pin_change_approval_scope,
+};
 pub use synapbench_core::quota::{
     FailureClass, LimitScope, ProjectPolicy, QuotaLabel, QuotaWindow, ReservationState, RouteMode,
-    ThresholdStage,
+    RouteScopeKind, ThresholdStage,
 };
 pub use synapbench_core::{
     ETA_CONTRACT_VERSION, QUOTA_FAILOVER_CONTRACT_VERSION, SESSION_HANDOVER_CONTRACT_VERSION,
@@ -131,6 +136,7 @@ impl OrchestratorError {
             Self::Storage(StorageError::Emergency(reason)) => reason,
             Self::Storage(StorageError::Handover(reason)) => reason,
             Self::Storage(StorageError::Quota(reason)) => reason,
+            Self::Storage(StorageError::RoutePolicy(reason)) => reason,
             Self::Storage(StorageError::Eta(reason)) => reason,
             Self::Storage(StorageError::TriggerVersionConflict { .. }) => "version_conflict",
             Self::Storage(StorageError::Redaction(_)) => "redaction_failed",

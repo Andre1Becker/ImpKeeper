@@ -8,8 +8,10 @@ use synapbench_core::ids::RandomSource;
 use synapbench_core::quota::{
     FailureClass, MAX_QUOTA_WAIT_SECONDS, ProjectPolicy, QUOTA_THRESHOLD_ALTERNATIVES_PERCENT,
     QUOTA_THRESHOLD_CHECKPOINT_PERCENT, QUOTA_THRESHOLD_EXHAUSTED_PERCENT,
-    QUOTA_THRESHOLD_MOVE_NEW_WORK_PERCENT, QuotaLabel, RouteMode, ThresholdStage,
+    QUOTA_THRESHOLD_MOVE_NEW_WORK_PERCENT, QuotaLabel, RouteMode, RouteScopeKind, ThresholdStage,
 };
+
+use crate::capability::{CapabilityRegistry, ConsentDecision};
 
 use crate::backoff::BackoffPolicy;
 use crate::contract::{Effort, ErrorKind, ProviderKind, RouteClass};
@@ -235,6 +237,7 @@ pub struct RouteCandidate {
     pub provider: ProviderKind,
     pub account_id: String,
     pub model: String,
+    pub model_version: String,
     pub effort: Option<Effort>,
     pub route_class: RouteClass,
     pub experimental_opted_in: bool,
@@ -534,6 +537,359 @@ pub fn resolve_route_mode(modes: &[RouteMode]) -> RouteMode {
     RouteMode::Automatic
 }
 
+/// One resolved broad-to-narrow route-scope setting entry supplied by the
+/// trusted host. `Request` is supplied per call; stored entries are
+/// `Global`, `Project`, `Agent` and `Task`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteScopeEntry {
+    pub scope: RouteScopeKind,
+    pub scope_ref: String,
+    pub route_mode: RouteMode,
+    pub policy: ProjectPolicy,
+    pub local_only: bool,
+    pub allowed_providers: Option<Vec<ProviderKind>>,
+    pub pinned_provider: Option<ProviderKind>,
+    pub pinned_model: Option<String>,
+    pub paid_fallback_authorized: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct RouteSettingSources {
+    pub route_mode: RouteScopeKind,
+    pub policy: RouteScopeKind,
+    pub local_only: RouteScopeKind,
+    pub allowed_providers: RouteScopeKind,
+    pub pinned_provider: Option<RouteScopeKind>,
+    pub pinned_model: Option<RouteScopeKind>,
+    pub paid_fallback_authorized: RouteScopeKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectiveRouteSettings {
+    pub route_mode: RouteMode,
+    pub policy: ProjectPolicy,
+    pub local_only: bool,
+    pub allowed_providers: Vec<ProviderKind>,
+    pub pinned_provider: Option<ProviderKind>,
+    pub pinned_model: Option<String>,
+    pub paid_fallback_authorized: bool,
+    pub sources: RouteSettingSources,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedRoutePolicy {
+    pub requirements: RouteRequirements,
+    pub effective: EffectiveRouteSettings,
+    pub stack: Vec<RouteScopeEntry>,
+}
+
+fn policy_rank(policy: ProjectPolicy) -> u8 {
+    match policy {
+        ProjectPolicy::Standard => 0,
+        ProjectPolicy::Custom => 1,
+        ProjectPolicy::Restricted => 2,
+        ProjectPolicy::ApprovedProviders => 3,
+        ProjectPolicy::LocalOnly => 4,
+    }
+}
+
+fn scope_rank(scope: RouteScopeKind) -> u8 {
+    match scope {
+        RouteScopeKind::Global => 0,
+        RouteScopeKind::Project => 1,
+        RouteScopeKind::Agent => 2,
+        RouteScopeKind::Task => 3,
+        RouteScopeKind::Request => 4,
+    }
+}
+
+/// Builds the request-scope entry from caller-supplied requirements. A
+/// request allowed-provider list is a restriction only when non-empty or when
+/// the request policy is `approved_providers`; paid fallback is explicit only
+/// when the request authorizes it.
+pub fn request_scope_entry(request: &RouteRequirements) -> RouteScopeEntry {
+    let allowed = if request.policy == ProjectPolicy::ApprovedProviders
+        || !request.allowed_providers.is_empty()
+    {
+        Some(request.allowed_providers.clone())
+    } else {
+        None
+    };
+    RouteScopeEntry {
+        scope: RouteScopeKind::Request,
+        scope_ref: String::new(),
+        route_mode: request.route_mode,
+        policy: request.policy,
+        local_only: request.local_only,
+        allowed_providers: allowed,
+        pinned_provider: request.pinned_provider,
+        pinned_model: request.pinned_model.clone(),
+        paid_fallback_authorized: if request.paid_fallback_authorized {
+            Some(true)
+        } else {
+            None
+        },
+    }
+}
+
+/// Resolves a broad-to-narrow stack (`Global`, `Project`, `Agent`, `Task` and
+/// the explicit `Request` entry) with fixed narrowing precedence: any
+/// `pinned` mode wins, otherwise the narrowest non-`automatic` mode applies;
+/// the strictest policy wins (narrowest on ties); `local_only` is sticky;
+/// allowed-provider lists intersect (an empty list excludes all); conflicting
+/// pin values fail `pin_conflict`; paid fallback is enabled only when the
+/// narrowest explicit decision authorizes it and stays off by default.
+pub fn resolve_route_policy(
+    stored: &[RouteScopeEntry],
+    request_entry: &RouteScopeEntry,
+    request: &RouteRequirements,
+) -> Result<ResolvedRoutePolicy, &'static str> {
+    if request_entry.scope != RouteScopeKind::Request
+        || stored.len() + 1 > 5
+        || stored
+            .iter()
+            .any(|entry| entry.scope == RouteScopeKind::Request)
+    {
+        return Err("route_scope_stack");
+    }
+    let mut last_rank = None;
+    for entry in stored {
+        let rank = scope_rank(entry.scope);
+        if let Some(previous) = last_rank
+            && rank <= previous
+        {
+            return Err("route_scope_stack");
+        }
+        last_rank = Some(rank);
+    }
+    let mut stack: Vec<RouteScopeEntry> = stored.to_vec();
+    stack.push(request_entry.clone());
+    let narrowest = stack
+        .last()
+        .map(|entry| entry.scope)
+        .unwrap_or(RouteScopeKind::Request);
+
+    let mut route_mode = RouteMode::Automatic;
+    let mut route_mode_source = narrowest;
+    let mut found = false;
+    for entry in stack.iter().rev() {
+        if entry.route_mode == RouteMode::Pinned {
+            route_mode = RouteMode::Pinned;
+            route_mode_source = entry.scope;
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        for entry in stack.iter().rev() {
+            if entry.route_mode != RouteMode::Automatic {
+                route_mode = entry.route_mode;
+                route_mode_source = entry.scope;
+                break;
+            }
+        }
+    }
+
+    let mut policy = ProjectPolicy::Standard;
+    let mut policy_source = narrowest;
+    let mut best_rank = 0u8;
+    for entry in &stack {
+        let rank = policy_rank(entry.policy);
+        if rank >= best_rank {
+            best_rank = rank;
+            policy = entry.policy;
+            policy_source = entry.scope;
+        }
+    }
+
+    let mut local_only = false;
+    let mut local_only_source = narrowest;
+    for entry in stack.iter().rev() {
+        if entry.local_only {
+            local_only = true;
+            local_only_source = entry.scope;
+            break;
+        }
+    }
+
+    let lists: Vec<(&Vec<ProviderKind>, RouteScopeKind)> = stack
+        .iter()
+        .filter_map(|entry| {
+            entry
+                .allowed_providers
+                .as_ref()
+                .map(|list| (list, entry.scope))
+        })
+        .collect();
+    let (allowed_providers, allowed_source) = match lists.first() {
+        None => (Vec::new(), narrowest),
+        Some((base, _)) => {
+            let mut intersection: Vec<ProviderKind> = Vec::new();
+            for provider in base.iter().copied() {
+                if lists.iter().all(|(list, _)| list.contains(&provider))
+                    && !intersection.contains(&provider)
+                {
+                    intersection.push(provider);
+                }
+            }
+            let source = lists.last().map(|(_, scope)| *scope).unwrap_or(narrowest);
+            (intersection, source)
+        }
+    };
+    // An explicit allowed-provider list is always restrictive: enforce it via
+    // the approved-providers policy unless a stricter policy already applies.
+    if !lists.is_empty() && policy_rank(policy) < policy_rank(ProjectPolicy::ApprovedProviders) {
+        policy = ProjectPolicy::ApprovedProviders;
+        policy_source = allowed_source;
+    }
+
+    let mut pinned_provider: Option<ProviderKind> = None;
+    let mut pinned_provider_source: Option<RouteScopeKind> = None;
+    for entry in &stack {
+        if let Some(provider) = entry.pinned_provider {
+            match pinned_provider {
+                None => {
+                    pinned_provider = Some(provider);
+                    pinned_provider_source = Some(entry.scope);
+                }
+                Some(existing) if existing == provider => {
+                    pinned_provider_source = Some(entry.scope);
+                }
+                Some(_) => return Err("pin_conflict"),
+            }
+        }
+    }
+    let mut pinned_model: Option<String> = None;
+    let mut pinned_model_source: Option<RouteScopeKind> = None;
+    for entry in &stack {
+        if let Some(model) = entry.pinned_model.as_deref() {
+            match pinned_model.as_deref() {
+                None => {
+                    pinned_model = Some(model.to_string());
+                    pinned_model_source = Some(entry.scope);
+                }
+                Some(existing) if existing == model => {
+                    pinned_model_source = Some(entry.scope);
+                }
+                Some(_) => return Err("pin_conflict"),
+            }
+        }
+    }
+
+    let mut paid_fallback_authorized = false;
+    let mut paid_source = narrowest;
+    for entry in stack.iter().rev() {
+        if let Some(authorized) = entry.paid_fallback_authorized {
+            paid_fallback_authorized = authorized;
+            paid_source = entry.scope;
+            break;
+        }
+    }
+
+    let sources = RouteSettingSources {
+        route_mode: route_mode_source,
+        policy: policy_source,
+        local_only: local_only_source,
+        allowed_providers: allowed_source,
+        pinned_provider: pinned_provider_source,
+        pinned_model: pinned_model_source,
+        paid_fallback_authorized: paid_source,
+    };
+    let effective = EffectiveRouteSettings {
+        route_mode,
+        policy,
+        local_only,
+        allowed_providers: allowed_providers.clone(),
+        pinned_provider,
+        pinned_model: pinned_model.clone(),
+        paid_fallback_authorized,
+        sources,
+    };
+    let requirements = RouteRequirements {
+        route_mode,
+        policy,
+        local_only,
+        allowed_providers,
+        pinned_provider,
+        pinned_model,
+        requires_tools: request.requires_tools,
+        requires_structured: request.requires_structured,
+        min_context_tokens: request.min_context_tokens,
+        budget_remaining_micros: request.budget_remaining_micros,
+        paid_fallback_authorized,
+    };
+    Ok(ResolvedRoutePolicy {
+        requirements,
+        effective,
+        stack,
+    })
+}
+
+/// Narrows the request-scope entry and candidate flags with the stored WP03
+/// registry facts. Missing consent, a missing account route or missing project
+/// constraints can never make a candidate eligible; a registry read failure
+/// fails closed with `registry_unavailable`. Enabling a model changes only
+/// consent and never sets a pin, a spending limit or a project restriction.
+pub fn narrow_route_with_registry(
+    project_id: &str,
+    request_entry: &mut RouteScopeEntry,
+    candidates: &mut [RouteCandidate],
+    registry: &CapabilityRegistry,
+) -> Result<(), &'static str> {
+    if request_entry.scope != RouteScopeKind::Request {
+        return Err("route_scope_stack");
+    }
+    let constraints = registry
+        .project_constraints(project_id)
+        .map_err(|_| "registry_unavailable")?;
+    if let Some(constraints) = constraints {
+        if constraints.local_only {
+            request_entry.local_only = true;
+        }
+        if let Some(allowed) = constraints.allowed_providers {
+            let combined = match request_entry.allowed_providers.take() {
+                Some(existing) => existing
+                    .into_iter()
+                    .filter(|provider| allowed.contains(provider))
+                    .collect(),
+                None => allowed,
+            };
+            request_entry.allowed_providers = Some(combined);
+            if policy_rank(request_entry.policy) < policy_rank(ProjectPolicy::ApprovedProviders) {
+                request_entry.policy = ProjectPolicy::ApprovedProviders;
+            }
+        }
+        if let Some(model) = constraints.pinned_model_id {
+            match request_entry.pinned_model.as_deref() {
+                Some(existing) if existing != model => return Err("pin_conflict"),
+                _ => request_entry.pinned_model = Some(model),
+            }
+        }
+    }
+    for candidate in candidates.iter_mut() {
+        let consent = registry
+            .consent_decision(
+                candidate.provider,
+                &candidate.account_id,
+                &candidate.model,
+                &candidate.model_version,
+            )
+            .map_err(|_| "registry_unavailable")?;
+        let stored_consent = matches!(consent, Some(ConsentDecision::Enabled));
+        candidate.consented = candidate.consented && stored_consent;
+        let route = registry
+            .account_route(
+                candidate.provider,
+                &candidate.account_id,
+                candidate.route_class,
+            )
+            .map_err(|_| "registry_unavailable")?;
+        let stored_opt_in = route.is_some_and(|record| record.experimental_opt_in);
+        candidate.experimental_opted_in = candidate.experimental_opted_in && stored_opt_in;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -544,6 +900,7 @@ mod tests {
             provider,
             account_id: "acct-a".into(),
             model: model.into(),
+            model_version: "v1".into(),
             effort: Some(Effort::Medium),
             route_class: RouteClass::Official,
             experimental_opted_in: false,
@@ -978,5 +1335,132 @@ mod tests {
         assert_eq!(malformed.percent_used, None);
         assert_eq!(malformed.stage, ThresholdStage::Normal);
         assert_eq!(malformed.reset_at, None);
+    }
+    fn scope_entry(
+        scope: RouteScopeKind,
+        route_mode: RouteMode,
+        policy: ProjectPolicy,
+    ) -> RouteScopeEntry {
+        RouteScopeEntry {
+            scope,
+            scope_ref: String::new(),
+            route_mode,
+            policy,
+            local_only: false,
+            allowed_providers: None,
+            pinned_provider: None,
+            pinned_model: None,
+            paid_fallback_authorized: None,
+        }
+    }
+
+    #[test]
+    fn resolve_route_policy_covers_precedence_and_conflicts() {
+        let request = RouteRequirements::default();
+        let request_entry = request_scope_entry(&request);
+        let resolved = resolve_route_policy(&[], &request_entry, &request).unwrap();
+        assert_eq!(resolved.requirements.route_mode, RouteMode::Automatic);
+        assert_eq!(
+            resolved.effective.sources.route_mode,
+            RouteScopeKind::Request
+        );
+        let stored = vec![scope_entry(
+            RouteScopeKind::Global,
+            RouteMode::Pinned,
+            ProjectPolicy::Standard,
+        )];
+        let manual_request = RouteRequirements {
+            route_mode: RouteMode::Manual,
+            ..RouteRequirements::default()
+        };
+        let manual_entry = request_scope_entry(&manual_request);
+        let resolved = resolve_route_policy(&stored, &manual_entry, &manual_request).unwrap();
+        assert_eq!(resolved.requirements.route_mode, RouteMode::Pinned);
+        assert_eq!(
+            resolved.effective.sources.route_mode,
+            RouteScopeKind::Global
+        );
+        let mut sticky = scope_entry(
+            RouteScopeKind::Project,
+            RouteMode::Automatic,
+            ProjectPolicy::Standard,
+        );
+        sticky.local_only = true;
+        let resolved = resolve_route_policy(&[sticky], &request_entry, &request).unwrap();
+        assert!(resolved.requirements.local_only);
+        assert_eq!(
+            resolved.effective.sources.local_only,
+            RouteScopeKind::Project
+        );
+        assert!(
+            !resolve_route_policy(&[], &request_entry, &request)
+                .unwrap()
+                .requirements
+                .local_only
+        );
+        let mut global = scope_entry(
+            RouteScopeKind::Global,
+            RouteMode::Automatic,
+            ProjectPolicy::Standard,
+        );
+        global.paid_fallback_authorized = Some(true);
+        let mut task = scope_entry(
+            RouteScopeKind::Task,
+            RouteMode::Automatic,
+            ProjectPolicy::Standard,
+        );
+        task.paid_fallback_authorized = Some(false);
+        let resolved =
+            resolve_route_policy(&[global.clone(), task], &request_entry, &request).unwrap();
+        assert!(!resolved.requirements.paid_fallback_authorized);
+        assert_eq!(
+            resolved.effective.sources.paid_fallback_authorized,
+            RouteScopeKind::Task
+        );
+        let paid_request = RouteRequirements {
+            paid_fallback_authorized: true,
+            ..RouteRequirements::default()
+        };
+        let paid_entry = request_scope_entry(&paid_request);
+        let resolved = resolve_route_policy(&[global], &paid_entry, &paid_request).unwrap();
+        assert!(resolved.requirements.paid_fallback_authorized);
+        assert_eq!(
+            resolved.effective.sources.paid_fallback_authorized,
+            RouteScopeKind::Request
+        );
+        let allow_request = RouteRequirements {
+            allowed_providers: vec![ProviderKind::OpenAi, ProviderKind::OpenAi],
+            ..RouteRequirements::default()
+        };
+        let allow_entry = request_scope_entry(&allow_request);
+        let resolved = resolve_route_policy(&[], &allow_entry, &allow_request).unwrap();
+        assert_eq!(
+            resolved.requirements.policy,
+            ProjectPolicy::ApprovedProviders
+        );
+        assert_eq!(
+            resolved.requirements.allowed_providers,
+            vec![ProviderKind::OpenAi]
+        );
+        assert_eq!(
+            resolved.effective.sources.allowed_providers,
+            RouteScopeKind::Request
+        );
+        let mut first = scope_entry(
+            RouteScopeKind::Global,
+            RouteMode::Automatic,
+            ProjectPolicy::Standard,
+        );
+        first.pinned_model = Some("gpt".into());
+        let mut second = scope_entry(
+            RouteScopeKind::Task,
+            RouteMode::Automatic,
+            ProjectPolicy::Standard,
+        );
+        second.pinned_model = Some("claude".into());
+        assert_eq!(
+            resolve_route_policy(&[first, second], &request_entry, &request),
+            Err("pin_conflict")
+        );
     }
 }

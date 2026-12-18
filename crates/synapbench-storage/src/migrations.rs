@@ -88,6 +88,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0015_quota_failover",
         sql: include_str!("../../../migrations/0015_quota_failover.sql"),
     },
+    Migration {
+        version: 16,
+        name: "0016_route_scope_policy",
+        sql: include_str!("../../../migrations/0016_route_scope_policy.sql"),
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

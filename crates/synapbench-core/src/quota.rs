@@ -130,6 +130,38 @@ quota_enum!(ProjectPolicy {
     Custom => "custom",
 });
 
+quota_enum!(RouteScopeKind {
+    Global => "global",
+    Project => "project",
+    Agent => "agent",
+    Task => "task",
+    Request => "request",
+});
+
+/// Fixed order in which route evaluation reports exclusion reasons.
+pub const FIXED_EXCLUSION_REASONS: [&str; 15] = [
+    "policy_local_only",
+    "provider_not_allowed",
+    "pin_required",
+    "pinned_mismatch",
+    "consent_required",
+    "experimental_not_opted_in",
+    "manual_selection_required",
+    "capability_tools",
+    "capability_structured",
+    "context_too_small",
+    "unavailable",
+    "breaker_open",
+    "paid_fallback_not_authorized",
+    "budget_insufficient",
+    "quota_exhausted",
+];
+
+/// Maximum candidate evaluation rows kept in one route explanation.
+pub const MAX_ROUTE_EXPLANATION_EVALUATIONS: usize = 64;
+/// Maximum scope entries in a resolved broad-to-narrow stack.
+pub const MAX_ROUTE_SCOPE_STACK: usize = 5;
+
 quota_enum!(ReservationState {
     Reserved => "reserved",
     Settled => "settled",

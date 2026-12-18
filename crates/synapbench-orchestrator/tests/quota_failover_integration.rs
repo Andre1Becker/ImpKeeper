@@ -148,6 +148,7 @@ fn candidate(provider: ProviderKind, account: &str, model: &str) -> RouteCandida
         provider,
         account_id: account.to_string(),
         model: model.to_string(),
+        model_version: "v1".into(),
         effort: Some(Effort::Medium),
         route_class: RouteClass::Official,
         experimental_opted_in: false,

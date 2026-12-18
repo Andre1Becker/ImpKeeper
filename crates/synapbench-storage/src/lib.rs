@@ -15,6 +15,7 @@ pub mod migrations;
 pub mod orchestrator;
 pub mod quota;
 pub mod receiver;
+pub mod route_policy;
 pub mod triggers;
 
 pub use conflicts::{
@@ -73,6 +74,14 @@ pub use quota::{
     QuotaReserveDraft, QuotaSnapshot, QuotaSnapshotDraft, QuotaWaitDraft,
 };
 pub use receiver::{EffectReceiver, ReadBack, ReadBackMode, ReceiverError, SqliteEffectReceiver};
+pub use route_policy::{
+    EffectiveRoutePolicy, EffectiveRoutePolicyInput, MAX_ROUTE_LIST, MAX_ROUTE_NOTE_CHARS,
+    MAX_ROUTE_PIN_TOKEN_CHARS, MAX_ROUTE_PROVIDER_LIST, MAX_ROUTE_PROVIDER_TOKEN_CHARS,
+    MAX_ROUTE_SCOPE_REF_CHARS, ROUTE_POLICY_SCHEMA_REASON, RouteExplanation, RouteExplanationDraft,
+    RouteExplanationEvaluation, RouteExplanationEvaluationInput, RouteScopeSetting,
+    RouteScopeSettingDraft, RouteScopeStackEntry, RouteScopeStackEntryInput, RouteSettingSources,
+    route_pin_change_required,
+};
 pub use triggers::{
     MAX_TRIGGER_ACTOR_CHARS, MAX_TRIGGER_BUDGET_TOKENS, MAX_TRIGGER_DEADLINE_SECONDS,
     MAX_TRIGGER_HISTORY, MAX_TRIGGER_ID_CHARS, MAX_TRIGGER_INTERVAL_SECONDS, MAX_TRIGGER_SCAN_DAYS,

@@ -32,15 +32,18 @@ use synapbench_orchestrator::{
     ContextSnapshotDraft, DecisionExclusionDraft, EmergencyTaskRef, EtaBoundDraft, EtaSource,
     FailoverDecisionDraft, FailoverHandoverFields, FailoverResolution, FailureClass, FinishRequest,
     HandoverDraft, LimitScope, LinkedCheckpointRequest, MissedPolicy, Orchestrator,
-    OrchestratorError, ProjectPolicy, ProviderFailureDraft, ProviderFailureInput,
-    ProviderRequestDraft, QuotaLabel, QuotaLineDraft, QuotaReserveDraft, QuotaResumeDraft,
-    QuotaSnapshotDraft, QuotaWaitDraft, QuotaWindow, RecoveryAuthority, ReservationState,
-    RouteMode, SteerUpdate, StepKind, StepOutcomeInput, StrategyChangeRequest, TaskAuthorityRefs,
+    OrchestratorError, PinChangeApproval, ProjectPolicy, ProviderFailureDraft,
+    ProviderFailureInput, ProviderRequestDraft, QuotaLabel, QuotaLineDraft, QuotaReserveDraft,
+    QuotaResumeDraft, QuotaSnapshotDraft, QuotaWaitDraft, QuotaWindow, RecoveryAuthority,
+    ReservationState, RouteExplanationRequest, RouteMode, RouteScopeKind, RouteScopeResolveDraft,
+    SteerUpdate, StepKind, StepOutcomeInput, StrategyChangeRequest, TaskAuthorityRefs,
     TaskRevalidation, ThresholdStage, TriggerControl, TriggerDraft, TriggerKind,
-    protected_context_floor, route_breaker_key,
+    pin_change_approval_scope, protected_context_floor, route_breaker_key,
 };
 use synapbench_providers::backoff::BackoffPolicy;
-use synapbench_providers::capability::{CapabilityRegistry, ModelCapabilities, ModelDescriptor};
+use synapbench_providers::capability::{
+    CapabilityRegistry, ConsentDecision, ModelCapabilities, ModelDescriptor, ProjectConstraints,
+};
 use synapbench_providers::contract::{Effort, ErrorKind, ProviderKind, RouteClass};
 use synapbench_providers::quota_failover::{
     QuotaState, RouteCandidate, RouteRequirements, evaluate_quota, evaluate_routes,
@@ -54,9 +57,9 @@ use synapbench_security::vault::{KdfParams, UnlockMode, Vault};
 use synapbench_storage::{
     Database, DelegationFence, DelegationJoin, DelegationSlot, DelegationState,
     DiscardConflictRequest, EffectReceiver, FinishOutcome, LeaseProof, NewEffect, ReadBack,
-    ReadBackMode, ReceiverError, ReplayOutcome, SqliteEffectReceiver, StorageError, Transition,
-    WaitRequest, WriteCandidateInput, WriteConflictState, conflict_promotion_idem_key,
-    trigger_task_id,
+    ReadBackMode, ReceiverError, ReplayOutcome, RouteScopeSettingDraft, SqliteEffectReceiver,
+    StorageError, Transition, WaitRequest, WriteCandidateInput, WriteConflictState,
+    conflict_promotion_idem_key, trigger_task_id,
 };
 
 const PROJECT: &str = "project-a";
@@ -86,6 +89,7 @@ pub enum Scenario {
     EtaValues,
     QuotaFailover,
     QuotaFailoverIntegration,
+    RouteScopePolicy,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -264,6 +268,7 @@ pub fn run(
         Scenario::EtaValues => eta_values(),
         Scenario::QuotaFailover => quota_failover(),
         Scenario::QuotaFailoverIntegration => quota_failover_integration(),
+        Scenario::RouteScopePolicy => route_scope_policy(),
     }
 }
 
@@ -7412,6 +7417,7 @@ fn quota_failover() -> Result<Value, Box<dyn std::error::Error>> {
             provider,
             account_id: "acct-fixture".into(),
             model: model.into(),
+            model_version: "v1".into(),
             effort: Some(Effort::Medium),
             route_class: RouteClass::Official,
             experimental_opted_in: false,
@@ -7634,6 +7640,7 @@ fn fixture_route_candidate(provider: ProviderKind, account: &str, model: &str) -
         provider,
         account_id: account.to_string(),
         model: model.to_string(),
+        model_version: "v1".into(),
         effort: Some(Effort::Medium),
         route_class: RouteClass::Official,
         experimental_opted_in: false,
@@ -8236,5 +8243,321 @@ fn quota_failover_integration() -> Result<Value, Box<dyn std::error::Error>> {
     );
     out.insert("blocked_label".into(), json!(blocked_label));
     out.insert("blocked_no_partial".into(), json!(blocked_no_partial));
+    Ok(Value::Object(out))
+}
+
+fn route_scope_setting_draft(
+    project: &str,
+    scope: RouteScopeKind,
+    scope_ref: &str,
+) -> RouteScopeSettingDraft {
+    RouteScopeSettingDraft {
+        project_id: project.to_string(),
+        scope,
+        scope_ref: scope_ref.to_string(),
+        route_mode: RouteMode::Automatic,
+        policy: ProjectPolicy::Standard,
+        local_only: false,
+        allowed_providers: None,
+        pinned_provider: None,
+        pinned_model: None,
+        paid_fallback_authorized: None,
+        pin_change_approved: false,
+    }
+}
+
+fn route_scope_policy() -> Result<Value, Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("route-scope-policy.sqlite");
+    let registry_path = dir.path().join("registry.sqlite");
+    let canary = "fixture-route-scope-canary-wp06";
+    let redactor = Redactor::new([canary])?;
+    let env = security_environment(dir.path())?;
+    let clock = env.clock.as_ref();
+    let registry_clock: Arc<dyn Clock> = Arc::new(SharedClock(env.clock.clone()));
+    let registry = CapabilityRegistry::open(&registry_path, registry_clock)?;
+    registry.decide_consent(
+        ProviderKind::OpenAi,
+        "acct-a",
+        "gpt",
+        "v1",
+        ConsentDecision::Enabled,
+    )?;
+    registry.decide_consent(
+        ProviderKind::Anthropic,
+        "acct-b",
+        "claude",
+        "v1",
+        ConsentDecision::Enabled,
+    )?;
+    registry.decide_consent(
+        ProviderKind::OllamaLocal,
+        "local",
+        "llama",
+        "v1",
+        ConsentDecision::Enabled,
+    )?;
+    let mut orch = new_orchestrator(&db_path, clock)?;
+    let (gate_version, gate_epoch, gate_owner) =
+        fixture_create_claim(&mut orch, clock, "gate-task")?;
+    orch.database_mut()
+        .create_task(PROJECT, "scope-task", clock, &redactor)?;
+
+    let mut global = route_scope_setting_draft("", RouteScopeKind::Global, "");
+    global.route_mode = RouteMode::Quality;
+    orch.set_route_scope_setting(global, None, clock)?;
+    let mut project = route_scope_setting_draft(PROJECT, RouteScopeKind::Project, PROJECT);
+    project.policy = ProjectPolicy::ApprovedProviders;
+    project.allowed_providers = Some(vec!["openai".into()]);
+    orch.set_route_scope_setting(project, None, clock)?;
+    let mut agent = route_scope_setting_draft(PROJECT, RouteScopeKind::Agent, "planner");
+    agent.route_mode = RouteMode::LocalFirst;
+    agent.allowed_providers = Some(vec!["openai".into(), "ollama_local".into()]);
+    orch.set_route_scope_setting(agent, None, clock)?;
+    let mut task = route_scope_setting_draft(PROJECT, RouteScopeKind::Task, "scope-task");
+    task.allowed_providers = Some(vec!["openai".into(), "ollama_local".into()]);
+    orch.set_route_scope_setting(task, None, clock)?;
+
+    let openai = fixture_route_candidate(ProviderKind::OpenAi, "acct-a", "gpt");
+    let anthropic = fixture_route_candidate(ProviderKind::Anthropic, "acct-b", "claude");
+    let ollama = fixture_route_candidate(ProviderKind::OllamaLocal, "local", "llama");
+    let fresh = fixture_route_candidate(ProviderKind::OpenAi, "acct-a", "fresh");
+    let candidates = vec![openai.clone(), anthropic.clone(), ollama, fresh];
+    let request = RouteRequirements::default();
+    let resolved = orch.resolve_route_scope(
+        RouteScopeResolveDraft {
+            project_id: PROJECT,
+            task_id: "scope-task",
+            agent_id: Some("planner"),
+            request: &request,
+            candidates: &candidates,
+        },
+        &registry,
+    )?;
+    let narrowing_ok = resolved.requirements.route_mode == RouteMode::LocalFirst
+        && resolved.effective.sources.route_mode == RouteScopeKind::Agent
+        && resolved.requirements.policy == ProjectPolicy::ApprovedProviders
+        && resolved.effective.sources.policy == RouteScopeKind::Project
+        && resolved.requirements.allowed_providers == vec![ProviderKind::OpenAi]
+        && resolved.effective.sources.allowed_providers == RouteScopeKind::Task;
+    let selection_ok = resolved
+        .decision
+        .selected
+        .as_ref()
+        .is_some_and(|selected| selected.provider == ProviderKind::OpenAi);
+    let consent_exclusion_ok = resolved
+        .decision
+        .evaluations
+        .iter()
+        .find(|evaluation| evaluation.model == "fresh")
+        .is_some_and(|evaluation| {
+            !evaluation.eligible && evaluation.reasons.contains(&"consent_required".to_string())
+        });
+    let provider_exclusion_ok = resolved
+        .decision
+        .evaluations
+        .iter()
+        .find(|evaluation| evaluation.provider == ProviderKind::Anthropic)
+        .is_some_and(|evaluation| {
+            !evaluation.eligible
+                && evaluation
+                    .reasons
+                    .contains(&"provider_not_allowed".to_string())
+        });
+
+    let version_before = orch.database().get_task(PROJECT, "scope-task")?.version;
+    let canary_note = format!("scope explanation {canary}");
+    let explanation = orch.record_route_explanation(
+        RouteExplanationRequest {
+            project_id: PROJECT,
+            task_id: "scope-task",
+            resolved: &resolved,
+            note: &canary_note,
+        },
+        clock,
+        &redactor,
+    )?;
+    let explanation_ok = explanation.seq == 1
+        && explanation.stack.len() == 5
+        && explanation.effective.route_mode == RouteMode::LocalFirst
+        && explanation.selected_provider.as_deref() == Some("openai")
+        && explanation.evaluations.len() == 4
+        && explanation.effective.sources.allowed_providers == RouteScopeKind::Task;
+    let note_redacted = !explanation.note.contains(canary);
+    let listed = orch.list_route_selection_explanations(PROJECT, "scope-task")?;
+    let listing_ok = listed.len() == 1
+        && listed[0].seq == 1
+        && listed[0].selected_provider.as_deref() == Some("openai")
+        && listed[0].effective.allowed_providers == vec!["openai".to_string()]
+        && !listed[0].note.contains(canary);
+    let event_ok = match orch.database().replay(PROJECT, "scope-task", None)? {
+        ReplayOutcome::Events(page) => page.events.iter().any(|event| {
+            event.event_type == EventType::RouteSelectionExplained && event.payload["seq"] == 1
+        }),
+        _ => false,
+    } && listing_ok;
+    let task_version_unchanged =
+        orch.database().get_task(PROJECT, "scope-task")?.version == version_before;
+
+    let mut pin = route_scope_setting_draft(PROJECT, RouteScopeKind::Task, "pin-task");
+    pin.pinned_model = Some("gpt".into());
+    let pin_refused = error_label(orch.set_route_scope_setting(pin.clone(), None, clock))
+        == "pin_approval_required";
+    let pin_scope =
+        pin_change_approval_scope(PROJECT, RouteScopeKind::Task, "pin-task", None, Some("gpt"));
+    let approval_id = env.approvals.submit(pin_scope.clone(), None, true)?;
+    env.approvals
+        .approve(&approval_id, &pin_scope, "owner", None)?;
+    let stored_pin = orch.set_route_scope_setting(
+        pin,
+        Some(PinChangeApproval {
+            approvals: env.approvals.as_ref(),
+            approval_id: &approval_id,
+        }),
+        clock,
+    )?;
+    let approval_consumed = matches!(
+        env.approvals
+            .get(&approval_id)
+            .map(|approval| approval.status),
+        Some(ApprovalStatus::Consumed { .. })
+    );
+    let pin_approved = stored_pin.pinned_model.as_deref() == Some("gpt") && approval_consumed;
+
+    registry.set_project_constraints(&ProjectConstraints {
+        project_id: PROJECT.into(),
+        local_only: true,
+        allowed_providers: Some(vec![ProviderKind::OpenAi]),
+        pinned_model_id: None,
+        pinned_model_version: None,
+        spending_limit_eur: None,
+    })?;
+    let local = orch.resolve_route_scope(
+        RouteScopeResolveDraft {
+            project_id: PROJECT,
+            task_id: "scope-task",
+            agent_id: Some("planner"),
+            request: &request,
+            candidates: &candidates,
+        },
+        &registry,
+    )?;
+    let local_only_ok = local
+        .decision
+        .evaluations
+        .iter()
+        .find(|evaluation| evaluation.provider == ProviderKind::OpenAi)
+        .is_some_and(|evaluation| {
+            !evaluation.eligible
+                && evaluation
+                    .reasons
+                    .contains(&"policy_local_only".to_string())
+        })
+        && local.decision.selected.is_none();
+    registry.set_project_constraints(&ProjectConstraints {
+        project_id: PROJECT.into(),
+        local_only: false,
+        allowed_providers: Some(vec![ProviderKind::OpenAi]),
+        pinned_model_id: None,
+        pinned_model_version: None,
+        spending_limit_eur: None,
+    })?;
+
+    fixture_provider_snapshot(&mut orch, clock, "openai", 100, 10, None)?;
+    let gate_lines = [QuotaLineDraft {
+        scope: LimitScope::Provider,
+        scope_ref: "openai",
+        window: QuotaWindow::Request,
+        amount: 5,
+    }];
+    let gate_refused = error_label(orch.admit_provider_request(
+        ProviderRequestDraft {
+            project_id: PROJECT,
+            task_id: "gate-task",
+            expected_task_version: gate_version,
+            proof: LeaseProof {
+                owner: &gate_owner,
+                lease_epoch: gate_epoch,
+            },
+            reservation_id: "scope-gate-refused",
+            lines: &gate_lines,
+            candidates: std::slice::from_ref(&anthropic),
+            requirements: &request,
+        },
+        None,
+        &TaskAuthorityRefs::default(),
+        clock,
+    ));
+    let gate_no_reservation = matches!(
+        orch.database()
+            .list_quota_reservation_lines(PROJECT, "scope-gate-refused"),
+        Err(StorageError::Quota("quota_reservation_missing"))
+    );
+    let admitted = orch.admit_provider_request(
+        ProviderRequestDraft {
+            project_id: PROJECT,
+            task_id: "gate-task",
+            expected_task_version: gate_version,
+            proof: LeaseProof {
+                owner: &gate_owner,
+                lease_epoch: gate_epoch,
+            },
+            reservation_id: "scope-gate-ok",
+            lines: &gate_lines,
+            candidates: std::slice::from_ref(&openai),
+            requirements: &request,
+        },
+        None,
+        &TaskAuthorityRefs::default(),
+        clock,
+    )?;
+    let gate_admitted = admitted.route.provider == ProviderKind::OpenAi
+        && admitted.reservation[0].state == ReservationState::Reserved;
+
+    let mut canary_absent = true;
+    for path in [
+        db_path.clone(),
+        PathBuf::from(format!("{}-wal", db_path.display())),
+    ] {
+        if let Ok(bytes) = std::fs::read(&path)
+            && bytes
+                .windows(canary.len())
+                .any(|window| window == canary.as_bytes())
+        {
+            canary_absent = false;
+        }
+    }
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert(
+        "quota_failover_contract_version".into(),
+        json!(QUOTA_FAILOVER_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    out.insert("narrowing_ok".into(), json!(narrowing_ok));
+    out.insert("selection_ok".into(), json!(selection_ok));
+    out.insert("consent_exclusion_ok".into(), json!(consent_exclusion_ok));
+    out.insert("provider_exclusion_ok".into(), json!(provider_exclusion_ok));
+    out.insert("local_only_ok".into(), json!(local_only_ok));
+    out.insert("explanation_ok".into(), json!(explanation_ok));
+    out.insert("note_redacted".into(), json!(note_redacted));
+    out.insert("event_ok".into(), json!(event_ok));
+    out.insert(
+        "task_version_unchanged".into(),
+        json!(task_version_unchanged),
+    );
+    out.insert("pin_refused".into(), json!(pin_refused));
+    out.insert("pin_approved".into(), json!(pin_approved));
+    out.insert("gate_refused".into(), json!(gate_refused));
+    out.insert("gate_no_reservation".into(), json!(gate_no_reservation));
+    out.insert("gate_admitted".into(), json!(gate_admitted));
+    out.insert("canary_absent".into(), json!(canary_absent));
     Ok(Value::Object(out))
 }

@@ -8,15 +8,17 @@ use serde::Serialize;
 use synapbench_core::clock::Clock;
 use synapbench_core::ids::RandomSource;
 use synapbench_core::quota::{
-    FailureClass, LimitScope, MAX_FAILOVER_EXCLUSIONS, QuotaLabel, QuotaWindow, ThresholdStage,
+    FailureClass, LimitScope, MAX_FAILOVER_EXCLUSIONS, QuotaLabel, QuotaWindow, RouteScopeKind,
+    ThresholdStage,
 };
 use synapbench_core::redaction::PayloadRedactor;
 use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use synapbench_providers::backoff::BackoffPolicy;
 use synapbench_providers::contract::{ErrorKind, ProviderKind};
 use synapbench_providers::quota_failover::{
-    QuotaState, RouteCandidate, RouteDecision, RouteRequirements, RouteSelection, classify_error,
-    evaluate_quota, evaluate_routes, plan_quota_wait,
+    QuotaState, RouteCandidate, RouteDecision, RouteRequirements, RouteScopeEntry, RouteSelection,
+    classify_error, evaluate_quota, evaluate_routes, plan_quota_wait, request_scope_entry,
+    resolve_route_policy,
 };
 use synapbench_storage::{
     BreakerState, Database, DecisionExclusionDraft, FailoverActionDraft, FailoverAppliedAction,
@@ -24,6 +26,7 @@ use synapbench_storage::{
     HandoverOutcome, QuotaReservationLine, QuotaReserveDraft, QuotaSnapshot, StorageError, Task,
 };
 
+use crate::route_policy::route_entry_from_setting;
 use crate::{
     AuthorityStores, Orchestrator, OrchestratorError, TaskAuthorityRefs, evaluate_authority,
 };
@@ -247,6 +250,49 @@ fn authority_gate(
     }
 }
 
+fn scope_identity_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
+}
+
+/// Applies stored route-scope settings (global, project, task) as narrowing
+/// input around the caller's request scope. Previous-schema databases without
+/// the route-policy tables keep the pre-migration behavior unchanged.
+pub(crate) fn effective_route_requirements(
+    db: &Database,
+    project_id: &str,
+    task_id: &str,
+    request: &RouteRequirements,
+) -> Result<RouteRequirements, OrchestratorError> {
+    if !db.has_route_policy_schema()? {
+        return Ok(request.clone());
+    }
+    let mut stored: Vec<RouteScopeEntry> = Vec::new();
+    if let Some(setting) = db.route_scope_setting("", RouteScopeKind::Global, "")? {
+        stored.push(route_entry_from_setting(&setting)?);
+    }
+    if scope_identity_token(project_id) {
+        if let Some(setting) =
+            db.route_scope_setting(project_id, RouteScopeKind::Project, project_id)?
+        {
+            stored.push(route_entry_from_setting(&setting)?);
+        }
+        if scope_identity_token(task_id)
+            && let Some(setting) =
+                db.route_scope_setting(project_id, RouteScopeKind::Task, task_id)?
+        {
+            stored.push(route_entry_from_setting(&setting)?);
+        }
+    }
+    let request_entry = request_scope_entry(request);
+    let resolved = resolve_route_policy(&stored, &request_entry, request)
+        .map_err(OrchestratorError::Failover)?;
+    Ok(resolved.requirements)
+}
+
 impl Orchestrator {
     /// Trusted-host pre-request gate. Reads durable labelled quota snapshots
     /// and breaker state (unknown/closed when absent), evaluates routes over
@@ -301,8 +347,14 @@ impl Orchestrator {
         {
             return Err(OrchestratorError::Failover(label));
         }
+        let requirements = effective_route_requirements(
+            &self.db,
+            draft.project_id,
+            draft.task_id,
+            draft.requirements,
+        )?;
         let prepared = overlay_candidates(&self.db, draft.project_id, draft.candidates, now)?;
-        let decision = evaluate_routes(&prepared, draft.requirements);
+        let decision = evaluate_routes(&prepared, &requirements);
         let Some(selection) = decision.selected.clone() else {
             return Err(OrchestratorError::Failover("no_eligible_route"));
         };
@@ -390,6 +442,12 @@ impl Orchestrator {
         {
             return Err(OrchestratorError::Failover(label));
         }
+        let requirements = effective_route_requirements(
+            &self.db,
+            draft.project_id,
+            draft.task_id,
+            draft.requirements,
+        )?;
         let now = clock.now_unix_seconds();
         self.db.record_breaker_failure(
             draft.project_id,
@@ -416,7 +474,7 @@ impl Orchestrator {
             return Err(OrchestratorError::Failover(label));
         }
         let prepared = overlay_candidates(&self.db, draft.project_id, draft.candidates, now)?;
-        let decision = evaluate_routes(&prepared, draft.requirements);
+        let decision = evaluate_routes(&prepared, &requirements);
         let threshold_stage = decision
             .selected
             .as_ref()
@@ -471,10 +529,10 @@ impl Orchestrator {
         let selected_effort = selected
             .as_ref()
             .and_then(|selection| selection.effort.map(|effort| effort.as_str().to_string()));
-        let paid_fallback_authorized = draft.requirements.paid_fallback_authorized;
+        let paid_fallback_authorized = requirements.paid_fallback_authorized;
         let paid_fallback_billed = decision.paid_fallback_billed;
-        let route_mode = draft.requirements.route_mode;
-        let policy = draft.requirements.policy;
+        let route_mode = requirements.route_mode;
+        let policy = requirements.policy;
 
         let make_decision = || FailoverDecisionDraft {
             project_id: draft.project_id,
@@ -659,8 +717,14 @@ impl Orchestrator {
         )? {
             return Err(OrchestratorError::Failover(label));
         }
+        let requirements = effective_route_requirements(
+            &self.db,
+            draft.project_id,
+            draft.task_id,
+            draft.requirements,
+        )?;
         let prepared = overlay_candidates(&self.db, draft.project_id, draft.candidates, now)?;
-        let decision = evaluate_routes(&prepared, draft.requirements);
+        let decision = evaluate_routes(&prepared, &requirements);
         let Some(selection) = decision.selected else {
             return Err(OrchestratorError::Failover("quota_still_exhausted"));
         };

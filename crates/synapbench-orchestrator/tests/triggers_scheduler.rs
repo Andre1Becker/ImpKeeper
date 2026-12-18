@@ -1186,18 +1186,20 @@ fn validation_schema_upgrade_dry_run_and_canary_redaction_fail_closed() {
             applied[1].name.as_str(),
             applied[2].name.as_str(),
             applied[3].name.as_str(),
-            applied[4].name.as_str()
+            applied[4].name.as_str(),
+            applied[5].name.as_str()
         ),
         (
-            5,
+            6,
             "0011_triggers_scheduler",
             "0012_emergency_stop",
             "0013_session_handover",
             "0014_eta",
-            "0015_quota_failover"
+            "0015_quota_failover",
+            "0016_route_scope_policy"
         )
     );
-    assert_eq!(legacy.schema_version().expect("schema"), 15);
+    assert_eq!(legacy.schema_version().expect("schema"), 16);
     assert!(legacy.list_triggers(PROJECT).expect("triggers").is_empty());
     assert!(matches!(
         legacy.list_trigger_firings(PROJECT, "legacy").unwrap_err(),
