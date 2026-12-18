@@ -1,6 +1,6 @@
 # ADR 0050 — Provider-neutral context continuation and combined rotation-plus-handover
 
-- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP07 brief](../packages/WP07-context-engine.md); remote CI and owner review pending
+- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP07 brief](../packages/WP07-context-engine.md); passing remote CI run [50277831837](https://github.com/Andre1Becker/SynapBench/actions/runs/50277831837) on `bb690fa`; owner accepted 2026-12-18 under the standing owner approval
 - Decision scope: WP07 scope item 2, orchestrator contract 21, context-engine contract 2, SQLite schema 18 unchanged (no new migration); existing event types `context_rotated`, `task_handover_recorded` and `task_status_changed` reused
 - Related: [context-engine contracts](../contracts/context-engine-contracts.md), [session handover contract](../contracts/session-handover-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [WP07 brief](../packages/WP07-context-engine.md), [Round 6 decisions](../round-6-decisions.md), [Round 12 decisions](../round-12-decisions.md)
 
