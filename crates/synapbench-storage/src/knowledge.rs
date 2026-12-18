@@ -1,8 +1,10 @@
-//! WP08 slice 3: project-scoped knowledge records with memory kinds, durable
+//! WP08 slice 4: project-scoped knowledge records with memory kinds, durable
 //! preference capture, approval-bound global promotion, sensitive-entry and
-//! quarantine review, plus scope-keyed derived project index storage.
+//! quarantine review, scope-keyed derived project index storage and opt-out
+//! enforcement on index, rebuild and search (boundary, retention and export
+//! calls live in `knowledge_boundary`).
 //!
-//! Every API is an explicit trusted-host call, is schema-23 gated (failing
+//! Every API is an explicit trusted-host call, is schema-24 gated (failing
 //! closed with `knowledge_schema` on older, partial or drifted schemas) and
 //! never calls a provider, model, embedding, vector or network. Search is
 //! read-only; derived index entries are always rebuilt from authoritative
@@ -29,7 +31,7 @@ use crate::orchestrator::table_exists;
 use crate::quota::validate_token;
 
 pub const KNOWLEDGE_SCHEMA_REASON: &str = "knowledge_schema";
-pub const KNOWLEDGE_TABLES: [&str; 8] = [
+pub const KNOWLEDGE_TABLES: [&str; 11] = [
     "knowledge_records",
     "project_index_entries",
     "project_index_state",
@@ -38,6 +40,9 @@ pub const KNOWLEDGE_TABLES: [&str; 8] = [
     "knowledge_preferences",
     "knowledge_promotion_requests",
     "knowledge_review_requests",
+    "knowledge_retention_policies",
+    "knowledge_boundary_settings",
+    "knowledge_export_audit",
 ];
 const KNOWLEDGE_RECORD_COLUMNS: [&str; 18] = [
     "project_id",
@@ -135,6 +140,29 @@ const REVIEW_COLUMNS: [&str; 10] = [
     "created_at",
     "decided_at",
 ];
+const RETENTION_POLICY_COLUMNS: [&str; 5] = [
+    "project_id",
+    "session_ttl_seconds",
+    "task_ttl_seconds",
+    "project_ttl_seconds",
+    "updated_at",
+];
+const BOUNDARY_SETTINGS_COLUMNS: [&str; 5] = [
+    "project_id",
+    "opted_out",
+    "analytics_consent",
+    "updated_by",
+    "updated_at",
+];
+const EXPORT_AUDIT_COLUMNS: [&str; 7] = [
+    "project_id",
+    "export_id",
+    "kind",
+    "actor",
+    "record_count",
+    "excluded_count",
+    "exported_at",
+];
 pub const MAX_KNOWLEDGE_LIST: u32 = 64;
 pub const MAX_INDEX_SCOPES: usize = 64;
 const MAX_KNOWLEDGE_ACTOR_CHARS: usize = 128;
@@ -167,7 +195,7 @@ pub(crate) fn has_knowledge_schema(conn: &Connection) -> Result<bool, StorageErr
     } else {
         0
     };
-    if version < 23 {
+    if version < 24 {
         return if present == 0 {
             Ok(false)
         } else {
@@ -180,7 +208,7 @@ pub(crate) fn has_knowledge_schema(conn: &Connection) -> Result<bool, StorageErr
     if present != KNOWLEDGE_TABLES.len() {
         return Err(StorageError::Knowledge(KNOWLEDGE_SCHEMA_REASON));
     }
-    let expected: [(&str, &[&str]); 8] = [
+    let expected: [(&str, &[&str]); 11] = [
         (KNOWLEDGE_TABLES[0], &KNOWLEDGE_RECORD_COLUMNS),
         (KNOWLEDGE_TABLES[1], &INDEX_ENTRY_COLUMNS),
         (KNOWLEDGE_TABLES[2], &INDEX_STATE_COLUMNS),
@@ -189,6 +217,9 @@ pub(crate) fn has_knowledge_schema(conn: &Connection) -> Result<bool, StorageErr
         (KNOWLEDGE_TABLES[5], &PREFERENCE_COLUMNS),
         (KNOWLEDGE_TABLES[6], &PROMOTION_COLUMNS),
         (KNOWLEDGE_TABLES[7], &REVIEW_COLUMNS),
+        (KNOWLEDGE_TABLES[8], &RETENTION_POLICY_COLUMNS),
+        (KNOWLEDGE_TABLES[9], &BOUNDARY_SETTINGS_COLUMNS),
+        (KNOWLEDGE_TABLES[10], &EXPORT_AUDIT_COLUMNS),
     ];
     for (table, columns) in expected {
         if table_columns(conn, table)? != columns {
@@ -205,7 +236,20 @@ pub(crate) fn require_knowledge_schema(conn: &Connection) -> Result<(), StorageE
     Ok(())
 }
 
-fn validate_identity_token(
+/// Reads the project's explicit opt-out setting; an absent settings row means
+/// the project is not opted out. Only call after the schema gate passed.
+pub(crate) fn project_opted_out(conn: &Connection, project_id: &str) -> Result<bool, StorageError> {
+    let opted_out: Option<i64> = conn
+        .query_row(
+            "SELECT opted_out FROM knowledge_boundary_settings WHERE project_id = ?1",
+            params![project_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(opted_out == Some(1))
+}
+
+pub(crate) fn validate_identity_token(
     label: &'static str,
     value: &str,
     max: usize,
@@ -213,7 +257,10 @@ fn validate_identity_token(
     validate_token(label, value, max).map_err(|_| StorageError::Knowledge(label))
 }
 
-fn validate_knowledge_identity(project_id: &str, knowledge_id: &str) -> Result<(), StorageError> {
+pub(crate) fn validate_knowledge_identity(
+    project_id: &str,
+    knowledge_id: &str,
+) -> Result<(), StorageError> {
     validate_identity_token("knowledge_identity", project_id, MAX_KNOWLEDGE_TOKEN_CHARS)?;
     validate_identity_token(
         "knowledge_identity",
@@ -222,7 +269,7 @@ fn validate_knowledge_identity(project_id: &str, knowledge_id: &str) -> Result<(
     )
 }
 
-fn redact_unchanged(
+pub(crate) fn redact_unchanged(
     redactor: &dyn PayloadRedactor,
     payload: &Value,
     label: &'static str,
@@ -491,7 +538,7 @@ type IndexRow = (
     String,
 );
 
-fn load_record_row(
+pub(crate) fn load_record_row(
     conn: &Connection,
     project_id: &str,
     knowledge_id: &str,
@@ -530,7 +577,7 @@ fn load_record_row(
     row.map(decode_record_row).transpose()
 }
 
-fn decode_record_row(row: KnowledgeRow) -> Result<KnowledgeRecord, StorageError> {
+pub(crate) fn decode_record_row(row: KnowledgeRow) -> Result<KnowledgeRecord, StorageError> {
     let layer = KnowledgeLayer::parse(&row.2).ok_or(StorageError::Knowledge("knowledge_stored"))?;
     let origin =
         KnowledgeOrigin::parse(&row.4).ok_or(StorageError::Knowledge("knowledge_stored"))?;
@@ -846,7 +893,7 @@ fn check_index_redaction(
     Ok(())
 }
 
-fn load_all_records(
+pub(crate) fn load_all_records(
     conn: &Connection,
     project_id: &str,
 ) -> Result<Vec<KnowledgeRecord>, StorageError> {
@@ -901,6 +948,87 @@ fn count_scope_rows(
         |row| row.get(0),
     )?;
     usize::try_from(count).map_err(|_| StorageError::Knowledge("knowledge_stored"))
+}
+
+pub(crate) fn load_index_scope_rows(
+    conn: &Connection,
+    project_id: &str,
+) -> Result<Vec<IndexScopeState>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT project_id, branch, worktree, revision, updated_at
+         FROM project_index_state
+         WHERE project_id = ?1
+         ORDER BY branch ASC, worktree ASC
+         LIMIT ?2",
+    )?;
+    let rows: Vec<(String, String, String, String, i64)> = stmt
+        .query_map(params![project_id, MAX_INDEX_SCOPES as i64], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut scopes = Vec::with_capacity(rows.len());
+    for (id, branch, worktree, revision, updated_at) in rows {
+        let entry_count = count_scope_rows(conn, "project_index_entries", &id, &branch, &worktree)?;
+        let mut stmt = conn.prepare(
+            "SELECT
+                 COALESCE(SUM(CASE WHEN kind = 'file' THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN kind = 'symbol' THEN 1 ELSE 0 END), 0)
+             FROM project_index_entries
+             WHERE project_id = ?1 AND branch = ?2 AND worktree = ?3",
+        )?;
+        let (file_count, symbol_count): (i64, i64) = stmt
+            .query_row(params![id, branch, worktree], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        let exclusion_count =
+            count_scope_rows(conn, "knowledge_exclusions", &id, &branch, &worktree)?;
+        scopes.push(IndexScopeState {
+            project_id: id,
+            branch,
+            worktree,
+            revision,
+            updated_at,
+            entry_count,
+            file_count: usize::try_from(file_count)
+                .map_err(|_| StorageError::Knowledge("knowledge_stored"))?,
+            symbol_count: usize::try_from(symbol_count)
+                .map_err(|_| StorageError::Knowledge("knowledge_stored"))?,
+            exclusion_count,
+        });
+    }
+    Ok(scopes)
+}
+
+pub(crate) fn load_active_exclusions(
+    conn: &Connection,
+    project_id: &str,
+) -> Result<Vec<IndexExclusion>, StorageError> {
+    let Some((branch, worktree)) = active_index_scope(conn, project_id)? else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = conn.prepare(
+        "SELECT path, reason FROM knowledge_exclusions
+         WHERE project_id = ?1 AND branch = ?2 AND worktree = ?3
+         ORDER BY path ASC",
+    )?;
+    let rows: Vec<(String, String)> = stmt
+        .query_map(params![project_id, branch, worktree], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(path, reason)| {
+            let reason = ExclusionReason::parse(&reason)
+                .ok_or(StorageError::Knowledge("knowledge_stored"))?;
+            Ok(IndexExclusion { path, reason })
+        })
+        .collect()
 }
 
 fn upsert_review_request_tx(
@@ -1487,6 +1615,9 @@ impl Database {
             &snapshot.project_id,
             MAX_KNOWLEDGE_TOKEN_CHARS,
         )?;
+        if project_opted_out(&self.conn, &snapshot.project_id)? {
+            return Err(StorageError::Knowledge("knowledge_project_opted_out"));
+        }
         let build = build_project_index(snapshot).map_err(knowledge_error)?;
         check_index_redaction(redactor, snapshot, &build.entries, &build.exclusions)?;
         let now = clock.now_unix_seconds();
@@ -1548,6 +1679,9 @@ impl Database {
             &snapshot.project_id,
             MAX_KNOWLEDGE_TOKEN_CHARS,
         )?;
+        if project_opted_out(&self.conn, &snapshot.project_id)? {
+            return Err(StorageError::Knowledge("knowledge_project_opted_out"));
+        }
         let build = build_project_index(snapshot).map_err(knowledge_error)?;
         check_index_redaction(redactor, snapshot, &build.entries, &build.exclusions)?;
         let now = clock.now_unix_seconds();
@@ -1599,56 +1733,7 @@ impl Database {
     ) -> Result<Vec<IndexScopeState>, StorageError> {
         require_knowledge_schema(&self.conn)?;
         validate_identity_token("knowledge_identity", project_id, MAX_KNOWLEDGE_TOKEN_CHARS)?;
-        let mut stmt = self.conn.prepare(
-            "SELECT project_id, branch, worktree, revision, updated_at
-             FROM project_index_state
-             WHERE project_id = ?1
-             ORDER BY branch ASC, worktree ASC
-             LIMIT ?2",
-        )?;
-        let rows: Vec<(String, String, String, String, i64)> = stmt
-            .query_map(params![project_id, MAX_INDEX_SCOPES as i64], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut scopes = Vec::with_capacity(rows.len());
-        for (id, branch, worktree, revision, updated_at) in rows {
-            let entry_count =
-                count_scope_rows(&self.conn, "project_index_entries", &id, &branch, &worktree)?;
-            let mut stmt = self.conn.prepare(
-                "SELECT
-                     COALESCE(SUM(CASE WHEN kind = 'file' THEN 1 ELSE 0 END), 0),
-                     COALESCE(SUM(CASE WHEN kind = 'symbol' THEN 1 ELSE 0 END), 0)
-                 FROM project_index_entries
-                 WHERE project_id = ?1 AND branch = ?2 AND worktree = ?3",
-            )?;
-            let (file_count, symbol_count): (i64, i64) = stmt
-                .query_row(params![id, branch, worktree], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?;
-            let exclusion_count =
-                count_scope_rows(&self.conn, "knowledge_exclusions", &id, &branch, &worktree)?;
-            scopes.push(IndexScopeState {
-                project_id: id,
-                branch,
-                worktree,
-                revision,
-                updated_at,
-                entry_count,
-                file_count: usize::try_from(file_count)
-                    .map_err(|_| StorageError::Knowledge("knowledge_stored"))?,
-                symbol_count: usize::try_from(symbol_count)
-                    .map_err(|_| StorageError::Knowledge("knowledge_stored"))?,
-                exclusion_count,
-            });
-        }
-        Ok(scopes)
+        load_index_scope_rows(&self.conn, project_id)
     }
 
     /// Read-only on-demand freshness check of one snapshot's scope against the
@@ -1787,6 +1872,9 @@ impl Database {
             &request.scope.project_id,
             MAX_KNOWLEDGE_TOKEN_CHARS,
         )?;
+        if project_opted_out(&self.conn, &request.scope.project_id)? {
+            return Err(StorageError::Knowledge("knowledge_project_opted_out"));
+        }
         let branch = request.metadata.branch.as_deref();
         let worktree = request.metadata.worktree.as_deref();
         for value in [branch, worktree].into_iter().flatten() {
@@ -1832,26 +1920,7 @@ impl Database {
     ) -> Result<Vec<IndexExclusion>, StorageError> {
         require_knowledge_schema(&self.conn)?;
         validate_identity_token("knowledge_identity", project_id, MAX_KNOWLEDGE_TOKEN_CHARS)?;
-        let Some((branch, worktree)) = active_index_scope(&self.conn, project_id)? else {
-            return Ok(Vec::new());
-        };
-        let mut stmt = self.conn.prepare(
-            "SELECT path, reason FROM knowledge_exclusions
-             WHERE project_id = ?1 AND branch = ?2 AND worktree = ?3
-             ORDER BY path ASC",
-        )?;
-        let rows: Vec<(String, String)> = stmt
-            .query_map(params![project_id, branch, worktree], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        rows.into_iter()
-            .map(|(path, reason)| {
-                let reason = ExclusionReason::parse(&reason)
-                    .ok_or(StorageError::Knowledge("knowledge_stored"))?;
-                Ok(IndexExclusion { path, reason })
-            })
-            .collect()
+        load_active_exclusions(&self.conn, project_id)
     }
 
     /// Captures one reusable preference signal through the fixed three-action

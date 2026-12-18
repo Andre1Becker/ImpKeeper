@@ -1,0 +1,22 @@
+{
+  "project_id": "project-alpha",
+  "branch": "main",
+  "worktree": "main",
+  "revision": "rev-retention-1",
+  "files": [
+    {
+      "path": "docs/retention.md",
+      "language": "markdown",
+      "content": "# Retention\\n\\nKeep persistent records; purge expired records.",
+      "revision": "r1"
+    },
+    {
+      "path": "src/retention.rs",
+      "language": "rust",
+      "content": "pub fn retention_probe() -> u32 {\\n    9\\n}\\n",
+      "revision": "r1"
+    }
+  ],
+  "pending_edits": [],
+  "explicit_exclusions": []
+}

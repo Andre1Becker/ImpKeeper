@@ -2306,12 +2306,13 @@ fn schema_22_gate_partial_and_drift_gate_fail_closed_and_upgrade_preserves_rows(
         KNOWLEDGE_SCHEMA_REASON
     );
 
-    // Upgrade applies only migration 0023 and preserves every legacy row with
-    // memory_kind defaulted to fact.
+    // Upgrade applies migrations 0023 and 0024 and preserves every legacy row
+    // with memory_kind defaulted to fact.
     let applied = orch.database_mut().migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 1);
+    assert_eq!(applied.len(), 2);
     assert_eq!(applied[0].name, "0023_knowledge_memory_lifecycle");
-    assert_eq!(orch.database().schema_version().unwrap(), 23);
+    assert_eq!(applied[1].name, "0024_knowledge_retention_boundary");
+    assert_eq!(orch.database().schema_version().unwrap(), 24);
     let preserved = orch.get_knowledge_record(PROJECT, "legacy-rule").unwrap();
     assert_eq!(preserved.memory_kind, MemoryKind::Fact);
     assert_eq!(preserved.content, "legacy rule content");

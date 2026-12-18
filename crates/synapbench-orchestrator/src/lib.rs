@@ -62,10 +62,10 @@ pub use synapbench_core::{
     QUOTA_FAILOVER_CONTRACT_VERSION, SESSION_HANDOVER_CONTRACT_VERSION,
 };
 pub use synapbench_knowledge::{
-    FixtureSemanticScorer, IndexBuild, IndexEntry, IndexEntryKind, InvalidationRecord,
-    KnowledgeError, KnowledgeFlag, KnowledgeFlagRecord, KnowledgeLayer, KnowledgeOrigin,
-    KnowledgeRecord, KnowledgeSource, ProjectSnapshot, SearchRequest, SearchResponse, SearchScope,
-    SemanticScorer,
+    AggregateCounts, ExportDecision, FixtureSemanticScorer, IndexBuild, IndexEntry, IndexEntryKind,
+    InvalidationRecord, KnowledgeError, KnowledgeFlag, KnowledgeFlagRecord, KnowledgeLayer,
+    KnowledgeOrigin, KnowledgeRecord, KnowledgeSource, ProjectSnapshot, RetentionPolicy,
+    SearchRequest, SearchResponse, SearchScope, SemanticScorer, analytics_sharing_enabled,
 };
 pub use synapbench_storage::{
     ActiveHealthConfig, ActiveHealthConfigDraft, ActiveHealthProbe, AttemptMode, BreakerState,
@@ -96,6 +96,16 @@ pub use synapbench_storage::{
     validate_eta_model,
 };
 pub use synapbench_storage::{
+    AggregateExportOutcome, AggregateExportRequest, AggregateLayerCount, BoundarySettingsDraft,
+    BoundarySettingsRecord, ExportAuditRow, FreshnessOutcome, GlobalPromotionResolution,
+    IndexScopeState, IndexSnapshotOutcome, KNOWLEDGE_SCHEMA_REASON, KnowledgeDeletion,
+    KnowledgeRecordDraft, KnowledgeReviewResolution, MAX_INDEX_SCOPES, PreferenceCapture,
+    PreferenceCaptureOutcome, PreferenceRow, ProjectDeletionOutcome, ProjectExportOutcome,
+    PromotionOutcome, PromotionRequestRow, PruneOutcome, QuarantinedRecord, RebuildOutcome,
+    RetentionPolicyDraft, RetentionPolicyRecord, RetentionPurgeOutcome, ReviewOutcome,
+    ReviewRequestRow,
+};
+pub use synapbench_storage::{
     ArtifactAvailability, ArtifactComparison, ArtifactDiagnostics, ArtifactField, ArtifactRange,
     CONTEXT_CACHE_SCHEMA_REASON, CONTEXT_ENGINE_SCHEMA_REASON, CONTEXT_PROFILE_SCHEMA_REASON,
     CacheObservation, CacheObservationDraft, CompressionRequestDraft, CompressionResult,
@@ -106,13 +116,6 @@ pub use synapbench_storage::{
     InspectorSectionDraft, InspectorUsage, ResolvedContextProfile, RetrievedArtifact,
     RotationDraft, SEMANTIC_KIND_PREFIX, context_stable_prefix_sha256, parse_rotation_reason,
     rotation_reason_allowed,
-};
-pub use synapbench_storage::{
-    FreshnessOutcome, GlobalPromotionResolution, IndexScopeState, IndexSnapshotOutcome,
-    KNOWLEDGE_SCHEMA_REASON, KnowledgeDeletion, KnowledgeRecordDraft, KnowledgeReviewResolution,
-    MAX_INDEX_SCOPES, PreferenceCapture, PreferenceCaptureOutcome, PreferenceRow, PromotionOutcome,
-    PromotionRequestRow, PruneOutcome, QuarantinedRecord, RebuildOutcome, ReviewOutcome,
-    ReviewRequestRow,
 };
 
 pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;

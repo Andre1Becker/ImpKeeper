@@ -16,6 +16,7 @@ pub mod failover;
 pub mod handover;
 pub mod health;
 pub mod knowledge;
+pub mod knowledge_boundary;
 pub mod loop_detection;
 pub mod migrations;
 pub mod orchestrator;
@@ -97,6 +98,11 @@ pub use knowledge::{
     KnowledgeReviewResolution, MAX_INDEX_SCOPES, MAX_KNOWLEDGE_LIST, PreferenceCapture,
     PreferenceCaptureOutcome, PreferenceRow, PromotionOutcome, PromotionRequestRow, PruneOutcome,
     QuarantinedRecord, RebuildOutcome, ReviewOutcome, ReviewRequestRow,
+};
+pub use knowledge_boundary::{
+    AggregateExportOutcome, AggregateExportRequest, AggregateLayerCount, BoundarySettingsDraft,
+    BoundarySettingsRecord, ExportAuditRow, ProjectDeletionOutcome, ProjectExportOutcome,
+    RetentionPolicyDraft, RetentionPolicyRecord, RetentionPurgeOutcome,
 };
 pub use loop_detection::{
     LOOP_ESCALATION_STOPS, LOOP_STOP_REASON, LoopEvidence, LoopStop, LoopTrigger,

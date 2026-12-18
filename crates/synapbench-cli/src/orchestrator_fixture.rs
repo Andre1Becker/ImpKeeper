@@ -56,23 +56,23 @@ use synapbench_orchestrator::delegation::{
     Usage, Worker, delegation_approval_scope,
 };
 use synapbench_orchestrator::{
-    ActiveHealthConfigDraft, AgentEstimate, ArtifactAvailability, AttemptMode, AuthorityStores,
-    BreakerState, CacheObservationDraft, CheckpointDraft, CompressionRequestDraft,
-    CompressionResult, ContextArtifactDraft, ContextEntryDraft, ContextHandoverDraft,
-    ContextInspectorDraft, ContextProfileDraft, ContextSnapshotDraft, CostEvidenceDraft,
-    DecisionExclusionDraft, EmergencyTaskRef, EtaBoundDraft, EtaSource, FailoverDecisionDraft,
-    FailoverHandoverFields, FailoverResolution, FailureClass, FinishRequest,
-    GlobalPromotionResolution, HandoverDraft, HandoverKind, InspectorSectionDraft,
-    KnowledgeRecordDraft, KnowledgeReviewResolution, LimitScope, LinkedCheckpointRequest,
-    MissedPolicy, Orchestrator, OrchestratorError, PinChangeApproval, PreferenceCapture,
-    PricingSnapshotDraft, ProbeOutcome, ProjectPolicy, ProviderFailureDraft, ProviderFailureInput,
-    ProviderRequestDraft, QuotaLabel, QuotaLineDraft, QuotaReserveDraft, QuotaResumeDraft,
-    QuotaSnapshotDraft, QuotaWaitDraft, QuotaWindow, RecoveryAuthority, ReservationState,
-    ResetWindow, RouteExplanationRequest, RouteMode, RouteScopeKind, RouteScopeResolveDraft,
-    SteerUpdate, StepKind, StepOutcomeInput, StrategyChangeRequest, TaskAuthorityRefs,
-    TaskRevalidation, TelemetryLabel, TelemetryPricingRates, TelemetryTokens, ThresholdStage,
-    TriggerControl, TriggerDraft, TriggerKind, pin_change_approval_scope, protected_context_floor,
-    route_breaker_key,
+    ActiveHealthConfigDraft, AgentEstimate, AggregateExportRequest, ArtifactAvailability,
+    AttemptMode, AuthorityStores, BoundarySettingsDraft, BreakerState, CacheObservationDraft,
+    CheckpointDraft, CompressionRequestDraft, CompressionResult, ContextArtifactDraft,
+    ContextEntryDraft, ContextHandoverDraft, ContextInspectorDraft, ContextProfileDraft,
+    ContextSnapshotDraft, CostEvidenceDraft, DecisionExclusionDraft, EmergencyTaskRef,
+    EtaBoundDraft, EtaSource, FailoverDecisionDraft, FailoverHandoverFields, FailoverResolution,
+    FailureClass, FinishRequest, GlobalPromotionResolution, HandoverDraft, HandoverKind,
+    InspectorSectionDraft, KnowledgeRecordDraft, KnowledgeReviewResolution, LimitScope,
+    LinkedCheckpointRequest, MissedPolicy, Orchestrator, OrchestratorError, PinChangeApproval,
+    PreferenceCapture, PricingSnapshotDraft, ProbeOutcome, ProjectPolicy, ProviderFailureDraft,
+    ProviderFailureInput, ProviderRequestDraft, QuotaLabel, QuotaLineDraft, QuotaReserveDraft,
+    QuotaResumeDraft, QuotaSnapshotDraft, QuotaWaitDraft, QuotaWindow, RecoveryAuthority,
+    ReservationState, ResetWindow, RetentionPolicy, RetentionPolicyDraft, RouteExplanationRequest,
+    RouteMode, RouteScopeKind, RouteScopeResolveDraft, SteerUpdate, StepKind, StepOutcomeInput,
+    StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation, TelemetryLabel,
+    TelemetryPricingRates, TelemetryTokens, ThresholdStage, TriggerControl, TriggerDraft,
+    TriggerKind, pin_change_approval_scope, protected_context_floor, route_breaker_key,
 };
 use synapbench_providers::backoff::BackoffPolicy;
 use synapbench_providers::capability::{
@@ -134,6 +134,7 @@ pub enum Scenario {
     KnowledgeIndex,
     KnowledgeBranches,
     KnowledgeLifecycle,
+    KnowledgeRetention,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -323,6 +324,7 @@ pub fn run(
         Scenario::KnowledgeIndex => knowledge_index(),
         Scenario::KnowledgeBranches => knowledge_branches(),
         Scenario::KnowledgeLifecycle => knowledge_lifecycle(),
+        Scenario::KnowledgeRetention => knowledge_retention(),
     }
 }
 
@@ -12430,4 +12432,545 @@ fn db_bytes_contain(path: &Path, needle: &str) -> bool {
         }
     }
     false
+}
+
+fn knowledge_retention() -> Result<Value, Box<dyn std::error::Error>> {
+    const ALPHA: &str = "project-alpha";
+    const BETA: &str = "project-beta";
+    const GAMMA: &str = "project-gamma";
+    const DELTA: &str = "project-delta";
+    const OWNER: &str = "project-owner";
+    const CANARY: &str = "fixture-knowledge-canary-wp08";
+    const SOURCE: &str = include_str!("../../../fixtures/knowledge/retention_boundary.json");
+
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("knowledge-retention.sqlite");
+    let clock = FixedClock::new(NOW);
+    let empty = Redactor::empty();
+    let redactor = Redactor::new([CANARY])?;
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+    orch.database_mut()
+        .create_task(ALPHA, "retention-task", &clock, &empty)?;
+    let task_before = orch.database().get_task(ALPHA, "retention-task")?;
+    let snapshot = parse_project_snapshot(SOURCE)?;
+
+    // Boundary defaults and opt-out enforcement on index, rebuild and search.
+    let defaults = orch.knowledge_boundary_settings(ALPHA)?;
+    let defaults_ok = !defaults.opted_out
+        && !defaults.analytics_consent
+        && defaults.updated_by.is_none()
+        && defaults.updated_at.is_none();
+    orch.configure_knowledge_boundary(
+        &BoundarySettingsDraft {
+            project_id: ALPHA,
+            opted_out: true,
+            analytics_consent: true,
+            actor: "owner",
+        },
+        &clock,
+        &redactor,
+    )?;
+    let opted_index_refused =
+        error_label(orch.index_project_snapshot(&snapshot, &clock, &redactor))
+            == "knowledge_project_opted_out";
+    let opted_rebuild_refused =
+        error_label(orch.rebuild_project_index(&snapshot, &clock, &redactor))
+            == "knowledge_project_opted_out";
+    let opted_search_refused = error_label(orch.search_project_knowledge(
+        &knowledge_search_request(ALPHA, "retention", vec![RetrievalKind::FullText]),
+        &[],
+    )) == "knowledge_project_opted_out";
+    let opted_listing_empty = orch.list_index_scopes(ALPHA)?.is_empty();
+    let cleared = orch.configure_knowledge_boundary(
+        &BoundarySettingsDraft {
+            project_id: ALPHA,
+            opted_out: false,
+            analytics_consent: true,
+            actor: "owner",
+        },
+        &clock,
+        &redactor,
+    )?;
+    let index_after_clear = orch
+        .index_project_snapshot(&snapshot, &clock, &redactor)
+        .is_ok();
+    let opt_out_ok = defaults_ok
+        && opted_index_refused
+        && opted_rebuild_refused
+        && opted_search_refused
+        && opted_listing_empty
+        && !cleared.opted_out
+        && cleared.analytics_consent
+        && index_after_clear;
+    for (project, opted_out, analytics_consent) in [(OWNER, false, true), (DELTA, true, true)] {
+        orch.configure_knowledge_boundary(
+            &BoundarySettingsDraft {
+                project_id: project,
+                opted_out,
+                analytics_consent,
+                actor: "owner",
+            },
+            &clock,
+            &redactor,
+        )?;
+    }
+
+    // Records across the knowledge layers plus a preference awaiting global
+    // promotion. The expiry fixture content carries the canary, which must be
+    // redacted before persistence.
+    let canary_content = format!("explicit expiring content {CANARY}");
+    let mut keep = knowledge_draft(
+        ALPHA,
+        "keep-persistent",
+        KnowledgeLayer::ProjectKnowledge,
+        "project:project-alpha",
+        "Keep persistent",
+        "keep persistent content",
+    );
+    keep.retention = RetentionClass::Persistent;
+    keep.user_authored = false;
+    orch.save_knowledge_record(&keep, &clock, &redactor)?;
+    let mut global_keep = knowledge_draft(
+        "global",
+        "global-keep",
+        KnowledgeLayer::GlobalMemory,
+        "global",
+        "Global keep",
+        "global keep content",
+    );
+    global_keep.retention = RetentionClass::Persistent;
+    global_keep.user_authored = false;
+    orch.save_knowledge_record(&global_keep, &clock, &redactor)?;
+    let mut explicit = knowledge_draft(
+        ALPHA,
+        "exp-explicit",
+        KnowledgeLayer::ProjectKnowledge,
+        "project:project-alpha",
+        "Explicit expiry",
+        &canary_content,
+    );
+    explicit.retention = RetentionClass::Persistent;
+    explicit.expires_at = Some(NOW + 5);
+    explicit.user_authored = false;
+    orch.save_knowledge_record(&explicit, &clock, &redactor)?;
+    let mut session = knowledge_draft(
+        ALPHA,
+        "exp-session",
+        KnowledgeLayer::TemporarySessionContext,
+        "project:project-alpha",
+        "Session expiry",
+        "session expiry content",
+    );
+    session.retention = RetentionClass::Session;
+    session.user_authored = false;
+    orch.save_knowledge_record(&session, &clock, &redactor)?;
+    let mut sensitive_session = knowledge_draft(
+        ALPHA,
+        "sensitive-session",
+        KnowledgeLayer::AgentAssignmentContext,
+        "project:project-alpha",
+        "Sensitive session",
+        "sensitive session content",
+    );
+    sensitive_session.retention = RetentionClass::Session;
+    sensitive_session.sensitivity = Sensitivity::Sensitive;
+    sensitive_session.user_authored = false;
+    orch.save_knowledge_record(&sensitive_session, &clock, &redactor)?;
+    let mut task_record = knowledge_draft(
+        ALPHA,
+        "exp-task",
+        KnowledgeLayer::RetainedTaskState,
+        "project:project-alpha",
+        "Task expiry",
+        "task expiry content",
+    );
+    task_record.retention = RetentionClass::Task;
+    task_record.user_authored = false;
+    orch.save_knowledge_record(&task_record, &clock, &redactor)?;
+    let mut artifact = knowledge_draft(
+        ALPHA,
+        "exp-project",
+        KnowledgeLayer::RetainedArtifact,
+        "project:project-alpha",
+        "Project expiry",
+        "project expiry content",
+    );
+    artifact.retention = RetentionClass::Project;
+    artifact.user_authored = false;
+    orch.save_knowledge_record(&artifact, &clock, &redactor)?;
+    let mut restricted = knowledge_draft(
+        ALPHA,
+        "restricted-export",
+        KnowledgeLayer::ProjectKnowledge,
+        "project:project-alpha",
+        "Restricted export",
+        "restricted export content",
+    );
+    restricted.retention = RetentionClass::Persistent;
+    restricted.sensitivity = Sensitivity::Restricted;
+    restricted.user_authored = false;
+    orch.save_knowledge_record(&restricted, &clock, &redactor)?;
+    let captured = orch.capture_preference(
+        &PreferenceCapture {
+            project_id: ALPHA,
+            preference_id: "pref-keep",
+            knowledge_id: "pref-record",
+            title: "Tab style",
+            signal: PreferenceSignal {
+                text: "prefer tabs over spaces".to_string(),
+                explicit: true,
+                repetitions: 1,
+            },
+            action: PreferenceAction::SaveGlobally,
+            promotion_request_id: Some("req-keep"),
+            target_knowledge_id: Some("global-pref"),
+        },
+        &clock,
+        &redactor,
+    )?;
+    for (project, id, title, content) in [
+        (BETA, "beta-record", "Beta record", "beta record content"),
+        (
+            GAMMA,
+            "gamma-record",
+            "Gamma record",
+            "gamma record content",
+        ),
+        (
+            DELTA,
+            "delta-record",
+            "Delta record",
+            "delta record content",
+        ),
+    ] {
+        let record = knowledge_draft(
+            project,
+            id,
+            KnowledgeLayer::ProjectKnowledge,
+            match project {
+                BETA => "project:project-beta",
+                GAMMA => "project:project-gamma",
+                _ => "project:project-delta",
+            },
+            title,
+            content,
+        );
+        orch.save_knowledge_record(&record, &clock, &redactor)?;
+    }
+
+    // Redacted export at the explicit expiry boundary with fixed exclusion
+    // counters, audit row, read-only behavior and duplicate-id refusal.
+    clock.advance(5);
+    let records_before = orch.list_knowledge_records(ALPHA, 64)?;
+    let exported =
+        orch.export_project_knowledge(ALPHA, "export-1", "owner", false, &clock, &redactor)?;
+    let exported_ids: Vec<&str> = exported
+        .exported_records
+        .iter()
+        .map(|record| record.knowledge_id.as_str())
+        .collect();
+    let records_after = orch.list_knowledge_records(ALPHA, 64)?;
+    let duplicate_refused = error_label(
+        orch.export_project_knowledge(ALPHA, "export-1", "owner", false, &clock, &redactor),
+    ) == "knowledge_export_exists";
+    let with_sensitive =
+        orch.export_project_knowledge(ALPHA, "export-2", "owner", true, &clock, &redactor)?;
+    let export_ok = exported_ids
+        == vec![
+            "exp-project",
+            "exp-session",
+            "exp-task",
+            "keep-persistent",
+            "pref-record",
+        ]
+        && exported.excluded_expired_count == 1
+        && exported.excluded_sensitive_count == 1
+        && exported.excluded_restricted_count == 1
+        && exported.excluded_quarantined_count == 0
+        && exported.index_scopes.len() == 1
+        && exported.index_scopes[0].entry_count == 4
+        && exported.index_scopes[0].file_count == 2
+        && exported.index_scopes[0].symbol_count == 2
+        && exported.exclusions.is_empty()
+        && exported.audit.kind == "project"
+        && exported.audit.record_count == 5
+        && exported.audit.excluded_count == 3
+        && exported.audit.actor == "owner"
+        && records_before == records_after
+        && duplicate_refused
+        && with_sensitive.exported_records.len() == 6
+        && with_sensitive.excluded_sensitive_count == 0
+        && with_sensitive.excluded_restricted_count == 1;
+
+    // One-sided consent and threshold suppression, then the aggregate-only
+    // WP10/WP14 boundary export.
+    let one_sided = orch.export_knowledge_aggregate(
+        &AggregateExportRequest {
+            requester_project: OWNER,
+            export_id: "agg-one-sided",
+            contributing_projects: &[ALPHA, GAMMA, BETA, DELTA],
+            min_group_size: Some(2),
+            actor: "owner",
+        },
+        &clock,
+        &redactor,
+    )?;
+    let one_sided_ok = one_sided.below_threshold
+        && one_sided.included_projects == vec![ALPHA.to_string()]
+        && one_sided.excluded_projects
+            == vec![BETA.to_string(), DELTA.to_string(), GAMMA.to_string()]
+        && one_sided.total_records == 0
+        && one_sided.audit.is_none();
+    let missing_consent = error_label(orch.export_knowledge_aggregate(
+        &AggregateExportRequest {
+            requester_project: "project-none",
+            export_id: "agg-none",
+            contributing_projects: &[ALPHA],
+            min_group_size: Some(1),
+            actor: "owner",
+        },
+        &clock,
+        &redactor,
+    )) == "knowledge_consent_missing";
+    let threshold_required = error_label(orch.export_knowledge_aggregate(
+        &AggregateExportRequest {
+            requester_project: OWNER,
+            export_id: "agg-no-threshold",
+            contributing_projects: &[ALPHA],
+            min_group_size: None,
+            actor: "owner",
+        },
+        &clock,
+        &redactor,
+    )) == "knowledge_threshold_required";
+    orch.configure_knowledge_boundary(
+        &BoundarySettingsDraft {
+            project_id: BETA,
+            opted_out: false,
+            analytics_consent: true,
+            actor: "owner",
+        },
+        &clock,
+        &redactor,
+    )?;
+    let aggregate = orch.export_knowledge_aggregate(
+        &AggregateExportRequest {
+            requester_project: OWNER,
+            export_id: "agg-1",
+            contributing_projects: &[ALPHA, BETA, GAMMA, DELTA],
+            min_group_size: Some(2),
+            actor: "owner",
+        },
+        &clock,
+        &redactor,
+    )?;
+    let layer_counts: Vec<(&str, u64)> = aggregate
+        .records_by_layer
+        .iter()
+        .map(|row| (row.layer, row.count))
+        .collect();
+    let aggregate_duplicate = error_label(orch.export_knowledge_aggregate(
+        &AggregateExportRequest {
+            requester_project: OWNER,
+            export_id: "agg-1",
+            contributing_projects: &[ALPHA, BETA],
+            min_group_size: Some(2),
+            actor: "owner",
+        },
+        &clock,
+        &redactor,
+    )) == "knowledge_export_exists";
+    let aggregate_below = orch.export_knowledge_aggregate(
+        &AggregateExportRequest {
+            requester_project: OWNER,
+            export_id: "agg-below",
+            contributing_projects: &[ALPHA, BETA],
+            min_group_size: Some(3),
+            actor: "owner",
+        },
+        &clock,
+        &redactor,
+    )?;
+    let aggregate_ok = !aggregate.below_threshold
+        && aggregate.included_projects == vec![ALPHA.to_string(), BETA.to_string()]
+        && aggregate.excluded_projects == vec![DELTA.to_string(), GAMMA.to_string()]
+        && aggregate.total_records == 6
+        && layer_counts
+            == vec![
+                ("global_memory", 0),
+                ("project_knowledge", 3),
+                ("retained_task_state", 1),
+                ("temporary_session_context", 1),
+                ("agent_assignment_context", 0),
+                ("retained_artifact", 1),
+            ]
+        && aggregate.verified_records == 5
+        && aggregate.unverified_records == 1
+        && aggregate.audit.as_ref().is_some_and(|audit| {
+            audit.kind == "aggregate" && audit.record_count == 6 && audit.excluded_count == 2
+        })
+        && aggregate_duplicate
+        && aggregate_below.below_threshold
+        && aggregate_below.total_records == 0
+        && aggregate_below.audit.is_none();
+    let consent_ok = one_sided_ok && missing_consent && threshold_required;
+
+    // Retention policy, fixed expiry precedence across layers, closed review,
+    // declined promotion and persistent/global preservation.
+    let invalid_policy = error_label(orch.set_knowledge_retention_policy(
+        &RetentionPolicyDraft {
+            project_id: ALPHA,
+            policy: RetentionPolicy {
+                session_ttl_seconds: 0,
+                task_ttl_seconds: 120,
+                project_ttl_seconds: 300,
+            },
+            actor: "owner",
+        },
+        &clock,
+        &redactor,
+    )) == "knowledge_input";
+    orch.set_knowledge_retention_policy(
+        &RetentionPolicyDraft {
+            project_id: ALPHA,
+            policy: RetentionPolicy {
+                session_ttl_seconds: 60,
+                task_ttl_seconds: 120,
+                project_ttl_seconds: 300,
+            },
+            actor: "owner",
+        },
+        &clock,
+        &redactor,
+    )?;
+    let stored_policy = orch.knowledge_retention_policy(ALPHA)?;
+    let first = orch.apply_knowledge_retention(ALPHA, "owner", false, &clock, &redactor)?;
+    clock.set(NOW + 60);
+    let second = orch.apply_knowledge_retention(ALPHA, "owner", true, &clock, &redactor)?;
+    clock.set(NOW + 300);
+    let third = orch.apply_knowledge_retention(ALPHA, "owner", true, &clock, &redactor)?;
+    let empty_purge = orch.apply_knowledge_retention(ALPHA, "owner", true, &clock, &redactor)?;
+    let reviews = orch.list_knowledge_reviews(ALPHA, 64)?;
+    let closed_review = reviews
+        .iter()
+        .find(|review| review.knowledge_id == "sensitive-session");
+    let promotions = orch.list_knowledge_promotion_requests(ALPHA, 64)?;
+    let preferences = orch.list_knowledge_preferences(ALPHA, 64)?;
+    let retention_ok = captured.wrote_knowledge_record
+        && invalid_policy
+        && stored_policy
+            .as_ref()
+            .is_some_and(|stored| stored.policy.project_ttl_seconds == 300)
+        && first.purged_ids == vec!["exp-explicit".to_string()]
+        && first.removed_explicit_expiry == 1
+        && second.purged_ids == vec!["exp-session".to_string(), "sensitive-session".to_string()]
+        && second.removed_session == 2
+        && second.closed_reviews == 1
+        && third.purged_ids
+            == vec![
+                "exp-project".to_string(),
+                "exp-task".to_string(),
+                "pref-record".to_string(),
+            ]
+        && third.removed_task == 1
+        && third.removed_project == 2
+        && third.declined_promotions == 1
+        && empty_purge.removed_records == 0
+        && third.remaining_records == 2
+        && closed_review.is_some_and(|review| {
+            review.status == "closed"
+                && review.decision.as_deref() == Some("delete_entry")
+                && review.actor.as_deref() == Some("owner")
+        })
+        && promotions.len() == 1
+        && promotions[0].status == "declined"
+        && preferences[0].status == "declined"
+        && orch.get_knowledge_record(ALPHA, "keep-persistent").is_ok()
+        && orch.get_knowledge_record("global", "global-keep").is_ok();
+
+    // Authorization-gated project deletion of one project with preserved log
+    // and untouched other projects.
+    let deletion_refused =
+        error_label(orch.delete_project_knowledge(DELTA, "owner", false, &clock, &redactor))
+            == "knowledge_delete_authorization_required";
+    let deleted = orch.delete_project_knowledge(DELTA, "owner", true, &clock, &redactor)?;
+    let repeated = orch.delete_project_knowledge(DELTA, "owner", true, &clock, &redactor)?;
+    let delta_settings = orch.knowledge_boundary_settings(DELTA)?;
+    let project_deletion_ok = deletion_refused
+        && deleted.deleted_records == 1
+        && deleted.deleted_boundary_settings == 1
+        && deleted.deletion_log_entries == 1
+        && repeated.deleted_records == 0
+        && repeated.deleted_boundary_settings == 0
+        && !delta_settings.opted_out
+        && !delta_settings.analytics_consent
+        && delta_settings.updated_by.is_none()
+        && orch.list_knowledge_records(DELTA, 64)?.is_empty()
+        && orch.list_knowledge_records(ALPHA, 64)?.len() == 2
+        && orch.list_knowledge_records(BETA, 64)?.len() == 1
+        && orch.get_knowledge_record("global", "global-keep").is_ok();
+
+    let task_after = orch.database().get_task(ALPHA, "retention-task")?;
+    let read_only_ok = task_before == task_after;
+    let canary_absent = !db_bytes_contain(&db_path, CANARY);
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert(
+        "knowledge_contract_version".into(),
+        json!(KNOWLEDGE_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    out.insert(
+        "exported_count".into(),
+        json!(exported.exported_records.len()),
+    );
+    out.insert(
+        "excluded_expired_count".into(),
+        json!(exported.excluded_expired_count),
+    );
+    out.insert(
+        "excluded_sensitive_count".into(),
+        json!(exported.excluded_sensitive_count),
+    );
+    out.insert(
+        "excluded_restricted_count".into(),
+        json!(exported.excluded_restricted_count),
+    );
+    out.insert(
+        "aggregate_total_records".into(),
+        json!(aggregate.total_records),
+    );
+    out.insert(
+        "aggregate_included_count".into(),
+        json!(aggregate.included_projects.len()),
+    );
+    out.insert(
+        "aggregate_excluded_count".into(),
+        json!(aggregate.excluded_projects.len()),
+    );
+    out.insert(
+        "purged_records".into(),
+        json!(first.removed_records + second.removed_records + third.removed_records),
+    );
+    out.insert("deleted_records".into(), json!(deleted.deleted_records));
+    for (key, value) in [
+        ("opt_out_ok", opt_out_ok),
+        ("export_ok", export_ok),
+        ("consent_ok", consent_ok),
+        ("aggregate_ok", aggregate_ok),
+        ("retention_ok", retention_ok),
+        ("project_deletion_ok", project_deletion_ok),
+        ("read_only_ok", read_only_ok),
+        ("canary_absent", canary_absent),
+    ] {
+        out.insert(key.into(), json!(value));
+    }
+    Ok(Value::Object(out))
 }

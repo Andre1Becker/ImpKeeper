@@ -8,10 +8,17 @@
 
 use thiserror::Error;
 
+pub mod boundary;
 pub mod index;
 pub mod model;
 pub mod retrieval;
 
+pub use boundary::{
+    AggregateCounts, ExportDecision, MAX_AGGREGATE_GROUP_SIZE, MAX_AGGREGATE_PROJECTS,
+    MAX_RETENTION_TTL_SECONDS, MIN_AGGREGATE_GROUP_SIZE, MIN_RETENTION_TTL_SECONDS,
+    RETENTION_EXPIRY_ORDER, RetentionPolicy, analytics_sharing_enabled, count_aggregate_records,
+    export_decision, retention_expiry,
+};
 pub use index::{
     ExclusionReason, INDEX_ENTRY_KIND_ORDER, IndexBuild, IndexEntry, IndexEntryKind,
     IndexExclusion, InvalidationReason, InvalidationRecord, InvalidationSet, MAX_INDEX_DIAGNOSTICS,

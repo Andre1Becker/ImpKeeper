@@ -128,6 +128,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0023_knowledge_memory_lifecycle",
         sql: include_str!("../../../migrations/0023_knowledge_memory_lifecycle.sql"),
     },
+    Migration {
+        version: 24,
+        name: "0024_knowledge_retention_boundary",
+        sql: include_str!("../../../migrations/0024_knowledge_retention_boundary.sql"),
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

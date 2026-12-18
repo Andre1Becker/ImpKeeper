@@ -275,14 +275,15 @@ fn context_schema_fails_closed_on_schema_seventeen_then_upgrades() {
     );
 
     let applied = legacy.database_mut().migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 6);
+    assert_eq!(applied.len(), 7);
     assert_eq!(applied[0].name, "0018_context_engine");
     assert_eq!(applied[1].name, "0019_context_profiles");
     assert_eq!(applied[2].name, "0020_context_inspector_cache");
     assert_eq!(applied[3].name, "0021_project_knowledge");
     assert_eq!(applied[4].name, "0022_knowledge_branch_scopes");
     assert_eq!(applied[5].name, "0023_knowledge_memory_lifecycle");
-    assert_eq!(legacy.database().schema_version().unwrap(), 23);
+    assert_eq!(applied[6].name, "0024_knowledge_retention_boundary");
+    assert_eq!(legacy.database().schema_version().unwrap(), 24);
     assert!(legacy.database().has_context_engine_schema().unwrap());
     assert_eq!(
         legacy
@@ -1221,8 +1222,16 @@ fn context_modules_use_no_sleep_or_ambient_clock() {
             include_str!("../../../crates/synapbench-knowledge/src/retrieval.rs"),
         ),
         (
+            "knowledge-boundary-module",
+            include_str!("../../../crates/synapbench-knowledge/src/boundary.rs"),
+        ),
+        (
             "knowledge-storage",
             include_str!("../../../crates/synapbench-storage/src/knowledge.rs"),
+        ),
+        (
+            "knowledge-boundary-storage",
+            include_str!("../../../crates/synapbench-storage/src/knowledge_boundary.rs"),
         ),
         (
             "knowledge-orchestrator",

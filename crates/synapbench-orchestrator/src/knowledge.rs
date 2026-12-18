@@ -1,8 +1,9 @@
-//! WP08 slice 3 orchestrator wrappers over project knowledge records, memory
-//! lifecycle, preference capture, global promotion, reviews and the
-//! scope-keyed project index. Every call is explicit trusted-host work; no
-//! provider, model, embedding, vector or network call is made, and no task,
-//! authority or spending state is changed.
+//! WP08 slice 4 orchestrator wrappers over project knowledge records, memory
+//! lifecycle, preference capture, global promotion, reviews, the scope-keyed
+//! project index, retention purge, project deletion, boundary settings,
+//! redacted export and the aggregate-only cross-project boundary. Every call
+//! is explicit trusted-host work; no provider, model, embedding, vector or
+//! network call is made, and no task, authority or spending state is changed.
 
 use synapbench_core::clock::Clock;
 use synapbench_core::redaction::PayloadRedactor;
@@ -11,10 +12,13 @@ use synapbench_knowledge::{
     SemanticScorer,
 };
 use synapbench_storage::{
+    AggregateExportOutcome, AggregateExportRequest, BoundarySettingsDraft, BoundarySettingsRecord,
     FreshnessOutcome, GlobalPromotionResolution, IndexScopeState, IndexSnapshotOutcome,
     KnowledgeDeletion, KnowledgeRecordDraft, KnowledgeReviewResolution, PreferenceCapture,
-    PreferenceCaptureOutcome, PreferenceRow, PromotionOutcome, PromotionRequestRow, PruneOutcome,
-    QuarantinedRecord, RebuildOutcome, ReviewOutcome, ReviewRequestRow,
+    PreferenceCaptureOutcome, PreferenceRow, ProjectDeletionOutcome, ProjectExportOutcome,
+    PromotionOutcome, PromotionRequestRow, PruneOutcome, QuarantinedRecord, RebuildOutcome,
+    RetentionPolicyDraft, RetentionPolicyRecord, RetentionPurgeOutcome, ReviewOutcome,
+    ReviewRequestRow,
 };
 
 use crate::{Orchestrator, OrchestratorError};
@@ -205,5 +209,97 @@ impl Orchestrator {
         Ok(self
             .db
             .resolve_knowledge_review(resolution, clock, redactor)?)
+    }
+
+    pub fn set_knowledge_retention_policy(
+        &mut self,
+        draft: &RetentionPolicyDraft<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<RetentionPolicyRecord, OrchestratorError> {
+        Ok(self
+            .db
+            .set_knowledge_retention_policy(draft, clock, redactor)?)
+    }
+
+    pub fn knowledge_retention_policy(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<RetentionPolicyRecord>, OrchestratorError> {
+        Ok(self.db.knowledge_retention_policy(project_id)?)
+    }
+
+    pub fn apply_knowledge_retention(
+        &mut self,
+        project_id: &str,
+        actor: &str,
+        authorized: bool,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<RetentionPurgeOutcome, OrchestratorError> {
+        Ok(self
+            .db
+            .apply_knowledge_retention(project_id, actor, authorized, clock, redactor)?)
+    }
+
+    pub fn delete_project_knowledge(
+        &mut self,
+        project_id: &str,
+        actor: &str,
+        authorized: bool,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ProjectDeletionOutcome, OrchestratorError> {
+        Ok(self
+            .db
+            .delete_project_knowledge(project_id, actor, authorized, clock, redactor)?)
+    }
+
+    pub fn configure_knowledge_boundary(
+        &mut self,
+        draft: &BoundarySettingsDraft<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<BoundarySettingsRecord, OrchestratorError> {
+        Ok(self
+            .db
+            .configure_knowledge_boundary(draft, clock, redactor)?)
+    }
+
+    pub fn knowledge_boundary_settings(
+        &self,
+        project_id: &str,
+    ) -> Result<BoundarySettingsRecord, OrchestratorError> {
+        Ok(self.db.knowledge_boundary_settings(project_id)?)
+    }
+
+    pub fn export_project_knowledge(
+        &mut self,
+        project_id: &str,
+        export_id: &str,
+        actor: &str,
+        authorized_sensitive: bool,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ProjectExportOutcome, OrchestratorError> {
+        Ok(self.db.export_project_knowledge(
+            project_id,
+            export_id,
+            actor,
+            authorized_sensitive,
+            clock,
+            redactor,
+        )?)
+    }
+
+    pub fn export_knowledge_aggregate(
+        &mut self,
+        request: &AggregateExportRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<AggregateExportOutcome, OrchestratorError> {
+        Ok(self
+            .db
+            .export_knowledge_aggregate(request, clock, redactor)?)
     }
 }

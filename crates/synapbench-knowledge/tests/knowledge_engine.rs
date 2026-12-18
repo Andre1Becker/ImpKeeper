@@ -1333,3 +1333,175 @@ fn memory_kinds_round_trip_and_temporary_instruction_rules() {
     let parsed: KnowledgeRecord = serde_json::from_value(serialized).unwrap();
     assert_eq!(parsed.memory_kind, MemoryKind::Fact);
 }
+
+use synapbench_knowledge::{
+    AggregateCounts, ExportDecision, MAX_RETENTION_TTL_SECONDS, MIN_RETENTION_TTL_SECONDS,
+    RetentionClass, RetentionPolicy, analytics_sharing_enabled, count_aggregate_records,
+    export_decision, retention_expiry,
+};
+
+#[test]
+fn retention_policy_validation_and_expiry_precedence() {
+    let policy = RetentionPolicy {
+        session_ttl_seconds: 60,
+        task_ttl_seconds: 120,
+        project_ttl_seconds: 300,
+    };
+    policy.validate().expect("valid policy");
+    for invalid in [
+        RetentionPolicy {
+            session_ttl_seconds: 0,
+            ..policy.clone()
+        },
+        RetentionPolicy {
+            task_ttl_seconds: MAX_RETENTION_TTL_SECONDS + 1,
+            ..policy.clone()
+        },
+        RetentionPolicy {
+            project_ttl_seconds: 0,
+            ..policy.clone()
+        },
+    ] {
+        assert_eq!(invalid.validate().unwrap_err().label(), "knowledge_input");
+    }
+    let edge = RetentionPolicy {
+        session_ttl_seconds: MIN_RETENTION_TTL_SECONDS,
+        task_ttl_seconds: MAX_RETENTION_TTL_SECONDS,
+        project_ttl_seconds: 1,
+    };
+    edge.validate().expect("boundary policy");
+
+    // Explicit expiry wins over the retention class TTL, even when the TTL
+    // has also elapsed.
+    let mut record = record("project-alpha", "ret-1", "Retention", "retention body");
+    record.retention = RetentionClass::Session;
+    record.created_at = 1_000;
+    record.updated_at = 1_000;
+    record.expires_at = Some(1_010);
+    assert_eq!(retention_expiry(&record, None, 1_009), None);
+    assert_eq!(
+        retention_expiry(&record, None, 1_010),
+        Some("explicit_expiry")
+    );
+    assert_eq!(
+        retention_expiry(&record, Some(&policy), 1_010),
+        Some("explicit_expiry")
+    );
+    assert_eq!(
+        retention_expiry(&record, Some(&policy), 1_020),
+        Some("explicit_expiry")
+    );
+    record.expires_at = None;
+    assert_eq!(retention_expiry(&record, None, 5_000), None);
+    assert_eq!(retention_expiry(&record, Some(&policy), 1_059), None);
+    assert_eq!(
+        retention_expiry(&record, Some(&policy), 1_060),
+        Some("retention_session_expired")
+    );
+    record.retention = RetentionClass::Task;
+    assert_eq!(retention_expiry(&record, Some(&policy), 1_119), None);
+    assert_eq!(
+        retention_expiry(&record, Some(&policy), 1_120),
+        Some("retention_task_expired")
+    );
+    record.retention = RetentionClass::Project;
+    assert_eq!(retention_expiry(&record, Some(&policy), 1_299), None);
+    assert_eq!(
+        retention_expiry(&record, Some(&policy), 1_300),
+        Some("retention_project_expired")
+    );
+    record.retention = RetentionClass::Persistent;
+    assert_eq!(retention_expiry(&record, Some(&policy), 9_999_999), None);
+    let mut expired_persistent = record.clone();
+    expired_persistent.expires_at = Some(1_005);
+    assert_eq!(
+        retention_expiry(&expired_persistent, Some(&policy), 1_005),
+        Some("explicit_expiry")
+    );
+}
+
+#[test]
+fn export_decision_precedence_and_aggregate_counts_are_deterministic() {
+    let mut base = record("project-alpha", "exp-1", "Export", "export body");
+    base.created_at = 100;
+    base.updated_at = 100;
+    assert_eq!(
+        export_decision(&base, "project-alpha", false, 500),
+        ExportDecision::Included
+    );
+    assert_eq!(
+        export_decision(&base, "project-beta", false, 500),
+        ExportDecision::ExcludedQuarantined
+    );
+    let mut misplaced = base.clone();
+    misplaced.layer = KnowledgeLayer::GlobalMemory;
+    misplaced.scope_id = "global".to_string();
+    misplaced.sensitivity = Sensitivity::Restricted;
+    misplaced.expires_at = Some(400);
+    assert_eq!(
+        export_decision(&misplaced, "project-alpha", true, 500),
+        ExportDecision::ExcludedQuarantined
+    );
+    let mut expired = base.clone();
+    expired.expires_at = Some(500);
+    expired.sensitivity = Sensitivity::Restricted;
+    assert_eq!(
+        export_decision(&expired, "project-alpha", true, 500),
+        ExportDecision::ExcludedExpired
+    );
+    let mut restricted = base.clone();
+    restricted.sensitivity = Sensitivity::Restricted;
+    assert_eq!(
+        export_decision(&restricted, "project-alpha", true, 500),
+        ExportDecision::ExcludedRestricted
+    );
+    let mut sensitive = base.clone();
+    sensitive.sensitivity = Sensitivity::Sensitive;
+    assert_eq!(
+        export_decision(&sensitive, "project-alpha", false, 500),
+        ExportDecision::ExcludedSensitive
+    );
+    assert_eq!(
+        export_decision(&sensitive, "project-alpha", true, 500),
+        ExportDecision::Included
+    );
+    assert!(!analytics_sharing_enabled(true, true));
+    assert!(!analytics_sharing_enabled(false, false));
+    assert!(analytics_sharing_enabled(false, true));
+
+    let mut verified = base.clone();
+    verified.knowledge_id = "exp-a".to_string();
+    let mut unverified = base.clone();
+    unverified.knowledge_id = "exp-b".to_string();
+    unverified.layer = KnowledgeLayer::RetainedArtifact;
+    unverified.verification = VerificationStatus::Unverified;
+    let mut stale = base.clone();
+    stale.knowledge_id = "exp-c".to_string();
+    stale.layer = KnowledgeLayer::RetainedTaskState;
+    stale.verification = VerificationStatus::Stale;
+    let mut contradicted = base.clone();
+    contradicted.knowledge_id = "exp-d".to_string();
+    contradicted.layer = KnowledgeLayer::TemporarySessionContext;
+    contradicted.verification = VerificationStatus::Contradicted;
+    sensitive.knowledge_id = "exp-e".to_string();
+    let mut other = record("project-beta", "exp-f", "Other", "other body");
+    other.created_at = 100;
+    other.updated_at = 100;
+    let records = vec![verified, unverified, stale, contradicted, sensitive, other];
+    let counts = count_aggregate_records(&records, "project-alpha", 500);
+    assert_eq!(counts.total_records, 4);
+    assert_eq!(counts.by_layer, [0, 1, 1, 1, 0, 1]);
+    assert_eq!(counts.verified_records, 1);
+    assert_eq!(counts.unverified_records, 1);
+    assert_eq!(counts.stale_records, 1);
+    assert_eq!(counts.contradicted_records, 1);
+    assert!(!counts.is_zero());
+    let mut totals = AggregateCounts::default();
+    assert!(totals.is_zero());
+    totals.add(&counts);
+    totals.add(&counts);
+    assert_eq!(totals.total_records, 8);
+    assert_eq!(totals.by_layer, [0, 2, 2, 2, 0, 2]);
+    assert_eq!(totals.verified_records, 2);
+    assert_eq!(totals.contradicted_records, 2);
+}

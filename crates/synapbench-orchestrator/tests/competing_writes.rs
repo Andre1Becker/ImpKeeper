@@ -2015,7 +2015,7 @@ fn schema_eight_fails_closed_then_upgrades_without_inventing_conflicts() {
     )
     .unwrap();
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 15);
+    assert_eq!(applied.len(), 16);
     assert_eq!(
         applied
             .iter()
@@ -2037,6 +2037,7 @@ fn schema_eight_fails_closed_then_upgrades_without_inventing_conflicts() {
             "0021_project_knowledge",
             "0022_knowledge_branch_scopes",
             "0023_knowledge_memory_lifecycle",
+            "0024_knowledge_retention_boundary",
         ]
     );
     let claim = db

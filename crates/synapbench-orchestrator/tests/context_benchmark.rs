@@ -18,11 +18,11 @@ fn sorted_keys(value: &serde_json::Value) -> Vec<String> {
 
 #[test]
 fn five_configuration_benchmark_contract_versions_fixtures_and_keysets_are_exact() {
-    assert_eq!(synapbench_core::DB_SCHEMA_VERSION, 23);
-    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 27);
-    assert_eq!(synapbench_core::KNOWLEDGE_CONTRACT_VERSION, 3);
+    assert_eq!(synapbench_core::DB_SCHEMA_VERSION, 24);
+    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 28);
+    assert_eq!(synapbench_core::KNOWLEDGE_CONTRACT_VERSION, 4);
     assert_eq!(synapbench_core::CONTEXT_ENGINE_CONTRACT_VERSION, 5);
-    assert_eq!(MIGRATIONS.len(), 23);
+    assert_eq!(MIGRATIONS.len(), 24);
     assert_eq!(MIGRATIONS[19].name, "0020_context_inspector_cache");
     assert_eq!(MIGRATIONS[19].version, 20);
     assert_eq!(MIGRATIONS[20].name, "0021_project_knowledge");
@@ -31,6 +31,8 @@ fn five_configuration_benchmark_contract_versions_fixtures_and_keysets_are_exact
     assert_eq!(MIGRATIONS[21].version, 22);
     assert_eq!(MIGRATIONS[22].name, "0023_knowledge_memory_lifecycle");
     assert_eq!(MIGRATIONS[22].version, 23);
+    assert_eq!(MIGRATIONS[23].name, "0024_knowledge_retention_boundary");
+    assert_eq!(MIGRATIONS[23].version, 24);
 
     let first = run_five_configuration_benchmark().expect("benchmark");
     let second = run_five_configuration_benchmark().expect("benchmark");
