@@ -1,6 +1,6 @@
 # ADR 0058 — Index and retrieval telemetry boundary, semantic-backend status and fuzz gates
 
-- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP08 brief](../packages/WP08-knowledge-memory.md); remote CI and owner review pending
+- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP08 brief](../packages/WP08-knowledge-memory.md); passing remote CI run [50388750282](https://github.com/Andre1Becker/SynapBench/actions/runs/50388750282) on `5fda20b`; owner accepted 2026-12-18 under the standing owner approval
 - Decision scope: WP08 scope item 5, orchestrator contract 29, project-knowledge contract 5, SQLite schema 25 via migration `0025_knowledge_telemetry.sql`; no new event type
 - Related: [project knowledge contracts](../contracts/project-knowledge-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [WP08 brief](../packages/WP08-knowledge-memory.md), [ADR 0057](0057-wp08-retention-boundary.md), [Round 6 decisions](../round-6-decisions.md), [Round 10 decisions](../round-10-decisions.md), [Round 19 decisions](../round-19-decisions.md)
 
