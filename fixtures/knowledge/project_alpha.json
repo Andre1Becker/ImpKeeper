@@ -89,13 +89,13 @@
     {
       "path": "secrets/credentials.txt",
       "language": "text",
-      "content": "token=fixture-knowledge-canary-wp08\n",
+      "content": "fixture sensitive credentials note fixture-knowledge-canary-wp08\n",
       "revision": "a14"
     },
     {
       "path": ".env",
       "language": "text",
-      "content": "API_KEY=fixture-knowledge-canary-wp08\n",
+      "content": "fixture environment note fixture-knowledge-canary-wp08\n",
       "revision": "a15"
     },
     {
