@@ -1,6 +1,6 @@
 # ADR 0032 — Block a parent on denied host dispatch
 
-Status: proposed for WP05 fixture review, 2026-12-17.
+Status: accepted; owner accepted 2026-12-18 under the standing owner approval based on local fixture/gate evidence and passing remote CI run 50051947429 on `781f736`.
 
 ## Decision
 

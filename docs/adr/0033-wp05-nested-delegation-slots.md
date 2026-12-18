@@ -1,6 +1,6 @@
 # ADR 0033 — Persist nested delegation slots under one parent fence
 
-- Status: proposed for WP05 fixture review, 2026-12-17
+- Status: accepted; owner accepted 2026-12-18 under the standing owner approval based on local fixture/gate evidence and passing remote CI run 50056071852 on `4f45c06`
 - Scope note: partially supersedes [ADR 0031](0031-wp05-worker-budget-deadline-meter.md)'s restriction that durable dispatch disables nesting; `Worker::run` remains in-memory only and nested durable slots use `DurableWorker::run`.
 
 ## Decision

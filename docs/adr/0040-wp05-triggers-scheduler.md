@@ -1,6 +1,6 @@
 # ADR 0040 — Persist explicit triggers and evaluate due schedules deterministically
 
-- Status: accepted; owner approved scope on 2026-12-17, local fixture implementation recorded pending review
+- Status: accepted; owner approved scope on 2026-12-17 and accepted 2026-12-18 under the standing owner approval based on local fixture/gate evidence and passing remote CI run 50105994645 on `a50d7b6`
 - Decision scope: WP05, orchestrator contract 11, SQLite schema 11; checkpoint payload schema remains 1
 
 ## Context
