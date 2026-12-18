@@ -706,7 +706,7 @@ fn schema_seven_upgrade_preserves_started_and_verified_without_backfilling_evide
         DelegationState::Started
     );
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 11);
+    assert_eq!(applied.len(), 12);
     assert_eq!(applied[0].name, "0008_delegation_evidence");
     assert_eq!(applied[1].name, "0009_competing_writes");
     assert_eq!(applied[2].name, "0010_loop_detection");
@@ -718,6 +718,7 @@ fn schema_seven_upgrade_preserves_started_and_verified_without_backfilling_evide
     assert_eq!(applied[8].name, "0016_route_scope_policy");
     assert_eq!(applied[9].name, "0017_route_health_clock");
     assert_eq!(applied[10].name, "0018_context_engine");
+    assert_eq!(applied[11].name, "0019_context_profiles");
     drop(db);
     let mut db = Database::open(&path).unwrap();
     assert_eq!(db.list_delegations(PROJECT, TASK, &clock).unwrap(), before);

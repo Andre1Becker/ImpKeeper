@@ -103,6 +103,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0018_context_engine",
         sql: include_str!("../../../migrations/0018_context_engine.sql"),
     },
+    Migration {
+        version: 19,
+        name: "0019_context_profiles",
+        sql: include_str!("../../../migrations/0019_context_profiles.sql"),
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

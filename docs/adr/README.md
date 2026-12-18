@@ -52,3 +52,4 @@
 | [0048](0048-wp06-telemetry-boundary.md) | Emit labelled quota and cost telemetry evidence into the durable event stream |
 | [0049](0049-wp07-context-engine.md) | Add deterministic context filters, retained redacted artifacts, budget pressure and the rotation engine |
 | [0050](0050-wp07-context-continuation.md) | Wire provider-neutral context continuation and combined rotation-plus-handover through the session handover contract |
+| [0051](0051-wp07-compression-profiles.md) | Add deterministic compression-candidate evaluation, local-only safety and four-scope context profiles with narrowing precedence |

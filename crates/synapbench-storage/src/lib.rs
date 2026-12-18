@@ -4,6 +4,7 @@
 pub mod conflicts;
 pub mod context_engine;
 pub mod context_handover;
+pub mod context_profiles;
 pub mod db;
 pub mod delegation;
 pub mod emergency_stop;
@@ -39,6 +40,10 @@ pub use context_engine::{
 pub use context_handover::{
     ContextContinuation, ContextHandoverDraft, ContextHandoverOutcome, HOST_AUTHORITY_KINDS,
     SEMANTIC_KIND_PREFIX, rotation_reason_allowed,
+};
+pub use context_profiles::{
+    CONTEXT_PROFILE_SCHEMA_REASON, CONTEXT_PROFILE_TABLES, ContextProfileDraft,
+    ContextProfileRecord, ResolvedContextProfile,
 };
 pub use db::{
     Checkpoint, Database, JournalEntry, JournalState, NewEffect, RecoveryOutcome, ReplayOutcome,

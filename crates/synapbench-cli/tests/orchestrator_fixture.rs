@@ -1744,3 +1744,59 @@ fn context_continuation_fixture_proves_combined_handover_and_continuation() {
         assert_eq!(out[key], true, "{key}");
     }
 }
+
+#[test]
+fn context_profiles_compression_fixture_proves_evaluation_local_only_and_profiles() {
+    let output = synapbench()
+        .args([
+            "orchestrator-fixture",
+            "--scenario",
+            "context-profiles-compression",
+        ])
+        .output()
+        .expect("run context-profiles-compression fixture");
+    let canary = b"fixture-context-profiles-canary-wp07";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["context_engine_contract_version"],
+        synapbench_core::CONTEXT_ENGINE_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(out["profile_count"], 10);
+    for key in [
+        "evaluation_ok",
+        "insufficient_benefit_ok",
+        "local_only_ok",
+        "profile_blocked_ok",
+        "route_unauthorized_ok",
+        "sensitivity_blocked_ok",
+        "bounds_ok",
+        "input_refused",
+        "profile_names_ok",
+        "weakening_refused",
+        "no_write_ok",
+        "profiles_ok",
+        "custom_invariant_refused",
+        "settings_refused",
+        "scope_refused",
+        "task_refused",
+        "identity_refused",
+        "redaction_refused",
+        "task_unchanged",
+        "canary_absent",
+    ] {
+        assert_eq!(out[key], true, "{key}");
+    }
+}

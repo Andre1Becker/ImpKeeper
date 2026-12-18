@@ -9,12 +9,21 @@
 use thiserror::Error;
 
 pub mod benchmark;
+pub mod compression;
 pub mod filter;
 pub mod pressure;
+pub mod profiles;
 
 pub use benchmark::{
     BENCHMARK_FIXTURE_ID, BenchmarkBaseline, BenchmarkRow, fixture_baseline_log,
     run_fixture_baseline,
+};
+pub use compression::{
+    COMPRESSION_CANDIDATE_ORDER, CompressionAssessment, CompressionCandidate,
+    CompressionCandidateKind, CompressionEvaluation, CompressionEvaluationInput,
+    CompressionOutcome, CompressionSensitivity, HIGH_REUSE_MAX_LOSS_RISK_PERCENT,
+    HIGH_REUSE_PERCENT, MAX_COMPRESSION_BUDGET, MAX_COMPRESSION_LOSS_RISK_PERCENT,
+    MIN_COMPRESSION_DENSITY_PERCENT, evaluate_compression,
 };
 pub use filter::{
     DEFAULT_FILTER_BYTES, FilterCategory, FilterDescriptor, FilterReport, FilteredText,
@@ -25,8 +34,14 @@ pub use pressure::{
     Allocation, AllocationInput, AllocationLine, AllocationRequest, CompressionDecision,
     ContextShareKind, ExternalProcessingKind, MAX_COMPRESSION_REQUESTS_BEFORE_ROTATION,
     MAX_CONTEXT_RESOURCE_TOKENS, PressureStage, RotationReason, RotationResource, SHARE_KINDS,
-    SOFT_SHARE_PERCENT, allocate_context, authorize_external_processing,
-    evaluate_compression_request, pressure_stage,
+    SOFT_SHARE_PERCENT, allocate_context, authorize_compression_external,
+    authorize_external_processing, evaluate_compression_request, pressure_stage,
+};
+pub use profiles::{
+    CONTEXT_PROFILE_NAMES, ContextProfileName, MAX_PROFILE_PRESSURE_PERCENT,
+    MIN_PROFILE_PRESSURE_PERCENT, PROFILE_SCOPES, ProfileScope, ProfileSettings,
+    builtin_profile_settings, intersect_profile_settings, narrow_profile_settings,
+    profile_settings_for, resolve_profile_chain, validate_profile_settings,
 };
 
 /// Fixed rule-violation labels exported across the context boundary.

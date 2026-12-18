@@ -11,10 +11,13 @@ use std::time::{Duration, Instant};
 use clap::ValueEnum;
 use serde_json::{Value, json};
 use synapbench_context::{
-    AllocationInput, AllocationRequest, ContextShareKind, ExternalProcessingKind, FilterCategory,
-    MAX_FILTER_BYTES, RotationReason, RotationResource, allocate_context, apply_filter,
-    authorize_external_processing, descriptor_for, detect_category, filter_registry,
-    run_fixture_baseline,
+    AllocationInput, AllocationRequest, COMPRESSION_CANDIDATE_ORDER, CONTEXT_PROFILE_NAMES,
+    CompressionCandidate, CompressionCandidateKind, CompressionEvaluationInput, CompressionOutcome,
+    CompressionSensitivity, ContextProfileName, ContextShareKind, ExternalProcessingKind,
+    FilterCategory, MAX_FILTER_BYTES, ProfileScope, ProfileSettings, RotationReason,
+    RotationResource, allocate_context, apply_filter, authorize_external_processing,
+    builtin_profile_settings, descriptor_for, detect_category, evaluate_compression,
+    filter_registry, profile_settings_for, run_fixture_baseline,
 };
 use synapbench_core::CONTEXT_ENGINE_CONTRACT_VERSION;
 use synapbench_core::ETA_CONTRACT_VERSION;
@@ -37,18 +40,19 @@ use synapbench_orchestrator::delegation::{
 use synapbench_orchestrator::{
     ActiveHealthConfigDraft, AgentEstimate, ArtifactAvailability, AttemptMode, AuthorityStores,
     BreakerState, CheckpointDraft, CompressionRequestDraft, CompressionResult,
-    ContextArtifactDraft, ContextEntryDraft, ContextHandoverDraft, ContextSnapshotDraft,
-    CostEvidenceDraft, DecisionExclusionDraft, EmergencyTaskRef, EtaBoundDraft, EtaSource,
-    FailoverDecisionDraft, FailoverHandoverFields, FailoverResolution, FailureClass, FinishRequest,
-    HandoverDraft, HandoverKind, LimitScope, LinkedCheckpointRequest, MissedPolicy, Orchestrator,
-    OrchestratorError, PinChangeApproval, PricingSnapshotDraft, ProbeOutcome, ProjectPolicy,
-    ProviderFailureDraft, ProviderFailureInput, ProviderRequestDraft, QuotaLabel, QuotaLineDraft,
-    QuotaReserveDraft, QuotaResumeDraft, QuotaSnapshotDraft, QuotaWaitDraft, QuotaWindow,
-    RecoveryAuthority, ReservationState, ResetWindow, RouteExplanationRequest, RouteMode,
-    RouteScopeKind, RouteScopeResolveDraft, SteerUpdate, StepKind, StepOutcomeInput,
-    StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation, TelemetryLabel,
-    TelemetryPricingRates, TelemetryTokens, ThresholdStage, TriggerControl, TriggerDraft,
-    TriggerKind, pin_change_approval_scope, protected_context_floor, route_breaker_key,
+    ContextArtifactDraft, ContextEntryDraft, ContextHandoverDraft, ContextProfileDraft,
+    ContextSnapshotDraft, CostEvidenceDraft, DecisionExclusionDraft, EmergencyTaskRef,
+    EtaBoundDraft, EtaSource, FailoverDecisionDraft, FailoverHandoverFields, FailoverResolution,
+    FailureClass, FinishRequest, HandoverDraft, HandoverKind, LimitScope, LinkedCheckpointRequest,
+    MissedPolicy, Orchestrator, OrchestratorError, PinChangeApproval, PricingSnapshotDraft,
+    ProbeOutcome, ProjectPolicy, ProviderFailureDraft, ProviderFailureInput, ProviderRequestDraft,
+    QuotaLabel, QuotaLineDraft, QuotaReserveDraft, QuotaResumeDraft, QuotaSnapshotDraft,
+    QuotaWaitDraft, QuotaWindow, RecoveryAuthority, ReservationState, ResetWindow,
+    RouteExplanationRequest, RouteMode, RouteScopeKind, RouteScopeResolveDraft, SteerUpdate,
+    StepKind, StepOutcomeInput, StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation,
+    TelemetryLabel, TelemetryPricingRates, TelemetryTokens, ThresholdStage, TriggerControl,
+    TriggerDraft, TriggerKind, pin_change_approval_scope, protected_context_floor,
+    route_breaker_key,
 };
 use synapbench_providers::backoff::BackoffPolicy;
 use synapbench_providers::capability::{
@@ -104,6 +108,7 @@ pub enum Scenario {
     CostEvidence,
     ContextEngine,
     ContextContinuation,
+    ContextProfilesCompression,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -287,6 +292,7 @@ pub fn run(
         Scenario::CostEvidence => cost_evidence(),
         Scenario::ContextEngine => context_engine(),
         Scenario::ContextContinuation => context_continuation(),
+        Scenario::ContextProfilesCompression => context_profiles_compression(),
     }
 }
 
@@ -9718,6 +9724,421 @@ fn context_continuation() -> Result<Value, Box<dyn std::error::Error>> {
         ("missing_handover_refused", missing_handover_refused),
         ("loss_notes_ok", loss_notes_ok),
         ("state_ok", state_ok),
+        ("canary_absent", canary_absent),
+    ] {
+        out.insert(key.into(), json!(value));
+    }
+    Ok(Value::Object(out))
+}
+
+fn context_profiles_compression() -> Result<Value, Box<dyn std::error::Error>> {
+    const TASK: &str = "profiles-task";
+    const AGENT: &str = "agent-fixture";
+    const CANARY: &str = "fixture-context-profiles-canary-wp07";
+
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("context-profiles.sqlite");
+    let clock = FixedClock::new(NOW);
+    let empty = Redactor::empty();
+    let redactor = Redactor::new([CANARY])?;
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+    orch.database_mut()
+        .create_task(PROJECT, TASK, &clock, &empty)?;
+    let task_before = orch.database().get_task(PROJECT, TASK)?;
+
+    let candidates = |latency: u64, cost: u64, loss: u8| -> Vec<CompressionCandidate> {
+        COMPRESSION_CANDIDATE_ORDER
+            .into_iter()
+            .map(|kind| CompressionCandidate {
+                kind,
+                latency_ms: latency,
+                cost_micros: cost,
+                loss_risk_percent: loss,
+            })
+            .collect()
+    };
+    let base_eval = || CompressionEvaluationInput {
+        local_only_project: false,
+        profile_allow_external_processing: true,
+        cloud_route_authorized: true,
+        sensitivity: CompressionSensitivity::Internal,
+        density_percent: 80,
+        reuse_percent: 10,
+        latency_budget_ms: 1_000,
+        cost_budget_micros: 1_000,
+        candidates: candidates(10, 5, 5),
+    };
+    let skip_label = |evaluation: &synapbench_context::CompressionEvaluation,
+                      kind: CompressionCandidateKind|
+     -> Option<String> {
+        evaluation
+            .assessments
+            .iter()
+            .find(|assessment| assessment.kind == kind)
+            .and_then(|assessment| assessment.skip_reason.clone())
+    };
+
+    let evaluation = evaluate_compression(&base_eval())?;
+    let evaluation_ok = evaluation.applied_count == 5
+        && evaluation.skipped_count == 0
+        && evaluation.external_requests_issued == 0
+        && evaluation
+            .assessments
+            .iter()
+            .map(|assessment| assessment.kind)
+            .eq(COMPRESSION_CANDIDATE_ORDER)
+        && evaluation
+            .assessments
+            .iter()
+            .all(|assessment| assessment.outcome == CompressionOutcome::Apply)
+        && evaluation == evaluate_compression(&base_eval())?;
+
+    let mut insufficient = base_eval();
+    insufficient.density_percent = 39;
+    let insufficient_eval = evaluate_compression(&insufficient)?;
+    let insufficient_benefit_ok = insufficient_eval.applied_count == 0
+        && insufficient_eval.skipped_count == 5
+        && insufficient_eval.assessments.iter().all(|assessment| {
+            assessment.skip_reason.as_deref() == Some("compression_insufficient_benefit")
+        });
+
+    let mut local_only = base_eval();
+    local_only.local_only_project = true;
+    let local_only_eval = evaluate_compression(&local_only)?;
+    let local_only_ok = local_only_eval.applied_count == 3
+        && local_only_eval.skipped_count == 2
+        && local_only_eval.external_requests_issued == 0
+        && skip_label(
+            &local_only_eval,
+            CompressionCandidateKind::InexpensiveAuthorizedCloud,
+        )
+        .as_deref()
+            == Some("local_only_external_blocked")
+        && skip_label(&local_only_eval, CompressionCandidateKind::CurrentTaskModel).as_deref()
+            == Some("local_only_external_blocked")
+        && skip_label(&local_only_eval, CompressionCandidateKind::Extractive).is_none();
+
+    let mut profile_blocked = base_eval();
+    profile_blocked.profile_allow_external_processing = false;
+    let profile_blocked_eval = evaluate_compression(&profile_blocked)?;
+    let profile_blocked_ok = profile_blocked_eval.applied_count == 3
+        && profile_blocked_eval.external_requests_issued == 0
+        && profile_blocked_eval
+            .assessments
+            .iter()
+            .filter(|assessment| assessment.external)
+            .all(|assessment| {
+                assessment.skip_reason.as_deref() == Some("profile_external_processing_blocked")
+            });
+
+    let mut unauthorized = base_eval();
+    unauthorized.cloud_route_authorized = false;
+    let unauthorized_eval = evaluate_compression(&unauthorized)?;
+    let route_unauthorized_ok = skip_label(
+        &unauthorized_eval,
+        CompressionCandidateKind::InexpensiveAuthorizedCloud,
+    )
+    .as_deref()
+        == Some("compression_route_unauthorized")
+        && skip_label(
+            &unauthorized_eval,
+            CompressionCandidateKind::CurrentTaskModel,
+        )
+        .is_none();
+
+    let mut confidential = base_eval();
+    confidential.sensitivity = CompressionSensitivity::Confidential;
+    let confidential_eval = evaluate_compression(&confidential)?;
+    let sensitivity_blocked_ok = confidential_eval.applied_count == 3
+        && confidential_eval
+            .assessments
+            .iter()
+            .filter(|assessment| assessment.external)
+            .all(|assessment| {
+                assessment.skip_reason.as_deref() == Some("compression_sensitivity_blocked")
+            });
+
+    let mut slow = base_eval();
+    slow.latency_budget_ms = 5;
+    let slow_eval = evaluate_compression(&slow)?;
+    let mut costly = base_eval();
+    costly.cost_budget_micros = 4;
+    let costly_eval = evaluate_compression(&costly)?;
+    let mut risky = base_eval();
+    risky.candidates = candidates(10, 5, 31);
+    let risky_eval = evaluate_compression(&risky)?;
+    let mut reused = base_eval();
+    reused.reuse_percent = 70;
+    reused.candidates = candidates(10, 5, 11);
+    let reused_eval = evaluate_compression(&reused)?;
+    let mut reused_ok = base_eval();
+    reused_ok.reuse_percent = 70;
+    reused_ok.candidates = candidates(10, 5, 10);
+    let reused_ok_eval = evaluate_compression(&reused_ok)?;
+    let bounds_ok =
+        slow_eval.assessments.iter().all(|assessment| {
+            assessment.skip_reason.as_deref() == Some("compression_latency_exceeded")
+        }) && costly_eval.assessments.iter().all(|assessment| {
+            assessment.skip_reason.as_deref() == Some("compression_cost_exceeded")
+        }) && risky_eval.assessments.iter().all(|assessment| {
+            assessment.skip_reason.as_deref() == Some("compression_loss_risk_too_high")
+        }) && reused_eval.assessments.iter().all(|assessment| {
+            assessment.skip_reason.as_deref() == Some("compression_loss_risk_too_high")
+        }) && reused_ok_eval.applied_count == 5;
+
+    let mut bad_density = base_eval();
+    bad_density.density_percent = 101;
+    let mut bad_order = base_eval();
+    bad_order.candidates.swap(0, 1);
+    let input_refused = evaluate_compression(&bad_density)
+        .err()
+        .map(|error| error.label().to_string())
+        .as_deref()
+        == Some("context_compression_input")
+        && evaluate_compression(&bad_order)
+            .err()
+            .map(|error| error.label().to_string())
+            .as_deref()
+            == Some("context_compression_input");
+
+    // Profiles: the ten names include nine built-ins and custom.
+    let profile_names_ok = CONTEXT_PROFILE_NAMES.len() == 10
+        && CONTEXT_PROFILE_NAMES
+            .iter()
+            .all(|name| ContextProfileName::parse(name.as_str()) == Some(*name))
+        && CONTEXT_PROFILE_NAMES
+            .iter()
+            .filter(|name| builtin_profile_settings(**name).is_some())
+            .count()
+            == 9
+        && builtin_profile_settings(ContextProfileName::Custom).is_none();
+
+    let make_settings =
+        |filtering: bool, retrieval: bool, compression: bool, external: bool, pressure: u8| {
+            ProfileSettings {
+                deterministic_filtering: filtering,
+                selective_retrieval: retrieval,
+                semantic_compression: compression,
+                allow_external_processing: external,
+                max_pressure_percent: pressure,
+                preserve_mandatory_context: true,
+                preserve_diagnostics_exactly: true,
+                require_authority_checks: true,
+            }
+        };
+
+    orch.set_context_profile(
+        ContextProfileDraft {
+            scope: ProfileScope::Global,
+            project_id: "global",
+            scope_id: "global",
+            profile: ContextProfileName::LocalOnly,
+            custom: None,
+        },
+        &clock,
+        &empty,
+    )?;
+    let weakening_refused = error_label(orch.set_context_profile(
+        ContextProfileDraft {
+            scope: ProfileScope::Project,
+            project_id: PROJECT,
+            scope_id: PROJECT,
+            profile: ContextProfileName::Balanced,
+            custom: None,
+        },
+        &clock,
+        &empty,
+    )) == "context_profile_weakening";
+    let after_refusal = orch.resolve_context_profile(PROJECT, TASK, Some(AGENT))?;
+    let no_write_ok = after_refusal.sources == vec![ProfileScope::Global]
+        && after_refusal.settings == profile_settings_for(ContextProfileName::LocalOnly, None)?;
+
+    let project_settings = make_settings(true, false, true, false, 80);
+    let project_record = orch.set_context_profile(
+        ContextProfileDraft {
+            scope: ProfileScope::Project,
+            project_id: PROJECT,
+            scope_id: PROJECT,
+            profile: ContextProfileName::Custom,
+            custom: Some(project_settings),
+        },
+        &clock,
+        &empty,
+    )?;
+    let agent_settings = make_settings(true, false, false, false, 70);
+    orch.set_context_profile(
+        ContextProfileDraft {
+            scope: ProfileScope::Agent,
+            project_id: PROJECT,
+            scope_id: AGENT,
+            profile: ContextProfileName::Custom,
+            custom: Some(agent_settings),
+        },
+        &clock,
+        &empty,
+    )?;
+    let task_settings = make_settings(true, false, false, false, 60);
+    orch.set_context_profile(
+        ContextProfileDraft {
+            scope: ProfileScope::Task,
+            project_id: PROJECT,
+            scope_id: TASK,
+            profile: ContextProfileName::Custom,
+            custom: Some(task_settings),
+        },
+        &clock,
+        &empty,
+    )?;
+    let resolved = orch.resolve_context_profile(PROJECT, TASK, Some(AGENT))?;
+    let profiles_ok = project_record.settings == project_settings
+        && resolved.project_id == PROJECT
+        && resolved.task_id == TASK
+        && resolved.profile == ContextProfileName::Custom
+        && resolved.settings == task_settings
+        && resolved.sources
+            == vec![
+                ProfileScope::Global,
+                ProfileScope::Project,
+                ProfileScope::Agent,
+                ProfileScope::Task,
+            ]
+        && !resolved.settings.allow_external_processing
+        && !resolved.settings.selective_retrieval
+        && !resolved.settings.semantic_compression
+        && resolved.settings.max_pressure_percent == 60;
+
+    let mut weak_custom = make_settings(true, true, true, true, 60);
+    weak_custom.preserve_mandatory_context = false;
+    let custom_invariant_refused = error_label(orch.set_context_profile(
+        ContextProfileDraft {
+            scope: ProfileScope::Project,
+            project_id: PROJECT,
+            scope_id: PROJECT,
+            profile: ContextProfileName::Custom,
+            custom: Some(weak_custom),
+        },
+        &clock,
+        &empty,
+    )) == "context_profile_weakening";
+    let settings_refused = error_label(orch.set_context_profile(
+        ContextProfileDraft {
+            scope: ProfileScope::Project,
+            project_id: PROJECT,
+            scope_id: PROJECT,
+            profile: ContextProfileName::Custom,
+            custom: Some(make_settings(true, false, false, false, 0)),
+        },
+        &clock,
+        &empty,
+    )) == "context_profile_settings"
+        && error_label(orch.set_context_profile(
+            ContextProfileDraft {
+                scope: ProfileScope::Task,
+                project_id: PROJECT,
+                scope_id: TASK,
+                profile: ContextProfileName::Balanced,
+                custom: Some(project_settings),
+            },
+            &clock,
+            &empty,
+        )) == "context_profile_settings";
+    let scope_refused = error_label(orch.set_context_profile(
+        ContextProfileDraft {
+            scope: ProfileScope::Project,
+            project_id: PROJECT,
+            scope_id: "other-project",
+            profile: ContextProfileName::LocalOnly,
+            custom: None,
+        },
+        &clock,
+        &empty,
+    )) == "context_profile_scope"
+        && error_label(orch.set_context_profile(
+            ContextProfileDraft {
+                scope: ProfileScope::Global,
+                project_id: "wrong-global",
+                scope_id: "global",
+                profile: ContextProfileName::LocalOnly,
+                custom: None,
+            },
+            &clock,
+            &empty,
+        )) == "context_profile_scope";
+    let task_refused = error_label(orch.set_context_profile(
+        ContextProfileDraft {
+            scope: ProfileScope::Task,
+            project_id: PROJECT,
+            scope_id: "missing-task",
+            profile: ContextProfileName::LocalOnly,
+            custom: None,
+        },
+        &clock,
+        &empty,
+    )) == "task_not_found";
+    let identity_refused = error_label(orch.set_context_profile(
+        ContextProfileDraft {
+            scope: ProfileScope::Agent,
+            project_id: PROJECT,
+            scope_id: "bad id",
+            profile: ContextProfileName::LocalOnly,
+            custom: None,
+        },
+        &clock,
+        &empty,
+    )) == "context_identity";
+    let redaction_refused = error_label(orch.set_context_profile(
+        ContextProfileDraft {
+            scope: ProfileScope::Project,
+            project_id: CANARY,
+            scope_id: CANARY,
+            profile: ContextProfileName::LocalOnly,
+            custom: None,
+        },
+        &clock,
+        &redactor,
+    )) == "context_profile_redaction"
+        && !db_bytes_contain(&db_path, CANARY);
+
+    let task_after = orch.database().get_task(PROJECT, TASK)?;
+    let task_unchanged = task_before == task_after;
+    let canary_absent = !serde_json::to_string(&resolved)?.contains(CANARY)
+        && !serde_json::to_string(&project_record)?.contains(CANARY)
+        && !db_bytes_contain(&db_path, CANARY);
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert(
+        "context_engine_contract_version".into(),
+        json!(CONTEXT_ENGINE_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    out.insert("profile_count".into(), json!(CONTEXT_PROFILE_NAMES.len()));
+    for (key, value) in [
+        ("evaluation_ok", evaluation_ok),
+        ("insufficient_benefit_ok", insufficient_benefit_ok),
+        ("local_only_ok", local_only_ok),
+        ("profile_blocked_ok", profile_blocked_ok),
+        ("route_unauthorized_ok", route_unauthorized_ok),
+        ("sensitivity_blocked_ok", sensitivity_blocked_ok),
+        ("bounds_ok", bounds_ok),
+        ("input_refused", input_refused),
+        ("profile_names_ok", profile_names_ok),
+        ("weakening_refused", weakening_refused),
+        ("no_write_ok", no_write_ok),
+        ("profiles_ok", profiles_ok),
+        ("custom_invariant_refused", custom_invariant_refused),
+        ("settings_refused", settings_refused),
+        ("scope_refused", scope_refused),
+        ("task_refused", task_refused),
+        ("identity_refused", identity_refused),
+        ("redaction_refused", redaction_refused),
+        ("task_unchanged", task_unchanged),
         ("canary_absent", canary_absent),
     ] {
         out.insert(key.into(), json!(value));

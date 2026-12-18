@@ -9,8 +9,8 @@ use synapbench_core::redaction::PayloadRedactor;
 use synapbench_storage::{
     ArtifactComparison, ArtifactDiagnostics, ArtifactField, ArtifactRange, CompressionRequestDraft,
     CompressionResult, ContextArtifact, ContextArtifactDraft, ContextContinuation,
-    ContextHandoverDraft, ContextHandoverOutcome, ContextRotation, RetrievedArtifact,
-    RotationDraft,
+    ContextHandoverDraft, ContextHandoverOutcome, ContextProfileDraft, ContextProfileRecord,
+    ContextRotation, ResolvedContextProfile, RetrievedArtifact, RotationDraft,
 };
 
 use crate::{Orchestrator, OrchestratorError};
@@ -171,5 +171,25 @@ impl Orchestrator {
             target_model,
             target_context_tokens,
         )?)
+    }
+
+    pub fn set_context_profile(
+        &mut self,
+        draft: ContextProfileDraft<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ContextProfileRecord, OrchestratorError> {
+        Ok(self.db.set_context_profile(draft, clock, redactor)?)
+    }
+
+    pub fn resolve_context_profile(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        agent_id: Option<&str>,
+    ) -> Result<ResolvedContextProfile, OrchestratorError> {
+        Ok(self
+            .db
+            .resolve_context_profile(project_id, task_id, agent_id)?)
     }
 }

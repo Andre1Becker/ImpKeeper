@@ -368,6 +368,21 @@ pub fn authorize_external_processing(
     }
 }
 
+/// Compression gate combining the local-only rule and a resolved profile's
+/// `allow_external_processing` setting; a profile that forbids external
+/// processing fails closed with `profile_external_processing_blocked`.
+pub fn authorize_compression_external(
+    local_only_project: bool,
+    profile_allow_external_processing: bool,
+    kind: ExternalProcessingKind,
+) -> Result<(), ContextError> {
+    authorize_external_processing(local_only_project, kind)?;
+    if !profile_allow_external_processing {
+        return Err(ContextError::Rule("profile_external_processing_blocked"));
+    }
+    Ok(())
+}
+
 /// Host-supplied resource impact of one rotation, labelled as estimated by
 /// the persistence layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

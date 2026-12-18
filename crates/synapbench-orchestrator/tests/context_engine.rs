@@ -275,9 +275,10 @@ fn context_schema_fails_closed_on_schema_seventeen_then_upgrades() {
     );
 
     let applied = legacy.database_mut().migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 1);
+    assert_eq!(applied.len(), 2);
     assert_eq!(applied[0].name, "0018_context_engine");
-    assert_eq!(legacy.database().schema_version().unwrap(), 18);
+    assert_eq!(applied[1].name, "0019_context_profiles");
+    assert_eq!(legacy.database().schema_version().unwrap(), 19);
     assert!(legacy.database().has_context_engine_schema().unwrap());
     assert_eq!(
         legacy
@@ -1168,8 +1169,20 @@ fn context_modules_use_no_sleep_or_ambient_clock() {
             include_str!("../../../crates/synapbench-context/src/benchmark.rs"),
         ),
         (
+            "context-compression",
+            include_str!("../../../crates/synapbench-context/src/compression.rs"),
+        ),
+        (
+            "context-profiles",
+            include_str!("../../../crates/synapbench-context/src/profiles.rs"),
+        ),
+        (
             "context-handover-storage",
             include_str!("../../../crates/synapbench-storage/src/context_handover.rs"),
+        ),
+        (
+            "context-profiles-storage",
+            include_str!("../../../crates/synapbench-storage/src/context_profiles.rs"),
         ),
         (
             "context-orchestrator",
