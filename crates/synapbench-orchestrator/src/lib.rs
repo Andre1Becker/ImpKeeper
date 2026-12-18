@@ -24,6 +24,7 @@ use synapbench_storage::{
 use thiserror::Error;
 
 pub mod conflicts;
+pub mod context;
 pub mod delegation;
 pub mod emergency_stop;
 pub mod eta;
@@ -44,13 +45,20 @@ pub use route_policy::{
     PinChangeApproval, ResolvedRouteScope, RouteExplanationRequest, RouteScopeResolveDraft,
     pin_change_approval_scope,
 };
+pub use synapbench_context::{
+    Allocation, AllocationInput, AllocationLine, AllocationRequest, BenchmarkBaseline,
+    BenchmarkRow, CompressionDecision, ContextError, ContextShareKind, ExternalProcessingKind,
+    FilterCategory, FilterDescriptor, FilterReport, FilteredText, PressureStage, RotationReason,
+    RotationResource,
+};
 pub use synapbench_core::quota::{
     FailureClass, LimitScope, ProjectPolicy, QuotaLabel, QuotaWindow, ReservationState,
     ResetWindow, RouteMode, RouteScopeKind, TelemetryLabel, TelemetryPricingRates, TelemetryTokens,
     ThresholdStage,
 };
 pub use synapbench_core::{
-    ETA_CONTRACT_VERSION, QUOTA_FAILOVER_CONTRACT_VERSION, SESSION_HANDOVER_CONTRACT_VERSION,
+    CONTEXT_ENGINE_CONTRACT_VERSION, ETA_CONTRACT_VERSION, QUOTA_FAILOVER_CONTRACT_VERSION,
+    SESSION_HANDOVER_CONTRACT_VERSION,
 };
 pub use synapbench_storage::{
     ActiveHealthConfig, ActiveHealthConfigDraft, ActiveHealthProbe, AttemptMode, BreakerState,
@@ -79,6 +87,11 @@ pub use synapbench_storage::{
     TriggerPlan, TriggerPlanOutcome, TriggerState, TriggerUpdateRequest, WriteCandidate,
     WriteCandidateInput, WriteConflict, WriteConflictState, protected_context_floor,
     validate_eta_model,
+};
+pub use synapbench_storage::{
+    ArtifactAvailability, ArtifactComparison, ArtifactDiagnostics, ArtifactField, ArtifactRange,
+    CONTEXT_ENGINE_SCHEMA_REASON, CompressionRequestDraft, CompressionResult, ContextArtifact,
+    ContextArtifactDraft, ContextRotation, RetrievedArtifact, RotationDraft, parse_rotation_reason,
 };
 
 pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;
@@ -144,6 +157,7 @@ impl OrchestratorError {
             Self::Storage(StorageError::Handover(reason)) => reason,
             Self::Storage(StorageError::Quota(reason)) => reason,
             Self::Storage(StorageError::RoutePolicy(reason)) => reason,
+            Self::Storage(StorageError::Context(reason)) => reason,
             Self::Storage(StorageError::Eta(reason)) => reason,
             Self::Storage(StorageError::TriggerVersionConflict { .. }) => "version_conflict",
             Self::Storage(StorageError::Redaction(_)) => "redaction_failed",

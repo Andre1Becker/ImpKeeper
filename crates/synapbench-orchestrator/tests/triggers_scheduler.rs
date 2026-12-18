@@ -1188,20 +1188,22 @@ fn validation_schema_upgrade_dry_run_and_canary_redaction_fail_closed() {
             applied[3].name.as_str(),
             applied[4].name.as_str(),
             applied[5].name.as_str(),
-            applied[6].name.as_str()
+            applied[6].name.as_str(),
+            applied[7].name.as_str()
         ),
         (
-            7,
+            8,
             "0011_triggers_scheduler",
             "0012_emergency_stop",
             "0013_session_handover",
             "0014_eta",
             "0015_quota_failover",
             "0016_route_scope_policy",
-            "0017_route_health_clock"
+            "0017_route_health_clock",
+            "0018_context_engine"
         )
     );
-    assert_eq!(legacy.schema_version().expect("schema"), 17);
+    assert_eq!(legacy.schema_version().expect("schema"), 18);
     assert!(legacy.list_triggers(PROJECT).expect("triggers").is_empty());
     assert!(matches!(
         legacy.list_trigger_firings(PROJECT, "legacy").unwrap_err(),

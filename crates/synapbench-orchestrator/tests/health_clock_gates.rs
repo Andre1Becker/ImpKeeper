@@ -240,9 +240,10 @@ fn health_clock_schema_fails_closed_on_schema_sixteen_then_upgrades() {
     );
 
     let applied = legacy.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 1);
+    assert_eq!(applied.len(), 2);
     assert_eq!(applied[0].name, "0017_route_health_clock");
-    assert_eq!(legacy.schema_version().unwrap(), 17);
+    assert_eq!(applied[1].name, "0018_context_engine");
+    assert_eq!(legacy.schema_version().unwrap(), 18);
     assert!(legacy.has_health_clock_schema().unwrap());
     assert_eq!(
         legacy.get_task(PROJECT, "legacy-task").unwrap().status,

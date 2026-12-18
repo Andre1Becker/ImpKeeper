@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 synapbench-core = { path = "../synapbench-core", version = "0.1.0" }
+synapbench-context = { path = "../synapbench-context", version = "0.1.0" }
 synapbench-storage = { path = "../synapbench-storage", version = "0.1.0" }
 serde.workspace = true
 serde_json.workspace = true

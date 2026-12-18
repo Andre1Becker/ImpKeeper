@@ -1,0 +1,3 @@
+kubectl get pods
+apiVersion: v1
+error: fixture

@@ -98,6 +98,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0017_route_health_clock",
         sql: include_str!("../../../migrations/0017_route_health_clock.sql"),
     },
+    Migration {
+        version: 18,
+        name: "0018_context_engine",
+        sql: include_str!("../../../migrations/0018_context_engine.sql"),
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

@@ -32,6 +32,7 @@ path = "src/bin/shell_worker.rs"
 
 [dependencies]
 synapbench-core = { path = "../synapbench-core", version = "0.1.0" }
+synapbench-context = { path = "../synapbench-context", version = "0.1.0" }
 synapbench-storage = { path = "../synapbench-storage", version = "0.1.0" }
 synapbench-security = { path = "../synapbench-security", version = "0.1.0" }
 synapbench-providers = { path = "../synapbench-providers", version = "0.1.0" }

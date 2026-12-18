@@ -105,6 +105,8 @@ pub enum StorageError {
     Quota(&'static str),
     #[error("route policy rule violation: {0}")]
     RoutePolicy(&'static str),
+    #[error("context engine rule violation: {0}")]
+    Context(&'static str),
     #[error("version conflict for trigger {trigger_id}: expected {expected}, found {found}")]
     TriggerVersionConflict {
         trigger_id: String,

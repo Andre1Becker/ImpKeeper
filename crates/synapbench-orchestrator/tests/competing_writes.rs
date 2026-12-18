@@ -2026,10 +2026,11 @@ fn schema_eight_fails_closed_then_upgrades_without_inventing_conflicts() {
             applied[5].name.as_str(),
             applied[6].name.as_str(),
             applied[7].name.as_str(),
-            applied[8].name.as_str()
+            applied[8].name.as_str(),
+            applied[9].name.as_str()
         ),
         (
-            9,
+            10,
             "0009_competing_writes",
             "0010_loop_detection",
             "0011_triggers_scheduler",
@@ -2038,7 +2039,8 @@ fn schema_eight_fails_closed_then_upgrades_without_inventing_conflicts() {
             "0014_eta",
             "0015_quota_failover",
             "0016_route_scope_policy",
-            "0017_route_health_clock"
+            "0017_route_health_clock",
+            "0018_context_engine"
         )
     );
     let claim = db

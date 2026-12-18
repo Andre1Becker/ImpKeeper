@@ -2,6 +2,7 @@
 //! journal-based recovery and the WP05 orchestrator persistence boundary.
 
 pub mod conflicts;
+pub mod context_engine;
 pub mod db;
 pub mod delegation;
 pub mod emergency_stop;
@@ -24,6 +25,15 @@ pub use conflicts::{
     ConflictPromotionDraft, DiscardConflictRequest, MAX_CONFLICT_CANDIDATES, WriteCandidate,
     WriteCandidateInput, WriteConflict, WriteConflictState, conflict_promotion_effect_id,
     conflict_promotion_idem_key,
+};
+pub use context_engine::{
+    ArtifactAvailability, ArtifactComparison, ArtifactDiagnostics, ArtifactField, ArtifactRange,
+    CONTEXT_ENGINE_SCHEMA_REASON, CompressionRequestDraft, CompressionResult, ContextArtifact,
+    ContextArtifactDraft, ContextRotation, MAX_CONTEXT_ARTIFACT_BYTES,
+    MAX_CONTEXT_ARTIFACT_FIELD_CHARS, MAX_CONTEXT_ARTIFACT_ID_CHARS, MAX_CONTEXT_ARTIFACT_LIST,
+    MAX_CONTEXT_ARTIFACT_RETENTION_SECONDS, MAX_CONTEXT_ROTATION_ACTOR_CHARS,
+    MAX_CONTEXT_ROTATION_NOTE_CHARS, MAX_CONTEXT_ROTATIONS, RetrievedArtifact, RotationDraft,
+    parse_rotation_reason,
 };
 pub use db::{
     Checkpoint, Database, JournalEntry, JournalState, NewEffect, RecoveryOutcome, ReplayOutcome,

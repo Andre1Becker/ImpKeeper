@@ -1646,3 +1646,52 @@ fn cost_evidence_fixture_proves_labelled_evidence_and_aggregate() {
         assert_eq!(out[key], true, "{key}");
     }
 }
+
+#[test]
+fn context_engine_fixture_proves_filters_artifacts_rotation_and_local_only() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "context-engine"])
+        .output()
+        .expect("run context-engine fixture");
+    let canary = b"fixture-context-engine-canary-wp07";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["context_engine_contract_version"],
+        synapbench_core::CONTEXT_ENGINE_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(out["filter_count"], 14);
+    for key in [
+        "filter_registry_ok",
+        "filter_ok",
+        "unknown_ok",
+        "artifact_roundtrip_ok",
+        "expiry_ok",
+        "field_ok",
+        "identity_refused",
+        "oversize_refused",
+        "limit_refused",
+        "pressure_ok",
+        "compression_rotation_ok",
+        "manual_rotation_ok",
+        "event_ok",
+        "local_only_ok",
+        "benchmark_ok",
+        "task_unchanged",
+        "canary_absent",
+    ] {
+        assert_eq!(out[key], true, "{key}");
+    }
+}

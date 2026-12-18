@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/synapbench-core",
+    "crates/synapbench-context",
     "crates/synapbench-storage",
     "crates/synapbench-security",
     "crates/synapbench-providers",

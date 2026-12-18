@@ -630,7 +630,7 @@ fn upgrades_schema_five_without_rewriting_current_attempt_or_lease() {
     );
     assert_eq!(db.schema_version().unwrap(), 5);
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 12);
+    assert_eq!(applied.len(), 13);
     assert_eq!(applied[0].name, "0006_delegation");
     assert_eq!(applied[1].name, "0007_nested_delegation");
     assert_eq!(applied[2].name, "0008_delegation_evidence");
@@ -643,6 +643,7 @@ fn upgrades_schema_five_without_rewriting_current_attempt_or_lease() {
     assert_eq!(applied[9].name, "0015_quota_failover");
     assert_eq!(applied[10].name, "0016_route_scope_policy");
     assert_eq!(applied[11].name, "0017_route_health_clock");
+    assert_eq!(applied[12].name, "0018_context_engine");
     assert!(db.migrate(&clock).unwrap().is_empty());
     assert_eq!(db.get_task("project", "task").unwrap(), claim.task);
     db.start_delegation(fence(&claim), "first-slot", true, &clock)

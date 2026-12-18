@@ -1183,6 +1183,7 @@ dependencies = [
  "clap",
  "serde",
  "serde_json",
+ "synapbench-context",
  "synapbench-core",
  "synapbench-orchestrator",
  "synapbench-providers",
@@ -1190,6 +1191,14 @@ dependencies = [
  "synapbench-security",
  "synapbench-storage",
  "tempfile",
+]
+
+[[package]]
+name = "synapbench-context"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror",
 ]
 
 [[package]]
@@ -1224,6 +1233,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "synapbench-context",
  "synapbench-core",
  "synapbench-providers",
  "synapbench-security",
@@ -1287,10 +1297,13 @@ dependencies = [
 name = "synapbench-storage"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "jiff",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
+ "synapbench-context",
  "synapbench-core",
  "tempfile",
  "thiserror",

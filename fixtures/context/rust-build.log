@@ -1,0 +1,3 @@
+Compiling fixture v0.1.0
+error[E0425]: cannot find value `x`
+test result: FAILED. 0 passed

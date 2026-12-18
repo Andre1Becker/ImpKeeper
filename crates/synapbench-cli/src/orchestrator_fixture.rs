@@ -10,6 +10,13 @@ use std::time::{Duration, Instant};
 
 use clap::ValueEnum;
 use serde_json::{Value, json};
+use synapbench_context::{
+    AllocationInput, AllocationRequest, ContextShareKind, ExternalProcessingKind, FilterCategory,
+    MAX_FILTER_BYTES, RotationReason, RotationResource, allocate_context, apply_filter,
+    authorize_external_processing, descriptor_for, detect_category, filter_registry,
+    run_fixture_baseline,
+};
+use synapbench_core::CONTEXT_ENGINE_CONTRACT_VERSION;
 use synapbench_core::ETA_CONTRACT_VERSION;
 use synapbench_core::ORCHESTRATOR_CONTRACT_VERSION;
 use synapbench_core::QUOTA_FAILOVER_CONTRACT_VERSION;
@@ -28,7 +35,8 @@ use synapbench_orchestrator::delegation::{
     Usage, Worker, delegation_approval_scope,
 };
 use synapbench_orchestrator::{
-    ActiveHealthConfigDraft, AgentEstimate, AuthorityStores, BreakerState, CheckpointDraft,
+    ActiveHealthConfigDraft, AgentEstimate, ArtifactAvailability, AuthorityStores, BreakerState,
+    CheckpointDraft, CompressionRequestDraft, CompressionResult, ContextArtifactDraft,
     ContextEntryDraft, ContextSnapshotDraft, CostEvidenceDraft, DecisionExclusionDraft,
     EmergencyTaskRef, EtaBoundDraft, EtaSource, FailoverDecisionDraft, FailoverHandoverFields,
     FailoverResolution, FailureClass, FinishRequest, HandoverDraft, LimitScope,
@@ -94,6 +102,7 @@ pub enum Scenario {
     RouteScopePolicy,
     HealthClockGates,
     CostEvidence,
+    ContextEngine,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -275,6 +284,7 @@ pub fn run(
         Scenario::RouteScopePolicy => route_scope_policy(),
         Scenario::HealthClockGates => health_clock_gates(),
         Scenario::CostEvidence => cost_evidence(),
+        Scenario::ContextEngine => context_engine(),
     }
 }
 
@@ -8971,4 +8981,421 @@ fn cost_evidence() -> Result<Value, Box<dyn std::error::Error>> {
     );
     out.insert("canary_absent".into(), json!(canary_absent));
     Ok(Value::Object(out))
+}
+
+fn context_engine() -> Result<Value, Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("context-engine.sqlite");
+    let clock = FixedClock::new(NOW);
+    let canary = "fixture-context-engine-canary-wp07";
+    let redactor = Redactor::new([canary])?;
+    let empty = Redactor::empty();
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+    orch.database_mut()
+        .create_task(PROJECT, "context-task", &clock, &empty)?;
+    let before = orch.database().get_task(PROJECT, "context-task")?;
+
+    // Filter registry and deterministic filtering.
+    let registry = filter_registry();
+    let filter_registry_ok = registry.len() == 14
+        && registry.iter().all(|descriptor| {
+            !descriptor.signatures.is_empty()
+                && !descriptor.recognized_fields.is_empty()
+                && !descriptor.preserved_fields.is_empty()
+                && !descriptor.fixtures.is_empty()
+                && !descriptor.failure_cases.is_empty()
+                && descriptor_for(descriptor.category).is_some()
+        })
+        && detect_category("diff --git a/x b/x") == FilterCategory::Git
+        && detect_category("plain unstructured fixture") == FilterCategory::Unknown;
+
+    let mut long_log = String::from("INFO fixture start\n");
+    for _ in 0..40 {
+        long_log.push_str("INFO compiling fixture module\n");
+    }
+    long_log.push_str("WARN deprecated fixture flag\n");
+    for index in 0..40 {
+        long_log.push_str(&format!("INFO pipeline detail line {index:02}\n"));
+    }
+    long_log.push_str("error: fixture assertion failed at src/lib.rs:42:9\n");
+    long_log.push_str("FAILED fixture_test\n");
+    let filtered = apply_filter(FilterCategory::Logs, &long_log, 512)?;
+    let filter_ok = filtered.report.truncated
+        && filtered.report.duplicates_folded > 0
+        && filtered.report.diagnostics_preserved == 3
+        && filtered
+            .text
+            .lines()
+            .any(|line| line == "error: fixture assertion failed at src/lib.rs:42:9")
+        && filtered
+            .text
+            .lines()
+            .any(|line| line == "WARN deprecated fixture flag")
+        && filtered.text.len() <= 512;
+    let unknown_pass = apply_filter(FilterCategory::Unknown, "plain\nplain\n", 512)?;
+    let unknown_ok = unknown_pass.text == "plain\nplain\n"
+        && unknown_pass.report.conservative
+        && apply_filter(
+            FilterCategory::Unknown,
+            &"x".repeat(MAX_FILTER_BYTES + 1),
+            MAX_FILTER_BYTES,
+        )
+        .err()
+        .map(|error| error.label())
+            == Some("context_filter_overflow");
+
+    // Retained redacted artifacts and retrieval modes.
+    let log_content = format!(
+        "INFO start\nWARN fixture warning {canary}\nerror: fixture failed {canary}\nFAILED fixture_test\n"
+    );
+    let artifact = orch.retain_context_artifact(
+        ContextArtifactDraft {
+            project_id: PROJECT,
+            task_id: "context-task",
+            artifact_id: "artifact-log",
+            category: FilterCategory::Logs,
+            representation: "text",
+            content: &log_content,
+            expires_at: NOW + 3600,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let retrieved = orch.retrieve_context_artifact(PROJECT, "artifact-log", &clock)?;
+    let diagnostics = orch.context_artifact_diagnostics(PROJECT, "artifact-log", &clock)?;
+    let range = orch.retrieve_context_artifact_range(PROJECT, "artifact-log", 0, 10, &clock)?;
+    let json_content = format!("{{\"id\":7,\"secret\":\"{canary}\"}}");
+    let _json_artifact = orch.retain_context_artifact(
+        ContextArtifactDraft {
+            project_id: PROJECT,
+            task_id: "context-task",
+            artifact_id: "artifact-json",
+            category: FilterCategory::StructuredData,
+            representation: "json",
+            content: &json_content,
+            expires_at: NOW + 3600,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let field = orch.context_artifact_field(PROJECT, "artifact-json", "id", &clock)?;
+    let secret_field = orch.context_artifact_field(PROJECT, "artifact-json", "secret", &clock)?;
+    let _second = orch.retain_context_artifact(
+        ContextArtifactDraft {
+            project_id: PROJECT,
+            task_id: "context-task",
+            artifact_id: "artifact-log-v2",
+            category: FilterCategory::Logs,
+            representation: "text",
+            content: "INFO start\nerror: fixture failed second\n",
+            expires_at: NOW + 3600,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let comparison =
+        orch.compare_context_artifacts(PROJECT, "artifact-log", "artifact-log-v2", &clock)?;
+    let artifact_roundtrip_ok = artifact.category == FilterCategory::Logs
+        && artifact.sha256.len() == 64
+        && retrieved.content.contains("[REDACTED]")
+        && !retrieved.content.contains(canary)
+        && diagnostics.matched == 3
+        && diagnostics
+            .lines
+            .iter()
+            .any(|line| line == "FAILED fixture_test")
+        && range.content == retrieved.content[..10]
+        && error_label(orch.retrieve_context_artifact_range(PROJECT, "artifact-log", 5, 5, &clock))
+            == "context_artifact_range";
+    let field_ok = field.value == json!(7)
+        && secret_field.value == json!("[REDACTED]")
+        && comparison.changed_lines > 0
+        && comparison.first_difference_line == Some(2);
+
+    let expiry_ok = orchestrator_context_expiry_check(&mut orch, &clock, &redactor)?;
+
+    let identity_refused = {
+        let identity_redactor = Redactor::new(["artifact-refuse"])?;
+        error_label(orch.retain_context_artifact(
+            ContextArtifactDraft {
+                project_id: PROJECT,
+                task_id: "context-task",
+                artifact_id: "artifact-refuse",
+                category: FilterCategory::Logs,
+                representation: "text",
+                content: "INFO x",
+                expires_at: NOW + 3600,
+            },
+            &clock,
+            &identity_redactor,
+        )) == "context_redaction"
+    };
+    let oversize_refused = error_label(orch.retain_context_artifact(
+        ContextArtifactDraft {
+            project_id: PROJECT,
+            task_id: "context-task",
+            artifact_id: "artifact-oversize",
+            category: FilterCategory::Logs,
+            representation: "text",
+            content: &"x".repeat(MAX_FILTER_BYTES + 1),
+            expires_at: NOW + 3600,
+        },
+        &clock,
+        &redactor,
+    )) == "context_artifact_content";
+    let limit_refused =
+        error_label(orch.list_context_artifacts(PROJECT, 65)) == "context_artifact_limit";
+
+    // Budget pressure and protected floor.
+    let allocation = allocate_context(&AllocationInput {
+        total_capacity_tokens: 1_000,
+        reserved_tokens: 200,
+        requests: vec![
+            AllocationRequest {
+                kind: ContextShareKind::ProtectedInstructions,
+                requested_tokens: 250,
+                protected: true,
+            },
+            AllocationRequest {
+                kind: ContextShareKind::ProjectKnowledge,
+                requested_tokens: 500,
+                protected: false,
+            },
+            AllocationRequest {
+                kind: ContextShareKind::CodeAndDocuments,
+                requested_tokens: 400,
+                protected: false,
+            },
+        ],
+    })?;
+    let allocation_blocked = allocate_context(&AllocationInput {
+        total_capacity_tokens: 1_000,
+        reserved_tokens: 200,
+        requests: vec![AllocationRequest {
+            kind: ContextShareKind::ProtectedInstructions,
+            requested_tokens: 801,
+            protected: true,
+        }],
+    });
+    let pressure_ok = allocation.usable_tokens == 800
+        && allocation.occupied_tokens == 800
+        && allocation.pressure_percent == 100
+        && allocation.unsafe_growth_blocked
+        && allocation.lines[0].allocated_tokens == 250
+        && allocation.lines[1].reassigned_tokens > 0
+        && allocation_blocked.err().map(|error| error.label())
+            == Some("protected_context_overflow");
+
+    // Compression request counting; the fourth request rotates instead.
+    let resource = RotationResource {
+        tokens_before: 900,
+        tokens_after: 300,
+    };
+    let mut compression_rotation_ok = true;
+    for (used, remaining) in [(1u32, 2u32), (2, 1), (3, 0)] {
+        let decision = orch.request_semantic_compression(
+            CompressionRequestDraft {
+                project_id: PROJECT,
+                task_id: "context-task",
+                resource,
+            },
+            &clock,
+            &redactor,
+        )?;
+        compression_rotation_ok &= decision
+            == CompressionResult::Allowed {
+                requests_used: used,
+                remaining_before_rotation: remaining,
+            };
+    }
+    let fourth = orch.request_semantic_compression(
+        CompressionRequestDraft {
+            project_id: PROJECT,
+            task_id: "context-task",
+            resource,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let CompressionResult::RotationRequired { rotation } = fourth else {
+        return Err("fourth compression request did not rotate".into());
+    };
+    compression_rotation_ok &= rotation.reason == RotationReason::FourthCompressionRequest
+        && rotation.compression_requests == 4
+        && rotation.actor == "context_engine"
+        && rotation.rotation_seq == 1
+        && orch.compression_request_state(PROJECT, "context-task")? == 0;
+
+    let manual_note = format!("manual rotation {canary}");
+    let manual = orch.rotate_context(
+        synapbench_orchestrator::RotationDraft {
+            project_id: PROJECT,
+            task_id: "context-task",
+            reason: RotationReason::Manual,
+            actor: "owner",
+            note: Some(&manual_note),
+            resource,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let manual_rotation_ok = manual.rotation_seq == 2
+        && manual.note.as_deref() == Some("manual rotation [REDACTED]")
+        && error_label(orch.rotate_context(
+            synapbench_orchestrator::RotationDraft {
+                project_id: PROJECT,
+                task_id: "context-task",
+                reason: RotationReason::FourthCompressionRequest,
+                actor: "owner",
+                note: None,
+                resource,
+            },
+            &clock,
+            &redactor,
+        )) == "context_rotation_reason";
+    let rotations = orch.list_context_rotations(PROJECT, "context-task")?;
+    let replay = orch.database().replay(PROJECT, "context-task", None)?;
+    let ReplayOutcome::Events(page) = replay else {
+        return Err("expected replay events".into());
+    };
+    let rotated_events: Vec<_> = page
+        .events
+        .iter()
+        .filter(|event| event.event_type == EventType::ContextRotated)
+        .collect();
+    let event_ok = rotations.len() == 2
+        && rotated_events.len() == 2
+        && rotated_events[0].payload["reason"] == "fourth_compression_request"
+        && rotated_events[1].payload["reason"] == "manual"
+        && rotated_events[1].payload["note"] == "manual rotation [REDACTED]"
+        && EventType::ContextRotated
+            .as_str()
+            .parse::<EventType>()
+            .is_ok();
+
+    // Local-only projects make zero external compression/embedding/ranking requests.
+    let mut external_requests: u64 = 0;
+    let mut local_only_ok = true;
+    for kind in [
+        ExternalProcessingKind::Compression,
+        ExternalProcessingKind::Embedding,
+        ExternalProcessingKind::Ranking,
+    ] {
+        match authorize_external_processing(true, kind) {
+            Ok(()) => {
+                external_requests += 1;
+                local_only_ok = false;
+            }
+            Err(error) => {
+                local_only_ok &= error.label() == "local_only_external_blocked";
+            }
+        }
+    }
+    local_only_ok &= external_requests == 0;
+
+    // Deterministic fixture benchmark baseline, clearly labelled as fixture-only.
+    let baseline = run_fixture_baseline()?;
+    let benchmark_ok = baseline.fixture_only
+        && baseline.label == "fixture_estimate"
+        && !baseline.production_savings_claim
+        && baseline.configurations.len() == 2
+        && baseline
+            .configurations
+            .iter()
+            .all(|row| row.fixture_only && row.validated_completion.is_none())
+        && baseline.configurations[0].diagnostics_preserved
+            == baseline.configurations[1].diagnostics_preserved
+        && baseline.configurations[1].output_bytes < baseline.configurations[0].output_bytes;
+
+    let after = orch.database().get_task(PROJECT, "context-task")?;
+    let task_unchanged = after.status == before.status
+        && after.version == before.version
+        && after.updated_at == before.updated_at;
+
+    let listed_artifacts = orch.list_context_artifacts(PROJECT, 64)?;
+    let canary_absent = !serde_json::to_string(&listed_artifacts)?.contains(canary)
+        && !serde_json::to_string(&rotations)?.contains(canary)
+        && !serde_json::to_string(&page.events)?.contains(canary)
+        && !db_bytes_contain(&db_path, canary);
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert(
+        "context_engine_contract_version".into(),
+        json!(CONTEXT_ENGINE_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    out.insert("filter_count".into(), json!(registry.len()));
+    out.insert("filter_registry_ok".into(), json!(filter_registry_ok));
+    out.insert("filter_ok".into(), json!(filter_ok));
+    out.insert("unknown_ok".into(), json!(unknown_ok));
+    out.insert("artifact_roundtrip_ok".into(), json!(artifact_roundtrip_ok));
+    out.insert("expiry_ok".into(), json!(expiry_ok));
+    out.insert("field_ok".into(), json!(field_ok));
+    out.insert("identity_refused".into(), json!(identity_refused));
+    out.insert("oversize_refused".into(), json!(oversize_refused));
+    out.insert("limit_refused".into(), json!(limit_refused));
+    out.insert("pressure_ok".into(), json!(pressure_ok));
+    out.insert(
+        "compression_rotation_ok".into(),
+        json!(compression_rotation_ok),
+    );
+    out.insert("manual_rotation_ok".into(), json!(manual_rotation_ok));
+    out.insert("event_ok".into(), json!(event_ok));
+    out.insert("local_only_ok".into(), json!(local_only_ok));
+    out.insert("benchmark_ok".into(), json!(benchmark_ok));
+    out.insert("task_unchanged".into(), json!(task_unchanged));
+    out.insert("canary_absent".into(), json!(canary_absent));
+    Ok(Value::Object(out))
+}
+
+fn orchestrator_context_expiry_check(
+    orch: &mut Orchestrator,
+    clock: &FixedClock,
+    redactor: &Redactor,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let expires_at = clock.now_unix_seconds() + 5;
+    let _artifact = orch.retain_context_artifact(
+        ContextArtifactDraft {
+            project_id: PROJECT,
+            task_id: "context-task",
+            artifact_id: "artifact-short-lived",
+            category: FilterCategory::Logs,
+            representation: "text",
+            content: "INFO short lived\n",
+            expires_at,
+        },
+        clock,
+        redactor,
+    )?;
+    clock.advance(10);
+    let expired_refused =
+        error_label(orch.retrieve_context_artifact(PROJECT, "artifact-short-lived", clock))
+            == "context_artifact_expired";
+    let pruned = orch.prune_expired_context_artifacts(PROJECT, clock)? == 1;
+    let metadata = orch.context_artifact_metadata(PROJECT, "artifact-short-lived")?;
+    clock.advance(-10);
+    Ok(expired_refused && pruned && metadata.availability == ArtifactAvailability::Expired)
+}
+
+fn db_bytes_contain(path: &Path, needle: &str) -> bool {
+    for candidate in [
+        path.to_path_buf(),
+        PathBuf::from(format!("{}-wal", path.display())),
+    ] {
+        if let Ok(bytes) = std::fs::read(&candidate)
+            && bytes
+                .windows(needle.len())
+                .any(|window| window == needle.as_bytes())
+        {
+            return true;
+        }
+    }
+    false
 }

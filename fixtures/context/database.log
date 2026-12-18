@@ -1,0 +1,3 @@
+sqlite3 fixture.sqlite
+SELECT 1;
+error: fixture

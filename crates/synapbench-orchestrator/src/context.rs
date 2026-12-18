@@ -1,0 +1,148 @@
+//! WP07 slice 1 orchestrator wrappers over the context engine: retained
+//! redacted artifacts, retrieval by range/diagnostics/field/comparison,
+//! semantic-compression request counting and rotation records. Every call is
+//! explicit trusted-host work; no provider, model, worker or network call is
+//! made and no authority or spending is granted.
+
+use synapbench_core::clock::Clock;
+use synapbench_core::redaction::PayloadRedactor;
+use synapbench_storage::{
+    ArtifactComparison, ArtifactDiagnostics, ArtifactField, ArtifactRange, CompressionRequestDraft,
+    CompressionResult, ContextArtifact, ContextArtifactDraft, ContextRotation, RetrievedArtifact,
+    RotationDraft,
+};
+
+use crate::{Orchestrator, OrchestratorError};
+
+impl Orchestrator {
+    pub fn retain_context_artifact(
+        &mut self,
+        draft: ContextArtifactDraft<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ContextArtifact, OrchestratorError> {
+        Ok(self.db.retain_context_artifact(draft, clock, redactor)?)
+    }
+
+    pub fn context_artifact_metadata(
+        &self,
+        project_id: &str,
+        artifact_id: &str,
+    ) -> Result<ContextArtifact, OrchestratorError> {
+        Ok(self.db.context_artifact_metadata(project_id, artifact_id)?)
+    }
+
+    pub fn list_context_artifacts(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ContextArtifact>, OrchestratorError> {
+        Ok(self.db.list_context_artifacts(project_id, limit)?)
+    }
+
+    pub fn retrieve_context_artifact(
+        &self,
+        project_id: &str,
+        artifact_id: &str,
+        clock: &dyn Clock,
+    ) -> Result<RetrievedArtifact, OrchestratorError> {
+        Ok(self
+            .db
+            .retrieve_context_artifact(project_id, artifact_id, clock)?)
+    }
+
+    pub fn retrieve_context_artifact_range(
+        &self,
+        project_id: &str,
+        artifact_id: &str,
+        start: usize,
+        end: usize,
+        clock: &dyn Clock,
+    ) -> Result<ArtifactRange, OrchestratorError> {
+        Ok(self
+            .db
+            .retrieve_context_artifact_range(project_id, artifact_id, start, end, clock)?)
+    }
+
+    pub fn context_artifact_diagnostics(
+        &self,
+        project_id: &str,
+        artifact_id: &str,
+        clock: &dyn Clock,
+    ) -> Result<ArtifactDiagnostics, OrchestratorError> {
+        Ok(self
+            .db
+            .context_artifact_diagnostics(project_id, artifact_id, clock)?)
+    }
+
+    pub fn context_artifact_field(
+        &self,
+        project_id: &str,
+        artifact_id: &str,
+        field: &str,
+        clock: &dyn Clock,
+    ) -> Result<ArtifactField, OrchestratorError> {
+        Ok(self
+            .db
+            .context_artifact_field(project_id, artifact_id, field, clock)?)
+    }
+
+    pub fn compare_context_artifacts(
+        &self,
+        project_id: &str,
+        left_artifact_id: &str,
+        right_artifact_id: &str,
+        clock: &dyn Clock,
+    ) -> Result<ArtifactComparison, OrchestratorError> {
+        Ok(self.db.compare_context_artifacts(
+            project_id,
+            left_artifact_id,
+            right_artifact_id,
+            clock,
+        )?)
+    }
+
+    pub fn prune_expired_context_artifacts(
+        &mut self,
+        project_id: &str,
+        clock: &dyn Clock,
+    ) -> Result<u64, OrchestratorError> {
+        Ok(self.db.prune_expired_context_artifacts(project_id, clock)?)
+    }
+
+    pub fn request_semantic_compression(
+        &mut self,
+        draft: CompressionRequestDraft<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<CompressionResult, OrchestratorError> {
+        Ok(self
+            .db
+            .request_semantic_compression(draft, clock, redactor)?)
+    }
+
+    pub fn compression_request_state(
+        &self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<u32, OrchestratorError> {
+        Ok(self.db.compression_request_state(project_id, task_id)?)
+    }
+
+    pub fn rotate_context(
+        &mut self,
+        draft: RotationDraft<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ContextRotation, OrchestratorError> {
+        Ok(self.db.rotate_context(draft, clock, redactor)?)
+    }
+
+    pub fn list_context_rotations(
+        &self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<Vec<ContextRotation>, OrchestratorError> {
+        Ok(self.db.list_context_rotations(project_id, task_id)?)
+    }
+}
