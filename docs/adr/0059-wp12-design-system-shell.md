@@ -1,6 +1,6 @@
 # ADR 0059 — WP12 shared design system and shell structure
 
-- Status: recorded 2026-12-18; local fixture/build and gate evidence recorded in the [WP12 brief](../packages/WP12-interface.md); remote CI run pending
+- Status: recorded 2026-12-18; local fixture/build and gate evidence recorded in the [WP12 brief](../packages/WP12-interface.md); passing remote CI run [50397359200](https://github.com/Andre1Becker/SynapBench/actions/runs/50397359200) on `9e27068`; owner accepted 2026-12-18 under the standing owner approval
 - Decision scope: WP12 shell slice sub-slice 2 (scope items 2 and 3), interface contract version 1 (`UI_CONTRACT_VERSION = 1`), consuming WP01 `EVENT_SCHEMA_VERSION = 1`, `API_SCHEMA_VERSION = 1` and `CURSOR_VERSION = 1`; no SQLite schema, backend contract or event-type change
 - Related: [interface contracts](../contracts/interface-contracts.md), [WP12 brief](../packages/WP12-interface.md), [foundation contracts](../contracts/foundation-contracts.md), [ADR 0008](0008-workspace-presets.md), [ADR 0012](0012-ui-resource-measurement.md), [ADR 0013](0013-third-party-reuse-boundaries.md), [ADR 0035](0035-wp12-shell-stack-and-editor-validation.md), [Round 9 decisions](../round-9-decisions.md), [Round 11 decisions](../round-11-decisions.md)
 
