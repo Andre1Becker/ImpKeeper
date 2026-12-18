@@ -1,6 +1,6 @@
 # ADR 0051 — Deterministic compression evaluation, local-only safety and context profiles
 
-- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP07 brief](../packages/WP07-context-engine.md); remote CI and owner review pending
+- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP07 brief](../packages/WP07-context-engine.md); passing remote CI run [50285783621](https://github.com/Andre1Becker/SynapBench/actions/runs/50285783621) on `857edf0`; owner accepted 2026-12-18 under the standing owner approval
 - Decision scope: WP07 scope item 3, orchestrator contract 22, context-engine contract 3, SQLite schema 19 with migration `0019_context_profiles.sql`; no new event type
 - Related: [context-engine contracts](../contracts/context-engine-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [WP07 brief](../packages/WP07-context-engine.md), [Round 6 decisions](../round-6-decisions.md)
 
