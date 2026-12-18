@@ -1,6 +1,6 @@
 # ADR 0060 — WP12 WP01-backed read-only fixture binding with signed replay cursors
 
-- Status: recorded 2026-12-18; local fixture/build and gate evidence recorded in the [WP12 brief](../packages/WP12-interface.md); remote CI and owner review pending
+- Status: recorded 2026-12-18; local fixture/build and gate evidence recorded in the [WP12 brief](../packages/WP12-interface.md); passing remote CI run [50401717181](https://github.com/Andre1Becker/SynapBench/actions/runs/50401717181) on `2f35210`; owner accepted 2026-12-18 under the standing owner approval
 - Decision scope: WP12 shell slice sub-slice 3 (scope item 4), interface contract version 2 (`UI_CONTRACT_VERSION = 2`), consuming WP01 `EVENT_SCHEMA_VERSION = 1`, `API_SCHEMA_VERSION = 1` and `CURSOR_VERSION = 1`; no SQLite schema, backend contract or event-type change
 - Related: [interface contracts](../contracts/interface-contracts.md), [WP12 brief](../packages/WP12-interface.md), [foundation contracts](../contracts/foundation-contracts.md), [ADR 0059](0059-wp12-design-system-shell.md)
 
