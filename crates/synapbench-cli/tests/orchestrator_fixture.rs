@@ -1849,3 +1849,50 @@ fn context_cache_inspector_fixture_proves_ordering_inspector_and_manual_rotation
         assert_eq!(out[key], true, "{key}");
     }
 }
+
+#[test]
+fn context_benchmark_fixture_proves_five_configurations_and_honest_labels() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "context-benchmark"])
+        .output()
+        .expect("run context-benchmark fixture");
+    let canary = b"fixture-context-benchmark-canary-wp07";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["context_engine_contract_version"],
+        synapbench_core::CONTEXT_ENGINE_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(out["fixture_count"], 12);
+    assert_eq!(out["configuration_count"], 5);
+    assert_eq!(out["row_count"], 60);
+    for key in [
+        "deterministic_ok",
+        "configurations_ok",
+        "labels_ok",
+        "evidence_ok",
+        "filtering_ok",
+        "retrieval_ok",
+        "compression_ok",
+        "adaptive_ok",
+        "local_only_ok",
+        "lost_information_ok",
+        "savings_refused",
+        "input_refused",
+        "canary_absent",
+    ] {
+        assert_eq!(out[key], true, "{key}");
+    }
+}

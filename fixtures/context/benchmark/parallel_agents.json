@@ -1,0 +1,59 @@
+{
+  "fixture_id": "bench-parallel-agents",
+  "workload": "parallel_agents",
+  "category": "mcp",
+  "task_query": "worker tool timeout",
+  "input": "INFO bench-parallel-agents start\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nerror: MCP tool timeout after deadline\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO worker step heartbeat received\nINFO mcp dispatch detail line 00\nINFO mcp dispatch detail line 01\nINFO mcp dispatch detail line 02\nINFO mcp dispatch detail line 03\nINFO mcp dispatch detail line 04\nINFO mcp dispatch detail line 05\nINFO mcp dispatch detail line 06\nINFO mcp dispatch detail line 07\nINFO mcp dispatch detail line 08\nINFO mcp dispatch detail line 09\nINFO mcp dispatch detail line 10\nINFO mcp dispatch detail line 11\nFAILED mcp_call fixture_tool\nINFO bench-parallel-agents done\n",
+  "filter_max_bytes": 512,
+  "retrieval_budget_bytes": 218,
+  "retrieval_sections": [
+    {
+      "section_id": "worker-summary",
+      "content": "Worker tool timeout summary: fixture_tool exceeded deadline\nNote: section worker-summary supporting detail 00\nNote: section worker-summary supporting detail 01",
+      "relevance_terms": [
+        "worker",
+        "tool",
+        "timeout"
+      ]
+    },
+    {
+      "section_id": "queue",
+      "content": "Note: queue depth line\nNote: section queue supporting detail 00\nNote: section queue supporting detail 01\nNote: section queue supporting detail 02\nNote: section queue supporting detail 03",
+      "relevance_terms": [
+        "queue"
+      ]
+    },
+    {
+      "section_id": "pool",
+      "content": "Note: pool slot line\nNote: section pool supporting detail 00\nNote: section pool supporting detail 01\nNote: section pool supporting detail 02\nNote: section pool supporting detail 03",
+      "relevance_terms": [
+        "pool"
+      ]
+    }
+  ],
+  "expected_evidence": [
+    "error: MCP tool timeout after deadline",
+    "FAILED mcp_call fixture_tool",
+    "## worker-summary",
+    "Worker tool timeout summary: fixture_tool exceeded deadline"
+  ],
+  "compression": {
+    "local_only_project": false,
+    "profile_allow_external_processing": true,
+    "cloud_route_authorized": true,
+    "sensitivity": "internal",
+    "density_percent": 70,
+    "reuse_percent": 20,
+    "latency_budget_ms": 500,
+    "cost_budget_micros": 500,
+    "candidate_latency_ms": 50,
+    "candidate_cost_micros": 20,
+    "candidate_loss_risk_percent": 10,
+    "semantic_requests": 2,
+    "supports_explicit_cache_control": true
+  },
+  "context_capacity_tokens": 7500,
+  "failed_attempts": 1,
+  "base_repeated_operations": 3,
+  "cost_micros_per_1k_tokens": 1000
+}

@@ -1,0 +1,59 @@
+{
+  "fixture_id": "bench-infrastructure-logs",
+  "workload": "infrastructure_logs",
+  "category": "infrastructure",
+  "task_query": "pod restart failure",
+  "input": "INFO bench-infrastructure-logs start\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nERROR pod restart backoff exceeded\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO reconcile service replica heartbeat\nINFO infra reconcile detail line 00\nINFO infra reconcile detail line 01\nINFO infra reconcile detail line 02\nINFO infra reconcile detail line 03\nINFO infra reconcile detail line 04\nINFO infra reconcile detail line 05\nINFO infra reconcile detail line 06\nINFO infra reconcile detail line 07\nINFO infra reconcile detail line 08\nINFO infra reconcile detail line 09\nINFO infra reconcile detail line 10\nINFO infra reconcile detail line 11\nWARN node pressure high\nINFO bench-infrastructure-logs done\n",
+  "filter_max_bytes": 512,
+  "retrieval_budget_bytes": 211,
+  "retrieval_sections": [
+    {
+      "section_id": "infra-summary",
+      "content": "Pod restart failure summary: backoff exceeded on node-2\nNote: section infra-summary supporting detail 00\nNote: section infra-summary supporting detail 01",
+      "relevance_terms": [
+        "pod",
+        "restart",
+        "failure"
+      ]
+    },
+    {
+      "section_id": "metrics",
+      "content": "Note: metric scrape line\nNote: section metrics supporting detail 00\nNote: section metrics supporting detail 01\nNote: section metrics supporting detail 02\nNote: section metrics supporting detail 03",
+      "relevance_terms": [
+        "metric"
+      ]
+    },
+    {
+      "section_id": "events",
+      "content": "Note: event stream line\nNote: section events supporting detail 00\nNote: section events supporting detail 01\nNote: section events supporting detail 02\nNote: section events supporting detail 03",
+      "relevance_terms": [
+        "event"
+      ]
+    }
+  ],
+  "expected_evidence": [
+    "ERROR pod restart backoff exceeded",
+    "WARN node pressure high",
+    "## infra-summary",
+    "Pod restart failure summary: backoff exceeded on node-2"
+  ],
+  "compression": {
+    "local_only_project": false,
+    "profile_allow_external_processing": true,
+    "cloud_route_authorized": true,
+    "sensitivity": "internal",
+    "density_percent": 72,
+    "reuse_percent": 20,
+    "latency_budget_ms": 500,
+    "cost_budget_micros": 500,
+    "candidate_latency_ms": 50,
+    "candidate_cost_micros": 20,
+    "candidate_loss_risk_percent": 10,
+    "semantic_requests": 2,
+    "supports_explicit_cache_control": true
+  },
+  "context_capacity_tokens": 8500,
+  "failed_attempts": 1,
+  "base_repeated_operations": 4,
+  "cost_micros_per_1k_tokens": 1050
+}

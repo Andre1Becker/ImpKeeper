@@ -1,0 +1,59 @@
+{
+  "fixture_id": "bench-browser-snapshots",
+  "workload": "browser_snapshots",
+  "category": "browser",
+  "task_query": "selector missing snapshot",
+  "input": "INFO bench-browser-snapshots start\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nerror: selector not found #submit\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO snapshot captured for fixture page\nINFO browser capture detail line 00\nINFO browser capture detail line 01\nINFO browser capture detail line 02\nINFO browser capture detail line 03\nINFO browser capture detail line 04\nINFO browser capture detail line 05\nINFO browser capture detail line 06\nINFO browser capture detail line 07\nINFO browser capture detail line 08\nINFO browser capture detail line 09\nINFO browser capture detail line 10\nINFO browser capture detail line 11\nwarning: console warning on page\nINFO bench-browser-snapshots done\n",
+  "filter_max_bytes": 512,
+  "retrieval_budget_bytes": 218,
+  "retrieval_sections": [
+    {
+      "section_id": "snapshot-summary",
+      "content": "Selector missing snapshot summary: #submit not in DOM\nNote: section snapshot-summary supporting detail 00\nNote: section snapshot-summary supporting detail 01",
+      "relevance_terms": [
+        "selector",
+        "missing",
+        "snapshot"
+      ]
+    },
+    {
+      "section_id": "styles",
+      "content": "Note: stylesheet rule line\nNote: section styles supporting detail 00\nNote: section styles supporting detail 01\nNote: section styles supporting detail 02\nNote: section styles supporting detail 03",
+      "relevance_terms": [
+        "style"
+      ]
+    },
+    {
+      "section_id": "console",
+      "content": "Note: console log line\nNote: section console supporting detail 00\nNote: section console supporting detail 01\nNote: section console supporting detail 02\nNote: section console supporting detail 03",
+      "relevance_terms": [
+        "console"
+      ]
+    }
+  ],
+  "expected_evidence": [
+    "error: selector not found #submit",
+    "warning: console warning on page",
+    "## snapshot-summary",
+    "Selector missing snapshot summary: #submit not in DOM"
+  ],
+  "compression": {
+    "local_only_project": false,
+    "profile_allow_external_processing": true,
+    "cloud_route_authorized": true,
+    "sensitivity": "internal",
+    "density_percent": 70,
+    "reuse_percent": 20,
+    "latency_budget_ms": 500,
+    "cost_budget_micros": 500,
+    "candidate_latency_ms": 50,
+    "candidate_cost_micros": 20,
+    "candidate_loss_risk_percent": 10,
+    "semantic_requests": 1,
+    "supports_explicit_cache_control": true
+  },
+  "context_capacity_tokens": 7000,
+  "failed_attempts": 0,
+  "base_repeated_operations": 3,
+  "cost_micros_per_1k_tokens": 950
+}

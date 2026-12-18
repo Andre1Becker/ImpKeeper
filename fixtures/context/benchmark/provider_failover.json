@@ -1,0 +1,59 @@
+{
+  "fixture_id": "bench-provider-failover",
+  "workload": "provider_failover",
+  "category": "databases",
+  "task_query": "quota reset snapshot",
+  "input": "INFO bench-provider-failover start\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nERROR quota exhausted for provider\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota snapshot recorded for window\nINFO quota ledger detail line 00\nINFO quota ledger detail line 01\nINFO quota ledger detail line 02\nINFO quota ledger detail line 03\nINFO quota ledger detail line 04\nINFO quota ledger detail line 05\nINFO quota ledger detail line 06\nINFO quota ledger detail line 07\nINFO quota ledger detail line 08\nINFO quota ledger detail line 09\nINFO quota ledger detail line 10\nINFO quota ledger detail line 11\nWARN reset window unknown\nINFO bench-provider-failover done\n",
+  "filter_max_bytes": 640,
+  "retrieval_budget_bytes": 219,
+  "retrieval_sections": [
+    {
+      "section_id": "failover-summary",
+      "content": "Quota reset snapshot summary: provider quota exhausted\nNote: section failover-summary supporting detail 00\nNote: section failover-summary supporting detail 01",
+      "relevance_terms": [
+        "quota",
+        "reset",
+        "snapshot"
+      ]
+    },
+    {
+      "section_id": "ledger",
+      "content": "Note: ledger row line\nNote: section ledger supporting detail 00\nNote: section ledger supporting detail 01\nNote: section ledger supporting detail 02\nNote: section ledger supporting detail 03",
+      "relevance_terms": [
+        "ledger"
+      ]
+    },
+    {
+      "section_id": "history",
+      "content": "Note: history row line\nNote: section history supporting detail 00\nNote: section history supporting detail 01\nNote: section history supporting detail 02\nNote: section history supporting detail 03",
+      "relevance_terms": [
+        "history"
+      ]
+    }
+  ],
+  "expected_evidence": [
+    "ERROR quota exhausted for provider",
+    "WARN reset window unknown",
+    "## failover-summary",
+    "Quota reset snapshot summary: provider quota exhausted"
+  ],
+  "compression": {
+    "local_only_project": false,
+    "profile_allow_external_processing": true,
+    "cloud_route_authorized": true,
+    "sensitivity": "internal",
+    "density_percent": 78,
+    "reuse_percent": 35,
+    "latency_budget_ms": 500,
+    "cost_budget_micros": 500,
+    "candidate_latency_ms": 50,
+    "candidate_cost_micros": 20,
+    "candidate_loss_risk_percent": 10,
+    "semantic_requests": 4,
+    "supports_explicit_cache_control": true
+  },
+  "context_capacity_tokens": 8000,
+  "failed_attempts": 2,
+  "base_repeated_operations": 4,
+  "cost_micros_per_1k_tokens": 1300
+}

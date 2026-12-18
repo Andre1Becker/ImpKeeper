@@ -1,0 +1,59 @@
+{
+  "fixture_id": "bench-long-coding-sessions",
+  "workload": "long_coding_sessions",
+  "category": "rust",
+  "task_query": "type check error",
+  "input": "INFO bench-long-coding-sessions start\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nerror[E0425]: cannot find value in scope\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rustc check module duplicate output\nINFO rust check detail line 00\nINFO rust check detail line 01\nINFO rust check detail line 02\nINFO rust check detail line 03\nINFO rust check detail line 04\nINFO rust check detail line 05\nINFO rust check detail line 06\nINFO rust check detail line 07\nINFO rust check detail line 08\nINFO rust check detail line 09\nINFO rust check detail line 10\nINFO rust check detail line 11\nwarning: unused variable fixture_value\nINFO bench-long-coding-sessions done\n",
+  "filter_max_bytes": 640,
+  "retrieval_budget_bytes": 214,
+  "retrieval_sections": [
+    {
+      "section_id": "compiler-summary",
+      "content": "Type check error summary: E0425 at src/main.rs:12\nNote: section compiler-summary supporting detail 00\nNote: section compiler-summary supporting detail 01",
+      "relevance_terms": [
+        "type",
+        "check",
+        "error"
+      ]
+    },
+    {
+      "section_id": "deps",
+      "content": "Note: dependency tree line\nNote: section deps supporting detail 00\nNote: section deps supporting detail 01\nNote: section deps supporting detail 02\nNote: section deps supporting detail 03",
+      "relevance_terms": [
+        "dependency"
+      ]
+    },
+    {
+      "section_id": "notes",
+      "content": "Note: session note line\nNote: section notes supporting detail 00\nNote: section notes supporting detail 01\nNote: section notes supporting detail 02\nNote: section notes supporting detail 03",
+      "relevance_terms": [
+        "session"
+      ]
+    }
+  ],
+  "expected_evidence": [
+    "error[E0425]: cannot find value in scope",
+    "warning: unused variable fixture_value",
+    "## compiler-summary",
+    "Type check error summary: E0425 at src/main.rs:12"
+  ],
+  "compression": {
+    "local_only_project": false,
+    "profile_allow_external_processing": true,
+    "cloud_route_authorized": true,
+    "sensitivity": "internal",
+    "density_percent": 80,
+    "reuse_percent": 40,
+    "latency_budget_ms": 500,
+    "cost_budget_micros": 500,
+    "candidate_latency_ms": 50,
+    "candidate_cost_micros": 20,
+    "candidate_loss_risk_percent": 10,
+    "semantic_requests": 4,
+    "supports_explicit_cache_control": true
+  },
+  "context_capacity_tokens": 8000,
+  "failed_attempts": 1,
+  "base_repeated_operations": 6,
+  "cost_micros_per_1k_tokens": 1100
+}

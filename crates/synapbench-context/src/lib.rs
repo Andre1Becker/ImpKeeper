@@ -9,6 +9,7 @@
 use thiserror::Error;
 
 pub mod benchmark;
+pub mod benchmark_suite;
 pub mod cache;
 pub mod compression;
 pub mod filter;
@@ -19,6 +20,20 @@ pub mod profiles;
 pub use benchmark::{
     BENCHMARK_FIXTURE_ID, BenchmarkBaseline, BenchmarkRow, fixture_baseline_log,
     run_fixture_baseline,
+};
+pub use benchmark_suite::{
+    BENCHMARK_CANARY, BENCHMARK_CONFIGURATION_COUNT, BENCHMARK_CONFIGURATION_ORDER,
+    BENCHMARK_COST_LABEL, BENCHMARK_FIXTURE_COUNT, BENCHMARK_FIXTURE_SOURCES,
+    BENCHMARK_NOT_MEASURED_LABEL, BENCHMARK_QUALITY_LABEL, BENCHMARK_RESOURCE_LABEL,
+    BENCHMARK_ROW_COUNT, BENCHMARK_SUITE_ID, BENCHMARK_TOKEN_LABEL, BENCHMARK_WORKLOAD_ORDER,
+    BenchmarkCompressionFixture, BenchmarkConfiguration, BenchmarkFixture, BenchmarkResourceInput,
+    BenchmarkRetrievalSection, BenchmarkWorkload, ContextBenchmark, ContextBenchmarkAggregate,
+    ContextBenchmarkRow, MAX_BENCHMARK_EXPECTED_EVIDENCE, MAX_BENCHMARK_FAILED_ATTEMPTS,
+    MAX_BENCHMARK_REPEATED_OPERATIONS, MAX_BENCHMARK_RESOURCE, MAX_BENCHMARK_RETRIEVAL_SECTIONS,
+    MAX_BENCHMARK_SEMANTIC_REQUESTS, SavingsClaimDecision, SavingsClaimInput, SavingsClaimReason,
+    benchmark_fixture_suite, evaluate_savings_claim, parse_benchmark_fixture,
+    run_five_configuration_benchmark, validate_benchmark_fixture,
+    validate_benchmark_resource_input, validate_benchmark_suite,
 };
 pub use cache::{
     CONTEXT_SECTION_KINDS, CacheControlKind, CacheMeasurement, CacheMeasurementInput,

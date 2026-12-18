@@ -22,6 +22,13 @@ use synapbench_context::{
     evaluate_compression, filter_registry, order_context_sections, profile_settings_for,
     run_fixture_baseline,
 };
+use synapbench_context::{
+    BENCHMARK_CANARY, BENCHMARK_CONFIGURATION_COUNT, BENCHMARK_CONFIGURATION_ORDER,
+    BENCHMARK_FIXTURE_COUNT, BENCHMARK_ROW_COUNT, BENCHMARK_WORKLOAD_ORDER, BenchmarkConfiguration,
+    BenchmarkResourceInput, BenchmarkWorkload, SavingsClaimInput, benchmark_fixture_suite,
+    evaluate_savings_claim, run_five_configuration_benchmark, validate_benchmark_fixture,
+    validate_benchmark_resource_input,
+};
 use synapbench_core::CONTEXT_ENGINE_CONTRACT_VERSION;
 use synapbench_core::ETA_CONTRACT_VERSION;
 use synapbench_core::ORCHESTRATOR_CONTRACT_VERSION;
@@ -113,6 +120,7 @@ pub enum Scenario {
     ContextContinuation,
     ContextProfilesCompression,
     ContextCacheInspector,
+    ContextBenchmark,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -298,6 +306,7 @@ pub fn run(
         Scenario::ContextContinuation => context_continuation(),
         Scenario::ContextProfilesCompression => context_profiles_compression(),
         Scenario::ContextCacheInspector => context_cache_inspector(),
+        Scenario::ContextBenchmark => context_benchmark(),
     }
 }
 
@@ -10658,6 +10667,257 @@ fn context_cache_inspector() -> Result<Value, Box<dyn std::error::Error>> {
         ("manual_rotation_ok", manual_rotation_ok),
         ("read_only_ok", read_only_ok),
         ("task_unchanged", task_unchanged),
+        ("canary_absent", canary_absent),
+    ] {
+        out.insert(key.into(), json!(value));
+    }
+    Ok(Value::Object(out))
+}
+
+fn context_benchmark() -> Result<Value, Box<dyn std::error::Error>> {
+    let first = run_five_configuration_benchmark()?;
+    let second = run_five_configuration_benchmark()?;
+    let deterministic_ok = first == second;
+    let expected_names: Vec<&str> = BENCHMARK_CONFIGURATION_ORDER
+        .iter()
+        .map(|configuration| configuration.as_str())
+        .collect();
+    let configuration_names: Vec<&str> = first
+        .configurations
+        .iter()
+        .map(|aggregate| aggregate.configuration.as_str())
+        .collect();
+    let rows = &first.rows;
+    let expected_workloads: Vec<BenchmarkWorkload> = BENCHMARK_WORKLOAD_ORDER.to_vec();
+    let configurations_ok = configuration_names == expected_names
+        && first.rows.len() == BENCHMARK_ROW_COUNT
+        && first.configuration_count == BENCHMARK_CONFIGURATION_COUNT
+        && first.fixture_count == BENCHMARK_FIXTURE_COUNT
+        && first
+            .configurations
+            .iter()
+            .all(|aggregate| aggregate.fixture_count == BENCHMARK_FIXTURE_COUNT)
+        && BENCHMARK_CONFIGURATION_ORDER
+            .into_iter()
+            .all(|configuration| {
+                let block: Vec<&synapbench_context::ContextBenchmarkRow> = rows
+                    .iter()
+                    .filter(|row| row.configuration == configuration)
+                    .collect();
+                block.len() == BENCHMARK_FIXTURE_COUNT
+                    && block.iter().map(|row| row.workload).collect::<Vec<_>>()
+                        == expected_workloads
+            });
+    let labels_ok = rows.iter().all(|row| {
+        row.fixture_only
+            && !row.production_savings_claim
+            && row.label == "fixture_estimate"
+            && row.validated_completion.is_none()
+            && row.validated_quality.is_none()
+            && row.validated_completion_label == "not_measured"
+            && row.validated_quality_label == "not_measured"
+            && row.quality_label == "fixture_estimate"
+            && row.token_label == "estimated"
+            && row.resource_label == "fixture_estimate"
+            && row.inference_cost_label == "fixture_estimate"
+            && row.cache_usage.label == synapbench_context::CacheMeasurementLabel::Estimated
+            && row.cache_usage.cache_read_tokens.is_none()
+            && row.cache_usage.cache_write_tokens.is_none()
+            && row.cache_usage.uncached_input_tokens.is_none()
+            && row.cache_usage.cache_hit_rate_percent.is_none()
+            && row.external_requests_issued == 0
+    }) && first.configurations.iter().all(|aggregate| {
+        aggregate.fixture_only
+            && !aggregate.production_savings_claim
+            && aggregate.label == "fixture_estimate"
+            && aggregate.validated_completion.is_none()
+            && aggregate.validated_quality.is_none()
+            && aggregate.tokens_per_validated_success.is_none()
+            && aggregate.resources_per_validated_success.is_none()
+            && !aggregate.savings_claim_allowed
+            && aggregate.external_requests_issued == 0
+            && aggregate.cache_usage.label == synapbench_context::CacheMeasurementLabel::Estimated
+            && aggregate.cache_usage.cache_read_tokens.is_none()
+            && aggregate.cache_usage.cache_write_tokens.is_none()
+            && aggregate.cache_usage.uncached_input_tokens.is_none()
+            && aggregate.cache_usage.cache_hit_rate_percent.is_none()
+            && aggregate.cache_usage.estimated_input_tokens
+                == Some(aggregate.total_output_tokens_estimated)
+    });
+    let baseline = &first.configurations[0];
+    let deterministic = &first.configurations[1];
+    let retrieval = &first.configurations[2];
+    let semantic = &first.configurations[3];
+    let adaptive = &first.configurations[4];
+    let evidence_ok = baseline.recovery_success_count == BENCHMARK_FIXTURE_COUNT
+        && baseline.total_lost_information == 0
+        && baseline.fixture_quality_percent == 100
+        && baseline.total_compression_requests == 0
+        && baseline.total_rotation_count == 0
+        && rows
+            .iter()
+            .filter(|row| row.configuration == BenchmarkConfiguration::Unoptimized)
+            .all(|row| row.recovery_success && row.lost_information_count == 0);
+    let filtering_ok = deterministic.total_output_tokens_estimated
+        < baseline.total_output_tokens_estimated
+        && deterministic.total_tokens_estimated < baseline.total_tokens_estimated
+        && deterministic.token_reduction_percent_vs_unoptimized > 0;
+    let retrieval_ok = retrieval.total_output_tokens_estimated
+        < deterministic.total_output_tokens_estimated
+        && retrieval.total_tokens_estimated < deterministic.total_tokens_estimated
+        && retrieval.total_repeated_operations < deterministic.total_repeated_operations;
+    let semantic_row = rows
+        .iter()
+        .find(|row| {
+            row.configuration == BenchmarkConfiguration::FilteringPlusSemanticCompression
+                && row.workload == BenchmarkWorkload::LongCodingSessions
+        })
+        .ok_or("missing semantic rotation row")?;
+    let rotation_frequency_percent = (semantic.total_rotation_count * 100)
+        .checked_div(semantic.total_compression_requests)
+        .unwrap_or(0) as u8;
+    let compression_ok = semantic.total_output_tokens_estimated
+        < deterministic.total_output_tokens_estimated
+        && semantic.total_compression_requests > 0
+        && semantic.total_compression_work > 0
+        && semantic.total_compression_tokens_estimated > 0
+        && semantic.total_rotation_count > 0
+        && semantic.rotation_frequency_percent == rotation_frequency_percent
+        && semantic_row.compression_requests == 4
+        && semantic_row.compression_work_count == 3
+        && semantic_row.rotation_count == 1
+        && semantic_row.rotation_frequency_percent == 25
+        && adaptive.total_compression_requests > 0
+        && adaptive.total_rotation_count > 0;
+    let adaptive_ok = rows
+        .iter()
+        .filter(|row| row.configuration == BenchmarkConfiguration::FullAdaptive)
+        .all(|row| {
+            row.adaptive_profile.is_some()
+                && row.profile_max_pressure_percent.is_some()
+                && row.pressure_percent.is_some()
+                && row.pressure_stage.is_some()
+                && row.cache_control.is_some()
+                && row.stable_prefix_tokens_estimated.is_some()
+        })
+        && !rows
+            .iter()
+            .filter(|row| row.configuration != BenchmarkConfiguration::FullAdaptive)
+            .any(|row| {
+                row.adaptive_profile.is_some()
+                    || row.profile_max_pressure_percent.is_some()
+                    || row.cache_control.is_some()
+            })
+        && adaptive.total_output_tokens_estimated <= retrieval.total_output_tokens_estimated
+        && adaptive.total_output_tokens_estimated <= semantic.total_output_tokens_estimated;
+    let cross_adaptive = rows
+        .iter()
+        .find(|row| {
+            row.configuration == BenchmarkConfiguration::FullAdaptive
+                && row.workload == BenchmarkWorkload::CrossProjectProbes
+        })
+        .ok_or("missing adaptive cross-project row")?;
+    let local_only_ok = cross_adaptive.adaptive_profile.as_deref() == Some("local_only")
+        && rows.iter().all(|row| row.external_requests_issued == 0)
+        && first
+            .configurations
+            .iter()
+            .all(|aggregate| aggregate.external_requests_issued == 0);
+    let cross_retrieval = rows
+        .iter()
+        .find(|row| {
+            row.configuration == BenchmarkConfiguration::FilteringPlusRetrieval
+                && row.workload == BenchmarkWorkload::CrossProjectProbes
+        })
+        .ok_or("missing retrieval cross-project row")?;
+    let lost_information_ok = !cross_retrieval.recovery_success
+        && cross_retrieval.lost_information_count > 0
+        && cross_retrieval.retrieval_omitted_sections > 0
+        && cross_retrieval.fixture_quality_percent < 100;
+    let token_only_claim = evaluate_savings_claim(&SavingsClaimInput {
+        configuration: BenchmarkConfiguration::FullAdaptive,
+        baseline_configuration: BenchmarkConfiguration::Unoptimized,
+        token_reduction_percent: 60,
+        validated_completion: None,
+        validated_quality: None,
+        baseline_validated_quality: None,
+        tokens_per_validated_success: None,
+        baseline_tokens_per_validated_success: None,
+    })?;
+    let resources_missing_claim = evaluate_savings_claim(&SavingsClaimInput {
+        configuration: BenchmarkConfiguration::FullAdaptive,
+        baseline_configuration: BenchmarkConfiguration::Unoptimized,
+        token_reduction_percent: 60,
+        validated_completion: Some(true),
+        validated_quality: Some(100),
+        baseline_validated_quality: Some(100),
+        tokens_per_validated_success: None,
+        baseline_tokens_per_validated_success: None,
+    })?;
+    let savings_refused = !token_only_claim.allowed
+        && token_only_claim.label == "savings_claim_validated_completion_missing"
+        && !resources_missing_claim.allowed
+        && resources_missing_claim.label == "savings_claim_resources_missing"
+        && first.configurations.iter().all(|aggregate| {
+            !aggregate.savings_claim_allowed
+                && aggregate.savings_claim_label == "savings_claim_validated_completion_missing"
+        });
+    let invalid_resource_refused = validate_benchmark_resource_input(&BenchmarkResourceInput {
+        local_cpu_ms: 0,
+        local_memory_bytes: 1,
+        duration_ms: 1,
+        inference_cost_micros: 0,
+    })
+    .err()
+    .map(|error| error.label().to_string())
+    .as_deref()
+        == Some("context_benchmark_input");
+    let mut bad_fixture = benchmark_fixture_suite()?.remove(0);
+    bad_fixture.filter_max_bytes = 1;
+    let invalid_fixture_refused = validate_benchmark_fixture(&bad_fixture)
+        .err()
+        .map(|error| error.label().to_string())
+        .as_deref()
+        == Some("context_benchmark_input");
+    let input_refused = invalid_resource_refused && invalid_fixture_refused;
+    let serialized = serde_json::to_string(&first)?;
+    let canary_in_fixture = benchmark_fixture_suite()?
+        .iter()
+        .any(|fixture| fixture.input.contains(BENCHMARK_CANARY));
+    let canary_absent = canary_in_fixture && !serialized.contains(BENCHMARK_CANARY);
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert(
+        "context_engine_contract_version".into(),
+        json!(CONTEXT_ENGINE_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    out.insert("fixture_count".into(), json!(BENCHMARK_FIXTURE_COUNT));
+    out.insert(
+        "configuration_count".into(),
+        json!(BENCHMARK_CONFIGURATION_COUNT),
+    );
+    out.insert("row_count".into(), json!(BENCHMARK_ROW_COUNT));
+    for (key, value) in [
+        ("deterministic_ok", deterministic_ok),
+        ("configurations_ok", configurations_ok),
+        ("labels_ok", labels_ok),
+        ("evidence_ok", evidence_ok),
+        ("filtering_ok", filtering_ok),
+        ("retrieval_ok", retrieval_ok),
+        ("compression_ok", compression_ok),
+        ("adaptive_ok", adaptive_ok),
+        ("local_only_ok", local_only_ok),
+        ("lost_information_ok", lost_information_ok),
+        ("savings_refused", savings_refused),
+        ("input_refused", input_refused),
         ("canary_absent", canary_absent),
     ] {
         out.insert(key.into(), json!(value));

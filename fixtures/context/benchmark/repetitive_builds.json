@@ -1,0 +1,58 @@
+{
+  "fixture_id": "bench-repetitive-builds",
+  "workload": "repetitive_builds",
+  "category": "builds",
+  "task_query": "build failure summary",
+  "input": "INFO bench-repetitive-builds start\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nwarning: deprecated build flag\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO compiling fixture module step\nINFO build stage detail line 00\nINFO build stage detail line 01\nINFO build stage detail line 02\nINFO build stage detail line 03\nINFO build stage detail line 04\nINFO build stage detail line 05\nINFO build stage detail line 06\nINFO build stage detail line 07\nINFO build stage detail line 08\nINFO build stage detail line 09\nINFO build stage detail line 10\nINFO build stage detail line 11\nERROR build link step failed\nINFO bench-repetitive-builds done\n",
+  "filter_max_bytes": 512,
+  "retrieval_budget_bytes": 206,
+  "retrieval_sections": [
+    {
+      "section_id": "build-summary",
+      "content": "Build failure summary: linker exited with status 2\nNote: section build-summary supporting detail 00\nNote: section build-summary supporting detail 01",
+      "relevance_terms": [
+        "build",
+        "failure"
+      ]
+    },
+    {
+      "section_id": "old-log",
+      "content": "Note: archived build output line\nNote: section old-log supporting detail 00\nNote: section old-log supporting detail 01\nNote: section old-log supporting detail 02\nNote: section old-log supporting detail 03",
+      "relevance_terms": [
+        "archive"
+      ]
+    },
+    {
+      "section_id": "toolchain",
+      "content": "Note: toolchain version table line\nNote: section toolchain supporting detail 00\nNote: section toolchain supporting detail 01\nNote: section toolchain supporting detail 02\nNote: section toolchain supporting detail 03",
+      "relevance_terms": [
+        "version"
+      ]
+    }
+  ],
+  "expected_evidence": [
+    "warning: deprecated build flag",
+    "ERROR build link step failed",
+    "## build-summary",
+    "Build failure summary: linker exited with status 2"
+  ],
+  "compression": {
+    "local_only_project": false,
+    "profile_allow_external_processing": true,
+    "cloud_route_authorized": true,
+    "sensitivity": "internal",
+    "density_percent": 75,
+    "reuse_percent": 30,
+    "latency_budget_ms": 500,
+    "cost_budget_micros": 500,
+    "candidate_latency_ms": 50,
+    "candidate_cost_micros": 20,
+    "candidate_loss_risk_percent": 10,
+    "semantic_requests": 2,
+    "supports_explicit_cache_control": true
+  },
+  "context_capacity_tokens": 7000,
+  "failed_attempts": 2,
+  "base_repeated_operations": 2,
+  "cost_micros_per_1k_tokens": 1200
+}

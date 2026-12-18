@@ -1,0 +1,59 @@
+{
+  "fixture_id": "bench-changed-documents",
+  "workload": "changed_documents",
+  "category": "git",
+  "task_query": "merge conflict marker",
+  "input": "INFO bench-changed-documents start\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\nwarning: index outdated for file\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\ndiff --git a/fixture b/fixture changed context\nINFO git diff detail line 00\nINFO git diff detail line 01\nINFO git diff detail line 02\nINFO git diff detail line 03\nINFO git diff detail line 04\nINFO git diff detail line 05\nINFO git diff detail line 06\nINFO git diff detail line 07\nINFO git diff detail line 08\nINFO git diff detail line 09\nINFO git diff detail line 10\nINFO git diff detail line 11\nerror: merge conflict marker found\nINFO bench-changed-documents done\n",
+  "filter_max_bytes": 512,
+  "retrieval_budget_bytes": 216,
+  "retrieval_sections": [
+    {
+      "section_id": "change-summary",
+      "content": "Merge conflict marker summary: conflict at src/merge.rs:8\nNote: section change-summary supporting detail 00\nNote: section change-summary supporting detail 01",
+      "relevance_terms": [
+        "merge",
+        "conflict",
+        "marker"
+      ]
+    },
+    {
+      "section_id": "stat",
+      "content": "Note: diff stat line\nNote: section stat supporting detail 00\nNote: section stat supporting detail 01\nNote: section stat supporting detail 02\nNote: section stat supporting detail 03",
+      "relevance_terms": [
+        "stat"
+      ]
+    },
+    {
+      "section_id": "log",
+      "content": "Note: change log line\nNote: section log supporting detail 00\nNote: section log supporting detail 01\nNote: section log supporting detail 02\nNote: section log supporting detail 03",
+      "relevance_terms": [
+        "log"
+      ]
+    }
+  ],
+  "expected_evidence": [
+    "warning: index outdated for file",
+    "error: merge conflict marker found",
+    "## change-summary",
+    "Merge conflict marker summary: conflict at src/merge.rs:8"
+  ],
+  "compression": {
+    "local_only_project": false,
+    "profile_allow_external_processing": true,
+    "cloud_route_authorized": true,
+    "sensitivity": "internal",
+    "density_percent": 70,
+    "reuse_percent": 20,
+    "latency_budget_ms": 500,
+    "cost_budget_micros": 500,
+    "candidate_latency_ms": 50,
+    "candidate_cost_micros": 20,
+    "candidate_loss_risk_percent": 10,
+    "semantic_requests": 1,
+    "supports_explicit_cache_control": true
+  },
+  "context_capacity_tokens": 7000,
+  "failed_attempts": 0,
+  "base_repeated_operations": 2,
+  "cost_micros_per_1k_tokens": 900
+}

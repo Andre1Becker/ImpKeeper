@@ -1,0 +1,58 @@
+{
+  "fixture_id": "bench-repository-investigation",
+  "workload": "repository_investigation",
+  "category": "search",
+  "task_query": "find handler definition",
+  "input": "INFO bench-repository-investigation start\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nWARN deprecated search path ignored\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO grep result duplicate match for handler\nINFO search index detail line 00\nINFO search index detail line 01\nINFO search index detail line 02\nINFO search index detail line 03\nINFO search index detail line 04\nINFO search index detail line 05\nINFO search index detail line 06\nINFO search index detail line 07\nINFO search index detail line 08\nINFO search index detail line 09\nINFO search index detail line 10\nINFO search index detail line 11\nerror: missing symbol in search result\nINFO bench-repository-investigation done\n",
+  "filter_max_bytes": 512,
+  "retrieval_budget_bytes": 240,
+  "retrieval_sections": [
+    {
+      "section_id": "definition",
+      "content": "Handler definition located at src/handler.rs:42\nNote: section definition supporting detail 00\nNote: section definition supporting detail 01\nNote: section definition supporting detail 02",
+      "relevance_terms": [
+        "handler",
+        "definition"
+      ]
+    },
+    {
+      "section_id": "notes",
+      "content": "Note: search note without target term\nNote: section notes supporting detail 00\nNote: section notes supporting detail 01\nNote: section notes supporting detail 02\nNote: section notes supporting detail 03",
+      "relevance_terms": [
+        "unrelated"
+      ]
+    },
+    {
+      "section_id": "changelog",
+      "content": "Note: release changelog entry\nNote: section changelog supporting detail 00\nNote: section changelog supporting detail 01\nNote: section changelog supporting detail 02\nNote: section changelog supporting detail 03",
+      "relevance_terms": [
+        "history"
+      ]
+    }
+  ],
+  "expected_evidence": [
+    "WARN deprecated search path ignored",
+    "error: missing symbol in search result",
+    "## definition",
+    "Handler definition located at src/handler.rs:42"
+  ],
+  "compression": {
+    "local_only_project": false,
+    "profile_allow_external_processing": true,
+    "cloud_route_authorized": true,
+    "sensitivity": "internal",
+    "density_percent": 70,
+    "reuse_percent": 20,
+    "latency_budget_ms": 500,
+    "cost_budget_micros": 500,
+    "candidate_latency_ms": 50,
+    "candidate_cost_micros": 20,
+    "candidate_loss_risk_percent": 10,
+    "semantic_requests": 1,
+    "supports_explicit_cache_control": true
+  },
+  "context_capacity_tokens": 6000,
+  "failed_attempts": 0,
+  "base_repeated_operations": 3,
+  "cost_micros_per_1k_tokens": 1000
+}

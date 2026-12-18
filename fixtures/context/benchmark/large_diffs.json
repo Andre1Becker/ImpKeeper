@@ -1,0 +1,59 @@
+{
+  "fixture_id": "bench-large-diffs",
+  "workload": "large_diffs",
+  "category": "git",
+  "task_query": "diff patch error",
+  "input": "INFO bench-large-diffs start\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\nerror: patch does not apply\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\n+ fixture duplicated diff context line\nINFO git apply detail line 00\nINFO git apply detail line 01\nINFO git apply detail line 02\nINFO git apply detail line 03\nINFO git apply detail line 04\nINFO git apply detail line 05\nINFO git apply detail line 06\nINFO git apply detail line 07\nINFO git apply detail line 08\nINFO git apply detail line 09\nINFO git apply detail line 10\nINFO git apply detail line 11\nwarning: trailing whitespace in diff\nINFO bench-large-diffs done\n",
+  "filter_max_bytes": 640,
+  "retrieval_budget_bytes": 206,
+  "retrieval_sections": [
+    {
+      "section_id": "diff-summary",
+      "content": "Diff patch error summary: hunk 3 rejected at line 120\nNote: section diff-summary supporting detail 00\nNote: section diff-summary supporting detail 01",
+      "relevance_terms": [
+        "diff",
+        "patch",
+        "error"
+      ]
+    },
+    {
+      "section_id": "other-file",
+      "content": "Note: unrelated file diff header\nNote: section other-file supporting detail 00\nNote: section other-file supporting detail 01\nNote: section other-file supporting detail 02\nNote: section other-file supporting detail 03",
+      "relevance_terms": [
+        "unrelated"
+      ]
+    },
+    {
+      "section_id": "commit-msg",
+      "content": "Note: commit message body line\nNote: section commit-msg supporting detail 00\nNote: section commit-msg supporting detail 01\nNote: section commit-msg supporting detail 02\nNote: section commit-msg supporting detail 03",
+      "relevance_terms": [
+        "commit"
+      ]
+    }
+  ],
+  "expected_evidence": [
+    "error: patch does not apply",
+    "warning: trailing whitespace in diff",
+    "## diff-summary",
+    "Diff patch error summary: hunk 3 rejected at line 120"
+  ],
+  "compression": {
+    "local_only_project": false,
+    "profile_allow_external_processing": true,
+    "cloud_route_authorized": true,
+    "sensitivity": "internal",
+    "density_percent": 65,
+    "reuse_percent": 25,
+    "latency_budget_ms": 500,
+    "cost_budget_micros": 500,
+    "candidate_latency_ms": 50,
+    "candidate_cost_micros": 20,
+    "candidate_loss_risk_percent": 10,
+    "semantic_requests": 2,
+    "supports_explicit_cache_control": true
+  },
+  "context_capacity_tokens": 9000,
+  "failed_attempts": 1,
+  "base_repeated_operations": 5,
+  "cost_micros_per_1k_tokens": 800
+}

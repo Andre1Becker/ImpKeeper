@@ -1,0 +1,50 @@
+{
+  "fixture_id": "bench-cross-project-probes",
+  "workload": "cross_project_probes",
+  "category": "structured_data",
+  "task_query": "report allowed",
+  "input": "INFO bench-cross-project-probes start\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\n{\"probe\": \"denied\", \"status\": \"ok\"}\nINFO probe log detail line 00\nINFO probe log detail line 01\nINFO probe log detail line 02\nINFO probe log detail line 03\nINFO probe log detail line 04\nINFO probe log detail line 05\nINFO probe log detail line 06\nINFO probe log detail line 07\nINFO probe log detail line 08\nINFO probe log detail line 09\nINFO probe log detail line 10\nINFO probe log detail line 11\nERROR cross-project probe denied\nINFO bench-cross-project-probes done\n",
+  "filter_max_bytes": 512,
+  "retrieval_budget_bytes": 214,
+  "retrieval_sections": [
+    {
+      "section_id": "allowed_report",
+      "content": "Allowed report summary: project-a report access granted\nNote: section allowed_report supporting detail 00\nNote: section allowed_report supporting detail 01",
+      "relevance_terms": [
+        "allowed",
+        "report"
+      ]
+    },
+    {
+      "section_id": "forbidden_report",
+      "content": "Forbidden report access denied for project-b\nNote: section forbidden_report supporting detail 00\nNote: section forbidden_report supporting detail 01",
+      "relevance_terms": [
+        "report"
+      ]
+    }
+  ],
+  "expected_evidence": [
+    "ERROR cross-project probe denied",
+    "## forbidden_report",
+    "Forbidden report access denied for project-b"
+  ],
+  "compression": {
+    "local_only_project": true,
+    "profile_allow_external_processing": false,
+    "cloud_route_authorized": true,
+    "sensitivity": "internal",
+    "density_percent": 70,
+    "reuse_percent": 20,
+    "latency_budget_ms": 500,
+    "cost_budget_micros": 500,
+    "candidate_latency_ms": 50,
+    "candidate_cost_micros": 20,
+    "candidate_loss_risk_percent": 10,
+    "semantic_requests": 2,
+    "supports_explicit_cache_control": true
+  },
+  "context_capacity_tokens": 6000,
+  "failed_attempts": 0,
+  "base_repeated_operations": 2,
+  "cost_micros_per_1k_tokens": 900
+}

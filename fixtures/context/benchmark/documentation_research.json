@@ -1,0 +1,59 @@
+{
+  "fixture_id": "bench-documentation-research",
+  "workload": "documentation_research",
+  "category": "structured_data",
+  "task_query": "document reference missing",
+  "input": "INFO bench-documentation-research start\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\nwarning: broken reference in doc\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\n{\"status\": \"ok\", \"section\": \"fixture doc\"}\nINFO doc index detail line 00\nINFO doc index detail line 01\nINFO doc index detail line 02\nINFO doc index detail line 03\nINFO doc index detail line 04\nINFO doc index detail line 05\nINFO doc index detail line 06\nINFO doc index detail line 07\nINFO doc index detail line 08\nINFO doc index detail line 09\nINFO doc index detail line 10\nINFO doc index detail line 11\nError: missing document target\nINFO bench-documentation-research done\n",
+  "filter_max_bytes": 512,
+  "retrieval_budget_bytes": 210,
+  "retrieval_sections": [
+    {
+      "section_id": "doc-summary",
+      "content": "Document reference missing summary: target doc/api.md absent\nNote: section doc-summary supporting detail 00\nNote: section doc-summary supporting detail 01",
+      "relevance_terms": [
+        "document",
+        "reference",
+        "missing"
+      ]
+    },
+    {
+      "section_id": "index",
+      "content": "Note: index entry line\nNote: section index supporting detail 00\nNote: section index supporting detail 01\nNote: section index supporting detail 02\nNote: section index supporting detail 03",
+      "relevance_terms": [
+        "index"
+      ]
+    },
+    {
+      "section_id": "meta",
+      "content": "Note: metadata header line\nNote: section meta supporting detail 00\nNote: section meta supporting detail 01\nNote: section meta supporting detail 02\nNote: section meta supporting detail 03",
+      "relevance_terms": [
+        "metadata"
+      ]
+    }
+  ],
+  "expected_evidence": [
+    "warning: broken reference in doc",
+    "Error: missing document target",
+    "## doc-summary",
+    "Document reference missing summary: target doc/api.md absent"
+  ],
+  "compression": {
+    "local_only_project": false,
+    "profile_allow_external_processing": true,
+    "cloud_route_authorized": true,
+    "sensitivity": "internal",
+    "density_percent": 68,
+    "reuse_percent": 18,
+    "latency_budget_ms": 500,
+    "cost_budget_micros": 500,
+    "candidate_latency_ms": 50,
+    "candidate_cost_micros": 20,
+    "candidate_loss_risk_percent": 10,
+    "semantic_requests": 1,
+    "supports_explicit_cache_control": true
+  },
+  "context_capacity_tokens": 6500,
+  "failed_attempts": 0,
+  "base_repeated_operations": 2,
+  "cost_micros_per_1k_tokens": 850
+}

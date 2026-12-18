@@ -1,0 +1,59 @@
+{
+  "fixture_id": "bench-failing-tests",
+  "workload": "failing_tests",
+  "category": "logs",
+  "task_query": "failing test assertion",
+  "input": "INFO bench-failing-tests start\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nerror: assertion failed at src/lib.rs:42:9\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO running fixture test case\nINFO benchmark canary fixture-context-benchmark-canary-wp07\nINFO test runner detail line 00\nINFO test runner detail line 01\nINFO test runner detail line 02\nINFO test runner detail line 03\nINFO test runner detail line 04\nINFO test runner detail line 05\nINFO test runner detail line 06\nINFO test runner detail line 07\nINFO test runner detail line 08\nINFO test runner detail line 09\nINFO test runner detail line 10\nINFO test runner detail line 11\nFAILED fixture_test\nINFO bench-failing-tests done\n",
+  "filter_max_bytes": 512,
+  "retrieval_budget_bytes": 215,
+  "retrieval_sections": [
+    {
+      "section_id": "test-failure",
+      "content": "Failing test assertion detail: fixture_test expected 42 got 41\nNote: section test-failure supporting detail 00\nNote: section test-failure supporting detail 01",
+      "relevance_terms": [
+        "failing",
+        "test",
+        "assertion"
+      ]
+    },
+    {
+      "section_id": "passing",
+      "content": "Note: passing test summary line\nNote: section passing supporting detail 00\nNote: section passing supporting detail 01\nNote: section passing supporting detail 02\nNote: section passing supporting detail 03",
+      "relevance_terms": [
+        "passing"
+      ]
+    },
+    {
+      "section_id": "timings",
+      "content": "Note: timing table row\nNote: section timings supporting detail 00\nNote: section timings supporting detail 01\nNote: section timings supporting detail 02\nNote: section timings supporting detail 03",
+      "relevance_terms": [
+        "timing"
+      ]
+    }
+  ],
+  "expected_evidence": [
+    "error: assertion failed at src/lib.rs:42:9",
+    "FAILED fixture_test",
+    "## test-failure",
+    "Failing test assertion detail: fixture_test expected 42 got 41"
+  ],
+  "compression": {
+    "local_only_project": false,
+    "profile_allow_external_processing": true,
+    "cloud_route_authorized": true,
+    "sensitivity": "internal",
+    "density_percent": 70,
+    "reuse_percent": 15,
+    "latency_budget_ms": 500,
+    "cost_budget_micros": 500,
+    "candidate_latency_ms": 50,
+    "candidate_cost_micros": 20,
+    "candidate_loss_risk_percent": 10,
+    "semantic_requests": 1,
+    "supports_explicit_cache_control": true
+  },
+  "context_capacity_tokens": 6500,
+  "failed_attempts": 1,
+  "base_repeated_operations": 4,
+  "cost_micros_per_1k_tokens": 900
+}

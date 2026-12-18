@@ -1170,6 +1170,10 @@ fn context_modules_use_no_sleep_or_ambient_clock() {
             include_str!("../../../crates/synapbench-context/src/benchmark.rs"),
         ),
         (
+            "context-benchmark-suite",
+            include_str!("../../../crates/synapbench-context/src/benchmark_suite.rs"),
+        ),
+        (
             "context-compression",
             include_str!("../../../crates/synapbench-context/src/compression.rs"),
         ),
