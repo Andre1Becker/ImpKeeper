@@ -1,15 +1,17 @@
-//! WP08 slice 4 orchestrator wrappers over project knowledge records, memory
+//! WP08 slices 4–5 orchestrator wrappers over project knowledge records, memory
 //! lifecycle, preference capture, global promotion, reviews, the scope-keyed
 //! project index, retention purge, project deletion, boundary settings,
-//! redacted export and the aggregate-only cross-project boundary. Every call
+//! redacted export, the aggregate-only cross-project boundary, index/retrieval
+//! telemetry observations and the semantic-backend status probe. Every call
 //! is explicit trusted-host work; no provider, model, embedding, vector or
 //! network call is made, and no task, authority or spending state is changed.
 
 use synapbench_core::clock::Clock;
 use synapbench_core::redaction::PayloadRedactor;
 use synapbench_knowledge::{
-    KnowledgeFlagRecord, KnowledgeRecord, ProjectSnapshot, SearchRequest, SearchResponse,
-    SemanticScorer,
+    IndexTelemetryDraft, IndexTelemetryRecord, KnowledgeFlagRecord, KnowledgeRecord,
+    KnowledgeTelemetrySummary, ProjectSnapshot, RetrievalTelemetryDraft, RetrievalTelemetryRecord,
+    SearchRequest, SearchResponse, SemanticBackendStatus, SemanticScorer,
 };
 use synapbench_storage::{
     AggregateExportOutcome, AggregateExportRequest, BoundarySettingsDraft, BoundarySettingsRecord,
@@ -18,7 +20,7 @@ use synapbench_storage::{
     PreferenceCaptureOutcome, PreferenceRow, ProjectDeletionOutcome, ProjectExportOutcome,
     PromotionOutcome, PromotionRequestRow, PruneOutcome, QuarantinedRecord, RebuildOutcome,
     RetentionPolicyDraft, RetentionPolicyRecord, RetentionPurgeOutcome, ReviewOutcome,
-    ReviewRequestRow,
+    ReviewRequestRow, TelemetryPruneDraft, TelemetryPruneOutcome,
 };
 
 use crate::{Orchestrator, OrchestratorError};
@@ -301,5 +303,65 @@ impl Orchestrator {
         Ok(self
             .db
             .export_knowledge_aggregate(request, clock, redactor)?)
+    }
+
+    pub fn record_index_telemetry(
+        &mut self,
+        draft: &IndexTelemetryDraft,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<IndexTelemetryRecord, OrchestratorError> {
+        Ok(self.db.record_index_telemetry(draft, clock, redactor)?)
+    }
+
+    pub fn record_retrieval_telemetry(
+        &mut self,
+        draft: &RetrievalTelemetryDraft,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<RetrievalTelemetryRecord, OrchestratorError> {
+        Ok(self.db.record_retrieval_telemetry(draft, clock, redactor)?)
+    }
+
+    pub fn list_knowledge_index_telemetry(
+        &self,
+        project_id: &str,
+        after_seq: i64,
+        limit: u32,
+    ) -> Result<Vec<IndexTelemetryRecord>, OrchestratorError> {
+        Ok(self
+            .db
+            .list_knowledge_index_telemetry(project_id, after_seq, limit)?)
+    }
+
+    pub fn list_knowledge_retrieval_telemetry(
+        &self,
+        project_id: &str,
+        after_seq: i64,
+        limit: u32,
+    ) -> Result<Vec<RetrievalTelemetryRecord>, OrchestratorError> {
+        Ok(self
+            .db
+            .list_knowledge_retrieval_telemetry(project_id, after_seq, limit)?)
+    }
+
+    pub fn knowledge_telemetry_summary(
+        &self,
+        project_id: &str,
+    ) -> Result<KnowledgeTelemetrySummary, OrchestratorError> {
+        Ok(self.db.knowledge_telemetry_summary(project_id)?)
+    }
+
+    pub fn prune_knowledge_telemetry(
+        &mut self,
+        draft: &TelemetryPruneDraft<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<TelemetryPruneOutcome, OrchestratorError> {
+        Ok(self.db.prune_knowledge_telemetry(draft, clock, redactor)?)
+    }
+
+    pub fn semantic_backend_status(&self) -> Result<SemanticBackendStatus, OrchestratorError> {
+        Ok(self.db.semantic_backend_status()?)
     }
 }

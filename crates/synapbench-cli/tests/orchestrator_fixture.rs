@@ -2081,3 +2081,52 @@ fn knowledge_retention_fixture_proves_retention_export_and_boundary() {
         assert_eq!(out[key], true, "{key}");
     }
 }
+
+#[test]
+fn knowledge_telemetry_fixture_proves_boundary_telemetry_and_gates() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "knowledge-telemetry"])
+        .output()
+        .expect("run knowledge-telemetry fixture");
+    let canary = b"fixture-knowledge-canary-wp08";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["knowledge_contract_version"],
+        synapbench_core::KNOWLEDGE_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(out["index_entry_count"], 4);
+    assert_eq!(out["pre_prune_index_observations"], 2);
+    assert_eq!(out["pre_prune_retrieval_observations"], 3);
+    assert_eq!(out["removed_index_telemetry"], 2);
+    assert_eq!(out["removed_retrieval_telemetry"], 3);
+    assert_eq!(out["post_prune_index_observations"], 1);
+    assert_eq!(out["deleted_index_telemetry"], 1);
+    assert_eq!(out["deleted_retrieval_telemetry"], 1);
+    for key in [
+        "recording_ok",
+        "listing_ok",
+        "summary_ok",
+        "prune_ok",
+        "project_deletion_ok",
+        "semantic_status_ok",
+        "cross_project_ok",
+        "fuzz_ok",
+        "read_only_ok",
+        "canary_absent",
+    ] {
+        assert_eq!(out[key], true, "{key}");
+    }
+}

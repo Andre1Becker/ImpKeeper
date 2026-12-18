@@ -41,11 +41,13 @@ use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::redaction::Redactor;
 use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use synapbench_knowledge::{
-    FixtureSemanticScorer, InvalidationReason, KnowledgeFlag, KnowledgeLayer, KnowledgeOrigin,
-    KnowledgeSource, MemoryKind, MetadataFilter, PreferenceAction, PreferenceSignal, ProjectFile,
-    RetentionClass, RetrievalKind, SearchRequest, SearchResponse, SearchScope, Sensitivity,
-    VerificationStatus, detect_preference, evaluate_global_promotion, parse_project_snapshot,
-    preference_target,
+    FixtureSemanticScorer, IndexTelemetryAction, IndexTelemetryDraft, InvalidationReason,
+    KnowledgeFlag, KnowledgeLayer, KnowledgeOrigin, KnowledgeSource, MemoryKind, MetadataFilter,
+    PreferenceAction, PreferenceSignal, ProjectFile, RetentionClass, RetrievalKind,
+    RetrievalSemanticState, SearchRequest, SearchResponse, SearchScope, Sensitivity,
+    VerificationStatus, build_project_index, derive_retrieval_telemetry_draft, detect_preference,
+    evaluate_global_promotion, parse_project_snapshot, preference_target,
+    validate_retrieval_telemetry_draft,
 };
 use synapbench_orchestrator::conflicts::{
     ConflictPromotionAuthority, ConflictPromotionRequest, conflict_promotion_approval_scope,
@@ -71,8 +73,9 @@ use synapbench_orchestrator::{
     ReservationState, ResetWindow, RetentionPolicy, RetentionPolicyDraft, RouteExplanationRequest,
     RouteMode, RouteScopeKind, RouteScopeResolveDraft, SteerUpdate, StepKind, StepOutcomeInput,
     StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation, TelemetryLabel,
-    TelemetryPricingRates, TelemetryTokens, ThresholdStage, TriggerControl, TriggerDraft,
-    TriggerKind, pin_change_approval_scope, protected_context_floor, route_breaker_key,
+    TelemetryPricingRates, TelemetryPruneDraft, TelemetryTokens, ThresholdStage, TriggerControl,
+    TriggerDraft, TriggerKind, pin_change_approval_scope, protected_context_floor,
+    route_breaker_key,
 };
 use synapbench_providers::backoff::BackoffPolicy;
 use synapbench_providers::capability::{
@@ -135,6 +138,7 @@ pub enum Scenario {
     KnowledgeBranches,
     KnowledgeLifecycle,
     KnowledgeRetention,
+    KnowledgeTelemetry,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -325,6 +329,7 @@ pub fn run(
         Scenario::KnowledgeBranches => knowledge_branches(),
         Scenario::KnowledgeLifecycle => knowledge_lifecycle(),
         Scenario::KnowledgeRetention => knowledge_retention(),
+        Scenario::KnowledgeTelemetry => knowledge_telemetry(),
     }
 }
 
@@ -12967,6 +12972,397 @@ fn knowledge_retention() -> Result<Value, Box<dyn std::error::Error>> {
         ("aggregate_ok", aggregate_ok),
         ("retention_ok", retention_ok),
         ("project_deletion_ok", project_deletion_ok),
+        ("read_only_ok", read_only_ok),
+        ("canary_absent", canary_absent),
+    ] {
+        out.insert(key.into(), json!(value));
+    }
+    Ok(Value::Object(out))
+}
+
+fn knowledge_telemetry() -> Result<Value, Box<dyn std::error::Error>> {
+    const ALPHA: &str = "project-alpha";
+    const BETA: &str = "project-beta";
+    const CANARY: &str = "fixture-knowledge-canary-wp08";
+    const SOURCE: &str = include_str!("../../../fixtures/knowledge/telemetry_boundary.json");
+    const BETA_SOURCE: &str = include_str!("../../../fixtures/knowledge/project_beta.json");
+
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("knowledge-telemetry.sqlite");
+    let clock = FixedClock::new(NOW);
+    let empty = Redactor::empty();
+    let redactor = Redactor::new([CANARY])?;
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+    orch.database_mut()
+        .create_task(ALPHA, "telemetry-task", &clock, &empty)?;
+    let task_before = orch.database().get_task(ALPHA, "telemetry-task")?;
+    let snapshot = parse_project_snapshot(SOURCE)?;
+    let index = orch.index_project_snapshot(&snapshot, &clock, &redactor)?;
+    let freshness = orch.index_freshness(&snapshot)?;
+
+    // Index telemetry observations for index and freshness actions.
+    let index_record = orch.record_index_telemetry(
+        &IndexTelemetryDraft {
+            project_id: ALPHA.to_string(),
+            task_id: Some("telemetry-task".to_string()),
+            branch: "main".to_string(),
+            worktree: "main".to_string(),
+            action: IndexTelemetryAction::Index,
+            entry_count: index.entry_count as u32,
+            file_count: index.file_count as u32,
+            symbol_count: index.symbol_count as u32,
+            exclusion_count: index.exclusion_count as u32,
+            invalidation_count: index.invalidation.len() as u32,
+            fresh: None,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let freshness_record = orch.record_index_telemetry(
+        &IndexTelemetryDraft {
+            project_id: ALPHA.to_string(),
+            task_id: None,
+            branch: "main".to_string(),
+            worktree: "main".to_string(),
+            action: IndexTelemetryAction::Freshness,
+            entry_count: 0,
+            file_count: 0,
+            symbol_count: 0,
+            exclusion_count: 0,
+            invalidation_count: 0,
+            fresh: Some(freshness.fresh),
+        },
+        &clock,
+        &redactor,
+    )?;
+
+    // Retrieval telemetry for disabled, scorer-missing and fixture-scorer
+    // semantic states, derived from real search responses without query text.
+    let disabled_request =
+        knowledge_search_request(ALPHA, "telemetry probe", vec![RetrievalKind::FullText]);
+    let disabled_response = orch.search_project_knowledge(&disabled_request, &[])?;
+    let disabled_draft = derive_retrieval_telemetry_draft(&disabled_request, &disabled_response)?;
+    let disabled_record = orch.record_retrieval_telemetry(&disabled_draft, &clock, &redactor)?;
+    let mut scorer_request = knowledge_search_request(
+        ALPHA,
+        "telemetry probe",
+        vec![RetrievalKind::Semantic, RetrievalKind::FullText],
+    );
+    scorer_request.semantic_enabled = true;
+    let missing_response = orch.search_project_knowledge(&scorer_request, &[])?;
+    let missing_draft = derive_retrieval_telemetry_draft(&scorer_request, &missing_response)?;
+    let missing_record = orch.record_retrieval_telemetry(&missing_draft, &clock, &redactor)?;
+    let scorer = FixtureSemanticScorer;
+    let scored_response =
+        orch.search_project_knowledge_with_scorer(&scorer_request, &[], Some(&scorer))?;
+    let scored_draft = derive_retrieval_telemetry_draft(&scorer_request, &scored_response)?;
+    let scored_record = orch.record_retrieval_telemetry(&scored_draft, &clock, &redactor)?;
+
+    let recording_ok = index_record.seq == 1
+        && freshness_record.seq == 2
+        && index_record.recorded_at == NOW
+        && index_record.entry_count == index.entry_count as u32
+        && index_record.file_count == index.file_count as u32
+        && index_record.symbol_count == index.symbol_count as u32
+        && index_record.exclusion_count == index.exclusion_count as u32
+        && freshness_record.fresh == Some(freshness.fresh)
+        && freshness.fresh
+        && disabled_record.semantic_state == RetrievalSemanticState::Disabled
+        && missing_record.semantic_state == RetrievalSemanticState::ScorerMissing
+        && scored_record.semantic_state == RetrievalSemanticState::FixtureSemanticScorer
+        && scored_record.kinds == vec![RetrievalKind::FullText, RetrievalKind::Semantic]
+        && disabled_record.query_length == "telemetry probe".chars().count() as u32
+        && disabled_record.returned_count as usize == disabled_response.hits.len()
+        && disabled_record.estimated_tokens == disabled_response.estimated_tokens
+        && scored_record.external_requests_issued == 0
+        && scored_response.external_requests_issued == 0;
+
+    // Bounded listing pages, invalid limit refusal and empty other-project list.
+    let first_page = orch.list_knowledge_index_telemetry(ALPHA, 0, 1)?;
+    let second_page = orch.list_knowledge_index_telemetry(
+        ALPHA,
+        first_page.first().map_or(0, |record| record.seq),
+        1,
+    )?;
+    let retrieval_list = orch.list_knowledge_retrieval_telemetry(ALPHA, 0, 16)?;
+    let invalid_limit = error_label(orch.list_knowledge_index_telemetry(ALPHA, 0, 0))
+        == "knowledge_telemetry_limit";
+    let beta_empty = orch.list_knowledge_index_telemetry(BETA, 0, 16)?.is_empty();
+    let listing_ok = first_page.len() == 1
+        && first_page[0].seq == 1
+        && second_page.len() == 1
+        && second_page[0].seq == 2
+        && retrieval_list.len() == 3
+        && retrieval_list
+            .windows(2)
+            .all(|pair| pair[0].seq < pair[1].seq)
+        && invalid_limit
+        && beta_empty;
+
+    let pre_summary = orch.knowledge_telemetry_summary(ALPHA)?;
+    let actions: Vec<(String, u32)> = pre_summary
+        .index_actions
+        .iter()
+        .map(|row| (row.label.clone(), row.count))
+        .collect();
+    let states: Vec<(String, u32)> = pre_summary
+        .semantic_states
+        .iter()
+        .map(|row| (row.label.clone(), row.count))
+        .collect();
+    let summary_ok = pre_summary.index_observation_count == 2
+        && pre_summary.retrieval_observation_count == 3
+        && pre_summary.index_entry_count_total == index.entry_count as u32
+        && pre_summary.index_file_count_total == index.file_count as u32
+        && pre_summary.index_symbol_count_total == index.symbol_count as u32
+        && pre_summary.index_exclusion_count_total == index.exclusion_count as u32
+        && pre_summary.index_fresh_observations == 1
+        && pre_summary.index_stale_observations == 0
+        && pre_summary.retrieval_returned_count_total
+            == disabled_record.returned_count
+                + missing_record.returned_count
+                + scored_record.returned_count
+        && pre_summary.retrieval_estimated_tokens_total
+            == disabled_record.estimated_tokens
+                + missing_record.estimated_tokens
+                + scored_record.estimated_tokens
+        && pre_summary.external_requests_issued_total == 0
+        && actions
+            == vec![
+                ("index".to_string(), 1),
+                ("rebuild".to_string(), 0),
+                ("prune".to_string(), 0),
+                ("freshness".to_string(), 1),
+            ]
+        && states
+            == vec![
+                ("disabled".to_string(), 1),
+                ("scorer_missing".to_string(), 1),
+                ("fixture_semantic_scorer".to_string(), 1),
+            ];
+
+    // Explicit pruning keeps newer rows and removes older ones of both tables.
+    clock.set(NOW + 10);
+    let rebuild_record = orch.record_index_telemetry(
+        &IndexTelemetryDraft {
+            project_id: ALPHA.to_string(),
+            task_id: None,
+            branch: "main".to_string(),
+            worktree: "main".to_string(),
+            action: IndexTelemetryAction::Rebuild,
+            entry_count: index.entry_count as u32,
+            file_count: index.file_count as u32,
+            symbol_count: index.symbol_count as u32,
+            exclusion_count: index.exclusion_count as u32,
+            invalidation_count: 0,
+            fresh: None,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let pruned = orch.prune_knowledge_telemetry(
+        &TelemetryPruneDraft {
+            project_id: ALPHA,
+            before_unix_seconds: NOW + 5,
+            actor: "owner",
+        },
+        &clock,
+        &redactor,
+    )?;
+    let repeat_prune = orch.prune_knowledge_telemetry(
+        &TelemetryPruneDraft {
+            project_id: ALPHA,
+            before_unix_seconds: NOW + 5,
+            actor: "owner",
+        },
+        &clock,
+        &redactor,
+    )?;
+    let remaining_index = orch.list_knowledge_index_telemetry(ALPHA, 0, 16)?;
+    let remaining_retrieval = orch.list_knowledge_retrieval_telemetry(ALPHA, 0, 16)?;
+    let post_summary = orch.knowledge_telemetry_summary(ALPHA)?;
+    let prune_ok = rebuild_record.seq == 3
+        && pruned.removed_index_telemetry == 2
+        && pruned.removed_retrieval_telemetry == 3
+        && pruned.pruned_at == NOW + 10
+        && repeat_prune.removed_index_telemetry == 0
+        && repeat_prune.removed_retrieval_telemetry == 0
+        && remaining_index.len() == 1
+        && remaining_index[0].action == IndexTelemetryAction::Rebuild
+        && remaining_retrieval.is_empty()
+        && post_summary.index_observation_count == 1
+        && post_summary.retrieval_observation_count == 0;
+
+    // Cross-project probe: a canary-shaped query term is never stored and
+    // project B's responses, telemetry and summary never include project A.
+    let beta_snapshot = parse_project_snapshot(BETA_SOURCE)?;
+    orch.index_project_snapshot(&beta_snapshot, &clock, &redactor)?;
+    let beta_entry_count = beta_snapshot.files.len() as u32;
+    let beta_index_record = orch.record_index_telemetry(
+        &IndexTelemetryDraft {
+            project_id: BETA.to_string(),
+            task_id: Some("beta-task".to_string()),
+            branch: "main".to_string(),
+            worktree: "main".to_string(),
+            action: IndexTelemetryAction::Index,
+            entry_count: beta_entry_count,
+            file_count: beta_snapshot.files.len() as u32,
+            symbol_count: 0,
+            exclusion_count: 0,
+            invalidation_count: 0,
+            fresh: None,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let mut beta_request = knowledge_search_request(
+        BETA,
+        &format!("beta_entry alpha-only-marker {CANARY}"),
+        vec![RetrievalKind::FullText],
+    );
+    beta_request.scope.task_id = Some("beta-task".to_string());
+    let beta_response = orch.search_project_knowledge(&beta_request, &[])?;
+    let beta_draft = derive_retrieval_telemetry_draft(&beta_request, &beta_response)?;
+    let beta_retrieval_record = orch.record_retrieval_telemetry(&beta_draft, &clock, &redactor)?;
+    let beta_summary = orch.knowledge_telemetry_summary(BETA)?;
+    let beta_listing =
+        serde_json::to_string(&orch.list_knowledge_retrieval_telemetry(BETA, 0, 16)?)?;
+    let beta_summary_json = serde_json::to_string(&beta_summary)?;
+    let beta_serialized = serde_json::to_string(&beta_response)?;
+    let cross_project_ok = !beta_response.hits.is_empty()
+        && beta_response.hits.iter().all(|hit| hit.project_id == BETA)
+        && !beta_serialized.contains(CANARY)
+        && !beta_serialized.contains("alpha-only-marker")
+        && beta_index_record.project_id == BETA
+        && beta_retrieval_record.task_id.as_deref() == Some("beta-task")
+        && beta_retrieval_record.returned_count as usize == beta_response.hits.len()
+        && !beta_listing.contains("project-alpha")
+        && !beta_listing.contains("telemetry-task")
+        && !beta_summary_json.contains("project-alpha")
+        && !beta_summary_json.contains("telemetry-task")
+        && beta_summary.index_observation_count == 1
+        && beta_summary.retrieval_observation_count == 1
+        && beta_summary.index_entry_count_total == beta_entry_count
+        && beta_summary.retrieval_returned_count_total == beta_response.hits.len() as u32;
+
+    // Deterministic fuzz probes: identical inputs derive identical drafts,
+    // unknown-language parsing stays conservative and canary-shaped task
+    // tokens are refused before any row is written.
+    let repeat_a = derive_retrieval_telemetry_draft(&disabled_request, &disabled_response)?;
+    let repeat_b = derive_retrieval_telemetry_draft(&disabled_request, &disabled_response)?;
+    let deterministic_derivation =
+        repeat_a == repeat_b && validate_retrieval_telemetry_draft(&repeat_a).is_ok();
+    let unknown_source = r#"{"project_id":"project-alpha","branch":"main","worktree":"main","revision":"rev-unknown","files":[{"path":"notes/unknown.xyz","language":"unknown","content":"plain notes without symbols\n","revision":"r1"}],"pending_edits":[],"explicit_exclusions":[]}"#;
+    let unknown_snapshot = parse_project_snapshot(unknown_source)?;
+    let unknown_build = build_project_index(&unknown_snapshot)?;
+    let unknown_conservative = unknown_build.entries.len() == 1
+        && unknown_build.entries[0].symbol_name.is_none()
+        && unknown_build.entries[0].imports.is_empty();
+    let canary_task_refused = error_label(orch.record_index_telemetry(
+        &IndexTelemetryDraft {
+            project_id: ALPHA.to_string(),
+            task_id: Some(CANARY.to_string()),
+            branch: "main".to_string(),
+            worktree: "main".to_string(),
+            action: IndexTelemetryAction::Index,
+            entry_count: 1,
+            file_count: 1,
+            symbol_count: 0,
+            exclusion_count: 0,
+            invalidation_count: 0,
+            fresh: None,
+        },
+        &clock,
+        &redactor,
+    )) == "knowledge_redaction";
+    let fuzz_ok = deterministic_derivation && unknown_conservative && canary_task_refused;
+
+    // Semantic-backend status probe and project deletion including telemetry.
+    let status = orch.semantic_backend_status()?;
+    let pure_status = synapbench_knowledge::semantic_backend_status();
+    let semantic_status_ok = status == pure_status
+        && !status.default_enabled
+        && !status.requires_embedding_service
+        && !status.allows_model_download
+        && !status.vector_service_required
+        && status.scorer_mode == "fixture_only"
+        && status.external_requests_issued == 0;
+    let deletion_refused =
+        error_label(orch.delete_project_knowledge(BETA, "owner", false, &clock, &redactor))
+            == "knowledge_delete_authorization_required";
+    let deleted = orch.delete_project_knowledge(BETA, "owner", true, &clock, &redactor)?;
+    let repeated = orch.delete_project_knowledge(BETA, "owner", true, &clock, &redactor)?;
+    let project_deletion_ok = deletion_refused
+        && deleted.deleted_records == 0
+        && deleted.deleted_index_entries > 0
+        && deleted.deleted_index_telemetry == 1
+        && deleted.deleted_retrieval_telemetry == 1
+        && repeated.deleted_index_telemetry == 0
+        && repeated.deleted_retrieval_telemetry == 0
+        && orch.list_knowledge_index_telemetry(BETA, 0, 16)?.is_empty()
+        && orch
+            .list_knowledge_retrieval_telemetry(BETA, 0, 16)?
+            .is_empty()
+        && orch
+            .knowledge_telemetry_summary(ALPHA)?
+            .index_observation_count
+            == 1;
+
+    let task_after = orch.database().get_task(ALPHA, "telemetry-task")?;
+    let read_only_ok = task_before == task_after;
+    let canary_absent = !db_bytes_contain(&db_path, CANARY);
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert(
+        "knowledge_contract_version".into(),
+        json!(KNOWLEDGE_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    out.insert("index_entry_count".into(), json!(index.entry_count));
+    out.insert(
+        "pre_prune_index_observations".into(),
+        json!(pre_summary.index_observation_count),
+    );
+    out.insert(
+        "pre_prune_retrieval_observations".into(),
+        json!(pre_summary.retrieval_observation_count),
+    );
+    out.insert(
+        "removed_index_telemetry".into(),
+        json!(pruned.removed_index_telemetry),
+    );
+    out.insert(
+        "removed_retrieval_telemetry".into(),
+        json!(pruned.removed_retrieval_telemetry),
+    );
+    out.insert(
+        "post_prune_index_observations".into(),
+        json!(post_summary.index_observation_count),
+    );
+    out.insert(
+        "deleted_index_telemetry".into(),
+        json!(deleted.deleted_index_telemetry),
+    );
+    out.insert(
+        "deleted_retrieval_telemetry".into(),
+        json!(deleted.deleted_retrieval_telemetry),
+    );
+    for (key, value) in [
+        ("recording_ok", recording_ok),
+        ("listing_ok", listing_ok),
+        ("summary_ok", summary_ok),
+        ("prune_ok", prune_ok),
+        ("project_deletion_ok", project_deletion_ok),
+        ("semantic_status_ok", semantic_status_ok),
+        ("cross_project_ok", cross_project_ok),
+        ("fuzz_ok", fuzz_ok),
         ("read_only_ok", read_only_ok),
         ("canary_absent", canary_absent),
     ] {

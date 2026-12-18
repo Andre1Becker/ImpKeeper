@@ -133,6 +133,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0024_knowledge_retention_boundary",
         sql: include_str!("../../../migrations/0024_knowledge_retention_boundary.sql"),
     },
+    Migration {
+        version: 25,
+        name: "0025_knowledge_telemetry",
+        sql: include_str!("../../../migrations/0025_knowledge_telemetry.sql"),
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

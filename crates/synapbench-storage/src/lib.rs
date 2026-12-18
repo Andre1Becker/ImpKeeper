@@ -17,6 +17,7 @@ pub mod handover;
 pub mod health;
 pub mod knowledge;
 pub mod knowledge_boundary;
+pub mod knowledge_telemetry;
 pub mod loop_detection;
 pub mod migrations;
 pub mod orchestrator;
@@ -104,6 +105,7 @@ pub use knowledge_boundary::{
     BoundarySettingsRecord, ExportAuditRow, ProjectDeletionOutcome, ProjectExportOutcome,
     RetentionPolicyDraft, RetentionPolicyRecord, RetentionPurgeOutcome,
 };
+pub use knowledge_telemetry::{TelemetryPruneDraft, TelemetryPruneOutcome};
 pub use loop_detection::{
     LOOP_ESCALATION_STOPS, LOOP_STOP_REASON, LoopEvidence, LoopStop, LoopTrigger,
     MAX_LOOP_EVIDENCE, MAX_STEP_OUTCOMES_PER_ATTEMPT, StepKind, StepOutcome, StepOutcomeInput,

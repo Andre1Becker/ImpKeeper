@@ -1174,7 +1174,7 @@ fn schema_eleven_fails_closed_then_upgrades_without_backfill() {
     );
 
     let applied = legacy.migrate(&clock).expect("migrate");
-    assert_eq!(applied.len(), 13);
+    assert_eq!(applied.len(), 14);
     assert_eq!(applied[0].name, "0012_emergency_stop");
     assert_eq!(applied[1].name, "0013_session_handover");
     assert_eq!(applied[2].name, "0014_eta");
@@ -1188,7 +1188,8 @@ fn schema_eleven_fails_closed_then_upgrades_without_backfill() {
     assert_eq!(applied[10].name, "0022_knowledge_branch_scopes");
     assert_eq!(applied[11].name, "0023_knowledge_memory_lifecycle");
     assert_eq!(applied[12].name, "0024_knowledge_retention_boundary");
-    assert_eq!(legacy.schema_version().expect("schema"), 24);
+    assert_eq!(applied[13].name, "0025_knowledge_telemetry");
+    assert_eq!(legacy.schema_version().expect("schema"), 25);
     let state = legacy.emergency_stop_state().expect("state");
     assert!(!state.active);
     assert_eq!((state.version, state.stop_epoch), (0, 0));

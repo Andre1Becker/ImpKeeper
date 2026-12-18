@@ -63,9 +63,13 @@ pub use synapbench_core::{
 };
 pub use synapbench_knowledge::{
     AggregateCounts, ExportDecision, FixtureSemanticScorer, IndexBuild, IndexEntry, IndexEntryKind,
-    InvalidationRecord, KnowledgeError, KnowledgeFlag, KnowledgeFlagRecord, KnowledgeLayer,
-    KnowledgeOrigin, KnowledgeRecord, KnowledgeSource, ProjectSnapshot, RetentionPolicy,
-    SearchRequest, SearchResponse, SearchScope, SemanticScorer, analytics_sharing_enabled,
+    IndexTelemetryAction, IndexTelemetryDraft, IndexTelemetryRecord, InvalidationRecord,
+    KnowledgeError, KnowledgeFlag, KnowledgeFlagRecord, KnowledgeLayer, KnowledgeOrigin,
+    KnowledgeRecord, KnowledgeSource, KnowledgeTelemetryCount, KnowledgeTelemetrySummary,
+    ProjectSnapshot, RetentionPolicy, RetrievalSemanticState, RetrievalTelemetryDraft,
+    RetrievalTelemetryRecord, SearchRequest, SearchResponse, SearchScope, SemanticBackendStatus,
+    SemanticScorer, analytics_sharing_enabled, derive_retrieval_telemetry_draft,
+    semantic_backend_status, summarize_knowledge_telemetry,
 };
 pub use synapbench_storage::{
     ActiveHealthConfig, ActiveHealthConfigDraft, ActiveHealthProbe, AttemptMode, BreakerState,
@@ -103,7 +107,7 @@ pub use synapbench_storage::{
     PreferenceCaptureOutcome, PreferenceRow, ProjectDeletionOutcome, ProjectExportOutcome,
     PromotionOutcome, PromotionRequestRow, PruneOutcome, QuarantinedRecord, RebuildOutcome,
     RetentionPolicyDraft, RetentionPolicyRecord, RetentionPurgeOutcome, ReviewOutcome,
-    ReviewRequestRow,
+    ReviewRequestRow, TelemetryPruneDraft, TelemetryPruneOutcome,
 };
 pub use synapbench_storage::{
     ArtifactAvailability, ArtifactComparison, ArtifactDiagnostics, ArtifactField, ArtifactRange,

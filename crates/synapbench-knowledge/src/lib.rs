@@ -12,6 +12,7 @@ pub mod boundary;
 pub mod index;
 pub mod model;
 pub mod retrieval;
+pub mod telemetry;
 
 pub use boundary::{
     AggregateCounts, ExportDecision, MAX_AGGREGATE_GROUP_SIZE, MAX_AGGREGATE_PROJECTS,
@@ -47,6 +48,16 @@ pub use retrieval::{
     SEARCH_LABEL, SEARCH_SEMANTIC_LABEL, SearchRequest, SearchResponse, SearchScope,
     SemanticScorer, SkippedMode, SymbolImpact, SymbolRef, estimate_tokens, search_knowledge,
     search_knowledge_with_scorer, symbol_impact,
+};
+pub use telemetry::{
+    INDEX_TELEMETRY_ACTION_ORDER, IndexTelemetryAction, IndexTelemetryDraft, IndexTelemetryRecord,
+    KnowledgeTelemetryCount, KnowledgeTelemetrySummary, MAX_KNOWLEDGE_TELEMETRY_LIST,
+    MAX_TELEMETRY_COUNT, MAX_TELEMETRY_REF_CHARS, RETRIEVAL_SEMANTIC_STATE_ORDER,
+    RetrievalSemanticState, RetrievalTelemetryDraft, RetrievalTelemetryRecord,
+    SEMANTIC_SCORER_MODE_FIXTURE_ONLY, SEMANTIC_UNAVAILABLE_LABEL, SemanticBackendStatus,
+    derive_retrieval_telemetry_draft, normalized_retrieval_kinds, semantic_backend_status,
+    summarize_knowledge_telemetry, validate_index_telemetry_draft,
+    validate_retrieval_telemetry_draft,
 };
 
 /// Fixed rule-violation labels exported across the knowledge boundary.

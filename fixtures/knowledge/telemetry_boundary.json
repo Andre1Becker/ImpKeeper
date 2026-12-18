@@ -1,0 +1,28 @@
+{
+  "project_id": "project-alpha",
+  "branch": "main",
+  "worktree": "main",
+  "revision": "rev-telemetry-1",
+  "files": [
+    {
+      "path": "docs/telemetry.md",
+      "language": "markdown",
+      "content": "# Telemetry\n\nExpose index and retrieval metadata; never store query text or content.\n",
+      "revision": "r1"
+    },
+    {
+      "path": "src/telemetry.rs",
+      "language": "rust",
+      "content": "pub fn telemetry_probe() -> u32 {\n    25\n}\n",
+      "revision": "r1"
+    },
+    {
+      "path": "secrets/key.pem",
+      "language": "plaintext",
+      "content": "excluded secret material",
+      "revision": "r1"
+    }
+  ],
+  "pending_edits": [],
+  "explicit_exclusions": []
+}

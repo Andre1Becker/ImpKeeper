@@ -1,10 +1,11 @@
-//! WP08 slice 4: project-scoped knowledge records with memory kinds, durable
-//! preference capture, approval-bound global promotion, sensitive-entry and
-//! quarantine review, scope-keyed derived project index storage and opt-out
+//! WP08 slices 4–5: project-scoped knowledge records with memory kinds,
+//! durable preference capture, approval-bound global promotion, sensitive-entry
+//! and quarantine review, scope-keyed derived project index storage and opt-out
 //! enforcement on index, rebuild and search (boundary, retention and export
-//! calls live in `knowledge_boundary`).
+//! calls live in `knowledge_boundary`; index/retrieval telemetry lives in
+//! `knowledge_telemetry`).
 //!
-//! Every API is an explicit trusted-host call, is schema-24 gated (failing
+//! Every API is an explicit trusted-host call, is schema-25 gated (failing
 //! closed with `knowledge_schema` on older, partial or drifted schemas) and
 //! never calls a provider, model, embedding, vector or network. Search is
 //! read-only; derived index entries are always rebuilt from authoritative
@@ -31,7 +32,7 @@ use crate::orchestrator::table_exists;
 use crate::quota::validate_token;
 
 pub const KNOWLEDGE_SCHEMA_REASON: &str = "knowledge_schema";
-pub const KNOWLEDGE_TABLES: [&str; 11] = [
+pub const KNOWLEDGE_TABLES: [&str; 13] = [
     "knowledge_records",
     "project_index_entries",
     "project_index_state",
@@ -43,6 +44,8 @@ pub const KNOWLEDGE_TABLES: [&str; 11] = [
     "knowledge_retention_policies",
     "knowledge_boundary_settings",
     "knowledge_export_audit",
+    "knowledge_index_telemetry",
+    "knowledge_retrieval_telemetry",
 ];
 const KNOWLEDGE_RECORD_COLUMNS: [&str; 18] = [
     "project_id",
@@ -163,6 +166,44 @@ const EXPORT_AUDIT_COLUMNS: [&str; 7] = [
     "excluded_count",
     "exported_at",
 ];
+const INDEX_TELEMETRY_COLUMNS: [&str; 13] = [
+    "project_id",
+    "seq",
+    "task_id",
+    "branch",
+    "worktree",
+    "action",
+    "entry_count",
+    "file_count",
+    "symbol_count",
+    "exclusion_count",
+    "invalidation_count",
+    "fresh",
+    "created_at",
+];
+const RETRIEVAL_TELEMETRY_COLUMNS: [&str; 21] = [
+    "project_id",
+    "seq",
+    "task_id",
+    "query_length",
+    "kinds",
+    "returned_count",
+    "estimated_tokens",
+    "token_budget",
+    "max_results",
+    "skipped_quarantined_count",
+    "skipped_global_count",
+    "skipped_expired_count",
+    "skipped_sensitive_count",
+    "skipped_restricted_count",
+    "deduplicated_count",
+    "budget_exhausted",
+    "result_limit_reached",
+    "authorized_sensitive",
+    "semantic_state",
+    "external_requests_issued",
+    "created_at",
+];
 pub const MAX_KNOWLEDGE_LIST: u32 = 64;
 pub const MAX_INDEX_SCOPES: usize = 64;
 const MAX_KNOWLEDGE_ACTOR_CHARS: usize = 128;
@@ -195,7 +236,7 @@ pub(crate) fn has_knowledge_schema(conn: &Connection) -> Result<bool, StorageErr
     } else {
         0
     };
-    if version < 24 {
+    if version < 25 {
         return if present == 0 {
             Ok(false)
         } else {
@@ -208,7 +249,7 @@ pub(crate) fn has_knowledge_schema(conn: &Connection) -> Result<bool, StorageErr
     if present != KNOWLEDGE_TABLES.len() {
         return Err(StorageError::Knowledge(KNOWLEDGE_SCHEMA_REASON));
     }
-    let expected: [(&str, &[&str]); 11] = [
+    let expected: [(&str, &[&str]); 13] = [
         (KNOWLEDGE_TABLES[0], &KNOWLEDGE_RECORD_COLUMNS),
         (KNOWLEDGE_TABLES[1], &INDEX_ENTRY_COLUMNS),
         (KNOWLEDGE_TABLES[2], &INDEX_STATE_COLUMNS),
@@ -220,6 +261,8 @@ pub(crate) fn has_knowledge_schema(conn: &Connection) -> Result<bool, StorageErr
         (KNOWLEDGE_TABLES[8], &RETENTION_POLICY_COLUMNS),
         (KNOWLEDGE_TABLES[9], &BOUNDARY_SETTINGS_COLUMNS),
         (KNOWLEDGE_TABLES[10], &EXPORT_AUDIT_COLUMNS),
+        (KNOWLEDGE_TABLES[11], &INDEX_TELEMETRY_COLUMNS),
+        (KNOWLEDGE_TABLES[12], &RETRIEVAL_TELEMETRY_COLUMNS),
     ];
     for (table, columns) in expected {
         if table_columns(conn, table)? != columns {

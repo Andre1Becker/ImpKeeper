@@ -1,9 +1,9 @@
-//! WP08 slice 4: per-project retention policies and purge, authorization-gated
-//! project knowledge deletion, redacted project export with append-only export
-//! audit, boundary settings with opt-out enforcement and the aggregate-only
-//! cross-project boundary export.
+//! WP08 slices 4–5: per-project retention policies and purge, authorization-gated
+//! project knowledge deletion (including the project's telemetry observations),
+//! redacted project export with append-only export audit, boundary settings with
+//! opt-out enforcement and the aggregate-only cross-project boundary export.
 //!
-//! Every call is an explicit trusted-host call, is schema-24 gated (failing
+//! Every call is an explicit trusted-host call, is schema-25 gated (failing
 //! closed with `knowledge_schema` on older, partial or drifted schemas) and
 //! never calls a provider, model, worker, embedding, vector or network. All
 //! multi-statement work runs in one immediate transaction.
@@ -94,6 +94,8 @@ pub struct ProjectDeletionOutcome {
     pub deleted_review_requests: usize,
     pub deleted_retention_policy: usize,
     pub deleted_boundary_settings: usize,
+    pub deleted_index_telemetry: usize,
+    pub deleted_retrieval_telemetry: usize,
     pub deletion_log_entries: usize,
     pub deleted_at: i64,
 }
@@ -576,6 +578,14 @@ impl Database {
             "DELETE FROM knowledge_boundary_settings WHERE project_id = ?1",
             params![project_id],
         )?;
+        let deleted_index_telemetry = tx.execute(
+            "DELETE FROM knowledge_index_telemetry WHERE project_id = ?1",
+            params![project_id],
+        )?;
+        let deleted_retrieval_telemetry = tx.execute(
+            "DELETE FROM knowledge_retrieval_telemetry WHERE project_id = ?1",
+            params![project_id],
+        )?;
         tx.commit()?;
         Ok(ProjectDeletionOutcome {
             project_id: project_id.to_string(),
@@ -588,6 +598,8 @@ impl Database {
             deleted_review_requests,
             deleted_retention_policy,
             deleted_boundary_settings,
+            deleted_index_telemetry,
+            deleted_retrieval_telemetry,
             deletion_log_entries: records.len(),
             deleted_at: now,
         })

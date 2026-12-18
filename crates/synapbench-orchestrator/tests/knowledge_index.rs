@@ -28,6 +28,8 @@ const MEMORY_LIFECYCLE_SOURCE: &str =
     include_str!("../../../fixtures/knowledge/memory_lifecycle.json");
 const RETENTION_BOUNDARY_SOURCE: &str =
     include_str!("../../../fixtures/knowledge/retention_boundary.json");
+const TELEMETRY_BOUNDARY_SOURCE: &str =
+    include_str!("../../../fixtures/knowledge/telemetry_boundary.json");
 
 fn alpha() -> ProjectSnapshot {
     parse_project_snapshot(ALPHA_SOURCE).expect("alpha fixture")
@@ -250,12 +252,13 @@ fn knowledge_schema_gate_fails_closed_on_schema_20_and_upgrade_preserves_rows() 
     );
 
     let applied = orch.database_mut().migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 4);
+    assert_eq!(applied.len(), 5);
     assert_eq!(applied[0].name, "0021_project_knowledge");
     assert_eq!(applied[1].name, "0022_knowledge_branch_scopes");
     assert_eq!(applied[2].name, "0023_knowledge_memory_lifecycle");
     assert_eq!(applied[3].name, "0024_knowledge_retention_boundary");
-    assert_eq!(orch.database().schema_version().unwrap(), 24);
+    assert_eq!(applied[4].name, "0025_knowledge_telemetry");
+    assert_eq!(orch.database().schema_version().unwrap(), 25);
     assert!(orch.database().has_knowledge_schema().unwrap());
     let task = orch
         .database()
@@ -1004,15 +1007,16 @@ fn knowledge_fixtures_on_disk_match_embedded_sources() {
         ("project_alpha_worktree.json", ALPHA_WORKTREE_SOURCE),
         ("memory_lifecycle.json", MEMORY_LIFECYCLE_SOURCE),
         ("retention_boundary.json", RETENTION_BOUNDARY_SOURCE),
+        ("telemetry_boundary.json", TELEMETRY_BOUNDARY_SOURCE),
     ] {
         let on_disk = std::fs::read_to_string(directory.join(name))
             .unwrap_or_else(|_| panic!("fixture {name} exists"));
         assert_eq!(on_disk, source, "fixture {name} drifted");
     }
-    assert_eq!(synapbench_core::DB_SCHEMA_VERSION, 24);
-    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 28);
-    assert_eq!(synapbench_core::KNOWLEDGE_CONTRACT_VERSION, 4);
-    assert_eq!(MIGRATIONS.len(), 24);
+    assert_eq!(synapbench_core::DB_SCHEMA_VERSION, 25);
+    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 29);
+    assert_eq!(synapbench_core::KNOWLEDGE_CONTRACT_VERSION, 5);
+    assert_eq!(MIGRATIONS.len(), 25);
     assert_eq!(MIGRATIONS[20].name, "0021_project_knowledge");
     assert_eq!(MIGRATIONS[20].version, 21);
     assert_eq!(MIGRATIONS[21].name, "0022_knowledge_branch_scopes");
@@ -1021,6 +1025,8 @@ fn knowledge_fixtures_on_disk_match_embedded_sources() {
     assert_eq!(MIGRATIONS[22].version, 23);
     assert_eq!(MIGRATIONS[23].name, "0024_knowledge_retention_boundary");
     assert_eq!(MIGRATIONS[23].version, 24);
+    assert_eq!(MIGRATIONS[24].name, "0025_knowledge_telemetry");
+    assert_eq!(MIGRATIONS[24].version, 25);
     assert!(ALPHA_SOURCE.contains(CANARY));
     for source in [
         ALPHA_SOURCE,
@@ -1385,11 +1391,12 @@ fn knowledge_schema_21_fails_closed_and_upgrade_preserves_scope_rows() {
         KNOWLEDGE_SCHEMA_REASON
     );
     let applied = orch.database_mut().migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 3);
+    assert_eq!(applied.len(), 4);
     assert_eq!(applied[0].name, "0022_knowledge_branch_scopes");
     assert_eq!(applied[1].name, "0023_knowledge_memory_lifecycle");
     assert_eq!(applied[2].name, "0024_knowledge_retention_boundary");
-    assert_eq!(orch.database().schema_version().unwrap(), 24);
+    assert_eq!(applied[3].name, "0025_knowledge_telemetry");
+    assert_eq!(orch.database().schema_version().unwrap(), 25);
     assert!(orch.database().has_knowledge_schema().unwrap());
     let preserved = orch.get_knowledge_record(PROJECT, "legacy-rule").unwrap();
     assert_eq!(preserved.content, "legacy rule content");
