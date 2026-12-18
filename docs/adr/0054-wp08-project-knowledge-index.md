@@ -1,6 +1,6 @@
 # ADR 0054 — Project knowledge records, project-scoped index and scope-first retrieval
 
-- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP08 brief](../packages/WP08-knowledge-memory.md); remote CI and owner acceptance pending
+- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP08 brief](../packages/WP08-knowledge-memory.md); passing remote CI run [50319364685](https://github.com/Andre1Becker/SynapBench/actions/runs/50319364685) on `425c1d9`; owner accepted 2026-12-18 under the standing owner approval
 - Decision scope: WP08 scope item 1, orchestrator contract 25, project-knowledge contract 1, SQLite schema 21 via migration `0021_project_knowledge.sql`; no new event type
 - Related: [project knowledge contracts](../contracts/project-knowledge-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [WP08 brief](../packages/WP08-knowledge-memory.md), [Round 6 decisions](../round-6-decisions.md), [Round 7 decisions](../round-7-decisions.md), [Round 8 decisions](../round-8-decisions.md)
 
