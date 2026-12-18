@@ -379,6 +379,62 @@ test('command palette, search shortcut and shortcut remapping work with Esc conf
   expect(await page.getByTestId('pending-approval').textContent()).toBe(pendingBefore);
 });
 
+test('replays recorded events from signed cursors and fails closed visibly', async ({ page }) => {
+  await page.getByTestId('scenario-coding').click();
+  await page.getByTestId('replay-probe-saved').click();
+  await expect(page.getByTestId('replay-success')).toContainText('3 events');
+  await expect(page.getByTestId('replay-seq-list')).toHaveText('6, 7, 8');
+  await expect(page.getByTestId('replay-success')).toContainText('No gaps or duplicates');
+  await expect(page.getByTestId('resync-banner')).toHaveCount(0);
+
+  const pendingBefore = await page.getByTestId('pending-approval').textContent();
+  const cases = [
+    ['tampered', 'interface_cursor_tampered'],
+    ['cross-project', 'interface_cursor_cross_project'],
+    ['cross-task', 'interface_cursor_cross_task'],
+    ['malformed', 'interface_cursor_malformed'],
+    ['future', 'interface_cursor_future'],
+    ['resync', 'interface_resync_required'],
+  ] as const;
+  for (const [probe, reason] of cases) {
+    await page.getByTestId(`replay-probe-${probe}`).click();
+    await expect(page.getByTestId('replay-resync')).toHaveAttribute('data-resync-reason', reason);
+    await expect(page.getByTestId('resync-banner')).toBeVisible();
+    await expect(page.getByTestId('resync-banner')).toHaveAttribute('data-resync-reason', reason);
+    await expect(page.getByTestId('replay-success')).toHaveCount(0);
+  }
+  expect(await page.evaluate(() => document.body.innerText)).not.toContain(HIDDEN_MARKER);
+  expect(await page.content()).not.toContain(HIDDEN_MARKER);
+
+  await page.getByTestId('layout-preset-focus').click();
+  await expect(page.getByTestId('resync-banner')).toHaveAttribute(
+    'data-resync-reason',
+    'interface_resync_required',
+  );
+  await expect(page.getByTestId('replay-resync')).toBeVisible();
+  expect(await page.getByTestId('pending-approval').textContent()).toBe(pendingBefore);
+  const stored = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem('synapbench.shell.layout.v1') ?? '{}'),
+  );
+  expect(JSON.stringify(stored)).not.toContain('resync');
+  expect(stored.replayState).toBeUndefined();
+
+  const axe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(axe.violations).toEqual([]);
+
+  await page.getByTestId('replay-probe-from-start').click();
+  await expect(page.getByTestId('replay-success')).toContainText('No gaps or duplicates');
+  await expect(page.getByTestId('replay-seq-list')).toHaveText('5, 6, 7, 8');
+  await expect(page.getByTestId('resync-banner')).toHaveCount(0);
+
+  await page.getByTestId('replay-probe-tampered').click();
+  await expect(page.getByTestId('resync-banner')).toBeVisible();
+  await page.getByTestId('scenario-question').click();
+  await expect(page.getByTestId('resync-banner')).toHaveCount(0);
+});
+
 test('automated accessibility checks pass across every palette and appearance', async ({
   page,
 }) => {

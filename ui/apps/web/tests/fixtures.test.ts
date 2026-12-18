@@ -74,4 +74,72 @@ describe('shared fixture validation', () => {
       label: FIXTURE_INVALID,
     });
   });
+
+  it('validates the replay cursor key, retention probe and ordered task streams', () => {
+    const missingKey = structuredClone(fixture) as unknown as Record<string, unknown>;
+    delete missingKey.replayCursorKey;
+    expect(validateShellFixture(missingKey)).toEqual({ ok: false, label: FIXTURE_INVALID });
+    const emptyKey = structuredClone(fixture);
+    emptyKey.replayCursorKey = '';
+    expect(validateShellFixture(emptyKey)).toEqual({ ok: false, label: FIXTURE_INVALID });
+
+    const badProbeFloor = structuredClone(fixture);
+    badProbeFloor.retentionProbe.retentionFloor = 1;
+    expect(validateShellFixture(badProbeFloor)).toEqual({ ok: false, label: FIXTURE_INVALID });
+    const missingProbe = structuredClone(fixture) as unknown as Record<string, unknown>;
+    delete missingProbe.retentionProbe;
+    expect(validateShellFixture(missingProbe)).toEqual({ ok: false, label: FIXTURE_INVALID });
+    const probeBelowFloor = structuredClone(fixture);
+    probeBelowFloor.retentionProbe.events[0]!.seq = 15;
+    probeBelowFloor.retentionProbe.retentionFloor = 16;
+    expect(validateShellFixture(probeBelowFloor)).toEqual({
+      ok: false,
+      label: FIXTURE_EVENT_INVALID,
+    });
+    const duplicateProbeSeq = structuredClone(fixture);
+    duplicateProbeSeq.retentionProbe.events[1]!.seq = 16;
+    expect(validateShellFixture(duplicateProbeSeq)).toEqual({
+      ok: false,
+      label: FIXTURE_EVENT_INVALID,
+    });
+
+    const duplicateTaskSeq = structuredClone(fixture);
+    duplicateTaskSeq.scenarios[0]!.tasks[0]!.events[1]!.seq = 1;
+    expect(validateShellFixture(duplicateTaskSeq)).toEqual({
+      ok: false,
+      label: FIXTURE_EVENT_INVALID,
+    });
+    const unorderedTaskSeq = structuredClone(fixture);
+    unorderedTaskSeq.scenarios[0]!.tasks[0]!.events = [
+      unorderedTaskSeq.scenarios[0]!.tasks[0]!.events[1]!,
+      unorderedTaskSeq.scenarios[0]!.tasks[0]!.events[0]!,
+    ];
+    expect(validateShellFixture(unorderedTaskSeq)).toEqual({
+      ok: false,
+      label: FIXTURE_EVENT_INVALID,
+    });
+    const badTaskFloor = structuredClone(fixture);
+    badTaskFloor.scenarios[0]!.tasks[0]!.retentionFloor = 0;
+    expect(validateShellFixture(badTaskFloor)).toEqual({ ok: false, label: FIXTURE_INVALID });
+    const floorAboveEvents = structuredClone(fixture);
+    floorAboveEvents.scenarios[0]!.tasks[0]!.retentionFloor = 5;
+    expect(validateShellFixture(floorAboveEvents)).toEqual({
+      ok: false,
+      label: FIXTURE_EVENT_INVALID,
+    });
+    const emptyProbeEvents = structuredClone(fixture);
+    emptyProbeEvents.retentionProbe.events = [];
+    expect(validateShellFixture(emptyProbeEvents)).toEqual({
+      ok: false,
+      label: FIXTURE_INVALID,
+    });
+    const validTaskFloor = structuredClone(fixture);
+    validTaskFloor.scenarios[0]!.tasks[0]!.retentionFloor = 1;
+    const parsed = validateShellFixture(validTaskFloor);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.scenarios[0]!.tasks[0]!.retentionFloor).toBe(1);
+      expect(parsed.value.scenarios[0]!.tasks[0]!.events.length).toBeGreaterThan(0);
+    }
+  });
 });

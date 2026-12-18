@@ -7,7 +7,7 @@
  * fails the contract test.
  */
 
-export const UI_CONTRACT_VERSION = 1;
+export const UI_CONTRACT_VERSION = 2;
 export const EVENT_SCHEMA_VERSION = 1;
 export const API_SCHEMA_VERSION = 1;
 export const CURSOR_VERSION = 1;
@@ -83,6 +83,13 @@ export const EVENT_SCHEMA_UNSUPPORTED = 'interface_event_schema_version';
 export const EVENT_TYPE_UNKNOWN = 'interface_unknown_event_type';
 export const CURSOR_MALFORMED = 'interface_cursor_malformed';
 export const CURSOR_UNSUPPORTED_VERSION = 'interface_cursor_unsupported_version';
+export const CURSOR_TAMPERED = 'interface_cursor_tampered';
+export const CURSOR_CROSS_PROJECT = 'interface_cursor_cross_project';
+export const CURSOR_CROSS_TASK = 'interface_cursor_cross_task';
+export const CURSOR_FUTURE = 'interface_cursor_future';
+export const CURSOR_KEY_INVALID = 'interface_cursor_key';
+export const RESYNC_REQUIRED = 'interface_resync_required';
+export const REPLAY_STREAM_INVALID = 'interface_replay_stream';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -142,9 +149,8 @@ export interface ParsedCursorShape {
 
 /**
  * Structural cursor check for the `v1.<hex payload>.<hex signature>` string
- * format. HMAC signature verification and resync handling require the
- * fixture replay boundary and are reserved for the replay sub-slice; this
- * parser only rejects malformed and unsupported-version strings.
+ * format. HMAC verification, binding, replay and resync handling live in
+ * `replay.ts`; this parser rejects malformed and unsupported-version strings.
  */
 export function parseCursorShape(cursor: string): ParseResult<ParsedCursorShape> {
   const parts = cursor.split('.');
@@ -156,14 +162,15 @@ export function parseCursorShape(cursor: string): ParseResult<ParsedCursorShape>
     return { ok: false, label: CURSOR_MALFORMED };
   }
   const version = Number.parseInt(prefix.slice(1), 10);
+  if (!Number.isInteger(version) || version < 0 || version > 255) {
+    return { ok: false, label: CURSOR_MALFORMED };
+  }
   if (version !== CURSOR_VERSION) {
     return { ok: false, label: CURSOR_UNSUPPORTED_VERSION };
   }
-  const hex = /^[0-9a-fA-F]+$/;
+  const hex = /^[0-9a-fA-F]*$/;
   if (
-    payloadHex.length === 0 ||
     payloadHex.length % 2 !== 0 ||
-    signatureHex.length === 0 ||
     signatureHex.length % 2 !== 0 ||
     !hex.test(payloadHex) ||
     !hex.test(signatureHex)

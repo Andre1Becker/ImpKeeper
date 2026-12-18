@@ -4,6 +4,7 @@ import { EVENT_SCHEMA_VERSION, SIMULATION_LABEL } from '@synapbench/design-syste
 const PROJECT_ID = 'project-tidepool';
 const BRANCH = 'main';
 const BASE_TIME = 1_768_000_000;
+export const SIMULATION_CURSOR_KEY = 'Local simulation replay cursor fixture key; not a credential';
 
 function event(
   seq: number,
@@ -36,6 +37,15 @@ export const fixture: ShellFixture = {
   projectId: PROJECT_ID,
   projectName: 'Tidepool',
   branch: BRANCH,
+  replayCursorKey: SIMULATION_CURSOR_KEY,
+  retentionProbe: {
+    taskId: 'task-replay-retained',
+    retentionFloor: 16,
+    events: [
+      event(16, 'task-replay-retained', 'task_created', { title: 'Retained replay probe' }, 1),
+      event(17, 'task-replay-retained', 'checkpoint_saved', { step: 'retained probe step' }, 2),
+    ],
+  },
   scenarios: [
     {
       id: 'question',
@@ -47,6 +57,7 @@ export const fixture: ShellFixture = {
           title: 'Read cache lifetime',
           status: 'completed',
           waitReason: null,
+          retentionFloor: null,
           messages: [
             {
               role: 'user',
@@ -89,6 +100,7 @@ export const fixture: ShellFixture = {
           title: 'Shorten cache lifetime',
           status: 'waiting_for_approval',
           waitReason: 'approval',
+          retentionFloor: null,
           messages: [
             {
               role: 'user',
@@ -141,6 +153,7 @@ export const fixture: ShellFixture = {
           title: 'Prepare patch snapshot',
           status: 'completed',
           waitReason: null,
+          retentionFloor: null,
           messages: [
             {
               role: 'user',
@@ -163,6 +176,7 @@ export const fixture: ShellFixture = {
           title: 'Independent verification',
           status: 'blocked',
           waitReason: 'dependency',
+          retentionFloor: null,
           messages: [
             {
               role: 'user',

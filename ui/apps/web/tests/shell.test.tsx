@@ -6,6 +6,7 @@ import {
   StatusPill,
   defaultLayoutState,
   groupActivity,
+  validateShellFixture,
 } from '@synapbench/design-system';
 import { fixture, hiddenReasoningMarker } from '../src/fixtures';
 
@@ -201,5 +202,125 @@ describe('shell structure in jsdom', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByTestId('shell-root').getAttribute('data-layout')).toBe('focus');
     expect(screen.getByTestId('pending-approval').textContent).toContain('Fixture request');
+  });
+});
+
+describe('fixture replay binding', () => {
+  it('replays recorded envelopes from a saved cursor without gaps or duplicates', () => {
+    render(<Shell fixture={fixture} />);
+    fireEvent.click(screen.getByTestId('replay-probe-saved'));
+    expect(screen.getByTestId('replay-success').textContent).toContain('3 events');
+    expect(screen.getByTestId('replay-seq-list').textContent).toBe('2, 3, 4');
+    expect(screen.getByTestId('replay-success').textContent).toContain('No gaps or duplicates');
+    expect(screen.getByTestId('replay-probe-saved').getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByTestId('replay-probe-from-start'));
+    expect(screen.getByTestId('replay-seq-list').textContent).toBe('1, 2, 3, 4');
+  });
+
+  it('turns every invalid cursor into a visible resync state', () => {
+    render(<Shell fixture={fixture} />);
+    const cases: Array<[string, string]> = [
+      ['tampered', 'interface_cursor_tampered'],
+      ['cross-project', 'interface_cursor_cross_project'],
+      ['cross-task', 'interface_cursor_cross_task'],
+      ['malformed', 'interface_cursor_malformed'],
+      ['future', 'interface_cursor_future'],
+      ['resync', 'interface_resync_required'],
+    ];
+    for (const [probe, reason] of cases) {
+      fireEvent.click(screen.getByTestId(`replay-probe-${probe}`));
+      expect(screen.getByTestId('replay-resync').getAttribute('data-resync-reason')).toBe(reason);
+      const banner = screen.getByTestId('resync-banner');
+      expect(banner.getAttribute('data-resync-reason')).toBe(reason);
+      expect(banner.textContent).toContain(reason);
+      expect(screen.queryByTestId('replay-success')).toBeNull();
+    }
+    fireEvent.click(screen.getByTestId('replay-probe-saved'));
+    expect(screen.queryByTestId('resync-banner')).toBeNull();
+    expect(screen.getByTestId('replay-success')).toBeTruthy();
+  });
+
+  it('preserves replay state across layout presets without storing it in layout state', () => {
+    const { container } = render(<Shell fixture={fixture} />);
+    fireEvent.click(screen.getByTestId('scenario-coding'));
+    fireEvent.click(screen.getByTestId('replay-probe-tampered'));
+    const pendingBefore = screen.getByTestId('pending-approval').textContent;
+    for (const preset of ['focus', 'control-center', 'workbench']) {
+      fireEvent.click(screen.getByTestId(`layout-preset-${preset}`));
+      expect(screen.getByTestId('resync-banner').getAttribute('data-resync-reason')).toBe(
+        'interface_cursor_tampered',
+      );
+      expect(screen.getByTestId('replay-resync').getAttribute('data-resync-reason')).toBe(
+        'interface_cursor_tampered',
+      );
+      expect(screen.getByTestId('pending-approval').textContent).toBe(pendingBefore);
+      expect(container.textContent).not.toContain(hiddenReasoningMarker);
+    }
+    const stored = JSON.parse(localStorage.getItem('synapbench.shell.layout.v1') ?? '{}');
+    expect(JSON.stringify(stored)).not.toContain('resync');
+    expect(stored.replayState).toBeUndefined();
+    expect(stored.scenarioId).toBeUndefined();
+
+    fireEvent.click(screen.getByTestId('task-task-coding-ttl'));
+    expect(screen.getByTestId('resync-banner')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('scenario-question'));
+    expect(screen.queryByTestId('resync-banner')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('scenario-goal'));
+    fireEvent.click(screen.getByTestId('replay-probe-tampered'));
+    expect(screen.getByTestId('resync-banner')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('task-task-goal-verify'));
+    expect(screen.queryByTestId('resync-banner')).toBeNull();
+  });
+
+  it('fails the whole scenario activity closed when a recorded task stream resyncs', () => {
+    const floored = structuredClone(fixture);
+    floored.scenarios[1]!.tasks[0]!.retentionFloor = 5;
+    const parsed = validateShellFixture(floored);
+    expect(parsed.ok).toBe(true);
+    const { container } = render(<Shell fixture={parsed.ok ? parsed.value : fixture} />);
+    fireEvent.click(screen.getByTestId('scenario-coding'));
+    const banner = screen.getByTestId('fixture-stream-resync');
+    expect(banner.getAttribute('data-resync-reason')).toBe('interface_resync_required');
+    const card = screen.getByTestId('fixture-stream-resync-card');
+    expect(card.getAttribute('data-resync-reason')).toBe('interface_resync_required');
+    expect(screen.queryByRole('region', { name: 'Grouped activity' })).toBeNull();
+    expect(screen.queryByText(/Activity \(/)).toBeNull();
+    expect(container.textContent).not.toContain(hiddenReasoningMarker);
+    fireEvent.click(screen.getByTestId('replay-probe-from-start'));
+    expect(screen.getByTestId('replay-resync').getAttribute('data-resync-reason')).toBe(
+      'interface_resync_required',
+    );
+    expect(screen.queryByTestId('resync-banner')).toBeNull();
+    fireEvent.click(screen.getByTestId('replay-probe-saved'));
+    expect(screen.getByTestId('replay-seq-list').textContent).toBe('6, 7, 8');
+  });
+
+  it('surfaces a probe-build failure and handles an empty replay page visibly', () => {
+    const brokenProbe = structuredClone(fixture);
+    brokenProbe.retentionProbe.retentionFloor = 1;
+    const broke = render(<Shell fixture={brokenProbe} />);
+    expect(screen.getByTestId('resync-banner').getAttribute('data-resync-reason')).toBe(
+      'interface_replay_stream',
+    );
+    expect(screen.getByTestId('replay-resync').getAttribute('data-resync-reason')).toBe(
+      'interface_replay_stream',
+    );
+    expect(screen.queryByTestId('replay-probe-saved')).toBeNull();
+    broke.unmount();
+
+    const singleEvent = structuredClone(fixture);
+    singleEvent.scenarios[0]!.tasks[0]!.events = singleEvent.scenarios[0]!.tasks[0]!.events.slice(
+      0,
+      1,
+    );
+    const parsed = validateShellFixture(singleEvent);
+    expect(parsed.ok).toBe(true);
+    render(<Shell fixture={parsed.ok ? parsed.value : fixture} />);
+    fireEvent.click(screen.getByTestId('replay-probe-saved'));
+    expect(screen.getByTestId('replay-success').textContent).toContain('0 events');
+    expect(screen.getByTestId('replay-success').textContent).toContain(
+      'Empty page; the supplied cursor was preserved.',
+    );
   });
 });

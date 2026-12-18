@@ -5,6 +5,7 @@ export * from './motion';
 export * from './shortcuts';
 export * from './layout';
 export * from './events';
+export * from './replay';
 export * from './activity';
 export * from './fixtures';
 export { StatusPill, type StatusPillProps } from './components/StatusPill';

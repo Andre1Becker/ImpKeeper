@@ -9,7 +9,16 @@ import {
 } from 'react';
 import { groupActivity } from '../activity';
 import { checkCustomAccent } from '../contrast';
+import type { EventEnvelope } from '../events';
 import type { ShellFixture } from '../fixtures';
+import {
+  buildReplayProbes,
+  replayFixtureTask,
+  resyncReasonLabel,
+  type ReplayProbe,
+  type ReplayProbeId,
+  type ReplayResult,
+} from '../replay';
 import {
   defaultLayoutState,
   LAYOUT_PRESET_LABELS,
@@ -52,6 +61,12 @@ import { StatusPill } from './StatusPill';
 
 export interface ShellProps {
   fixture: ShellFixture;
+}
+
+interface ShellReplayState {
+  probeId: ReplayProbeId;
+  taskId: string;
+  result: ReplayResult;
 }
 
 function readStoredLayout(): LayoutParseResult {
@@ -124,6 +139,7 @@ export function Shell({ fixture }: ShellProps) {
     scenario?.tasks.find((task) => task.id === selectedTaskId) ?? scenario?.tasks[0];
 
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [replayState, setReplayState] = useState<ShellReplayState | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [accentInput, setAccentInput] = useState<string>(
     () => layoutResult.state.customAccent ?? '#78B5FF',
@@ -231,10 +247,62 @@ export function Shell({ fixture }: ShellProps) {
     setShortcutDrafts(layout.shortcuts);
   }, [layout.shortcuts]);
 
-  const groups = useMemo(
-    () => groupActivity(scenario?.tasks.flatMap((task) => task.events) ?? []),
-    [scenario],
-  );
+  const activityStream = useMemo(() => {
+    const events: EventEnvelope[] = [];
+    const failures: string[] = [];
+    for (const task of scenario?.tasks ?? []) {
+      const result = replayFixtureTask({
+        cursorKey: fixture.replayCursorKey,
+        projectId: fixture.projectId,
+        taskId: task.id,
+        events: task.events,
+        retentionFloor: task.retentionFloor,
+        cursor: null,
+      });
+      if (result.kind === 'events') {
+        events.push(...result.page.events);
+      } else {
+        failures.push(result.reason);
+      }
+    }
+    if (failures.length > 0) {
+      return { events: [] as EventEnvelope[], failures: [...new Set(failures)] };
+    }
+    return { events, failures };
+  }, [fixture, scenario]);
+  const groups = useMemo(() => groupActivity(activityStream.events), [activityStream]);
+
+  const replayProbeBuild = useMemo(() => {
+    if (!selectedTask) {
+      return { ok: true as const, value: [] as ReplayProbe[] };
+    }
+    return buildReplayProbes({
+      cursorKey: fixture.replayCursorKey,
+      projectId: fixture.projectId,
+      taskId: selectedTask.id,
+      events: selectedTask.events,
+      retentionFloor: selectedTask.retentionFloor,
+      retentionProbe: fixture.retentionProbe,
+    });
+  }, [fixture, selectedTask]);
+  const replayProbes = replayProbeBuild.ok ? replayProbeBuild.value : [];
+  const replayProbeFailure = replayProbeBuild.ok ? null : replayProbeBuild.label;
+
+  const runReplay = (probe: ReplayProbe) => {
+    const result = replayFixtureTask({
+      cursorKey: fixture.replayCursorKey,
+      projectId: fixture.projectId,
+      taskId: probe.taskId,
+      events: probe.events,
+      retentionFloor: probe.retentionFloor,
+      cursor: probe.cursor,
+    });
+    setReplayState({ probeId: probe.id, taskId: probe.taskId, result });
+  };
+
+  const replayResync =
+    replayState && replayState.result.kind === 'resync' ? replayState.result : null;
+  const visibleResyncReason = replayResync?.reason ?? replayProbeFailure;
 
   const accentCheck = checkCustomAccent(baseTokens, accentInput);
   const minimumSurfaceRatio = accentCheck.ok
@@ -253,6 +321,7 @@ export function Shell({ fixture }: ShellProps) {
     }
     setScenarioId(next.id);
     setSelectedTaskId(next.tasks[0]?.id ?? null);
+    setReplayState(null);
     setSearchQuery('');
   };
 
@@ -486,6 +555,29 @@ export function Shell({ fixture }: ShellProps) {
             Custom accent not applied ({resolution.accentRefusal.join(', ')}).
           </p>
         ) : null}
+        {visibleResyncReason && activityStream.failures.length === 0 ? (
+          <p
+            className="sb-banner sb-banner--resync"
+            role="alert"
+            data-testid="resync-banner"
+            data-resync-reason={visibleResyncReason}
+          >
+            <span className="ph ph-warning-circle" aria-hidden="true" /> Replay stopped: resync
+            required ({visibleResyncReason}) — {resyncReasonLabel(visibleResyncReason)}. No events
+            were skipped.
+          </p>
+        ) : null}
+        {activityStream.failures.length > 0 ? (
+          <p
+            className="sb-banner sb-banner--resync"
+            role="alert"
+            data-testid="fixture-stream-resync"
+            data-resync-reason={activityStream.failures[0]}
+          >
+            Recorded fixture stream requires resync ({activityStream.failures.join(', ')}). Activity
+            is not rendered.
+          </p>
+        ) : null}
       </div>
 
       <div className="sb-main" ref={mainRef}>
@@ -568,7 +660,12 @@ export function Shell({ fixture }: ShellProps) {
                     className="sb-task-btn"
                     data-testid={`task-${task.id}`}
                     aria-current={task.id === selectedTask?.id ? 'true' : undefined}
-                    onClick={() => setSelectedTaskId(task.id)}
+                    onClick={() => {
+                      if (task.id !== selectedTask?.id) {
+                        setSelectedTaskId(task.id);
+                        setReplayState(null);
+                      }
+                    }}
                   >
                     <span className="sb-task-title">{task.title}</span>
                     <StatusPill status={task.status} waitReason={task.waitReason} />
@@ -615,7 +712,12 @@ export function Shell({ fixture }: ShellProps) {
               <StatusPill status="unknown" />
             )}
           </div>
-          <div className="sb-conv-scroll">
+          <div
+            className="sb-conv-scroll"
+            role="region"
+            aria-label="Conversation content"
+            tabIndex={0}
+          >
             <div className="sb-thread" data-testid="thread">
               {(selectedTask?.messages ?? []).map((message, index) => (
                 <article
@@ -630,7 +732,21 @@ export function Shell({ fixture }: ShellProps) {
                 </article>
               ))}
             </div>
-            <ActivityPanel groups={groups} />
+            {activityStream.failures.length > 0 ? (
+              <div
+                className="sb-card sb-card--resync"
+                data-testid="fixture-stream-resync-card"
+                data-resync-reason={activityStream.failures[0]}
+              >
+                <strong>Resync required · {activityStream.failures.join(', ')}</strong>
+                <p>{activityStream.failures.map(resyncReasonLabel).join('; ')}</p>
+                <p className="sb-muted-note">
+                  Activity is not rendered because the recorded fixture stream failed closed.
+                </p>
+              </div>
+            ) : (
+              <ActivityPanel groups={groups} />
+            )}
             <p className="sb-readonly-note" data-testid="readonly-note">
               Fixture conversation only · no model call · the shell renders events and never
               authorizes actions.
@@ -711,6 +827,76 @@ export function Shell({ fixture }: ShellProps) {
               ) : (
                 <p className="sb-empty">No dependencies in this fixture.</p>
               )}
+            </section>
+
+            <section className="sb-inspector-section" aria-label="Replay from cursor">
+              <h3>Replay from cursor</h3>
+              <p className="sb-muted-note" data-testid="replay-note">
+                Local simulation · HMAC-SHA256 signed fixture cursors · read-only
+              </p>
+              <div className="sb-replay-buttons">
+                {replayProbes.map((probe) => (
+                  <button
+                    key={probe.id}
+                    type="button"
+                    className="sb-ghost-btn"
+                    data-testid={`replay-probe-${probe.id}`}
+                    aria-pressed={replayState?.probeId === probe.id}
+                    onClick={() => runReplay(probe)}
+                  >
+                    {probe.label}
+                  </button>
+                ))}
+              </div>
+              <div data-testid="replay-result" aria-live="polite" aria-atomic="true">
+                {replayState ? (
+                  replayState.result.kind === 'events' ? (
+                    <div className="sb-card" data-testid="replay-success">
+                      <strong>Replay ok</strong>
+                      <p>
+                        {replayState.result.page.events.length} events · seq{' '}
+                        <span data-testid="replay-seq-list">
+                          {replayState.result.page.events.map((event) => event.seq).join(', ') ||
+                            'none'}
+                        </span>
+                      </p>
+                      <p className="sb-muted-note">
+                        {replayState.result.page.events.length === 0
+                          ? replayState.result.page.nextCursor
+                            ? 'Empty page; the supplied cursor was preserved.'
+                            : 'No recorded events.'
+                          : `No gaps or duplicates. Next cursor signed for seq ${replayState.result.page.events.at(-1)?.seq}.`}
+                      </p>
+                    </div>
+                  ) : (
+                    <div
+                      className="sb-card sb-card--resync"
+                      data-testid="replay-resync"
+                      data-resync-reason={replayState.result.reason}
+                    >
+                      <strong>Resync required · {replayState.result.reason}</strong>
+                      <p>{resyncReasonLabel(replayState.result.reason)}</p>
+                      <p className="sb-muted-note">
+                        Replay stopped; events were not skipped or partially rendered.
+                      </p>
+                    </div>
+                  )
+                ) : replayProbeFailure ? (
+                  <div
+                    className="sb-card sb-card--resync"
+                    data-testid="replay-resync"
+                    data-resync-reason={replayProbeFailure}
+                  >
+                    <strong>Resync required · {replayProbeFailure}</strong>
+                    <p>{resyncReasonLabel(replayProbeFailure)}</p>
+                    <p className="sb-muted-note">
+                      Recorded replay probes could not be built; no probe was applied.
+                    </p>
+                  </div>
+                ) : (
+                  <p className="sb-empty">Choose a recorded cursor probe.</p>
+                )}
+              </div>
             </section>
 
             <section className="sb-inspector-section" aria-label="Appearance and motion">

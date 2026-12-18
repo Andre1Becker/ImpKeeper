@@ -23,6 +23,7 @@ export interface FixtureTask {
   waitReason: string | null;
   messages: FixtureMessage[];
   events: EventEnvelope[];
+  retentionFloor: number | null;
 }
 
 export interface FixtureApproval {
@@ -54,11 +55,19 @@ export interface FixtureScenario {
   dependencies: FixtureDependency[];
 }
 
+export interface FixtureRetentionProbe {
+  taskId: string;
+  retentionFloor: number;
+  events: EventEnvelope[];
+}
+
 export interface ShellFixture {
   label: typeof SIMULATION_LABEL;
   projectId: string;
   projectName: string;
   branch: string;
+  replayCursorKey: string;
+  retentionProbe: FixtureRetentionProbe;
   scenarios: FixtureScenario[];
 }
 
@@ -79,6 +88,7 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
     !isString(input.projectId) ||
     !isString(input.projectName) ||
     !isString(input.branch) ||
+    !isString(input.replayCursorKey) ||
     !Array.isArray(input.scenarios) ||
     input.scenarios.length === 0
   ) {
@@ -147,6 +157,7 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
         messages.push({ role: rawMessage.role, text: rawMessage.text });
       }
       const events: EventEnvelope[] = [];
+      let previousSeq = -1;
       for (const rawEvent of rawTask.events) {
         const parsed = parseEventEnvelope(rawEvent);
         if (!parsed.ok) {
@@ -155,7 +166,25 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
         if (parsed.value.project_id !== input.projectId || parsed.value.task_id !== rawTask.id) {
           return { ok: false, label: FIXTURE_EVENT_INVALID };
         }
+        if (parsed.value.seq <= previousSeq) {
+          return { ok: false, label: FIXTURE_EVENT_INVALID };
+        }
+        previousSeq = parsed.value.seq;
         events.push(parsed.value);
+      }
+      let retentionFloor: number | null = null;
+      if (rawTask.retentionFloor !== null && rawTask.retentionFloor !== undefined) {
+        if (
+          typeof rawTask.retentionFloor !== 'number' ||
+          !Number.isInteger(rawTask.retentionFloor) ||
+          rawTask.retentionFloor < 1
+        ) {
+          return { ok: false, label: FIXTURE_INVALID };
+        }
+        retentionFloor = rawTask.retentionFloor;
+      }
+      if (retentionFloor !== null && events.some((event) => event.seq < retentionFloor)) {
+        return { ok: false, label: FIXTURE_EVENT_INVALID };
       }
       tasks.push({
         id: rawTask.id,
@@ -164,6 +193,7 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
         waitReason: typeof rawTask.waitReason === 'string' ? rawTask.waitReason : null,
         messages,
         events,
+        retentionFloor,
       });
     }
     const changedFiles: FixtureChangedFile[] = [];
@@ -224,6 +254,36 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
       dependencies,
     });
   }
+  const rawProbe = input.retentionProbe;
+  if (
+    !isRecord(rawProbe) ||
+    !isString(rawProbe.taskId) ||
+    typeof rawProbe.retentionFloor !== 'number' ||
+    !Number.isInteger(rawProbe.retentionFloor) ||
+    rawProbe.retentionFloor < 2 ||
+    !Array.isArray(rawProbe.events) ||
+    rawProbe.events.length === 0
+  ) {
+    return { ok: false, label: FIXTURE_INVALID };
+  }
+  const probeEvents: EventEnvelope[] = [];
+  let probePreviousSeq = -1;
+  for (const rawEvent of rawProbe.events) {
+    const parsed = parseEventEnvelope(rawEvent);
+    if (!parsed.ok) {
+      return { ok: false, label: FIXTURE_EVENT_INVALID };
+    }
+    if (
+      parsed.value.project_id !== input.projectId ||
+      parsed.value.task_id !== rawProbe.taskId ||
+      parsed.value.seq < rawProbe.retentionFloor ||
+      parsed.value.seq <= probePreviousSeq
+    ) {
+      return { ok: false, label: FIXTURE_EVENT_INVALID };
+    }
+    probePreviousSeq = parsed.value.seq;
+    probeEvents.push(parsed.value);
+  }
   return {
     ok: true,
     value: {
@@ -231,6 +291,12 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
       projectId: input.projectId,
       projectName: input.projectName,
       branch: input.branch,
+      replayCursorKey: input.replayCursorKey,
+      retentionProbe: {
+        taskId: rawProbe.taskId,
+        retentionFloor: rawProbe.retentionFloor,
+        events: probeEvents,
+      },
       scenarios,
     },
   };
