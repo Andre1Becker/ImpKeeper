@@ -1,6 +1,6 @@
 # ADR 0052 — Stable-before-volatile context ordering, labelled cache controls, authorized context inspector and manual rotation
 
-- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP07 brief](../packages/WP07-context-engine.md); remote CI and owner review pending
+- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP07 brief](../packages/WP07-context-engine.md); passing remote CI run [50293988126](https://github.com/Andre1Becker/SynapBench/actions/runs/50293988126) on `aee23df`; owner accepted 2026-12-18 under the standing owner approval
 - Decision scope: WP07 scope item 4, orchestrator contract 23, context-engine contract 4, SQLite schema 20 with migration `0020_context_inspector_cache.sql`; no new event type
 - Related: [context-engine contracts](../contracts/context-engine-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [WP07 brief](../packages/WP07-context-engine.md), [Round 6 decisions](../round-6-decisions.md), [Round 10 decisions](../round-10-decisions.md)
 
