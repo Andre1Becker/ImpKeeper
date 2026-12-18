@@ -1,6 +1,6 @@
 # ADR 0048 — Emit labelled quota and cost telemetry evidence into the durable event stream
 
-- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP06 brief](../packages/WP06-quota-failover.md); passing remote CI run [50259986046](https://github.com/Andre1Becker/SynapBench/actions/runs/50259986046) on `d50024e`; owner review pending
+- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP06 brief](../packages/WP06-quota-failover.md); passing remote CI run [50259986046](https://github.com/Andre1Becker/SynapBench/actions/runs/50259986046) on `d50024e`; owner accepted 2026-12-18 under the standing owner approval
 - Decision scope: WP06 scope item 5, orchestrator contract 19, quota/failover contract 5, SQLite schema 17 unchanged (no new migration); event schema remains 1 with the additive `cost_evidence_recorded` event type
 - Related: [quota/failover contracts](../contracts/quota-failover-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [WP06 brief](../packages/WP06-quota-failover.md), [Round 10 decisions](../round-10-decisions.md)
 

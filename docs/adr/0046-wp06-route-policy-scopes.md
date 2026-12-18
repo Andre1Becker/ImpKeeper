@@ -1,6 +1,6 @@
 # ADR 0046 — Enforce route-scope policy, pinned-change approvals and stored consent/constraints with durable route explanations
 
-- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP06 brief](../packages/WP06-quota-failover.md); passing remote CI run [50237244364](https://github.com/Andre1Becker/SynapBench/actions/runs/50237244364) on `44ba44a`; owner review pending
+- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP06 brief](../packages/WP06-quota-failover.md); passing remote CI run [50237244364](https://github.com/Andre1Becker/SynapBench/actions/runs/50237244364) on `44ba44a`; owner accepted 2026-12-18 under the standing owner approval
 - Decision scope: WP06 scope item 3, orchestrator contract 17, quota/failover contract 3, SQLite schema 16 (migration `0016_route_scope_policy.sql`); checkpoint payload schema remains 1
 - Related: [quota/failover contracts](../contracts/quota-failover-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [provider contracts](../contracts/provider-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [WP06 brief](../packages/WP06-quota-failover.md), [Round 3 decisions](../round-3-decisions.md), [Round 5 decisions](../round-5-decisions.md)
 
