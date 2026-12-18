@@ -108,8 +108,11 @@ pub use synapbench_storage::{
     rotation_reason_allowed,
 };
 pub use synapbench_storage::{
-    FreshnessOutcome, IndexScopeState, IndexSnapshotOutcome, KNOWLEDGE_SCHEMA_REASON,
-    KnowledgeDeletion, KnowledgeRecordDraft, MAX_INDEX_SCOPES, PruneOutcome, RebuildOutcome,
+    FreshnessOutcome, GlobalPromotionResolution, IndexScopeState, IndexSnapshotOutcome,
+    KNOWLEDGE_SCHEMA_REASON, KnowledgeDeletion, KnowledgeRecordDraft, KnowledgeReviewResolution,
+    MAX_INDEX_SCOPES, PreferenceCapture, PreferenceCaptureOutcome, PreferenceRow, PromotionOutcome,
+    PromotionRequestRow, PruneOutcome, QuarantinedRecord, RebuildOutcome, ReviewOutcome,
+    ReviewRequestRow,
 };
 
 pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;

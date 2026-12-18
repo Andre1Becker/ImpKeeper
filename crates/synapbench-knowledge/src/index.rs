@@ -400,7 +400,8 @@ fn parse_rust_symbol(trimmed: &str, line: u32) -> Option<Symbol> {
         ("static", after)
     } else if let Some(after) = rest.strip_prefix("macro_rules! ") {
         ("macro", after)
-    } else if let Some(after) = rest.strip_prefix("impl ") {
+    } else {
+        let after = rest.strip_prefix("impl ")?;
         let after = if after.starts_with('<') {
             let index = after.find('>')?;
             after[index + 1..].trim_start()
@@ -408,8 +409,6 @@ fn parse_rust_symbol(trimmed: &str, line: u32) -> Option<Symbol> {
             after
         };
         ("impl", after)
-    } else {
-        return None;
     };
     let name = take_identifier(after)?;
     Some(Symbol {

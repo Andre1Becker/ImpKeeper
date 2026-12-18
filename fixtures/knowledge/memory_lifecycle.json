@@ -1,0 +1,22 @@
+{
+  "project_id": "project-alpha",
+  "branch": "main",
+  "worktree": "main",
+  "revision": "rev-lifecycle-1",
+  "files": [
+    {
+      "path": "docs/conventions.md",
+      "language": "markdown",
+      "content": "# Conventions\\n\\n- Always run the fixture gate first.\\n- Prefer explicit approvals.\\n",
+      "revision": "a1"
+    },
+    {
+      "path": "src/lifecycle.rs",
+      "language": "rust",
+      "content": "pub fn lifecycle_probe() -> u32 {\\n    7\\n}\\n",
+      "revision": "a1"
+    }
+  ],
+  "pending_edits": [],
+  "explicit_exclusions": []
+}

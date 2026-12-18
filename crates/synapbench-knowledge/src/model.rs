@@ -50,6 +50,14 @@ pub const RETENTION_CLASS_ORDER: [RetentionClass; 4] = [
     RetentionClass::Persistent,
 ];
 
+pub const MEMORY_KIND_ORDER: [MemoryKind; 5] = [
+    MemoryKind::Preference,
+    MemoryKind::TemporaryInstruction,
+    MemoryKind::Convention,
+    MemoryKind::Procedure,
+    MemoryKind::Fact,
+];
+
 pub const KNOWLEDGE_FLAG_ORDER: [KnowledgeFlag; 6] = [
     KnowledgeFlag::Duplicate,
     KnowledgeFlag::Conflict,
@@ -199,6 +207,37 @@ impl RetentionClass {
     }
 }
 
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryKind {
+    Preference,
+    TemporaryInstruction,
+    Convention,
+    Procedure,
+    #[default]
+    Fact,
+}
+
+impl MemoryKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Preference => "preference",
+            Self::TemporaryInstruction => "temporary_instruction",
+            Self::Convention => "convention",
+            Self::Procedure => "procedure",
+            Self::Fact => "fact",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        MEMORY_KIND_ORDER
+            .into_iter()
+            .find(|kind| kind.as_str() == value)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KnowledgeFlag {
@@ -238,6 +277,8 @@ pub struct KnowledgeRecord {
     pub layer: KnowledgeLayer,
     pub scope_id: String,
     pub origin: KnowledgeOrigin,
+    #[serde(default)]
+    pub memory_kind: MemoryKind,
     pub title: String,
     pub content: String,
     pub verification: VerificationStatus,
@@ -307,6 +348,12 @@ pub fn validate_knowledge_record(record: &KnowledgeRecord) -> Result<(), Knowled
                 return Err(input_error());
             }
         }
+    }
+    if record.memory_kind == MemoryKind::TemporaryInstruction
+        && (record.layer != KnowledgeLayer::TemporarySessionContext
+            || record.retention != RetentionClass::Session)
+    {
+        return Err(input_error());
     }
     if record.title.trim().is_empty()
         || record.title.chars().count() > MAX_KNOWLEDGE_TITLE_CHARS

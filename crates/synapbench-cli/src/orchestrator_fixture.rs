@@ -42,7 +42,7 @@ use synapbench_core::redaction::Redactor;
 use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use synapbench_knowledge::{
     FixtureSemanticScorer, InvalidationReason, KnowledgeFlag, KnowledgeLayer, KnowledgeOrigin,
-    KnowledgeSource, MetadataFilter, PreferenceAction, PreferenceSignal, ProjectFile,
+    KnowledgeSource, MemoryKind, MetadataFilter, PreferenceAction, PreferenceSignal, ProjectFile,
     RetentionClass, RetrievalKind, SearchRequest, SearchResponse, SearchScope, Sensitivity,
     VerificationStatus, detect_preference, evaluate_global_promotion, parse_project_snapshot,
     preference_target,
@@ -61,16 +61,17 @@ use synapbench_orchestrator::{
     CompressionResult, ContextArtifactDraft, ContextEntryDraft, ContextHandoverDraft,
     ContextInspectorDraft, ContextProfileDraft, ContextSnapshotDraft, CostEvidenceDraft,
     DecisionExclusionDraft, EmergencyTaskRef, EtaBoundDraft, EtaSource, FailoverDecisionDraft,
-    FailoverHandoverFields, FailoverResolution, FailureClass, FinishRequest, HandoverDraft,
-    HandoverKind, InspectorSectionDraft, KnowledgeRecordDraft, LimitScope, LinkedCheckpointRequest,
-    MissedPolicy, Orchestrator, OrchestratorError, PinChangeApproval, PricingSnapshotDraft,
-    ProbeOutcome, ProjectPolicy, ProviderFailureDraft, ProviderFailureInput, ProviderRequestDraft,
-    QuotaLabel, QuotaLineDraft, QuotaReserveDraft, QuotaResumeDraft, QuotaSnapshotDraft,
-    QuotaWaitDraft, QuotaWindow, RecoveryAuthority, ReservationState, ResetWindow,
-    RouteExplanationRequest, RouteMode, RouteScopeKind, RouteScopeResolveDraft, SteerUpdate,
-    StepKind, StepOutcomeInput, StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation,
-    TelemetryLabel, TelemetryPricingRates, TelemetryTokens, ThresholdStage, TriggerControl,
-    TriggerDraft, TriggerKind, pin_change_approval_scope, protected_context_floor,
+    FailoverHandoverFields, FailoverResolution, FailureClass, FinishRequest,
+    GlobalPromotionResolution, HandoverDraft, HandoverKind, InspectorSectionDraft,
+    KnowledgeRecordDraft, KnowledgeReviewResolution, LimitScope, LinkedCheckpointRequest,
+    MissedPolicy, Orchestrator, OrchestratorError, PinChangeApproval, PreferenceCapture,
+    PricingSnapshotDraft, ProbeOutcome, ProjectPolicy, ProviderFailureDraft, ProviderFailureInput,
+    ProviderRequestDraft, QuotaLabel, QuotaLineDraft, QuotaReserveDraft, QuotaResumeDraft,
+    QuotaSnapshotDraft, QuotaWaitDraft, QuotaWindow, RecoveryAuthority, ReservationState,
+    ResetWindow, RouteExplanationRequest, RouteMode, RouteScopeKind, RouteScopeResolveDraft,
+    SteerUpdate, StepKind, StepOutcomeInput, StrategyChangeRequest, TaskAuthorityRefs,
+    TaskRevalidation, TelemetryLabel, TelemetryPricingRates, TelemetryTokens, ThresholdStage,
+    TriggerControl, TriggerDraft, TriggerKind, pin_change_approval_scope, protected_context_floor,
     route_breaker_key,
 };
 use synapbench_providers::backoff::BackoffPolicy;
@@ -132,6 +133,7 @@ pub enum Scenario {
     ContextBenchmark,
     KnowledgeIndex,
     KnowledgeBranches,
+    KnowledgeLifecycle,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -320,6 +322,7 @@ pub fn run(
         Scenario::ContextBenchmark => context_benchmark(),
         Scenario::KnowledgeIndex => knowledge_index(),
         Scenario::KnowledgeBranches => knowledge_branches(),
+        Scenario::KnowledgeLifecycle => knowledge_lifecycle(),
     }
 }
 
@@ -10952,6 +10955,7 @@ fn knowledge_draft<'a>(
         layer,
         scope_id,
         origin: KnowledgeOrigin::Explicit,
+        memory_kind: synapbench_knowledge::MemoryKind::Fact,
         title,
         content,
         verification: VerificationStatus::Verified,
@@ -11796,6 +11800,614 @@ fn knowledge_branches() -> Result<Value, Box<dyn std::error::Error>> {
         ("prune_ok", prune_ok),
         ("isolation_ok", isolation_ok),
         ("contradiction_ok", contradiction_ok),
+        ("read_only_ok", read_only_ok),
+        ("canary_absent", canary_absent),
+    ] {
+        out.insert(key.into(), json!(value));
+    }
+    Ok(Value::Object(out))
+}
+
+fn knowledge_lifecycle() -> Result<Value, Box<dyn std::error::Error>> {
+    const ALPHA: &str = "project-alpha";
+    const BETA: &str = "project-beta";
+    const CANARY: &str = "fixture-knowledge-canary-wp08";
+    const SOURCE: &str = include_str!("../../../fixtures/knowledge/memory_lifecycle.json");
+
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("knowledge-lifecycle.sqlite");
+    let clock = FixedClock::new(NOW);
+    let empty = Redactor::empty();
+    let redactor = Redactor::new([CANARY])?;
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+    orch.database_mut()
+        .create_task(ALPHA, "lifecycle-task", &clock, &empty)?;
+    let task_before = orch.database().get_task(ALPHA, "lifecycle-task")?;
+    let snapshot = parse_project_snapshot(SOURCE)?;
+    orch.index_project_snapshot(&snapshot, &clock, &redactor)?;
+
+    // Five memory kinds survive save, list and search; temporary instructions
+    // are accepted only in temporary_session_context with session retention.
+    let mut kind_checks = Vec::new();
+    for (id, layer, kind, retention, content) in [
+        (
+            "kind-preference",
+            KnowledgeLayer::ProjectKnowledge,
+            MemoryKind::Preference,
+            RetentionClass::Project,
+            "prefer spaced indentation",
+        ),
+        (
+            "kind-temp",
+            KnowledgeLayer::TemporarySessionContext,
+            MemoryKind::TemporaryInstruction,
+            RetentionClass::Session,
+            "temporary instruction for this session",
+        ),
+        (
+            "kind-convention",
+            KnowledgeLayer::ProjectKnowledge,
+            MemoryKind::Convention,
+            RetentionClass::Project,
+            "convention: run the fixture gate first",
+        ),
+        (
+            "kind-procedure",
+            KnowledgeLayer::ProjectKnowledge,
+            MemoryKind::Procedure,
+            RetentionClass::Project,
+            "procedure: index on demand and check freshness",
+        ),
+        (
+            "kind-fact",
+            KnowledgeLayer::ProjectKnowledge,
+            MemoryKind::Fact,
+            RetentionClass::Project,
+            "fact: the fixture index covers two files",
+        ),
+    ] {
+        let mut draft = knowledge_draft(
+            ALPHA,
+            id,
+            layer,
+            "project:project-alpha",
+            "Lifecycle kind",
+            content,
+        );
+        draft.memory_kind = kind;
+        draft.retention = retention;
+        draft.origin = if id == "kind-procedure" {
+            KnowledgeOrigin::Inferred
+        } else {
+            KnowledgeOrigin::Explicit
+        };
+        draft.sources = vec![];
+        draft.user_authored = false;
+        let saved = orch.save_knowledge_record(&draft, &clock, &redactor)?;
+        let loaded = orch.get_knowledge_record(ALPHA, id)?;
+        kind_checks.push(saved.memory_kind == kind && loaded.memory_kind == kind);
+    }
+    let mut bad_temp = knowledge_draft(
+        ALPHA,
+        "kind-temp-bad",
+        KnowledgeLayer::ProjectKnowledge,
+        "project:project-alpha",
+        "Bad temp",
+        "temporary instruction in a project record",
+    );
+    bad_temp.memory_kind = MemoryKind::TemporaryInstruction;
+    bad_temp.sources = vec![];
+    bad_temp.user_authored = false;
+    let temp_refused =
+        error_label(orch.save_knowledge_record(&bad_temp, &clock, &redactor)) == "knowledge_input";
+    let memory_kinds_ok = kind_checks.iter().all(|ok| *ok) && temp_refused;
+
+    // Preference capture: Ignore, project-scoped, repeated and approval-bound
+    // global capture with one approved and one declined request.
+    let ignored = orch.capture_preference(
+        &PreferenceCapture {
+            project_id: ALPHA,
+            preference_id: "pref-ignore",
+            knowledge_id: "pref-ignore-record",
+            title: "Ignore preference",
+            signal: PreferenceSignal {
+                text: "prefer quiet fixture output".to_string(),
+                explicit: false,
+                repetitions: 1,
+            },
+            action: PreferenceAction::Ignore,
+            promotion_request_id: None,
+            target_knowledge_id: None,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let project = orch.capture_preference(
+        &PreferenceCapture {
+            project_id: ALPHA,
+            preference_id: "pref-project",
+            knowledge_id: "pref-project-record",
+            title: "Tab style",
+            signal: PreferenceSignal {
+                text: "prefer tabs over spaces".to_string(),
+                explicit: true,
+                repetitions: 1,
+            },
+            action: PreferenceAction::SaveForProject,
+            promotion_request_id: None,
+            target_knowledge_id: None,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let repeated = orch.capture_preference(
+        &PreferenceCapture {
+            project_id: ALPHA,
+            preference_id: "pref-project",
+            knowledge_id: "pref-project-record",
+            title: "Tab style",
+            signal: PreferenceSignal {
+                text: "prefer tabs over spaces".to_string(),
+                explicit: true,
+                repetitions: 1,
+            },
+            action: PreferenceAction::SaveForProject,
+            promotion_request_id: None,
+            target_knowledge_id: None,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let global = orch.capture_preference(
+        &PreferenceCapture {
+            project_id: ALPHA,
+            preference_id: "pref-global",
+            knowledge_id: "pref-global-record",
+            title: "Always gate",
+            signal: PreferenceSignal {
+                text: "always run the fixture gate first".to_string(),
+                explicit: false,
+                repetitions: 1,
+            },
+            action: PreferenceAction::SaveGlobally,
+            promotion_request_id: Some("req-global"),
+            target_knowledge_id: Some("global-pref"),
+        },
+        &clock,
+        &redactor,
+    )?;
+    let global_before_approval = orch.get_knowledge_record("global", "global-pref").is_err();
+    let missing_approval = orch.resolve_global_promotion(
+        &GlobalPromotionResolution {
+            project_id: ALPHA,
+            request_id: "req-global",
+            decision: "approve",
+            approval_ref: None,
+            authorized_change: false,
+        },
+        &clock,
+        &redactor,
+    );
+    let approval_refused = error_label(missing_approval)
+        == "knowledge_global_promotion_requires_approval"
+        && orch.get_knowledge_record("global", "global-pref").is_err();
+    let approved = orch.resolve_global_promotion(
+        &GlobalPromotionResolution {
+            project_id: ALPHA,
+            request_id: "req-global",
+            decision: "approve",
+            approval_ref: Some("approval-1"),
+            authorized_change: false,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let promoted = orch.get_knowledge_record("global", "global-pref")?;
+    let declined_capture = orch.capture_preference(
+        &PreferenceCapture {
+            project_id: ALPHA,
+            preference_id: "pref-decline",
+            knowledge_id: "pref-decline-record",
+            title: "Never guess",
+            signal: PreferenceSignal {
+                text: "never guess fixture credentials".to_string(),
+                explicit: true,
+                repetitions: 1,
+            },
+            action: PreferenceAction::SaveGlobally,
+            promotion_request_id: Some("req-decline"),
+            target_knowledge_id: Some("global-decline"),
+        },
+        &clock,
+        &redactor,
+    )?;
+    let declined = orch.resolve_global_promotion(
+        &GlobalPromotionResolution {
+            project_id: ALPHA,
+            request_id: "req-decline",
+            decision: "decline",
+            approval_ref: None,
+            authorized_change: false,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let canary_capture = orch.capture_preference(
+        &PreferenceCapture {
+            project_id: ALPHA,
+            preference_id: "pref-canary",
+            knowledge_id: "pref-canary-record",
+            title: "Canary preference",
+            signal: PreferenceSignal {
+                text: format!("prefer masking {CANARY} in notes"),
+                explicit: true,
+                repetitions: 1,
+            },
+            action: PreferenceAction::SaveForProject,
+            promotion_request_id: None,
+            target_knowledge_id: None,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let canary_preference = orch.get_knowledge_record(ALPHA, "pref-canary-record")?;
+    let preferences = orch.list_knowledge_preferences(ALPHA, 64)?;
+    let promotion_requests = orch.list_knowledge_promotion_requests(ALPHA, 64)?;
+    let preference_capture_ok = ignored.status == "ignored"
+        && !ignored.wrote_knowledge_record
+        && orch
+            .get_knowledge_record(ALPHA, "pref-ignore-record")
+            .is_err()
+        && project.status == "saved_for_project"
+        && repeated.repetitions == 2
+        && project.knowledge_record.as_ref().is_some_and(|record| {
+            record.memory_kind == MemoryKind::Preference
+                && record.scope_id == "project:project-alpha"
+                && record.origin == KnowledgeOrigin::Explicit
+        })
+        && preferences.len() == 5
+        && canary_capture.wrote_knowledge_record
+        && canary_preference.content.contains("[REDACTED]")
+        && !canary_preference.content.contains(CANARY)
+        && preferences.iter().all(|row| !row.text.contains(CANARY));
+    let promotion_ok = global.status == "pending_global_promotion"
+        && global_before_approval
+        && approval_refused
+        && approved.approved
+        && promoted.layer == KnowledgeLayer::GlobalMemory
+        && promoted.scope_id == "global"
+        && promoted.memory_kind == MemoryKind::Preference
+        && promoted.origin == KnowledgeOrigin::Inferred
+        && promoted.retention == RetentionClass::Persistent
+        && declined_capture.status == "pending_global_promotion"
+        && !declined.approved
+        && orch
+            .get_knowledge_record("global", "global-decline")
+            .is_err()
+        && promotion_requests.len() == 2
+        && promotion_requests[0].request_id == "req-decline"
+        && promotion_requests[0].status == "declined"
+        && promotion_requests[1].request_id == "req-global"
+        && promotion_requests[1].status == "approved"
+        && orch
+            .list_knowledge_preferences(ALPHA, 64)?
+            .iter()
+            .find(|row| row.preference_id == "pref-global")
+            .is_some_and(|row| row.status == "saved_globally");
+
+    // Sensitive restriction and review resolution.
+    let lifecycle_kinds = vec![
+        RetrievalKind::Exact,
+        RetrievalKind::FullText,
+        RetrievalKind::Symbol,
+        RetrievalKind::Dependency,
+        RetrievalKind::Metadata,
+        RetrievalKind::RecentChange,
+        RetrievalKind::Artifact,
+        RetrievalKind::Decision,
+    ];
+    let sensitive_content = format!("sensitive lifecycle body {CANARY}");
+    let mut sensitive = knowledge_draft(
+        ALPHA,
+        "sensitive-life",
+        KnowledgeLayer::ProjectKnowledge,
+        "project:project-alpha",
+        "Sensitive lifecycle",
+        &sensitive_content,
+    );
+    sensitive.sensitivity = Sensitivity::Sensitive;
+    sensitive.sources = vec![];
+    orch.save_knowledge_record(&sensitive, &clock, &redactor)?;
+    let sensitive_review = orch.request_knowledge_review(ALPHA, "sensitive-life", &clock)?;
+    let skipped = orch.search_project_knowledge(
+        &knowledge_search_request(ALPHA, "sensitive lifecycle body", lifecycle_kinds.clone()),
+        &[],
+    )?;
+    let kept = orch.resolve_knowledge_review(
+        &KnowledgeReviewResolution {
+            project_id: ALPHA,
+            review_id: "sensitive-life",
+            decision: "keep_restricted",
+            actor: "owner",
+            authorized: false,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let mut restricted = knowledge_draft(
+        ALPHA,
+        "restricted-life",
+        KnowledgeLayer::ProjectKnowledge,
+        "project:project-alpha",
+        "Restricted lifecycle",
+        "restricted lifecycle body",
+    );
+    restricted.sensitivity = Sensitivity::Restricted;
+    restricted.sources = vec![];
+    orch.save_knowledge_record(&restricted, &clock, &redactor)?;
+    let stored_restricted = orch.get_knowledge_record(ALPHA, "restricted-life")?;
+    let reclassified = orch.resolve_knowledge_review(
+        &KnowledgeReviewResolution {
+            project_id: ALPHA,
+            review_id: "restricted-life",
+            decision: "reclassify_internal",
+            actor: "owner",
+            authorized: true,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let visible_after = orch.search_project_knowledge(
+        &knowledge_search_request(ALPHA, "restricted lifecycle body", lifecycle_kinds.clone()),
+        &[],
+    )?;
+    let mut deletable = knowledge_draft(
+        ALPHA,
+        "sensitive-delete",
+        KnowledgeLayer::ProjectKnowledge,
+        "project:project-alpha",
+        "Delete sensitive",
+        "sensitive delete body",
+    );
+    deletable.sensitivity = Sensitivity::Sensitive;
+    deletable.sources = vec![];
+    orch.save_knowledge_record(&deletable, &clock, &redactor)?;
+    let deleted = orch.resolve_knowledge_review(
+        &KnowledgeReviewResolution {
+            project_id: ALPHA,
+            review_id: "sensitive-delete",
+            decision: "delete_entry",
+            actor: "owner",
+            authorized: true,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let sensitive_review_ok = sensitive_review.target_kind == "sensitive_entry"
+        && sensitive_review.reason == "sensitivity_sensitive"
+        && skipped.skipped_sensitive_count == 1
+        && kept.status == "closed"
+        && kept.decision == "keep_restricted"
+        && stored_restricted.sensitivity == Sensitivity::Restricted
+        && reclassified.record.as_ref().is_some_and(|record| {
+            record.sensitivity == Sensitivity::Internal && record.revision == 2
+        })
+        && visible_after
+            .hits
+            .iter()
+            .any(|hit| hit.knowledge_id.as_deref() == Some("restricted-life"))
+        && deleted.record_deleted
+        && orch
+            .get_knowledge_record(ALPHA, "sensitive-delete")
+            .is_err();
+
+    // Quarantine listing, review and authorized deletion of a misplaced row.
+    let raw = rusqlite::Connection::open(&db_path)?;
+    raw.execute(
+        "INSERT INTO knowledge_records
+            (project_id, knowledge_id, layer, scope_id, origin, title, content,
+             verification, confidence_percent, sensitivity, retention, revision,
+             sources, user_authored, created_at, updated_at, expires_at, memory_kind)
+         VALUES (?1, 'misplaced-global', 'global_memory', 'scope-1', 'explicit',
+                 'Misplaced row', 'misplaced lifecycle body', 'verified', 90, 'internal',
+                 'persistent', 1, '[]', 1, 100, 100, NULL, 'fact')",
+        rusqlite::params![ALPHA],
+    )?;
+    drop(raw);
+    let quarantined = orch.list_quarantined_knowledge(ALPHA, 64)?;
+    let alpha_probe = orch.search_project_knowledge(
+        &knowledge_search_request(
+            ALPHA,
+            "misplaced lifecycle body",
+            vec![RetrievalKind::FullText],
+        ),
+        &[],
+    )?;
+    let beta_probe = orch.search_project_knowledge(
+        &knowledge_search_request(
+            BETA,
+            "misplaced lifecycle body",
+            vec![RetrievalKind::FullText],
+        ),
+        &[],
+    )?;
+    let quarantine_review = orch.request_knowledge_review(ALPHA, "misplaced-global", &clock)?;
+    let ordinary_refused = {
+        let mut ordinary = knowledge_draft(
+            ALPHA,
+            "ordinary-life",
+            KnowledgeLayer::ProjectKnowledge,
+            "project:project-alpha",
+            "Ordinary lifecycle",
+            "ordinary lifecycle body",
+        );
+        ordinary.sources = vec![];
+        orch.save_knowledge_record(&ordinary, &clock, &redactor)?;
+        error_label(orch.request_knowledge_review(ALPHA, "ordinary-life", &clock))
+            == "knowledge_review_not_required"
+    };
+    let deleted_misplaced = orch.resolve_knowledge_review(
+        &KnowledgeReviewResolution {
+            project_id: ALPHA,
+            review_id: "misplaced-global",
+            decision: "deleted_misplaced",
+            actor: "owner",
+            authorized: true,
+        },
+        &clock,
+        &redactor,
+    )?;
+    let quarantined_after = orch.list_quarantined_knowledge(ALPHA, 64)?;
+    let reviews = orch.list_knowledge_reviews(ALPHA, 64)?;
+    let quarantine_review_ok = quarantined.len() == 1
+        && quarantined[0].reason == "misplaced_project_data"
+        && alpha_probe.quarantined_count == 1
+        && alpha_probe
+            .hits
+            .iter()
+            .all(|hit| hit.knowledge_id.as_deref() != Some("misplaced-global"))
+        && beta_probe.hits.is_empty()
+        && quarantine_review.target_kind == "quarantined_record"
+        && quarantine_review.reason == "misplaced_project_data"
+        && ordinary_refused
+        && deleted_misplaced.record_deleted
+        && quarantined_after.is_empty()
+        && reviews.len() == 4;
+
+    // Duplicate, conflict, stale-fact, weak-provenance, broken-reference and
+    // contradiction flags stay deterministic across lifecycle records.
+    for (id, title, content, verification, origin, sources) in [
+        (
+            "life-same-a",
+            "Same title",
+            "same body",
+            VerificationStatus::Verified,
+            KnowledgeOrigin::Explicit,
+            vec![KnowledgeSource {
+                path: "docs/conventions.md".to_string(),
+                revision: "a1".to_string(),
+            }],
+        ),
+        (
+            "life-same-b",
+            "Same title",
+            "same body",
+            VerificationStatus::Verified,
+            KnowledgeOrigin::Explicit,
+            vec![KnowledgeSource {
+                path: "docs/conventions.md".to_string(),
+                revision: "a1".to_string(),
+            }],
+        ),
+        (
+            "life-same-c",
+            "Same title",
+            "different body",
+            VerificationStatus::Verified,
+            KnowledgeOrigin::Explicit,
+            vec![KnowledgeSource {
+                path: "docs/conventions.md".to_string(),
+                revision: "a1".to_string(),
+            }],
+        ),
+        (
+            "life-stale",
+            "Stale title",
+            "stale body",
+            VerificationStatus::Stale,
+            KnowledgeOrigin::Explicit,
+            vec![KnowledgeSource {
+                path: "docs/conventions.md".to_string(),
+                revision: "a1".to_string(),
+            }],
+        ),
+        (
+            "life-weak",
+            "Weak title",
+            "weak body",
+            VerificationStatus::Unverified,
+            KnowledgeOrigin::Inferred,
+            vec![],
+        ),
+        (
+            "life-broken",
+            "Broken title",
+            "broken body",
+            VerificationStatus::Verified,
+            KnowledgeOrigin::Explicit,
+            vec![KnowledgeSource {
+                path: "missing/file.rs".to_string(),
+                revision: "a1".to_string(),
+            }],
+        ),
+        (
+            "life-contradicted",
+            "Contra title",
+            "contra body",
+            VerificationStatus::Contradicted,
+            KnowledgeOrigin::Explicit,
+            vec![KnowledgeSource {
+                path: "docs/conventions.md".to_string(),
+                revision: "a1".to_string(),
+            }],
+        ),
+    ] {
+        let mut draft = knowledge_draft(
+            ALPHA,
+            id,
+            KnowledgeLayer::ProjectKnowledge,
+            "project:project-alpha",
+            title,
+            content,
+        );
+        draft.memory_kind = MemoryKind::Convention;
+        draft.verification = verification;
+        draft.origin = origin;
+        draft.sources = sources;
+        draft.user_authored = false;
+        orch.save_knowledge_record(&draft, &clock, &redactor)?;
+    }
+    let flags = orch.knowledge_flags(ALPHA)?;
+    let has_flag = |id: &str, flag: KnowledgeFlag| {
+        flags
+            .iter()
+            .any(|entry| entry.knowledge_id == id && entry.flag == flag)
+    };
+    let flags_ok = has_flag("life-same-b", KnowledgeFlag::Duplicate)
+        && has_flag("life-same-c", KnowledgeFlag::Conflict)
+        && has_flag("life-stale", KnowledgeFlag::StaleFact)
+        && has_flag("life-weak", KnowledgeFlag::WeakProvenance)
+        && has_flag("life-broken", KnowledgeFlag::BrokenReference)
+        && has_flag("life-contradicted", KnowledgeFlag::UnresolvedContradiction);
+
+    let task_after = orch.database().get_task(ALPHA, "lifecycle-task")?;
+    let read_only_ok = task_before == task_after;
+    let canary_absent = !db_bytes_contain(&db_path, CANARY);
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert(
+        "knowledge_contract_version".into(),
+        json!(KNOWLEDGE_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    out.insert("preference_count".into(), json!(preferences.len()));
+    out.insert("promotion_count".into(), json!(promotion_requests.len()));
+    out.insert("review_count".into(), json!(reviews.len()));
+    out.insert("flag_count".into(), json!(flags.len()));
+    for (key, value) in [
+        ("memory_kinds_ok", memory_kinds_ok),
+        ("preference_capture_ok", preference_capture_ok),
+        ("promotion_ok", promotion_ok),
+        ("sensitive_review_ok", sensitive_review_ok),
+        ("quarantine_review_ok", quarantine_review_ok),
+        ("flags_ok", flags_ok),
         ("read_only_ok", read_only_ok),
         ("canary_absent", canary_absent),
     ] {

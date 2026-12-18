@@ -1,4 +1,5 @@
-//! WP08 slice 2 orchestrator wrappers over project knowledge records and the
+//! WP08 slice 3 orchestrator wrappers over project knowledge records, memory
+//! lifecycle, preference capture, global promotion, reviews and the
 //! scope-keyed project index. Every call is explicit trusted-host work; no
 //! provider, model, embedding, vector or network call is made, and no task,
 //! authority or spending state is changed.
@@ -10,8 +11,10 @@ use synapbench_knowledge::{
     SemanticScorer,
 };
 use synapbench_storage::{
-    FreshnessOutcome, IndexScopeState, IndexSnapshotOutcome, KnowledgeDeletion,
-    KnowledgeRecordDraft, PruneOutcome, RebuildOutcome,
+    FreshnessOutcome, GlobalPromotionResolution, IndexScopeState, IndexSnapshotOutcome,
+    KnowledgeDeletion, KnowledgeRecordDraft, KnowledgeReviewResolution, PreferenceCapture,
+    PreferenceCaptureOutcome, PreferenceRow, PromotionOutcome, PromotionRequestRow, PruneOutcome,
+    QuarantinedRecord, RebuildOutcome, ReviewOutcome, ReviewRequestRow,
 };
 
 use crate::{Orchestrator, OrchestratorError};
@@ -126,5 +129,81 @@ impl Orchestrator {
         project_id: &str,
     ) -> Result<Vec<KnowledgeFlagRecord>, OrchestratorError> {
         Ok(self.db.knowledge_flags(project_id)?)
+    }
+
+    pub fn capture_preference(
+        &mut self,
+        capture: &PreferenceCapture<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<PreferenceCaptureOutcome, OrchestratorError> {
+        Ok(self.db.capture_preference(capture, clock, redactor)?)
+    }
+
+    pub fn list_knowledge_preferences(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<PreferenceRow>, OrchestratorError> {
+        Ok(self.db.list_knowledge_preferences(project_id, limit)?)
+    }
+
+    pub fn list_knowledge_promotion_requests(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<PromotionRequestRow>, OrchestratorError> {
+        Ok(self
+            .db
+            .list_knowledge_promotion_requests(project_id, limit)?)
+    }
+
+    pub fn resolve_global_promotion(
+        &mut self,
+        resolution: &GlobalPromotionResolution<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<PromotionOutcome, OrchestratorError> {
+        Ok(self
+            .db
+            .resolve_global_promotion(resolution, clock, redactor)?)
+    }
+
+    pub fn request_knowledge_review(
+        &mut self,
+        project_id: &str,
+        knowledge_id: &str,
+        clock: &dyn Clock,
+    ) -> Result<ReviewRequestRow, OrchestratorError> {
+        Ok(self
+            .db
+            .request_knowledge_review(project_id, knowledge_id, clock)?)
+    }
+
+    pub fn list_knowledge_reviews(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ReviewRequestRow>, OrchestratorError> {
+        Ok(self.db.list_knowledge_reviews(project_id, limit)?)
+    }
+
+    pub fn list_quarantined_knowledge(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<QuarantinedRecord>, OrchestratorError> {
+        Ok(self.db.list_quarantined_knowledge(project_id, limit)?)
+    }
+
+    pub fn resolve_knowledge_review(
+        &mut self,
+        resolution: &KnowledgeReviewResolution<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ReviewOutcome, OrchestratorError> {
+        Ok(self
+            .db
+            .resolve_knowledge_review(resolution, clock, redactor)?)
     }
 }

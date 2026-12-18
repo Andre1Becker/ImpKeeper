@@ -2,12 +2,12 @@ use std::collections::BTreeSet;
 
 use synapbench_knowledge::{
     ExclusionReason, FixtureSemanticScorer, IndexEntryKind, InvalidationReason, KnowledgeLayer,
-    KnowledgeOrigin, KnowledgeRecord, KnowledgeSource, MetadataFilter, PreferenceAction,
-    PreferenceSignal, ProjectSnapshot, RETRIEVAL_KIND_ORDER, RetrievalKind, SearchRequest,
-    SearchScope, Sensitivity, VerificationStatus, build_project_index,
-    check_knowledge_change_authorized, compute_invalidation, detect_knowledge_flags,
-    detect_preference, evaluate_global_promotion, exclusion_reason, extract_imports,
-    extract_symbols, parse_project_snapshot, preference_target, search_knowledge,
+    KnowledgeOrigin, KnowledgeRecord, KnowledgeSource, MEMORY_KIND_ORDER, MemoryKind,
+    MetadataFilter, PreferenceAction, PreferenceSignal, ProjectSnapshot, RETRIEVAL_KIND_ORDER,
+    RetrievalKind, SearchRequest, SearchScope, Sensitivity, VerificationStatus,
+    build_project_index, check_knowledge_change_authorized, compute_invalidation,
+    detect_knowledge_flags, detect_preference, evaluate_global_promotion, exclusion_reason,
+    extract_imports, extract_symbols, parse_project_snapshot, preference_target, search_knowledge,
     search_knowledge_with_scorer, symbol_impact, validate_knowledge_record,
     validate_project_snapshot,
 };
@@ -90,6 +90,7 @@ fn record(project: &str, id: &str, title: &str, content: &str) -> KnowledgeRecor
         layer: KnowledgeLayer::ProjectKnowledge,
         scope_id: format!("project:{project}"),
         origin: KnowledgeOrigin::Explicit,
+        memory_kind: synapbench_knowledge::MemoryKind::Fact,
         title: title.to_string(),
         content: content.to_string(),
         verification: VerificationStatus::Verified,
@@ -1307,4 +1308,28 @@ fn scope_dedup_keys_and_citation_prefix_do_not_collide() {
         .find(|hit| hit.knowledge_id.as_deref() == Some("foo:bar:1"))
         .expect("record hit");
     assert!(record_hit.entry_id.is_none());
+}
+
+#[test]
+fn memory_kinds_round_trip_and_temporary_instruction_rules() {
+    for kind in MEMORY_KIND_ORDER {
+        assert_eq!(MemoryKind::parse(kind.as_str()), Some(kind));
+    }
+    assert_eq!(MemoryKind::parse("other"), None);
+    let mut value = record("project-alpha", "r1", "Rule", "content");
+    value.memory_kind = MemoryKind::TemporaryInstruction;
+    assert!(validate_knowledge_record(&value).is_err());
+    value.layer = KnowledgeLayer::TemporarySessionContext;
+    value.retention = synapbench_knowledge::RetentionClass::Session;
+    assert!(validate_knowledge_record(&value).is_ok());
+    value.retention = synapbench_knowledge::RetentionClass::Project;
+    assert!(validate_knowledge_record(&value).is_err());
+    value.memory_kind = MemoryKind::Convention;
+    value.retention = synapbench_knowledge::RetentionClass::Project;
+    assert!(validate_knowledge_record(&value).is_ok());
+    assert_eq!(MemoryKind::default(), MemoryKind::Fact);
+    let mut serialized = serde_json::to_value(&value).unwrap();
+    serialized.as_object_mut().unwrap().remove("memory_kind");
+    let parsed: KnowledgeRecord = serde_json::from_value(serialized).unwrap();
+    assert_eq!(parsed.memory_kind, MemoryKind::Fact);
 }

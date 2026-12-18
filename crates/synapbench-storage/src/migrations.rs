@@ -123,6 +123,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0022_knowledge_branch_scopes",
         sql: include_str!("../../../migrations/0022_knowledge_branch_scopes.sql"),
     },
+    Migration {
+        version: 23,
+        name: "0023_knowledge_memory_lifecycle",
+        sql: include_str!("../../../migrations/0023_knowledge_memory_lifecycle.sql"),
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

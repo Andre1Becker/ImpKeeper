@@ -581,7 +581,7 @@ fn quota_apis_fail_closed_before_migration_and_upgrade_backfills_nothing() {
     assert_eq!(finished.status, TaskStatus::Completed);
 
     let applied = legacy.migrate(&legacy_clock).unwrap();
-    assert_eq!(applied.len(), 8);
+    assert_eq!(applied.len(), 9);
     assert_eq!(applied[0].name, "0015_quota_failover");
     assert_eq!(applied[1].name, "0016_route_scope_policy");
     assert_eq!(applied[2].name, "0017_route_health_clock");
@@ -590,7 +590,8 @@ fn quota_apis_fail_closed_before_migration_and_upgrade_backfills_nothing() {
     assert_eq!(applied[5].name, "0020_context_inspector_cache");
     assert_eq!(applied[6].name, "0021_project_knowledge");
     assert_eq!(applied[7].name, "0022_knowledge_branch_scopes");
-    assert_eq!(legacy.schema_version().unwrap(), 22);
+    assert_eq!(applied[8].name, "0023_knowledge_memory_lifecycle");
+    assert_eq!(legacy.schema_version().unwrap(), 23);
     // Upgrade preserves rows and backfills no quota/failover row or event.
     let legacy_task = legacy.get_task(PROJECT, "legacy-task").unwrap();
     assert_eq!(legacy_task.status, TaskStatus::Completed);

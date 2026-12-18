@@ -26,12 +26,12 @@ pub use model::{
     KnowledgeFlagRecord, KnowledgeLayer, KnowledgeOrigin, KnowledgeRecord, KnowledgeSource,
     MAX_KNOWLEDGE_APPROVAL_REF_CHARS, MAX_KNOWLEDGE_CONTENT_BYTES, MAX_KNOWLEDGE_REPETITIONS,
     MAX_KNOWLEDGE_SOURCE_PATH_CHARS, MAX_KNOWLEDGE_SOURCE_REVISION_CHARS, MAX_KNOWLEDGE_SOURCES,
-    MAX_KNOWLEDGE_TITLE_CHARS, MAX_KNOWLEDGE_TOKEN_CHARS, PREFERENCE_ACTION_ORDER,
-    PreferenceAction, PreferenceDecision, PreferenceSignal, PromotionDecision,
-    RETENTION_CLASS_ORDER, RetentionClass, SENSITIVITY_ORDER, Sensitivity,
+    MAX_KNOWLEDGE_TITLE_CHARS, MAX_KNOWLEDGE_TOKEN_CHARS, MEMORY_KIND_ORDER, MemoryKind,
+    PREFERENCE_ACTION_ORDER, PreferenceAction, PreferenceDecision, PreferenceSignal,
+    PromotionDecision, RETENTION_CLASS_ORDER, RetentionClass, SENSITIVITY_ORDER, Sensitivity,
     VERIFICATION_STATUS_ORDER, VerificationStatus, check_knowledge_change_authorized,
-    detect_knowledge_flags, detect_preference, evaluate_global_promotion, is_quarantined_for_scope,
-    preference_target, validate_knowledge_record,
+    detect_knowledge_flags, detect_preference, evaluate_global_promotion, is_knowledge_token,
+    is_quarantined_for_scope, preference_target, validate_knowledge_record,
 };
 pub use retrieval::{
     CitationRef, FixtureSemanticScorer, MAX_SEARCH_EXCERPT_CHARS, MAX_SEARCH_QUERY_CHARS,

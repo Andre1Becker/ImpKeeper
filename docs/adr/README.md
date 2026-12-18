@@ -57,3 +57,4 @@
 | [0053](0053-wp07-five-configuration-benchmark.md) | Run the five Q93 benchmark configurations over twelve labelled fixtures and refuse savings claims resting on token reduction alone |
 | [0054](0054-wp08-project-knowledge-index.md) | Add project knowledge records, a project-scoped deterministic index and scope-first retrieval with exclusions, invalidation, flags and approval-bound preference promotion |
 | [0055](0055-wp08-branch-worktree-scopes.md) | Key the derived project index, state and exclusions by branch/worktree scope, add on-demand freshness, scope listing and pruning, a sixth unresolved-contradiction flag and an injected deterministic semantic scorer boundary |
+| [0056](0056-wp08-memory-lifecycle.md) | Add memory kinds, durable preference capture, approval-bound global promotion, sensitive-entry restriction with review resolution and quarantine review for WP08 scope item 3 |

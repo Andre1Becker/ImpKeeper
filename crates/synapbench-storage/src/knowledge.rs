@@ -1,8 +1,8 @@
-//! WP08 slice 2: project-scoped knowledge records, scope-keyed derived project
-//! index storage (branch/worktree), on-demand freshness, scope listing and
-//! pruning.
+//! WP08 slice 3: project-scoped knowledge records with memory kinds, durable
+//! preference capture, approval-bound global promotion, sensitive-entry and
+//! quarantine review, plus scope-keyed derived project index storage.
 //!
-//! Every API is an explicit trusted-host call, is schema-22 gated (failing
+//! Every API is an explicit trusted-host call, is schema-23 gated (failing
 //! closed with `knowledge_schema` on older, partial or drifted schemas) and
 //! never calls a provider, model, embedding, vector or network. Search is
 //! read-only; derived index entries are always rebuilt from authoritative
@@ -15,10 +15,12 @@ use synapbench_core::redaction::PayloadRedactor;
 use synapbench_knowledge::{
     ExclusionReason, IndexEntry, IndexEntryKind, IndexExclusion, InvalidationRecord,
     KnowledgeError, KnowledgeFlagRecord, KnowledgeLayer, KnowledgeOrigin, KnowledgeRecord,
-    KnowledgeSource, MAX_KNOWLEDGE_TOKEN_CHARS, ProjectSnapshot, RetentionClass, SearchRequest,
-    SearchResponse, SemanticScorer, Sensitivity, VerificationStatus, build_project_index,
-    compute_invalidation, detect_knowledge_flags, is_index_reference_token,
-    search_knowledge_with_scorer, validate_knowledge_record, validate_project_snapshot,
+    KnowledgeSource, MAX_KNOWLEDGE_APPROVAL_REF_CHARS, MAX_KNOWLEDGE_REPETITIONS,
+    MAX_KNOWLEDGE_TOKEN_CHARS, MemoryKind, PreferenceAction, PreferenceSignal, ProjectSnapshot,
+    RetentionClass, SearchRequest, SearchResponse, SemanticScorer, Sensitivity, VerificationStatus,
+    build_project_index, compute_invalidation, detect_knowledge_flags, detect_preference,
+    is_index_reference_token, is_knowledge_token, search_knowledge_with_scorer,
+    validate_knowledge_record, validate_project_snapshot,
 };
 
 use crate::db::Database;
@@ -27,14 +29,17 @@ use crate::orchestrator::table_exists;
 use crate::quota::validate_token;
 
 pub const KNOWLEDGE_SCHEMA_REASON: &str = "knowledge_schema";
-pub const KNOWLEDGE_TABLES: [&str; 5] = [
+pub const KNOWLEDGE_TABLES: [&str; 8] = [
     "knowledge_records",
     "project_index_entries",
     "project_index_state",
     "knowledge_exclusions",
     "knowledge_deletion_log",
+    "knowledge_preferences",
+    "knowledge_promotion_requests",
+    "knowledge_review_requests",
 ];
-const KNOWLEDGE_RECORD_COLUMNS: [&str; 17] = [
+const KNOWLEDGE_RECORD_COLUMNS: [&str; 18] = [
     "project_id",
     "knowledge_id",
     "layer",
@@ -52,6 +57,7 @@ const KNOWLEDGE_RECORD_COLUMNS: [&str; 17] = [
     "created_at",
     "updated_at",
     "expires_at",
+    "memory_kind",
 ];
 const INDEX_ENTRY_COLUMNS: [&str; 19] = [
     "project_id",
@@ -92,6 +98,43 @@ const DELETION_LOG_COLUMNS: [&str; 6] = [
     "authorized",
     "deleted_at",
 ];
+const PREFERENCE_COLUMNS: [&str; 11] = [
+    "project_id",
+    "preference_id",
+    "origin",
+    "explicit",
+    "text",
+    "repetitions",
+    "status",
+    "knowledge_id",
+    "promotion_request_id",
+    "created_at",
+    "updated_at",
+];
+const PROMOTION_COLUMNS: [&str; 10] = [
+    "project_id",
+    "request_id",
+    "knowledge_id",
+    "target_knowledge_id",
+    "preference_id",
+    "origin",
+    "status",
+    "approval_ref",
+    "created_at",
+    "decided_at",
+];
+const REVIEW_COLUMNS: [&str; 10] = [
+    "project_id",
+    "review_id",
+    "target_kind",
+    "knowledge_id",
+    "reason",
+    "status",
+    "decision",
+    "actor",
+    "created_at",
+    "decided_at",
+];
 pub const MAX_KNOWLEDGE_LIST: u32 = 64;
 pub const MAX_INDEX_SCOPES: usize = 64;
 const MAX_KNOWLEDGE_ACTOR_CHARS: usize = 128;
@@ -124,7 +167,7 @@ pub(crate) fn has_knowledge_schema(conn: &Connection) -> Result<bool, StorageErr
     } else {
         0
     };
-    if version < 22 {
+    if version < 23 {
         return if present == 0 {
             Ok(false)
         } else {
@@ -137,12 +180,15 @@ pub(crate) fn has_knowledge_schema(conn: &Connection) -> Result<bool, StorageErr
     if present != KNOWLEDGE_TABLES.len() {
         return Err(StorageError::Knowledge(KNOWLEDGE_SCHEMA_REASON));
     }
-    let expected: [(&str, &[&str]); 5] = [
+    let expected: [(&str, &[&str]); 8] = [
         (KNOWLEDGE_TABLES[0], &KNOWLEDGE_RECORD_COLUMNS),
         (KNOWLEDGE_TABLES[1], &INDEX_ENTRY_COLUMNS),
         (KNOWLEDGE_TABLES[2], &INDEX_STATE_COLUMNS),
         (KNOWLEDGE_TABLES[3], &EXCLUSION_COLUMNS),
         (KNOWLEDGE_TABLES[4], &DELETION_LOG_COLUMNS),
+        (KNOWLEDGE_TABLES[5], &PREFERENCE_COLUMNS),
+        (KNOWLEDGE_TABLES[6], &PROMOTION_COLUMNS),
+        (KNOWLEDGE_TABLES[7], &REVIEW_COLUMNS),
     ];
     for (table, columns) in expected {
         if table_columns(conn, table)? != columns {
@@ -196,6 +242,7 @@ pub struct KnowledgeRecordDraft<'a> {
     pub layer: KnowledgeLayer,
     pub scope_id: &'a str,
     pub origin: KnowledgeOrigin,
+    pub memory_kind: MemoryKind,
     pub title: &'a str,
     pub content: &'a str,
     pub verification: VerificationStatus,
@@ -283,6 +330,118 @@ pub struct PruneOutcome {
     pub removed_state: usize,
 }
 
+pub struct GlobalPromotionResolution<'a> {
+    pub project_id: &'a str,
+    pub request_id: &'a str,
+    pub decision: &'a str,
+    pub approval_ref: Option<&'a str>,
+    pub authorized_change: bool,
+}
+
+pub struct KnowledgeReviewResolution<'a> {
+    pub project_id: &'a str,
+    pub review_id: &'a str,
+    pub decision: &'a str,
+    pub actor: &'a str,
+    pub authorized: bool,
+}
+
+pub struct PreferenceCapture<'a> {
+    pub project_id: &'a str,
+    pub preference_id: &'a str,
+    pub knowledge_id: &'a str,
+    pub title: &'a str,
+    pub signal: PreferenceSignal,
+    pub action: PreferenceAction,
+    pub promotion_request_id: Option<&'a str>,
+    pub target_knowledge_id: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreferenceCaptureOutcome {
+    pub project_id: String,
+    pub preference_id: String,
+    pub status: String,
+    pub repetitions: u32,
+    pub knowledge_id: Option<String>,
+    pub promotion_request_id: Option<String>,
+    pub wrote_knowledge_record: bool,
+    pub knowledge_record: Option<KnowledgeRecord>,
+    pub label: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreferenceRow {
+    pub project_id: String,
+    pub preference_id: String,
+    pub origin: KnowledgeOrigin,
+    pub explicit: bool,
+    pub text: String,
+    pub repetitions: u32,
+    pub status: String,
+    pub knowledge_id: Option<String>,
+    pub promotion_request_id: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromotionRequestRow {
+    pub project_id: String,
+    pub request_id: String,
+    pub knowledge_id: String,
+    pub target_knowledge_id: String,
+    pub preference_id: Option<String>,
+    pub origin: KnowledgeOrigin,
+    pub status: String,
+    pub approval_ref: Option<String>,
+    pub created_at: i64,
+    pub decided_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromotionOutcome {
+    pub project_id: String,
+    pub request_id: String,
+    pub status: String,
+    pub approved: bool,
+    pub global_knowledge_id: Option<String>,
+    pub global_record: Option<KnowledgeRecord>,
+    pub label: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewRequestRow {
+    pub project_id: String,
+    pub review_id: String,
+    pub target_kind: String,
+    pub knowledge_id: String,
+    pub reason: String,
+    pub status: String,
+    pub decision: Option<String>,
+    pub actor: Option<String>,
+    pub created_at: i64,
+    pub decided_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewOutcome {
+    pub project_id: String,
+    pub review_id: String,
+    pub target_kind: String,
+    pub decision: String,
+    pub status: String,
+    pub record_deleted: bool,
+    pub record: Option<KnowledgeRecord>,
+    pub deletion: Option<KnowledgeDeletion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuarantinedRecord {
+    pub record: KnowledgeRecord,
+    pub reason: &'static str,
+}
+
 fn validate_reference_token(label: &'static str, value: &str) -> Result<(), StorageError> {
     if !is_index_reference_token(value, MAX_KNOWLEDGE_TOKEN_CHARS) {
         return Err(StorageError::Knowledge(label));
@@ -308,6 +467,7 @@ type KnowledgeRow = (
     i64,
     i64,
     Option<i64>,
+    String,
 );
 
 type IndexRow = (
@@ -340,7 +500,7 @@ fn load_record_row(
         .query_row(
             "SELECT project_id, knowledge_id, layer, scope_id, origin, title, content,
                     verification, confidence_percent, sensitivity, retention, revision,
-                    sources, user_authored, created_at, updated_at, expires_at
+                    sources, user_authored, created_at, updated_at, expires_at, memory_kind
              FROM knowledge_records WHERE project_id = ?1 AND knowledge_id = ?2",
             params![project_id, knowledge_id],
             |row| {
@@ -362,6 +522,7 @@ fn load_record_row(
                     row.get(14)?,
                     row.get(15)?,
                     row.get(16)?,
+                    row.get(17)?,
                 ))
             },
         )
@@ -385,12 +546,15 @@ fn decode_record_row(row: KnowledgeRow) -> Result<KnowledgeRecord, StorageError>
         u64::try_from(row.11).map_err(|_| StorageError::Knowledge("knowledge_stored"))?;
     let sources: Vec<KnowledgeSource> =
         serde_json::from_str(&row.12).map_err(|_| StorageError::Knowledge("knowledge_stored"))?;
+    let memory_kind =
+        MemoryKind::parse(&row.17).ok_or(StorageError::Knowledge("knowledge_stored"))?;
     let record = KnowledgeRecord {
         project_id: row.0,
         knowledge_id: row.1,
         layer,
         scope_id: row.3,
         origin,
+        memory_kind,
         title: row.5,
         content: row.6,
         verification,
@@ -404,7 +568,25 @@ fn decode_record_row(row: KnowledgeRow) -> Result<KnowledgeRecord, StorageError>
         updated_at: row.15,
         expires_at: row.16,
     };
-    validate_knowledge_record(&record).map_err(|_| StorageError::Knowledge("knowledge_stored"))?;
+    if validate_knowledge_record(&record).is_err() {
+        // A misplaced global-memory row (layer `global_memory` with a
+        // non-global project or scope) is accepted for quarantine handling and
+        // never returned by scoped search, but every other field must still be
+        // valid; any other invalid stored row fails.
+        let misplaced_global = record.layer == KnowledgeLayer::GlobalMemory
+            && (record.project_id != "global" || record.scope_id != "global");
+        if !misplaced_global {
+            return Err(StorageError::Knowledge("knowledge_stored"));
+        }
+        let normalized = KnowledgeRecord {
+            project_id: "global".to_string(),
+            scope_id: "global".to_string(),
+            ..record.clone()
+        };
+        if validate_knowledge_record(&normalized).is_err() {
+            return Err(StorageError::Knowledge("knowledge_stored"));
+        }
+    }
     Ok(record)
 }
 
@@ -671,7 +853,7 @@ fn load_all_records(
     let mut stmt = conn.prepare(
         "SELECT project_id, knowledge_id, layer, scope_id, origin, title, content,
                 verification, confidence_percent, sensitivity, retention, revision,
-                sources, user_authored, created_at, updated_at, expires_at
+                sources, user_authored, created_at, updated_at, expires_at, memory_kind
          FROM knowledge_records
          WHERE project_id = ?1
          ORDER BY knowledge_id ASC",
@@ -696,6 +878,7 @@ fn load_all_records(
                 row.get(14)?,
                 row.get(15)?,
                 row.get(16)?,
+                row.get(17)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -718,6 +901,328 @@ fn count_scope_rows(
         |row| row.get(0),
     )?;
     usize::try_from(count).map_err(|_| StorageError::Knowledge("knowledge_stored"))
+}
+
+fn upsert_review_request_tx(
+    tx: &rusqlite::Transaction<'_>,
+    project_id: &str,
+    review_id: &str,
+    target_kind: &str,
+    knowledge_id: &str,
+    reason: &str,
+    now: i64,
+) -> Result<(), StorageError> {
+    tx.execute(
+        "INSERT INTO knowledge_review_requests
+            (project_id, review_id, target_kind, knowledge_id, reason, status,
+             decision, actor, created_at, decided_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'pending', NULL, NULL, ?6, NULL)
+         ON CONFLICT(project_id, review_id) DO UPDATE SET
+            target_kind = excluded.target_kind,
+            knowledge_id = excluded.knowledge_id,
+            reason = excluded.reason,
+            status = 'pending',
+            decision = NULL,
+            actor = NULL,
+            created_at = CASE WHEN knowledge_review_requests.status = 'pending'
+                THEN knowledge_review_requests.created_at ELSE excluded.created_at END,
+            decided_at = NULL",
+        params![
+            project_id,
+            review_id,
+            target_kind,
+            knowledge_id,
+            reason,
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+fn upsert_sensitive_review_tx(
+    tx: &rusqlite::Transaction<'_>,
+    record: &KnowledgeRecord,
+    now: i64,
+) -> Result<(), StorageError> {
+    let reason = match record.sensitivity {
+        Sensitivity::Sensitive => "sensitivity_sensitive",
+        Sensitivity::Restricted => "sensitivity_restricted",
+        _ => return Ok(()),
+    };
+    upsert_review_request_tx(
+        tx,
+        &record.project_id,
+        &record.knowledge_id,
+        "sensitive_entry",
+        &record.knowledge_id,
+        reason,
+        now,
+    )
+}
+
+fn write_knowledge_record_tx(
+    tx: &rusqlite::Transaction<'_>,
+    final_record: &KnowledgeRecord,
+    authorized_change: bool,
+    now: i64,
+) -> Result<KnowledgeRecord, StorageError> {
+    let existing = load_record_row(tx, &final_record.project_id, &final_record.knowledge_id)?;
+    if let Some(existing) = &existing
+        && existing.user_authored
+        && !authorized_change
+    {
+        return Err(StorageError::Knowledge(
+            "knowledge_change_authorization_required",
+        ));
+    }
+    let (created_at, revision) = match existing {
+        Some(existing) => {
+            let next = i64::try_from(existing.revision)
+                .ok()
+                .and_then(|value| value.checked_add(1))
+                .ok_or(StorageError::Knowledge("knowledge_input"))?;
+            (existing.created_at, next)
+        }
+        None => (now, 1),
+    };
+    let sources_text = serde_json::to_string(&final_record.sources)
+        .map_err(|_| StorageError::Knowledge("knowledge_input"))?;
+    let stored = KnowledgeRecord {
+        revision: u64::try_from(revision)
+            .map_err(|_| StorageError::Knowledge("knowledge_stored"))?,
+        created_at,
+        updated_at: now,
+        ..final_record.clone()
+    };
+    tx.execute(
+        "INSERT INTO knowledge_records
+            (project_id, knowledge_id, layer, scope_id, origin, title, content,
+             verification, confidence_percent, sensitivity, retention, revision,
+             sources, user_authored, created_at, updated_at, expires_at, memory_kind)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+         ON CONFLICT(project_id, knowledge_id) DO UPDATE SET
+            layer = excluded.layer,
+            scope_id = excluded.scope_id,
+            origin = excluded.origin,
+            memory_kind = excluded.memory_kind,
+            title = excluded.title,
+            content = excluded.content,
+            verification = excluded.verification,
+            confidence_percent = excluded.confidence_percent,
+            sensitivity = excluded.sensitivity,
+            retention = excluded.retention,
+            revision = excluded.revision,
+            sources = excluded.sources,
+            user_authored = excluded.user_authored,
+            updated_at = excluded.updated_at,
+            expires_at = excluded.expires_at",
+        params![
+            stored.project_id,
+            stored.knowledge_id,
+            stored.layer.as_str(),
+            stored.scope_id,
+            stored.origin.as_str(),
+            stored.title,
+            stored.content,
+            stored.verification.as_str(),
+            i64::from(stored.confidence_percent),
+            stored.sensitivity.as_str(),
+            stored.retention.as_str(),
+            revision,
+            sources_text,
+            i64::from(stored.user_authored),
+            created_at,
+            now,
+            stored.expires_at,
+            stored.memory_kind.as_str(),
+        ],
+    )?;
+    upsert_sensitive_review_tx(tx, &stored, now)?;
+    Ok(stored)
+}
+
+type PreferenceDbRow = (
+    String,
+    String,
+    String,
+    i64,
+    String,
+    i64,
+    String,
+    Option<String>,
+    Option<String>,
+    i64,
+    i64,
+);
+
+fn load_preference_row(
+    conn: &Connection,
+    project_id: &str,
+    preference_id: &str,
+) -> Result<Option<PreferenceRow>, StorageError> {
+    let row: Option<PreferenceDbRow> = conn
+        .query_row(
+            "SELECT project_id, preference_id, origin, explicit, text, repetitions,
+                    status, knowledge_id, promotion_request_id, created_at, updated_at
+             FROM knowledge_preferences
+             WHERE project_id = ?1 AND preference_id = ?2",
+            params![project_id, preference_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                    row.get(10)?,
+                ))
+            },
+        )
+        .optional()?;
+    row.map(|r| {
+        let origin =
+            KnowledgeOrigin::parse(&r.2).ok_or(StorageError::Knowledge("knowledge_stored"))?;
+        let repetitions =
+            u32::try_from(r.5).map_err(|_| StorageError::Knowledge("knowledge_stored"))?;
+        Ok(PreferenceRow {
+            project_id: r.0,
+            preference_id: r.1,
+            origin,
+            explicit: r.3 != 0,
+            text: r.4,
+            repetitions,
+            status: r.6,
+            knowledge_id: r.7,
+            promotion_request_id: r.8,
+            created_at: r.9,
+            updated_at: r.10,
+        })
+    })
+    .transpose()
+}
+
+type PromotionDbRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    Option<String>,
+    i64,
+    Option<i64>,
+);
+
+fn load_promotion_row(
+    conn: &Connection,
+    project_id: &str,
+    request_id: &str,
+) -> Result<Option<PromotionRequestRow>, StorageError> {
+    let row: Option<PromotionDbRow> = conn
+        .query_row(
+            "SELECT project_id, request_id, knowledge_id, target_knowledge_id,
+                    preference_id, origin, status, approval_ref, created_at, decided_at
+             FROM knowledge_promotion_requests
+             WHERE project_id = ?1 AND request_id = ?2",
+            params![project_id, request_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                ))
+            },
+        )
+        .optional()?;
+    row.map(|r| {
+        let origin =
+            KnowledgeOrigin::parse(&r.5).ok_or(StorageError::Knowledge("knowledge_stored"))?;
+        Ok(PromotionRequestRow {
+            project_id: r.0,
+            request_id: r.1,
+            knowledge_id: r.2,
+            target_knowledge_id: r.3,
+            preference_id: r.4,
+            origin,
+            status: r.6,
+            approval_ref: r.7,
+            created_at: r.8,
+            decided_at: r.9,
+        })
+    })
+    .transpose()
+}
+
+fn decode_review_row(row: ReviewDbRow) -> ReviewRequestRow {
+    ReviewRequestRow {
+        project_id: row.0,
+        review_id: row.1,
+        target_kind: row.2,
+        knowledge_id: row.3,
+        reason: row.4,
+        status: row.5,
+        decision: row.6,
+        actor: row.7,
+        created_at: row.8,
+        decided_at: row.9,
+    }
+}
+
+type ReviewDbRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    i64,
+    Option<i64>,
+);
+
+fn load_review_row(
+    conn: &Connection,
+    project_id: &str,
+    review_id: &str,
+) -> Result<Option<ReviewRequestRow>, StorageError> {
+    let row: Option<ReviewDbRow> = conn
+        .query_row(
+            "SELECT project_id, review_id, target_kind, knowledge_id, reason,
+                    status, decision, actor, created_at, decided_at
+             FROM knowledge_review_requests
+             WHERE project_id = ?1 AND review_id = ?2",
+            params![project_id, review_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                ))
+            },
+        )
+        .optional()?;
+    Ok(row.map(decode_review_row))
 }
 
 impl Database {
@@ -748,6 +1253,7 @@ impl Database {
             layer: draft.layer,
             scope_id: draft.scope_id.to_string(),
             origin: draft.origin,
+            memory_kind: draft.memory_kind,
             title: draft.title.to_string(),
             content: draft.content.to_string(),
             verification: draft.verification,
@@ -773,6 +1279,7 @@ impl Database {
             "layer": candidate.layer.as_str(),
             "scope_id": candidate.scope_id,
             "origin": candidate.origin.as_str(),
+            "memory_kind": candidate.memory_kind.as_str(),
             "verification": candidate.verification.as_str(),
             "sensitivity": candidate.sensitivity.as_str(),
             "retention": candidate.retention.as_str(),
@@ -795,6 +1302,7 @@ impl Database {
             "layer",
             "scope_id",
             "origin",
+            "memory_kind",
             "verification",
             "sensitivity",
             "retention",
@@ -831,79 +1339,12 @@ impl Database {
         };
         validate_knowledge_record(&final_record)
             .map_err(|_| StorageError::Knowledge("knowledge_redaction"))?;
-        let sources_text = serde_json::to_string(&final_record.sources)
-            .map_err(|_| StorageError::Knowledge("knowledge_input"))?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let existing = load_record_row(&tx, draft.project_id, draft.knowledge_id)?;
-        if let Some(existing) = &existing
-            && existing.user_authored
-            && !draft.authorized_change
-        {
-            return Err(StorageError::Knowledge(
-                "knowledge_change_authorization_required",
-            ));
-        }
-        let (created_at, revision) = match existing {
-            Some(existing) => {
-                let next = i64::try_from(existing.revision)
-                    .ok()
-                    .and_then(|value| value.checked_add(1))
-                    .ok_or(StorageError::Knowledge("knowledge_input"))?;
-                (existing.created_at, next)
-            }
-            None => (now, 1),
-        };
-        tx.execute(
-            "INSERT INTO knowledge_records
-                (project_id, knowledge_id, layer, scope_id, origin, title, content,
-                 verification, confidence_percent, sensitivity, retention, revision,
-                 sources, user_authored, created_at, updated_at, expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
-             ON CONFLICT(project_id, knowledge_id) DO UPDATE SET
-                layer = excluded.layer,
-                scope_id = excluded.scope_id,
-                origin = excluded.origin,
-                title = excluded.title,
-                content = excluded.content,
-                verification = excluded.verification,
-                confidence_percent = excluded.confidence_percent,
-                sensitivity = excluded.sensitivity,
-                retention = excluded.retention,
-                revision = excluded.revision,
-                sources = excluded.sources,
-                user_authored = excluded.user_authored,
-                updated_at = excluded.updated_at,
-                expires_at = excluded.expires_at",
-            params![
-                final_record.project_id,
-                final_record.knowledge_id,
-                final_record.layer.as_str(),
-                final_record.scope_id,
-                final_record.origin.as_str(),
-                final_record.title,
-                final_record.content,
-                final_record.verification.as_str(),
-                i64::from(final_record.confidence_percent),
-                final_record.sensitivity.as_str(),
-                final_record.retention.as_str(),
-                revision,
-                sources_text,
-                i64::from(final_record.user_authored),
-                created_at,
-                now,
-                final_record.expires_at,
-            ],
-        )?;
+        let stored = write_knowledge_record_tx(&tx, &final_record, draft.authorized_change, now)?;
         tx.commit()?;
-        Ok(KnowledgeRecord {
-            revision: u64::try_from(revision)
-                .map_err(|_| StorageError::Knowledge("knowledge_stored"))?,
-            created_at,
-            updated_at: now,
-            ..final_record
-        })
+        Ok(stored)
     }
 
     pub fn get_knowledge_record(
@@ -930,7 +1371,7 @@ impl Database {
         let mut stmt = self.conn.prepare(
             "SELECT project_id, knowledge_id, layer, scope_id, origin, title, content,
                     verification, confidence_percent, sensitivity, retention, revision,
-                    sources, user_authored, created_at, updated_at, expires_at
+                    sources, user_authored, created_at, updated_at, expires_at, memory_kind
              FROM knowledge_records
              WHERE project_id = ?1
              ORDER BY knowledge_id ASC
@@ -956,6 +1397,7 @@ impl Database {
                     row.get(14)?,
                     row.get(15)?,
                     row.get(16)?,
+                    row.get(17)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1007,6 +1449,16 @@ impl Database {
                 i64::from(authorized),
                 now
             ],
+        )?;
+        tx.execute(
+            "UPDATE knowledge_review_requests
+             SET status = 'closed',
+                 decision = CASE WHEN target_kind = 'sensitive_entry'
+                    THEN 'delete_entry' ELSE 'deleted_misplaced' END,
+                 actor = ?1,
+                 decided_at = ?2
+             WHERE project_id = ?3 AND review_id = ?4 AND status = 'pending'",
+            params![actor, now, project_id, knowledge_id],
         )?;
         tx.commit()?;
         Ok(KnowledgeDeletion {
@@ -1400,5 +1852,811 @@ impl Database {
                 Ok(IndexExclusion { path, reason })
             })
             .collect()
+    }
+
+    /// Captures one reusable preference signal through the fixed three-action
+    /// flow. Ignore writes only the preference row, Save for this project
+    /// writes a project-scoped preference record, Save globally writes that
+    /// record plus a pending approval-bound promotion request. Repetition
+    /// increments the counter and never changes scope or auto-promotes.
+    pub fn capture_preference(
+        &mut self,
+        capture: &PreferenceCapture<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<PreferenceCaptureOutcome, StorageError> {
+        require_knowledge_schema(&self.conn)?;
+        validate_knowledge_identity(capture.project_id, capture.preference_id)?;
+        validate_identity_token(
+            "knowledge_identity",
+            capture.knowledge_id,
+            MAX_KNOWLEDGE_TOKEN_CHARS,
+        )?;
+        let save_global = capture.action == PreferenceAction::SaveGlobally;
+        match (
+            save_global,
+            capture.promotion_request_id,
+            capture.target_knowledge_id,
+        ) {
+            (true, Some(request_id), Some(target_id)) => {
+                validate_identity_token(
+                    "knowledge_identity",
+                    request_id,
+                    MAX_KNOWLEDGE_TOKEN_CHARS,
+                )?;
+                validate_identity_token(
+                    "knowledge_identity",
+                    target_id,
+                    MAX_KNOWLEDGE_TOKEN_CHARS,
+                )?;
+            }
+            (true, _, _) | (false, Some(_), _) | (false, _, Some(_)) => {
+                return Err(StorageError::Knowledge("knowledge_input"));
+            }
+            (false, None, None) => {}
+        }
+        let decision = detect_preference(&capture.signal).map_err(knowledge_error)?;
+        if !decision.detected || capture.signal.repetitions == 0 {
+            return Err(StorageError::Knowledge("knowledge_input"));
+        }
+        let now = clock.now_unix_seconds();
+        let input_origin = if capture.signal.explicit {
+            KnowledgeOrigin::Explicit
+        } else {
+            KnowledgeOrigin::Inferred
+        };
+        let scope_id = format!("project:{}", capture.project_id);
+        let build_candidate = |title: &str, text: &str| KnowledgeRecord {
+            project_id: capture.project_id.to_string(),
+            knowledge_id: capture.knowledge_id.to_string(),
+            layer: KnowledgeLayer::ProjectKnowledge,
+            scope_id: scope_id.clone(),
+            origin: input_origin,
+            memory_kind: MemoryKind::Preference,
+            title: title.to_string(),
+            content: text.to_string(),
+            verification: VerificationStatus::Unverified,
+            confidence_percent: if input_origin == KnowledgeOrigin::Explicit {
+                100
+            } else {
+                50
+            },
+            sensitivity: Sensitivity::Internal,
+            retention: RetentionClass::Project,
+            revision: 1,
+            sources: Vec::new(),
+            user_authored: input_origin == KnowledgeOrigin::Explicit,
+            created_at: now,
+            updated_at: now,
+            expires_at: None,
+        };
+        // Validate the unredacted input first so invalid fields report
+        // knowledge_input instead of being masked by a redaction change.
+        validate_knowledge_record(&build_candidate(capture.title, &capture.signal.text))
+            .map_err(knowledge_error)?;
+        let payload = json!({
+            "project_id": capture.project_id,
+            "preference_id": capture.preference_id,
+            "knowledge_id": capture.knowledge_id,
+            "title": capture.title,
+            "text": capture.signal.text.as_str(),
+            "action": capture.action.as_str(),
+            "explicit": capture.signal.explicit,
+            "repetitions": capture.signal.repetitions,
+            "origin": input_origin.as_str(),
+            "promotion_request_id": capture.promotion_request_id,
+            "target_knowledge_id": capture.target_knowledge_id,
+        });
+        let redacted = redactor
+            .redact(&payload)
+            .map_err(|_| StorageError::Knowledge("knowledge_redaction"))?;
+        let object = redacted
+            .as_object()
+            .ok_or(StorageError::Knowledge("knowledge_redaction"))?;
+        for key in [
+            "project_id",
+            "preference_id",
+            "knowledge_id",
+            "action",
+            "explicit",
+            "repetitions",
+            "origin",
+            "promotion_request_id",
+            "target_knowledge_id",
+        ] {
+            if object.get(key) != payload.get(key) {
+                return Err(StorageError::Knowledge("knowledge_redaction"));
+            }
+        }
+        let title = object
+            .get("title")
+            .and_then(Value::as_str)
+            .ok_or(StorageError::Knowledge("knowledge_redaction"))?
+            .to_string();
+        let text = object
+            .get("text")
+            .and_then(Value::as_str)
+            .ok_or(StorageError::Knowledge("knowledge_redaction"))?
+            .to_string();
+        let text_changed = object.get("title") != payload.get("title")
+            || object.get("text") != payload.get("text");
+        let candidate = build_candidate(&title, &text);
+        if validate_knowledge_record(&candidate).is_err() {
+            return Err(StorageError::Knowledge(if text_changed {
+                "knowledge_redaction"
+            } else {
+                "knowledge_input"
+            }));
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing = load_preference_row(&tx, capture.project_id, capture.preference_id)?;
+        let stored_repetitions = match &existing {
+            Some(row) => row
+                .repetitions
+                .checked_add(capture.signal.repetitions)
+                .filter(|value| *value <= MAX_KNOWLEDGE_REPETITIONS)
+                .ok_or(StorageError::Knowledge("knowledge_input"))?,
+            None => capture.signal.repetitions,
+        };
+        let stored_origin = match &existing {
+            Some(row) if row.origin == KnowledgeOrigin::Explicit => KnowledgeOrigin::Explicit,
+            _ => input_origin,
+        };
+        let explicit = stored_origin == KnowledgeOrigin::Explicit;
+        let status;
+        let mut wrote_record = false;
+        let mut stored_record: Option<KnowledgeRecord> = None;
+        let knowledge_out: Option<String>;
+        let promotion_out: Option<String>;
+        match capture.action {
+            PreferenceAction::Ignore => {
+                status = match &existing {
+                    Some(row) if row.knowledge_id.is_some() && row.status != "ignored" => {
+                        row.status.clone()
+                    }
+                    _ => "ignored".to_string(),
+                };
+                knowledge_out = existing.as_ref().and_then(|row| row.knowledge_id.clone());
+                promotion_out = existing
+                    .as_ref()
+                    .and_then(|row| row.promotion_request_id.clone());
+            }
+            PreferenceAction::SaveForProject | PreferenceAction::SaveGlobally => {
+                let existing_record =
+                    load_record_row(&tx, capture.project_id, capture.knowledge_id)?;
+                let linked = existing
+                    .as_ref()
+                    .is_some_and(|row| row.knowledge_id.as_deref() == Some(capture.knowledge_id));
+                if let Some(record) = &existing_record
+                    && record.user_authored
+                    && !linked
+                {
+                    return Err(StorageError::Knowledge(
+                        "knowledge_change_authorization_required",
+                    ));
+                }
+                let adjusted = KnowledgeRecord {
+                    origin: stored_origin,
+                    confidence_percent: if explicit { 100 } else { 50 },
+                    user_authored: explicit,
+                    ..candidate
+                };
+                validate_knowledge_record(&adjusted)
+                    .map_err(|_| StorageError::Knowledge("knowledge_input"))?;
+                let stored = write_knowledge_record_tx(&tx, &adjusted, true, now)?;
+                stored_record = Some(stored);
+                wrote_record = true;
+                knowledge_out = Some(capture.knowledge_id.to_string());
+                if capture.action == PreferenceAction::SaveForProject {
+                    status = match &existing {
+                        Some(row) if row.status == "pending_global_promotion" => {
+                            "pending_global_promotion".to_string()
+                        }
+                        _ => "saved_for_project".to_string(),
+                    };
+                    promotion_out = existing
+                        .as_ref()
+                        .and_then(|row| row.promotion_request_id.clone());
+                } else {
+                    let request_id = capture
+                        .promotion_request_id
+                        .ok_or(StorageError::Knowledge("knowledge_input"))?;
+                    let target_id = capture
+                        .target_knowledge_id
+                        .ok_or(StorageError::Knowledge("knowledge_input"))?;
+                    let existing_request = load_promotion_row(&tx, capture.project_id, request_id)?;
+                    match existing_request {
+                        Some(request) => {
+                            if request.knowledge_id != capture.knowledge_id
+                                || request.target_knowledge_id != target_id
+                                || request.preference_id.as_deref() != Some(capture.preference_id)
+                                || request.origin != stored_origin
+                            {
+                                return Err(StorageError::Knowledge("knowledge_input"));
+                            }
+                            status = match request.status.as_str() {
+                                "approved" => "saved_globally".to_string(),
+                                "declined" => "declined".to_string(),
+                                _ => "pending_global_promotion".to_string(),
+                            };
+                        }
+                        None => {
+                            tx.execute(
+                                "INSERT INTO knowledge_promotion_requests
+                                    (project_id, request_id, knowledge_id, target_knowledge_id,
+                                     preference_id, origin, status, approval_ref, created_at,
+                                     decided_at)
+                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', NULL, ?7, NULL)",
+                                params![
+                                    capture.project_id,
+                                    request_id,
+                                    capture.knowledge_id,
+                                    target_id,
+                                    capture.preference_id,
+                                    stored_origin.as_str(),
+                                    now,
+                                ],
+                            )?;
+                            status = "pending_global_promotion".to_string();
+                        }
+                    }
+                    promotion_out = Some(request_id.to_string());
+                }
+            }
+        }
+        let created_at = existing.as_ref().map_or(now, |row| row.created_at);
+        tx.execute(
+            "INSERT INTO knowledge_preferences
+                (project_id, preference_id, origin, explicit, text, repetitions,
+                 status, knowledge_id, promotion_request_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(project_id, preference_id) DO UPDATE SET
+                origin = excluded.origin,
+                explicit = excluded.explicit,
+                text = excluded.text,
+                repetitions = excluded.repetitions,
+                status = excluded.status,
+                knowledge_id = excluded.knowledge_id,
+                promotion_request_id = excluded.promotion_request_id,
+                updated_at = excluded.updated_at",
+            params![
+                capture.project_id,
+                capture.preference_id,
+                stored_origin.as_str(),
+                i64::from(explicit),
+                text,
+                i64::from(stored_repetitions),
+                status,
+                knowledge_out,
+                promotion_out,
+                created_at,
+                now,
+            ],
+        )?;
+        tx.commit()?;
+        let label = match capture.action {
+            PreferenceAction::Ignore => "preference_ignored",
+            PreferenceAction::SaveForProject => "preference_saved_for_project",
+            PreferenceAction::SaveGlobally => "preference_global_requested",
+        };
+        Ok(PreferenceCaptureOutcome {
+            project_id: capture.project_id.to_string(),
+            preference_id: capture.preference_id.to_string(),
+            status,
+            repetitions: stored_repetitions,
+            knowledge_id: knowledge_out,
+            promotion_request_id: promotion_out,
+            wrote_knowledge_record: wrote_record,
+            knowledge_record: stored_record,
+            label,
+        })
+    }
+
+    pub fn list_knowledge_preferences(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<PreferenceRow>, StorageError> {
+        require_knowledge_schema(&self.conn)?;
+        validate_identity_token("knowledge_identity", project_id, MAX_KNOWLEDGE_TOKEN_CHARS)?;
+        if !(1..=MAX_KNOWLEDGE_LIST).contains(&limit) {
+            return Err(StorageError::Knowledge("knowledge_input"));
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT preference_id FROM knowledge_preferences
+             WHERE project_id = ?1
+             ORDER BY preference_id ASC
+             LIMIT ?2",
+        )?;
+        let ids: Vec<String> = stmt
+            .query_map(params![project_id, i64::from(limit)], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut rows = Vec::with_capacity(ids.len());
+        for id in ids {
+            let row = load_preference_row(&self.conn, project_id, &id)?
+                .ok_or(StorageError::Knowledge("knowledge_stored"))?;
+            rows.push(row);
+        }
+        Ok(rows)
+    }
+
+    pub fn list_knowledge_promotion_requests(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<PromotionRequestRow>, StorageError> {
+        require_knowledge_schema(&self.conn)?;
+        validate_identity_token("knowledge_identity", project_id, MAX_KNOWLEDGE_TOKEN_CHARS)?;
+        if !(1..=MAX_KNOWLEDGE_LIST).contains(&limit) {
+            return Err(StorageError::Knowledge("knowledge_input"));
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT request_id FROM knowledge_promotion_requests
+             WHERE project_id = ?1
+             ORDER BY request_id ASC
+             LIMIT ?2",
+        )?;
+        let ids: Vec<String> = stmt
+            .query_map(params![project_id, i64::from(limit)], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut rows = Vec::with_capacity(ids.len());
+        for id in ids {
+            let row = load_promotion_row(&self.conn, project_id, &id)?
+                .ok_or(StorageError::Knowledge("knowledge_stored"))?;
+            rows.push(row);
+        }
+        Ok(rows)
+    }
+
+    /// Resolves a pending global promotion request. Approval requires a valid
+    /// approval reference token, preserves the source origin and memory kind
+    /// and writes the global record plus the request decision in one immediate
+    /// transaction. Decline leaves every record untouched.
+    pub fn resolve_global_promotion(
+        &mut self,
+        resolution: &GlobalPromotionResolution<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<PromotionOutcome, StorageError> {
+        let GlobalPromotionResolution {
+            project_id,
+            request_id,
+            decision,
+            approval_ref,
+            authorized_change,
+        } = *resolution;
+        require_knowledge_schema(&self.conn)?;
+        validate_identity_token("knowledge_identity", project_id, MAX_KNOWLEDGE_TOKEN_CHARS)?;
+        validate_identity_token("knowledge_identity", request_id, MAX_KNOWLEDGE_TOKEN_CHARS)?;
+        let approve = match decision {
+            "approve" => true,
+            "decline" => false,
+            _ => return Err(StorageError::Knowledge("knowledge_input")),
+        };
+        let now = clock.now_unix_seconds();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let request = load_promotion_row(&tx, project_id, request_id)?
+            .ok_or(StorageError::Knowledge("knowledge_promotion_not_found"))?;
+        if request.status != "pending" {
+            return Err(StorageError::Knowledge(
+                "knowledge_promotion_already_resolved",
+            ));
+        }
+        if !approve {
+            if approval_ref.is_some() {
+                return Err(StorageError::Knowledge("knowledge_input"));
+            }
+            tx.execute(
+                "UPDATE knowledge_promotion_requests
+                 SET status = 'declined', approval_ref = NULL, decided_at = ?1
+                 WHERE project_id = ?2 AND request_id = ?3",
+                params![now, project_id, request_id],
+            )?;
+            if let Some(preference_id) = &request.preference_id {
+                tx.execute(
+                    "UPDATE knowledge_preferences
+                     SET status = 'declined', updated_at = ?1
+                     WHERE project_id = ?2 AND preference_id = ?3",
+                    params![now, project_id, preference_id],
+                )?;
+            }
+            tx.commit()?;
+            return Ok(PromotionOutcome {
+                project_id: project_id.to_string(),
+                request_id: request_id.to_string(),
+                status: "declined".to_string(),
+                approved: false,
+                global_knowledge_id: None,
+                global_record: None,
+                label: "global_promotion_declined",
+            });
+        }
+        let approval = approval_ref
+            .filter(|value| is_knowledge_token(value, MAX_KNOWLEDGE_APPROVAL_REF_CHARS))
+            .ok_or(StorageError::Knowledge(
+                "knowledge_global_promotion_requires_approval",
+            ))?;
+        let source = load_record_row(&tx, project_id, &request.knowledge_id)?
+            .ok_or(StorageError::Knowledge("knowledge_not_found"))?;
+        if source.memory_kind == MemoryKind::TemporaryInstruction {
+            return Err(StorageError::Knowledge("knowledge_temporary_instruction"));
+        }
+        let global = KnowledgeRecord {
+            project_id: "global".to_string(),
+            knowledge_id: request.target_knowledge_id.clone(),
+            layer: KnowledgeLayer::GlobalMemory,
+            scope_id: "global".to_string(),
+            origin: source.origin,
+            memory_kind: source.memory_kind,
+            title: source.title.clone(),
+            content: source.content.clone(),
+            verification: source.verification,
+            confidence_percent: source.confidence_percent,
+            sensitivity: source.sensitivity,
+            retention: RetentionClass::Persistent,
+            revision: 1,
+            sources: source.sources.clone(),
+            user_authored: source.user_authored,
+            created_at: now,
+            updated_at: now,
+            expires_at: None,
+        };
+        validate_knowledge_record(&global)
+            .map_err(|_| StorageError::Knowledge("knowledge_input"))?;
+        let payload = json!({
+            "project_id": "global",
+            "knowledge_id": global.knowledge_id,
+            "layer": global.layer.as_str(),
+            "scope_id": "global",
+            "origin": global.origin.as_str(),
+            "memory_kind": global.memory_kind.as_str(),
+            "title": global.title,
+            "content": global.content,
+            "verification": global.verification.as_str(),
+            "confidence_percent": global.confidence_percent,
+            "sensitivity": global.sensitivity.as_str(),
+            "retention": global.retention.as_str(),
+            "revision": global.revision,
+            "sources": global.sources,
+            "user_authored": global.user_authored,
+            "created_at": global.created_at,
+            "updated_at": global.updated_at,
+            "expires_at": global.expires_at,
+            "approval_ref": approval,
+            "request_id": request_id,
+            "source_project_id": project_id,
+        });
+        redact_unchanged(redactor, &payload, "knowledge_redaction")?;
+        let stored = write_knowledge_record_tx(&tx, &global, authorized_change, now)?;
+        tx.execute(
+            "UPDATE knowledge_promotion_requests
+             SET status = 'approved', approval_ref = ?1, decided_at = ?2
+             WHERE project_id = ?3 AND request_id = ?4",
+            params![approval, now, project_id, request_id],
+        )?;
+        if let Some(preference_id) = &request.preference_id {
+            tx.execute(
+                "UPDATE knowledge_preferences
+                 SET status = 'saved_globally', updated_at = ?1
+                 WHERE project_id = ?2 AND preference_id = ?3",
+                params![now, project_id, preference_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(PromotionOutcome {
+            project_id: project_id.to_string(),
+            request_id: request_id.to_string(),
+            status: "approved".to_string(),
+            approved: true,
+            global_knowledge_id: Some(stored.knowledge_id.clone()),
+            global_record: Some(stored),
+            label: "global_promotion_approved",
+        })
+    }
+
+    /// Requests a pending review for a sensitive/restricted entry or a
+    /// misplaced global-memory row. Ordinary records fail with
+    /// `knowledge_review_not_required`.
+    pub fn request_knowledge_review(
+        &mut self,
+        project_id: &str,
+        knowledge_id: &str,
+        clock: &dyn Clock,
+    ) -> Result<ReviewRequestRow, StorageError> {
+        require_knowledge_schema(&self.conn)?;
+        validate_knowledge_identity(project_id, knowledge_id)?;
+        let record = load_record_row(&self.conn, project_id, knowledge_id)?
+            .ok_or(StorageError::Knowledge("knowledge_not_found"))?;
+        let misplaced = record.layer == KnowledgeLayer::GlobalMemory
+            && (record.project_id != "global" || record.scope_id != "global");
+        let (target_kind, reason) = if misplaced {
+            ("quarantined_record", "misplaced_project_data")
+        } else {
+            match record.sensitivity {
+                Sensitivity::Sensitive => ("sensitive_entry", "sensitivity_sensitive"),
+                Sensitivity::Restricted => ("sensitive_entry", "sensitivity_restricted"),
+                _ => return Err(StorageError::Knowledge("knowledge_review_not_required")),
+            }
+        };
+        let now = clock.now_unix_seconds();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        upsert_review_request_tx(
+            &tx,
+            project_id,
+            knowledge_id,
+            target_kind,
+            knowledge_id,
+            reason,
+            now,
+        )?;
+        tx.commit()?;
+        load_review_row(&self.conn, project_id, knowledge_id)?
+            .ok_or(StorageError::Knowledge("knowledge_review_not_found"))
+    }
+
+    pub fn list_knowledge_reviews(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ReviewRequestRow>, StorageError> {
+        require_knowledge_schema(&self.conn)?;
+        validate_identity_token("knowledge_identity", project_id, MAX_KNOWLEDGE_TOKEN_CHARS)?;
+        if !(1..=MAX_KNOWLEDGE_LIST).contains(&limit) {
+            return Err(StorageError::Knowledge("knowledge_input"));
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT project_id, review_id, target_kind, knowledge_id, reason,
+                    status, decision, actor, created_at, decided_at
+             FROM knowledge_review_requests
+             WHERE project_id = ?1
+             ORDER BY review_id ASC
+             LIMIT ?2",
+        )?;
+        let rows: Vec<ReviewDbRow> = stmt
+            .query_map(params![project_id, i64::from(limit)], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows.into_iter().map(decode_review_row).collect())
+    }
+
+    pub fn list_quarantined_knowledge(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<QuarantinedRecord>, StorageError> {
+        require_knowledge_schema(&self.conn)?;
+        validate_identity_token("knowledge_identity", project_id, MAX_KNOWLEDGE_TOKEN_CHARS)?;
+        if !(1..=MAX_KNOWLEDGE_LIST).contains(&limit) {
+            return Err(StorageError::Knowledge("knowledge_input"));
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT project_id, knowledge_id, layer, scope_id, origin, title, content,
+                    verification, confidence_percent, sensitivity, retention, revision,
+                    sources, user_authored, created_at, updated_at, expires_at, memory_kind
+             FROM knowledge_records
+             WHERE project_id = ?1
+               AND layer = 'global_memory'
+               AND (project_id <> 'global' OR scope_id <> 'global')
+             ORDER BY knowledge_id ASC
+             LIMIT ?2",
+        )?;
+        let rows: Vec<KnowledgeRow> = stmt
+            .query_map(params![project_id, i64::from(limit)], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                    row.get(10)?,
+                    row.get(11)?,
+                    row.get(12)?,
+                    row.get(13)?,
+                    row.get(14)?,
+                    row.get(15)?,
+                    row.get(16)?,
+                    row.get(17)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(QuarantinedRecord {
+                    record: decode_record_row(row)?,
+                    reason: "misplaced_project_data",
+                })
+            })
+            .collect()
+    }
+
+    /// Resolves one pending review request. Reclassification and deletion of
+    /// user-authored knowledge require authorization; every action closes the
+    /// review and mutates the record and deletion log in one transaction.
+    pub fn resolve_knowledge_review(
+        &mut self,
+        resolution: &KnowledgeReviewResolution<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ReviewOutcome, StorageError> {
+        let KnowledgeReviewResolution {
+            project_id,
+            review_id,
+            decision,
+            actor,
+            authorized,
+        } = *resolution;
+        require_knowledge_schema(&self.conn)?;
+        validate_knowledge_identity(project_id, review_id)?;
+        validate_identity_token("knowledge_identity", actor, MAX_KNOWLEDGE_ACTOR_CHARS)?;
+        let known = [
+            "keep_restricted",
+            "reclassify_internal",
+            "delete_entry",
+            "confirmed_misplaced",
+            "deleted_misplaced",
+        ];
+        if !known.contains(&decision) {
+            return Err(StorageError::Knowledge("knowledge_input"));
+        }
+        let identity = json!({
+            "project_id": project_id,
+            "review_id": review_id,
+            "decision": decision,
+            "actor": actor,
+        });
+        redact_unchanged(redactor, &identity, "knowledge_redaction")?;
+        let now = clock.now_unix_seconds();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let review = load_review_row(&tx, project_id, review_id)?
+            .ok_or(StorageError::Knowledge("knowledge_review_not_found"))?;
+        if review.status != "pending" {
+            return Err(StorageError::Knowledge("knowledge_review_already_resolved"));
+        }
+        let compatible = matches!(
+            (review.target_kind.as_str(), decision),
+            (
+                "sensitive_entry",
+                "keep_restricted" | "reclassify_internal" | "delete_entry"
+            ) | (
+                "quarantined_record",
+                "confirmed_misplaced" | "deleted_misplaced"
+            )
+        );
+        if !compatible {
+            return Err(StorageError::Knowledge(
+                "knowledge_review_decision_mismatch",
+            ));
+        }
+        let record = load_record_row(&tx, project_id, &review.knowledge_id)?
+            .ok_or(StorageError::Knowledge("knowledge_not_found"))?;
+        let mut updated_record: Option<KnowledgeRecord> = None;
+        let mut deletion: Option<KnowledgeDeletion> = None;
+        let mut record_deleted = false;
+        match decision {
+            "reclassify_internal" => {
+                if record.user_authored && !authorized {
+                    return Err(StorageError::Knowledge(
+                        "knowledge_change_authorization_required",
+                    ));
+                }
+                let next_revision = i64::try_from(record.revision)
+                    .ok()
+                    .and_then(|value| value.checked_add(1))
+                    .ok_or(StorageError::Knowledge("knowledge_input"))?;
+                let updated = KnowledgeRecord {
+                    sensitivity: Sensitivity::Internal,
+                    revision: u64::try_from(next_revision)
+                        .map_err(|_| StorageError::Knowledge("knowledge_stored"))?,
+                    updated_at: now,
+                    ..record.clone()
+                };
+                validate_knowledge_record(&updated)
+                    .map_err(|_| StorageError::Knowledge("knowledge_input"))?;
+                let payload = json!({
+                    "project_id": updated.project_id,
+                    "knowledge_id": updated.knowledge_id,
+                    "layer": updated.layer.as_str(),
+                    "scope_id": updated.scope_id,
+                    "origin": updated.origin.as_str(),
+                    "memory_kind": updated.memory_kind.as_str(),
+                    "title": updated.title,
+                    "content": updated.content,
+                    "verification": updated.verification.as_str(),
+                    "confidence_percent": updated.confidence_percent,
+                    "sensitivity": updated.sensitivity.as_str(),
+                    "retention": updated.retention.as_str(),
+                    "revision": updated.revision,
+                    "sources": updated.sources,
+                    "user_authored": updated.user_authored,
+                    "created_at": updated.created_at,
+                    "updated_at": updated.updated_at,
+                    "expires_at": updated.expires_at,
+                });
+                redact_unchanged(redactor, &payload, "knowledge_redaction")?;
+                tx.execute(
+                    "UPDATE knowledge_records
+                     SET sensitivity = 'internal', revision = ?1, updated_at = ?2
+                     WHERE project_id = ?3 AND knowledge_id = ?4",
+                    params![next_revision, now, project_id, review.knowledge_id],
+                )?;
+                updated_record = Some(updated);
+            }
+            "delete_entry" | "deleted_misplaced" => {
+                if record.user_authored && !authorized {
+                    return Err(StorageError::Knowledge(
+                        "knowledge_delete_authorization_required",
+                    ));
+                }
+                tx.execute(
+                    "DELETE FROM knowledge_records WHERE project_id = ?1 AND knowledge_id = ?2",
+                    params![project_id, review.knowledge_id],
+                )?;
+                tx.execute(
+                    "INSERT INTO knowledge_deletion_log
+                        (project_id, knowledge_id, layer, actor, authorized, deleted_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        project_id,
+                        review.knowledge_id,
+                        record.layer.as_str(),
+                        actor,
+                        i64::from(authorized),
+                        now
+                    ],
+                )?;
+                deletion = Some(KnowledgeDeletion {
+                    project_id: project_id.to_string(),
+                    knowledge_id: review.knowledge_id.clone(),
+                    layer: record.layer,
+                    actor: actor.to_string(),
+                    authorized,
+                    deleted_at: now,
+                });
+                record_deleted = true;
+            }
+            _ => {}
+        }
+        tx.execute(
+            "UPDATE knowledge_review_requests
+             SET status = 'closed', decision = ?1, actor = ?2, decided_at = ?3
+             WHERE project_id = ?4 AND review_id = ?5",
+            params![decision, actor, now, project_id, review_id],
+        )?;
+        tx.commit()?;
+        Ok(ReviewOutcome {
+            project_id: project_id.to_string(),
+            review_id: review_id.to_string(),
+            target_kind: review.target_kind,
+            decision: decision.to_string(),
+            status: "closed".to_string(),
+            record_deleted,
+            record: updated_record,
+            deletion,
+        })
     }
 }
