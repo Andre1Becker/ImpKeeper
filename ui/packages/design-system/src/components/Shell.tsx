@@ -1,0 +1,905 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
+import { groupActivity } from '../activity';
+import { checkCustomAccent } from '../contrast';
+import type { ShellFixture } from '../fixtures';
+import {
+  defaultLayoutState,
+  LAYOUT_PRESET_LABELS,
+  LAYOUT_PRESETS,
+  LAYOUT_STATE_INVALID,
+  LAYOUT_STORAGE_KEY,
+  PANEL_BOUNDS,
+  parseLayoutState,
+  resizePanel,
+  serializeLayoutState,
+  setLayoutPreset,
+  setPanelCollapsed,
+  togglePanel,
+  type AppearanceSetting,
+  type LayoutParseResult,
+  type ShellLayoutState,
+} from '../layout';
+import { resolveMotion } from '../motion';
+import {
+  DEFAULT_SHORTCUTS,
+  matchShortcut,
+  SHORTCUT_ACTION_LABELS,
+  SHORTCUT_ACTIONS,
+  validateShortcutMap,
+  type ShortcutAction,
+  type ShortcutMap,
+} from '../shortcuts';
+import { resolveAppearance, resolveTheme, THEME_ATTRIBUTES, themeStyle } from '../theme';
+import {
+  APPEARANCES,
+  MOTION_CATALOGUES,
+  PALETTE_FAMILIES,
+  type Appearance,
+  type PaletteFamily,
+} from '../tokens';
+import { ActivityPanel } from './ActivityPanel';
+import { CommandPalette, type PaletteCommand } from './CommandPalette';
+import { Resizer } from './Resizer';
+import { StatusPill } from './StatusPill';
+
+export interface ShellProps {
+  fixture: ShellFixture;
+}
+
+function readStoredLayout(): LayoutParseResult {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return parseLayoutState(window.localStorage.getItem(LAYOUT_STORAGE_KEY));
+    }
+  } catch {
+    return { state: defaultLayoutState(), error: LAYOUT_STATE_INVALID };
+  }
+  return parseLayoutState(null);
+}
+
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    return window.matchMedia(query).matches;
+  });
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const media = window.matchMedia(query);
+    const onChange = () => setMatches(media.matches);
+    onChange();
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, [query]);
+  return matches;
+}
+
+const FAMILY_LABELS: Record<PaletteFamily, string> = {
+  relay: 'Relay',
+  ion: 'Ion',
+  pulsar: 'Pulsar',
+  phosphor: 'Phosphor',
+};
+
+const APPEARANCE_LABELS: Record<Appearance | 'system', string> = {
+  dark: 'Dark',
+  light: 'Light',
+  system: 'System',
+};
+
+export function Shell({ fixture }: ShellProps) {
+  const [layoutResult, setLayoutResult] = useState<LayoutParseResult>(() => readStoredLayout());
+  const layout = layoutResult.state;
+  const updateLayout = useCallback((next: ShellLayoutState) => {
+    setLayoutResult({ state: next, error: null });
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(LAYOUT_STORAGE_KEY, serializeLayoutState(layout));
+    } catch {
+      // Persistence failure never changes shell state or authority.
+    }
+  }, [layout]);
+
+  const firstScenario = fixture.scenarios[0];
+  const [scenarioId, setScenarioId] = useState<string>(() => firstScenario?.id ?? '');
+  const scenario =
+    fixture.scenarios.find((candidate) => candidate.id === scenarioId) ?? firstScenario;
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(
+    () => firstScenario?.tasks[0]?.id ?? null,
+  );
+  const selectedTask =
+    scenario?.tasks.find((task) => task.id === selectedTaskId) ?? scenario?.tasks[0];
+
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [accentInput, setAccentInput] = useState<string>(
+    () => layoutResult.state.customAccent ?? '#78B5FF',
+  );
+  const [searchFocusTick, setSearchFocusTick] = useState(0);
+  const [shortcutDrafts, setShortcutDrafts] = useState<ShortcutMap>({ ...DEFAULT_SHORTCUTS });
+  const [shortcutMessage, setShortcutMessage] = useState<string | null>(null);
+
+  const paletteTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const mainRef = useRef<HTMLDivElement | null>(null);
+
+  const systemDark = useMediaQuery('(prefers-color-scheme: dark)');
+  const systemReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
+
+  const resolvedAppearance = resolveAppearance(layout.appearance, systemDark);
+  const baseTokens = resolveTheme(layout.family, resolvedAppearance, null).theme.tokens;
+  const resolution = resolveTheme(layout.family, resolvedAppearance, layout.customAccent);
+  const theme = themeStyle(resolution);
+  const motion = resolveMotion(layout.motion, systemReducedMotion, layout.simulateReducedMotion);
+
+  const rootStyle = {
+    ...theme.variables,
+    '--left-track': layout.panels.leftCollapsed ? '0px' : `${layout.panels.leftWidth}px`,
+    '--right-track': layout.panels.rightCollapsed ? '0px' : `${layout.panels.rightWidth}px`,
+  } as CSSProperties;
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.setAttribute(THEME_ATTRIBUTES.family, theme.family);
+    root.setAttribute(THEME_ATTRIBUTES.appearance, theme.appearance);
+    root.setAttribute(THEME_ATTRIBUTES.layout, layout.preset);
+    root.setAttribute(THEME_ATTRIBUTES.motion, motion.catalogue);
+    root.setAttribute(THEME_ATTRIBUTES.reduceMotion, motion.reducedMotion ? 'true' : 'false');
+    return () => {
+      root.removeAttribute(THEME_ATTRIBUTES.family);
+      root.removeAttribute(THEME_ATTRIBUTES.appearance);
+      root.removeAttribute(THEME_ATTRIBUTES.layout);
+      root.removeAttribute(THEME_ATTRIBUTES.motion);
+      root.removeAttribute(THEME_ATTRIBUTES.reduceMotion);
+    };
+  }, [layout.preset, motion.catalogue, motion.reducedMotion, theme.appearance, theme.family]);
+
+  useEffect(() => {
+    if (searchFocusTick > 0 && !layout.panels.leftCollapsed) {
+      searchRef.current?.focus();
+    }
+  }, [searchFocusTick, layout.panels.leftCollapsed]);
+
+  const openPalette = useCallback(() => {
+    const active = document.activeElement;
+    previousFocusRef.current = active instanceof HTMLElement ? active : paletteTriggerRef.current;
+    setPaletteOpen(true);
+  }, []);
+
+  const closePalette = useCallback(() => {
+    setPaletteOpen(false);
+    previousFocusRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const action = matchShortcut(
+        {
+          key: event.key,
+          ctrlKey: event.ctrlKey,
+          metaKey: event.metaKey,
+          shiftKey: event.shiftKey,
+          altKey: event.altKey,
+        },
+        layout.shortcuts,
+      );
+      if (!action) {
+        return;
+      }
+      if (action === 'dismiss') {
+        if (paletteOpen) {
+          event.preventDefault();
+          closePalette();
+        }
+        return;
+      }
+      event.preventDefault();
+      if (action === 'palette') {
+        openPalette();
+      } else if (action === 'toggleSidebar') {
+        updateLayout(togglePanel(layout, 'left'));
+      } else if (action === 'toggleInspector') {
+        updateLayout(togglePanel(layout, 'right'));
+      } else if (action === 'search') {
+        if (layout.panels.leftCollapsed) {
+          updateLayout(setPanelCollapsed(layout, 'left', false));
+        }
+        setSearchFocusTick((tick) => tick + 1);
+      } else if (action === 'resetLayout') {
+        updateLayout(defaultLayoutState());
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [closePalette, layout, openPalette, paletteOpen, updateLayout]);
+
+  useEffect(() => {
+    setShortcutDrafts(layout.shortcuts);
+  }, [layout.shortcuts]);
+
+  const groups = useMemo(
+    () => groupActivity(scenario?.tasks.flatMap((task) => task.events) ?? []),
+    [scenario],
+  );
+
+  const accentCheck = checkCustomAccent(baseTokens, accentInput);
+  const minimumSurfaceRatio = accentCheck.ok
+    ? Math.min(
+        accentCheck.ratios.accent_on_bg ?? 0,
+        accentCheck.ratios.accent_on_panel ?? 0,
+        accentCheck.ratios.accent_on_panel2 ?? 0,
+        accentCheck.ratios.accent_on_raised ?? 0,
+      )
+    : null;
+
+  const selectScenario = (nextId: string) => {
+    const next = fixture.scenarios.find((candidate) => candidate.id === nextId);
+    if (!next) {
+      return;
+    }
+    setScenarioId(next.id);
+    setSelectedTaskId(next.tasks[0]?.id ?? null);
+    setSearchQuery('');
+  };
+
+  const resetScenario = () => {
+    if (firstScenario) {
+      selectScenario(firstScenario.id);
+    }
+  };
+
+  const commitShortcut = (action: ShortcutAction) => {
+    const candidate: ShortcutMap = { ...layout.shortcuts, [action]: shortcutDrafts[action] };
+    const validation = validateShortcutMap(candidate);
+    if (!validation.ok) {
+      setShortcutMessage(validation.errors[0] ?? 'interface_shortcut_invalid');
+      setShortcutDrafts(layout.shortcuts);
+      return;
+    }
+    setShortcutMessage(null);
+    updateLayout({ ...layout, shortcuts: validation.shortcuts });
+  };
+
+  const filteredTasks = (scenario?.tasks ?? []).filter((task) =>
+    task.title.toLowerCase().includes(searchQuery.trim().toLowerCase()),
+  );
+
+  const commands = useMemo<PaletteCommand[]>(() => {
+    const list: PaletteCommand[] = [];
+    for (const preset of LAYOUT_PRESETS) {
+      list.push({
+        id: `layout-${preset}`,
+        group: 'Layout',
+        label: `Switch layout to ${LAYOUT_PRESET_LABELS[preset]}`,
+        run: () => updateLayout(setLayoutPreset(layout, preset)),
+      });
+    }
+    for (const family of PALETTE_FAMILIES) {
+      list.push({
+        id: `family-${family}`,
+        group: 'Palette',
+        label: `Use ${FAMILY_LABELS[family]} palette`,
+        run: () => updateLayout({ ...layout, family }),
+      });
+    }
+    for (const appearance of [...APPEARANCES, 'system'] as const) {
+      list.push({
+        id: `appearance-${appearance}`,
+        group: 'Appearance',
+        label: `Use ${APPEARANCE_LABELS[appearance]} appearance`,
+        run: () => updateLayout({ ...layout, appearance }),
+      });
+    }
+    for (const catalogue of MOTION_CATALOGUES) {
+      list.push({
+        id: `motion-${catalogue}`,
+        group: 'Motion',
+        label: `Use ${catalogue === 'expressive' ? 'catalogue B (expressive)' : 'catalogue A (calm)'} motion`,
+        run: () => updateLayout({ ...layout, motion: catalogue }),
+      });
+    }
+    list.push(
+      {
+        id: 'toggle-sidebar',
+        group: 'Panels',
+        label: 'Toggle projects panel',
+        hint: layout.shortcuts.toggleSidebar,
+        run: () => updateLayout(togglePanel(layout, 'left')),
+      },
+      {
+        id: 'toggle-inspector',
+        group: 'Panels',
+        label: 'Toggle inspector panel',
+        hint: layout.shortcuts.toggleInspector,
+        run: () => updateLayout(togglePanel(layout, 'right')),
+      },
+      {
+        id: 'reset-layout',
+        group: 'Layout',
+        label: 'Reset layout state',
+        hint: layout.shortcuts.resetLayout,
+        run: () => updateLayout(defaultLayoutState()),
+      },
+      {
+        id: 'reset-scenario',
+        group: 'Fixture',
+        label: 'Reset fixture scenario',
+        run: resetScenario,
+      },
+    );
+    for (const candidate of fixture.scenarios) {
+      list.push({
+        id: `scenario-${candidate.id}`,
+        group: 'Fixture',
+        label: `Open scenario: ${candidate.title}`,
+        run: () => selectScenario(candidate.id),
+      });
+    }
+    return list;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fixture, layout, updateLayout]);
+
+  const tasksForNav = filteredTasks;
+  const simulationTag = fixture.label;
+
+  return (
+    <div
+      className="sb-app"
+      data-testid="shell-root"
+      {...{
+        [THEME_ATTRIBUTES.family]: theme.family,
+        [THEME_ATTRIBUTES.appearance]: theme.appearance,
+        [THEME_ATTRIBUTES.layout]: layout.preset,
+        [THEME_ATTRIBUTES.motion]: motion.catalogue,
+        [THEME_ATTRIBUTES.reduceMotion]: motion.reducedMotion ? 'true' : 'false',
+      }}
+      style={rootStyle}
+    >
+      <a className="sb-skip-link" href="#conversation">
+        Skip to conversation
+      </a>
+      <div className="sb-top-stack">
+        <header className="sb-topbar">
+          <div className="sb-brand">
+            <span className="sb-brand-mark" aria-hidden="true">
+              <span className="ph ph-wave-sine" />
+            </span>
+            <span className="sb-brand-name">SynapBench</span>
+          </div>
+          <button
+            type="button"
+            className="sb-icon-btn"
+            data-testid="toggle-left"
+            aria-controls="projects-panel"
+            aria-expanded={!layout.panels.leftCollapsed}
+            aria-label="Toggle projects panel"
+            title={`Toggle projects (${layout.shortcuts.toggleSidebar})`}
+            onClick={() => updateLayout(togglePanel(layout, 'left'))}
+          >
+            <span className="ph ph-sidebar-simple" aria-hidden="true" />
+          </button>
+          <div className="sb-crumbs" aria-label="Active project">
+            <span className="sb-crumb-project">{fixture.projectName}</span>
+            <span className="sb-crumb-branch">
+              <span className="ph ph-git-branch" aria-hidden="true" />
+              {fixture.branch}
+            </span>
+          </div>
+          <span className="sb-tag" data-testid="simulation-tag">
+            <span className="sb-tag-dot" aria-hidden="true" />
+            {simulationTag}
+          </span>
+          <div className="sb-topbar-spacer" />
+
+          <div className="sb-seg" role="group" aria-label="Layout preset">
+            {LAYOUT_PRESETS.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                data-testid={`layout-preset-${preset}`}
+                aria-pressed={layout.preset === preset}
+                onClick={() => updateLayout(setLayoutPreset(layout, preset))}
+              >
+                {LAYOUT_PRESET_LABELS[preset]}
+              </button>
+            ))}
+          </div>
+
+          <div className="sb-palette-switch" role="group" aria-label="Palette">
+            {PALETTE_FAMILIES.map((family) => (
+              <button
+                key={family}
+                type="button"
+                className="sb-pal-btn"
+                data-testid={`family-${family}`}
+                aria-pressed={layout.family === family}
+                onClick={() => updateLayout({ ...layout, family })}
+              >
+                <span className={`sb-swatch sb-swatch-${family}`} aria-hidden="true" />
+                <span>{FAMILY_LABELS[family]}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="sb-seg" role="group" aria-label="Appearance">
+            {([...APPEARANCES, 'system'] as const).map((appearance) => (
+              <button
+                key={appearance}
+                type="button"
+                data-testid={`appearance-${appearance}`}
+                aria-pressed={layout.appearance === appearance}
+                onClick={() =>
+                  updateLayout({ ...layout, appearance: appearance as AppearanceSetting })
+                }
+              >
+                {APPEARANCE_LABELS[appearance]}
+              </button>
+            ))}
+          </div>
+
+          <button
+            ref={paletteTriggerRef}
+            type="button"
+            className="sb-icon-btn"
+            data-testid="open-palette"
+            aria-label="Open command palette"
+            title={`Command palette (${layout.shortcuts.palette})`}
+            onClick={openPalette}
+          >
+            <span className="ph ph-command" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="sb-icon-btn sb-right-toggle"
+            data-testid="toggle-right"
+            aria-controls="inspector-panel"
+            aria-expanded={!layout.panels.rightCollapsed}
+            aria-label="Toggle inspector panel"
+            title={`Toggle inspector (${layout.shortcuts.toggleInspector})`}
+            onClick={() => updateLayout(togglePanel(layout, 'right'))}
+          >
+            <span className="ph ph-sidebar-simple sb-flip" aria-hidden="true" />
+          </button>
+        </header>
+
+        {layoutResult.error ? (
+          <p className="sb-banner" role="alert" data-testid="layout-error">
+            Stored layout state was invalid and reset to defaults ({layoutResult.error}).
+          </p>
+        ) : null}
+        {resolution.accentRefusal ? (
+          <p className="sb-banner" role="status" data-testid="accent-notice">
+            Custom accent not applied ({resolution.accentRefusal.join(', ')}).
+          </p>
+        ) : null}
+      </div>
+
+      <div className="sb-main" ref={mainRef}>
+        <nav
+          id="projects-panel"
+          className="sb-panel sb-nav"
+          data-testid="project-nav"
+          aria-label="Projects and conversations"
+          hidden={layout.panels.leftCollapsed}
+        >
+          <div className="sb-panel-inner">
+            <div className="sb-side-head">
+              <h2>Projects</h2>
+              <span className="sb-muted-note">Local</span>
+            </div>
+            <div className="sb-project-block">
+              <div className="sb-project-name">
+                <span className="ph ph-folder-simple" aria-hidden="true" />
+                <span>{fixture.projectName}</span>
+                <span className="sb-project-badge">Active</span>
+              </div>
+              <p className="sb-project-meta">
+                {fixture.branch} · {fixture.scenarios.length} scenarios
+              </p>
+            </div>
+
+            <label className="sb-search-label" htmlFor="project-search">
+              Search tasks
+            </label>
+            <input
+              ref={searchRef}
+              id="project-search"
+              className="sb-search"
+              data-testid="search-input"
+              type="search"
+              value={searchQuery}
+              placeholder={`Filter (${layout.shortcuts.search})`}
+              autoComplete="off"
+              onChange={(event) => setSearchQuery(event.target.value)}
+            />
+
+            <div className="sb-scenario-list" role="group" aria-label="Scenarios">
+              {fixture.scenarios.map((candidate) => (
+                <button
+                  key={candidate.id}
+                  type="button"
+                  className="sb-scenario-btn"
+                  data-testid={`scenario-${candidate.id}`}
+                  aria-current={candidate.id === scenario?.id ? 'true' : undefined}
+                  onClick={() => selectScenario(candidate.id)}
+                >
+                  <span className="sb-scenario-icon" aria-hidden="true">
+                    <span
+                      className={`ph ${
+                        candidate.id === 'goal'
+                          ? 'ph-tree-structure'
+                          : candidate.id === 'coding'
+                            ? 'ph-git-diff'
+                            : 'ph-question'
+                      }`}
+                    />
+                  </span>
+                  <span className="sb-scenario-text">
+                    <span className="sb-scenario-title">{candidate.title}</span>
+                    <span className="sb-scenario-sub">{candidate.kicker}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+
+            <div className="sb-task-list" role="group" aria-label="Tasks in scenario">
+              <h3 className="sb-side-subhead">Tasks</h3>
+              {tasksForNav.length === 0 ? (
+                <p className="sb-empty">No matching tasks.</p>
+              ) : (
+                tasksForNav.map((task) => (
+                  <button
+                    key={task.id}
+                    type="button"
+                    className="sb-task-btn"
+                    data-testid={`task-${task.id}`}
+                    aria-current={task.id === selectedTask?.id ? 'true' : undefined}
+                    onClick={() => setSelectedTaskId(task.id)}
+                  >
+                    <span className="sb-task-title">{task.title}</span>
+                    <StatusPill status={task.status} waitReason={task.waitReason} />
+                  </button>
+                ))
+              )}
+            </div>
+
+            <div className="sb-side-foot">
+              <button type="button" className="sb-ghost-btn" onClick={resetScenario}>
+                <span className="ph ph-arrow-clockwise" aria-hidden="true" />
+                Reset scenario
+              </button>
+              <p className="sb-fixture-note">Simulation · no files written</p>
+            </div>
+          </div>
+          {layout.preset !== 'focus' ? (
+            <Resizer
+              side="left"
+              edge={layout.preset === 'control-center' ? 'left' : 'right'}
+              width={layout.panels.leftWidth}
+              label="Resize projects panel"
+              containerRef={mainRef}
+              onResize={(width) => updateLayout(resizePanel(layout, 'left', width))}
+            />
+          ) : null}
+        </nav>
+
+        <section
+          id="conversation"
+          className="sb-panel sb-conversation"
+          data-testid="conversation"
+          aria-label="Conversation"
+          tabIndex={-1}
+        >
+          <div className="sb-conv-head">
+            <div>
+              <p className="sb-conv-kicker">{scenario?.kicker ?? 'Fixture'}</p>
+              <h1 className="sb-conv-title">{scenario?.title ?? 'Unknown scenario'}</h1>
+            </div>
+            {selectedTask ? (
+              <StatusPill status={selectedTask.status} waitReason={selectedTask.waitReason} />
+            ) : (
+              <StatusPill status="unknown" />
+            )}
+          </div>
+          <div className="sb-conv-scroll">
+            <div className="sb-thread" data-testid="thread">
+              {(selectedTask?.messages ?? []).map((message, index) => (
+                <article
+                  key={`${selectedTask?.id ?? 'task'}-${index}`}
+                  className={`sb-message sb-message--${message.role}`}
+                  data-role={message.role}
+                >
+                  <span className="sb-message-role">
+                    {message.role === 'user' ? 'Owner request' : 'Fixture answer'}
+                  </span>
+                  <p>{message.text}</p>
+                </article>
+              ))}
+            </div>
+            <ActivityPanel groups={groups} />
+            <p className="sb-readonly-note" data-testid="readonly-note">
+              Fixture conversation only · no model call · the shell renders events and never
+              authorizes actions.
+            </p>
+          </div>
+        </section>
+
+        <aside
+          id="inspector-panel"
+          className="sb-panel sb-inspector"
+          data-testid="inspector"
+          aria-label="Task details"
+          hidden={layout.panels.rightCollapsed}
+        >
+          <div className="sb-panel-inner">
+            <div className="sb-side-head">
+              <h2>Inspector</h2>
+              <span className="sb-muted-note">Read-only</span>
+            </div>
+
+            <section className="sb-inspector-section" aria-label="Pending approval">
+              <h3>Pending approval</h3>
+              {scenario?.pendingApproval ? (
+                <div className="sb-card" data-testid="pending-approval">
+                  <div className="sb-card-head">
+                    <span className="ph ph-hand-palm" aria-hidden="true" />
+                    <strong>Pending approval</strong>
+                  </div>
+                  <p>{scenario.pendingApproval.summary}</p>
+                  <code className="sb-task-id">{scenario.pendingApproval.id}</code>
+                  <p className="sb-muted-note">Reading a request never approves it.</p>
+                </div>
+              ) : (
+                <p className="sb-empty">No pending approval in this fixture.</p>
+              )}
+            </section>
+
+            <section className="sb-inspector-section" aria-label="Changed files">
+              <h3>Changed files</h3>
+              {scenario && scenario.changedFiles.length > 0 ? (
+                <ul className="sb-file-list" data-testid="changed-files">
+                  {scenario.changedFiles.map((file) => (
+                    <li key={file.path}>
+                      <code>{file.path}</code>
+                      <span className="sb-diff-count">
+                        <span className="sb-add">+{file.additions}</span>{' '}
+                        <span className="sb-del">−{file.deletions}</span>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="sb-empty">No file changes in this fixture.</p>
+              )}
+            </section>
+
+            <section className="sb-inspector-section" aria-label="Dependencies">
+              <h3>Dependencies</h3>
+              {scenario && scenario.dependencies.length > 0 ? (
+                <ul className="sb-dep-list" data-testid="dependencies">
+                  {scenario.dependencies.map((dependency) => (
+                    <li key={`${dependency.fromTaskId}-${dependency.toTaskId}`}>
+                      <code>{dependency.fromTaskId}</code>
+                      <span aria-hidden="true">→</span>
+                      <code>{dependency.toTaskId}</code>
+                      <span className="sb-dep-state" data-satisfied={dependency.satisfied}>
+                        <span
+                          className={`ph ${
+                            dependency.satisfied ? 'ph-check-circle' : 'ph-warning-circle'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        {dependency.satisfied ? 'Satisfied' : 'Blocked'}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="sb-empty">No dependencies in this fixture.</p>
+              )}
+            </section>
+
+            <section className="sb-inspector-section" aria-label="Appearance and motion">
+              <h3>Appearance and motion</h3>
+              <div className="sb-field-row">
+                <span className="sb-field-label">Motion</span>
+                <div className="sb-seg" role="group" aria-label="Motion catalogue">
+                  {MOTION_CATALOGUES.map((catalogue) => (
+                    <button
+                      key={catalogue}
+                      type="button"
+                      data-testid={`motion-${catalogue}`}
+                      aria-pressed={layout.motion === catalogue}
+                      onClick={() => updateLayout({ ...layout, motion: catalogue })}
+                    >
+                      {catalogue === 'expressive' ? 'Expressive (B)' : 'Calm (A)'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <label className="sb-check">
+                <input
+                  type="checkbox"
+                  data-testid="reduce-motion-sim"
+                  checked={layout.simulateReducedMotion}
+                  onChange={(event) =>
+                    updateLayout({ ...layout, simulateReducedMotion: event.target.checked })
+                  }
+                />
+                Simulate reduced motion
+              </label>
+              <p className="sb-muted-note" data-testid="motion-state">
+                {motion.reducedMotion
+                  ? 'Reduced motion active: non-essential motion disabled.'
+                  : motion.catalogue === 'expressive'
+                    ? 'Catalogue B: spring transitions.'
+                    : 'Catalogue A: calm timing, no springs.'}
+              </p>
+            </section>
+
+            <section className="sb-inspector-section" aria-label="Custom interactive accent">
+              <h3>Custom interactive accent</h3>
+              <label className="sb-field-label" htmlFor="custom-accent">
+                Hex colour
+              </label>
+              <div className="sb-accent-row">
+                <input
+                  id="custom-accent"
+                  className="sb-input"
+                  data-testid="accent-input"
+                  type="text"
+                  value={accentInput}
+                  placeholder="#78B5FF"
+                  maxLength={7}
+                  onChange={(event) => setAccentInput(event.target.value)}
+                />
+                <span
+                  className="sb-accent-preview"
+                  data-testid="accent-preview"
+                  aria-hidden="true"
+                  style={{
+                    backgroundColor: accentCheck.ok
+                      ? (accentCheck.accent ?? undefined)
+                      : 'transparent',
+                  }}
+                />
+              </div>
+              <p className="sb-muted-note" data-testid="accent-message">
+                {accentCheck.ok
+                  ? `AA check passed · min surface contrast ${minimumSurfaceRatio?.toFixed(2)}:1`
+                  : `Refused: ${accentCheck.failures.join(', ')}`}
+              </p>
+              <div className="sb-button-row">
+                <button
+                  type="button"
+                  className="sb-primary-btn"
+                  data-testid="accent-apply"
+                  disabled={!accentCheck.ok}
+                  onClick={() =>
+                    updateLayout({ ...layout, customAccent: accentCheck.accent ?? null })
+                  }
+                >
+                  Apply accent
+                </button>
+                <button
+                  type="button"
+                  className="sb-ghost-btn"
+                  data-testid="accent-clear"
+                  onClick={() => {
+                    setAccentInput(baseTokens.accent);
+                    updateLayout({ ...layout, customAccent: null });
+                  }}
+                >
+                  Clear
+                </button>
+              </div>
+              <p className="sb-muted-note">
+                Only the interactive colour changes; live colours stay unchanged.
+              </p>
+            </section>
+
+            <section className="sb-inspector-section" aria-label="Shortcuts">
+              <h3>Shortcuts</h3>
+              {SHORTCUT_ACTIONS.map((action) => (
+                <label key={action} className="sb-shortcut-row">
+                  <span className="sb-field-label">{SHORTCUT_ACTION_LABELS[action]}</span>
+                  <input
+                    className="sb-input"
+                    data-testid={`shortcut-input-${action}`}
+                    type="text"
+                    value={shortcutDrafts[action]}
+                    onChange={(event) =>
+                      setShortcutDrafts({ ...shortcutDrafts, [action]: event.target.value })
+                    }
+                    onBlur={() => commitShortcut(action)}
+                    onKeyDown={(event: ReactKeyboardEvent<HTMLInputElement>) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        commitShortcut(action);
+                        event.currentTarget.blur();
+                      }
+                    }}
+                  />
+                </label>
+              ))}
+              {shortcutMessage ? (
+                <p className="sb-error-note" role="alert" data-testid="shortcut-message">
+                  Shortcut refused: {shortcutMessage}
+                </p>
+              ) : null}
+              <button
+                type="button"
+                className="sb-ghost-btn"
+                onClick={() => {
+                  setShortcutMessage(null);
+                  updateLayout({ ...layout, shortcuts: { ...DEFAULT_SHORTCUTS } });
+                }}
+              >
+                Restore default shortcuts
+              </button>
+              <p className="sb-muted-note">
+                Esc always dismisses transient UI; it never cancels a task.
+              </p>
+            </section>
+
+            <section className="sb-inspector-section" aria-label="Panel sizes">
+              <h3>Panel sizes</h3>
+              <p className="sb-muted-note" data-testid="panel-sizes">
+                Projects {layout.panels.leftWidth}px ({PANEL_BOUNDS.left.min}–
+                {PANEL_BOUNDS.left.max}){' · '}Inspector {layout.panels.rightWidth}px (
+                {PANEL_BOUNDS.right.min}–{PANEL_BOUNDS.right.max})
+              </p>
+            </section>
+          </div>
+          {layout.preset !== 'focus' ? (
+            <Resizer
+              side="right"
+              edge={layout.preset === 'control-center' ? 'right' : 'left'}
+              width={layout.panels.rightWidth}
+              label="Resize inspector panel"
+              containerRef={mainRef}
+              onResize={(width) => updateLayout(resizePanel(layout, 'right', width))}
+            />
+          ) : null}
+        </aside>
+      </div>
+
+      <footer className="sb-statusbar" data-testid="status-bar" aria-label="Status bar">
+        <span className="sb-sb-item">
+          <span className="ph ph-folder-simple" aria-hidden="true" />
+          {fixture.projectName}
+        </span>
+        <span className="sb-sb-item">
+          <span className="ph ph-git-branch" aria-hidden="true" />
+          {fixture.branch}
+        </span>
+        <span className="sb-sb-item">
+          <span className="ph ph-sliders-horizontal" aria-hidden="true" />
+          {LAYOUT_PRESET_LABELS[layout.preset]} · {FAMILY_LABELS[layout.family]} ·{' '}
+          {APPEARANCE_LABELS[layout.appearance]}
+        </span>
+        <span className="sb-sb-spacer" />
+        {selectedTask ? (
+          <StatusPill status={selectedTask.status} waitReason={selectedTask.waitReason} />
+        ) : null}
+        <span className="sb-sb-item sb-sb-sim">{simulationTag}</span>
+      </footer>
+
+      <CommandPalette open={paletteOpen} commands={commands} onClose={closePalette} />
+    </div>
+  );
+}

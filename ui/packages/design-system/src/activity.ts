@@ -1,0 +1,120 @@
+/**
+ * Grouped live activity rendered only from typed WP01 event envelopes.
+ *
+ * Detail text is built from a fixed whitelist per event type. Payload free
+ * text and any hidden-reasoning fields are never read, so they can never
+ * reach the DOM, tests or announcements.
+ */
+
+import type { EventEnvelope, EventType } from './events';
+import { taskStatusPresentation, waitReasonLabel } from './events';
+
+export interface ActivityItem {
+  seq: number;
+  type: EventType;
+  icon: string;
+  label: string;
+  detail: string | null;
+}
+
+export interface ActivityGroup {
+  taskId: string;
+  items: ActivityItem[];
+  latestLabel: string;
+}
+
+const EVENT_PRESENTATION: Record<EventType, { label: string; icon: string }> = {
+  task_created: { label: 'Task created', icon: 'ph-file-plus' },
+  task_status_changed: { label: 'Status changed', icon: 'ph-arrows-clockwise' },
+  task_steered: { label: 'Task steered', icon: 'ph-compass' },
+  task_strategy_changed: { label: 'Strategy changed', icon: 'ph-tree-structure' },
+  task_handover_recorded: { label: 'Handover recorded', icon: 'ph-arrow-left' },
+  eta_updated: { label: 'ETA updated', icon: 'ph-clock' },
+  failover_decision_recorded: { label: 'Failover decision recorded', icon: 'ph-warning-circle' },
+  route_selection_explained: { label: 'Route selection explained', icon: 'ph-shield-check' },
+  cost_evidence_recorded: { label: 'Cost evidence recorded', icon: 'ph-gauge' },
+  context_rotated: { label: 'Context rotated', icon: 'ph-arrows-clockwise' },
+  checkpoint_saved: { label: 'Checkpoint saved', icon: 'ph-floppy-disk' },
+  effect_prepared: { label: 'Effect prepared', icon: 'ph-seal-check' },
+  effect_dispatched: { label: 'Effect dispatched', icon: 'ph-paper-plane-right' },
+  effect_confirmed: { label: 'Effect confirmed', icon: 'ph-check-circle' },
+  effect_rejected: { label: 'Effect rejected', icon: 'ph-x-circle' },
+  effect_uncertain: { label: 'Effect uncertain', icon: 'ph-question' },
+  effect_reconciled: { label: 'Effect reconciled', icon: 'ph-arrows-clockwise' },
+  effect_compensated: { label: 'Effect compensated', icon: 'ph-arrow-left' },
+};
+
+function detailFor(event: EventEnvelope): string | null {
+  switch (event.type) {
+    case 'task_status_changed': {
+      const status = typeof event.payload.status === 'string' ? event.payload.status : '';
+      const presentation = taskStatusPresentation(status);
+      if (presentation.status === 'waiting') {
+        const rawReason = event.payload.wait_reason;
+        const reason = typeof rawReason === 'string' ? waitReasonLabel(rawReason) : null;
+        return reason
+          ? `Status: Waiting for ${reason.toLowerCase()}`
+          : 'Status: Waiting for unknown reason';
+      }
+      return `Status: ${presentation.label}`;
+    }
+    default:
+      return null;
+  }
+}
+
+export function activityItem(event: EventEnvelope): ActivityItem {
+  const presentation = EVENT_PRESENTATION[event.type];
+  return {
+    seq: event.seq,
+    type: event.type,
+    icon: presentation.icon,
+    label: presentation.label,
+    detail: detailFor(event),
+  };
+}
+
+/**
+ * Groups events per task in deterministic sequence order. No ordering or
+ * content depends on wall-clock time, iteration order of object keys or
+ * payload text.
+ */
+export function groupActivity(events: readonly EventEnvelope[]): ActivityGroup[] {
+  const sorted = [...events].sort((a, b) => a.seq - b.seq);
+  const groups = new Map<string, ActivityItem[]>();
+  for (const event of sorted) {
+    const items = groups.get(event.task_id) ?? [];
+    items.push(activityItem(event));
+    groups.set(event.task_id, items);
+  }
+  const result: ActivityGroup[] = [];
+  for (const [taskId, items] of groups) {
+    const latest = items[items.length - 1];
+    result.push({
+      taskId,
+      items,
+      latestLabel: latest ? (latest.detail ?? latest.label) : 'No activity',
+    });
+  }
+  return result;
+}
+
+/** One grouped announcement per rendered change, never per token or event. */
+export function groupAnnouncement(groups: readonly ActivityGroup[]): string {
+  if (groups.length === 0) {
+    return 'No recorded activity.';
+  }
+  let eventCount = 0;
+  let latestSeq = -1;
+  let latestLabel = 'Unknown';
+  for (const group of groups) {
+    for (const item of group.items) {
+      eventCount += 1;
+      if (item.seq > latestSeq) {
+        latestSeq = item.seq;
+        latestLabel = item.detail ?? item.label;
+      }
+    }
+  }
+  return `Activity updated: ${eventCount} recorded events in ${groups.length} tasks. Latest: ${latestLabel}.`;
+}

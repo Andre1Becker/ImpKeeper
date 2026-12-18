@@ -1,0 +1,237 @@
+/**
+ * WP12 fixture model shared by every layout preset. Fixtures are explicitly
+ * labelled simulation data and never carry real credentials, live events or
+ * authority.
+ */
+
+import { parseEventEnvelope, type EventEnvelope, type ParseResult } from './events';
+
+export const FIXTURE_INVALID = 'interface_fixture_invalid';
+export const FIXTURE_EVENT_INVALID = 'interface_fixture_event';
+
+export const SIMULATION_LABEL = 'Local simulation' as const;
+
+export interface FixtureMessage {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+export interface FixtureTask {
+  id: string;
+  title: string;
+  status: string;
+  waitReason: string | null;
+  messages: FixtureMessage[];
+  events: EventEnvelope[];
+}
+
+export interface FixtureApproval {
+  id: string;
+  taskId: string;
+  summary: string;
+  state: 'pending';
+}
+
+export interface FixtureChangedFile {
+  path: string;
+  additions: number;
+  deletions: number;
+}
+
+export interface FixtureDependency {
+  fromTaskId: string;
+  toTaskId: string;
+  satisfied: boolean;
+}
+
+export interface FixtureScenario {
+  id: string;
+  kicker: string;
+  title: string;
+  tasks: FixtureTask[];
+  pendingApproval: FixtureApproval | null;
+  changedFiles: FixtureChangedFile[];
+  dependencies: FixtureDependency[];
+}
+
+export interface ShellFixture {
+  label: typeof SIMULATION_LABEL;
+  projectId: string;
+  projectName: string;
+  branch: string;
+  scenarios: FixtureScenario[];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
+export function validateShellFixture(input: unknown): ParseResult<ShellFixture> {
+  if (!isRecord(input)) {
+    return { ok: false, label: FIXTURE_INVALID };
+  }
+  if (
+    input.label !== SIMULATION_LABEL ||
+    !isString(input.projectId) ||
+    !isString(input.projectName) ||
+    !isString(input.branch) ||
+    !Array.isArray(input.scenarios) ||
+    input.scenarios.length === 0
+  ) {
+    return { ok: false, label: FIXTURE_INVALID };
+  }
+  const scenarios: FixtureScenario[] = [];
+  for (const rawScenario of input.scenarios) {
+    if (!isRecord(rawScenario)) {
+      return { ok: false, label: FIXTURE_INVALID };
+    }
+    if (
+      !isString(rawScenario.id) ||
+      !isString(rawScenario.kicker) ||
+      !isString(rawScenario.title) ||
+      !Array.isArray(rawScenario.tasks) ||
+      rawScenario.tasks.length === 0 ||
+      !Array.isArray(rawScenario.changedFiles) ||
+      !Array.isArray(rawScenario.dependencies)
+    ) {
+      return { ok: false, label: FIXTURE_INVALID };
+    }
+    if (rawScenario.pendingApproval !== null) {
+      if (!isRecord(rawScenario.pendingApproval)) {
+        return { ok: false, label: FIXTURE_INVALID };
+      }
+      const approval = rawScenario.pendingApproval;
+      if (
+        !isString(approval.id) ||
+        !isString(approval.taskId) ||
+        !isString(approval.summary) ||
+        approval.state !== 'pending'
+      ) {
+        return { ok: false, label: FIXTURE_INVALID };
+      }
+    }
+    const tasks: FixtureTask[] = [];
+    for (const rawTask of rawScenario.tasks) {
+      if (!isRecord(rawTask)) {
+        return { ok: false, label: FIXTURE_INVALID };
+      }
+      if (
+        !isString(rawTask.id) ||
+        !isString(rawTask.title) ||
+        !isString(rawTask.status) ||
+        !Array.isArray(rawTask.messages) ||
+        !Array.isArray(rawTask.events)
+      ) {
+        return { ok: false, label: FIXTURE_INVALID };
+      }
+      if (
+        rawTask.waitReason !== null &&
+        rawTask.waitReason !== undefined &&
+        !isString(rawTask.waitReason)
+      ) {
+        return { ok: false, label: FIXTURE_INVALID };
+      }
+      const messages: FixtureMessage[] = [];
+      for (const rawMessage of rawTask.messages) {
+        if (
+          !isRecord(rawMessage) ||
+          (rawMessage.role !== 'user' && rawMessage.role !== 'assistant') ||
+          !isString(rawMessage.text)
+        ) {
+          return { ok: false, label: FIXTURE_INVALID };
+        }
+        messages.push({ role: rawMessage.role, text: rawMessage.text });
+      }
+      const events: EventEnvelope[] = [];
+      for (const rawEvent of rawTask.events) {
+        const parsed = parseEventEnvelope(rawEvent);
+        if (!parsed.ok) {
+          return { ok: false, label: FIXTURE_EVENT_INVALID };
+        }
+        if (parsed.value.project_id !== input.projectId || parsed.value.task_id !== rawTask.id) {
+          return { ok: false, label: FIXTURE_EVENT_INVALID };
+        }
+        events.push(parsed.value);
+      }
+      tasks.push({
+        id: rawTask.id,
+        title: rawTask.title,
+        status: rawTask.status,
+        waitReason: typeof rawTask.waitReason === 'string' ? rawTask.waitReason : null,
+        messages,
+        events,
+      });
+    }
+    const changedFiles: FixtureChangedFile[] = [];
+    for (const rawFile of rawScenario.changedFiles) {
+      if (
+        !isRecord(rawFile) ||
+        !isString(rawFile.path) ||
+        typeof rawFile.additions !== 'number' ||
+        typeof rawFile.deletions !== 'number' ||
+        !Number.isInteger(rawFile.additions) ||
+        !Number.isInteger(rawFile.deletions) ||
+        rawFile.additions < 0 ||
+        rawFile.deletions < 0
+      ) {
+        return { ok: false, label: FIXTURE_INVALID };
+      }
+      changedFiles.push({
+        path: rawFile.path,
+        additions: rawFile.additions,
+        deletions: rawFile.deletions,
+      });
+    }
+    const dependencies: FixtureDependency[] = [];
+    for (const rawDependency of rawScenario.dependencies) {
+      if (
+        !isRecord(rawDependency) ||
+        !isString(rawDependency.fromTaskId) ||
+        !isString(rawDependency.toTaskId) ||
+        typeof rawDependency.satisfied !== 'boolean'
+      ) {
+        return { ok: false, label: FIXTURE_INVALID };
+      }
+      dependencies.push({
+        fromTaskId: rawDependency.fromTaskId,
+        toTaskId: rawDependency.toTaskId,
+        satisfied: rawDependency.satisfied,
+      });
+    }
+    const taskIds = new Set(tasks.map((task) => task.id));
+    if (
+      rawScenario.pendingApproval !== null &&
+      !taskIds.has((rawScenario.pendingApproval as unknown as FixtureApproval).taskId)
+    ) {
+      return { ok: false, label: FIXTURE_INVALID };
+    }
+    for (const dependency of dependencies) {
+      if (!taskIds.has(dependency.fromTaskId) || !taskIds.has(dependency.toTaskId)) {
+        return { ok: false, label: FIXTURE_INVALID };
+      }
+    }
+    scenarios.push({
+      id: rawScenario.id,
+      kicker: rawScenario.kicker,
+      title: rawScenario.title,
+      tasks,
+      pendingApproval: rawScenario.pendingApproval as unknown as FixtureApproval | null,
+      changedFiles,
+      dependencies,
+    });
+  }
+  return {
+    ok: true,
+    value: {
+      label: SIMULATION_LABEL,
+      projectId: input.projectId,
+      projectName: input.projectName,
+      branch: input.branch,
+      scenarios,
+    },
+  };
+}
