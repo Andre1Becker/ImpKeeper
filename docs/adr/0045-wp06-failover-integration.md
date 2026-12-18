@@ -1,6 +1,6 @@
 # ADR 0045 — Wire failover gates over live WP02 authority, durable quota state and atomic decision+action records
 
-- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP06 brief](../packages/WP06-quota-failover.md); passing remote CI run [50185696304](https://github.com/Andre1Becker/SynapBench/actions/runs/50185696304) on `1dd1ba1`; owner review pending
+- Status: accepted; owner accepted 2026-12-18 ("Owner freigabe") based on local fixture and gate evidence recorded in the [WP06 brief](../packages/WP06-quota-failover.md) (429 workspace tests across 45 suites, 21 CLI fixture scenarios) and passing remote CI runs [50185696304](https://github.com/Andre1Becker/SynapBench/actions/runs/50185696304) on `1dd1ba1`, [50186336354](https://github.com/Andre1Becker/SynapBench/actions/runs/50186336354) on `b207d92` and [50186971954](https://github.com/Andre1Becker/SynapBench/actions/runs/50186971954) on `1ad1a9d`
 - Decision scope: WP06 scope item 2, orchestrator contract 16, quota/failover contract 2, SQLite schema 15 (unchanged); checkpoint payload schema remains 1
 - Related: [quota/failover contracts](../contracts/quota-failover-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [provider contracts](../contracts/provider-contracts.md), [session handover contract](../contracts/session-handover-contracts.md), [WP06 brief](../packages/WP06-quota-failover.md), [Round 3 decisions](../round-3-decisions.md), [Round 5 decisions](../round-5-decisions.md), [Round 12 decisions](../round-12-decisions.md)
 
