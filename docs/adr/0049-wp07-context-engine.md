@@ -1,6 +1,6 @@
 # ADR 0049 — Deterministic context filters, retained artifacts, budget pressure and rotation engine
 
-- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP07 brief](../packages/WP07-context-engine.md); remote CI recorded there; owner accepted under the standing owner approval
+- Status: recorded 2026-12-18; local fixture and gate evidence recorded in the [WP07 brief](../packages/WP07-context-engine.md); passing remote CI run [50269572295](https://github.com/Andre1Becker/SynapBench/actions/runs/50269572295) on `93433b7`; owner accepted 2026-12-18 under the standing owner approval
 - Decision scope: WP07 scope item 1, orchestrator contract 20, context-engine contract 1, SQLite schema 18 with migration `0018_context_engine.sql`; event schema remains 1 with the additive `context_rotated` event type
 - Related: [context-engine contracts](../contracts/context-engine-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [session handover contract](../contracts/session-handover-contracts.md), [WP07 brief](../packages/WP07-context-engine.md), [Round 6 decisions](../round-6-decisions.md), [Round 12 decisions](../round-12-decisions.md)
 
