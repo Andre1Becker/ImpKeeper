@@ -55,3 +55,4 @@
 | [0051](0051-wp07-compression-profiles.md) | Add deterministic compression-candidate evaluation, local-only safety and four-scope context profiles with narrowing precedence |
 | [0052](0052-wp07-cache-inspector.md) | Order stable context before volatile data, label provider cache controls, and expose the authorized read-only context inspector with manual-rotation visibility |
 | [0053](0053-wp07-five-configuration-benchmark.md) | Run the five Q93 benchmark configurations over twelve labelled fixtures and refuse savings claims resting on token reduction alone |
+| [0054](0054-wp08-project-knowledge-index.md) | Add project knowledge records, a project-scoped deterministic index and scope-first retrieval with exclusions, invalidation, flags and approval-bound preference promotion |

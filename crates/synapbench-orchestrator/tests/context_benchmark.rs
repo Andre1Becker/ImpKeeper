@@ -18,12 +18,15 @@ fn sorted_keys(value: &serde_json::Value) -> Vec<String> {
 
 #[test]
 fn five_configuration_benchmark_contract_versions_fixtures_and_keysets_are_exact() {
-    assert_eq!(synapbench_core::DB_SCHEMA_VERSION, 20);
-    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 24);
+    assert_eq!(synapbench_core::DB_SCHEMA_VERSION, 21);
+    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 25);
+    assert_eq!(synapbench_core::KNOWLEDGE_CONTRACT_VERSION, 1);
     assert_eq!(synapbench_core::CONTEXT_ENGINE_CONTRACT_VERSION, 5);
-    assert_eq!(MIGRATIONS.len(), 20);
+    assert_eq!(MIGRATIONS.len(), 21);
     assert_eq!(MIGRATIONS[19].name, "0020_context_inspector_cache");
     assert_eq!(MIGRATIONS[19].version, 20);
+    assert_eq!(MIGRATIONS[20].name, "0021_project_knowledge");
+    assert_eq!(MIGRATIONS[20].version, 21);
 
     let first = run_five_configuration_benchmark().expect("benchmark");
     let second = run_five_configuration_benchmark().expect("benchmark");

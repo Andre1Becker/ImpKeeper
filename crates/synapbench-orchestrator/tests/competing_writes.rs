@@ -2015,7 +2015,7 @@ fn schema_eight_fails_closed_then_upgrades_without_inventing_conflicts() {
     )
     .unwrap();
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 12);
+    assert_eq!(applied.len(), 13);
     assert_eq!(
         applied
             .iter()
@@ -2034,6 +2034,7 @@ fn schema_eight_fails_closed_then_upgrades_without_inventing_conflicts() {
             "0018_context_engine",
             "0019_context_profiles",
             "0020_context_inspector_cache",
+            "0021_project_knowledge",
         ]
     );
     let claim = db

@@ -1896,3 +1896,54 @@ fn context_benchmark_fixture_proves_five_configurations_and_honest_labels() {
         assert_eq!(out[key], true, "{key}");
     }
 }
+
+#[test]
+fn knowledge_index_fixture_proves_isolation_invalidation_and_redaction() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "knowledge-index"])
+        .output()
+        .expect("run knowledge-index fixture");
+    let canary = b"fixture-knowledge-canary-wp08";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["knowledge_contract_version"],
+        synapbench_core::KNOWLEDGE_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(out["file_count"], 10);
+    assert_eq!(out["exclusion_count"], 6);
+    assert_eq!(out["entry_count"], 25);
+    assert_eq!(out["symbol_count"], 15);
+    for key in [
+        "index_ok",
+        "redaction_ok",
+        "search_ok",
+        "symbol_ok",
+        "isolation_ok",
+        "layers_ok",
+        "flags_ok",
+        "preference_ok",
+        "invalidation_ok",
+        "rebuild_ok",
+        "deletion_ok",
+        "semantic_ok",
+        "local_only_ok",
+        "read_only_ok",
+        "canary_absent",
+    ] {
+        assert_eq!(out[key], true, "{key}");
+    }
+    assert!(out["flag_count"].as_u64().is_some_and(|count| count >= 5));
+}

@@ -31,6 +31,7 @@ pub mod eta;
 pub mod failover;
 pub mod handover;
 pub mod health;
+pub mod knowledge;
 pub mod loop_detection;
 pub mod quota;
 pub mod route_policy;
@@ -57,8 +58,13 @@ pub use synapbench_core::quota::{
     ThresholdStage,
 };
 pub use synapbench_core::{
-    CONTEXT_ENGINE_CONTRACT_VERSION, ETA_CONTRACT_VERSION, QUOTA_FAILOVER_CONTRACT_VERSION,
-    SESSION_HANDOVER_CONTRACT_VERSION,
+    CONTEXT_ENGINE_CONTRACT_VERSION, ETA_CONTRACT_VERSION, KNOWLEDGE_CONTRACT_VERSION,
+    QUOTA_FAILOVER_CONTRACT_VERSION, SESSION_HANDOVER_CONTRACT_VERSION,
+};
+pub use synapbench_knowledge::{
+    IndexBuild, IndexEntry, IndexEntryKind, InvalidationRecord, KnowledgeError, KnowledgeFlag,
+    KnowledgeFlagRecord, KnowledgeLayer, KnowledgeOrigin, KnowledgeRecord, KnowledgeSource,
+    ProjectSnapshot, SearchRequest, SearchResponse, SearchScope,
 };
 pub use synapbench_storage::{
     ActiveHealthConfig, ActiveHealthConfigDraft, ActiveHealthProbe, AttemptMode, BreakerState,
@@ -99,6 +105,10 @@ pub use synapbench_storage::{
     InspectorSectionDraft, InspectorUsage, ResolvedContextProfile, RetrievedArtifact,
     RotationDraft, SEMANTIC_KIND_PREFIX, context_stable_prefix_sha256, parse_rotation_reason,
     rotation_reason_allowed,
+};
+pub use synapbench_storage::{
+    IndexSnapshotOutcome, KNOWLEDGE_SCHEMA_REASON, KnowledgeDeletion, KnowledgeRecordDraft,
+    RebuildOutcome,
 };
 
 pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;
@@ -165,6 +175,7 @@ impl OrchestratorError {
             Self::Storage(StorageError::Quota(reason)) => reason,
             Self::Storage(StorageError::RoutePolicy(reason)) => reason,
             Self::Storage(StorageError::Context(reason)) => reason,
+            Self::Storage(StorageError::Knowledge(reason)) => reason,
             Self::Storage(StorageError::Eta(reason)) => reason,
             Self::Storage(StorageError::TriggerVersionConflict { .. }) => "version_conflict",
             Self::Storage(StorageError::Redaction(_)) => "redaction_failed",

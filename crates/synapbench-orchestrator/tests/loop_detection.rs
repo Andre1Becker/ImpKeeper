@@ -1192,7 +1192,7 @@ fn schema_nine_fails_closed_then_upgrades_without_inventing_loop_records() {
     assert_eq!(retried.attempt, 2);
 
     let applied = db.migrate(&clock).expect("migrate");
-    assert_eq!(applied.len(), 11);
+    assert_eq!(applied.len(), 12);
     assert_eq!(applied[0].name, "0010_loop_detection");
     assert_eq!(applied[1].name, "0011_triggers_scheduler");
     assert_eq!(applied[2].name, "0012_emergency_stop");
@@ -1204,7 +1204,8 @@ fn schema_nine_fails_closed_then_upgrades_without_inventing_loop_records() {
     assert_eq!(applied[8].name, "0018_context_engine");
     assert_eq!(applied[9].name, "0019_context_profiles");
     assert_eq!(applied[10].name, "0020_context_inspector_cache");
-    assert_eq!(db.schema_version().expect("schema"), 20);
+    assert_eq!(applied[11].name, "0021_project_knowledge");
+    assert_eq!(db.schema_version().expect("schema"), 21);
     assert!(
         db.list_step_outcomes(PROJECT, TASK)
             .expect("outcomes")

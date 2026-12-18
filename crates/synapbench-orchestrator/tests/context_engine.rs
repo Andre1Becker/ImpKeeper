@@ -275,11 +275,12 @@ fn context_schema_fails_closed_on_schema_seventeen_then_upgrades() {
     );
 
     let applied = legacy.database_mut().migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 3);
+    assert_eq!(applied.len(), 4);
     assert_eq!(applied[0].name, "0018_context_engine");
     assert_eq!(applied[1].name, "0019_context_profiles");
     assert_eq!(applied[2].name, "0020_context_inspector_cache");
-    assert_eq!(legacy.database().schema_version().unwrap(), 20);
+    assert_eq!(applied[3].name, "0021_project_knowledge");
+    assert_eq!(legacy.database().schema_version().unwrap(), 21);
     assert!(legacy.database().has_context_engine_schema().unwrap());
     assert_eq!(
         legacy
@@ -1204,6 +1205,26 @@ fn context_modules_use_no_sleep_or_ambient_clock() {
         (
             "context-orchestrator",
             include_str!("../../../crates/synapbench-orchestrator/src/context.rs"),
+        ),
+        (
+            "knowledge-model",
+            include_str!("../../../crates/synapbench-knowledge/src/model.rs"),
+        ),
+        (
+            "knowledge-index",
+            include_str!("../../../crates/synapbench-knowledge/src/index.rs"),
+        ),
+        (
+            "knowledge-retrieval",
+            include_str!("../../../crates/synapbench-knowledge/src/retrieval.rs"),
+        ),
+        (
+            "knowledge-storage",
+            include_str!("../../../crates/synapbench-storage/src/knowledge.rs"),
+        ),
+        (
+            "knowledge-orchestrator",
+            include_str!("../../../crates/synapbench-orchestrator/src/knowledge.rs"),
         ),
     ] {
         for banned in [

@@ -1179,7 +1179,7 @@ fn validation_schema_upgrade_dry_run_and_canary_redaction_fail_closed() {
     assert_eq!(claim.task.task_id, "legacy-task");
 
     let applied = legacy.migrate(&legacy_clock).expect("migrate");
-    assert_eq!(applied.len(), 10);
+    assert_eq!(applied.len(), 11);
     assert_eq!(
         applied
             .iter()
@@ -1196,9 +1196,10 @@ fn validation_schema_upgrade_dry_run_and_canary_redaction_fail_closed() {
             "0018_context_engine",
             "0019_context_profiles",
             "0020_context_inspector_cache",
+            "0021_project_knowledge",
         ]
     );
-    assert_eq!(legacy.schema_version().expect("schema"), 20);
+    assert_eq!(legacy.schema_version().expect("schema"), 21);
     assert!(legacy.list_triggers(PROJECT).expect("triggers").is_empty());
     assert!(matches!(
         legacy.list_trigger_firings(PROJECT, "legacy").unwrap_err(),

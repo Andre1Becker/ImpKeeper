@@ -31,6 +31,7 @@ use synapbench_context::{
 };
 use synapbench_core::CONTEXT_ENGINE_CONTRACT_VERSION;
 use synapbench_core::ETA_CONTRACT_VERSION;
+use synapbench_core::KNOWLEDGE_CONTRACT_VERSION;
 use synapbench_core::ORCHESTRATOR_CONTRACT_VERSION;
 use synapbench_core::QUOTA_FAILOVER_CONTRACT_VERSION;
 use synapbench_core::SESSION_HANDOVER_CONTRACT_VERSION;
@@ -39,6 +40,12 @@ use synapbench_core::event::{EventType, NewEvent};
 use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::redaction::Redactor;
 use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
+use synapbench_knowledge::{
+    InvalidationReason, KnowledgeFlag, KnowledgeLayer, KnowledgeOrigin, KnowledgeSource,
+    MetadataFilter, PreferenceAction, PreferenceSignal, ProjectFile, RetentionClass, RetrievalKind,
+    SearchRequest, SearchScope, Sensitivity, VerificationStatus, detect_preference,
+    evaluate_global_promotion, parse_project_snapshot, preference_target,
+};
 use synapbench_orchestrator::conflicts::{
     ConflictPromotionAuthority, ConflictPromotionRequest, conflict_promotion_approval_scope,
 };
@@ -54,15 +61,16 @@ use synapbench_orchestrator::{
     ContextInspectorDraft, ContextProfileDraft, ContextSnapshotDraft, CostEvidenceDraft,
     DecisionExclusionDraft, EmergencyTaskRef, EtaBoundDraft, EtaSource, FailoverDecisionDraft,
     FailoverHandoverFields, FailoverResolution, FailureClass, FinishRequest, HandoverDraft,
-    HandoverKind, InspectorSectionDraft, LimitScope, LinkedCheckpointRequest, MissedPolicy,
-    Orchestrator, OrchestratorError, PinChangeApproval, PricingSnapshotDraft, ProbeOutcome,
-    ProjectPolicy, ProviderFailureDraft, ProviderFailureInput, ProviderRequestDraft, QuotaLabel,
-    QuotaLineDraft, QuotaReserveDraft, QuotaResumeDraft, QuotaSnapshotDraft, QuotaWaitDraft,
-    QuotaWindow, RecoveryAuthority, ReservationState, ResetWindow, RouteExplanationRequest,
-    RouteMode, RouteScopeKind, RouteScopeResolveDraft, SteerUpdate, StepKind, StepOutcomeInput,
-    StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation, TelemetryLabel,
-    TelemetryPricingRates, TelemetryTokens, ThresholdStage, TriggerControl, TriggerDraft,
-    TriggerKind, pin_change_approval_scope, protected_context_floor, route_breaker_key,
+    HandoverKind, InspectorSectionDraft, KnowledgeRecordDraft, LimitScope, LinkedCheckpointRequest,
+    MissedPolicy, Orchestrator, OrchestratorError, PinChangeApproval, PricingSnapshotDraft,
+    ProbeOutcome, ProjectPolicy, ProviderFailureDraft, ProviderFailureInput, ProviderRequestDraft,
+    QuotaLabel, QuotaLineDraft, QuotaReserveDraft, QuotaResumeDraft, QuotaSnapshotDraft,
+    QuotaWaitDraft, QuotaWindow, RecoveryAuthority, ReservationState, ResetWindow,
+    RouteExplanationRequest, RouteMode, RouteScopeKind, RouteScopeResolveDraft, SteerUpdate,
+    StepKind, StepOutcomeInput, StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation,
+    TelemetryLabel, TelemetryPricingRates, TelemetryTokens, ThresholdStage, TriggerControl,
+    TriggerDraft, TriggerKind, pin_change_approval_scope, protected_context_floor,
+    route_breaker_key,
 };
 use synapbench_providers::backoff::BackoffPolicy;
 use synapbench_providers::capability::{
@@ -121,6 +129,7 @@ pub enum Scenario {
     ContextProfilesCompression,
     ContextCacheInspector,
     ContextBenchmark,
+    KnowledgeIndex,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -307,6 +316,7 @@ pub fn run(
         Scenario::ContextProfilesCompression => context_profiles_compression(),
         Scenario::ContextCacheInspector => context_cache_inspector(),
         Scenario::ContextBenchmark => context_benchmark(),
+        Scenario::KnowledgeIndex => knowledge_index(),
     }
 }
 
@@ -10918,6 +10928,601 @@ fn context_benchmark() -> Result<Value, Box<dyn std::error::Error>> {
         ("lost_information_ok", lost_information_ok),
         ("savings_refused", savings_refused),
         ("input_refused", input_refused),
+        ("canary_absent", canary_absent),
+    ] {
+        out.insert(key.into(), json!(value));
+    }
+    Ok(Value::Object(out))
+}
+
+fn knowledge_draft<'a>(
+    project_id: &'a str,
+    knowledge_id: &'a str,
+    layer: KnowledgeLayer,
+    scope_id: &'a str,
+    title: &'a str,
+    content: &'a str,
+) -> KnowledgeRecordDraft<'a> {
+    KnowledgeRecordDraft {
+        project_id,
+        knowledge_id,
+        layer,
+        scope_id,
+        origin: KnowledgeOrigin::Explicit,
+        title,
+        content,
+        verification: VerificationStatus::Verified,
+        confidence_percent: 90,
+        sensitivity: Sensitivity::Internal,
+        retention: RetentionClass::Project,
+        sources: vec![KnowledgeSource {
+            path: "src/lib.rs".to_string(),
+            revision: "a1".to_string(),
+        }],
+        user_authored: true,
+        expires_at: None,
+        authorized_change: false,
+    }
+}
+
+fn knowledge_search_request(
+    project_id: &str,
+    query: &str,
+    kinds: Vec<RetrievalKind>,
+) -> SearchRequest {
+    SearchRequest {
+        scope: SearchScope {
+            project_id: project_id.to_string(),
+            task_id: None,
+            phase: None,
+            language: None,
+            role: None,
+        },
+        query: query.to_string(),
+        kinds,
+        max_results: 16,
+        token_budget: 8_192,
+        metadata: MetadataFilter::default(),
+        recent_change_paths: vec![],
+        semantic_enabled: false,
+        include_global_memory: false,
+        authorized_sensitive: false,
+        now_unix_seconds: NOW,
+    }
+}
+
+fn knowledge_index() -> Result<Value, Box<dyn std::error::Error>> {
+    const ALPHA: &str = "project-alpha";
+    const BETA: &str = "project-beta";
+    const CANARY: &str = "fixture-knowledge-canary-wp08";
+    const TASK: &str = "knowledge-task";
+    const ALPHA_SOURCE: &str = include_str!("../../../fixtures/knowledge/project_alpha.json");
+    const BETA_SOURCE: &str = include_str!("../../../fixtures/knowledge/project_beta.json");
+    const ALPHA_NEXT_SOURCE: &str =
+        include_str!("../../../fixtures/knowledge/project_alpha_next.json");
+
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("knowledge-index.sqlite");
+    let clock = FixedClock::new(NOW);
+    let empty = Redactor::empty();
+    let redactor = Redactor::new([CANARY])?;
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+    orch.database_mut()
+        .create_task(ALPHA, TASK, &clock, &empty)?;
+    let task_before = orch.database().get_task(ALPHA, TASK)?;
+    let alpha = parse_project_snapshot(ALPHA_SOURCE)?;
+    let beta = parse_project_snapshot(BETA_SOURCE)?;
+    let next = parse_project_snapshot(ALPHA_NEXT_SOURCE)?;
+
+    let outcome = orch.index_project_snapshot(&alpha, &clock, &redactor)?;
+    let exclusions = orch.database().list_knowledge_exclusions(ALPHA)?;
+    let expected_exclusions = [
+        ("secrets/credentials.txt", "sensitive"),
+        (".env", "sensitive"),
+        ("target/cache-entry.txt", "cache"),
+        ("node_modules/pkg/index.js", "dependency"),
+        ("src/schema.generated.rs", "generated"),
+        ("docs/drafts/plan.md", "explicit"),
+    ];
+    let exclusions_ok = exclusions.len() == expected_exclusions.len()
+        && expected_exclusions.iter().all(|(path, reason)| {
+            exclusions
+                .iter()
+                .any(|exclusion| exclusion.path == *path && exclusion.reason.as_str() == *reason)
+        });
+    let index_ok = outcome.file_count == 10
+        && outcome.symbol_count > 0
+        && outcome.entry_count == outcome.file_count + outcome.symbol_count
+        && outcome.exclusion_count == expected_exclusions.len()
+        && outcome.replaced_stale == 0
+        && outcome.unchanged_count == 0
+        && exclusions_ok
+        && outcome
+            .invalidation
+            .iter()
+            .all(|record| record.reason == InvalidationReason::Created);
+
+    let mut leak = alpha.clone();
+    leak.files.push(ProjectFile {
+        path: "src/leak.rs".to_string(),
+        language: "rust".to_string(),
+        content: format!("pub const LEAK: &str = \"{CANARY}\";"),
+        revision: "leak-1".to_string(),
+    });
+    let leak_refused =
+        error_label(orch.index_project_snapshot(&leak, &clock, &redactor)) == "knowledge_redaction";
+    let mut canary_draft = knowledge_draft(
+        ALPHA,
+        "record-canary",
+        KnowledgeLayer::ProjectKnowledge,
+        "project:project-alpha",
+        "Canary note",
+        "",
+    );
+    let canary_content = format!("sensitive note {CANARY} ends");
+    canary_draft.content = &canary_content;
+    let redacted_record = orch.save_knowledge_record(&canary_draft, &clock, &redactor)?;
+    let redaction_ok = leak_refused
+        && redacted_record.content.contains("[REDACTED]")
+        && !redacted_record.content.contains(CANARY)
+        && !db_bytes_contain(&db_path, CANARY);
+
+    let all_kinds = vec![
+        RetrievalKind::Exact,
+        RetrievalKind::FullText,
+        RetrievalKind::Symbol,
+        RetrievalKind::Dependency,
+        RetrievalKind::Metadata,
+        RetrievalKind::RecentChange,
+        RetrievalKind::Artifact,
+        RetrievalKind::Decision,
+    ];
+    let query = knowledge_search_request(ALPHA, "resolve_report", all_kinds.clone());
+    let first = orch.search_project_knowledge(&query, &[])?;
+    let second = orch.search_project_knowledge(&query, &[])?;
+    let lib_symbol = first.hits.iter().find(|hit| {
+        hit.symbol.as_deref() == Some("resolve_report")
+            && hit.citation.starts_with("src/lib.rs:")
+            && hit
+                .signature
+                .as_deref()
+                .is_some_and(|signature| signature.contains("pub fn resolve_report"))
+            && hit.matched_kinds.contains(&RetrievalKind::Symbol)
+    });
+    let old_lib_hash = first
+        .hits
+        .iter()
+        .find(|hit| hit.path.as_deref() == Some("src/lib.rs") && hit.entry_id.is_some())
+        .and_then(|hit| hit.content_sha256.clone());
+    let dependency = orch.search_project_knowledge(
+        &knowledge_search_request(ALPHA, "crate::lib", vec![RetrievalKind::Dependency]),
+        &[],
+    )?;
+    let search_ok = first == second
+        && !first.hits.is_empty()
+        && first.hits.iter().all(|hit| hit.project_id == ALPHA)
+        && first.label == "fixture_estimate"
+        && first.external_requests_issued == 0
+        && first.estimated_tokens > 0
+        && old_lib_hash.is_some();
+    let symbol_ok = lib_symbol.is_some() && !dependency.hits.is_empty();
+    let decisions_before = orch.list_knowledge_records(ALPHA, 64)?;
+    let search_unchanged = orch.list_knowledge_records(ALPHA, 64)? == decisions_before;
+
+    let decision_draft = knowledge_draft(
+        ALPHA,
+        "decision-alpha",
+        KnowledgeLayer::ProjectKnowledge,
+        "project:project-alpha",
+        "Decision: alpha marker",
+        "alpha-only-marker stays in project alpha",
+    );
+    orch.save_knowledge_record(&decision_draft, &clock, &redactor)?;
+    let beta_probe = orch.search_project_knowledge(
+        &knowledge_search_request(
+            BETA,
+            "alpha-only-marker",
+            vec![RetrievalKind::Decision, RetrievalKind::FullText],
+        ),
+        &[],
+    )?;
+    let beta_canary_probe = orch.search_project_knowledge(
+        &knowledge_search_request(
+            BETA,
+            CANARY,
+            vec![RetrievalKind::FullText, RetrievalKind::Semantic],
+        ),
+        &[],
+    )?;
+    let mut invalid_scope = knowledge_search_request(BETA, "beta", vec![RetrievalKind::FullText]);
+    invalid_scope.scope.project_id = String::new();
+    let scope_refused =
+        error_label(orch.search_project_knowledge(&invalid_scope, &[])) == "knowledge_identity";
+    let beta_canary_serialized = serde_json::to_string(&beta_canary_probe)?.contains(CANARY);
+    let beta_outcome = orch.index_project_snapshot(&beta, &clock, &redactor)?;
+    let beta_search = orch.search_project_knowledge(
+        &knowledge_search_request(BETA, "beta guide", all_kinds.clone()),
+        &[],
+    )?;
+    let alpha_beta_probe = orch.search_project_knowledge(
+        &knowledge_search_request(ALPHA, "beta entry", all_kinds.clone()),
+        &[],
+    )?;
+    let isolation_ok = beta_outcome.file_count > 0
+        && beta_probe.hits.is_empty()
+        && beta_canary_probe.hits.is_empty()
+        && !beta_canary_serialized
+        && scope_refused
+        && !beta_search.hits.is_empty()
+        && beta_search.hits.iter().all(|hit| hit.project_id == BETA)
+        && alpha_beta_probe
+            .hits
+            .iter()
+            .all(|hit| hit.project_id == ALPHA)
+        && !db_bytes_contain(&db_path, CANARY);
+
+    let mut global_draft = knowledge_draft(
+        "global",
+        "global-1",
+        KnowledgeLayer::GlobalMemory,
+        "global",
+        "Preference: global report style",
+        "Prefer fixture report style globally",
+    );
+    global_draft.retention = RetentionClass::Persistent;
+    global_draft.sources = vec![];
+    orch.save_knowledge_record(&global_draft, &clock, &redactor)?;
+    let task_record = knowledge_draft(
+        ALPHA,
+        "task-state-1",
+        KnowledgeLayer::RetainedTaskState,
+        TASK,
+        "Task state: report recovery",
+        "Retained report recovery state",
+    );
+    orch.save_knowledge_record(&task_record, &clock, &redactor)?;
+    let mut session_draft = knowledge_draft(
+        ALPHA,
+        "session-note-1",
+        KnowledgeLayer::TemporarySessionContext,
+        TASK,
+        "Session: report note",
+        "Temporary session report note",
+    );
+    session_draft.retention = RetentionClass::Session;
+    orch.save_knowledge_record(&session_draft, &clock, &redactor)?;
+    let agent_draft = knowledge_draft(
+        ALPHA,
+        "agent-note-1",
+        KnowledgeLayer::AgentAssignmentContext,
+        "agent-1",
+        "Agent: report assignment",
+        "Agent assignment report note",
+    );
+    orch.save_knowledge_record(&agent_draft, &clock, &redactor)?;
+    let artifact = knowledge_draft(
+        ALPHA,
+        "artifact-1",
+        KnowledgeLayer::RetainedArtifact,
+        TASK,
+        "Artifact: report recovery log",
+        "Report recovery log artifact retained from a fixture run",
+    );
+    orch.save_knowledge_record(&artifact, &clock, &redactor)?;
+    let alpha_records = orch.list_knowledge_records(ALPHA, 64)?;
+    let global_records = orch.list_knowledge_records("global", 64)?;
+    let expected_layers = [
+        KnowledgeLayer::GlobalMemory,
+        KnowledgeLayer::ProjectKnowledge,
+        KnowledgeLayer::RetainedTaskState,
+        KnowledgeLayer::TemporarySessionContext,
+        KnowledgeLayer::AgentAssignmentContext,
+        KnowledgeLayer::RetainedArtifact,
+    ];
+    let layers_ok = expected_layers.iter().all(|layer| {
+        if *layer == KnowledgeLayer::GlobalMemory {
+            global_records.iter().any(|record| {
+                record.layer == *layer
+                    && record.origin == KnowledgeOrigin::Explicit
+                    && record.verification == VerificationStatus::Verified
+                    && record.confidence_percent == 90
+            })
+        } else {
+            alpha_records.iter().any(|record| {
+                record.layer == *layer
+                    && record.origin == KnowledgeOrigin::Explicit
+                    && record.verification == VerificationStatus::Verified
+                    && record.confidence_percent == 90
+            })
+        }
+    }) && alpha_records
+        .iter()
+        .all(|record| record.layer != KnowledgeLayer::GlobalMemory);
+
+    let mut dup_a = knowledge_draft(
+        ALPHA,
+        "flag-dup-a",
+        KnowledgeLayer::ProjectKnowledge,
+        "project:project-alpha",
+        "Flag: duplicate title",
+        "same flag content",
+    );
+    dup_a.sources = vec![KnowledgeSource {
+        path: "missing/path.md".to_string(),
+        revision: "r1".to_string(),
+    }];
+    orch.save_knowledge_record(&dup_a, &clock, &redactor)?;
+    let dup_b = knowledge_draft(
+        ALPHA,
+        "flag-dup-b",
+        KnowledgeLayer::ProjectKnowledge,
+        "project:project-alpha",
+        "flag:  duplicate title",
+        "same flag content",
+    );
+    orch.save_knowledge_record(&dup_b, &clock, &redactor)?;
+    let conflict = knowledge_draft(
+        ALPHA,
+        "flag-conflict",
+        KnowledgeLayer::ProjectKnowledge,
+        "project:project-alpha",
+        "Flag: duplicate title",
+        "different flag content",
+    );
+    orch.save_knowledge_record(&conflict, &clock, &redactor)?;
+    let mut stale = knowledge_draft(
+        ALPHA,
+        "flag-stale",
+        KnowledgeLayer::ProjectKnowledge,
+        "project:project-alpha",
+        "Flag: stale",
+        "stale flag content",
+    );
+    stale.verification = VerificationStatus::Stale;
+    orch.save_knowledge_record(&stale, &clock, &redactor)?;
+    let mut weak = knowledge_draft(
+        ALPHA,
+        "flag-weak",
+        KnowledgeLayer::ProjectKnowledge,
+        "project:project-alpha",
+        "Flag: weak",
+        "weak flag content",
+    );
+    weak.origin = KnowledgeOrigin::Inferred;
+    weak.verification = VerificationStatus::Unverified;
+    weak.sources = vec![];
+    orch.save_knowledge_record(&weak, &clock, &redactor)?;
+    let flags = orch.knowledge_flags(ALPHA)?;
+    let flag_kinds: Vec<KnowledgeFlag> = flags.iter().map(|flag| flag.flag).collect();
+    let flags_ok = [
+        KnowledgeFlag::Duplicate,
+        KnowledgeFlag::Conflict,
+        KnowledgeFlag::StaleFact,
+        KnowledgeFlag::WeakProvenance,
+        KnowledgeFlag::BrokenReference,
+    ]
+    .iter()
+    .all(|flag| flag_kinds.contains(flag));
+
+    let mut preference_draft = knowledge_draft(
+        ALPHA,
+        "preference-1",
+        KnowledgeLayer::ProjectKnowledge,
+        "project:project-alpha",
+        "Preference: concise commits",
+        "Prefer concise fixture commit messages",
+    );
+    preference_draft.origin = KnowledgeOrigin::Inferred;
+    orch.save_knowledge_record(&preference_draft, &clock, &redactor)?;
+    let stored_preference = orch.get_knowledge_record(ALPHA, "preference-1")?;
+    let preference_decision = detect_preference(&PreferenceSignal {
+        text: stored_preference.content.clone(),
+        explicit: stored_preference.origin == KnowledgeOrigin::Explicit,
+        repetitions: 7,
+    })?;
+    let refused_promotion = evaluate_global_promotion(&stored_preference, None, 10)?;
+    let invalid_promotion = evaluate_global_promotion(&stored_preference, Some("bad ref!"), 7)?;
+    let approved_promotion = evaluate_global_promotion(&stored_preference, Some("approval-42"), 7)?;
+    let preference_ok = preference_decision.detected
+        && !preference_decision.explicit
+        && preference_decision.default_action == PreferenceAction::Ignore
+        && preference_decision.actions.len() == 3
+        && !refused_promotion.allowed
+        && refused_promotion.label == "knowledge_global_promotion_requires_approval"
+        && refused_promotion.repetitions == 10
+        && !invalid_promotion.allowed
+        && approved_promotion.allowed
+        && approved_promotion.label == "global_promotion_approved"
+        && approved_promotion.target_layer == KnowledgeLayer::GlobalMemory
+        && approved_promotion.origin == KnowledgeOrigin::Inferred
+        && preference_target(PreferenceAction::Ignore, ALPHA)?.is_none()
+        && preference_target(PreferenceAction::SaveForProject, ALPHA)?
+            == Some((KnowledgeLayer::ProjectKnowledge, format!("project:{ALPHA}")))
+        && preference_target(PreferenceAction::SaveGlobally, ALPHA)?
+            == Some((KnowledgeLayer::GlobalMemory, "global".to_string()));
+
+    let next_outcome = orch.index_project_snapshot(&next, &clock, &redactor)?;
+    let reasons: Vec<InvalidationReason> = next_outcome
+        .invalidation
+        .iter()
+        .map(|record| record.reason)
+        .collect();
+    let reason = |wanted: InvalidationReason| reasons.contains(&wanted);
+    let v2_search = orch.search_project_knowledge(
+        &knowledge_search_request(
+            ALPHA,
+            "resolve_report_v2",
+            vec![
+                RetrievalKind::FullText,
+                RetrievalKind::Symbol,
+                RetrievalKind::Exact,
+            ],
+        ),
+        &[],
+    )?;
+    let new_lib_hash = v2_search
+        .hits
+        .iter()
+        .find(|hit| hit.path.as_deref() == Some("src/lib.rs"))
+        .and_then(|hit| hit.content_sha256.clone());
+    let removed_search = orch.search_project_knowledge(
+        &knowledge_search_request(
+            ALPHA,
+            "removed_helper",
+            vec![RetrievalKind::FullText, RetrievalKind::Symbol],
+        ),
+        &[],
+    )?;
+    let updated_search = orch.search_project_knowledge(
+        &knowledge_search_request(
+            ALPHA,
+            "Updated documentation replaces stale index entry",
+            all_kinds.clone(),
+        ),
+        &[],
+    )?;
+    let renamed_search = orch.search_project_knowledge(
+        &knowledge_search_request(
+            ALPHA,
+            "legacy_helper",
+            vec![RetrievalKind::FullText, RetrievalKind::Symbol],
+        ),
+        &[],
+    )?;
+    let invalidation_ok = reason(InvalidationReason::HashChanged)
+        && reason(InvalidationReason::RevisionChanged)
+        && reason(InvalidationReason::LanguageChanged)
+        && reason(InvalidationReason::PendingEdit)
+        && reason(InvalidationReason::BranchChanged)
+        && reason(InvalidationReason::Created)
+        && reason(InvalidationReason::Deleted)
+        && reason(InvalidationReason::Renamed)
+        && next_outcome.replaced_stale >= 5
+        && old_lib_hash != new_lib_hash
+        && removed_search
+            .hits
+            .iter()
+            .all(|hit| hit.path.as_deref() != Some("src/removed.rs"))
+        && updated_search
+            .hits
+            .iter()
+            .any(|hit| hit.path.as_deref() == Some("docs/report.md"))
+        && renamed_search
+            .hits
+            .iter()
+            .any(|hit| hit.path.as_deref() == Some("src/legacy_renamed.rs"))
+        && renamed_search
+            .hits
+            .iter()
+            .all(|hit| hit.path.as_deref() != Some("src/legacy.rs"));
+
+    let records_before_rebuild = orch.list_knowledge_records(ALPHA, 64)?;
+    let rebuild = orch.rebuild_project_index(&next, &clock, &redactor)?;
+    let records_after_rebuild = orch.list_knowledge_records(ALPHA, 64)?;
+    let rebuild_ok = rebuild.entry_count == next_outcome.entry_count
+        && rebuild.exclusion_count == next_outcome.exclusion_count
+        && rebuild.knowledge_records_preserved == records_before_rebuild.len()
+        && records_before_rebuild == records_after_rebuild
+        && orch.get_knowledge_record(ALPHA, "decision-alpha")?.content
+            == "alpha-only-marker stays in project alpha";
+
+    let unauthorized_delete = error_label(orch.delete_knowledge_record(
+        ALPHA,
+        "decision-alpha",
+        "owner",
+        false,
+        &clock,
+        &redactor,
+    )) == "knowledge_delete_authorization_required";
+    let still_present = orch.get_knowledge_record(ALPHA, "decision-alpha").is_ok();
+    let deleted =
+        orch.delete_knowledge_record(ALPHA, "decision-alpha", "owner", true, &clock, &redactor)?;
+    let gone =
+        error_label(orch.get_knowledge_record(ALPHA, "decision-alpha")) == "knowledge_not_found";
+    let alpha_marker_search = orch.search_project_knowledge(
+        &knowledge_search_request(
+            ALPHA,
+            "alpha-only-marker",
+            vec![RetrievalKind::Decision, RetrievalKind::FullText],
+        ),
+        &[],
+    )?;
+    let deletion_ok = unauthorized_delete
+        && still_present
+        && deleted.authorized
+        && gone
+        && alpha_marker_search
+            .hits
+            .iter()
+            .all(|hit| hit.knowledge_id.as_deref() != Some("decision-alpha"));
+
+    let mut semantic_request = knowledge_search_request(
+        ALPHA,
+        "report recovery",
+        vec![RetrievalKind::Semantic, RetrievalKind::FullText],
+    );
+    let disabled = orch.search_project_knowledge(&semantic_request, &[])?;
+    semantic_request.semantic_enabled = true;
+    let enabled = orch.search_project_knowledge(&semantic_request, &[])?;
+    let semantic_ok = disabled
+        .skipped_modes
+        .iter()
+        .any(|mode| mode.kind == RetrievalKind::Semantic && mode.reason == "semantic_disabled")
+        && disabled.semantic_label == "disabled"
+        && enabled.skipped_modes.is_empty()
+        && enabled.semantic_label == "fixture_local"
+        && enabled.external_requests_issued == 0
+        && enabled
+            .hits
+            .iter()
+            .any(|hit| hit.matched_kinds.contains(&RetrievalKind::Semantic));
+    let local_only_ok = first.external_requests_issued == 0
+        && beta_probe.external_requests_issued == 0
+        && beta_canary_probe.external_requests_issued == 0
+        && beta_search.external_requests_issued == 0
+        && alpha_beta_probe.external_requests_issued == 0
+        && disabled.external_requests_issued == 0
+        && enabled.external_requests_issued == 0
+        && v2_search.external_requests_issued == 0;
+    let task_after = orch.database().get_task(ALPHA, TASK)?;
+    let read_only_ok = task_before == task_after
+        && search_unchanged
+        && records_before_rebuild == records_after_rebuild;
+    let canary_absent = !db_bytes_contain(&db_path, CANARY);
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert(
+        "knowledge_contract_version".into(),
+        json!(KNOWLEDGE_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    out.insert("file_count".into(), json!(outcome.file_count));
+    out.insert("entry_count".into(), json!(outcome.entry_count));
+    out.insert("symbol_count".into(), json!(outcome.symbol_count));
+    out.insert("exclusion_count".into(), json!(outcome.exclusion_count));
+    out.insert("flag_count".into(), json!(flags.len()));
+    for (key, value) in [
+        ("index_ok", index_ok),
+        ("redaction_ok", redaction_ok),
+        ("search_ok", search_ok),
+        ("symbol_ok", symbol_ok),
+        ("isolation_ok", isolation_ok),
+        ("layers_ok", layers_ok),
+        ("flags_ok", flags_ok),
+        ("preference_ok", preference_ok),
+        ("invalidation_ok", invalidation_ok),
+        ("rebuild_ok", rebuild_ok),
+        ("deletion_ok", deletion_ok),
+        ("semantic_ok", semantic_ok),
+        ("local_only_ok", local_only_ok),
+        ("read_only_ok", read_only_ok),
         ("canary_absent", canary_absent),
     ] {
         out.insert(key.into(), json!(value));

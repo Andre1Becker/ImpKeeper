@@ -1,0 +1,28 @@
+{
+  "project_id": "project-beta",
+  "branch": "main",
+  "worktree": "main",
+  "revision": "rev-beta-1",
+  "pending_edits": [],
+  "explicit_exclusions": [],
+  "files": [
+    {
+      "path": "src/beta.rs",
+      "language": "rust",
+      "content": "pub fn beta_entry() -> &'static str {\n    \"beta only\"\n}\n",
+      "revision": "b1"
+    },
+    {
+      "path": "src/runner.rs",
+      "language": "rust",
+      "content": "use crate::beta::beta_entry;\n\npub fn run_beta() -> &'static str {\n    beta_entry()\n}\n",
+      "revision": "b2"
+    },
+    {
+      "path": "docs/guide.md",
+      "language": "markdown",
+      "content": "# Beta guide\n\nBeta project documentation for isolation checks.\n",
+      "revision": "b3"
+    }
+  ]
+}

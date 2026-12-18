@@ -15,6 +15,7 @@ mod evidence;
 pub mod failover;
 pub mod handover;
 pub mod health;
+pub mod knowledge;
 pub mod loop_detection;
 pub mod migrations;
 pub mod orchestrator;
@@ -89,6 +90,10 @@ pub use handover::{
 pub use health::{
     ActiveHealthConfig, ActiveHealthConfigDraft, ActiveHealthProbe, HEALTH_CLOCK_SCHEMA_REASON,
     PersistentFaultRecord, PersistentFaultState, ProbeOutcome,
+};
+pub use knowledge::{
+    IndexSnapshotOutcome, KNOWLEDGE_SCHEMA_REASON, KNOWLEDGE_TABLES, KnowledgeDeletion,
+    KnowledgeRecordDraft, MAX_KNOWLEDGE_LIST, RebuildOutcome,
 };
 pub use loop_detection::{
     LOOP_ESCALATION_STOPS, LOOP_STOP_REASON, LoopEvidence, LoopStop, LoopTrigger,

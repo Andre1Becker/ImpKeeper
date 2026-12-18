@@ -1185,6 +1185,7 @@ dependencies = [
  "serde_json",
  "synapbench-context",
  "synapbench-core",
+ "synapbench-knowledge",
  "synapbench-orchestrator",
  "synapbench-providers",
  "synapbench-runtime",
@@ -1228,6 +1229,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "synapbench-knowledge"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
 name = "synapbench-orchestrator"
 version = "0.1.0"
 dependencies = [
@@ -1236,6 +1248,7 @@ dependencies = [
  "serde_json",
  "synapbench-context",
  "synapbench-core",
+ "synapbench-knowledge",
  "synapbench-providers",
  "synapbench-security",
  "synapbench-storage",
@@ -1306,6 +1319,7 @@ dependencies = [
  "sha2",
  "synapbench-context",
  "synapbench-core",
+ "synapbench-knowledge",
  "tempfile",
  "thiserror",
 ]
