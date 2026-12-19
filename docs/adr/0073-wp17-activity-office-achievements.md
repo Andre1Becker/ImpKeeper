@@ -1,6 +1,6 @@
 # ADR 0073 — WP17 first slice: deterministic activity office projection and app-wide achievements
 
-- Status: recorded 2026-12-19; local fixture and gate evidence recorded in the [WP17 brief](../packages/WP17-activity-office-achievements.md); remote CI and owner acceptance recorded after the implementation run
+- Status: accepted 2026-12-19 under the standing owner approval — local fixture and gate evidence recorded in the [WP17 brief](../packages/WP17-activity-office-achievements.md); remote CI run 50546381698 on `647c137` passed
 - Decision scope: WP17 first slice (contract and fixture-backed projection slice), activity-achievements contract version 1 (`ACTIVITY_ACHIEVEMENTS_CONTRACT_VERSION = 1`), schema 31 via migration `0031_activity_achievements.sql`, new core event types `owner_interaction_recorded`, `restart_recovery_recorded` and `achievement_unlocked`; no Office view, no achievements page, no product API server, no live evidence
 - Related: [activity-achievements contracts](../contracts/activity-achievements-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [interface contracts](../contracts/interface-contracts.md), [WP17 brief](../packages/WP17-activity-office-achievements.md), [Round 17](../round-17-decisions.md) Q228–Q244
 
