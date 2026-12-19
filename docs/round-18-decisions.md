@@ -29,7 +29,7 @@ On 2026-12-17 the owner asked for an ETA to be shown for every task, assignment 
 
 ## Planned acceptance checks (not results)
 
-These checks are mirrored in `docs/work-plan.md` under the Round 18 section.
+These checks are mirrored in [docs/work-plan/eta-display.md](work-plan/eta-display.md).
 
 - ETA source labelling (Q245/Q250): Verify every ETA carries a source label (`deadline`, `historical`, `agent estimate` or `unknown`); a configured deadline or time budget appears only as upper bound; a historical estimate carries its sample size; an agent checkpoint estimate is only a labelled hint and never the primary number; no value is invented; an ETA never cancels, retries, reorders, reprioritizes, authorizes spending or unlocks an achievement.
 - ETA work units (Q246): Verify Task, Attempt or delegation slot and Goal show an ETA where a basis exists; Sessions, work packages and workflow templates do not; a trigger exposes only its deterministic next fire time, not an ETA.

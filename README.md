@@ -94,7 +94,7 @@ Current status, acceptance checks and gates live in the [roadmap](docs/roadmap.m
 |---|---|
 | [`docs/agent-harness-project-brief.md`](docs/agent-harness-project-brief.md) | Original requirements and target architecture |
 | [`docs/roadmap.md`](docs/roadmap.md) | Consolidated phases, gates and risks |
-| [`docs/work-plan.md`](docs/work-plan.md) | Acceptance checks, MVP scenario, delivery sequence |
+| [`docs/work-plan.md`](docs/work-plan.md) | Work plan index: MVP scenario, delivery sequence, open decisions; topic acceptance checks in `docs/work-plan/` |
 | [`docs/round-*-decisions.md`](docs/round-1-decisions.md) | Planning round decision records |
 | [`docs/adr/`](docs/adr/README.md) | Architectural decision records |
 | [`docs/discovery/`](docs/discovery/README.md) | Discovery evidence: provider matrix, reuse/licenses, threat model |

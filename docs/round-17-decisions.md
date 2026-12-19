@@ -67,7 +67,7 @@ The Q233 catalogue is app-wide and complete (11 visible, 6 hidden); none of its 
 
 ## Planned acceptance checks (not results)
 
-These checks are mirrored in `docs/work-plan.md` under the Round 17 section; the [WP17 brief](packages/WP17-activity-office-achievements.md) remains a proposal awaiting owner approval.
+These checks are mirrored in [docs/work-plan/activity-office-achievements.md](work-plan/activity-office-achievements.md); the [WP17 brief](packages/WP17-activity-office-achievements.md) remains a proposal awaiting owner approval.
 
 - Activity office view (Q237/Q239/Q244): Verify the Office view exists as an optional project-scoped view in the Workbench switcher, shows only the active project's floor, uses the shared inspector, and is absent from the Android companion (which keeps Quiet compact text activity). Verify the office contains no achievements UI.
 - Office event projection (Q238): Feed recorded WP01 events and verified receipts through the contract and verify the office is deterministic (same events produce the same state), replayable from stored events, invents no progress, never renders hidden reasoning, and has no separate simulation path.
