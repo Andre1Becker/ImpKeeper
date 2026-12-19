@@ -1,6 +1,6 @@
 # WP09 — Extension manager
 
-- Status: proposed 2026-12-19 — the first slice (fixture-backed manifest validation, install-disabled registry and scoped lazy activation of declarative skills) is proposed for scope, acceptance tests and budget review; no WP09 implementation is authorized until that review is recorded.
+- Status: proposed 2026-12-19; the first slice (fixture-backed manifest validation, install-disabled registry and scoped lazy activation of declarative skills) is approved under the standing owner approval for proposals, implementation starts and owner reviews (Round 1 approval policy, 2026-12-18); documentation-only proposal CI run [50470595682](https://github.com/Andre1Becker/SynapBench/actions/runs/50470595682) passed on `c4b58d6`; implementation started 2026-12-19; later slices and WP09 closure remain proposed.
 - Dependencies: WP02 project isolation, policy, grants, approval references and credential boundaries ([security contracts](../contracts/security-contracts.md)); WP04 tool registry, process-worker isolation and MCP client boundary ([MCP contract](../contracts/mcp-contract.md), [ADR 0018](../adr/0018-wp04-mcp-client-boundary.md)); WP05 orchestrator for later workflow and hook slices ([WP05 brief](WP05-orchestrator.md)); WP07 context-overhead accounting ([context-engine contracts](../contracts/context-engine-contracts.md)); WP08 project isolation and scope-before-search patterns ([project-knowledge contracts](../contracts/project-knowledge-contracts.md)). The first slice is fixture-backed and needs no live providers, accounts, credentials, registries, network access, package managers or executable extension code.
 - Reviewer: owner for scope and budget; independent review of install-versus-activation separation, permission request versus grant, scope narrowing and cross-project isolation, lazy loading and revocation residue, and the no-execution guarantee before slice acceptance.
 
@@ -45,8 +45,8 @@ Every row is exercised on recorded fixtures unless labelled build or live; fixtu
 
 - First slice (fixture-backed contract, manifest validation, install-disabled registry and scoped lazy activation): proposed cap 10 agent-hours, €0 external spend, local fixtures, disposable SQLite databases and pinned package downloads only. Stop for owner review at the cap or if external access, credentials, spending, remote deployment or a new mandatory runtime dependency would be needed.
 - Later slices are budgeted separately before work starts; record actual wall-clock time, token use if the runtime exposes it (otherwise say so, do not estimate), cost and untested checks with each Result.
-- No implementation, package scope or budget is authorized until the owner accepts this brief.
+- First slice approved under the standing owner approval on 2026-12-19 (documentation-only proposal CI run [50470595682](https://github.com/Andre1Becker/SynapBench/actions/runs/50470595682) passed on `c4b58d6`); later slices need their own approval and no WP09 closure is implied.
 
 ## Result
 
-No result yet. The first slice is proposed and not started.
+No result yet. The first slice was approved under the standing owner approval on 2026-12-19 and implementation started the same day; result evidence is recorded here once implemented.
