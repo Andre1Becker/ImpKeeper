@@ -2193,10 +2193,16 @@ fn extension_fixtures_on_disk_match_embedded_snapshots_and_stay_synthetic() {
     assert_eq!(
         names,
         [
+            "advisory_alpha.json",
             "agent_template_alpha.json",
+            "compatibility_hermes.json",
             "hook_alpha.json",
             "lockfile_alpha.json",
             "mcp_alpha.json",
+            "provenance_local.json",
+            "registry_entry_alpha.json",
+            "revocation_alpha.json",
+            "sdk_descriptor_protocol.json",
             "skill_alpha.json",
             "skill_alpha_next.json",
             "skill_beta.json",
@@ -2256,6 +2262,30 @@ fn extension_fixtures_on_disk_match_embedded_snapshots_and_stay_synthetic() {
             "workflow_sub_alpha.json",
             include_str!("../../../fixtures/extensions/workflow_sub_alpha.json"),
         ),
+        (
+            "compatibility_hermes.json",
+            include_str!("../../../fixtures/extensions/compatibility_hermes.json"),
+        ),
+        (
+            "provenance_local.json",
+            include_str!("../../../fixtures/extensions/provenance_local.json"),
+        ),
+        (
+            "advisory_alpha.json",
+            include_str!("../../../fixtures/extensions/advisory_alpha.json"),
+        ),
+        (
+            "revocation_alpha.json",
+            include_str!("../../../fixtures/extensions/revocation_alpha.json"),
+        ),
+        (
+            "registry_entry_alpha.json",
+            include_str!("../../../fixtures/extensions/registry_entry_alpha.json"),
+        ),
+        (
+            "sdk_descriptor_protocol.json",
+            include_str!("../../../fixtures/extensions/sdk_descriptor_protocol.json"),
+        ),
     ] {
         let on_disk = std::fs::read_to_string(dir.join(name)).unwrap();
         assert_eq!(
@@ -2269,14 +2299,43 @@ fn extension_fixtures_on_disk_match_embedded_snapshots_and_stay_synthetic() {
         for forbidden in ["token=", "api_key=", "password=", "secret="] {
             assert!(!lowered.contains(forbidden), "{name} contains {forbidden}");
         }
-        if name == "lockfile_alpha.json" {
-            synapbench_orchestrator::parse_lockfile(&text)
+        let test_digest = "a".repeat(64);
+        match name.as_str() {
+            "lockfile_alpha.json" => {
+                synapbench_orchestrator::parse_lockfile(&text)
+                    .unwrap_or_else(|error| panic!("{name}: {error}"));
+            }
+            "compatibility_hermes.json" => {
+                synapbench_orchestrator::parse_compatibility_assessment(
+                    &text.replace("__INSTALL_DIGEST__", &test_digest),
+                )
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
-        } else {
-            let snapshot = synapbench_orchestrator::parse_package_snapshot(&text)
+            }
+            "provenance_local.json" => {
+                synapbench_orchestrator::parse_provenance(
+                    &text.replace("__INSTALL_DIGEST__", &test_digest),
+                    None,
+                )
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
-            synapbench_orchestrator::validate_package(&snapshot)
-                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            }
+            "advisory_alpha.json" | "revocation_alpha.json" => {
+                synapbench_orchestrator::parse_advisory(&text)
+                    .unwrap_or_else(|error| panic!("{name}: {error}"));
+            }
+            "registry_entry_alpha.json" => {
+                synapbench_orchestrator::parse_registry_entry(&text)
+                    .unwrap_or_else(|error| panic!("{name}: {error}"));
+            }
+            "sdk_descriptor_protocol.json" => {
+                synapbench_orchestrator::parse_sdk_descriptor(&text)
+                    .unwrap_or_else(|error| panic!("{name}: {error}"));
+            }
+            _ => {
+                let snapshot = synapbench_orchestrator::parse_package_snapshot(&text)
+                    .unwrap_or_else(|error| panic!("{name}: {error}"));
+                synapbench_orchestrator::validate_package(&snapshot)
+                    .unwrap_or_else(|error| panic!("{name}: {error}"));
+            }
         }
     }
 }
@@ -2444,4 +2503,54 @@ fn extension_workflow_fixture_proves_hooks_templates_and_workflows() {
     assert_eq!(out["hook_invocation_count"], 1);
     assert_eq!(out["workflow_run_count"], 3);
     assert_eq!(out["node_attempt_total"], 4);
+}
+
+#[test]
+fn extension_provenance_fixture_proves_compatibility_provenance_registry_dev_and_telemetry() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "extension-provenance"])
+        .output()
+        .expect("run extension-provenance fixture");
+    let marker = b"ALPHA-EXT-CANARY-0001".as_slice();
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(
+            !stream.windows(marker.len()).any(|window| window == marker),
+            "fixture output leaked canary"
+        );
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["extension_contract_version"],
+        synapbench_core::EXTENSION_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    for key in [
+        "compatibility_ok",
+        "provenance_ok",
+        "advisory_ok",
+        "registry_sdk_ok",
+        "dev_mode_ok",
+        "telemetry_ok",
+        "core_state_ok",
+        "canary_absent",
+        "deletion_ok",
+        "foreign_counts_unchanged",
+    ] {
+        assert_eq!(out[key], true, "{key}");
+    }
+    assert_eq!(out["compatibility_count"], 1);
+    assert_eq!(out["provenance_count"], 1);
+    assert_eq!(out["advisory_count"], 2);
+    assert_eq!(out["registry_entry_count"], 1);
+    assert_eq!(out["dev_validation_count"], 2);
+    assert_eq!(out["telemetry_remaining"], 1);
 }

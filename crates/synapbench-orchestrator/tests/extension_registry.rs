@@ -370,6 +370,7 @@ fn source_gate_new_modules_have_no_process_network_or_file_read_surface() {
     sources.push(root.join("synapbench-storage/src/extensions.rs"));
     sources.push(root.join("synapbench-storage/src/extensions_hooks.rs"));
     sources.push(root.join("synapbench-storage/src/extensions_workflows.rs"));
+    sources.push(root.join("synapbench-storage/src/extensions_provenance.rs"));
     sources.push(root.join("synapbench-orchestrator/src/extensions.rs"));
     assert!(sources.len() >= 8);
     let forbidden = [
@@ -409,6 +410,7 @@ fn source_gate_new_modules_have_no_process_network_or_file_read_surface() {
         "extension_registry",
         "extension_lockfile",
         "extension_workflow",
+        "extension_provenance",
     ] {
         let marker = format!("fn {function}() ->");
         let start = cli_text
@@ -2171,9 +2173,9 @@ fn bounded_listings_and_identity_validation_use_fixed_labels() {
             "extension_identity"
         );
     }
-    assert_eq!(synapbench_core::EXTENSION_CONTRACT_VERSION, 4);
-    assert_eq!(synapbench_core::DB_SCHEMA_VERSION, 29);
-    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 33);
+    assert_eq!(synapbench_core::EXTENSION_CONTRACT_VERSION, 5);
+    assert_eq!(synapbench_core::DB_SCHEMA_VERSION, 30);
+    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 34);
     assert_eq!(
         synapbench_extensions::SUPPORTED_EXTENSION_CONTRACT_VERSION,
         synapbench_core::EXTENSION_CONTRACT_VERSION
@@ -2235,7 +2237,18 @@ fn seed_legacy_db(dir: &Path, name: &str) -> PathBuf {
     drop(orch);
     let raw = Connection::open(&db_path).unwrap();
     raw.execute_batch(
-        "DROP TABLE extension_workflow_node_attempts;
+        "DROP TRIGGER extension_telemetry_events_no_update;
+         DROP TABLE extension_telemetry_events;
+         DROP TRIGGER extension_dev_validations_no_update;
+         DROP TABLE extension_dev_validations;
+         DROP TABLE extension_dev_sessions;
+         DROP TABLE extension_sdk_descriptors;
+         DROP TABLE extension_registry_entries;
+         DROP TRIGGER extension_advisories_no_update;
+         DROP TABLE extension_advisories;
+         DROP TABLE extension_provenance;
+         DROP TABLE extension_compatibility_assessments;
+         DROP TABLE extension_workflow_node_attempts;
          DROP TABLE extension_workflow_nodes;
          DROP TABLE extension_workflow_runs;
          DROP TABLE extension_workflow_templates;
@@ -2258,7 +2271,7 @@ fn seed_legacy_db(dir: &Path, name: &str) -> PathBuf {
          DROP TABLE extension_audit;
          DROP TABLE extension_installs;
          DELETE FROM sqlite_sequence WHERE name LIKE 'extension_%';
-         DELETE FROM schema_migrations WHERE version IN (26, 27, 28, 29);",
+         DELETE FROM schema_migrations WHERE version IN (26, 27, 28, 29, 30);",
     )
     .unwrap();
     db_path
@@ -2559,6 +2572,109 @@ fn schema_calls(orch: &mut Orchestrator, clock: &FixedClock) -> Vec<&'static str
             clock,
             &redactor,
         )),
+        label(orch.record_extension_compatibility_assessment(
+            &synapbench_storage::ExtensionCompatibilityRequest {
+                project_id: ALPHA,
+                key,
+                definition_json: "{}",
+                actor: "owner",
+            },
+            clock,
+            &redactor,
+        )),
+        label(orch.get_extension_compatibility_assessment(ALPHA, &key, "hermes", "2026.12")),
+        label(orch.list_extension_compatibility_assessments(ALPHA, 0, 8)),
+        label(orch.record_extension_provenance(
+            &synapbench_storage::ExtensionProvenanceRequest {
+                project_id: ALPHA,
+                key,
+                definition_json: "{}",
+                actor: "owner",
+            },
+            clock,
+            &redactor,
+        )),
+        label(orch.get_extension_provenance(ALPHA, &key)),
+        label(orch.list_extension_provenance(ALPHA, 0, 8)),
+        label(orch.record_extension_advisory(
+            &synapbench_storage::ExtensionAdvisoryRequest {
+                scope: synapbench_storage::ExtensionAdvisoryScope::Project(ALPHA),
+                definition_json: "{}",
+                actor: "owner",
+            },
+            clock,
+            &redactor,
+        )),
+        label(orch.list_extension_advisories(ALPHA, 0, 8)),
+        label(orch.resolve_extension_trust(ALPHA, &key)),
+        label(orch.stage_extension_registry_entry("{}", "owner", clock, &redactor)),
+        label(orch.get_extension_registry_entry("fixture-registry", "alpha-review", "1.0.0")),
+        label(
+            orch.list_extension_registry_entries(&synapbench_storage::ExtensionRegistryFilter {
+                after_seq: 0,
+                limit: 8,
+                extension_id: None,
+                extension_type: None,
+                trust_class: None,
+            }),
+        ),
+        label(orch.stage_extension_sdk_descriptor("{}", "owner", clock, &redactor)),
+        label(orch.get_extension_sdk_descriptor("protocol", "2026-12-extension-v1")),
+        label(orch.list_extension_sdk_descriptors(0, 8)),
+        label(orch.start_extension_dev_session(
+            &synapbench_storage::ExtensionDevSessionRequest {
+                project_id: ALPHA,
+                session_id: "dev-session-1",
+                synthetic_credentials: &[],
+                mock_providers: &[],
+                actor: "owner",
+            },
+            clock,
+            &redactor,
+        )),
+        label(orch.stop_extension_dev_session(ALPHA, "dev-session-1", "owner", clock, &redactor)),
+        label(orch.get_extension_dev_session(ALPHA, "dev-session-1")),
+        label(orch.list_extension_dev_sessions(ALPHA, 0, 8)),
+        label(orch.validate_extension_dev_snapshot(
+            &synapbench_storage::ExtensionDevValidationRequest {
+                project_id: ALPHA,
+                session_id: "dev-session-1",
+                snapshot: &alpha,
+                actor: "owner",
+            },
+            clock,
+            &redactor,
+        )),
+        label(orch.export_extension_dev_session(ALPHA, "dev-session-1", &redactor)),
+        label(orch.record_extension_telemetry(
+            &synapbench_orchestrator::ExtensionTelemetryDraft {
+                project_id: ALPHA,
+                task_id: None,
+                kind: "catalog",
+                outcome: "ok",
+                extension_id: None,
+                version: None,
+                item_count: 0,
+                estimated_context_tokens: 0,
+                label: "estimated",
+                body_collected: false,
+                external_requests_issued: 0,
+            },
+            clock,
+            &redactor,
+        )),
+        label(orch.list_extension_telemetry(ALPHA, 0, 8)),
+        label(orch.extension_telemetry_summary(ALPHA)),
+        label(orch.prune_extension_telemetry(
+            &synapbench_storage::ExtensionTelemetryPruneRequest {
+                project_id: ALPHA,
+                before_unix_seconds: NOW,
+                actor: "owner",
+            },
+            clock,
+            &redactor,
+        )),
+        label(orch.extension_telemetry_status()),
     ]
 }
 
@@ -2575,7 +2691,7 @@ fn assert_all_schema_refusals(path: &Path, clock: &FixedClock) {
         EXTENSION_SCHEMA_REASON
     );
     let labels = schema_calls(&mut orch, clock);
-    assert_eq!(labels.len(), 59);
+    assert_eq!(labels.len(), 85);
     assert!(
         labels.iter().all(|label| *label == EXTENSION_SCHEMA_REASON),
         "{labels:?}"
@@ -2593,7 +2709,7 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
     // Missing tables on schema 25: every API fails closed, the probe says false.
     assert!(!orch.database().has_extension_schema().unwrap());
     let labels = schema_calls(&mut orch, &clock);
-    assert_eq!(labels.len(), 59);
+    assert_eq!(labels.len(), 85);
     assert!(
         labels.iter().all(|label| *label == EXTENSION_SCHEMA_REASON),
         "{labels:?}"
@@ -2612,7 +2728,7 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
             .collect()
     };
     let applied = orch.database_mut().migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 4);
+    assert_eq!(applied.len(), 5);
     assert_eq!(applied[0].version, 26);
     assert_eq!(applied[0].name, "0026_extensions");
     assert_eq!(applied[1].version, 27);
@@ -2621,7 +2737,9 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
     assert_eq!(applied[2].name, "0028_extension_workers");
     assert_eq!(applied[3].version, 29);
     assert_eq!(applied[3].name, "0029_extension_hooks_workflows");
-    assert_eq!(orch.database().schema_version().unwrap(), 29);
+    assert_eq!(applied[4].version, 30);
+    assert_eq!(applied[4].name, "0030_extension_provenance_telemetry");
+    assert_eq!(orch.database().schema_version().unwrap(), 30);
     assert!(orch.database().has_extension_schema().unwrap());
     let after: Vec<(String, Vec<String>)> = {
         let raw = Connection::open(&db_path).unwrap();
@@ -2633,10 +2751,10 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
             })
             .collect()
     };
-    // schema_migrations gained exactly the 0026, 0027, 0028 and 0029 rows; every other table is identical.
+    // schema_migrations gained exactly the 0026, 0027, 0028, 0029 and 0030 rows; every other table is identical.
     for ((table, rows_before), (_, rows_after)) in before.iter().zip(after.iter()) {
         if table == "schema_migrations" {
-            assert_eq!(rows_after.len(), rows_before.len() + 4);
+            assert_eq!(rows_after.len(), rows_before.len() + 5);
             assert!(rows_after.iter().any(|row| row.contains("0026_extensions")));
             assert!(
                 rows_after
@@ -2653,6 +2771,11 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
                     .iter()
                     .any(|row| row.contains("0029_extension_hooks_workflows"))
             );
+            assert!(
+                rows_after
+                    .iter()
+                    .any(|row| row.contains("0030_extension_provenance_telemetry"))
+            );
         } else {
             assert_eq!(rows_before, rows_after, "{table} changed during upgrade");
         }
@@ -2661,11 +2784,11 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
     // The registry works after the upgrade.
     install_project(&mut orch, &clock, ALPHA, &snap(SKILL_ALPHA));
     assert_eq!(orch.list_extension_installs(ALPHA, 8).unwrap().len(), 1);
-    // Migration list ends at 0029.
+    // Migration list ends at 0030.
     let last = synapbench_storage::MIGRATIONS.last().unwrap();
     assert_eq!(
         (last.version, last.name),
-        (29, "0029_extension_hooks_workflows")
+        (30, "0030_extension_provenance_telemetry")
     );
 }
 
@@ -2727,6 +2850,35 @@ fn partial_drifted_and_trigger_less_schemas_fail_closed_for_every_api() {
             "extension_workflow_node_attempts",
             "DROP TRIGGER extension_workflow_node_attempts_no_update; DROP TABLE extension_workflow_node_attempts;",
         ),
+        (
+            "extension_compatibility_assessments",
+            "DROP TABLE extension_compatibility_assessments;",
+        ),
+        ("extension_provenance", "DROP TABLE extension_provenance;"),
+        (
+            "extension_advisories",
+            "DROP TRIGGER extension_advisories_no_update; DROP TABLE extension_advisories;",
+        ),
+        (
+            "extension_registry_entries",
+            "DROP TABLE extension_registry_entries;",
+        ),
+        (
+            "extension_sdk_descriptors",
+            "DROP TABLE extension_sdk_descriptors;",
+        ),
+        (
+            "extension_dev_sessions",
+            "DROP TABLE extension_dev_sessions;",
+        ),
+        (
+            "extension_dev_validations",
+            "DROP TRIGGER extension_dev_validations_no_update; DROP TABLE extension_dev_validations;",
+        ),
+        (
+            "extension_telemetry_events",
+            "DROP TRIGGER extension_telemetry_events_no_update; DROP TABLE extension_telemetry_events;",
+        ),
     ];
     for (table, sql) in drops {
         let (orch, _clock, db_path) = open_fresh(dir.path(), &format!("partial-{table}.sqlite"));
@@ -2759,6 +2911,14 @@ fn partial_drifted_and_trigger_less_schemas_fail_closed_for_every_api() {
         "extension_workflow_runs",
         "extension_workflow_nodes",
         "extension_workflow_node_attempts",
+        "extension_compatibility_assessments",
+        "extension_provenance",
+        "extension_advisories",
+        "extension_registry_entries",
+        "extension_sdk_descriptors",
+        "extension_dev_sessions",
+        "extension_dev_validations",
+        "extension_telemetry_events",
     ] {
         let (orch, _clock, db_path) = open_fresh(dir.path(), &format!("drift-{table}.sqlite"));
         drop(orch);
@@ -2776,6 +2936,9 @@ fn partial_drifted_and_trigger_less_schemas_fail_closed_for_every_api() {
         "extension_mcp_calls_no_update",
         "extension_hook_invocations_no_update",
         "extension_workflow_node_attempts_no_update",
+        "extension_advisories_no_update",
+        "extension_dev_validations_no_update",
+        "extension_telemetry_events_no_update",
     ] {
         let (orch, _clock, db_path) =
             open_fresh(dir.path(), &format!("no-trigger-{trigger}.sqlite"));

@@ -40,7 +40,7 @@ fn migrate_and_replay_round_trip_through_cli() {
     assert_eq!(applied.len(), synapbench_storage::MIGRATIONS.len());
     assert_eq!(
         applied.last().expect("latest migration")["name"],
-        "0029_extension_hooks_workflows"
+        "0030_extension_provenance_telemetry"
     );
 
     let out = run(&["migrate", "--db", db_arg]);

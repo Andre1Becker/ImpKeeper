@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "registry_source": "fixture-registry",
+  "extension_id": "alpha-review",
+  "version": "1.0.0",
+  "type": "skill",
+  "name": "Alpha review",
+  "description": "Fixture skill package used for offline registry staging checks",
+  "author": "fixture-author",
+  "license": "Apache-2.0",
+  "trust_class": "community",
+  "dependencies": [],
+  "permissions": [
+    {
+      "kind": "file_read",
+      "target": "src/**"
+    }
+  ],
+  "tool_names": [
+    "diff-reader"
+  ],
+  "release_versions": [
+    "1.0.0",
+    "1.1.0"
+  ],
+  "size_bytes": 4096,
+  "context_overhead_tokens": 128,
+  "requires_account": false
+}

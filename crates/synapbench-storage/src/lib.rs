@@ -14,6 +14,7 @@ pub mod eta;
 mod evidence;
 pub mod extensions;
 pub mod extensions_hooks;
+pub mod extensions_provenance;
 pub mod extensions_workflows;
 pub mod failover;
 pub mod handover;
@@ -99,6 +100,18 @@ pub use extensions::{
     ExtensionWorkerRequest, ExtensionWorkerRunRecord, InstallTarget, MAX_EXTENSION_ACTOR_CHARS,
     MAX_EXTENSION_APPROVAL_REF_CHARS, MAX_EXTENSION_LIST, MAX_EXTENSION_PROJECT_CHARS,
     MAX_EXTENSION_REASON_CHARS,
+};
+
+pub use extensions_provenance::{
+    ExtensionAdvisoryOutcome, ExtensionAdvisoryRecord, ExtensionAdvisoryRequest,
+    ExtensionAdvisoryScope, ExtensionCompatibilityOutcome, ExtensionCompatibilityRecord,
+    ExtensionCompatibilityRequest, ExtensionDevSessionOutcome, ExtensionDevSessionRecord,
+    ExtensionDevSessionRequest, ExtensionDevValidationOutcome, ExtensionDevValidationRecord,
+    ExtensionDevValidationRequest, ExtensionProvenanceOutcome, ExtensionProvenanceRecord,
+    ExtensionProvenanceRequest, ExtensionRegistryFilter, ExtensionRegistryOutcome,
+    ExtensionRegistryRecord, ExtensionSdkOutcome, ExtensionSdkRecord,
+    ExtensionTelemetryPruneOutcome, ExtensionTelemetryPruneRequest, ExtensionTelemetryRecord,
+    ExtensionTrustRecord,
 };
 pub use failover::{
     FailoverActionDraft, FailoverApplication, FailoverAppliedAction, FailoverApplyDraft,

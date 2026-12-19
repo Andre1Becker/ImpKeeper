@@ -18,7 +18,10 @@ pub mod hook;
 pub mod lockfile;
 pub mod manifest;
 pub mod package;
+pub mod provenance;
+pub mod registry;
 pub mod scope;
+pub mod telemetry;
 pub mod template;
 pub mod worker;
 pub mod workflow;
@@ -106,9 +109,43 @@ pub use worker::{
     worker_input_digest, worker_payload_json, worker_timeout_cap, workflow_entry_point,
 };
 
+pub use provenance::{
+    ADVISORY_KIND_ORDER, ADVISORY_SCHEMA_VERSION, ADVISORY_SEVERITY_ORDER, AdvisoryDefinition,
+    AdvisoryKind, AdvisorySeverity, COMPATIBILITY_LABEL_ORDER, COMPATIBILITY_SCHEMA_VERSION,
+    COMPATIBILITY_TARGET_ORDER, CompatibilityAssessment, CompatibilityComponent,
+    CompatibilityComponents, CompatibilityLabel, CompatibilityTarget, MAX_ADVISORY_BYTES,
+    MAX_ADVISORY_ID_CHARS, MAX_ADVISORY_ISSUER_CHARS, MAX_ADVISORY_REASON_CHARS,
+    MAX_COMPATIBILITY_ASSESSMENT_BYTES, MAX_COMPATIBILITY_NOTE_CHARS, MAX_EVIDENCE_REF_CHARS,
+    MAX_LICENSE_CHARS, MAX_PROVENANCE_BYTES, MAX_PROVENANCE_DEPENDENCIES,
+    MAX_PROVENANCE_REVISION_CHARS, MAX_PUBLISHER_CHARS, MAX_SIGNATURES, MAX_SIGNER_CHARS,
+    MAX_SOURCE_REF_CHARS, MAX_TARGET_VERSION_CHARS, PROVENANCE_SCHEMA_VERSION,
+    PROVENANCE_SOURCE_KIND_ORDER, ProvenanceDefinition, ProvenanceDependency, ProvenanceSource,
+    ProvenanceSourceKind, TRUST_CLASS_ORDER, TrustClass, aggregate_compatibility_label,
+    effective_trust_class, parse_advisory, parse_compatibility_assessment, parse_provenance,
+};
+
+pub use registry::{
+    MAX_CONTEXT_OVERHEAD_TOKENS, MAX_DEV_MOCK_PROVIDERS, MAX_DEV_SESSION_ID_CHARS,
+    MAX_DEV_SYNTHETIC_CREDENTIALS, MAX_REGISTRY_DEPENDENCIES, MAX_REGISTRY_ENTRY_BYTES,
+    MAX_REGISTRY_PERMISSIONS, MAX_REGISTRY_RELEASE_VERSIONS, MAX_REGISTRY_SIZE_BYTES,
+    MAX_REGISTRY_TOOLS, MAX_SDK_CAPABILITIES, MAX_SDK_DESCRIPTOR_BYTES,
+    REGISTRY_ENTRY_SCHEMA_VERSION, RegistryDependency, RegistryEntryDefinition,
+    SDK_CAPABILITY_ORDER, SDK_DESCRIPTOR_SCHEMA_VERSION, SDK_KIND_ORDER, SdkDescriptorDefinition,
+    SdkKind, is_dev_session_id, parse_registry_entry, parse_sdk_descriptor,
+    validate_dev_session_lists,
+};
+
+pub use telemetry::{
+    EXTENSION_TELEMETRY_KIND_ORDER, EXTENSION_TELEMETRY_LABEL_ORDER,
+    EXTENSION_TELEMETRY_OUTCOME_ORDER, ExtensionTelemetryDraft, ExtensionTelemetryStatus,
+    ExtensionTelemetrySummary, MAX_EXTENSION_TELEMETRY_CONTEXT_TOKENS,
+    MAX_EXTENSION_TELEMETRY_ITEM_COUNT, MAX_EXTENSION_TELEMETRY_TASK_CHARS,
+    extension_telemetry_status, validate_extension_telemetry_draft,
+};
+
 /// Highest extension contract version this crate can validate manifests for.
 /// The storage crate asserts it equals `synapbench_core::EXTENSION_CONTRACT_VERSION`.
-pub const SUPPORTED_EXTENSION_CONTRACT_VERSION: u32 = 4;
+pub const SUPPORTED_EXTENSION_CONTRACT_VERSION: u32 = 5;
 
 /// Fixed rule-violation labels exported across the extension boundary.
 #[derive(Debug, Error, PartialEq, Eq)]

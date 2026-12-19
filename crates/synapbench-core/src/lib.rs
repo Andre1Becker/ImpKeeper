@@ -16,19 +16,19 @@ pub mod task;
 /// Version of the stored event envelope and payload contract.
 pub const EVENT_SCHEMA_VERSION: u32 = 1;
 /// Version of the SQLite schema owned by the storage crate.
-pub const DB_SCHEMA_VERSION: u32 = 29;
+pub const DB_SCHEMA_VERSION: u32 = 30;
 /// Version of the WP05 orchestrator lifecycle, queue, lease, checkpoint,
 /// steering, delegation join, evidence, conflict, loop-detection,
 /// trigger/scheduling, emergency-stop, session-handover, ETA, quota-wait and
 /// context-engine contract.
-pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 33;
+pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 34;
 /// Version of the WP07 context-engine contract.
 pub const CONTEXT_ENGINE_CONTRACT_VERSION: u32 = 5;
 /// Version of the WP08 project knowledge and memory contract.
 pub const KNOWLEDGE_CONTRACT_VERSION: u32 = 5;
 /// Version of the WP09 extension manifest, registry, lockfile and scoped
 /// lazy activation contract.
-pub const EXTENSION_CONTRACT_VERSION: u32 = 4;
+pub const EXTENSION_CONTRACT_VERSION: u32 = 5;
 /// Version of the provider-neutral session rotation, provider-change and
 /// failover handover contract.
 pub const SESSION_HANDOVER_CONTRACT_VERSION: u32 = 1;

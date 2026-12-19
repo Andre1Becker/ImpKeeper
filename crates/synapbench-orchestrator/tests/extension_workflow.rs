@@ -2364,13 +2364,17 @@ fn workflow_schema_gate_upgrade_and_project_deletion_boundary() {
         "extension_schema"
     );
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 1);
+    assert_eq!(applied.len(), 2);
     assert_eq!(
         (applied[0].version, applied[0].name.as_str()),
         (29, "0029_extension_hooks_workflows")
     );
+    assert_eq!(
+        (applied[1].version, applied[1].name.as_str()),
+        (30, "0030_extension_provenance_telemetry")
+    );
     assert!(db.has_extension_schema().unwrap());
-    assert_eq!(db.schema_version().unwrap(), 29);
+    assert_eq!(db.schema_version().unwrap(), 30);
     // Existing extension audit rows survive the rebuild byte-for-byte.
     let after_audit: Vec<String> = {
         let conn = Connection::open(&db_path).unwrap();
@@ -2399,6 +2403,14 @@ fn workflow_schema_gate_upgrade_and_project_deletion_boundary() {
         "extension_workflow_runs",
         "extension_workflow_nodes",
         "extension_workflow_node_attempts",
+        "extension_compatibility_assessments",
+        "extension_provenance",
+        "extension_advisories",
+        "extension_registry_entries",
+        "extension_sdk_descriptors",
+        "extension_dev_sessions",
+        "extension_dev_validations",
+        "extension_telemetry_events",
     ] {
         let count: i64 = conn
             .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {

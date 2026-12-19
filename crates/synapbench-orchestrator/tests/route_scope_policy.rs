@@ -1335,7 +1335,7 @@ fn explanation_validation_rollback_and_schema_upgrade() {
 
     let mut upgraded = Database::open(&db_path).unwrap();
     let applied = upgraded.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 14);
+    assert_eq!(applied.len(), 15);
     assert_eq!(applied[0].name, "0016_route_scope_policy");
     assert_eq!(applied[1].name, "0017_route_health_clock");
     assert_eq!(applied[2].name, "0018_context_engine");
@@ -1350,7 +1350,7 @@ fn explanation_validation_rollback_and_schema_upgrade() {
     assert_eq!(applied[12].name, "0028_extension_workers");
     assert_eq!(applied[13].version, 29);
     assert_eq!(applied[13].name, "0029_extension_hooks_workflows");
-    assert_eq!(upgraded.schema_version().unwrap(), 29);
+    assert_eq!(upgraded.schema_version().unwrap(), 30);
     assert_eq!(
         upgraded.get_task(PROJECT, "legacy-task").unwrap().status,
         TaskStatus::Running

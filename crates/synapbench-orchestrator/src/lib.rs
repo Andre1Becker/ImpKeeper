@@ -64,13 +64,16 @@ pub use synapbench_core::{
 };
 pub use synapbench_extensions::{
     ActivationState, Availability, CatalogCandidate, CatalogEntry, CatalogFilter, CatalogMetadata,
-    EXTENSION_TYPE_ORDER, ExposureItem, ExposureProjection, ExtensionError, ExtensionType,
+    EXTENSION_TYPE_ORDER, ExposureItem, ExposureProjection, ExtensionError,
+    ExtensionTelemetryDraft, ExtensionTelemetryStatus, ExtensionTelemetrySummary, ExtensionType,
     FileEntry, FileKind, InstallScope, InstallState, LOCKFILE_SCHEMA_VERSION, LockDependency,
     LockEntry, Lockfile, Manifest, OriginKind, PackageSnapshot, PermissionDiff, PermissionKind,
     PermissionRequest, ScopeContext, ScopeKind, ScopeRef, ScopeRule, SemVer, TOKEN_ESTIMATE_BASIS,
     ValidatedPackage, check_dependencies, compute_integrity_digest, compute_permission_digest,
-    content_sha256, dependency_diff, is_update_candidate, parse_lockfile, parse_manifest,
-    parse_package_snapshot, permission_diff, platform_compatible, validate_package,
+    content_sha256, dependency_diff, is_update_candidate, parse_advisory,
+    parse_compatibility_assessment, parse_lockfile, parse_manifest, parse_package_snapshot,
+    parse_provenance, parse_registry_entry, parse_sdk_descriptor, permission_diff,
+    platform_compatible, validate_package,
 };
 pub use synapbench_knowledge::{
     AggregateCounts, ExportDecision, FixtureSemanticScorer, IndexBuild, IndexEntry, IndexEntryKind,

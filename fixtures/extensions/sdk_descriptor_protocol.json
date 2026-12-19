@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "sdk": "protocol",
+  "protocol_version": "2026-12-extension-v1",
+  "capabilities": [
+    "scaffolding",
+    "validation",
+    "typed_schemas",
+    "permission_declarations",
+    "structured_logging",
+    "mock_runtime",
+    "testing",
+    "packaging",
+    "examples",
+    "documentation"
+  ],
+  "package_name": "synapbench-extension-protocol",
+  "python_core_required": false
+}

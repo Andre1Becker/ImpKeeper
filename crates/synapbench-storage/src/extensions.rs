@@ -48,7 +48,7 @@ use crate::error::StorageError;
 use crate::orchestrator::table_exists;
 
 pub const EXTENSION_SCHEMA_REASON: &str = "extension_schema";
-pub const EXTENSION_TABLES: [&str; 21] = [
+pub const EXTENSION_TABLES: [&str; 29] = [
     "extension_installs",
     "extension_files",
     "extension_reviews",
@@ -70,6 +70,14 @@ pub const EXTENSION_TABLES: [&str; 21] = [
     "extension_workflow_runs",
     "extension_workflow_nodes",
     "extension_workflow_node_attempts",
+    "extension_compatibility_assessments",
+    "extension_provenance",
+    "extension_advisories",
+    "extension_registry_entries",
+    "extension_sdk_descriptors",
+    "extension_dev_sessions",
+    "extension_dev_validations",
+    "extension_telemetry_events",
 ];
 pub const MAX_EXTENSION_LIST: u32 = 256;
 pub const MAX_EXTENSION_ACTOR_CHARS: usize = 128;
@@ -372,6 +380,133 @@ const WORKFLOW_ATTEMPT_COLUMNS: [&str; 11] = [
     "actor",
     "created_at",
 ];
+const COMPATIBILITY_COLUMNS: [&str; 15] = [
+    "assessment_seq",
+    "project_id",
+    "install_seq",
+    "install_scope",
+    "extension_id",
+    "version",
+    "integrity_digest",
+    "target",
+    "target_version",
+    "definition_json",
+    "overall_label",
+    "evidence_ref",
+    "assessed_by",
+    "created_at",
+    "updated_at",
+];
+const PROVENANCE_COLUMNS: [&str; 20] = [
+    "provenance_seq",
+    "project_id",
+    "install_seq",
+    "install_scope",
+    "extension_id",
+    "version",
+    "integrity_digest",
+    "trust_class",
+    "source_kind",
+    "source_ref",
+    "revision",
+    "base_digest",
+    "dependency_provenance_json",
+    "license",
+    "signatures_json",
+    "publisher",
+    "local_edited",
+    "recorded_by",
+    "created_at",
+    "updated_at",
+];
+const ADVISORY_COLUMNS: [&str; 13] = [
+    "advisory_seq",
+    "advisory_scope",
+    "project_id",
+    "advisory_id",
+    "kind",
+    "extension_id",
+    "version",
+    "integrity_digest",
+    "severity",
+    "reason",
+    "issuer",
+    "recorded_by",
+    "created_at",
+];
+const REGISTRY_ENTRY_COLUMNS: [&str; 19] = [
+    "registry_seq",
+    "registry_source",
+    "extension_id",
+    "version",
+    "extension_type",
+    "name",
+    "description",
+    "author",
+    "license",
+    "trust_class",
+    "dependencies_json",
+    "permissions_json",
+    "tool_names_json",
+    "release_versions_json",
+    "size_bytes",
+    "context_overhead_tokens",
+    "definition_json",
+    "staged_by",
+    "staged_at",
+];
+const SDK_DESCRIPTOR_COLUMNS: [&str; 8] = [
+    "sdk_seq",
+    "sdk",
+    "protocol_version",
+    "capabilities_json",
+    "package_name",
+    "definition_json",
+    "staged_by",
+    "staged_at",
+];
+const DEV_SESSION_COLUMNS: [&str; 9] = [
+    "session_seq",
+    "project_id",
+    "session_id",
+    "status",
+    "synthetic_credentials_json",
+    "mock_providers_json",
+    "created_by",
+    "created_at",
+    "stopped_at",
+];
+const DEV_VALIDATION_COLUMNS: [&str; 14] = [
+    "validation_seq",
+    "session_seq",
+    "project_id",
+    "session_id",
+    "extension_id",
+    "version",
+    "snapshot_digest",
+    "outcome",
+    "reason",
+    "file_count",
+    "permission_count",
+    "estimated_context_tokens",
+    "validated_by",
+    "created_at",
+];
+const TELEMETRY_EVENT_COLUMNS: [&str; 13] = [
+    "telemetry_seq",
+    "project_id",
+    "task_id",
+    "kind",
+    "outcome",
+    "extension_id",
+    "version",
+    "item_count",
+    "estimated_context_tokens",
+    "measurement_label",
+    "body_collected",
+    "external_requests_issued",
+    "created_at",
+];
 const AUDIT_TRIGGER: &str = "extension_audit_no_update";
 const LOCK_TRIGGER: &str = "extension_lock_revisions_no_update";
 const WORKER_TRIGGER: &str = "extension_worker_runs_no_update";
@@ -379,6 +514,9 @@ const MCP_HEALTH_TRIGGER: &str = "extension_mcp_health_checks_no_update";
 const MCP_CALL_TRIGGER: &str = "extension_mcp_calls_no_update";
 const HOOK_INVOCATION_TRIGGER: &str = "extension_hook_invocations_no_update";
 const WORKFLOW_ATTEMPT_TRIGGER: &str = "extension_workflow_node_attempts_no_update";
+const ADVISORY_TRIGGER: &str = "extension_advisories_no_update";
+const DEV_VALIDATION_TRIGGER: &str = "extension_dev_validations_no_update";
+const TELEMETRY_TRIGGER: &str = "extension_telemetry_events_no_update";
 
 pub(crate) fn ext_error(label: &'static str) -> StorageError {
     StorageError::Extension(label)
@@ -412,7 +550,7 @@ pub(crate) fn has_extension_schema(conn: &Connection) -> Result<bool, StorageErr
     } else {
         0
     };
-    if version < 29 {
+    if version < 30 {
         return if present == 0 {
             Ok(false)
         } else {
@@ -422,7 +560,7 @@ pub(crate) fn has_extension_schema(conn: &Connection) -> Result<bool, StorageErr
     if present != EXTENSION_TABLES.len() {
         return Err(ext_error(EXTENSION_SCHEMA_REASON));
     }
-    let expected: [(&str, &[&str]); 21] = [
+    let expected: [(&str, &[&str]); 29] = [
         (EXTENSION_TABLES[0], &INSTALL_COLUMNS),
         (EXTENSION_TABLES[1], &FILE_COLUMNS),
         (EXTENSION_TABLES[2], &REVIEW_COLUMNS),
@@ -444,6 +582,14 @@ pub(crate) fn has_extension_schema(conn: &Connection) -> Result<bool, StorageErr
         (EXTENSION_TABLES[18], &WORKFLOW_RUN_COLUMNS),
         (EXTENSION_TABLES[19], &WORKFLOW_NODE_COLUMNS),
         (EXTENSION_TABLES[20], &WORKFLOW_ATTEMPT_COLUMNS),
+        (EXTENSION_TABLES[21], &COMPATIBILITY_COLUMNS),
+        (EXTENSION_TABLES[22], &PROVENANCE_COLUMNS),
+        (EXTENSION_TABLES[23], &ADVISORY_COLUMNS),
+        (EXTENSION_TABLES[24], &REGISTRY_ENTRY_COLUMNS),
+        (EXTENSION_TABLES[25], &SDK_DESCRIPTOR_COLUMNS),
+        (EXTENSION_TABLES[26], &DEV_SESSION_COLUMNS),
+        (EXTENSION_TABLES[27], &DEV_VALIDATION_COLUMNS),
+        (EXTENSION_TABLES[28], &TELEMETRY_EVENT_COLUMNS),
     ];
     for (table, columns) in expected {
         if table_columns(conn, table)? != columns {
@@ -458,6 +604,9 @@ pub(crate) fn has_extension_schema(conn: &Connection) -> Result<bool, StorageErr
         (MCP_CALL_TRIGGER, "extension_mcp_calls"),
         (HOOK_INVOCATION_TRIGGER, "extension_hook_invocations"),
         (WORKFLOW_ATTEMPT_TRIGGER, "extension_workflow_node_attempts"),
+        (ADVISORY_TRIGGER, "extension_advisories"),
+        (DEV_VALIDATION_TRIGGER, "extension_dev_validations"),
+        (TELEMETRY_TRIGGER, "extension_telemetry_events"),
     ] {
         let exists: bool = conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM sqlite_master
@@ -708,6 +857,12 @@ pub struct ExtensionDeletionOutcome {
     pub removed_workflow_runs: usize,
     pub removed_workflow_nodes: usize,
     pub removed_workflow_node_attempts: usize,
+    pub removed_compatibility_assessments: usize,
+    pub removed_provenance: usize,
+    pub removed_advisories: usize,
+    pub removed_dev_sessions: usize,
+    pub removed_dev_validations: usize,
+    pub removed_telemetry: usize,
     pub removed_audit: usize,
 }
 
@@ -2298,22 +2453,31 @@ fn candidates(
     let installs = visible_installs(conn, &context.project_id)?;
     let rules = all_project_rules(conn, &context.project_id)?;
     let empty = Vec::new();
-    Ok(installs
-        .into_iter()
-        .map(|install| {
-            let availability =
-                resolve_availability(rules.get(&install.install_seq).unwrap_or(&empty), context);
-            CatalogCandidate {
-                metadata: CatalogMetadata::from_manifest(
-                    &install.record.manifest,
-                    install.record.install_scope,
-                    install.instruction_bytes,
-                ),
-                state: install.record.state,
-                availability,
-            }
-        })
-        .collect())
+    let mut candidates = Vec::with_capacity(installs.len());
+    for install in installs {
+        let revoked = crate::extensions_provenance::extension_revoked(
+            conn,
+            &context.project_id,
+            &install.record.extension_id,
+            &install.record.version,
+            &install.record.integrity_digest,
+        )?;
+        let availability = if revoked {
+            Availability::Denied
+        } else {
+            resolve_availability(rules.get(&install.install_seq).unwrap_or(&empty), context)
+        };
+        candidates.push(CatalogCandidate {
+            metadata: CatalogMetadata::from_manifest(
+                &install.record.manifest,
+                install.record.install_scope,
+                install.instruction_bytes,
+            ),
+            state: install.record.state,
+            availability,
+        });
+    }
+    Ok(candidates)
 }
 
 // ---------------------------------------------------------------------------
@@ -2911,6 +3075,15 @@ fn prepare_mcp_plan(
     if mcp_entry_point(manifest).is_none() {
         return refusal(tx, "extension_executable_unsupported");
     }
+    if crate::extensions_provenance::extension_revoked(
+        &tx,
+        project_id,
+        &install.record.extension_id,
+        &install.record.version,
+        &install.record.integrity_digest,
+    )? {
+        return refusal(tx, "extension_quarantined");
+    }
     match load_review(&tx, project_id, &install)? {
         Some(review)
             if review.permission_digest == install.record.permission_digest
@@ -3405,6 +3578,15 @@ impl Database {
         if check_activation_allowed(&rules, scope, project_id).is_err() {
             return refusal(tx, "extension_scope_restricted");
         }
+        if crate::extensions_provenance::extension_revoked(
+            &tx,
+            project_id,
+            &install.record.extension_id,
+            &install.record.version,
+            &install.record.integrity_digest,
+        )? {
+            return refusal(tx, "extension_quarantined");
+        }
         let existing = load_activation(&tx, project_id, &install, scope)?;
         if let Some(existing) = &existing
             && existing.state == ActivationState::Active
@@ -3721,6 +3903,13 @@ impl Database {
         if availability != Availability::Active
             || install.record.state == InstallState::Disabled
             || !install.record.extension_type.is_activatable()
+            || crate::extensions_provenance::extension_revoked(
+                &tx,
+                project_id,
+                &install.record.extension_id,
+                &install.record.version,
+                &install.record.integrity_digest,
+            )?
         {
             return refuse(
                 tx,
@@ -4953,6 +5142,15 @@ impl Database {
         if worker_entry_point(manifest).is_none() {
             return refusal(tx, "extension_executable_unsupported");
         }
+        if crate::extensions_provenance::extension_revoked(
+            &tx,
+            project_id,
+            &install.record.extension_id,
+            &install.record.version,
+            &install.record.integrity_digest,
+        )? {
+            return refusal(tx, "extension_quarantined");
+        }
         match load_review(&tx, project_id, &install)? {
             Some(review) if review.permission_digest == install.record.permission_digest => {}
             _ => return refusal(tx, "extension_permission_unreviewed"),
@@ -5782,6 +5980,31 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let removed_telemetry = tx.execute(
+            "DELETE FROM extension_telemetry_events WHERE project_id = ?1",
+            params![project_id],
+        )?;
+        let removed_dev_validations = tx.execute(
+            "DELETE FROM extension_dev_validations WHERE project_id = ?1",
+            params![project_id],
+        )?;
+        let removed_dev_sessions = tx.execute(
+            "DELETE FROM extension_dev_sessions WHERE project_id = ?1",
+            params![project_id],
+        )?;
+        let removed_advisories = tx.execute(
+            "DELETE FROM extension_advisories
+             WHERE advisory_scope = 'project' AND project_id = ?1",
+            params![project_id],
+        )?;
+        let removed_provenance = tx.execute(
+            "DELETE FROM extension_provenance WHERE project_id = ?1",
+            params![project_id],
+        )?;
+        let removed_compatibility_assessments = tx.execute(
+            "DELETE FROM extension_compatibility_assessments WHERE project_id = ?1",
+            params![project_id],
+        )?;
         let removed_workflow_node_attempts = tx.execute(
             "DELETE FROM extension_workflow_node_attempts WHERE project_id = ?1",
             params![project_id],
@@ -5882,6 +6105,12 @@ impl Database {
             removed_workflow_runs,
             removed_workflow_nodes,
             removed_workflow_node_attempts,
+            removed_compatibility_assessments,
+            removed_provenance,
+            removed_advisories,
+            removed_dev_sessions,
+            removed_dev_validations,
+            removed_telemetry,
             removed_audit,
         })
     }

@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "advisory_id": "revocation-alpha-1",
+  "kind": "revocation",
+  "extension_id": "alpha-review",
+  "version": "1.0.0",
+  "severity": "high",
+  "reason": "fixture_revocation_reason",
+  "issuer": "fixture-issuer"
+}

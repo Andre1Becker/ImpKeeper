@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "trust_class": "local",
+  "source": {
+    "kind": "local_directory",
+    "reference": "fixtures-extensions"
+  },
+  "revision": "fixture-rev-1",
+  "integrity_digest": "__INSTALL_DIGEST__",
+  "dependency_provenance": [],
+  "license": "Apache-2.0",
+  "signatures": [],
+  "local_edited": false
+}

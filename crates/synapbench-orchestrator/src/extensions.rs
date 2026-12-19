@@ -38,6 +38,20 @@ use synapbench_storage::{
     ExtensionWorkerRunRecord, StorageError,
 };
 
+use synapbench_extensions::{
+    ExtensionTelemetryDraft, ExtensionTelemetryStatus, ExtensionTelemetrySummary,
+};
+use synapbench_storage::{
+    ExtensionAdvisoryOutcome, ExtensionAdvisoryRecord, ExtensionAdvisoryRequest,
+    ExtensionCompatibilityOutcome, ExtensionCompatibilityRecord, ExtensionCompatibilityRequest,
+    ExtensionDevSessionOutcome, ExtensionDevSessionRecord, ExtensionDevSessionRequest,
+    ExtensionDevValidationOutcome, ExtensionDevValidationRequest, ExtensionProvenanceOutcome,
+    ExtensionProvenanceRecord, ExtensionProvenanceRequest, ExtensionRegistryFilter,
+    ExtensionRegistryOutcome, ExtensionRegistryRecord, ExtensionSdkOutcome, ExtensionSdkRecord,
+    ExtensionTelemetryPruneOutcome, ExtensionTelemetryPruneRequest, ExtensionTelemetryRecord,
+    ExtensionTrustRecord,
+};
+
 use crate::{Orchestrator, OrchestratorError};
 
 impl Orchestrator {
@@ -1280,5 +1294,273 @@ impl Orchestrator {
         Ok(self
             .db
             .finalize_extension_workflow_run(request, clock, redactor)?)
+    }
+}
+
+impl Orchestrator {
+    pub fn record_extension_compatibility_assessment(
+        &mut self,
+        request: &ExtensionCompatibilityRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionCompatibilityOutcome, OrchestratorError> {
+        Ok(self
+            .db
+            .record_extension_compatibility_assessment(request, clock, redactor)?)
+    }
+
+    pub fn get_extension_compatibility_assessment(
+        &self,
+        project_id: &str,
+        key: &ExtensionKey<'_>,
+        target: &str,
+        target_version: &str,
+    ) -> Result<ExtensionCompatibilityRecord, OrchestratorError> {
+        Ok(self.db.get_extension_compatibility_assessment(
+            project_id,
+            key,
+            target,
+            target_version,
+        )?)
+    }
+
+    pub fn list_extension_compatibility_assessments(
+        &self,
+        project_id: &str,
+        after_seq: i64,
+        limit: u32,
+    ) -> Result<Vec<ExtensionCompatibilityRecord>, OrchestratorError> {
+        Ok(self
+            .db
+            .list_extension_compatibility_assessments(project_id, after_seq, limit)?)
+    }
+
+    pub fn record_extension_provenance(
+        &mut self,
+        request: &ExtensionProvenanceRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionProvenanceOutcome, OrchestratorError> {
+        Ok(self
+            .db
+            .record_extension_provenance(request, clock, redactor)?)
+    }
+
+    pub fn get_extension_provenance(
+        &self,
+        project_id: &str,
+        key: &ExtensionKey<'_>,
+    ) -> Result<ExtensionProvenanceRecord, OrchestratorError> {
+        Ok(self.db.get_extension_provenance(project_id, key)?)
+    }
+
+    pub fn list_extension_provenance(
+        &self,
+        project_id: &str,
+        after_seq: i64,
+        limit: u32,
+    ) -> Result<Vec<ExtensionProvenanceRecord>, OrchestratorError> {
+        Ok(self
+            .db
+            .list_extension_provenance(project_id, after_seq, limit)?)
+    }
+
+    pub fn record_extension_advisory(
+        &mut self,
+        request: &ExtensionAdvisoryRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionAdvisoryOutcome, OrchestratorError> {
+        Ok(self
+            .db
+            .record_extension_advisory(request, clock, redactor)?)
+    }
+
+    pub fn list_extension_advisories(
+        &self,
+        project_id: &str,
+        after_seq: i64,
+        limit: u32,
+    ) -> Result<Vec<ExtensionAdvisoryRecord>, OrchestratorError> {
+        Ok(self
+            .db
+            .list_extension_advisories(project_id, after_seq, limit)?)
+    }
+
+    pub fn resolve_extension_trust(
+        &self,
+        project_id: &str,
+        key: &ExtensionKey<'_>,
+    ) -> Result<ExtensionTrustRecord, OrchestratorError> {
+        Ok(self.db.resolve_extension_trust(project_id, key)?)
+    }
+
+    pub fn stage_extension_registry_entry(
+        &mut self,
+        definition_json: &str,
+        actor: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionRegistryOutcome, OrchestratorError> {
+        Ok(self
+            .db
+            .stage_extension_registry_entry(definition_json, actor, clock, redactor)?)
+    }
+
+    pub fn get_extension_registry_entry(
+        &self,
+        registry_source: &str,
+        extension_id: &str,
+        version: &str,
+    ) -> Result<ExtensionRegistryRecord, OrchestratorError> {
+        Ok(self
+            .db
+            .get_extension_registry_entry(registry_source, extension_id, version)?)
+    }
+
+    pub fn list_extension_registry_entries(
+        &self,
+        filter: &ExtensionRegistryFilter<'_>,
+    ) -> Result<Vec<ExtensionRegistryRecord>, OrchestratorError> {
+        Ok(self.db.list_extension_registry_entries(filter)?)
+    }
+
+    pub fn stage_extension_sdk_descriptor(
+        &mut self,
+        definition_json: &str,
+        actor: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionSdkOutcome, OrchestratorError> {
+        Ok(self
+            .db
+            .stage_extension_sdk_descriptor(definition_json, actor, clock, redactor)?)
+    }
+
+    pub fn get_extension_sdk_descriptor(
+        &self,
+        sdk: &str,
+        protocol_version: &str,
+    ) -> Result<ExtensionSdkRecord, OrchestratorError> {
+        Ok(self
+            .db
+            .get_extension_sdk_descriptor(sdk, protocol_version)?)
+    }
+
+    pub fn list_extension_sdk_descriptors(
+        &self,
+        after_seq: i64,
+        limit: u32,
+    ) -> Result<Vec<ExtensionSdkRecord>, OrchestratorError> {
+        Ok(self.db.list_extension_sdk_descriptors(after_seq, limit)?)
+    }
+
+    pub fn start_extension_dev_session(
+        &mut self,
+        request: &ExtensionDevSessionRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionDevSessionOutcome, OrchestratorError> {
+        Ok(self
+            .db
+            .start_extension_dev_session(request, clock, redactor)?)
+    }
+
+    pub fn stop_extension_dev_session(
+        &mut self,
+        project_id: &str,
+        session_id: &str,
+        actor: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionDevSessionOutcome, OrchestratorError> {
+        Ok(self
+            .db
+            .stop_extension_dev_session(project_id, session_id, actor, clock, redactor)?)
+    }
+
+    pub fn get_extension_dev_session(
+        &self,
+        project_id: &str,
+        session_id: &str,
+    ) -> Result<ExtensionDevSessionRecord, OrchestratorError> {
+        Ok(self.db.get_extension_dev_session(project_id, session_id)?)
+    }
+
+    pub fn list_extension_dev_sessions(
+        &self,
+        project_id: &str,
+        after_seq: i64,
+        limit: u32,
+    ) -> Result<Vec<ExtensionDevSessionRecord>, OrchestratorError> {
+        Ok(self
+            .db
+            .list_extension_dev_sessions(project_id, after_seq, limit)?)
+    }
+
+    pub fn validate_extension_dev_snapshot(
+        &mut self,
+        request: &ExtensionDevValidationRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionDevValidationOutcome, OrchestratorError> {
+        Ok(self
+            .db
+            .validate_extension_dev_snapshot(request, clock, redactor)?)
+    }
+
+    pub fn export_extension_dev_session(
+        &self,
+        project_id: &str,
+        session_id: &str,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<String, OrchestratorError> {
+        Ok(self
+            .db
+            .export_extension_dev_session(project_id, session_id, redactor)?)
+    }
+
+    pub fn record_extension_telemetry(
+        &mut self,
+        draft: &ExtensionTelemetryDraft<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionTelemetryRecord, OrchestratorError> {
+        Ok(self.db.record_extension_telemetry(draft, clock, redactor)?)
+    }
+
+    pub fn list_extension_telemetry(
+        &self,
+        project_id: &str,
+        after_seq: i64,
+        limit: u32,
+    ) -> Result<Vec<ExtensionTelemetryRecord>, OrchestratorError> {
+        Ok(self
+            .db
+            .list_extension_telemetry(project_id, after_seq, limit)?)
+    }
+
+    pub fn extension_telemetry_summary(
+        &self,
+        project_id: &str,
+    ) -> Result<ExtensionTelemetrySummary, OrchestratorError> {
+        Ok(self.db.extension_telemetry_summary(project_id)?)
+    }
+
+    pub fn prune_extension_telemetry(
+        &mut self,
+        request: &ExtensionTelemetryPruneRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionTelemetryPruneOutcome, OrchestratorError> {
+        Ok(self
+            .db
+            .prune_extension_telemetry(request, clock, redactor)?)
+    }
+
+    pub fn extension_telemetry_status(
+        &self,
+    ) -> Result<ExtensionTelemetryStatus, OrchestratorError> {
+        Ok(self.db.extension_telemetry_status()?)
     }
 }

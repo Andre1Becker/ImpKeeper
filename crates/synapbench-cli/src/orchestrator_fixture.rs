@@ -143,6 +143,7 @@ pub enum Scenario {
     ExtensionLockfile,
     ExtensionWorker,
     ExtensionWorkflow,
+    ExtensionProvenance,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -338,6 +339,7 @@ pub fn run(
         Scenario::ExtensionLockfile => extension_lockfile(),
         Scenario::ExtensionWorker => extension_worker(),
         Scenario::ExtensionWorkflow => extension_workflow(),
+        Scenario::ExtensionProvenance => extension_provenance(),
     }
 }
 
@@ -16436,5 +16438,822 @@ fn extension_workflow() -> Result<Value, Box<dyn std::error::Error>> {
     out.insert("hook_invocation_count".into(), json!(hook_invocation_count));
     out.insert("workflow_run_count".into(), json!(workflow_run_count));
     out.insert("node_attempt_total".into(), json!(node_attempt_total));
+    Ok(Value::Object(out))
+}
+
+fn extension_provenance() -> Result<Value, Box<dyn std::error::Error>> {
+    use synapbench_orchestrator::{
+        Availability, CatalogFilter, ExtensionActivationRequest, ExtensionInstallRequest,
+        ExtensionKey, ExtensionProjectDeletion, ExtensionReviewRequest, ExtensionTelemetryDraft,
+        InstallScope, InstallTarget, ScopeContext, ScopeRef, parse_package_snapshot,
+    };
+    use synapbench_storage::{
+        ExtensionAdvisoryRequest, ExtensionAdvisoryScope, ExtensionCompatibilityRequest,
+        ExtensionDevSessionRequest, ExtensionDevValidationRequest, ExtensionProvenanceRequest,
+        ExtensionRegistryFilter, ExtensionTelemetryPruneRequest,
+    };
+
+    const ALPHA: &str = "project-alpha";
+    const BETA: &str = "project-beta";
+    const CANARY: &str = "ALPHA-EXT-CANARY-0001";
+    const SKILL_ALPHA: &str = include_str!("../../../fixtures/extensions/skill_alpha.json");
+    const SKILL_BETA: &str = include_str!("../../../fixtures/extensions/skill_beta.json");
+    const COMPATIBILITY: &str =
+        include_str!("../../../fixtures/extensions/compatibility_hermes.json");
+    const PROVENANCE: &str = include_str!("../../../fixtures/extensions/provenance_local.json");
+    const ADVISORY: &str = include_str!("../../../fixtures/extensions/advisory_alpha.json");
+    const REVOCATION: &str = include_str!("../../../fixtures/extensions/revocation_alpha.json");
+    const REGISTRY_ENTRY: &str =
+        include_str!("../../../fixtures/extensions/registry_entry_alpha.json");
+    const SDK_DESCRIPTOR: &str =
+        include_str!("../../../fixtures/extensions/sdk_descriptor_protocol.json");
+
+    fn foreign_counts(path: &Path) -> Result<Vec<(String, i64)>, Box<dyn std::error::Error>> {
+        let conn = rusqlite::Connection::open(path)?;
+        let mut stmt = conn.prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table'
+             AND name NOT LIKE 'extension_%' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )?;
+        let names = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut counts = Vec::new();
+        for name in names {
+            let count: i64 =
+                conn.query_row(&format!("SELECT COUNT(*) FROM \"{name}\""), [], |row| {
+                    row.get(0)
+                })?;
+            counts.push((name, count));
+        }
+        Ok(counts)
+    }
+
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("extension-provenance.sqlite");
+    let clock = FixedClock::new(NOW);
+    let empty = Redactor::empty();
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let alpha = parse_package_snapshot(SKILL_ALPHA)?;
+    let beta = parse_package_snapshot(SKILL_BETA)?;
+    let alpha_key = ExtensionKey {
+        scope: InstallScope::Project,
+        extension_id: "alpha-review",
+        version: "1.0.0",
+    };
+    let foreign_before = foreign_counts(&db_path)?;
+
+    let alpha_install = orch
+        .install_extension_package(
+            &ExtensionInstallRequest {
+                target: InstallTarget::Project(ALPHA),
+                snapshot: &alpha,
+                actor: "owner",
+            },
+            &clock,
+            &empty,
+        )?
+        .record;
+    orch.install_extension_package(
+        &ExtensionInstallRequest {
+            target: InstallTarget::Project(BETA),
+            snapshot: &beta,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let digest = alpha_install.integrity_digest.clone();
+    let permission_digest = alpha_install.permission_digest.clone();
+    orch.review_extension_permissions(
+        &ExtensionReviewRequest {
+            project_id: ALPHA,
+            key: alpha_key,
+            permission_digest: &permission_digest,
+            approval_ref: "approval-review-1",
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let activated = orch.activate_extension(
+        &ExtensionActivationRequest {
+            project_id: ALPHA,
+            key: alpha_key,
+            scope: ScopeRef::project(ALPHA),
+            approval_ref: Some("approval-activate-1"),
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let installs_before_features = orch.list_extension_installs(ALPHA, 64)?.len();
+    let reviews_before_features = orch.list_extension_activations(ALPHA, 64)?.len();
+
+    // --- Compatibility assessments: aggregation, idempotency, update and refusals.
+    let compat_json = COMPATIBILITY.replace("__INSTALL_DIGEST__", &digest);
+    let compat_recorded = orch.record_extension_compatibility_assessment(
+        &ExtensionCompatibilityRequest {
+            project_id: ALPHA,
+            key: alpha_key,
+            definition_json: &compat_json,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let compat_repeat = orch.record_extension_compatibility_assessment(
+        &ExtensionCompatibilityRequest {
+            project_id: ALPHA,
+            key: alpha_key,
+            definition_json: &compat_json,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let compat_updated_json = compat_json.replace(
+        "\"label\": \"requires_configuration\"",
+        "\"label\": \"fully_compatible\"",
+    );
+    let compat_updated = orch.record_extension_compatibility_assessment(
+        &ExtensionCompatibilityRequest {
+            project_id: ALPHA,
+            key: alpha_key,
+            definition_json: &compat_updated_json,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let compat_bad_digest = COMPATIBILITY.replace("__INSTALL_DIGEST__", &"0".repeat(64));
+    let compat_refused = orch.record_extension_compatibility_assessment(
+        &ExtensionCompatibilityRequest {
+            project_id: ALPHA,
+            key: alpha_key,
+            definition_json: &compat_bad_digest,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    );
+    let compat_bad_target = COMPATIBILITY
+        .replace("__INSTALL_DIGEST__", &digest)
+        .replace("\"target\": \"hermes\"", "\"target\": \"unknown_target\"");
+    let compat_target_refused = orch.record_extension_compatibility_assessment(
+        &ExtensionCompatibilityRequest {
+            project_id: ALPHA,
+            key: alpha_key,
+            definition_json: &compat_bad_target,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    );
+    let compat_count = orch
+        .list_extension_compatibility_assessments(ALPHA, 0, 16)?
+        .len();
+    let compat_recorded_age =
+        orch.get_extension_compatibility_assessment(ALPHA, &alpha_key, "hermes", "2026.12")?;
+    let compat_beta_refused =
+        orch.get_extension_compatibility_assessment(BETA, &alpha_key, "hermes", "2026.12");
+    let compatibility_ok = activated.state.as_str() == "active"
+        && compat_recorded.record.overall_label == "requires_configuration"
+        && !compat_recorded.unchanged
+        && compat_repeat.unchanged
+        && compat_updated.record.overall_label == "partially_compatible"
+        && !compat_updated.unchanged
+        && compat_count == 1
+        && compat_recorded_age.overall_label == "partially_compatible"
+        && error_label(compat_refused) == "extension_compatibility_digest"
+        && error_label(compat_target_refused) == "extension_compatibility_target"
+        && error_label(compat_beta_refused) == "extension_not_found"
+        && orch
+            .list_extension_compatibility_assessments(BETA, 0, 16)?
+            .is_empty();
+
+    // --- Provenance: trust-class invariants, idempotency and trust resolution.
+    let provenance_json = PROVENANCE.replace("__INSTALL_DIGEST__", &digest);
+    let provenance_recorded = orch.record_extension_provenance(
+        &ExtensionProvenanceRequest {
+            project_id: ALPHA,
+            key: alpha_key,
+            definition_json: &provenance_json,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let provenance_repeat = orch.record_extension_provenance(
+        &ExtensionProvenanceRequest {
+            project_id: ALPHA,
+            key: alpha_key,
+            definition_json: &provenance_json,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let verified_json = provenance_json.replace(
+        "\"trust_class\": \"local\"",
+        "\"trust_class\": \"verified\"",
+    );
+    let verified_refused = orch.record_extension_provenance(
+        &ExtensionProvenanceRequest {
+            project_id: ALPHA,
+            key: alpha_key,
+            definition_json: &verified_json,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    );
+    let modified_json = provenance_json.replace(
+        "\"trust_class\": \"local\"",
+        "\"trust_class\": \"modified\"",
+    );
+    let modified_refused = orch.record_extension_provenance(
+        &ExtensionProvenanceRequest {
+            project_id: ALPHA,
+            key: alpha_key,
+            definition_json: &modified_json,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    );
+    let provenance_bad_digest = PROVENANCE.replace("__INSTALL_DIGEST__", &"f".repeat(64));
+    let provenance_digest_refused = orch.record_extension_provenance(
+        &ExtensionProvenanceRequest {
+            project_id: ALPHA,
+            key: alpha_key,
+            definition_json: &provenance_bad_digest,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    );
+    let provenance_count = orch.list_extension_provenance(ALPHA, 0, 16)?.len();
+    let provenance_age = orch.get_extension_provenance(ALPHA, &alpha_key)?;
+    let trust_before_advisory = orch.resolve_extension_trust(ALPHA, &alpha_key)?;
+    let provenance_ok = provenance_recorded.record.definition.trust_class.as_str() == "local"
+        && !provenance_recorded.unchanged
+        && provenance_repeat.unchanged
+        && provenance_count == 1
+        && provenance_age.definition.license == "Apache-2.0"
+        && error_label(verified_refused) == "extension_provenance_trust"
+        && error_label(modified_refused) == "extension_provenance_trust"
+        && error_label(provenance_digest_refused) == "extension_provenance_digest"
+        && trust_before_advisory.trust_class.as_deref() == Some("local")
+        && trust_before_advisory.effective_trust_class.as_deref() == Some("local")
+        && !trust_before_advisory.revocation
+        && trust_before_advisory.advisory_matches == 0;
+
+    // --- Advisories, revocations and quarantined denial.
+    let advisory_recorded = orch.record_extension_advisory(
+        &ExtensionAdvisoryRequest {
+            scope: ExtensionAdvisoryScope::Project(ALPHA),
+            definition_json: ADVISORY,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let advisory_repeat = orch.record_extension_advisory(
+        &ExtensionAdvisoryRequest {
+            scope: ExtensionAdvisoryScope::Project(ALPHA),
+            definition_json: ADVISORY,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let advisory_changed = ADVISORY.replace("fixture_advisory_note", "fixture_advisory_changed");
+    let advisory_conflict = orch.record_extension_advisory(
+        &ExtensionAdvisoryRequest {
+            scope: ExtensionAdvisoryScope::Project(ALPHA),
+            definition_json: &advisory_changed,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    );
+    let trust_with_advisory = orch.resolve_extension_trust(ALPHA, &alpha_key)?;
+    let revocation_recorded = orch.record_extension_advisory(
+        &ExtensionAdvisoryRequest {
+            scope: ExtensionAdvisoryScope::Global,
+            definition_json: REVOCATION,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let revocation_repeat = orch.record_extension_advisory(
+        &ExtensionAdvisoryRequest {
+            scope: ExtensionAdvisoryScope::Global,
+            definition_json: REVOCATION,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let trust_after_revocation = orch.resolve_extension_trust(ALPHA, &alpha_key)?;
+    let catalog =
+        orch.list_extension_catalog(&ScopeContext::project(ALPHA), &CatalogFilter::default())?;
+    let catalog_denied = catalog
+        .iter()
+        .find(|entry| entry.metadata.extension_id == "alpha-review")
+        .map(|entry| entry.availability == Availability::Denied)
+        .unwrap_or(false);
+    let load_after_revocation = orch.load_extension_instructions(
+        &ScopeContext::project(ALPHA),
+        &alpha_key,
+        "owner",
+        &clock,
+        &empty,
+    );
+    let activate_after_revocation = orch.activate_extension(
+        &ExtensionActivationRequest {
+            project_id: ALPHA,
+            key: alpha_key,
+            scope: ScopeRef {
+                kind: synapbench_orchestrator::ScopeKind::Agent,
+                id: "agent-1".to_string(),
+            },
+            approval_ref: Some("approval-activate-2"),
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    );
+    let alpha_advisories = orch.list_extension_advisories(ALPHA, 0, 32)?.len();
+    let beta_advisories = orch.list_extension_advisories(BETA, 0, 32)?;
+    let advisory_ok = advisory_recorded.record.definition.kind.as_str() == "advisory"
+        && !advisory_recorded.unchanged
+        && advisory_repeat.unchanged
+        && error_label(advisory_conflict) == "extension_advisory_conflict"
+        && trust_with_advisory.advisory_matches == 1
+        && !trust_with_advisory.revocation
+        && trust_with_advisory.effective_trust_class.as_deref() == Some("local")
+        && revocation_recorded.record.definition.kind.as_str() == "revocation"
+        && !revocation_recorded.unchanged
+        && revocation_repeat.unchanged
+        && trust_after_revocation.revocation
+        && trust_after_revocation.effective_trust_class.as_deref() == Some("quarantined")
+        && trust_after_revocation.advisory_matches == 1
+        && catalog_denied
+        && error_label(load_after_revocation) == "extension_not_active"
+        && error_label(activate_after_revocation) == "extension_quarantined"
+        && alpha_advisories == 2
+        && beta_advisories.len() == 1
+        && beta_advisories[0].definition.kind.as_str() == "revocation";
+    // --- Offline registry catalog and SDK descriptor staging.
+    let registry_recorded =
+        orch.stage_extension_registry_entry(REGISTRY_ENTRY, "owner", &clock, &empty)?;
+    let registry_repeat =
+        orch.stage_extension_registry_entry(REGISTRY_ENTRY, "owner", &clock, &empty)?;
+    let registry_changed = REGISTRY_ENTRY.replace("Fixture skill package", "Changed skill package");
+    let registry_conflict =
+        orch.stage_extension_registry_entry(&registry_changed, "owner", &clock, &empty);
+    let registry_account =
+        REGISTRY_ENTRY.replace("\"requires_account\": false", "\"requires_account\": true");
+    let registry_account_refused =
+        orch.stage_extension_registry_entry(&registry_account, "owner", &clock, &empty);
+    let registry_entry =
+        orch.get_extension_registry_entry("fixture-registry", "alpha-review", "1.0.0")?;
+    let registry_filtered = orch.list_extension_registry_entries(&ExtensionRegistryFilter {
+        after_seq: 0,
+        limit: 16,
+        extension_id: Some("alpha-review"),
+        extension_type: Some("skill"),
+        trust_class: Some("community"),
+    })?;
+    let registry_bad_filter = orch.list_extension_registry_entries(&ExtensionRegistryFilter {
+        after_seq: 0,
+        limit: 16,
+        extension_id: None,
+        extension_type: Some("unknown_type"),
+        trust_class: None,
+    });
+    let sdk_recorded =
+        orch.stage_extension_sdk_descriptor(SDK_DESCRIPTOR, "owner", &clock, &empty)?;
+    let sdk_repeat =
+        orch.stage_extension_sdk_descriptor(SDK_DESCRIPTOR, "owner", &clock, &empty)?;
+    let sdk_changed = SDK_DESCRIPTOR.replace("synapbench-extension-protocol", "changed-protocol");
+    let sdk_conflict = orch.stage_extension_sdk_descriptor(&sdk_changed, "owner", &clock, &empty);
+    let sdk_python = SDK_DESCRIPTOR.replace(
+        "\"python_core_required\": false",
+        "\"python_core_required\": true",
+    );
+    let sdk_python_refused =
+        orch.stage_extension_sdk_descriptor(&sdk_python, "owner", &clock, &empty);
+    let sdk_entry = orch.get_extension_sdk_descriptor("protocol", "2026-12-extension-v1")?;
+    let sdk_count = orch.list_extension_sdk_descriptors(0, 16)?.len();
+    let host_audit = orch.list_extension_host_audit(0, 64)?;
+    let registry_sdk_ok = !registry_recorded.unchanged
+        && registry_repeat.unchanged
+        && error_label(registry_conflict) == "extension_registry_conflict"
+        && error_label(registry_account_refused) == "extension_registry_account_required"
+        && registry_entry.definition.trust_class.as_str() == "community"
+        && registry_entry.revoked
+        && registry_entry.advisory_matches == 0
+        && registry_filtered.len() == 1
+        && error_label(registry_bad_filter) == "extension_registry_filter"
+        && !sdk_recorded.unchanged
+        && sdk_repeat.unchanged
+        && error_label(sdk_conflict) == "extension_sdk_conflict"
+        && error_label(sdk_python_refused) == "extension_sdk_core_dependency"
+        && sdk_entry.definition.capabilities.len() == 10
+        && sdk_count == 1
+        && host_audit.iter().any(|row| row.decision == "registry")
+        && host_audit.iter().any(|row| row.decision == "sdk")
+        && orch.list_extension_installs(ALPHA, 64)?.len() == installs_before_features
+        && orch.list_extension_activations(ALPHA, 64)?.len() == reviews_before_features;
+
+    // --- Developer mode: session, validation, redacted export and rollback.
+    let credentials = vec!["synthetic_api_key".to_string()];
+    let providers = vec!["fixture-model".to_string()];
+    let session = orch.start_extension_dev_session(
+        &ExtensionDevSessionRequest {
+            project_id: ALPHA,
+            session_id: "dev-session-1",
+            synthetic_credentials: &credentials,
+            mock_providers: &providers,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let session_repeat = orch.start_extension_dev_session(
+        &ExtensionDevSessionRequest {
+            project_id: ALPHA,
+            session_id: "dev-session-1",
+            synthetic_credentials: &credentials,
+            mock_providers: &providers,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let other_providers = vec!["other-model".to_string()];
+    let session_conflict = orch.start_extension_dev_session(
+        &ExtensionDevSessionRequest {
+            project_id: ALPHA,
+            session_id: "dev-session-1",
+            synthetic_credentials: &credentials,
+            mock_providers: &other_providers,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    );
+    let beta_session = orch.get_extension_dev_session(BETA, "dev-session-1");
+    let validation = orch.validate_extension_dev_snapshot(
+        &ExtensionDevValidationRequest {
+            project_id: ALPHA,
+            session_id: "dev-session-1",
+            snapshot: &alpha,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let mut tampered = alpha.clone();
+    tampered.skill_md = tampered.skill_md.replace("severity", "colour");
+    let failed_validation = orch.validate_extension_dev_snapshot(
+        &ExtensionDevValidationRequest {
+            project_id: ALPHA,
+            session_id: "dev-session-1",
+            snapshot: &tampered,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let exported = orch.export_extension_dev_session(ALPHA, "dev-session-1", &empty)?;
+    let export_value: Value = serde_json::from_str(&exported)?;
+    let raw = rusqlite::Connection::open(&db_path)?;
+    raw.execute_batch(
+        "CREATE TRIGGER provenance_tx_abort BEFORE INSERT ON extension_audit
+         WHEN NEW.decision = 'dev_session' AND NEW.version = 'rollback-session'
+         BEGIN SELECT RAISE(ABORT, 'probe'); END;",
+    )?;
+    let rollback_attempt = orch.start_extension_dev_session(
+        &ExtensionDevSessionRequest {
+            project_id: ALPHA,
+            session_id: "rollback-session",
+            synthetic_credentials: &credentials,
+            mock_providers: &providers,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    );
+    raw.execute_batch("DROP TRIGGER provenance_tx_abort;")?;
+    let rollback_absent = orch.get_extension_dev_session(ALPHA, "rollback-session");
+    let stopped =
+        orch.stop_extension_dev_session(ALPHA, "dev-session-1", "owner", &clock, &empty)?;
+    let stopped_again =
+        orch.stop_extension_dev_session(ALPHA, "dev-session-1", "owner", &clock, &empty)?;
+    let validate_stopped = orch.validate_extension_dev_snapshot(
+        &ExtensionDevValidationRequest {
+            project_id: ALPHA,
+            session_id: "dev-session-1",
+            snapshot: &alpha,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    );
+    let dev_sessions = orch.list_extension_dev_sessions(ALPHA, 0, 16)?;
+    let validation_count = export_value["validations"]
+        .as_array()
+        .map(|items| items.len())
+        .unwrap_or(0);
+    let dev_mode_ok = session.record.status == "active"
+        && !session.unchanged
+        && session_repeat.unchanged
+        && error_label(session_conflict) == "extension_dev_conflict"
+        && error_label(beta_session) == "extension_dev_not_found"
+        && validation.record.outcome == "ok"
+        && validation.record.snapshot_digest == digest
+        && validation.record.file_count == 3
+        && validation.record.permission_count == 1
+        && failed_validation.record.outcome == "failed"
+        && failed_validation.record.reason == "extension_integrity_mismatch"
+        && failed_validation.record.snapshot_digest.is_empty()
+        && validation_count == 2
+        && export_value["session"]["session_id"] == "dev-session-1"
+        && !exported.contains(CANARY)
+        && !exported.contains("skill_md")
+        && error_label(rollback_attempt) != "ok"
+        && error_label(rollback_absent) == "extension_dev_not_found"
+        && stopped.record.status == "stopped"
+        && !stopped.unchanged
+        && stopped_again.unchanged
+        && error_label(validate_stopped) == "extension_dev_session_stopped"
+        && dev_sessions.len() == 1;
+
+    // --- Telemetry data contract.
+    let telemetry_one = orch.record_extension_telemetry(
+        &ExtensionTelemetryDraft {
+            project_id: ALPHA,
+            task_id: None,
+            kind: "catalog",
+            outcome: "ok",
+            extension_id: Some("alpha-review"),
+            version: Some("1.0.0"),
+            item_count: 2,
+            estimated_context_tokens: 120,
+            label: "estimated",
+            body_collected: false,
+            external_requests_issued: 0,
+        },
+        &clock,
+        &empty,
+    )?;
+    orch.record_extension_telemetry(
+        &ExtensionTelemetryDraft {
+            project_id: ALPHA,
+            task_id: None,
+            kind: "load",
+            outcome: "refused",
+            extension_id: None,
+            version: None,
+            item_count: 0,
+            estimated_context_tokens: 0,
+            label: "measured",
+            body_collected: false,
+            external_requests_issued: 0,
+        },
+        &clock,
+        &empty,
+    )?;
+    orch.record_extension_telemetry(
+        &ExtensionTelemetryDraft {
+            project_id: BETA,
+            task_id: None,
+            kind: "install",
+            outcome: "ok",
+            extension_id: None,
+            version: None,
+            item_count: 1,
+            estimated_context_tokens: 10,
+            label: "calculated",
+            body_collected: false,
+            external_requests_issued: 0,
+        },
+        &clock,
+        &empty,
+    )?;
+    let body_refused = orch.record_extension_telemetry(
+        &ExtensionTelemetryDraft {
+            project_id: ALPHA,
+            task_id: None,
+            kind: "catalog",
+            outcome: "ok",
+            extension_id: None,
+            version: None,
+            item_count: 1,
+            estimated_context_tokens: 1,
+            label: "estimated",
+            body_collected: true,
+            external_requests_issued: 0,
+        },
+        &clock,
+        &empty,
+    );
+    let external_refused = orch.record_extension_telemetry(
+        &ExtensionTelemetryDraft {
+            project_id: ALPHA,
+            task_id: None,
+            kind: "catalog",
+            outcome: "ok",
+            extension_id: None,
+            version: None,
+            item_count: 1,
+            estimated_context_tokens: 1,
+            label: "estimated",
+            body_collected: false,
+            external_requests_issued: 1,
+        },
+        &clock,
+        &empty,
+    );
+    let listed = orch.list_extension_telemetry(ALPHA, 0, 16)?;
+    let summary = orch.extension_telemetry_summary(ALPHA)?;
+    let status = orch.extension_telemetry_status()?;
+    let pruned = orch.prune_extension_telemetry(
+        &ExtensionTelemetryPruneRequest {
+            project_id: ALPHA,
+            before_unix_seconds: NOW + 1,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let alpha_after_prune = orch.list_extension_telemetry(ALPHA, 0, 16)?;
+    let beta_after_prune = orch.list_extension_telemetry(BETA, 0, 16)?;
+    let telemetry_ok = telemetry_one.telemetry_seq == 1
+        && error_label(body_refused) == "extension_telemetry_body"
+        && error_label(external_refused) == "extension_telemetry_external"
+        && listed.len() == 2
+        && summary.observation_count == 2
+        && summary.item_count_total == 2
+        && summary.estimated_context_tokens_total == 120
+        && summary
+            .kind_counts
+            .iter()
+            .any(|(kind, count)| kind == "catalog" && *count == 1)
+        && summary
+            .kind_counts
+            .iter()
+            .any(|(kind, count)| kind == "load" && *count == 1)
+        && !status.default_enabled
+        && !status.collects_bodies
+        && !status.stores_raw_output
+        && !status.background_collection
+        && status.external_requests_issued == 0
+        && status.kinds.len() == 13
+        && pruned.removed == 2
+        && alpha_after_prune.is_empty()
+        && beta_after_prune.len() == 1;
+    orch.record_extension_telemetry(
+        &ExtensionTelemetryDraft {
+            project_id: ALPHA,
+            task_id: None,
+            kind: "registry",
+            outcome: "ok",
+            extension_id: None,
+            version: None,
+            item_count: 1,
+            estimated_context_tokens: 0,
+            label: "calculated",
+            body_collected: false,
+            external_requests_issued: 0,
+        },
+        &clock,
+        &empty,
+    )?;
+    let telemetry_remaining = orch.list_extension_telemetry(ALPHA, 0, 16)?.len();
+
+    // --- New feature rows never contain the instruction-body canary.
+    let records_text = format!(
+        "{:?}{:?}{:?}{:?}{:?}",
+        orch.list_extension_compatibility_assessments(ALPHA, 0, 16)?,
+        orch.list_extension_provenance(ALPHA, 0, 16)?,
+        orch.list_extension_advisories(ALPHA, 0, 32)?,
+        orch.list_extension_registry_entries(&ExtensionRegistryFilter {
+            after_seq: 0,
+            limit: 16,
+            extension_id: None,
+            extension_type: None,
+            trust_class: None,
+        })?,
+        orch.list_extension_dev_sessions(ALPHA, 0, 16)?
+    );
+    let canary_absent = !records_text.contains(CANARY) && !exported.contains(CANARY) && {
+        let conn = rusqlite::Connection::open(&db_path)?;
+        let mut leaked = 0i64;
+        for table in [
+            "extension_compatibility_assessments",
+            "extension_provenance",
+            "extension_advisories",
+            "extension_registry_entries",
+            "extension_sdk_descriptors",
+            "extension_dev_sessions",
+            "extension_dev_validations",
+            "extension_telemetry_events",
+        ] {
+            let mut stmt = conn.prepare(&format!("SELECT * FROM {table}"))?;
+            let columns = stmt.column_count();
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                for index in 0..columns {
+                    let value: rusqlite::types::Value = row.get(index)?;
+                    if format!("{value:?}").contains("CANARY") {
+                        leaked += 1;
+                    }
+                }
+            }
+        }
+        leaked == 0
+    };
+
+    let foreign_mid = foreign_counts(&db_path)?;
+    let core_state_ok = foreign_mid == foreign_before;
+
+    // --- Project deletion removes project rows, keeps host rows and BETA.
+    let deleted = orch.delete_project_extensions(
+        &ExtensionProjectDeletion {
+            project_id: ALPHA,
+            actor: "owner",
+            approval_ref: Some("approval-delete-ext"),
+        },
+        &empty,
+    )?;
+    let foreign_after = foreign_counts(&db_path)?;
+    let beta_installs = orch.list_extension_installs(BETA, 16)?;
+    let registry_after = orch.list_extension_registry_entries(&ExtensionRegistryFilter {
+        after_seq: 0,
+        limit: 16,
+        extension_id: None,
+        extension_type: None,
+        trust_class: None,
+    })?;
+    let sdk_after = orch.list_extension_sdk_descriptors(0, 16)?;
+    let beta_advisories_after = orch.list_extension_advisories(BETA, 0, 32)?;
+    let host_audit_after = orch.list_extension_host_audit(0, 64)?;
+    let deletion_ok = deleted.removed_installs == 1
+        && deleted.removed_compatibility_assessments == 1
+        && deleted.removed_provenance == 1
+        && deleted.removed_advisories == 1
+        && deleted.removed_dev_sessions == 1
+        && deleted.removed_dev_validations == 2
+        && deleted.removed_telemetry == 1
+        && deleted.removed_audit > 0
+        && orch.list_extension_installs(ALPHA, 16)?.is_empty()
+        && orch.list_extension_provenance(ALPHA, 0, 16)?.is_empty()
+        && orch.list_extension_dev_sessions(ALPHA, 0, 16)?.is_empty()
+        && beta_installs.len() == 1
+        && registry_after.len() == 1
+        && sdk_after.len() == 1
+        && beta_advisories_after.len() == 1
+        && host_audit_after
+            .iter()
+            .any(|row| row.decision == "registry")
+        && host_audit_after.iter().any(|row| row.decision == "sdk");
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert(
+        "extension_contract_version".into(),
+        json!(synapbench_core::EXTENSION_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    out.insert("compatibility_ok".into(), json!(compatibility_ok));
+    out.insert("provenance_ok".into(), json!(provenance_ok));
+    out.insert("advisory_ok".into(), json!(advisory_ok));
+    out.insert("registry_sdk_ok".into(), json!(registry_sdk_ok));
+    out.insert("dev_mode_ok".into(), json!(dev_mode_ok));
+    out.insert("telemetry_ok".into(), json!(telemetry_ok));
+    out.insert("core_state_ok".into(), json!(core_state_ok));
+    out.insert("canary_absent".into(), json!(canary_absent));
+    out.insert("deletion_ok".into(), json!(deletion_ok));
+    out.insert(
+        "foreign_counts_unchanged".into(),
+        json!(foreign_mid == foreign_before && foreign_after == foreign_before),
+    );
+    out.insert("compatibility_count".into(), json!(compat_count));
+    out.insert("provenance_count".into(), json!(provenance_count));
+    out.insert("advisory_count".into(), json!(alpha_advisories));
+    out.insert("registry_entry_count".into(), json!(registry_after.len()));
+    out.insert("dev_validation_count".into(), json!(validation_count));
+    out.insert("telemetry_remaining".into(), json!(telemetry_remaining));
     Ok(Value::Object(out))
 }

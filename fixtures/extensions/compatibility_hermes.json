@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "target": "hermes",
+  "target_version": "2026.12",
+  "components": {
+    "instructions": {
+      "label": "fully_compatible",
+      "note": "SKILL.md body imports directly"
+    },
+    "skills": {
+      "label": "adapted",
+      "note": "reference paths normalized"
+    },
+    "commands": {
+      "label": "partially_compatible",
+      "note": "no command entry in package"
+    },
+    "hooks": {
+      "label": "requires_configuration",
+      "note": "hook events mapped manually"
+    },
+    "configuration": {
+      "label": "fully_compatible",
+      "note": "no configuration keys declared"
+    }
+  },
+  "integrity_digest": "__INSTALL_DIGEST__",
+  "evidence_ref": "fixture-compatibility-hermes-v1"
+}
