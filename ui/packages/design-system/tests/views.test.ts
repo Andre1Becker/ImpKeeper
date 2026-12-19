@@ -75,11 +75,12 @@ function scenario(tasks: FixtureTask[], dependencies: FixtureScenario['dependenc
 
 describe('shared task view model', () => {
   it('defines the conversation default and the shared task views in order', () => {
-    expect([...TASK_VIEW_IDS]).toEqual(['conversation', 'list', 'board', 'timeline']);
+    expect([...TASK_VIEW_IDS]).toEqual(['conversation', 'list', 'board', 'timeline', 'knowledge']);
     expect(DEFAULT_TASK_VIEW).toBe('conversation');
     expect(TASK_VIEW_LABELS.list).toBe('List');
     expect(TASK_VIEW_LABELS.board).toBe('Board');
     expect(TASK_VIEW_LABELS.timeline).toBe('Timeline');
+    expect(TASK_VIEW_LABELS.knowledge).toBe('Knowledge');
   });
 
   it('maps all 16 WP01 statuses to fixed board stages and unknown to an explicit column', () => {

@@ -6,10 +6,12 @@
 
 import { ETA_MAX_DISPLAY_SECONDS, parseEtaEvent } from './eta';
 import { parseEventEnvelope, type EventEnvelope, type ParseResult } from './events';
+import { parseKnowledgeReadModel, type KnowledgeReadModel } from './knowledge';
 
 export const FIXTURE_INVALID = 'interface_fixture_invalid';
 export const FIXTURE_EVENT_INVALID = 'interface_fixture_event';
 export const FIXTURE_ETA_INVALID = 'interface_fixture_eta';
+export const FIXTURE_KNOWLEDGE_INVALID = 'interface_fixture_knowledge';
 
 export const SIMULATION_LABEL = 'Local simulation' as const;
 
@@ -73,6 +75,8 @@ export interface ShellFixture {
   replayCursorKey: string;
   retentionProbe: FixtureRetentionProbe;
   scenarios: FixtureScenario[];
+  /** Optional WP08/WP12 knowledge read model for the Knowledge view. */
+  knowledge?: KnowledgeReadModel | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -304,6 +308,17 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
     probePreviousSeq = parsed.value.seq;
     probeEvents.push(parsed.value);
   }
+  let knowledge: KnowledgeReadModel | null = null;
+  if (input.knowledge !== null && input.knowledge !== undefined) {
+    const parsedKnowledge = parseKnowledgeReadModel(input.knowledge);
+    if (!parsedKnowledge.ok) {
+      return { ok: false, label: FIXTURE_KNOWLEDGE_INVALID };
+    }
+    if (parsedKnowledge.value.project_id !== input.projectId) {
+      return { ok: false, label: FIXTURE_KNOWLEDGE_INVALID };
+    }
+    knowledge = parsedKnowledge.value;
+  }
   return {
     ok: true,
     value: {
@@ -318,6 +333,7 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
         events: probeEvents,
       },
       scenarios,
+      knowledge,
     },
   };
 }

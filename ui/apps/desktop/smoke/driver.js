@@ -524,6 +524,62 @@
           byTestId('view-conversation').getAttribute('aria-pressed') === 'true',
       );
 
+      // --- Read-only knowledge management view ---
+      check(
+        'knowledge.switcherPresent',
+        !!byTestId('view-knowledge') &&
+          byTestId('view-knowledge').getAttribute('aria-pressed') === 'false',
+      );
+      byTestId('view-knowledge').click();
+      await nextFrame();
+      check(
+        'knowledge.viewPresent',
+        !!byTestId('knowledge-view') &&
+          !byTestId('thread') &&
+          byTestId('view-knowledge').getAttribute('aria-pressed') === 'true',
+      );
+      check(
+        'knowledge.indexStatus',
+        textOf(byTestId('knowledge-freshness')).indexOf('Stale') >= 0 &&
+          textOf(byTestId('knowledge-active-scope')).indexOf('main') >= 0 &&
+          textOf(byTestId('knowledge-scopes')).indexOf('entries 14') >= 0,
+      );
+      check(
+        'knowledge.layersAndFlags',
+        textOf(byTestId('knowledge-layer-project_knowledge')).indexOf('Conflict') >= 0 &&
+          textOf(byTestId('knowledge-layer-global_memory')).indexOf('Quarantined') >= 0 &&
+          textOf(byTestId('knowledge-layer-agent_assignment_context')).indexOf('No entries.') >= 0,
+      );
+      check(
+        'knowledge.preferencesReadOnly',
+        textOf(byTestId('knowledge-preference-pref-cache-utc')).indexOf(
+          'Prefer tide readings in UTC',
+        ) >= 0 &&
+          allBySelector('[data-testid="knowledge-choices-pref-cache-utc"] li')
+            .map(textOf)
+            .join('|') === 'Save globally|Save for this project|Ignore (default)' &&
+          textOf(byTestId('knowledge-preferences')).indexOf('never approves it') >= 0,
+      );
+      check(
+        'knowledge.exclusionsAndDeletion',
+        textOf(byTestId('knowledge-exclusions')).indexOf('node_modules/') >= 0 &&
+          textOf(byTestId('knowledge-deletion-kn-build-convention')).indexOf(
+            'explicit owner authorization',
+          ) >= 0,
+      );
+      check(
+        'knowledge.noAuthorityButtons',
+        allBySelector('[data-testid="knowledge-view"] button').length === 0 &&
+          countNoAuthorityButtons() === 0,
+      );
+      byTestId('view-conversation').click();
+      await nextFrame();
+      check(
+        'knowledge.backToConversation',
+        !!byTestId('thread') &&
+          byTestId('view-conversation').getAttribute('aria-pressed') === 'true',
+      );
+
       // --- Estimated completion (ETA) over the recorded eta scenario ---
       byTestId('scenario-eta').click();
       await nextFrame();

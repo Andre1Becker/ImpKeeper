@@ -3,6 +3,7 @@ import {
   FIXTURE_ETA_INVALID,
   FIXTURE_EVENT_INVALID,
   FIXTURE_INVALID,
+  FIXTURE_KNOWLEDGE_INVALID,
   validateShellFixture,
 } from '@synapbench/design-system';
 import { fixture } from '../src/fixtures';
@@ -14,6 +15,42 @@ describe('shared fixture validation', () => {
     if (parsed.ok) {
       expect(parsed.value.label).toBe('Local simulation');
       expect(parsed.value.scenarios.length).toBe(4);
+      expect(parsed.value.knowledge).not.toBeNull();
+      expect(parsed.value.knowledge?.entries).toHaveLength(8);
+      expect(parsed.value.knowledge?.preferences).toHaveLength(3);
+      expect(parsed.value.knowledge?.exclusions).toHaveLength(4);
+    }
+  });
+
+  it('fails closed on a malformed knowledge read model and accepts an absent one', () => {
+    const badSchema = structuredClone(fixture) as unknown as Record<string, unknown>;
+    (badSchema.knowledge as Record<string, unknown>).schema_version = 2;
+    expect(validateShellFixture(badSchema)).toEqual({
+      ok: false,
+      label: FIXTURE_KNOWLEDGE_INVALID,
+    });
+
+    const crossProject = structuredClone(fixture) as unknown as Record<string, unknown>;
+    (crossProject.knowledge as Record<string, unknown>).project_id = 'project-other';
+    expect(validateShellFixture(crossProject)).toEqual({
+      ok: false,
+      label: FIXTURE_KNOWLEDGE_INVALID,
+    });
+
+    const unsorted = structuredClone(fixture) as unknown as Record<string, unknown>;
+    const entries = (unsorted.knowledge as Record<string, unknown>).entries as unknown[];
+    (unsorted.knowledge as Record<string, unknown>).entries = [entries[1], entries[0]];
+    expect(validateShellFixture(unsorted)).toEqual({
+      ok: false,
+      label: FIXTURE_KNOWLEDGE_INVALID,
+    });
+
+    const absent = structuredClone(fixture) as unknown as Record<string, unknown>;
+    delete absent.knowledge;
+    const parsed = validateShellFixture(absent);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.knowledge).toBeNull();
     }
   });
 

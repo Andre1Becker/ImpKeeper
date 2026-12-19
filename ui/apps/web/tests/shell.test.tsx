@@ -728,3 +728,124 @@ describe('ETA presentation in jsdom', () => {
     expect(screen.getByTestId('eta-resume-note')).toBeTruthy();
   });
 });
+
+describe('knowledge management view in jsdom', () => {
+  it('renders index status, layers, flags, preferences and exclusions read-only', () => {
+    const { container } = render(<Shell fixture={fixture} />);
+    expect(screen.getByTestId('view-knowledge').getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(screen.getByTestId('view-knowledge'));
+    expect(screen.getByTestId('view-knowledge').getAttribute('aria-pressed')).toBe('true');
+    const view = screen.getByTestId('knowledge-view');
+    expect(within(view).queryAllByRole('button')).toHaveLength(0);
+
+    expect(within(view).getByTestId('knowledge-freshness').textContent).toContain('Stale');
+    expect(within(view).getByTestId('knowledge-freshness').getAttribute('data-freshness')).toBe(
+      'stale',
+    );
+    expect(within(view).getByTestId('knowledge-checked').textContent).toMatch(
+      /^Checked at \d{2}:\d{2} UTC$/,
+    );
+    expect(within(view).getByTestId('knowledge-active-scope').textContent).toBe(
+      'Active scope: main · default',
+    );
+    expect(within(view).getByTestId('knowledge-scope-1').textContent).toContain(
+      'entries 14 · files 9 · symbols 5 · exclusions 4',
+    );
+
+    const layerOrder = [...container.querySelectorAll('[data-testid^="knowledge-layer-"]')].map(
+      (node) => node.getAttribute('data-testid'),
+    );
+    expect(layerOrder).toEqual([
+      'knowledge-layer-global_memory',
+      'knowledge-layer-project_knowledge',
+      'knowledge-layer-retained_task_state',
+      'knowledge-layer-temporary_session_context',
+      'knowledge-layer-agent_assignment_context',
+      'knowledge-layer-retained_artifact',
+    ]);
+    expect(screen.getByTestId('knowledge-layer-agent_assignment_context').textContent).toContain(
+      'No entries.',
+    );
+
+    const conflict = screen.getByTestId('knowledge-entry-flags-kn-cache-lifetime');
+    expect(conflict.textContent).toContain('Conflict');
+    expect(conflict.querySelector('.ph')).not.toBeNull();
+    const stale = screen.getByTestId('knowledge-entry-flags-kn-deploy-procedure');
+    expect(stale.textContent).toContain('Stale fact');
+    expect(stale.textContent).toContain('Weak provenance');
+    expect(screen.getByTestId('knowledge-entry-kn-global-misplaced').textContent).toContain(
+      'Quarantined · not retrievable',
+    );
+    expect(screen.getByTestId('knowledge-entry-kn-env-secret').textContent).toContain(
+      'Sensitivity: Sensitive',
+    );
+    expect(screen.getByTestId('knowledge-deletion-kn-build-convention').textContent).toBe(
+      'Deletion requires explicit owner authorization',
+    );
+    expect(screen.getByTestId('knowledge-deletion-kn-env-secret').textContent).toBe(
+      'Derived entry · deletion does not require explicit owner authorization',
+    );
+
+    const preferences = screen.getByTestId('knowledge-preferences');
+    expect(preferences.textContent).toContain('Pending preference approvals (1)');
+    expect(
+      within(preferences).getByTestId('knowledge-preference-pref-cache-utc').textContent,
+    ).toContain('Prefer tide readings in UTC in summaries.');
+    const choices = [
+      ...screen.getByTestId('knowledge-choices-pref-cache-utc').querySelectorAll('li'),
+    ];
+    expect(choices.map((choice) => choice.getAttribute('data-action'))).toEqual([
+      'save_globally',
+      'save_for_project',
+      'ignore',
+    ]);
+    expect(choices.map((choice) => choice.textContent)).toEqual([
+      'Save globally',
+      'Save for this project',
+      'Ignore (default)',
+    ]);
+    expect(choices[2]!.getAttribute('data-default')).toBe('true');
+    expect(preferences.textContent).toContain('Reading a preference request never approves it.');
+    expect(preferences.textContent).toContain(
+      'Global promotion requires an explicit approval token.',
+    );
+
+    const exclusions = screen.getByTestId('knowledge-exclusions');
+    expect(exclusions.textContent).toContain('Exclusions (4)');
+    const exclusionRows = [...exclusions.querySelectorAll('li')].map((node) => node.textContent);
+    expect(exclusionRows).toEqual([
+      '.env · Reason: Sensitive',
+      'dist/ · Reason: Generated',
+      'node_modules/ · Reason: Dependency',
+      'secrets/local.pem · Reason: Sensitive',
+    ]);
+    expect(screen.getByTestId('knowledge-readonly-note').textContent).toContain('Read-only');
+    expect(container.textContent).not.toContain(hiddenReasoningMarker);
+  });
+
+  it('fails closed on a malformed read model and stays explicit when absent', () => {
+    const broken = {
+      ...fixture,
+      knowledge: {
+        ...(fixture.knowledge as unknown as Record<string, unknown>),
+        schema_version: 2,
+      },
+    } as unknown as typeof fixture;
+    render(<Shell fixture={broken} />);
+    fireEvent.click(screen.getByTestId('view-knowledge'));
+    expect(screen.getByTestId('knowledge-unavailable').getAttribute('data-knowledge-reason')).toBe(
+      'interface_knowledge_payload',
+    );
+    expect(screen.queryByTestId('knowledge-index')).toBeNull();
+    expect(screen.queryByTestId('knowledge-layers')).toBeNull();
+    expect(screen.queryByTestId('knowledge-preferences')).toBeNull();
+    cleanup();
+
+    render(<Shell fixture={{ ...fixture, knowledge: null }} />);
+    fireEvent.click(screen.getByTestId('view-knowledge'));
+    expect(screen.getByTestId('knowledge-empty').textContent).toBe(
+      'No knowledge read model in this fixture.',
+    );
+    expect(screen.queryByTestId('knowledge-layers')).toBeNull();
+  });
+});

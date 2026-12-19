@@ -13,7 +13,7 @@ import { taskEtaDisplay, type TaskEtaDisplay } from './eta';
 import { waitReasonLabel, type TaskStatus } from './events';
 import type { FixtureScenario, FixtureTask } from './fixtures';
 
-export const TASK_VIEW_IDS = ['conversation', 'list', 'board', 'timeline'] as const;
+export const TASK_VIEW_IDS = ['conversation', 'list', 'board', 'timeline', 'knowledge'] as const;
 export type TaskViewId = (typeof TASK_VIEW_IDS)[number];
 /** The conversation stays the default Workbench centre view. */
 export const DEFAULT_TASK_VIEW: TaskViewId = 'conversation';
@@ -22,8 +22,9 @@ export const TASK_VIEW_LABELS: Record<TaskViewId, string> = {
   list: 'List',
   board: 'Board',
   timeline: 'Timeline',
+  knowledge: 'Knowledge',
 };
-export const TASK_VIEW_SWITCHER_LABEL = 'Task view';
+export const TASK_VIEW_SWITCHER_LABEL = 'Project view';
 
 export type BoardStageId =
   'queued' | 'active' | 'waiting' | 'paused' | 'blocked' | 'finished' | 'unknown';

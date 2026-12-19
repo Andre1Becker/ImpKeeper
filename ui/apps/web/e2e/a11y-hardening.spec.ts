@@ -138,6 +138,7 @@ test('keyboard-only walkthrough reaches every shell action with visible focus', 
     'view-list',
     'view-board',
     'view-timeline',
+    'view-knowledge',
     'layout-preset-focus',
     'layout-preset-control-center',
     'family-relay',
@@ -232,6 +233,13 @@ test('keyboard-only walkthrough reaches every shell action with visible focus', 
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('view-board')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('task-view-board')).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByTestId('shell-root')).toBeVisible();
+  expect(await tabToTestId(page, 'view-knowledge')).toBe(true);
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('view-knowledge')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('knowledge-view')).toBeVisible();
 });
 
 test('screen-reader announcements are grouped per change and never per event or token', async ({
@@ -351,6 +359,23 @@ test('200 percent zoom keeps the shell usable without horizontal overflow', asyn
       .analyze();
     expect(viewAxe.violations, `${view} view axe`).toEqual([]);
   }
+  await page.getByTestId('view-knowledge').click();
+  await expect(page.getByTestId('knowledge-view')).toBeVisible();
+  const knowledgeMetrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    verticalOverflow: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+  }));
+  expect(
+    knowledgeMetrics.horizontalOverflow,
+    'knowledge view horizontal overflow',
+  ).toBeLessThanOrEqual(1);
+  expect(knowledgeMetrics.verticalOverflow, 'knowledge view vertical overflow').toBeLessThanOrEqual(
+    1,
+  );
+  const knowledgeAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(knowledgeAxe.violations, 'knowledge view axe at 200 percent zoom').toEqual([]);
   await page.getByTestId('scenario-eta').click();
   for (const view of ['list', 'board', 'timeline'] as const) {
     await page.getByTestId(`view-${view}`).click();
@@ -438,6 +463,13 @@ const VIEW_CONTRAST_SELECTORS = {
   board: ['.sb-board-col h3', '.sb-task-detail-title'],
   timeline: ['.sb-timeline-span', '.sb-timeline-latest', '.sb-task-detail-title'],
 } as const;
+
+const KNOWLEDGE_CONTRAST_SELECTORS = [
+  '.sb-kn-status',
+  '.sb-kn-pill',
+  '.sb-kn-entry .sb-task-title',
+  '.sb-kn-layer h4',
+] as const;
 
 async function auditRenderedContrast(
   page: import('playwright/test').Page,
@@ -729,6 +761,19 @@ test('computed text and control-boundary contrast passes in both appearances acr
       expect(etaReason.sampled['.sb-eta-reset'] ?? 0, `${theme} ETA reset sampled`).toBeGreaterThan(
         0,
       );
+      await page.getByTestId('view-knowledge').click();
+      await settle(page);
+      const knowledgeAudit = await auditRenderedContrast(page, `${theme} knowledge view`, {
+        text: [...KNOWLEDGE_CONTRAST_SELECTORS],
+        boundary: [],
+      });
+      failures.push(...knowledgeAudit.failures);
+      for (const selector of KNOWLEDGE_CONTRAST_SELECTORS) {
+        expect(
+          knowledgeAudit.sampled[selector] ?? 0,
+          `${theme} knowledge sampled ${selector}`,
+        ).toBeGreaterThan(0);
+      }
       await page.getByTestId('view-conversation').click();
     }
   }
@@ -787,6 +832,20 @@ test('status is never conveyed by colour alone in every scenario', async ({ page
     await expect(state.locator('.ph')).toHaveCount(1);
     await expect(state.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
     await expect(state).toContainText(/Satisfied|Blocked/);
+  }
+  await page.getByTestId('view-knowledge').click();
+  const freshness = page.getByTestId('knowledge-freshness');
+  await expect(freshness.locator('.ph')).toHaveCount(1);
+  await expect(freshness.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
+  await expect(freshness).not.toBeEmpty();
+  const knowledgePills = page.getByTestId('knowledge-view').locator('.sb-kn-pill');
+  const knowledgePillCount = await knowledgePills.count();
+  expect(knowledgePillCount, 'knowledge view flag pills').toBeGreaterThan(0);
+  for (let index = 0; index < knowledgePillCount; index += 1) {
+    const pill = knowledgePills.nth(index);
+    await expect(pill.locator('.ph')).toHaveCount(1);
+    await expect(pill.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
+    await expect(pill).not.toBeEmpty();
   }
   await page.getByTestId('view-conversation').click();
 });

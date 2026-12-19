@@ -25,7 +25,11 @@
     "ETA has no percent bar, tilde, status-bar field, speech bubble or authority control",
     "ETA clock times follow the browser time zone on the same recorded values",
     "ETA surfaces pass automated accessibility in every palette and appearance",
-    "ETA keeps one clock time, reason or unknown across keyboard navigation and replay resync"
+    "ETA keeps one clock time, reason or unknown across keyboard navigation and replay resync",
+    "knowledge view renders index status, layers, flags, preferences and exclusions read-only",
+    "knowledge view supports keyboard switching, zoom and status not colour alone",
+    "knowledge view passes automated accessibility in every palette and appearance",
+    "knowledge view stays read-only and preserved across layout presets and scenario changes"
   ],
   "quarantined": []
 }

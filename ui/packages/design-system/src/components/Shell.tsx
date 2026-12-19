@@ -58,6 +58,7 @@ import {
 import { ActivityPanel } from './ActivityPanel';
 import { CommandPalette, type PaletteCommand } from './CommandPalette';
 import { EtaDetailSection } from './Eta';
+import { KnowledgeView } from './KnowledgeView';
 import { Resizer } from './Resizer';
 import { StatusPill } from './StatusPill';
 import {
@@ -833,6 +834,8 @@ export function Shell({ fixture, timeZone }: ShellProps) {
                 selectedTaskId={selectedTask?.id ?? null}
                 onSelectTask={selectTask}
               />
+            ) : taskView === 'knowledge' ? (
+              <KnowledgeView model={fixture.knowledge} />
             ) : (
               <TimelineTaskView
                 rows={taskRows}
