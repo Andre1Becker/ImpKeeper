@@ -89,58 +89,42 @@
         {
           "label": "relay/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "relay/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "ion/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "ion/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "pulsar/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "pulsar/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "phosphor/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "phosphor/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         }
       ],
       "privacy": {
@@ -224,58 +208,42 @@
         {
           "label": "relay/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "relay/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "ion/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "ion/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "pulsar/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "pulsar/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "phosphor/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "phosphor/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         }
       ],
       "privacy": {
@@ -359,58 +327,42 @@
         {
           "label": "relay/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "relay/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "ion/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "ion/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "pulsar/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "pulsar/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "phosphor/dark",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         },
         {
           "label": "phosphor/light",
           "incomplete": 1,
-          "rules": [
-            "aria-prohibited-attr"
-          ]
+          "rules": ["aria-prohibited-attr"]
         }
       ],
       "privacy": {
