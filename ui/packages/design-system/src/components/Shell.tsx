@@ -491,7 +491,33 @@ export function Shell({ fixture, timeZone }: ShellProps) {
         <header className="sb-topbar">
           <div className="sb-brand">
             <span className="sb-brand-mark" aria-hidden="true">
-              <span className="ph ph-wave-sine" />
+              <svg viewBox="0 0 200 200" focusable="false" aria-hidden="true">
+                <path
+                  d="M119.8 45.5 A58 58 0 1 1 80.2 45.5"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="9"
+                  strokeLinecap="round"
+                />
+                <circle cx="100" cy="42" r="9" fill="currentColor" />
+                <path
+                  d="M84 86 L100 100 L84 114"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <line
+                  x1="106"
+                  y1="114"
+                  x2="120"
+                  y2="114"
+                  stroke="currentColor"
+                  strokeWidth="8"
+                  strokeLinecap="round"
+                />
+              </svg>
             </span>
             <span className="sb-brand-name">SynapBench</span>
           </div>

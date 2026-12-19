@@ -1,6 +1,10 @@
 # SynapBench
 
-![SynapBench hero banner](Assets/1797443921702.jpg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="Assets/brand/github/readme-hero-dark.png 1x, Assets/brand/github/readme-hero-dark@2x.png 2x">
+  <source media="(prefers-color-scheme: light)" srcset="Assets/brand/github/readme-hero-light.png 1x, Assets/brand/github/readme-hero-light@2x.png 2x">
+  <img alt="SynapBench – an agent runtime and orchestrator. Tasks that outlive models, sessions and limits." src="Assets/brand/github/readme-hero-dark.png">
+</picture>
 
 **An independent, Linux-native AI agent runtime and orchestrator.**
 
@@ -96,7 +100,7 @@ Current status, acceptance checks and gates live in the [roadmap](docs/roadmap.m
 | [`docs/discovery/`](docs/discovery/README.md) | Discovery evidence: provider matrix, reuse/licenses, threat model |
 | [`docs/packages/`](docs/packages/README.md) | Work package briefs |
 | [`spikes/`](spikes/) | Disposable prototype experiments |
-| [`Assets/`](Assets/Info.md) | Brand assets (app icon, hero banner) |
+| [`Assets/`](Assets/Info.md) | Brand kit (symbol, app icon, logos, favicons, GitHub hero and social preview) |
 | [`GLOSSARY.md`](GLOSSARY.md) | Shared domain vocabulary |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Contribution rules |
 | [`AGENTS.md`](AGENTS.md) | Rules for development agents working in this repository |

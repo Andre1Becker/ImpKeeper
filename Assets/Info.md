@@ -1,10 +1,17 @@
 # Brand assets
 
-Graphic assets for SynapBench. Design direction and generation prompts live in [docs/brand-prompts.md](../docs/brand-prompts.md).
+Graphic assets for SynapBench live in [`brand/`](brand/README.md): the complete brand kit with SVGs, PNG exports, Linux icon tree, favicons and GitHub headers, plus its generator sources (`brand/source/`).
 
-| File | Size | Description |
-|---|---|---|
-| `1797444147269.jpg` | 2048×2048 | App icon: SynapBench "S" signal-path mark in a rounded square with subtle node-graph background, plus the SynapBench wordmark below. |
-| `1797443921702.jpg` | 2720×1530 (16:9) | Hero banner used as the README header and repository social preview candidate: mark and wordmark on the left with the line "Agent runtime & orchestrator" and "Tasks that outlive models, sessions and limits.", quiet node graph on the right. |
+Design direction, palette and usage rules are documented in [docs/brand.md](../docs/brand.md).
 
-For GitHub's recommended 1280×640 (2:1) social preview, crop the hero banner centrally.
+| Path | Contents |
+|---|---|
+| [`brand/symbol/`](brand/symbol/) | Symbol alone: standard, `-small`, glow, white, black; PNGs 64–1024 |
+| [`brand/app-icon/`](brand/app-icon/) | Rounded-square app icon with glow, flat and small variants; PNGs 64–1024 |
+| [`brand/linux/hicolor/`](brand/linux/hicolor/) | Freedesktop icon tree (16–512 px, scalable, symbolic) |
+| [`brand/logo/`](brand/logo/) | Horizontal, stacked and wordmark-only logos for dark/light backgrounds; PNG @1x/@2x |
+| [`brand/web/`](brand/web/) | `favicon.svg`, `favicon.ico`, `apple-touch-icon.png`, PWA icons 192/512 (mirrored in `ui/apps/web/public/brand/`) |
+| [`brand/github/`](brand/github/) | `social-preview.png` (1280×640) and README heroes for dark/light themes (1280×400, @2x) |
+| [`brand/source/`](brand/source/) | Generator sources: `build.py` (SVGs) and `render.mjs` (PNGs) |
+
+The README header uses the theme-switching GitHub hero from `brand/github/`; the web UI serves its favicon and the Tauri desktop wrapper embeds the app icon from `brand/app-icon/`.
