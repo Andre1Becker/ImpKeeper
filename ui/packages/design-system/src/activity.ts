@@ -42,6 +42,12 @@ const EVENT_PRESENTATION: Record<EventType, { label: string; icon: string }> = {
   effect_uncertain: { label: 'Effect uncertain', icon: 'ph-question' },
   effect_reconciled: { label: 'Effect reconciled', icon: 'ph-arrows-clockwise' },
   effect_compensated: { label: 'Effect compensated', icon: 'ph-arrow-left' },
+  owner_interaction_recorded: { label: 'Owner interaction recorded', icon: 'ph-user' },
+  restart_recovery_recorded: {
+    label: 'Restart recovery recorded',
+    icon: 'ph-arrow-counter-clockwise',
+  },
+  achievement_unlocked: { label: 'Achievement unlocked', icon: 'ph-trophy' },
 };
 
 function detailFor(event: EventEnvelope): string | null {

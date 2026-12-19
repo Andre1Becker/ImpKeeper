@@ -1,6 +1,7 @@
 //! SQLite storage, migrations, atomic state/event persistence, replay cursors,
 //! journal-based recovery and the WP05 orchestrator persistence boundary.
 
+pub mod activity_achievements;
 pub mod conflicts;
 pub mod context_engine;
 pub mod context_handover;
@@ -31,6 +32,9 @@ pub mod route_policy;
 pub mod telemetry;
 pub mod triggers;
 
+pub use activity_achievements::{
+    ACTIVITY_ACHIEVEMENTS_SCHEMA_REASON, has_activity_achievements_schema,
+};
 pub use conflicts::{
     ConflictPromotionDraft, DiscardConflictRequest, MAX_CONFLICT_CANDIDATES, WriteCandidate,
     WriteCandidateInput, WriteConflict, WriteConflictState, conflict_promotion_effect_id,

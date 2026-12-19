@@ -1456,13 +1456,17 @@ fn schema_29_fails_closed_upgrades_without_backfill_and_deletion_counts_every_gr
         "extension_schema"
     );
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 1);
+    assert_eq!(applied.len(), 2);
     assert_eq!(
         (applied[0].version, applied[0].name.as_str()),
         (30, "0030_extension_provenance_telemetry")
     );
+    assert_eq!(
+        (applied[1].version, applied[1].name.as_str()),
+        (31, "0031_activity_achievements")
+    );
     assert!(db.has_extension_schema().unwrap());
-    assert_eq!(db.schema_version().unwrap(), 30);
+    assert_eq!(db.schema_version().unwrap(), 31);
     assert_eq!(
         before_existing,
         snapshot_tables(&db_path, &EXISTING_EXTENSION_TABLES)

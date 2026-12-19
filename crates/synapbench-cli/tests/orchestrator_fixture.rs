@@ -2612,3 +2612,67 @@ fn handover_continuity_fixture_proves_failover_build_and_cross_package_handover(
         assert_eq!(out[key], true, "{key}");
     }
 }
+
+#[test]
+fn activity_achievements_fixture_proves_projection_achievements_and_canary_safety() {
+    let output = synapbench()
+        .args([
+            "orchestrator-fixture",
+            "--scenario",
+            "activity-achievements",
+        ])
+        .output()
+        .expect("run activity-achievements fixture");
+    let canary = b"fixture-activity-achievements-canary-wp17";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ACTIVITY_ACHIEVEMENTS_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    for key in [
+        "hidden_masked_before_unlock",
+        "office_deterministic",
+        "office_floor_scoped",
+        "unlocked_goals_ok",
+        "replay_no_gaps",
+        "canary_absent",
+    ] {
+        assert_eq!(out[key], true, "{key}");
+    }
+    assert_eq!(out["office_waiting_count"], 1);
+    assert_eq!(out["office_desks"], 4);
+    assert_eq!(out["office_shared_occupied"], 1);
+    assert_eq!(out["office_deliveries"], 1);
+    assert_eq!(out["office_whiteboard"], serde_json::json!(["task-a1"]));
+    assert_eq!(out["unlocked_count"], 12);
+    assert_eq!(
+        out["unlocked_goal_ids"],
+        serde_json::json!([
+            "first-light",
+            "four-desks",
+            "team-lead",
+            "long-haul",
+            "steering-wheel",
+            "receipt-reader",
+            "night-shift",
+            "curious-colleague",
+            "fine-print",
+            "red-button",
+            "clean-recovery",
+            "time-traveller",
+        ])
+    );
+    assert_eq!(out["unseen_before"], out["unlocked_count"]);
+    assert_eq!(out["unseen_after"], 0);
+    let replayed = out["replay_events"].as_u64().unwrap();
+    assert!(replayed >= out["unlocked_count"].as_u64().unwrap());
+}

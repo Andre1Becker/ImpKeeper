@@ -163,6 +163,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0030_extension_provenance_telemetry",
         sql: include_str!("../../../migrations/0030_extension_provenance_telemetry.sql"),
     },
+    Migration {
+        version: 31,
+        name: "0031_activity_achievements",
+        sql: include_str!("../../../migrations/0031_activity_achievements.sql"),
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

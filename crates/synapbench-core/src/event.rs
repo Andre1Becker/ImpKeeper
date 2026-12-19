@@ -28,6 +28,9 @@ pub enum EventType {
     EffectUncertain,
     EffectReconciled,
     EffectCompensated,
+    OwnerInteractionRecorded,
+    RestartRecoveryRecorded,
+    AchievementUnlocked,
 }
 
 impl EventType {
@@ -51,6 +54,9 @@ impl EventType {
             Self::EffectUncertain => "effect_uncertain",
             Self::EffectReconciled => "effect_reconciled",
             Self::EffectCompensated => "effect_compensated",
+            Self::OwnerInteractionRecorded => "owner_interaction_recorded",
+            Self::RestartRecoveryRecorded => "restart_recovery_recorded",
+            Self::AchievementUnlocked => "achievement_unlocked",
         }
     }
 }
@@ -88,6 +94,9 @@ impl FromStr for EventType {
             "effect_uncertain" => Ok(Self::EffectUncertain),
             "effect_reconciled" => Ok(Self::EffectReconciled),
             "effect_compensated" => Ok(Self::EffectCompensated),
+            "owner_interaction_recorded" => Ok(Self::OwnerInteractionRecorded),
+            "restart_recovery_recorded" => Ok(Self::RestartRecoveryRecorded),
+            "achievement_unlocked" => Ok(Self::AchievementUnlocked),
             other => Err(UnknownEventType(other.to_string())),
         }
     }

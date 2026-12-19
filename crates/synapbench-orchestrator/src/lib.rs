@@ -220,6 +220,7 @@ impl OrchestratorError {
             Self::Storage(StorageError::Context(reason)) => reason,
             Self::Storage(StorageError::Knowledge(reason)) => reason,
             Self::Storage(StorageError::Extension(reason)) => reason,
+            Self::Storage(StorageError::Activity(reason)) => reason,
             Self::Storage(StorageError::Eta(reason)) => reason,
             Self::Storage(StorageError::TriggerVersionConflict { .. }) => "version_conflict",
             Self::Storage(StorageError::Redaction(_)) => "redaction_failed",

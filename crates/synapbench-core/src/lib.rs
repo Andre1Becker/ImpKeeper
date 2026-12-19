@@ -4,6 +4,7 @@
 //! work. They intentionally contain no provider-specific behaviour and make no
 //! network calls.
 
+pub mod activity_achievements;
 pub mod clock;
 pub mod cursor;
 pub mod event;
@@ -16,7 +17,7 @@ pub mod task;
 /// Version of the stored event envelope and payload contract.
 pub const EVENT_SCHEMA_VERSION: u32 = 1;
 /// Version of the SQLite schema owned by the storage crate.
-pub const DB_SCHEMA_VERSION: u32 = 30;
+pub const DB_SCHEMA_VERSION: u32 = 31;
 /// Version of the WP05 orchestrator lifecycle, queue, lease, checkpoint,
 /// steering, delegation join, evidence, conflict, loop-detection,
 /// trigger/scheduling, emergency-stop, session-handover, ETA, quota-wait and
@@ -36,6 +37,8 @@ pub const SESSION_HANDOVER_CONTRACT_VERSION: u32 = 1;
 pub const ETA_CONTRACT_VERSION: u32 = 1;
 /// Version of the WP06 quota ledger and controlled-failover contract.
 pub const QUOTA_FAILOVER_CONTRACT_VERSION: u32 = 6;
+/// Version of the WP17 activity office projection and app-wide achievements contract.
+pub const ACTIVITY_ACHIEVEMENTS_CONTRACT_VERSION: u32 = 1;
 
 /// Maximum number of criterion positions in a verified delegation receipt set.
 pub const MAX_DELEGATION_RECEIPTS: usize = 16;

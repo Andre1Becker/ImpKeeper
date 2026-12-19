@@ -29,12 +29,16 @@ use synapbench_context::{
     evaluate_savings_claim, run_five_configuration_benchmark, validate_benchmark_fixture,
     validate_benchmark_resource_input,
 };
+use synapbench_core::ACTIVITY_ACHIEVEMENTS_CONTRACT_VERSION;
 use synapbench_core::CONTEXT_ENGINE_CONTRACT_VERSION;
 use synapbench_core::ETA_CONTRACT_VERSION;
 use synapbench_core::KNOWLEDGE_CONTRACT_VERSION;
 use synapbench_core::ORCHESTRATOR_CONTRACT_VERSION;
 use synapbench_core::QUOTA_FAILOVER_CONTRACT_VERSION;
 use synapbench_core::SESSION_HANDOVER_CONTRACT_VERSION;
+use synapbench_core::activity_achievements::{
+    ApprovalDecision, InspectTargetKind, OwnerInteraction,
+};
 use synapbench_core::clock::{Clock, FixedClock};
 use synapbench_core::event::{EventType, NewEvent};
 use synapbench_core::ids::DeterministicRandom;
@@ -146,6 +150,7 @@ pub enum Scenario {
     ExtensionWorkflow,
     ExtensionProvenance,
     HandoverContinuity,
+    ActivityAchievements,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -343,6 +348,7 @@ pub fn run(
         Scenario::ExtensionWorkflow => extension_workflow(),
         Scenario::ExtensionProvenance => extension_provenance(),
         Scenario::HandoverContinuity => handover_continuity(),
+        Scenario::ActivityAchievements => activity_achievements(),
     }
 }
 
@@ -17836,5 +17842,334 @@ fn handover_continuity() -> Result<Value, Box<dyn std::error::Error>> {
     ] {
         out.insert(key.into(), json!(value));
     }
+    Ok(Value::Object(out))
+}
+
+fn activity_achievements() -> Result<Value, Box<dyn std::error::Error>> {
+    const PROFILE: &str = "fixture-owner";
+    const PROJECT: &str = "project-a";
+    const PROJECT_L: &str = "project-b";
+    const CANARY: &str = "fixture-activity-achievements-canary-wp17";
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("activity-achievements.sqlite");
+    let clock = FixedClock::new(NOW);
+    let redactor = Redactor::empty();
+    let canary_redactor = Redactor::new([CANARY])?;
+    let mut random = DeterministicRandom::new(17);
+    let mut db = Database::open_migrated(&db_path, &clock, &mut random)?;
+
+    let empty_page = db.achievement_page(PROFILE)?;
+    let hidden_masked_before_unlock = empty_page.unlocked_count == 0
+        && empty_page.total_count == 17
+        && empty_page
+            .goals
+            .iter()
+            .filter(|goal| goal.id.is_none())
+            .all(|goal| goal.name == "???" && goal.progress.is_none() && !goal.unlocked)
+        && empty_page
+            .goals
+            .iter()
+            .filter(|goal| goal.id.is_none())
+            .count()
+            == 6;
+
+    db.record_owner_interaction(
+        PROFILE,
+        OwnerInteraction::WorkspaceClosed,
+        &clock,
+        &redactor,
+    )?;
+    clock.advance(1);
+    for index in 1..=5 {
+        db.create_task(PROJECT, &format!("task-a{index}"), &clock, &redactor)?;
+    }
+    let projection_queued = db.activity_office_projection(PROJECT)?;
+    let office_waiting_count = projection_queued.waiting_count;
+    let office_desks = projection_queued.desks.len();
+
+    let claim_a1 = db
+        .claim_next_task(PROJECT, "worker-a", 600, &clock, &redactor)?
+        .ok_or("claim a1")?;
+    let fence = DelegationFence::from_claim(&claim_a1).map_err(|_| "fence")?;
+    db.start_delegation(fence, "slot-v", false, &clock)?;
+    db.settle_verified_delegation(
+        fence,
+        "slot-v",
+        &[NonZeroU32::new(7).ok_or("receipt")?],
+        &clock,
+    )?;
+    let version_a1 = db.get_task(PROJECT, "task-a1")?.version;
+    db.steer_task(
+        PROJECT,
+        "task-a1",
+        version_a1,
+        &SteerUpdate {
+            from_step: 0,
+            invalidated_steps: Vec::new(),
+            invalidated_approvals: Vec::new(),
+            note: Some("fixture steering note".to_string()),
+        },
+        &clock,
+        &redactor,
+    )?;
+    db.save_checkpoint(
+        PROJECT,
+        "task-a1",
+        1,
+        &json!({"step": 1}),
+        &clock,
+        &redactor,
+    )?;
+    clock.advance(1);
+    db.record_restart_recovery(PROFILE, PROJECT, "task-a1", &clock, &redactor)?;
+    clock.advance(1);
+
+    // Long-haul task in a second project with three attempts before verified
+    // completion (also proving the profile-wide unlock set across projects).
+    db.create_task(PROJECT_L, "task-l", &clock, &redactor)?;
+    for _ in 0..2 {
+        let claimed = db
+            .claim_next_task(PROJECT_L, "worker-l", 600, &clock, &redactor)?
+            .ok_or("claim task-l")?;
+        let version = db.get_task(PROJECT_L, "task-l")?.version;
+        db.finish_task(
+            PROJECT_L,
+            "task-l",
+            version,
+            LeaseProof {
+                owner: &claimed.lease.owner,
+                lease_epoch: claimed.lease.lease_epoch,
+            },
+            FinishOutcome::Failed {
+                reason: "fixture_failure",
+            },
+            &clock,
+            &redactor,
+        )?;
+        let version = db.get_task(PROJECT_L, "task-l")?.version;
+        db.retry_task(PROJECT_L, "task-l", version, None, &clock, &redactor)?;
+    }
+    let claim_l = db
+        .claim_next_task(PROJECT_L, "worker-l", 600, &clock, &redactor)?
+        .ok_or("claim task-l final")?;
+    let version_l = db.get_task(PROJECT_L, "task-l")?.version;
+    db.finish_task(
+        PROJECT_L,
+        "task-l",
+        version_l,
+        LeaseProof {
+            owner: &claim_l.lease.owner,
+            lease_epoch: claim_l.lease.lease_epoch,
+        },
+        FinishOutcome::Completed,
+        &clock,
+        &redactor,
+    )?;
+
+    // Three running leads plus one open shared-desk slot: four desks.
+    let claim_a2 = db
+        .claim_next_task(PROJECT, "worker-b", 600, &clock, &redactor)?
+        .ok_or("claim a2")?;
+    let _claim_a3 = db
+        .claim_next_task(PROJECT, "worker-c", 600, &clock, &redactor)?
+        .ok_or("claim a3")?;
+    let _claim_a4 = db
+        .claim_next_task(PROJECT, "worker-d", 600, &clock, &redactor)?
+        .ok_or("claim a4")?;
+    db.start_delegation(
+        DelegationFence::from_claim(&claim_a2).map_err(|_| "fence")?,
+        "slot-open",
+        false,
+        &clock,
+    )?;
+    let version_a1 = db.get_task(PROJECT, "task-a1")?.version;
+    db.finish_task(
+        PROJECT,
+        "task-a1",
+        version_a1,
+        LeaseProof {
+            owner: &claim_a1.lease.owner,
+            lease_epoch: claim_a1.lease.lease_epoch,
+        },
+        FinishOutcome::Completed,
+        &clock,
+        &redactor,
+    )?;
+    clock.advance(1);
+    // The second queued task was admitted to a permanent desk once a1 left.
+    let projection_active = db.activity_office_projection(PROJECT)?;
+    let projection_repeat = db.activity_office_projection(PROJECT)?;
+    let office_deterministic = projection_active == projection_repeat;
+    db.record_owner_interaction(
+        PROFILE,
+        OwnerInteraction::OpenFinishedTaskDetails {
+            task_id: "task-a1".to_string(),
+        },
+        &clock,
+        &redactor,
+    )?;
+    for (kind, id) in [
+        (InspectTargetKind::Task, "task-a1"),
+        (InspectTargetKind::Message, "message-1"),
+        (InspectTargetKind::Agent, "agent-1"),
+        (InspectTargetKind::Task, "task-l"),
+        (InspectTargetKind::Message, "message-2"),
+    ] {
+        db.record_owner_interaction(
+            PROFILE,
+            OwnerInteraction::InspectItem {
+                target_kind: kind,
+                target_id: id.to_string(),
+            },
+            &clock,
+            &redactor,
+        )?;
+    }
+    db.record_owner_interaction(
+        PROFILE,
+        OwnerInteraction::OpenApprovalDetails {
+            approval_id: "approval-1".to_string(),
+        },
+        &clock,
+        &redactor,
+    )?;
+    db.record_owner_interaction(
+        PROFILE,
+        OwnerInteraction::ApprovalDecisionRecorded {
+            approval_id: "approval-1".to_string(),
+            decision: ApprovalDecision::Approved,
+        },
+        &clock,
+        &redactor,
+    )?;
+    db.record_owner_interaction(
+        PROFILE,
+        OwnerInteraction::ReplayActivityStream {
+            from_seq: 1,
+            latest_seq: 5,
+        },
+        &clock,
+        &redactor,
+    )?;
+    db.record_owner_interaction(
+        PROFILE,
+        OwnerInteraction::WorkspaceOpened,
+        &clock,
+        &redactor,
+    )?;
+    let report = db.activate_emergency_stop(PROFILE, &clock)?;
+    db.release_emergency_stop(PROFILE, report.state.version, &[], &clock)?;
+
+    let page = db.evaluate_achievements(PROFILE, &clock)?;
+    let expected = [
+        "first-light",
+        "four-desks",
+        "team-lead",
+        "long-haul",
+        "steering-wheel",
+        "receipt-reader",
+        "night-shift",
+        "curious-colleague",
+        "fine-print",
+        "red-button",
+        "clean-recovery",
+        "time-traveller",
+    ];
+    let unlocked_goal_ids: Vec<&str> = page
+        .goals
+        .iter()
+        .filter(|goal| goal.unlocked)
+        .filter_map(|goal| goal.id.as_deref())
+        .collect();
+    let goals_ok = expected.iter().all(|id| unlocked_goal_ids.contains(id));
+    let unseen_before = page.unseen_count;
+    let latest_seq = db
+        .list_app_events(PROFILE, 0, 256)?
+        .last()
+        .map(|event| event.seq)
+        .ok_or("app events")?;
+    let seen = db.mark_achievement_notices_seen(PROFILE, latest_seq, &clock)?;
+    let unseen_after = seen.unseen_count;
+
+    let mut replayed = Vec::new();
+    let mut after = 0i64;
+    loop {
+        let batch = db.list_app_events(PROFILE, after, 4)?;
+        if batch.is_empty() {
+            break;
+        }
+        for event in &batch {
+            if replayed.last().is_some_and(|last| event.seq <= *last) {
+                return Err("app event replay gap".into());
+            }
+            replayed.push(event.seq);
+            after = event.seq;
+        }
+    }
+    let replay_no_gaps = replayed.windows(2).all(|pair| pair[1] > pair[0]);
+    let canary_rejected = matches!(
+        db.record_owner_interaction(
+            PROFILE,
+            OwnerInteraction::OpenFinishedTaskDetails {
+                task_id: CANARY.to_string(),
+            },
+            &clock,
+            &canary_redactor,
+        ),
+        Err(StorageError::Activity("activity_redaction"))
+    );
+    let app_event_listing = db.list_app_events(PROFILE, 0, 256)?;
+    let canary_absent = canary_rejected
+        && !db_bytes_contain(&db_path, CANARY)
+        && !serde_json::to_string(&page)?.contains(CANARY)
+        && !serde_json::to_string(&app_event_listing)?.contains(CANARY);
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ACTIVITY_ACHIEVEMENTS_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    out.insert(
+        "hidden_masked_before_unlock".into(),
+        json!(hidden_masked_before_unlock),
+    );
+    out.insert("office_waiting_count".into(), json!(office_waiting_count));
+    out.insert("office_desks".into(), json!(office_desks));
+    out.insert("office_deterministic".into(), json!(office_deterministic));
+    out.insert(
+        "office_floor_scoped".into(),
+        json!(projection_active.floor.project_id == PROJECT),
+    );
+    out.insert(
+        "office_whiteboard".into(),
+        json!(projection_active.whiteboard.completed_task_ids),
+    );
+    out.insert(
+        "office_shared_occupied".into(),
+        json!(
+            projection_active
+                .shared_desk
+                .seats
+                .iter()
+                .filter(|seat| seat.occupant.is_some())
+                .count()
+        ),
+    );
+    out.insert(
+        "office_deliveries".into(),
+        json!(projection_active.deliveries.len()),
+    );
+    out.insert("unlocked_count".into(), json!(page.unlocked_count));
+    out.insert("unlocked_goals_ok".into(), json!(goals_ok));
+    out.insert("unlocked_goal_ids".into(), json!(unlocked_goal_ids));
+    out.insert("unseen_before".into(), json!(unseen_before));
+    out.insert("unseen_after".into(), json!(unseen_after));
+    out.insert("replay_events".into(), json!(replayed.len()));
+    out.insert("replay_no_gaps".into(), json!(replay_no_gaps));
+    out.insert("canary_absent".into(), json!(canary_absent));
     Ok(Value::Object(out))
 }

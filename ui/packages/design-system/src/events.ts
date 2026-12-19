@@ -31,6 +31,9 @@ export const EVENT_TYPES = [
   'effect_uncertain',
   'effect_reconciled',
   'effect_compensated',
+  'owner_interaction_recorded',
+  'restart_recovery_recorded',
+  'achievement_unlocked',
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
