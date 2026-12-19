@@ -58,6 +58,20 @@ import { ActivityPanel } from './ActivityPanel';
 import { CommandPalette, type PaletteCommand } from './CommandPalette';
 import { Resizer } from './Resizer';
 import { StatusPill } from './StatusPill';
+import {
+  BoardTaskView,
+  ListTaskView,
+  TaskDetailSection,
+  TaskViewSwitcher,
+  TimelineTaskView,
+} from './TaskViews';
+import {
+  buildTaskRow,
+  buildTaskRows,
+  DEFAULT_TASK_VIEW,
+  filterTasksByQuery,
+  type TaskViewId,
+} from '../views';
 
 export interface ShellProps {
   fixture: ShellFixture;
@@ -138,6 +152,7 @@ export function Shell({ fixture }: ShellProps) {
   const selectedTask =
     scenario?.tasks.find((task) => task.id === selectedTaskId) ?? scenario?.tasks[0];
 
+  const [taskView, setTaskView] = useState<TaskViewId>(DEFAULT_TASK_VIEW);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [replayState, setReplayState] = useState<ShellReplayState | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -271,6 +286,20 @@ export function Shell({ fixture }: ShellProps) {
     return { events, failures };
   }, [fixture, scenario]);
   const groups = useMemo(() => groupActivity(activityStream.events), [activityStream]);
+  const taskRows = useMemo(
+    () => (scenario ? buildTaskRows(scenario, searchQuery) : []),
+    [scenario, searchQuery],
+  );
+  const selectedRow = useMemo(
+    () => (scenario && selectedTask ? buildTaskRow(scenario, selectedTask) : null),
+    [scenario, selectedTask],
+  );
+  const selectTask = (taskId: string) => {
+    if (taskId !== selectedTask?.id) {
+      setSelectedTaskId(taskId);
+      setReplayState(null);
+    }
+  };
 
   const replayProbeBuild = useMemo(() => {
     if (!selectedTask) {
@@ -327,6 +356,7 @@ export function Shell({ fixture }: ShellProps) {
 
   const resetScenario = () => {
     if (firstScenario) {
+      setTaskView(DEFAULT_TASK_VIEW);
       selectScenario(firstScenario.id);
     }
   };
@@ -343,9 +373,7 @@ export function Shell({ fixture }: ShellProps) {
     updateLayout({ ...layout, shortcuts: validation.shortcuts });
   };
 
-  const filteredTasks = (scenario?.tasks ?? []).filter((task) =>
-    task.title.toLowerCase().includes(searchQuery.trim().toLowerCase()),
-  );
+  const filteredTasks = filterTasksByQuery(scenario?.tasks ?? [], searchQuery);
 
   const commands = useMemo<PaletteCommand[]>(() => {
     const list: PaletteCommand[] = [];
@@ -661,12 +689,7 @@ export function Shell({ fixture }: ShellProps) {
                     className="sb-task-btn"
                     data-testid={`task-${task.id}`}
                     aria-current={task.id === selectedTask?.id ? 'true' : undefined}
-                    onClick={() => {
-                      if (task.id !== selectedTask?.id) {
-                        setSelectedTaskId(task.id);
-                        setReplayState(null);
-                      }
-                    }}
+                    onClick={() => selectTask(task.id)}
                   >
                     <span className="sb-task-title">{task.title}</span>
                     <StatusPill status={task.status} waitReason={task.waitReason} />
@@ -713,26 +736,15 @@ export function Shell({ fixture }: ShellProps) {
               <StatusPill status="unknown" />
             )}
           </div>
+          <div className="sb-view-bar">
+            <TaskViewSwitcher view={taskView} onChange={setTaskView} />
+          </div>
           <div
             className="sb-conv-scroll"
             role="region"
             aria-label="Conversation content"
             tabIndex={0}
           >
-            <div className="sb-thread" data-testid="thread">
-              {(selectedTask?.messages ?? []).map((message, index) => (
-                <article
-                  key={`${selectedTask?.id ?? 'task'}-${index}`}
-                  className={`sb-message sb-message--${message.role}`}
-                  data-role={message.role}
-                >
-                  <span className="sb-message-role">
-                    {message.role === 'user' ? 'Owner request' : 'Fixture answer'}
-                  </span>
-                  <p>{message.text}</p>
-                </article>
-              ))}
-            </div>
             {activityStream.failures.length > 0 ? (
               <div
                 className="sb-card sb-card--resync"
@@ -745,8 +757,42 @@ export function Shell({ fixture }: ShellProps) {
                   Activity is not rendered because the recorded fixture stream failed closed.
                 </p>
               </div>
+            ) : taskView === 'conversation' ? (
+              <>
+                <div className="sb-thread" data-testid="thread">
+                  {(selectedTask?.messages ?? []).map((message, index) => (
+                    <article
+                      key={`${selectedTask?.id ?? 'task'}-${index}`}
+                      className={`sb-message sb-message--${message.role}`}
+                      data-role={message.role}
+                    >
+                      <span className="sb-message-role">
+                        {message.role === 'user' ? 'Owner request' : 'Fixture answer'}
+                      </span>
+                      <p>{message.text}</p>
+                    </article>
+                  ))}
+                </div>
+                <ActivityPanel groups={groups} />
+              </>
+            ) : taskView === 'list' ? (
+              <ListTaskView
+                rows={taskRows}
+                selectedTaskId={selectedTask?.id ?? null}
+                onSelectTask={selectTask}
+              />
+            ) : taskView === 'board' ? (
+              <BoardTaskView
+                rows={taskRows}
+                selectedTaskId={selectedTask?.id ?? null}
+                onSelectTask={selectTask}
+              />
             ) : (
-              <ActivityPanel groups={groups} />
+              <TimelineTaskView
+                rows={taskRows}
+                selectedTaskId={selectedTask?.id ?? null}
+                onSelectTask={selectTask}
+              />
             )}
             <p className="sb-readonly-note" data-testid="readonly-note">
               Fixture conversation only · no model call · the shell renders events and never
@@ -767,6 +813,8 @@ export function Shell({ fixture }: ShellProps) {
               <h2>Inspector</h2>
               <span className="sb-muted-note">Read-only</span>
             </div>
+
+            <TaskDetailSection row={selectedRow} resync={activityStream.failures.length > 0} />
 
             <section className="sb-inspector-section" aria-label="Pending approval">
               <h3>Pending approval</h3>

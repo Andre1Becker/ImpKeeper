@@ -189,7 +189,7 @@
   }
 
   function countNoAuthorityButtons() {
-    var pattern = /^(approve|deny|pause|stop|cancel|steer)/i;
+    var pattern = /^(approve|deny|pause|stop|cancel|steer|retry|reorder|reassign)/i;
     return allBySelector('button').filter(function (button) {
       var label = (button.getAttribute('aria-label') || textOf(button) || '').trim();
       return pattern.test(label);
@@ -443,7 +443,9 @@
           textOf(dependencies).indexOf('task-goal-build') >= 0 &&
           textOf(dependencies).indexOf('task-goal-verify') >= 0 &&
           textOf(dependencies).indexOf('Blocked') >= 0 &&
-          allBySelector('.sb-dep-state[data-satisfied="false"]').length === 1,
+          allBySelector('[data-testid="dependencies"] .sb-dep-state[data-satisfied="false"]')
+            .length === 1 &&
+          allBySelector('[data-testid="dependencies"] .sb-dep-state').length === 1,
       );
       byTestId('task-task-goal-verify').click();
       await nextFrame();
@@ -458,6 +460,68 @@
         'goal.builderCompletedDependentStillBlocked',
         !!document.querySelector('.sb-conv-head .sb-pill[data-status="completed"]') &&
           textOf(byTestId('dependencies')).indexOf('Blocked') >= 0,
+      );
+
+      // --- Shared task views over the same fixture task graph ---
+      check(
+        'views.switcherPresent',
+        !!byTestId('view-conversation') &&
+          !!byTestId('view-list') &&
+          !!byTestId('view-board') &&
+          !!byTestId('view-timeline'),
+      );
+      byTestId('view-list').click();
+      await nextFrame();
+      check(
+        'views.list',
+        !!byTestId('task-view-list') &&
+          textOf(byTestId('task-view-list')).indexOf('Independent verification') >= 0 &&
+          textOf(byTestId('task-view-list')).indexOf('Prepare patch snapshot') >= 0 &&
+          byTestId('view-list').getAttribute('aria-pressed') === 'true',
+      );
+      byTestId('view-board').click();
+      await nextFrame();
+      check(
+        'views.board',
+        !!byTestId('task-view-board') &&
+          textOf(byTestId('board-col-finished')).indexOf('Prepare patch snapshot') >= 0 &&
+          textOf(byTestId('board-col-blocked')).indexOf('Independent verification') >= 0 &&
+          !!byTestId('board-col-unknown'),
+      );
+      byTestId('board-task-task-goal-verify').click();
+      await nextFrame();
+      check(
+        'views.selectionShared',
+        textOf(byTestId('task-detail')).indexOf('Independent verification') >= 0 &&
+          textOf(byTestId('task-dependencies')).indexOf('task-goal-build') >= 0 &&
+          byTestId('task-task-goal-verify').getAttribute('aria-current') === 'true',
+      );
+      byTestId('view-timeline').click();
+      await nextFrame();
+      check(
+        'views.timeline',
+        !!byTestId('task-view-timeline') &&
+          textOf(byTestId('task-view-timeline')).indexOf('Latest recorded activity') >= 0 &&
+          textOf(byTestId('timeline-task-task-goal-verify')).length > 0 &&
+          byTestId('view-timeline').getAttribute('aria-pressed') === 'true',
+      );
+      check('views.noAuthorityButtons', countNoAuthorityButtons() === 0);
+      byTestId('layout-preset-focus').click();
+      await nextFrame();
+      check(
+        'views.preservedAcrossLayout',
+        byTestId('view-timeline').getAttribute('aria-pressed') === 'true' &&
+          !!byTestId('task-view-timeline') &&
+          textOf(byTestId('task-detail')).indexOf('Independent verification') >= 0,
+      );
+      byTestId('layout-preset-workbench').click();
+      await nextFrame();
+      byTestId('view-conversation').click();
+      await nextFrame();
+      check(
+        'views.backToConversation',
+        !!byTestId('thread') &&
+          byTestId('view-conversation').getAttribute('aria-pressed') === 'true',
       );
 
       // --- Layout presets over the coding scenario ---

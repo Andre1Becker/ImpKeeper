@@ -16,7 +16,9 @@
     "replays recorded events from signed cursors and fails closed visibly",
     "automated accessibility checks pass across every palette and appearance",
     "keyboard-only focus is visible and status is never colour alone",
-    "small viewports avoid horizontal overflow and reduced motion disables transitions"
+    "small viewports avoid horizontal overflow and reduced motion disables transitions",
+    "shared task views render the same tasks across list, board, timeline and inspector",
+    "shared task views pass automated accessibility in every palette and appearance"
   ],
   "quarantined": []
 }

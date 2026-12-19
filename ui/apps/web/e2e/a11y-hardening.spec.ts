@@ -134,6 +134,10 @@ test('keyboard-only walkthrough reaches every shell action with visible focus', 
   const byKey = new Set(stops.map((stop) => `${stop.testid}|${stop.role}|${stop.label}`));
   const requiredTestIds = [
     'layout-preset-workbench',
+    'view-conversation',
+    'view-list',
+    'view-board',
+    'view-timeline',
     'layout-preset-focus',
     'layout-preset-control-center',
     'family-relay',
@@ -221,6 +225,13 @@ test('keyboard-only walkthrough reaches every shell action with visible focus', 
   expect(await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))).toBe(
     'replay-probe-saved',
   );
+
+  await page.reload();
+  await expect(page.getByTestId('shell-root')).toBeVisible();
+  expect(await tabToTestId(page, 'view-board')).toBe(true);
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('view-board')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('task-view-board')).toBeVisible();
 });
 
 test('screen-reader announcements are grouped per change and never per event or token', async ({
@@ -322,6 +333,26 @@ test('200 percent zoom keeps the shell usable without horizontal overflow', asyn
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog', { name: 'Command palette' })).toBeHidden();
 
+  for (const view of ['list', 'board', 'timeline'] as const) {
+    await page.getByTestId(`view-${view}`).click();
+    await expect(page.getByTestId(`task-view-${view}`)).toBeVisible();
+    const viewMetrics = await page.evaluate(() => ({
+      horizontalOverflow:
+        document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      verticalOverflow:
+        document.documentElement.scrollHeight - document.documentElement.clientHeight,
+    }));
+    expect(viewMetrics.horizontalOverflow, `${view} view horizontal overflow`).toBeLessThanOrEqual(
+      1,
+    );
+    expect(viewMetrics.verticalOverflow, `${view} view vertical overflow`).toBeLessThanOrEqual(1);
+    const viewAxe = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(viewAxe.violations, `${view} view axe`).toEqual([]);
+  }
+  await page.getByTestId('view-conversation').click();
+
   const axe = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze();
@@ -373,6 +404,12 @@ const BOUNDARY_CONTRAST_SELECTORS = [
 ];
 
 const DEPENDENCY_CONTRAST_SELECTORS = ['.sb-dep-state'];
+
+const VIEW_CONTRAST_SELECTORS = {
+  list: ['.sb-view-row .sb-task-title', '.sb-task-detail-title'],
+  board: ['.sb-board-col h3', '.sb-task-detail-title'],
+  timeline: ['.sb-timeline-span', '.sb-timeline-latest', '.sb-task-detail-title'],
+} as const;
 
 async function auditRenderedContrast(
   page: import('playwright/test').Page,
@@ -594,6 +631,7 @@ test('computed text and control-boundary contrast passes in both appearances acr
   for (const family of ['relay', 'ion', 'pulsar', 'phosphor'] as const) {
     for (const appearance of ['dark', 'light'] as const) {
       const theme = `${family}/${appearance}`;
+      await page.getByTestId('view-conversation').click();
       await page.getByTestId('scenario-coding').click();
       await page.getByTestId('replay-probe-tampered').click();
       await expect(page.getByTestId('resync-banner')).toBeVisible();
@@ -622,6 +660,23 @@ test('computed text and control-boundary contrast passes in both appearances acr
         dependencies.sampled['.sb-dep-state'] ?? 0,
         `${theme} sampled dependency states`,
       ).toBeGreaterThan(0);
+      for (const view of ['list', 'board', 'timeline'] as const) {
+        await page.getByTestId(`view-${view}`).click();
+        const selectors = [...VIEW_CONTRAST_SELECTORS[view]];
+        await settle(page);
+        const viewAudit = await auditRenderedContrast(page, `${theme} ${view} view`, {
+          text: selectors,
+          boundary: [],
+        });
+        failures.push(...viewAudit.failures);
+        for (const selector of selectors) {
+          expect(
+            viewAudit.sampled[selector] ?? 0,
+            `${theme} ${view} sampled ${selector}`,
+          ).toBeGreaterThan(0);
+        }
+      }
+      await page.getByTestId('view-conversation').click();
     }
   }
   expect(failures).toEqual([]);
@@ -657,4 +712,28 @@ test('status is never conveyed by colour alone in every scenario', async ({ page
       await expect(approvalHead).toContainText('Pending approval');
     }
   }
+  await page.getByTestId('scenario-goal').click();
+  for (const view of ['list', 'board', 'timeline'] as const) {
+    await page.getByTestId(`view-${view}`).click();
+    const viewContainer = page.getByTestId(`task-view-${view}`);
+    const viewPills = viewContainer.locator('.sb-pill');
+    const viewPillCount = await viewPills.count();
+    expect(viewPillCount, `${view} view status pills`).toBeGreaterThan(0);
+    for (let index = 0; index < viewPillCount; index += 1) {
+      const pill = viewPills.nth(index);
+      await expect(pill.locator('.ph')).toHaveCount(1);
+      await expect(pill.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
+      await expect(pill.locator('.sb-pill-label')).not.toBeEmpty();
+    }
+  }
+  const detailStates = page.getByTestId('task-detail').locator('.sb-dep-state');
+  const detailStateCount = await detailStates.count();
+  expect(detailStateCount, 'task detail dependency states').toBeGreaterThan(0);
+  for (let index = 0; index < detailStateCount; index += 1) {
+    const state = detailStates.nth(index);
+    await expect(state.locator('.ph')).toHaveCount(1);
+    await expect(state.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
+    await expect(state).toContainText(/Satisfied|Blocked/);
+  }
+  await page.getByTestId('view-conversation').click();
 });

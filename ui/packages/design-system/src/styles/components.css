@@ -1032,9 +1032,111 @@ pre {
   font-weight: 600;
 }
 
+/* ---------- shared task views ---------- */
+.sb-view-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+.sb-view-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sb-view-list,
+.sb-board-cards,
+.sb-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sb-view-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: var(--panel);
+  color: var(--text);
+  text-align: left;
+  transition: background var(--dur-feedback) var(--ease);
+}
+.sb-view-row:hover {
+  background: var(--accent-soft);
+}
+.sb-view-row[aria-current='true'] {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.sb-view-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+.sb-board {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+.sb-board-col {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  background: var(--panel);
+  box-shadow: var(--inset);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sb-board-col h3 {
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  font-weight: 650;
+}
+.sb-timeline {
+  gap: 8px;
+}
+.sb-timeline-item {
+  gap: 6px;
+}
+.sb-timeline-span {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+.sb-timeline-latest {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.sb-task-detail-title {
+  font-size: 13px;
+}
+.sb-task-deps {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
 /* ---------- motion and reduced motion ---------- */
 .sb-scenario-btn,
 .sb-task-btn,
+.sb-view-row,
 .sb-icon-btn,
 .sb-seg button,
 .sb-pal-btn,

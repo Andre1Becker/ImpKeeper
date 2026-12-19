@@ -300,6 +300,11 @@ describe('fixture replay binding', () => {
     expect(card.getAttribute('data-resync-reason')).toBe('interface_resync_required');
     expect(screen.queryByRole('region', { name: 'Grouped activity' })).toBeNull();
     expect(screen.queryByText(/Activity \(/)).toBeNull();
+    expect(screen.getByTestId('task-detail-resync')).toBeTruthy();
+    expect(screen.queryByTestId('task-recorded-span')).toBeNull();
+    expect(screen.getByTestId('task-detail').textContent).not.toContain('Latest recorded activity');
+    expect(screen.getByTestId('task-detail').textContent).not.toContain('recorded events ·');
+    expect(screen.getByTestId('task-detail').textContent).toContain('Shorten cache lifetime');
     expect(container.textContent).not.toContain(hiddenReasoningMarker);
     fireEvent.click(screen.getByTestId('replay-probe-from-start'));
     expect(screen.getByTestId('replay-resync').getAttribute('data-resync-reason')).toBe(
@@ -336,5 +341,141 @@ describe('fixture replay binding', () => {
     expect(screen.getByTestId('replay-success').textContent).toContain(
       'Empty page; the supplied cursor was preserved.',
     );
+  });
+});
+
+describe('shared task views in jsdom', () => {
+  it('switches between conversation, list, board and timeline over the same fixture tasks', () => {
+    const { container } = render(<Shell fixture={fixture} />);
+    expect(screen.getByTestId('view-conversation').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('thread')).toBeTruthy();
+    expect(screen.queryByTestId('task-view-list')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('scenario-goal'));
+    fireEvent.click(screen.getByTestId('view-list'));
+    expect(screen.getByTestId('view-list').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('task-view-list').textContent).toContain('Tasks (2)');
+    expect(screen.getByTestId('list-task-task-goal-build')).toBeTruthy();
+    expect(screen.getByTestId('list-task-task-goal-verify').textContent).toContain('Blocked by');
+    expect(screen.getByTestId('list-task-task-goal-verify').textContent).toContain(
+      'Wait reason: Dependency',
+    );
+    expect(screen.queryByTestId('thread')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('view-board'));
+    expect(screen.getByTestId('task-view-board')).toBeTruthy();
+    expect(screen.getByTestId('board-col-unknown')).toBeTruthy();
+    expect(screen.getByTestId('board-col-finished').textContent).toContain(
+      'Prepare patch snapshot',
+    );
+    expect(screen.getByTestId('board-col-blocked').textContent).toContain(
+      'Independent verification',
+    );
+    expect(screen.getByTestId('board-col-blocked').textContent).toContain(
+      'Wait reason: Dependency',
+    );
+    expect(screen.getByTestId('board-col-blocked').textContent).toContain(
+      'Blocked by task-goal-build',
+    );
+
+    fireEvent.click(screen.getByTestId('view-timeline'));
+    const timeline = screen.getByTestId('task-view-timeline');
+    expect(timeline.textContent).toContain('seq 9–12');
+    expect(timeline.textContent).toContain('seq 13–14');
+    expect(timeline.textContent).toContain('Latest recorded activity');
+    expect(timeline.textContent).toContain('Wait reason: Dependency');
+
+    fireEvent.click(screen.getByTestId('timeline-task-task-goal-verify'));
+    expect(screen.getByTestId('task-detail').textContent).toContain('Independent verification');
+    expect(screen.getByTestId('task-dependencies').textContent).toContain('task-goal-build');
+    expect(screen.getByTestId('task-detail').textContent).toContain('Blocked');
+    expect(screen.getByTestId('task-task-goal-verify').getAttribute('aria-current')).toBe('true');
+    expect(container.textContent).not.toContain(hiddenReasoningMarker);
+
+    fireEvent.click(screen.getByTestId('view-conversation'));
+    expect(screen.getByTestId('thread')).toBeTruthy();
+  });
+
+  it('preserves view, scenario, selected task, approval and replay across presets and scenarios', () => {
+    render(<Shell fixture={fixture} />);
+    fireEvent.click(screen.getByTestId('scenario-coding'));
+    fireEvent.click(screen.getByTestId('view-list'));
+    fireEvent.click(screen.getByTestId('replay-probe-saved'));
+    const pendingBefore = screen.getByTestId('pending-approval').textContent;
+    const detailBefore = screen.getByTestId('task-detail').textContent;
+    fireEvent.click(screen.getByTestId('view-board'));
+    expect(screen.getByTestId('replay-success')).toBeTruthy();
+    expect(screen.getByTestId('pending-approval').textContent).toBe(pendingBefore);
+    expect(screen.getByTestId('task-detail').textContent).toBe(detailBefore);
+    fireEvent.click(screen.getByTestId('view-list'));
+
+    for (const preset of ['focus', 'control-center', 'workbench']) {
+      fireEvent.click(screen.getByTestId(`layout-preset-${preset}`));
+      expect(screen.getByTestId('view-list').getAttribute('aria-pressed')).toBe('true');
+      expect(screen.getByTestId('task-view-list')).toBeTruthy();
+      expect(screen.getByTestId('pending-approval').textContent).toBe(pendingBefore);
+      expect(screen.getByTestId('task-detail').textContent).toBe(detailBefore);
+      expect(screen.getByTestId('replay-success')).toBeTruthy();
+    }
+    const stored = JSON.parse(localStorage.getItem('synapbench.shell.layout.v1') ?? '{}');
+    expect(JSON.stringify(stored)).not.toContain('view');
+    expect(stored.taskView).toBeUndefined();
+
+    fireEvent.click(screen.getByTestId('scenario-question'));
+    expect(screen.getByTestId('view-list').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('list-task-task-cache-question').textContent).toContain(
+      'Read cache lifetime',
+    );
+    fireEvent.click(screen.getByTestId('layout-preset-workbench'));
+    fireEvent.click(screen.getByText('Reset scenario'));
+    expect(screen.getByTestId('view-conversation').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('thread')).toBeTruthy();
+  });
+
+  it('filters every task view with the shared search query and renders an explicit empty state', () => {
+    render(<Shell fixture={fixture} />);
+    fireEvent.click(screen.getByTestId('scenario-goal'));
+    fireEvent.click(screen.getByTestId('view-list'));
+    fireEvent.change(screen.getByTestId('search-input'), { target: { value: 'verification' } });
+    expect(screen.getByTestId('task-view-list').textContent).toContain('Tasks (1)');
+    expect(screen.getByTestId('list-task-task-goal-verify')).toBeTruthy();
+    expect(screen.queryByTestId('list-task-task-goal-build')).toBeNull();
+    fireEvent.click(screen.getByTestId('view-board'));
+    expect(screen.getByTestId('board-col-blocked').textContent).toContain(
+      'Independent verification',
+    );
+    expect(screen.getByTestId('board-col-finished').textContent).toContain('No tasks.');
+    fireEvent.click(screen.getByTestId('view-timeline'));
+    expect(screen.getByTestId('timeline-task-task-goal-verify')).toBeTruthy();
+    expect(screen.queryByTestId('timeline-task-task-goal-build')).toBeNull();
+    fireEvent.change(screen.getByTestId('search-input'), { target: { value: 'no-such-task' } });
+    expect(screen.getByTestId('task-view-timeline').textContent).toContain('No matching tasks.');
+    fireEvent.click(screen.getByTestId('view-board'));
+    expect(screen.getByTestId('task-view-board').textContent).toContain('No matching tasks.');
+    expect(screen.queryByTestId('board-col-finished')).toBeNull();
+    fireEvent.click(screen.getByTestId('view-list'));
+    expect(screen.getByTestId('task-view-list').textContent).toContain('No matching tasks.');
+  });
+
+  it('shows unknown statuses in the explicit unknown board column and stays read-only', () => {
+    const unknownFixture = structuredClone(fixture);
+    unknownFixture.scenarios[1]!.tasks[0]!.status = 'invented';
+    const parsed = validateShellFixture(unknownFixture);
+    expect(parsed.ok).toBe(true);
+    const { container } = render(<Shell fixture={parsed.ok ? parsed.value : fixture} />);
+    fireEvent.click(screen.getByTestId('scenario-coding'));
+    fireEvent.click(screen.getByTestId('view-board'));
+    const unknownColumn = screen.getByTestId('board-col-unknown');
+    expect(unknownColumn.textContent).toContain('Shorten cache lifetime');
+    expect(unknownColumn.textContent).toContain('Unknown status');
+    for (const view of ['list', 'board', 'timeline'] as const) {
+      fireEvent.click(screen.getByTestId(`view-${view}`));
+      expect(
+        screen.queryAllByRole('button', {
+          name: /^(approve|deny|pause|stop|cancel|steer|retry|reorder|reassign)/i,
+        }),
+      ).toHaveLength(0);
+      expect(container.textContent).not.toContain(hiddenReasoningMarker);
+    }
   });
 });
