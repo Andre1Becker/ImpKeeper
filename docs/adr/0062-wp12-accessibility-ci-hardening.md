@@ -1,6 +1,6 @@
 # ADR 0062 — WP12 accessibility hardening, computed contrast audit and flake policy
 
-- Status: recorded 2026-12-19; local fixture/build and gate evidence recorded in the [WP12 brief](../packages/WP12-interface.md); remote CI and owner review pending
+- Status: recorded 2026-12-19; local fixture/build and gate evidence recorded in the [WP12 brief](../packages/WP12-interface.md); passing remote CI run [50456267648](https://github.com/Andre1Becker/SynapBench/actions/runs/50456267648) on `564a64e`; owner accepted 2026-12-19 under the standing owner approval
 - Decision scope: WP12 shell slice sub-slice 5 (scope item 6), interface contract version 4 (`UI_CONTRACT_VERSION = 4`); no SQLite schema, backend contract or event-type change
 - Related: [interface contracts](../contracts/interface-contracts.md), [WP12 brief](../packages/WP12-interface.md), [ADR 0012](0012-ui-resource-measurement.md), [ADR 0035](0035-wp12-shell-stack-and-editor-validation.md), [ADR 0059](0059-wp12-design-system-shell.md), [ADR 0060](0060-wp12-fixture-replay-binding.md), [ADR 0061](0061-wp12-desktop-web-parity.md)
 
