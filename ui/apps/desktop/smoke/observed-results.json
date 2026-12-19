@@ -1,0 +1,404 @@
+{
+  "schema": "synapbench.desktop-smoke.results.v1",
+  "evidence": "Local fixture/build measurements: release Tauri 2 / WebKitGTK wrapper over the fixture-backed shell, headless compositing-disabled WebKitGTK on the recorded machine, per run with fresh XDG data/cache/config/state dirs (other environment variables are inherited); not live provider, OS-input, assistive-technology or release-hardware-matrix evidence.",
+  "environment": {
+    "os": "linux",
+    "arch": "x64",
+    "cpuModel": "AMD Ryzen 7 5800X 8-Core Processor",
+    "cpuCount": 16,
+    "totalMemoryMiB": 64213,
+    "node": "v26.13.1",
+    "displayBackend": "wayland",
+    "engineUserAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15"
+  },
+  "artifacts": {
+    "binary": {
+      "label": "ui/apps/desktop/src-tauri/target/release/synapbench-desktop",
+      "bytes": 12414632,
+      "mib": 11.84
+    },
+    "webDist": {
+      "label": "ui/dist/web",
+      "bytes": 4632750,
+      "mib": 4.42
+    }
+  },
+  "runs": [
+    {
+      "run": 1,
+      "displayBackend": "wayland",
+      "host": "tauri",
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+      "viewport": {
+        "width": 1005,
+        "height": 542
+      },
+      "spawnToReadyMs": 679.4,
+      "boot": {
+        "shellRootMs": 134,
+        "readyMs": 338,
+        "readySignal": {
+          "shellRootMs": 134,
+          "readyMs": 338
+        },
+        "readySignalMatchesReport": true
+      },
+      "memory": {
+        "startupKiB": {
+          "processCount": 3,
+          "rssKiB": 668232,
+          "pssKiB": 391488,
+          "hwmKiB": 668232,
+          "rootRssKiB": 245776,
+          "rootPssKiB": 137258,
+          "rootHwmKiB": 245776
+        },
+        "atReportKiB": {
+          "processCount": 3,
+          "rssKiB": 817548,
+          "pssKiB": 535016,
+          "hwmKiB": 833308,
+          "rootRssKiB": 247572,
+          "rootPssKiB": 137966,
+          "rootHwmKiB": 247572
+        },
+        "afterIdleKiB": {
+          "processCount": 3,
+          "rssKiB": 812616,
+          "pssKiB": 530084,
+          "hwmKiB": 833288,
+          "rootRssKiB": 247556,
+          "rootPssKiB": 137950,
+          "rootHwmKiB": 247556
+        }
+      },
+      "timings": {
+        "scenarioSwitchMs": 11,
+        "scenarioSwitchGoalMs": 16,
+        "layoutSwitchMs": 31.666666666666668,
+        "paletteOpenMs": 32,
+        "replayProbeMs": 31
+      },
+      "checks": {
+        "total": 58,
+        "failed": 0
+      },
+      "failedChecks": [],
+      "axeTotalViolations": 0,
+      "axeIncomplete": [
+        {
+          "label": "relay/dark",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        },
+        {
+          "label": "relay/light",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        },
+        {
+          "label": "ion/dark",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        },
+        {
+          "label": "ion/light",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        },
+        {
+          "label": "pulsar/dark",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        },
+        {
+          "label": "pulsar/light",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        },
+        {
+          "label": "phosphor/dark",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        },
+        {
+          "label": "phosphor/light",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        }
+      ],
+      "privacy": {
+        "externalRequests": [],
+        "hiddenReasoningAbsentFromText": true,
+        "hiddenReasoningAbsentFromDom": true
+      },
+      "errors": {
+        "pageErrors": [],
+        "consoleErrors": [],
+        "fatal": null
+      },
+      "exit": {
+        "code": null,
+        "signal": "SIGTERM"
+      },
+      "ok": true
+    },
+    {
+      "run": 2,
+      "displayBackend": "wayland",
+      "host": "tauri",
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+      "viewport": {
+        "width": 1005,
+        "height": 542
+      },
+      "spawnToReadyMs": 678.3,
+      "boot": {
+        "shellRootMs": 131,
+        "readyMs": 336,
+        "readySignal": {
+          "shellRootMs": 131,
+          "readyMs": 336
+        },
+        "readySignalMatchesReport": true
+      },
+      "memory": {
+        "startupKiB": {
+          "processCount": 3,
+          "rssKiB": 670416,
+          "pssKiB": 391958,
+          "hwmKiB": 670416,
+          "rootRssKiB": 246180,
+          "rootPssKiB": 137436,
+          "rootHwmKiB": 246180
+        },
+        "atReportKiB": {
+          "processCount": 3,
+          "rssKiB": 816968,
+          "pssKiB": 533888,
+          "hwmKiB": 832496,
+          "rootRssKiB": 247976,
+          "rootPssKiB": 138144,
+          "rootHwmKiB": 247976
+        },
+        "afterIdleKiB": {
+          "processCount": 3,
+          "rssKiB": 811972,
+          "pssKiB": 528840,
+          "hwmKiB": 832476,
+          "rootRssKiB": 247960,
+          "rootPssKiB": 138112,
+          "rootHwmKiB": 247960
+        }
+      },
+      "timings": {
+        "scenarioSwitchMs": 12,
+        "scenarioSwitchGoalMs": 15,
+        "layoutSwitchMs": 32,
+        "paletteOpenMs": 33,
+        "replayProbeMs": 32
+      },
+      "checks": {
+        "total": 58,
+        "failed": 0
+      },
+      "failedChecks": [],
+      "axeTotalViolations": 0,
+      "axeIncomplete": [
+        {
+          "label": "relay/dark",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        },
+        {
+          "label": "relay/light",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        },
+        {
+          "label": "ion/dark",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        },
+        {
+          "label": "ion/light",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        },
+        {
+          "label": "pulsar/dark",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        },
+        {
+          "label": "pulsar/light",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        },
+        {
+          "label": "phosphor/dark",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        },
+        {
+          "label": "phosphor/light",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        }
+      ],
+      "privacy": {
+        "externalRequests": [],
+        "hiddenReasoningAbsentFromText": true,
+        "hiddenReasoningAbsentFromDom": true
+      },
+      "errors": {
+        "pageErrors": [],
+        "consoleErrors": [],
+        "fatal": null
+      },
+      "exit": {
+        "code": null,
+        "signal": "SIGTERM"
+      },
+      "ok": true
+    },
+    {
+      "run": 3,
+      "displayBackend": "wayland",
+      "host": "tauri",
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+      "viewport": {
+        "width": 1005,
+        "height": 542
+      },
+      "spawnToReadyMs": 677,
+      "boot": {
+        "shellRootMs": 130,
+        "readyMs": 335,
+        "readySignal": {
+          "shellRootMs": 130,
+          "readyMs": 335
+        },
+        "readySignalMatchesReport": true
+      },
+      "memory": {
+        "startupKiB": {
+          "processCount": 3,
+          "rssKiB": 667432,
+          "pssKiB": 388834,
+          "hwmKiB": 667432,
+          "rootRssKiB": 245912,
+          "rootPssKiB": 137251,
+          "rootHwmKiB": 245912
+        },
+        "atReportKiB": {
+          "processCount": 3,
+          "rssKiB": 818764,
+          "pssKiB": 535737,
+          "hwmKiB": 833992,
+          "rootRssKiB": 247708,
+          "rootPssKiB": 137959,
+          "rootHwmKiB": 247708
+        },
+        "afterIdleKiB": {
+          "processCount": 3,
+          "rssKiB": 813160,
+          "pssKiB": 530134,
+          "hwmKiB": 833972,
+          "rootRssKiB": 247692,
+          "rootPssKiB": 137943,
+          "rootHwmKiB": 247692
+        }
+      },
+      "timings": {
+        "scenarioSwitchMs": 11,
+        "scenarioSwitchGoalMs": 15,
+        "layoutSwitchMs": 32.333333333333336,
+        "paletteOpenMs": 32,
+        "replayProbeMs": 31
+      },
+      "checks": {
+        "total": 58,
+        "failed": 0
+      },
+      "failedChecks": [],
+      "axeTotalViolations": 0,
+      "axeIncomplete": [
+        {
+          "label": "relay/dark",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        },
+        {
+          "label": "relay/light",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        },
+        {
+          "label": "ion/dark",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        },
+        {
+          "label": "ion/light",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        },
+        {
+          "label": "pulsar/dark",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        },
+        {
+          "label": "pulsar/light",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        },
+        {
+          "label": "phosphor/dark",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        },
+        {
+          "label": "phosphor/light",
+          "incomplete": 1,
+          "rules": ["aria-prohibited-attr"]
+        }
+      ],
+      "privacy": {
+        "externalRequests": [],
+        "hiddenReasoningAbsentFromText": true,
+        "hiddenReasoningAbsentFromDom": true
+      },
+      "errors": {
+        "pageErrors": [],
+        "consoleErrors": [],
+        "fatal": null
+      },
+      "exit": {
+        "code": null,
+        "signal": "SIGTERM"
+      },
+      "ok": true
+    }
+  ],
+  "medians": {
+    "spawnToReadyMs": 678.3,
+    "inPageReadyMs": 336,
+    "startupTotalRssKiB": 668232,
+    "startupRootRssKiB": 245912,
+    "idleTotalRssKiB": 812616,
+    "idleTotalPssKiB": 530084,
+    "idleRootRssKiB": 247692,
+    "idleRootPssKiB": 137950,
+    "idleMedianSummedPerProcessHwmKiB": 833288,
+    "idleMaxRecordedSummedPerProcessHwmKiB": 833972,
+    "idleProcessCount": 3,
+    "scenarioSwitchMs": 11,
+    "scenarioSwitchGoalMs": 15,
+    "layoutSwitchMs": 32,
+    "paletteOpenMs": 32,
+    "replayProbeMs": 31
+  },
+  "ok": true
+}

@@ -496,6 +496,7 @@ export function Shell({ fixture }: ShellProps) {
                 className="sb-pal-btn"
                 data-testid={`family-${family}`}
                 aria-pressed={layout.family === family}
+                aria-label={`Use ${FAMILY_LABELS[family]} palette`}
                 onClick={() => updateLayout({ ...layout, family })}
               >
                 <span className={`sb-swatch sb-swatch-${family}`} aria-hidden="true" />

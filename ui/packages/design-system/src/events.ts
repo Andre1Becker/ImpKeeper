@@ -7,7 +7,7 @@
  * fails the contract test.
  */
 
-export const UI_CONTRACT_VERSION = 2;
+export const UI_CONTRACT_VERSION = 3;
 export const EVENT_SCHEMA_VERSION = 1;
 export const API_SCHEMA_VERSION = 1;
 export const CURSOR_VERSION = 1;

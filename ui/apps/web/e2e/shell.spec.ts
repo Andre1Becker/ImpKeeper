@@ -491,6 +491,24 @@ test('small viewports avoid horizontal overflow and reduced motion disables tran
   );
   expect(overflow).toBeLessThanOrEqual(1);
 
+  // Below 1100px the responsive CSS hides the palette button labels; each
+  // family button must keep an accessible name through aria-label (found by
+  // the WebKitGTK desktop smoke test at its narrow default viewport).
+  for (const [family, label] of [
+    ['relay', 'Use Relay palette'],
+    ['ion', 'Use Ion palette'],
+    ['pulsar', 'Use Pulsar palette'],
+    ['phosphor', 'Use Phosphor palette'],
+  ] as const) {
+    await expect(page.getByTestId(`family-${family}`)).toHaveAttribute('aria-label', label);
+    await expect(page.getByRole('button', { name: label })).toBeVisible();
+  }
+  await page.getByTestId('scenario-coding').click();
+  const narrowAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(narrowAxe.violations).toEqual([]);
+
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.reload();
   await expect(page.getByTestId('shell-root')).toHaveAttribute('data-reduce-motion', 'true');

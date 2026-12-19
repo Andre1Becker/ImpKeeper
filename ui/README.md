@@ -1,6 +1,6 @@
 # SynapBench UI workspace
 
-Fixture-backed WP12 shell workspace: shared design system (`@synapbench/design-system`) and the read-only browser shell (`@synapbench/web`). All data is labelled `Local simulation`; the shell makes no provider, model, embedding or network calls and never writes task state, approvals or authority. The typed read-only fixture replay client verifies WP01-compatible HMAC-SHA256 signed cursors and renders explicit resync states for invalid, cross-project, cross-task, future or retention-gap cursors.
+Fixture-backed WP12 shell workspace: shared design system (`@synapbench/design-system`), the read-only browser shell (`@synapbench/web`) and the Tauri 2 / WebKitGTK desktop wrapper (`ui/apps/desktop/src-tauri`) that embeds the same built web bundle. All data is labelled `Local simulation`; the shell makes no provider, model, embedding or network calls and never writes task state, approvals or authority. The typed read-only fixture replay client verifies WP01-compatible HMAC-SHA256 signed cursors and renders explicit resync states for invalid, cross-project, cross-task, future or retention-gap cursors.
 
 ## Commands
 
@@ -13,7 +13,9 @@ Run from `ui/`:
 - `npm test` — Vitest contract/unit/component tests (tokens/CSS parity, contrast, WP01 event and cursor binding, fixture replay/resync, layout/shortcuts, fixtures, shell in jsdom).
 - `npm run build` — typecheck and Vite production build to `ui/dist/web`.
 - `npm run preview` — preview the built shell on `127.0.0.1:4173`.
-- `npm run test:e2e` — build and run Playwright Chromium checks plus automated axe over all eight palette/appearance themes. Install Chromium once with `npx playwright install chromium`.
+- `npm run test:e2e` — build and run Playwright Chromium checks plus automated axe over all eight palette/appearance themes; includes `e2e/desktop-parity.spec.ts`, which injects the shared desktop driver (`apps/desktop/smoke/driver.js`) into Chromium. Install Chromium once with `npx playwright install chromium`.
+- `npm run desktop:build` — build the web bundle, then `cargo build --release --locked` the Tauri 2 desktop wrapper (own Cargo workspace at `apps/desktop/src-tauri`, WebKitGTK 4.1 and GTK 3 development packages required).
+- `npm run desktop:smoke` — launch the release desktop wrapper with the shared parity smoke driver injected (3 runs by default), assert its boot marker and JSON report, sample process-tree memory and write `apps/desktop/smoke/observed-results.json`. On a headless machine without a Wayland session wrap it with `xvfb-run -a`.
 
 ## Layout
 
@@ -23,6 +25,8 @@ Run from `ui/`:
 - `packages/design-system/src/layout.ts`, `shortcuts.ts`, `motion.ts` — layout presets/panels/persistence, configurable shortcuts and motion catalogues.
 - `packages/design-system/src/components/` — `StatusPill`, `ActivityPanel`, `Resizer`, `CommandPalette` and `Shell`.
 - `apps/web` — browser entry, fixture scenarios and Playwright tests.
+- `apps/desktop/src-tauri` — Tauri 2 release wrapper over `ui/dist/web` (minimal Rust `main.rs`, `tauri.conf.json`, committed `Cargo.lock`, local fixture smoke hook); no plugins, no network capability, no bundle/installer.
+- `apps/desktop/smoke` — shared parity smoke driver (`driver.js`), Node smoke harness (`run-smoke.mjs`) and the recorded release measurements (`observed-results.json`).
 - `licenses/` — bundled font/icon licence texts; see `THIRD_PARTY_NOTICES.md`.
 
-Contract and decision record: [`docs/contracts/interface-contracts.md`](../docs/contracts/interface-contracts.md) and [`docs/adr/0059-wp12-design-system-shell.md`](../docs/adr/0059-wp12-design-system-shell.md), with the signed replay fixture binding in [`docs/adr/0060-wp12-fixture-replay-binding.md`](../docs/adr/0060-wp12-fixture-replay-binding.md).
+Contract and decision records: [`docs/contracts/interface-contracts.md`](../docs/contracts/interface-contracts.md), [`docs/adr/0059-wp12-design-system-shell.md`](../docs/adr/0059-wp12-design-system-shell.md), the signed replay fixture binding in [`docs/adr/0060-wp12-fixture-replay-binding.md`](../docs/adr/0060-wp12-fixture-replay-binding.md) and the desktop wrapper, shared smoke parity and release measurements in [`docs/adr/0061-wp12-desktop-web-parity.md`](../docs/adr/0061-wp12-desktop-web-parity.md).

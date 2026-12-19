@@ -99,6 +99,20 @@ describe('shell structure in jsdom', () => {
     expect(container.textContent).not.toContain(hiddenReasoningMarker);
   });
 
+  it('keeps accessible names on the palette family buttons when the responsive CSS hides their labels', () => {
+    render(<Shell fixture={fixture} />);
+    for (const [family, label] of [
+      ['relay', 'Use Relay palette'],
+      ['ion', 'Use Ion palette'],
+      ['pulsar', 'Use Pulsar palette'],
+      ['phosphor', 'Use Phosphor palette'],
+    ] as const) {
+      const button = screen.getByTestId(`family-${family}`);
+      expect(button.getAttribute('aria-label')).toBe(label);
+      expect(screen.getByRole('button', { name: label })).toBe(button);
+    }
+  });
+
   it('applies palette, appearance and only the interactive custom accent', () => {
     render(<Shell fixture={fixture} />);
     const root = screen.getByTestId('shell-root');

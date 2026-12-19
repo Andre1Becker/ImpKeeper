@@ -1,0 +1,753 @@
+/*
+ * SynapBench desktop/web parity smoke driver (schema synapbench.desktop-smoke.v1).
+ *
+ * The same driver runs inside the Tauri 2 / WebKitGTK desktop wrapper (injected
+ * as a webview initialization script and answering through the local
+ * `desktop_smoke_report` command) and inside headless Chromium (injected with
+ * Playwright `addInitScript` and answering through `window.__synapbenchSmokeTransport`).
+ *
+ * It exercises the built, read-only fixture shell only: no live provider, no
+ * network, no writes to task state, approvals or configuration. Results are
+ * labelled local fixture/build evidence.
+ */
+(function () {
+  'use strict';
+
+  var HIDDEN_MARKER = 'hidden-reasoning-marker-must-not-render';
+  var AXE_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
+  var FAMILIES = ['relay', 'ion', 'pulsar', 'phosphor'];
+  var APPEARANCES = ['dark', 'light'];
+  var EXPECTED_CSP =
+    "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:";
+
+  var state = {
+    errors: [],
+    consoleErrors: [],
+    requests: [],
+  };
+
+  try {
+    window.localStorage.clear();
+  } catch (error) {
+    state.errors.push('localStorage.clear: ' + String(error));
+  }
+
+  window.addEventListener('error', function (event) {
+    state.errors.push(String((event && event.message) || (event && event.error) || 'error'));
+  });
+  window.addEventListener('unhandledrejection', function (event) {
+    state.errors.push('unhandledrejection: ' + String(event && event.reason));
+  });
+
+  var originalConsoleError = console.error;
+  console.error = function () {
+    state.consoleErrors.push(
+      Array.prototype.map
+        .call(arguments, function (value) {
+          return String(value);
+        })
+        .join(' '),
+    );
+    return originalConsoleError.apply(console, arguments);
+  };
+  if (typeof window.fetch === 'function') {
+    var originalFetch = window.fetch;
+    window.fetch = function (input) {
+      state.requests.push('fetch:' + resolveUrl((input && input.url) || input));
+      return originalFetch.apply(this, arguments);
+    };
+  }
+  if (typeof window.XMLHttpRequest === 'function') {
+    var originalOpen = window.XMLHttpRequest.prototype.open;
+    window.XMLHttpRequest.prototype.open = function (method, url) {
+      state.requests.push('xhr:' + resolveUrl(url));
+      return originalOpen.apply(this, arguments);
+    };
+  }
+  if (typeof navigator.sendBeacon === 'function') {
+    var originalBeacon = navigator.sendBeacon.bind(navigator);
+    navigator.sendBeacon = function (url) {
+      state.requests.push('beacon:' + resolveUrl(url));
+      return originalBeacon.apply(null, arguments);
+    };
+  }
+  if (typeof window.EventSource === 'function') {
+    var OriginalEventSource = window.EventSource;
+    window.EventSource = function (url) {
+      state.requests.push('eventsource:' + resolveUrl(url));
+      return new OriginalEventSource(url, arguments[1]);
+    };
+    window.EventSource.prototype = OriginalEventSource.prototype;
+  }
+  if (typeof window.WebSocket === 'function') {
+    var OriginalWebSocket = window.WebSocket;
+    window.WebSocket = function (url) {
+      state.requests.push('websocket:' + resolveUrl(url));
+      return new OriginalWebSocket(url, arguments[1]);
+    };
+    window.WebSocket.prototype = OriginalWebSocket.prototype;
+  }
+
+  function sleep(ms) {
+    return new Promise(function (resolve) {
+      setTimeout(resolve, ms);
+    });
+  }
+
+  function nextFrame() {
+    return new Promise(function (resolve) {
+      requestAnimationFrame(function () {
+        resolve();
+      });
+    });
+  }
+
+  function byTestId(id) {
+    return document.querySelector('[data-testid="' + id + '"]');
+  }
+
+  /** Rendered-text independent of CSS text-transform differences between engines. */
+  function contentOf(element) {
+    if (!element) {
+      return '';
+    }
+    return String(element.textContent || '');
+  }
+
+  function resolveUrl(url) {
+    try {
+      return new URL(String(url), window.location.href).href;
+    } catch {
+      return String(url);
+    }
+  }
+
+  /**
+   * Local-only URL allowlist: the embedded page origin (Tauri custom protocol
+   * or the loopback preview server), local Tauri IPC and inline data/blob URLs.
+   */
+  function isLocalUrl(url) {
+    var value = String(url || '');
+    if (value.indexOf('ipc://localhost/') === 0) {
+      return true;
+    }
+    if (value.indexOf('data:') === 0 || value.indexOf('blob:') === 0) {
+      return true;
+    }
+    var origin = window.location && window.location.origin;
+    return !!origin && (value === origin || value.indexOf(origin + '/') === 0);
+  }
+
+  function allBySelector(selector) {
+    return Array.prototype.slice.call(document.querySelectorAll(selector));
+  }
+
+  function textOf(element) {
+    if (!element) {
+      return '';
+    }
+    return String(element.innerText || element.textContent || '');
+  }
+
+  function isVisible(element) {
+    if (!element || element.hidden) {
+      return false;
+    }
+    var rects = element.getClientRects();
+    return rects.length > 0 && rects[0].width > 0 && rects[0].height > 0;
+  }
+
+  async function waitFor(predicate, timeoutMs, label) {
+    var deadline = Date.now() + (timeoutMs || 5000);
+    while (Date.now() < deadline) {
+      var value = predicate();
+      if (value) {
+        return value;
+      }
+      await sleep(20);
+    }
+    throw new Error('wait_timeout: ' + (label || 'condition'));
+  }
+
+  function fireKey(target, key, init) {
+    var event = new KeyboardEvent(
+      'keydown',
+      Object.assign({ key: key, bubbles: true, cancelable: true }, init || {}),
+    );
+    target.dispatchEvent(event);
+    return event;
+  }
+
+  var checks = [];
+  function check(id, ok, detail) {
+    checks.push(
+      ok
+        ? { id: id, ok: true }
+        : { id: id, ok: false, detail: detail === undefined ? 'failed' : String(detail) },
+    );
+    return !!ok;
+  }
+
+  function countNoAuthorityButtons() {
+    var pattern = /^(approve|deny|pause|stop|cancel|steer)/i;
+    return allBySelector('button').filter(function (button) {
+      var label = (button.getAttribute('aria-label') || textOf(button) || '').trim();
+      return pattern.test(label);
+    }).length;
+  }
+
+  async function measure(fn) {
+    var start = performance.now();
+    fn();
+    await nextFrame();
+    await nextFrame();
+    return Math.round((performance.now() - start) * 10) / 10;
+  }
+
+  async function signalReady(payload) {
+    if (typeof window.__synapbenchSmokeReady === 'function') {
+      window.__synapbenchSmokeReady(payload);
+      return;
+    }
+    if (window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === 'function') {
+      try {
+        await window.__TAURI_INTERNALS__.invoke('desktop_smoke_ready', {
+          ready: JSON.stringify(payload),
+        });
+      } catch (error) {
+        state.errors.push('desktop_smoke_ready: ' + String(error));
+      }
+    }
+  }
+
+  async function runAxe(label) {
+    if (!window.axe || typeof window.axe.run !== 'function') {
+      return {
+        label: label,
+        error: 'axe_missing',
+        violations: [],
+        incomplete: 0,
+        incompleteDetails: [],
+      };
+    }
+    var results = await window.axe.run(document, {
+      runOnly: { type: 'tag', values: AXE_TAGS },
+    });
+    return {
+      label: label,
+      violations: results.violations.map(function (violation) {
+        return {
+          id: violation.id,
+          impact: violation.impact || null,
+          targets: violation.nodes.slice(0, 4).map(function (node) {
+            return node.target;
+          }),
+          messages: violation.nodes.slice(0, 4).map(function (node) {
+            return String(node.failureSummary || '')
+              .replace(/\s+/g, ' ')
+              .slice(0, 300);
+          }),
+        };
+      }),
+      incomplete: results.incomplete.length,
+      incompleteDetails: results.incomplete.slice(0, 5).map(function (item) {
+        return {
+          id: item.id,
+          targets: item.nodes.slice(0, 3).map(function (node) {
+            return node.target;
+          }),
+        };
+      }),
+    };
+  }
+
+  function rectOf(element) {
+    if (!element) {
+      return null;
+    }
+    var rect = element.getBoundingClientRect();
+    return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+  }
+
+  async function run() {
+    var report = {
+      schema: 'synapbench.desktop-smoke.v1',
+      host: window.__SYNAPBENCH_SMOKE_HOST__ || (window.__TAURI_INTERNALS__ ? 'tauri' : 'browser'),
+      userAgent: navigator.userAgent,
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      boot: {},
+      checks: checks,
+      axe: { themes: [], resync: null, totalViolations: 0 },
+      privacy: {},
+      timings: {},
+      errors: state,
+      fatal: null,
+    };
+    var root = null;
+    var externalRequestCount = null;
+    try {
+      await waitFor(
+        function () {
+          return byTestId('shell-root');
+        },
+        20000,
+        'shell-root',
+      );
+      root = byTestId('shell-root');
+      report.boot.shellRootMs = Math.round(performance.now() * 10) / 10;
+      if (document.readyState !== 'complete') {
+        await waitFor(
+          function () {
+            return document.readyState === 'complete';
+          },
+          10000,
+          'document-ready',
+        );
+      }
+      if (document.fonts && document.fonts.ready) {
+        await Promise.race([
+          document.fonts.ready,
+          sleep(4000).then(function () {
+            return null;
+          }),
+        ]);
+      }
+      await nextFrame();
+      await nextFrame();
+      report.boot.readyMs = Math.round(performance.now() * 10) / 10;
+      await signalReady({
+        shellRootMs: report.boot.shellRootMs,
+        readyMs: report.boot.readyMs,
+      });
+
+      // --- Question scenario (initial state) ---
+      check(
+        'question.initialScenario',
+        byTestId('scenario-question') &&
+          byTestId('scenario-question').getAttribute('aria-current') === 'true',
+      );
+      check(
+        'question.simulationLabel',
+        textOf(byTestId('simulation-tag')).indexOf('Local simulation') >= 0,
+      );
+      check(
+        'question.readonlyNote',
+        textOf(byTestId('readonly-note')).indexOf('no model call') >= 0,
+      );
+      var cspMeta = document.querySelector('meta[http-equiv="Content-Security-Policy"]');
+      check(
+        'question.cspMeta',
+        !!cspMeta && (cspMeta.getAttribute('content') || '').trim() === EXPECTED_CSP,
+        cspMeta ? cspMeta.getAttribute('content') : 'missing',
+      );
+      check('question.noAuthorityButtons', countNoAuthorityButtons() === 0);
+      var questionThread = byTestId('thread');
+      check(
+        'question.thread',
+        contentOf(questionThread).indexOf('Fixture answer') >= 0 &&
+          contentOf(questionThread).indexOf('60-second cache lifetime') >= 0,
+        JSON.stringify({
+          found: !!questionThread,
+          text: contentOf(questionThread).slice(0, 240),
+        }),
+      );
+      var groups = allBySelector('section[aria-label="Grouped activity"]');
+      check('question.groupedActivityRegion', groups.length === 1, 'regions=' + groups.length);
+      var announcement = byTestId('activity-announcement');
+      check(
+        'question.activityAnnouncement',
+        !!announcement &&
+          announcement.getAttribute('aria-live') === 'polite' &&
+          textOf(announcement).indexOf('Activity updated') >= 0,
+      );
+      check(
+        'question.activeProject',
+        textOf(byTestId('project-nav')).indexOf('Tidepool') >= 0 &&
+          textOf(byTestId('status-bar')).indexOf('Tidepool') >= 0,
+      );
+      var expectedPaletteLabels = {
+        relay: 'Use Relay palette',
+        ion: 'Use Ion palette',
+        pulsar: 'Use Pulsar palette',
+        phosphor: 'Use Phosphor palette',
+      };
+      var paletteLabelMismatches = FAMILIES.filter(function (family) {
+        var button = byTestId('family-' + family);
+        return !button || button.getAttribute('aria-label') !== expectedPaletteLabels[family];
+      });
+      check(
+        'question.paletteAccessibleNames',
+        paletteLabelMismatches.length === 0,
+        JSON.stringify(paletteLabelMismatches),
+      );
+
+      // --- Coding scenario ---
+      report.timings.scenarioSwitchMs = await measure(function () {
+        byTestId('scenario-coding').click();
+      });
+      check('coding.selected', byTestId('scenario-coding').getAttribute('aria-current') === 'true');
+      var pending = byTestId('pending-approval');
+      check(
+        'coding.pendingApproval',
+        !!pending &&
+          textOf(pending).indexOf('Pending approval') >= 0 &&
+          textOf(pending).indexOf('Reading a request never approves it.') >= 0 &&
+          textOf(pending).indexOf('approval-fixture-1') >= 0,
+      );
+      var changed = byTestId('changed-files');
+      check(
+        'coding.changedFiles',
+        !!changed &&
+          textOf(changed).indexOf('src/config.js') >= 0 &&
+          textOf(changed).indexOf('test/cache.js') >= 0,
+      );
+      check(
+        'coding.thread',
+        contentOf(byTestId('thread')).indexOf('Fixture answer') >= 0,
+        JSON.stringify({ text: contentOf(byTestId('thread')).slice(0, 240) }),
+      );
+      check(
+        'coding.waitingPill',
+        allBySelector('.sb-pill[data-status="waiting_for_approval"]').length > 0,
+      );
+      check('coding.noAuthorityButtons', countNoAuthorityButtons() === 0);
+      var pendingBefore = textOf(pending);
+      var openButton = byTestId('open-palette');
+      check('coding.paletteButtonVisible', isVisible(openButton));
+      openButton.click();
+      var dialog = await waitFor(
+        function () {
+          return document.querySelector('[role="dialog"][aria-label="Command palette"]');
+        },
+        2000,
+        'palette-dialog',
+      );
+      check('coding.paletteOpens', !!dialog && isVisible(dialog));
+      var closeEvent = fireKey(dialog.querySelector('input[role="combobox"]') || window, 'Escape');
+      check('coding.paletteEscapeCloses', closeEvent.defaultPrevented);
+      await nextFrame();
+      check(
+        'coding.paletteClosed',
+        !document.querySelector('[role="dialog"][aria-label="Command palette"]'),
+      );
+      check('coding.readingLeavesPending', textOf(byTestId('pending-approval')) === pendingBefore);
+
+      // --- Goal scenario ---
+      report.timings.scenarioSwitchGoalMs = await measure(function () {
+        byTestId('scenario-goal').click();
+      });
+      var dependencies = byTestId('dependencies');
+      check(
+        'goal.dependencyBlocked',
+        !!dependencies &&
+          textOf(dependencies).indexOf('task-goal-build') >= 0 &&
+          textOf(dependencies).indexOf('task-goal-verify') >= 0 &&
+          textOf(dependencies).indexOf('Blocked') >= 0 &&
+          allBySelector('.sb-dep-state[data-satisfied="false"]').length === 1,
+      );
+      byTestId('task-task-goal-verify').click();
+      await nextFrame();
+      check(
+        'goal.verifierBlocked',
+        textOf(byTestId('thread')).indexOf('blocked by the recorded dependency') >= 0 &&
+          !!document.querySelector('.sb-conv-head .sb-pill[data-status="blocked"]'),
+      );
+      byTestId('task-task-goal-build').click();
+      await nextFrame();
+      check(
+        'goal.builderCompletedDependentStillBlocked',
+        !!document.querySelector('.sb-conv-head .sb-pill[data-status="completed"]') &&
+          textOf(byTestId('dependencies')).indexOf('Blocked') >= 0,
+      );
+
+      // --- Layout presets over the coding scenario ---
+      byTestId('scenario-coding').click();
+      await nextFrame();
+      pendingBefore = textOf(byTestId('pending-approval'));
+      var layoutLatencies = [];
+      for (var presetIndex = 0; presetIndex < 3; presetIndex += 1) {
+        var preset = ['focus', 'control-center', 'workbench'][presetIndex];
+        layoutLatencies.push(
+          await measure(function () {
+            byTestId('layout-preset-' + preset).click();
+          }),
+        );
+        await nextFrame();
+        check(
+          'layout.' + preset + '.preserved',
+          root.getAttribute('data-layout') === preset &&
+            textOf(byTestId('pending-approval')) === pendingBefore &&
+            byTestId('scenario-coding').getAttribute('aria-current') === 'true',
+        );
+        var statusBar = rectOf(byTestId('status-bar'));
+        check(
+          'layout.' + preset + '.statusBarInViewport',
+          !!statusBar &&
+            statusBar.height > 0 &&
+            statusBar.y + statusBar.height <= window.innerHeight + 1,
+          JSON.stringify(statusBar),
+        );
+        var nav = rectOf(byTestId('project-nav'));
+        var conv = rectOf(byTestId('conversation'));
+        var insp = rectOf(byTestId('inspector'));
+        var ordered =
+          !!nav &&
+          !!conv &&
+          !!insp &&
+          (preset === 'workbench'
+            ? nav.x < conv.x && conv.x < insp.x
+            : preset === 'focus'
+              ? conv.y < nav.y && conv.y < insp.y
+              : insp.x < conv.x && conv.x < nav.x);
+        check('layout.' + preset + '.order', ordered);
+      }
+      report.timings.layoutSwitchMs =
+        layoutLatencies.reduce(function (a, b) {
+          return a + b;
+        }, 0) / layoutLatencies.length;
+
+      // --- Keyboard: Ctrl+K palette, Esc dismissal, Ctrl+B panel toggle ---
+      var keyboardStart = performance.now();
+      fireKey(window, 'k', { ctrlKey: true });
+      var paletteInput = await waitFor(
+        function () {
+          return document.getElementById('command-palette-input');
+        },
+        2000,
+        'palette-input',
+      );
+      await nextFrame();
+      report.timings.paletteOpenMs = Math.round((performance.now() - keyboardStart) * 10) / 10;
+      check(
+        'keyboard.ctrlKOpensPalette',
+        !!document.querySelector('[role="dialog"][aria-label="Command palette"]') &&
+          document.activeElement === paletteInput,
+      );
+      var tabEvent = fireKey(paletteInput, 'Tab');
+      var shiftTabEvent = fireKey(paletteInput, 'Tab', { shiftKey: true });
+      var paletteDialog = document.querySelector('[role="dialog"][aria-label="Command palette"]');
+      check(
+        'keyboard.paletteTabTrapped',
+        tabEvent.defaultPrevented &&
+          shiftTabEvent.defaultPrevented &&
+          !!paletteDialog &&
+          document.activeElement === paletteInput &&
+          paletteDialog.contains(document.activeElement),
+      );
+      var firstOptionSelected =
+        textOf(document.querySelector('[role="option"][data-selected="true"]')).length > 0;
+      fireKey(paletteInput, 'ArrowDown');
+      await nextFrame();
+      var options = allBySelector('[role="option"]');
+      check(
+        'keyboard.paletteArrowNavigation',
+        firstOptionSelected &&
+          options.length > 1 &&
+          options[1].getAttribute('data-selected') === 'true',
+      );
+      var escEvent = fireKey(paletteInput, 'Escape');
+      await nextFrame();
+      check(
+        'keyboard.escDismissesPaletteOnly',
+        escEvent.defaultPrevented &&
+          !document.querySelector('[role="dialog"][aria-label="Command palette"]') &&
+          textOf(byTestId('pending-approval')) === pendingBefore,
+      );
+      fireKey(window, 'b', { ctrlKey: true });
+      await nextFrame();
+      check(
+        'keyboard.ctrlBTogglesProjects',
+        byTestId('project-nav').hidden === true &&
+          byTestId('toggle-left').getAttribute('aria-expanded') === 'false',
+      );
+      fireKey(window, 'b', { ctrlKey: true });
+      await nextFrame();
+      check(
+        'keyboard.ctrlBRestoresProjects',
+        byTestId('project-nav').hidden === false &&
+          byTestId('toggle-left').getAttribute('aria-expanded') === 'true',
+      );
+      var idleEsc = fireKey(window, 'Escape');
+      await nextFrame();
+      check(
+        'keyboard.escWithoutTransientIsInert',
+        idleEsc.defaultPrevented === false &&
+          textOf(byTestId('pending-approval')) === pendingBefore,
+      );
+
+      // --- Replay probes (signed cursor parity) ---
+      check('replay.inspectorVisible', isVisible(byTestId('replay-probe-saved')));
+      report.timings.replayProbeMs = await measure(function () {
+        byTestId('replay-probe-saved').click();
+      });
+      check(
+        'replay.savedCursor',
+        textOf(byTestId('replay-success')).indexOf('3 events') >= 0 &&
+          textOf(byTestId('replay-seq-list')) === '6, 7, 8' &&
+          textOf(byTestId('replay-success')).indexOf('No gaps or duplicates') >= 0 &&
+          allBySelector('[data-testid="resync-banner"]').length === 0,
+      );
+      byTestId('replay-probe-tampered').click();
+      await nextFrame();
+      check(
+        'replay.tamperedFailsClosed',
+        byTestId('replay-resync') &&
+          byTestId('replay-resync').getAttribute('data-resync-reason') ===
+            'interface_cursor_tampered' &&
+          byTestId('resync-banner') &&
+          byTestId('resync-banner').getAttribute('data-resync-reason') ===
+            'interface_cursor_tampered' &&
+          !byTestId('replay-success'),
+      );
+
+      // --- Reduced motion simulation ---
+      byTestId('reduce-motion-sim').click();
+      await nextFrame();
+      check(
+        'motion.simulatedReducedMotion',
+        root.getAttribute('data-reduce-motion') === 'true' &&
+          textOf(byTestId('motion-state')).indexOf('Reduced motion active') >= 0,
+      );
+      byTestId('reduce-motion-sim').click();
+      await nextFrame();
+      check('motion.restored', root.getAttribute('data-reduce-motion') === 'false');
+
+      // --- Automated accessibility across every palette and appearance ---
+      for (var familyIndex = 0; familyIndex < FAMILIES.length; familyIndex += 1) {
+        for (var appearanceIndex = 0; appearanceIndex < APPEARANCES.length; appearanceIndex += 1) {
+          var family = FAMILIES[familyIndex];
+          var appearance = APPEARANCES[appearanceIndex];
+          byTestId('family-' + family).click();
+          await nextFrame();
+          byTestId('appearance-' + appearance).click();
+          await nextFrame();
+          byTestId('scenario-coding').click();
+          await nextFrame();
+          // Theme buttons animate colour over the 140 ms feedback motion;
+          // axe samples computed colours, so wait for the transition to settle.
+          await sleep(260);
+          var themeResult = await runAxe(family + '/' + appearance);
+          themeResult.family = family;
+          themeResult.appearance = appearance;
+          report.axe.themes.push(themeResult);
+          report.axe.totalViolations += themeResult.violations.length;
+          check(
+            'axe.' + family + '.' + appearance,
+            !themeResult.error &&
+              themeResult.violations.length === 0 &&
+              root.getAttribute('data-family') === family &&
+              root.getAttribute('data-resolved') === appearance,
+            JSON.stringify(themeResult),
+          );
+        }
+      }
+      byTestId('family-relay').click();
+      await nextFrame();
+      byTestId('appearance-dark').click();
+      await nextFrame();
+      byTestId('replay-probe-tampered').click();
+      await nextFrame();
+      await sleep(260);
+      var resyncAxe = await runAxe('relay/dark/resync');
+      report.axe.resync = resyncAxe;
+      report.axe.totalViolations += resyncAxe.violations.length;
+      check(
+        'axe.resyncState',
+        !resyncAxe.error && resyncAxe.violations.length === 0,
+        JSON.stringify(resyncAxe),
+      );
+      byTestId('scenario-question').click();
+      await nextFrame();
+      check(
+        'replay.scenarioSwitchClearsResync',
+        allBySelector('[data-testid="resync-banner"]').length === 0,
+      );
+
+      // --- Hidden reasoning and network boundary ---
+      var resources = [];
+      if (typeof performance.getEntriesByType === 'function') {
+        resources = performance.getEntriesByType('resource').map(function (entry) {
+          return 'resource:' + entry.name;
+        });
+      }
+      var observedRequests = state.requests.concat(resources);
+      var externalRequests = observedRequests.filter(function (entry) {
+        return !isLocalUrl(entry.slice(entry.indexOf(':') + 1));
+      });
+      var bodyText = textOf(document.body);
+      var html = document.documentElement.outerHTML;
+      check('privacy.hiddenReasoningAbsentFromText', bodyText.indexOf(HIDDEN_MARKER) < 0);
+      check('privacy.hiddenReasoningAbsentFromDom', html.indexOf(HIDDEN_MARKER) < 0);
+      externalRequestCount = externalRequests.length;
+      report.privacy.observedRequestSamples = observedRequests.length;
+      report.privacy.externalRequests = externalRequests;
+      report.privacy.observedRequestPrefixes = observedRequests.slice(0, 6);
+      check(
+        'privacy.noRuntimeRequests',
+        externalRequests.length === 0,
+        JSON.stringify(externalRequests),
+      );
+      report.privacy.hiddenReasoningCharacters = bodyText.length;
+      report.privacy.finalDomNodes = document.querySelectorAll('*').length;
+    } catch (error) {
+      report.fatal = String((error && error.stack) || error);
+    }
+
+    var failed = checks.filter(function (entry) {
+      return !entry.ok;
+    });
+    report.summary = { total: checks.length, failed: failed.length };
+    report.ok =
+      report.fatal === null &&
+      failed.length === 0 &&
+      report.axe.totalViolations === 0 &&
+      report.axe.themes.length === 8 &&
+      externalRequestCount === 0 &&
+      state.errors.length === 0 &&
+      state.consoleErrors.length === 0;
+    window.__SYNAPBENCH_SMOKE_REPORT__ = report;
+
+    if (typeof window.__synapbenchSmokeTransport === 'function') {
+      try {
+        window.__synapbenchSmokeTransport(report);
+      } catch {
+        document.title = 'SMOKE_TRANSPORT_FAILED';
+      }
+    } else if (
+      window.__TAURI_INTERNALS__ &&
+      typeof window.__TAURI_INTERNALS__.invoke === 'function'
+    ) {
+      try {
+        await window.__TAURI_INTERNALS__.invoke('desktop_smoke_report', {
+          report: JSON.stringify(report),
+        });
+      } catch {
+        document.title = 'SMOKE_REPORT_FAILED';
+      }
+    }
+  }
+
+  function start() {
+    run().catch(function (error) {
+      try {
+        document.title = 'SMOKE_DRIVER_FAILED';
+        window.__SYNAPBENCH_SMOKE_REPORT__ = {
+          schema: 'synapbench.desktop-smoke.v1',
+          ok: false,
+          fatal: String((error && error.stack) || error),
+        };
+        if (typeof window.__synapbenchSmokeTransport === 'function') {
+          window.__synapbenchSmokeTransport(window.__SYNAPBENCH_SMOKE_REPORT__);
+        }
+      } catch {
+        document.title = 'SMOKE_DRIVER_CRASHED';
+      }
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start, { once: true });
+  } else {
+    start();
+  }
+})();

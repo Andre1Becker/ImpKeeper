@@ -1,0 +1,19 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "SynapBench",
+  "version": "0.1.0",
+  "identifier": "org.synapbench.desktop",
+  "build": {
+    "frontendDist": "../../../dist/web"
+  },
+  "app": {
+    "windows": [],
+    "withGlobalTauri": false,
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false
+  }
+}

@@ -18,7 +18,9 @@
     "test": "vitest run",
     "build": "npm run typecheck && vite build --config apps/web/vite.config.ts",
     "preview": "vite preview --config apps/web/vite.config.ts --strictPort --port 4173",
-    "test:e2e": "npm run build && playwright test --config apps/web/playwright.config.ts"
+    "test:e2e": "npm run build && playwright test --config apps/web/playwright.config.ts",
+    "desktop:build": "npm run build && cargo build --release --locked --manifest-path apps/desktop/src-tauri/Cargo.toml",
+    "desktop:smoke": "node apps/desktop/smoke/run-smoke.mjs"
   },
   "dependencies": {
     "@fontsource-variable/geist": "5.3.1",
