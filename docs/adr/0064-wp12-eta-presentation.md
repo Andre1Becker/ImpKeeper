@@ -1,6 +1,6 @@
 # ADR 0064 — WP12 ETA presentation over recorded eta_updated values
 
-- Status: recorded 2026-12-19; local fixture/build and gate evidence recorded in the [WP12 brief](../packages/WP12-interface.md); remote CI and owner acceptance pending
+- Status: recorded 2026-12-19; local fixture/build and gate evidence recorded in the [WP12 brief](../packages/WP12-interface.md); passing remote CI run [50467935034](https://github.com/Andre1Becker/SynapBench/actions/runs/50467935034) on `4cf0b16`; owner accepted 2026-12-19 under the standing owner approval
 - Decision scope: WP12 ETA presentation slice, interface contract version 6 (`UI_CONTRACT_VERSION = 6`); consumes the WP05 ETA contract 14 (`eta_updated`, [ADR 0043](0043-wp05-eta-values.md)) and adds a Rust-generated UI golden payload file; no SQLite schema, backend contract or event-type change
 - Related: [interface contracts](../contracts/interface-contracts.md), [ETA contract](../contracts/eta-contracts.md), [WP12 brief](../packages/WP12-interface.md), [WP05 brief](../packages/WP05-orchestrator.md), [Round 18](../round-18-decisions.md), [ADR 0008](0008-workspace-presets.md), [ADR 0011](0011-runtime-dependency-budget.md), [ADR 0043](0043-wp05-eta-values.md), [ADR 0063](0063-wp12-shared-task-views.md)
 
