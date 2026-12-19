@@ -1,6 +1,6 @@
 # ADR 0071 — WP12 knowledge management read-only view
 
-- Status: recorded 2026-12-19; local fixture/build and gate evidence recorded in the [WP12 brief](../packages/WP12-interface.md); remote CI and owner acceptance pending at recording time
+- Status: recorded 2026-12-19; local fixture/build and gate evidence recorded in the [WP12 brief](../packages/WP12-interface.md); passing remote CI run [50529468820](https://github.com/Andre1Becker/SynapBench/actions/runs/50529468820) on `a281ec6`; owner accepted 2026-12-19 under the standing owner approval
 - Decision scope: WP12 knowledge management read-only view slice, interface contract version 7 (`UI_CONTRACT_VERSION = 7`) and the new self-contained [knowledge view contract](../contracts/knowledge-view-contracts.md) 1 (`KNOWLEDGE_VIEW_CONTRACT_VERSION = 1`); no SQLite schema, backend contract, event-type change or live WP08 read-model server
 - Related: [interface contracts](../contracts/interface-contracts.md), [knowledge view contracts](../contracts/knowledge-view-contracts.md), [project knowledge contracts](../contracts/project-knowledge-contracts.md), [WP12 brief](../packages/WP12-interface.md), [Round 19](../round-19-decisions.md), [ADR 0011](0011-runtime-dependency-budget.md), [ADR 0063](0063-wp12-shared-task-views.md), [ADR 0064](0064-wp12-eta-presentation.md)
 
