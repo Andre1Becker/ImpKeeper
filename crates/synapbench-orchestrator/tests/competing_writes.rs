@@ -2015,7 +2015,7 @@ fn schema_eight_fails_closed_then_upgrades_without_inventing_conflicts() {
     )
     .unwrap();
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 19);
+    assert_eq!(applied.len(), 20);
     assert_eq!(
         applied
             .iter()
@@ -2041,6 +2041,7 @@ fn schema_eight_fails_closed_then_upgrades_without_inventing_conflicts() {
             "0025_knowledge_telemetry",
             "0026_extensions",
             "0027_extension_lockfile",
+            "0028_extension_workers",
         ]
     );
     let claim = db

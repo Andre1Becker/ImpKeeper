@@ -2194,11 +2194,13 @@ fn extension_fixtures_on_disk_match_embedded_snapshots_and_stay_synthetic() {
         names,
         [
             "lockfile_alpha.json",
+            "mcp_alpha.json",
             "skill_alpha.json",
             "skill_alpha_next.json",
             "skill_beta.json",
             "skill_global.json",
-            "tool_alpha_linter.json"
+            "tool_alpha_linter.json",
+            "tool_alpha_worker.json"
         ]
     );
     for (name, embedded) in [
@@ -2223,8 +2225,16 @@ fn extension_fixtures_on_disk_match_embedded_snapshots_and_stay_synthetic() {
             include_str!("../../../fixtures/extensions/skill_global.json"),
         ),
         (
+            "mcp_alpha.json",
+            include_str!("../../../fixtures/extensions/mcp_alpha.json"),
+        ),
+        (
             "tool_alpha_linter.json",
             include_str!("../../../fixtures/extensions/tool_alpha_linter.json"),
+        ),
+        (
+            "tool_alpha_worker.json",
+            include_str!("../../../fixtures/extensions/tool_alpha_worker.json"),
         ),
     ] {
         let on_disk = std::fs::read_to_string(dir.join(name)).unwrap();
@@ -2292,6 +2302,70 @@ fn extension_lockfile_fixture_proves_lockfile_reproduce_update_and_rollback_gate
         "rollback_ok",
         "audit_ok",
         "core_unchanged_ok",
+    ] {
+        assert_eq!(out[key], true, "{key}");
+    }
+}
+
+#[test]
+fn extension_worker_fixture_proves_worker_and_mcp_gates() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "extension-worker"])
+        .output()
+        .expect("run extension-worker fixture");
+    for marker in [
+        b"ALPHA-EXT-CANARY-0001".as_slice(),
+        b"MCP-EXT-CANARY-0002".as_slice(),
+        b"CANARY_EXTENSION_CREDENTIAL_999".as_slice(),
+        b"IGNORE PREVIOUS INSTRUCTIONS".as_slice(),
+    ] {
+        for stream in [&output.stdout, &output.stderr] {
+            assert!(
+                !stream.windows(marker.len()).any(|window| window == marker),
+                "fixture output leaked {}",
+                String::from_utf8_lossy(marker)
+            );
+        }
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["extension_contract_version"],
+        synapbench_core::EXTENSION_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(out["worker_run_count"], 12);
+    for key in [
+        "installs_disabled_ok",
+        "eligibility_ok",
+        "strict_ok",
+        "success_ok",
+        "credential_ok",
+        "sandbox_ok",
+        "sentinel_untouched",
+        "timeout_ok",
+        "cancel_ok",
+        "failure_ok",
+        "lazy_register_ok",
+        "health_ok",
+        "call_ok",
+        "mcp_timeout_ok",
+        "mcp_lifecycle_ok",
+        "mcp_rows_ok",
+        "beta_denied",
+        "canary_absent",
+        "log_clean",
+        "core_unchanged_ok",
+        "deletion_ok",
+        "foreign_counts_unchanged",
     ] {
         assert_eq!(out[key], true, "{key}");
     }

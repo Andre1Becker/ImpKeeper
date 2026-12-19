@@ -1,0 +1,85 @@
+{
+  "manifest": {
+    "schema_version": 1,
+    "id": "alpha-runner",
+    "type": "tool",
+    "version": "0.1.0",
+    "name": "Alpha runner",
+    "description": "Fixture executable extension run only through the supervised worker",
+    "license": "Apache-2.0",
+    "origin": "archive",
+    "compatibility": {
+      "min_extension_contract": 1,
+      "platforms": [
+        "any"
+      ]
+    },
+    "dependencies": [],
+    "entry_points": [
+      {
+        "kind": "executable",
+        "path": "bin/run"
+      },
+      {
+        "kind": "instructions",
+        "path": "SKILL.md"
+      }
+    ],
+    "tools": [
+      "runner"
+    ],
+    "permissions": [
+      {
+        "kind": "process",
+        "target": "alpha-runner"
+      },
+      {
+        "kind": "file_read",
+        "target": "src/**"
+      },
+      {
+        "kind": "env",
+        "target": "ALPHA_MODE"
+      },
+      {
+        "kind": "credential",
+        "target": "alpha-token"
+      }
+    ],
+    "credentials": [
+      "alpha-token"
+    ],
+    "resource_limits": {
+      "max_context_tokens": 2000,
+      "max_runtime_seconds": 30,
+      "max_memory_mb": 128
+    },
+    "config_keys": [
+      "mode"
+    ],
+    "persistence": "none",
+    "activation": {
+      "languages": [
+        "rust"
+      ],
+      "phases": [],
+      "roles": []
+    }
+  },
+  "files": [
+    {
+      "path": "bin/run",
+      "size": 17,
+      "sha256": "306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb",
+      "kind": "other"
+    },
+    {
+      "path": "SKILL.md",
+      "size": 231,
+      "sha256": "ef0a4fb99f6a26525bdbfe344be45e8785912c96569d7cd603d7e5a7c98ec628",
+      "kind": "instructions"
+    }
+  ],
+  "skill_md": "---\nname: alpha-runner\ndescription: Fixture executable extension run only through the supervised worker\nversion: 0.1.0\n---\n# Alpha runner\n\nFixture execution note. Marker ALPHA-EXT-CANARY-0001 appears only in this instruction body.\n",
+  "integrity_digest": "e0c27213f68d2a31ffbee5469cf85679b1b4c82e4a4cc1b0dd1ea13496416c03"
+}

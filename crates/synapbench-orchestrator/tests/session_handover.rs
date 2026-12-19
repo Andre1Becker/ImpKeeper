@@ -1545,7 +1545,7 @@ fn schema_twelve_fails_closed_then_upgrades_without_backfill() {
     assert_eq!(finished.status, TaskStatus::Completed);
 
     let applied = legacy.migrate(&clock).expect("migrate");
-    assert_eq!(applied.len(), 15);
+    assert_eq!(applied.len(), 16);
     assert_eq!(applied[0].name, "0013_session_handover");
     assert_eq!(applied[1].name, "0014_eta");
     assert_eq!(applied[2].name, "0015_quota_failover");
@@ -1560,8 +1560,8 @@ fn schema_twelve_fails_closed_then_upgrades_without_backfill() {
     assert_eq!(applied[11].name, "0024_knowledge_retention_boundary");
     assert_eq!(applied[12].name, "0025_knowledge_telemetry");
     assert_eq!(applied[13].name, "0026_extensions");
-    assert_eq!(applied[14].name, "0027_extension_lockfile");
-    assert_eq!(legacy.schema_version().expect("schema"), 27);
+    assert_eq!(applied[15].name, "0028_extension_workers");
+    assert_eq!(legacy.schema_version().expect("schema"), 28);
     let attempts = legacy
         .list_attempts(PROJECT, "legacy-task")
         .expect("attempts");

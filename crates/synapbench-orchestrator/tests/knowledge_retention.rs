@@ -2211,12 +2211,12 @@ fn schema_23_gate_partial_drift_and_upgrade_preserves_all_rows() {
             .all(|label| *label == KNOWLEDGE_SCHEMA_REASON)
     );
     let applied = orch.database_mut().migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 4);
+    assert_eq!(applied.len(), 5);
     assert_eq!(applied[0].name, "0024_knowledge_retention_boundary");
     assert_eq!(applied[1].name, "0025_knowledge_telemetry");
     assert_eq!(applied[2].name, "0026_extensions");
-    assert_eq!(applied[3].name, "0027_extension_lockfile");
-    assert_eq!(orch.database().schema_version().unwrap(), 27);
+    assert_eq!(applied[4].name, "0028_extension_workers");
+    assert_eq!(orch.database().schema_version().unwrap(), 28);
     let after: Vec<Vec<String>> = {
         let raw = Connection::open(&db_path).unwrap();
         tables

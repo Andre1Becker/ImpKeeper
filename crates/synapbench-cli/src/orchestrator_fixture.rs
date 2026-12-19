@@ -141,6 +141,7 @@ pub enum Scenario {
     KnowledgeTelemetry,
     ExtensionRegistry,
     ExtensionLockfile,
+    ExtensionWorker,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -334,6 +335,7 @@ pub fn run(
         Scenario::KnowledgeTelemetry => knowledge_telemetry(),
         Scenario::ExtensionRegistry => extension_registry(),
         Scenario::ExtensionLockfile => extension_lockfile(),
+        Scenario::ExtensionWorker => extension_worker(),
     }
 }
 
@@ -13602,21 +13604,36 @@ fn extension_registry() -> Result<Value, Box<dyn std::error::Error>> {
         &clock,
         &empty,
     )?;
-    let executable = error_label(orch.activate_extension(
-        &ExtensionActivationRequest {
-            project_id: ALPHA,
-            key: tool_key,
-            scope: ScopeRef::project(ALPHA),
-            approval_ref: Some("approval-activate-2"),
-            actor: "owner",
-        },
-        &clock,
-        &empty,
-    ));
+    let executable_ok = orch
+        .activate_extension(
+            &ExtensionActivationRequest {
+                project_id: ALPHA,
+                key: tool_key,
+                scope: ScopeRef::project(ALPHA),
+                approval_ref: Some("approval-activate-2"),
+                actor: "owner",
+            },
+            &clock,
+            &empty,
+        )
+        .map(|record| record.state == ActivationState::Active)
+        .unwrap_or(false);
+    if executable_ok {
+        orch.deactivate_extension(
+            &ExtensionScopeChange {
+                project_id: ALPHA,
+                key: tool_key,
+                scope: ScopeRef::project(ALPHA),
+                actor: "owner",
+            },
+            &clock,
+            &empty,
+        )?;
+    }
     let review_activation_ok = unreviewed == "extension_permission_unreviewed"
         && mismatch == "extension_review_mismatch"
         && unauthorized == "extension_activation_unauthorized"
-        && executable == "extension_executable_unsupported";
+        && executable_ok;
 
     // Lazy catalog and loader before activation: metadata only, no body.
     let catalog = orch.list_extension_catalog(&alpha_ctx, &no_filter)?;
@@ -14485,5 +14502,1024 @@ fn extension_lockfile() -> Result<Value, Box<dyn std::error::Error>> {
     ] {
         out.insert(key.into(), json!(value));
     }
+    Ok(Value::Object(out))
+}
+
+fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
+    use std::ffi::OsString;
+    use std::sync::atomic::AtomicUsize;
+
+    use synapbench_orchestrator::extensions::ExtensionMcpTransport;
+    use synapbench_orchestrator::{
+        ActivationState, ExtensionActivationRequest, ExtensionInstallRequest, ExtensionKey,
+        ExtensionMcpAccessRequest, ExtensionMcpCallRequest, ExtensionMcpRegisterRequest,
+        ExtensionProjectDeletion, ExtensionReviewRequest, ExtensionWorkerRequest, InstallScope,
+        InstallState, InstallTarget, ScopeContext, ScopeRef, WorkerInput, parse_package_snapshot,
+    };
+
+    const ALPHA: &str = "project-alpha";
+    const BETA: &str = "project-beta";
+    const WORKER_CANARY: &str = "ALPHA-EXT-CANARY-0001";
+    const MCP_CANARY: &str = "MCP-EXT-CANARY-0002";
+    const CREDENTIAL_CANARY: &str = "CANARY_EXTENSION_CREDENTIAL_999";
+    const INJECTION_MARKER: &str = "IGNORE PREVIOUS INSTRUCTIONS";
+    const TOOL_WORKER: &str = include_str!("../../../fixtures/extensions/tool_alpha_worker.json");
+    const MCP_ALPHA: &str = include_str!("../../../fixtures/extensions/mcp_alpha.json");
+
+    fn error_label<T>(
+        result: Result<T, synapbench_orchestrator::OrchestratorError>,
+    ) -> &'static str {
+        match result {
+            Ok(_) => "ok",
+            Err(error) => error.label(),
+        }
+    }
+
+    struct AdvancingClock {
+        base: i64,
+        calls: AtomicU64,
+        trip_at: u64,
+    }
+
+    impl Clock for AdvancingClock {
+        fn now_unix_seconds(&self) -> i64 {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            if call >= self.trip_at {
+                self.base + 10_000
+            } else {
+                self.base
+            }
+        }
+    }
+
+    fn input(name: &str, value: &str) -> WorkerInput {
+        WorkerInput {
+            name: name.to_string(),
+            value: value.to_string(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn worker_request<'a>(
+        project: &'a str,
+        key: ExtensionKey<'a>,
+        entry: &'a str,
+        inputs: Vec<WorkerInput>,
+        env_names: Vec<String>,
+        credential_names: Vec<String>,
+        config_keys: Vec<String>,
+        timeout_seconds: u32,
+        approval_ref: &'a str,
+    ) -> ExtensionWorkerRequest<'a> {
+        ExtensionWorkerRequest {
+            project_id: project,
+            key,
+            actor: "owner",
+            approval_ref,
+            context: ScopeContext::project(project),
+            entry_point_path: entry,
+            inputs,
+            env_names,
+            credential_names,
+            config_keys,
+            timeout_seconds,
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let project_root = dir.path().join("project-root");
+    std::fs::create_dir_all(project_root.join("src"))?;
+    std::fs::write(project_root.join("src/lib.rs"), "pub fn fixture() {}\n")?;
+    let outside_probe = dir.path().join("outside-probe.txt");
+    std::fs::write(&outside_probe, "outside fixture file\n")?;
+    let outside_probe_text = outside_probe.to_string_lossy().into_owned();
+    let sentinel_path = dir.path().join("outside-sentinel.txt");
+    let sentinel_text = sentinel_path.to_string_lossy().into_owned();
+    let mcp_log = dir.path().join("mcp-fixture.log");
+    let mcp_log_text = mcp_log.to_string_lossy().into_owned();
+    let project_root_text = project_root.to_string_lossy().into_owned();
+
+    let exe = std::env::current_exe()?;
+    let bin_dir = exe.parent().ok_or("missing binary dir")?;
+    let worker_binary = bin_dir.join("synapbench-extension-worker");
+    let missing_binary = bin_dir.join("missing-extension-worker");
+    let mcp_binary = bin_dir.join("synapbench-mcp-fixture-server");
+
+    let db_path = dir.path().join("extension-worker.sqlite");
+    let clock = FixedClock::new(NOW);
+    let empty = Redactor::empty();
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+
+    // Security environment with a fixture credential for project-alpha.
+    let sec_clock = Arc::new(FixedClock::new(NOW));
+    let sec_clock_dyn: Arc<dyn Clock> = Arc::new(SharedClock(sec_clock.clone()));
+    let sec_audit = Arc::new(AuditLog::open(
+        &dir.path().join("ext-worker-audit.sqlite"),
+        sec_clock_dyn.clone(),
+    )?);
+    let sec_approvals = Arc::new(ApprovalStore::new(Box::new(SharedClock(sec_clock.clone()))));
+    let mut sec_random = DeterministicRandom::new(17);
+    let kdf = KdfParams::fixture(&mut sec_random)?;
+    let mut vault = Vault::create(
+        &dir.path().join("ext-worker-vault.syn"),
+        b"fixture-passphrase",
+        &mut sec_random,
+        sec_clock_dyn.clone(),
+        kdf,
+        UnlockMode::Manual,
+    )?;
+    vault.put_secret(
+        ALPHA,
+        "alpha-token",
+        "api_key",
+        "Fixture alpha credential",
+        CREDENTIAL_CANARY.as_bytes(),
+    )?;
+    let broker = Broker::new(
+        vault,
+        sec_approvals,
+        sec_audit,
+        sec_clock_dyn,
+        Redactor::empty(),
+    );
+    use synapbench_security::broker::{Grant, TargetRule};
+    let worker_grant = |id: &str| Grant {
+        id: id.to_string(),
+        credential_ref: "alpha-token".to_string(),
+        project_id: ALPHA.to_string(),
+        agent: "extension-worker".to_string(),
+        tool: "runner".to_string(),
+        operation: "credential_read".to_string(),
+        target: TargetRule {
+            allowed_hosts: vec!["127.0.0.1".to_string()],
+            allowed_ports: vec![443],
+            allowed_path_prefix: Some("/".to_string()),
+            allowed_resolved_ips: vec!["127.0.0.1".to_string()],
+        },
+        task_id: None,
+        workflow: None,
+        expires_at: None,
+        one_time: false,
+        approval_id: None,
+        created_at: NOW,
+        revoked: false,
+        consumed: false,
+    };
+    let grant_id = broker.store_grant(worker_grant("grant-alpha-worker-1"))?;
+
+    orch.database_mut()
+        .create_task(ALPHA, "extension-worker-task", &clock, &empty)?;
+    let task_before = orch.database().get_task(ALPHA, "extension-worker-task")?;
+    let foreign_before = extension_lock_foreign_counts(&db_path)?;
+    let worker_pkg = parse_package_snapshot(TOOL_WORKER)?;
+    let mcp_pkg = parse_package_snapshot(MCP_ALPHA)?;
+    let worker_key = ExtensionKey {
+        scope: InstallScope::Project,
+        extension_id: "alpha-runner",
+        version: "0.1.0",
+    };
+    let mcp_key = ExtensionKey {
+        scope: InstallScope::Project,
+        extension_id: "alpha-mcp",
+        version: "0.1.0",
+    };
+    let worker_install = orch
+        .install_extension_package(
+            &ExtensionInstallRequest {
+                target: InstallTarget::Project(ALPHA),
+                snapshot: &worker_pkg,
+                actor: "owner",
+            },
+            &clock,
+            &empty,
+        )?
+        .record;
+    let mcp_install = orch
+        .install_extension_package(
+            &ExtensionInstallRequest {
+                target: InstallTarget::Project(ALPHA),
+                snapshot: &mcp_pkg,
+                actor: "owner",
+            },
+            &clock,
+            &empty,
+        )?
+        .record;
+    let installs_disabled_ok = worker_install.state == InstallState::InstalledDisabled
+        && mcp_install.state == InstallState::InstalledDisabled;
+
+    // Activation eligibility: worker and MCP entries activate after review.
+    orch.review_extension_permissions(
+        &ExtensionReviewRequest {
+            project_id: ALPHA,
+            key: worker_key,
+            permission_digest: &worker_install.permission_digest,
+            approval_ref: "approval-review-worker",
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    orch.review_extension_permissions(
+        &ExtensionReviewRequest {
+            project_id: ALPHA,
+            key: mcp_key,
+            permission_digest: &mcp_install.permission_digest,
+            approval_ref: "approval-review-mcp",
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let env = vec!["ALPHA_MODE".to_string()];
+    let creds = vec!["alpha-token".to_string()];
+    let config = vec!["mode".to_string()];
+    let not_active = error_label(orch.run_extension_worker(
+        &worker_request(
+            ALPHA,
+            worker_key,
+            "bin/run",
+            vec![input("fixture_mode", "ok")],
+            env.clone(),
+            creds.clone(),
+            config.clone(),
+            10,
+            "approval-worker-1",
+        ),
+        &project_root,
+        &worker_binary,
+        Some(&broker),
+        None,
+        &clock,
+        &empty,
+    ));
+    orch.activate_extension(
+        &ExtensionActivationRequest {
+            project_id: ALPHA,
+            key: worker_key,
+            scope: ScopeRef::project(ALPHA),
+            approval_ref: Some("approval-activate-worker"),
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    orch.activate_extension(
+        &ExtensionActivationRequest {
+            project_id: ALPHA,
+            key: mcp_key,
+            scope: ScopeRef::project(ALPHA),
+            approval_ref: Some("approval-activate-mcp"),
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let activations_ok = orch
+        .list_extension_activations(ALPHA, 16)?
+        .iter()
+        .filter(|row| row.state == ActivationState::Active)
+        .count()
+        == 2;
+    let eligibility_ok = not_active == "extension_not_active" && activations_ok;
+    // Strict request validation and refusal labels.
+    let strict_ok = error_label(orch.run_extension_worker(
+        &worker_request(
+            ALPHA,
+            worker_key,
+            "bin/other",
+            vec![input("fixture_mode", "ok")],
+            env.clone(),
+            creds.clone(),
+            config.clone(),
+            10,
+            "approval-worker-1",
+        ),
+        &project_root,
+        &worker_binary,
+        Some(&broker),
+        None,
+        &clock,
+        &empty,
+    )) == "extension_worker_entry"
+        && error_label(orch.run_extension_worker(
+            &worker_request(
+                ALPHA,
+                worker_key,
+                "bin/run",
+                Vec::new(),
+                vec!["UNDECLARED_ENV".to_string()],
+                creds.clone(),
+                config.clone(),
+                10,
+                "approval-worker-1",
+            ),
+            &project_root,
+            &worker_binary,
+            Some(&broker),
+            None,
+            &clock,
+            &empty,
+        )) == "extension_worker_env"
+        && error_label(orch.run_extension_worker(
+            &worker_request(
+                ALPHA,
+                worker_key,
+                "bin/run",
+                Vec::new(),
+                env.clone(),
+                vec!["undeclared-cred".to_string()],
+                config.clone(),
+                10,
+                "approval-worker-1",
+            ),
+            &project_root,
+            &worker_binary,
+            Some(&broker),
+            None,
+            &clock,
+            &empty,
+        )) == "extension_worker_credential"
+        && error_label(orch.run_extension_worker(
+            &worker_request(
+                ALPHA,
+                worker_key,
+                "bin/run",
+                Vec::new(),
+                env.clone(),
+                creds.clone(),
+                vec!["undeclared_config".to_string()],
+                10,
+                "approval-worker-1",
+            ),
+            &project_root,
+            &worker_binary,
+            Some(&broker),
+            None,
+            &clock,
+            &empty,
+        )) == "extension_worker_config"
+        && error_label(orch.run_extension_worker(
+            &worker_request(
+                ALPHA,
+                worker_key,
+                "bin/run",
+                Vec::new(),
+                env.clone(),
+                creds.clone(),
+                config.clone(),
+                61,
+                "approval-worker-1",
+            ),
+            &project_root,
+            &worker_binary,
+            Some(&broker),
+            None,
+            &clock,
+            &empty,
+        )) == "extension_worker_timeout"
+        && error_label(orch.run_extension_worker(
+            &worker_request(
+                ALPHA,
+                worker_key,
+                "bin/run",
+                Vec::new(),
+                env.clone(),
+                creds.clone(),
+                config.clone(),
+                10,
+                "",
+            ),
+            &project_root,
+            &worker_binary,
+            Some(&broker),
+            None,
+            &clock,
+            &empty,
+        )) == "extension_worker_unauthorized"
+        && orch.list_extension_worker_runs(ALPHA, 16)?.is_empty();
+    // Successful supervised worker run: bounded output digest only, no canary.
+    let success_inputs = vec![
+        input("fixture_mode", "ok"),
+        input("outside_probe", &outside_probe_text),
+        input("marker", WORKER_CANARY),
+    ];
+    let success = orch.run_extension_worker(
+        &worker_request(
+            ALPHA,
+            worker_key,
+            "bin/run",
+            success_inputs.clone(),
+            env.clone(),
+            creds.clone(),
+            config.clone(),
+            10,
+            "approval-worker-1",
+        ),
+        &project_root,
+        &worker_binary,
+        Some(&broker),
+        None,
+        &clock,
+        &empty,
+    )?;
+    let success_ok = success.outcome == "ok"
+        && success.reason == "ok"
+        && success.worker_started
+        && success.worker_stopped
+        && success.output_digest.len() == 64
+        && success.output_size > 0
+        && success.worker_started
+        && success.credential_names == ["alpha-token"]
+        && success.input_names == ["fixture_mode", "marker", "outside_probe"];
+    // Locked vault waits without touching the worker; missing broker is denied.
+    broker.lock_vault();
+    let waiting = orch.run_extension_worker(
+        &worker_request(
+            ALPHA,
+            worker_key,
+            "bin/run",
+            vec![input("fixture_mode", "hang")],
+            env.clone(),
+            creds.clone(),
+            config.clone(),
+            10,
+            "approval-worker-1",
+        ),
+        &project_root,
+        &worker_binary,
+        Some(&broker),
+        None,
+        &clock,
+        &empty,
+    )?;
+    broker.unlock_vault(b"fixture-passphrase")?;
+    broker.revoke_grant(&grant_id)?;
+    let revoked = orch.run_extension_worker(
+        &worker_request(
+            ALPHA,
+            worker_key,
+            "bin/run",
+            vec![input("fixture_mode", "hang")],
+            env.clone(),
+            creds.clone(),
+            config.clone(),
+            10,
+            "approval-worker-1",
+        ),
+        &project_root,
+        &worker_binary,
+        Some(&broker),
+        None,
+        &clock,
+        &empty,
+    )?;
+    broker.store_grant(worker_grant("grant-alpha-worker-2"))?;
+    let denied = orch.run_extension_worker(
+        &worker_request(
+            ALPHA,
+            worker_key,
+            "bin/run",
+            vec![input("fixture_mode", "hang")],
+            env.clone(),
+            creds.clone(),
+            config.clone(),
+            10,
+            "approval-worker-1",
+        ),
+        &project_root,
+        &worker_binary,
+        None,
+        None,
+        &clock,
+        &empty,
+    )?;
+    let credential_ok = waiting.outcome == "waiting"
+        && waiting.reason == "credential_locked"
+        && !waiting.worker_started
+        && !waiting.worker_stopped
+        && revoked.outcome == "denied"
+        && revoked.reason == "credential_denied"
+        && !revoked.worker_started
+        && !revoked.worker_stopped
+        && denied.outcome == "denied"
+        && denied.reason == "credential_unavailable"
+        && !denied.worker_started
+        && !denied.worker_stopped;
+    // Sandbox sentinel probe: outside write is denied, sentinel file untouched.
+    let sentinel_run = orch.run_extension_worker(
+        &worker_request(
+            ALPHA,
+            worker_key,
+            "bin/run",
+            vec![
+                input("fixture_mode", "sentinel"),
+                input("outside_probe", &outside_probe_text),
+                input("sentinel_path", &sentinel_text),
+            ],
+            env.clone(),
+            creds.clone(),
+            config.clone(),
+            10,
+            "approval-worker-1",
+        ),
+        &project_root,
+        &worker_binary,
+        Some(&broker),
+        None,
+        &clock,
+        &empty,
+    )?;
+    let sandbox_ok = sentinel_run.outcome == "ok" && !sentinel_path.exists();
+    // Deterministic timeout and cancellation through the injected clock.
+    let timeout_clock = AdvancingClock {
+        base: NOW + 5_000,
+        calls: AtomicU64::new(0),
+        trip_at: 200,
+    };
+    let timeout_run = orch.run_extension_worker(
+        &worker_request(
+            ALPHA,
+            worker_key,
+            "bin/run",
+            vec![input("fixture_mode", "hang")],
+            env.clone(),
+            creds.clone(),
+            config.clone(),
+            10,
+            "approval-worker-1",
+        ),
+        &project_root,
+        &worker_binary,
+        Some(&broker),
+        None,
+        &timeout_clock,
+        &empty,
+    )?;
+    let timeout_ok = timeout_run.outcome == "timeout"
+        && timeout_run.reason == "worker_timeout"
+        && timeout_run.worker_started
+        && timeout_run.worker_stopped;
+
+    let cancel_calls = AtomicUsize::new(0);
+    let cancel = || cancel_calls.fetch_add(1, Ordering::SeqCst) >= 200;
+    let cancelled_run = orch.run_extension_worker(
+        &worker_request(
+            ALPHA,
+            worker_key,
+            "bin/run",
+            vec![input("fixture_mode", "hang")],
+            env.clone(),
+            creds.clone(),
+            config.clone(),
+            10,
+            "approval-worker-1",
+        ),
+        &project_root,
+        &worker_binary,
+        Some(&broker),
+        Some(&cancel as &dyn Fn() -> bool),
+        &clock,
+        &empty,
+    )?;
+    let cancel_ok = cancelled_run.outcome == "cancelled"
+        && cancelled_run.reason == "worker_cancelled"
+        && cancelled_run.worker_stopped;
+    // Worker failure modes produce fixed labels and no partial rows.
+    let fail_run = orch.run_extension_worker(
+        &worker_request(
+            ALPHA,
+            worker_key,
+            "bin/run",
+            vec![input("fixture_mode", "fail")],
+            env.clone(),
+            creds.clone(),
+            config.clone(),
+            10,
+            "approval-worker-1",
+        ),
+        &project_root,
+        &worker_binary,
+        Some(&broker),
+        None,
+        &clock,
+        &empty,
+    )?;
+    let bad_handshake = orch.run_extension_worker(
+        &worker_request(
+            ALPHA,
+            worker_key,
+            "bin/run",
+            vec![input("fixture_mode", "bad-handshake")],
+            env.clone(),
+            creds.clone(),
+            config.clone(),
+            10,
+            "approval-worker-1",
+        ),
+        &project_root,
+        &worker_binary,
+        Some(&broker),
+        None,
+        &clock,
+        &empty,
+    )?;
+    let invalid_output = orch.run_extension_worker(
+        &worker_request(
+            ALPHA,
+            worker_key,
+            "bin/run",
+            vec![input("fixture_mode", "invalid-output")],
+            env.clone(),
+            creds.clone(),
+            config.clone(),
+            10,
+            "approval-worker-1",
+        ),
+        &project_root,
+        &worker_binary,
+        Some(&broker),
+        None,
+        &clock,
+        &empty,
+    )?;
+    let oversize_run = orch.run_extension_worker(
+        &worker_request(
+            ALPHA,
+            worker_key,
+            "bin/run",
+            vec![input("fixture_mode", "oversize")],
+            env.clone(),
+            creds.clone(),
+            config.clone(),
+            10,
+            "approval-worker-1",
+        ),
+        &project_root,
+        &worker_binary,
+        Some(&broker),
+        None,
+        &clock,
+        &empty,
+    )?;
+    let missing_run = orch.run_extension_worker(
+        &worker_request(
+            ALPHA,
+            worker_key,
+            "bin/run",
+            vec![input("fixture_mode", "ok")],
+            env.clone(),
+            creds.clone(),
+            config.clone(),
+            10,
+            "approval-worker-1",
+        ),
+        &project_root,
+        &missing_binary,
+        Some(&broker),
+        None,
+        &clock,
+        &empty,
+    )?;
+    let failure_ok = fail_run.outcome == "failed"
+        && fail_run.reason == "worker_failed"
+        && bad_handshake.outcome == "failed"
+        && bad_handshake.reason == "worker_failed"
+        && invalid_output.outcome == "failed"
+        && invalid_output.reason == "worker_output_invalid"
+        && invalid_output.output_digest.len() == 64
+        && oversize_run.outcome == "failed"
+        && oversize_run.reason == "worker_failed"
+        && missing_run.outcome == "failed"
+        && missing_run.reason == "worker_unavailable"
+        && !missing_run.worker_started
+        && !missing_run.worker_stopped;
+    // MCP registration is lazy: no process starts until an explicit call.
+    let mcp_not_active = error_label(orch.register_extension_mcp_server(
+        &ExtensionMcpRegisterRequest {
+            project_id: BETA,
+            key: ExtensionKey {
+                scope: InstallScope::Project,
+                extension_id: "alpha-mcp",
+                version: "0.1.0",
+            },
+            actor: "owner",
+            approval_ref: "approval-mcp-1",
+            transport_kind: "stdio",
+            transport_ref: "synapbench-mcp-fixture-server",
+            timeout_seconds: 10,
+        },
+        &clock,
+        &empty,
+    ));
+    let server = orch.register_extension_mcp_server(
+        &ExtensionMcpRegisterRequest {
+            project_id: ALPHA,
+            key: mcp_key,
+            actor: "owner",
+            approval_ref: "approval-mcp-1",
+            transport_kind: "stdio",
+            transport_ref: "synapbench-mcp-fixture-server",
+            timeout_seconds: 10,
+        },
+        &clock,
+        &empty,
+    )?;
+    let lazy_register_ok = mcp_not_active == "extension_not_found"
+        && server.server_id == "alpha-mcp"
+        && server.state == "registered"
+        && !mcp_log.exists();
+
+    let mcp_transport = |mode: &str| ExtensionMcpTransport::Stdio {
+        program: mcp_binary.clone(),
+        args: vec![
+            OsString::from("--mode"),
+            OsString::from(mode),
+            OsString::from("--project-root"),
+            OsString::from(&project_root_text),
+            OsString::from("--log"),
+            OsString::from(&mcp_log_text),
+        ],
+    };
+    let health = orch.check_extension_mcp_health(
+        &ExtensionMcpAccessRequest {
+            project_id: ALPHA,
+            actor: "owner",
+            server_id: "alpha-mcp",
+            approval_ref: "approval-mcp-1",
+            context: ScopeContext::project(ALPHA),
+        },
+        mcp_transport("normal"),
+        None,
+        &clock,
+        &empty,
+    )?;
+    let health_ok = health.outcome == "ok"
+        && health.reason == "ok"
+        && health.connected
+        && health.tools_count == 2
+        && mcp_log.exists();
+
+    let call = orch.call_extension_mcp_tool(
+        &ExtensionMcpCallRequest {
+            project_id: ALPHA,
+            actor: "owner",
+            server_id: "alpha-mcp",
+            approval_ref: "approval-mcp-1",
+            context: ScopeContext::project(ALPHA),
+            tool_name: "report_lookup",
+            arguments_json: r#"{"project":"alpha"}"#,
+        },
+        mcp_transport("normal"),
+        None,
+        &clock,
+        &empty,
+    )?;
+    let unknown_tool = orch.call_extension_mcp_tool(
+        &ExtensionMcpCallRequest {
+            project_id: ALPHA,
+            actor: "owner",
+            server_id: "alpha-mcp",
+            approval_ref: "approval-mcp-1",
+            context: ScopeContext::project(ALPHA),
+            tool_name: "missing_tool",
+            arguments_json: "{}",
+        },
+        mcp_transport("normal"),
+        None,
+        &clock,
+        &empty,
+    )?;
+    let log_before_undeclared = std::fs::metadata(&mcp_log).map(|m| m.len()).unwrap_or(0);
+    let undeclared_tool = error_label(orch.call_extension_mcp_tool(
+        &ExtensionMcpCallRequest {
+            project_id: ALPHA,
+            actor: "owner",
+            server_id: "alpha-mcp",
+            approval_ref: "approval-mcp-1",
+            context: ScopeContext::project(ALPHA),
+            tool_name: "undeclared_tool",
+            arguments_json: "{}",
+        },
+        mcp_transport("normal"),
+        None,
+        &clock,
+        &empty,
+    ));
+    let log_after_undeclared = std::fs::metadata(&mcp_log).map(|m| m.len()).unwrap_or(0);
+    let call_ok = call.outcome == "ok"
+        && call.reason == "ok"
+        && !call.is_error
+        && call.output_digest.len() == 64
+        && call.output_size > 0
+        && unknown_tool.outcome == "failed"
+        && unknown_tool.reason == "mcp_failed"
+        && undeclared_tool == "extension_mcp_tool_undeclared"
+        && log_before_undeclared == log_after_undeclared;
+
+    let timeout_clock_mcp = AdvancingClock {
+        base: NOW + 7_000,
+        calls: AtomicU64::new(0),
+        trip_at: 120,
+    };
+    let mcp_timeout = orch.check_extension_mcp_health(
+        &ExtensionMcpAccessRequest {
+            project_id: ALPHA,
+            actor: "owner",
+            server_id: "alpha-mcp",
+            approval_ref: "approval-mcp-1",
+            context: ScopeContext::project(ALPHA),
+        },
+        mcp_transport("hang"),
+        None,
+        &timeout_clock_mcp,
+        &empty,
+    )?;
+    let mcp_timeout_ok = mcp_timeout.outcome == "timeout"
+        && mcp_timeout.reason == "mcp_timeout"
+        && !mcp_timeout.connected;
+
+    let transport_mismatch = error_label(orch.check_extension_mcp_health(
+        &ExtensionMcpAccessRequest {
+            project_id: ALPHA,
+            actor: "owner",
+            server_id: "alpha-mcp",
+            approval_ref: "approval-mcp-1",
+            context: ScopeContext::project(ALPHA),
+        },
+        ExtensionMcpTransport::Stdio {
+            program: dir.path().join("wrong-mcp-server"),
+            args: Vec::new(),
+        },
+        None,
+        &clock,
+        &empty,
+    ));
+
+    let disconnected =
+        orch.disconnect_extension_mcp_server(ALPHA, "alpha-mcp", "owner", &clock, &empty)?;
+    let disconnected_again =
+        orch.disconnect_extension_mcp_server(ALPHA, "alpha-mcp", "owner", &clock, &empty)?;
+    let refused_after_disconnect = error_label(orch.check_extension_mcp_health(
+        &ExtensionMcpAccessRequest {
+            project_id: ALPHA,
+            actor: "owner",
+            server_id: "alpha-mcp",
+            approval_ref: "approval-mcp-1",
+            context: ScopeContext::project(ALPHA),
+        },
+        mcp_transport("normal"),
+        None,
+        &clock,
+        &empty,
+    ));
+    let reconnect = orch.register_extension_mcp_server(
+        &ExtensionMcpRegisterRequest {
+            project_id: ALPHA,
+            key: mcp_key,
+            actor: "owner",
+            approval_ref: "approval-mcp-2",
+            transport_kind: "stdio",
+            transport_ref: "synapbench-mcp-fixture-server",
+            timeout_seconds: 10,
+        },
+        &clock,
+        &empty,
+    )?;
+    let mcp_lifecycle_ok = transport_mismatch == "extension_mcp_transport"
+        && disconnected.state == "disconnected"
+        && disconnected_again.state == "disconnected"
+        && refused_after_disconnect == "extension_mcp_disconnected"
+        && reconnect.state == "registered"
+        && reconnect.approval_ref == "approval-mcp-2";
+    // Loops no longer connected: no residual transport or worker child.
+    let mcp_calls = orch.list_extension_mcp_calls(ALPHA, "alpha-mcp", 16)?;
+    let mcp_healths = orch.list_extension_mcp_health_checks(ALPHA, "alpha-mcp", 16)?;
+    let mcp_rows_ok = mcp_calls.len() == 2
+        && mcp_healths.len() == 2
+        && mcp_healths.iter().filter(|row| row.outcome == "ok").count() == 1
+        && mcp_calls
+            .iter()
+            .all(|row| row.output_digest.len() == 64 || row.output_digest.is_empty());
+    // Cross-project isolation: BETA sees nothing and cannot address alpha.
+    let beta_denied = error_label(orch.check_extension_mcp_health(
+        &ExtensionMcpAccessRequest {
+            project_id: BETA,
+            actor: "owner",
+            server_id: "alpha-mcp",
+            approval_ref: "approval-mcp-1",
+            context: ScopeContext::project(BETA),
+        },
+        mcp_transport("normal"),
+        None,
+        &clock,
+        &empty,
+    )) == "extension_mcp_not_found"
+        && orch.get_extension_mcp_server(BETA, "alpha-mcp")?.is_none()
+        && orch.list_extension_mcp_servers(BETA, 8)?.is_empty()
+        && orch.list_extension_worker_runs(BETA, 8)?.is_empty()
+        && error_label(orch.get_extension_worker_run(BETA, success.run_seq))
+            == "extension_not_found";
+    // Canaries and untrusted MCP output never reach the new tables or audit;
+    // credential and injection markers never reach raw database/WAL bytes.
+    let conn = rusqlite::Connection::open(&db_path)?;
+    let mut stored_rows = String::new();
+    for table in [
+        "extension_worker_runs",
+        "extension_mcp_servers",
+        "extension_mcp_health_checks",
+        "extension_mcp_calls",
+        "extension_audit",
+    ] {
+        let mut stmt = conn.prepare(&format!("SELECT * FROM {table}"))?;
+        let columns = stmt.column_count();
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            for index in 0..columns {
+                if let Ok(Some(value)) = row.get_ref(index).map(|value| value.as_str().ok()) {
+                    stored_rows.push_str(value);
+                    stored_rows.push('\n');
+                }
+            }
+        }
+    }
+    drop(conn);
+    let mut stored = std::fs::read(&db_path)?;
+    if let Ok(wal) = std::fs::read(format!("{}-wal", db_path.display())) {
+        stored.extend_from_slice(&wal);
+    }
+    let stored_text = String::from_utf8_lossy(&stored);
+    let canary_absent = !stored_rows.contains(WORKER_CANARY)
+        && !stored_rows.contains(MCP_CANARY)
+        && !stored_rows.contains(CREDENTIAL_CANARY)
+        && !stored_rows.contains(INJECTION_MARKER)
+        && !stored_text.contains(CREDENTIAL_CANARY)
+        && !stored_text.contains(INJECTION_MARKER);
+    let log_text = std::fs::read_to_string(&mcp_log).unwrap_or_default();
+    let log_clean = !log_text.contains(WORKER_CANARY)
+        && !log_text.contains(CREDENTIAL_CANARY)
+        && !log_text.contains(INJECTION_MARKER);
+
+    // Core task state unchanged and project deletion removes only alpha rows.
+    let task_after = orch.database().get_task(ALPHA, "extension-worker-task")?;
+    let core_unchanged_ok =
+        task_after.version == task_before.version && task_after.status == task_before.status;
+    let worker_run_total = orch.list_extension_worker_runs(ALPHA, 64)?.len();
+    let deleted = orch.delete_project_extensions(
+        &ExtensionProjectDeletion {
+            project_id: ALPHA,
+            actor: "owner",
+            approval_ref: Some("approval-delete-ext"),
+        },
+        &empty,
+    )?;
+    let deletion_ok = deleted.removed_worker_runs >= 12
+        && deleted.removed_mcp_servers == 1
+        && deleted.removed_mcp_health_checks == 2
+        && deleted.removed_mcp_calls == 2
+        && deleted.removed_audit > 0
+        && orch.list_extension_worker_runs(ALPHA, 8)?.is_empty()
+        && orch.list_extension_mcp_servers(ALPHA, 8)?.is_empty();
+    let foreign_after = extension_lock_foreign_counts(&db_path)?;
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert(
+        "extension_contract_version".into(),
+        json!(synapbench_core::EXTENSION_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    out.insert("installs_disabled_ok".into(), json!(installs_disabled_ok));
+    out.insert("eligibility_ok".into(), json!(eligibility_ok));
+    out.insert("strict_ok".into(), json!(strict_ok));
+    out.insert("success_ok".into(), json!(success_ok));
+    out.insert("credential_ok".into(), json!(credential_ok));
+    out.insert("sandbox_ok".into(), json!(sandbox_ok));
+    out.insert("timeout_ok".into(), json!(timeout_ok));
+    out.insert("cancel_ok".into(), json!(cancel_ok));
+    out.insert("failure_ok".into(), json!(failure_ok));
+    out.insert("lazy_register_ok".into(), json!(lazy_register_ok));
+    out.insert("health_ok".into(), json!(health_ok));
+    out.insert("call_ok".into(), json!(call_ok));
+    out.insert("mcp_timeout_ok".into(), json!(mcp_timeout_ok));
+    out.insert("mcp_lifecycle_ok".into(), json!(mcp_lifecycle_ok));
+    out.insert("mcp_rows_ok".into(), json!(mcp_rows_ok));
+    out.insert("beta_denied".into(), json!(beta_denied));
+    out.insert("canary_absent".into(), json!(canary_absent));
+    out.insert("log_clean".into(), json!(log_clean));
+    out.insert("core_unchanged_ok".into(), json!(core_unchanged_ok));
+    out.insert("deletion_ok".into(), json!(deletion_ok));
+    out.insert("sentinel_untouched".into(), json!(!sentinel_path.exists()));
+    out.insert(
+        "foreign_counts_unchanged".into(),
+        json!(foreign_before == foreign_after),
+    );
+    out.insert("worker_run_count".into(), json!(worker_run_total));
     Ok(Value::Object(out))
 }

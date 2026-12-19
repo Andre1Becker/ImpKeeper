@@ -18,6 +18,7 @@ pub mod lockfile;
 pub mod manifest;
 pub mod package;
 pub mod scope;
+pub mod worker;
 
 pub use lockfile::{
     LOCKFILE_SCHEMA_VERSION, LockDependency, LockEntry, Lockfile, MAX_LOCK_DEPENDENCIES,
@@ -55,9 +56,25 @@ pub use scope::{
     validate_activation_scope,
 };
 
+pub use worker::{
+    ActivationKind, LoopbackEndpoint, MAX_MCP_ARGUMENTS_BYTES, MAX_MCP_TOOL_NAME_CHARS,
+    MAX_TRANSPORT_REF_CHARS, MAX_WORKER_CONFIG_KEYS, MAX_WORKER_CREDENTIAL_NAMES,
+    MAX_WORKER_ENV_NAMES, MAX_WORKER_INPUT_NAME_CHARS, MAX_WORKER_INPUT_TOTAL_BYTES,
+    MAX_WORKER_INPUT_VALUE_BYTES, MAX_WORKER_INPUTS, MAX_WORKER_TIMEOUT_SECONDS, MCP_CALL_OUTCOMES,
+    MCP_CALL_REASONS, MCP_HEALTH_OUTCOMES, MCP_HEALTH_REASONS, WORKER_ELIGIBLE_TYPES,
+    WORKER_OUTCOMES, WORKER_REASONS, WorkerInput, input_names, is_mcp_type, is_worker_type,
+    manifest_activation_kind, mcp_entry_point, parse_loopback_endpoint, validate_mcp_arguments,
+    validate_mcp_call_completion, validate_mcp_health_completion, validate_mcp_permission,
+    validate_mcp_timeout, validate_mcp_tool_name, validate_mcp_transport,
+    validate_worker_completion, validate_worker_config_keys, validate_worker_credential_names,
+    validate_worker_entry, validate_worker_env_names, validate_worker_inputs,
+    validate_worker_timeout, worker_entry_point, worker_input_digest, worker_payload_json,
+    worker_timeout_cap,
+};
+
 /// Highest extension contract version this crate can validate manifests for.
 /// The storage crate asserts it equals `synapbench_core::EXTENSION_CONTRACT_VERSION`.
-pub const SUPPORTED_EXTENSION_CONTRACT_VERSION: u32 = 2;
+pub const SUPPORTED_EXTENSION_CONTRACT_VERSION: u32 = 3;
 
 /// Fixed rule-violation labels exported across the extension boundary.
 #[derive(Debug, Error, PartialEq, Eq)]

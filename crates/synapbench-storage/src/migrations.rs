@@ -148,6 +148,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0027_extension_lockfile",
         sql: include_str!("../../../migrations/0027_extension_lockfile.sql"),
     },
+    Migration {
+        version: 28,
+        name: "0028_extension_workers",
+        sql: include_str!("../../../migrations/0028_extension_workers.sql"),
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

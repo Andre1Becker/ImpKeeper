@@ -35,4 +35,8 @@
 - `x-mcp-header` constraints are validated and invalid definitions rejected; mirroring annotated tool parameters into `Mcp-Param-*` headers is not implemented in this slice.
 - JSON Schema validation covers the bounded fixture profile (`type`, `properties`, `required`, `additionalProperties`); `$ref`, unions and `allOf` are not resolved.
 - The stdio fixture server applies the WP02 `mcp` Landlock/seccomp profile and fails closed at exit 2 when unavailable. The Streamable HTTP fixture is a loopback test server inside the fixture process; production remote MCP endpoints and their TLS/OAuth boundary remain out of scope.
-- Health checks, reconnection after unexpected stdio exit, live MCP discovery, extension activation (WP09) and an MCP worker pool remain open.
+- Reconnection after unexpected stdio exit, live MCP discovery and an MCP worker pool remain open; extension registration, per-call lazy health checks and tool calls are covered by the WP09 [extension contract](extension-contracts.md) version 3 ([ADR 0067](../adr/0067-wp09-executable-workers-mcp.md)) using this client boundary.
+
+## Extension integration (WP09 contract version 3)
+
+The WP09 third slice ([extension contract](extension-contracts.md) version 3, [ADR 0067](../adr/0067-wp09-executable-workers-mcp.md)) consumes this client boundary unchanged: `McpClient` is constructed lazily inside `check_extension_mcp_health` and `call_extension_mcp_tool` for one registered project-scoped server, with the recorded protocol `2026-07-28`, loopback or fixture stdio transports only, bounded timeouts, cancellation, discovery of at most 32 tools and digest-only storage of tool output. Serving stays disabled and no background connection, health poll or reconnection exists.

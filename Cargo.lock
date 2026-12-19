@@ -1263,6 +1263,7 @@ dependencies = [
  "synapbench-extensions",
  "synapbench-knowledge",
  "synapbench-providers",
+ "synapbench-runtime",
  "synapbench-security",
  "synapbench-storage",
  "tempfile",

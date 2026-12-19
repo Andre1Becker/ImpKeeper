@@ -289,7 +289,7 @@ fn manifest_validation_labels_follow_the_documented_order() {
     );
     assert_eq!(
         manifest_label(|v| {
-            v["compatibility"]["min_extension_contract"] = json!(3);
+            v["compatibility"]["min_extension_contract"] = json!(4);
         }),
         "extension_incompatible"
     );

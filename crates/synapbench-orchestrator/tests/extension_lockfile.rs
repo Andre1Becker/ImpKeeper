@@ -1799,10 +1799,10 @@ fn schema_26_gate_upgrade_preserves_rows_and_rebuilds_audit() {
     .map(|table| dump_table(&db_path, table))
     .collect();
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 1);
+    assert_eq!(applied.len(), 2);
     assert_eq!(applied[0].version, 27);
-    assert_eq!(applied[0].name, "0027_extension_lockfile");
-    assert_eq!(db.schema_version().unwrap(), 27);
+    assert_eq!(applied[1].name, "0028_extension_workers");
+    assert_eq!(db.schema_version().unwrap(), 28);
     assert!(db.has_extension_schema().unwrap());
     let after: Vec<Vec<String>> = [
         "extension_installs",
@@ -1822,6 +1822,10 @@ fn schema_26_gate_upgrade_preserves_rows_and_rebuilds_audit() {
         "extension_lock_revisions",
         "extension_version_blocks",
         "extension_update_notifications",
+        "extension_worker_runs",
+        "extension_mcp_servers",
+        "extension_mcp_health_checks",
+        "extension_mcp_calls",
     ] {
         let count: i64 = conn
             .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
@@ -1902,8 +1906,8 @@ fn schema_26_upgrade_keeps_audit_sequence_when_table_is_empty() {
     }
     let mut db = synapbench_storage::Database::open(&db_path).unwrap();
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 1);
-    assert_eq!(applied[0].name, "0027_extension_lockfile");
+    assert_eq!(applied.len(), 2);
+    assert_eq!(applied[1].name, "0028_extension_workers");
     let conn = Connection::open(&db_path).unwrap();
     let old_seq: i64 = conn
         .query_row(

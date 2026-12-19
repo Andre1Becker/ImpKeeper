@@ -86,11 +86,15 @@ pub use extensions::{
     ExtensionDeletionOutcome, ExtensionInstallOutcome, ExtensionInstallRecord,
     ExtensionInstallRequest, ExtensionInstructions, ExtensionKey, ExtensionLockEntryOutcome,
     ExtensionLockRevisionRecord, ExtensionLockWriteOutcome, ExtensionLockfileRequest,
+    ExtensionMcpAccessRequest, ExtensionMcpCallCompletion, ExtensionMcpCallRecord,
+    ExtensionMcpCallRequest, ExtensionMcpHealthCompletion, ExtensionMcpHealthRecord,
+    ExtensionMcpPlan, ExtensionMcpRegisterRequest, ExtensionMcpServerRecord,
     ExtensionProjectDeletion, ExtensionReproduceOutcome, ExtensionReproduceRequest,
     ExtensionReviewRecord, ExtensionReviewRequest, ExtensionRollbackOutcome,
     ExtensionRollbackRequest, ExtensionScopeChange, ExtensionUpdateCheckOutcome,
     ExtensionUpdateCheckRequest, ExtensionUpdateNotificationRecord, ExtensionUpdatePreview,
-    ExtensionUpdatePreviewRequest, InstallTarget, MAX_EXTENSION_ACTOR_CHARS,
+    ExtensionUpdatePreviewRequest, ExtensionWorkerCompletion, ExtensionWorkerPlan,
+    ExtensionWorkerRequest, ExtensionWorkerRunRecord, InstallTarget, MAX_EXTENSION_ACTOR_CHARS,
     MAX_EXTENSION_APPROVAL_REF_CHARS, MAX_EXTENSION_LIST, MAX_EXTENSION_PROJECT_CHARS,
     MAX_EXTENSION_REASON_CHARS,
 };
@@ -147,6 +151,7 @@ pub use route_policy::{
     RouteScopeSettingDraft, RouteScopeStackEntry, RouteScopeStackEntryInput, RouteSettingSources,
     route_pin_change_required,
 };
+pub use synapbench_extensions::WorkerInput;
 pub use telemetry::{
     CostEvidenceDraft, CostEvidenceRecord, CostEvidenceSummary, CurrencyCostTotals, LabelCount,
     PricingSnapshotDraft, TELEMETRY_LABEL_ORDER, TokenLabelTotals,

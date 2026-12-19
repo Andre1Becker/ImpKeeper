@@ -4,10 +4,13 @@
 //! project lockfile with an offline package cache, blocked versions, update
 //! notifications and rollback.
 //!
-//! Every API is an explicit trusted-host call, is schema-27 gated (failing
-//! closed with `extension_schema` on older, partial or drifted schemas) and
-//! never spawns a process, opens a network connection, reads package files or
-//! calls a provider, model, worker or MCP server. Installation records
+//! Version-3 APIs add durable worker-run planning/completion records and
+//! project-scoped MCP server registration, health checks and tool-call records
+//! that the orchestrator composes around the WP04 process-worker and MCP
+//! client boundaries. Every API is an explicit trusted-host call, is
+//! schema-28 gated (failing closed with `extension_schema` on older, partial or
+//! drifted schemas) and never spawns a process, opens a network connection,
+//! reads package files or calls a provider, model, worker or MCP server. Installation records
 //! identity, integrity, inventory and requested permissions as
 //! `installed_disabled` and grants nothing. Reviews and activations are
 //! separate, authorized steps. Every state change commits in one immediate
@@ -15,7 +18,7 @@
 //! calling project so a project can never read or modify another project's
 //! rows.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
@@ -26,12 +29,18 @@ use synapbench_extensions::{
     Dependency, ExposureProjection, ExtensionError, ExtensionType, FileEntry, FileKind,
     InstallScope, InstallState, LockEntry, Lockfile, Manifest, OriginKind, PackageSnapshot,
     PermissionDiff, PermissionKind, PermissionRequest, ScopeContext, ScopeKind, ScopeRef,
-    ScopeRule, SemVer, canonical_json, check_activation_allowed, check_dependencies,
+    ScopeRule, SemVer, WorkerInput, canonical_json, check_activation_allowed, check_dependencies,
     compute_permission_digest, content_sha256, dependency_diff, estimate_tokens, filter_catalog,
-    is_extension_id, is_host_token, is_permission_target, is_update_candidate, parse_lockfile,
-    parse_manifest, parse_manifest_value, parse_skill_md, permission_diff, platform_compatible,
-    project_exposure, resolve_availability, split_skill_md, validate_activation_scope,
-    validate_package, validate_relative_path,
+    input_names, is_extension_id, is_host_token, is_name_token, is_permission_target,
+    is_update_candidate, manifest_activation_kind, mcp_entry_point, parse_lockfile, parse_manifest,
+    parse_manifest_value, parse_skill_md, permission_diff, platform_compatible, project_exposure,
+    resolve_availability, split_skill_md, validate_activation_scope, validate_mcp_arguments,
+    validate_mcp_call_completion, validate_mcp_health_completion, validate_mcp_permission,
+    validate_mcp_timeout, validate_mcp_tool_name, validate_mcp_transport, validate_package,
+    validate_relative_path, validate_worker_completion, validate_worker_config_keys,
+    validate_worker_credential_names, validate_worker_entry, validate_worker_env_names,
+    validate_worker_inputs, validate_worker_timeout, worker_entry_point, worker_input_digest,
+    worker_payload_json,
 };
 
 use crate::db::Database;
@@ -39,7 +48,7 @@ use crate::error::StorageError;
 use crate::orchestrator::table_exists;
 
 pub const EXTENSION_SCHEMA_REASON: &str = "extension_schema";
-pub const EXTENSION_TABLES: [&str; 10] = [
+pub const EXTENSION_TABLES: [&str; 14] = [
     "extension_installs",
     "extension_files",
     "extension_reviews",
@@ -50,6 +59,10 @@ pub const EXTENSION_TABLES: [&str; 10] = [
     "extension_lock_revisions",
     "extension_version_blocks",
     "extension_update_notifications",
+    "extension_worker_runs",
+    "extension_mcp_servers",
+    "extension_mcp_health_checks",
+    "extension_mcp_calls",
 ];
 pub const MAX_EXTENSION_LIST: u32 = 256;
 pub const MAX_EXTENSION_ACTOR_CHARS: usize = 128;
@@ -165,8 +178,82 @@ const NOTIFICATION_COLUMNS: [&str; 10] = [
     "checked_by",
     "created_at",
 ];
+const WORKER_RUN_COLUMNS: [&str; 24] = [
+    "run_seq",
+    "project_id",
+    "install_seq",
+    "install_scope",
+    "extension_id",
+    "version",
+    "scope_kind",
+    "scope_id",
+    "entry_point_kind",
+    "entry_point_path",
+    "input_names_json",
+    "input_digest",
+    "env_names_json",
+    "credential_names_json",
+    "config_keys_json",
+    "timeout_seconds",
+    "outcome",
+    "reason",
+    "worker_started",
+    "worker_stopped",
+    "output_digest",
+    "output_size",
+    "actor",
+    "created_at",
+];
+const MCP_SERVER_COLUMNS: [&str; 16] = [
+    "server_seq",
+    "project_id",
+    "install_seq",
+    "install_scope",
+    "extension_id",
+    "version",
+    "server_id",
+    "transport_kind",
+    "transport_ref",
+    "timeout_seconds",
+    "permission_digest",
+    "state",
+    "approval_ref",
+    "registered_by",
+    "created_at",
+    "updated_at",
+];
+const MCP_HEALTH_COLUMNS: [&str; 10] = [
+    "check_seq",
+    "server_seq",
+    "project_id",
+    "server_id",
+    "outcome",
+    "reason",
+    "connected",
+    "tools_count",
+    "checked_by",
+    "created_at",
+];
+const MCP_CALL_COLUMNS: [&str; 13] = [
+    "call_seq",
+    "server_seq",
+    "project_id",
+    "server_id",
+    "tool_name",
+    "arguments_digest",
+    "outcome",
+    "reason",
+    "is_error",
+    "output_digest",
+    "output_size",
+    "called_by",
+    "created_at",
+];
 const AUDIT_TRIGGER: &str = "extension_audit_no_update";
 const LOCK_TRIGGER: &str = "extension_lock_revisions_no_update";
+const WORKER_TRIGGER: &str = "extension_worker_runs_no_update";
+const MCP_HEALTH_TRIGGER: &str = "extension_mcp_health_checks_no_update";
+const MCP_CALL_TRIGGER: &str = "extension_mcp_calls_no_update";
 
 fn ext_error(label: &'static str) -> StorageError {
     StorageError::Extension(label)
@@ -200,7 +287,7 @@ pub(crate) fn has_extension_schema(conn: &Connection) -> Result<bool, StorageErr
     } else {
         0
     };
-    if version < 27 {
+    if version < 28 {
         return if present == 0 {
             Ok(false)
         } else {
@@ -210,7 +297,7 @@ pub(crate) fn has_extension_schema(conn: &Connection) -> Result<bool, StorageErr
     if present != EXTENSION_TABLES.len() {
         return Err(ext_error(EXTENSION_SCHEMA_REASON));
     }
-    let expected: [(&str, &[&str]); 10] = [
+    let expected: [(&str, &[&str]); 14] = [
         (EXTENSION_TABLES[0], &INSTALL_COLUMNS),
         (EXTENSION_TABLES[1], &FILE_COLUMNS),
         (EXTENSION_TABLES[2], &REVIEW_COLUMNS),
@@ -221,6 +308,10 @@ pub(crate) fn has_extension_schema(conn: &Connection) -> Result<bool, StorageErr
         (EXTENSION_TABLES[7], &LOCK_REVISION_COLUMNS),
         (EXTENSION_TABLES[8], &BLOCK_COLUMNS),
         (EXTENSION_TABLES[9], &NOTIFICATION_COLUMNS),
+        (EXTENSION_TABLES[10], &WORKER_RUN_COLUMNS),
+        (EXTENSION_TABLES[11], &MCP_SERVER_COLUMNS),
+        (EXTENSION_TABLES[12], &MCP_HEALTH_COLUMNS),
+        (EXTENSION_TABLES[13], &MCP_CALL_COLUMNS),
     ];
     for (table, columns) in expected {
         if table_columns(conn, table)? != columns {
@@ -230,6 +321,9 @@ pub(crate) fn has_extension_schema(conn: &Connection) -> Result<bool, StorageErr
     for (trigger, table) in [
         (AUDIT_TRIGGER, "extension_audit"),
         (LOCK_TRIGGER, "extension_lock_revisions"),
+        (WORKER_TRIGGER, "extension_worker_runs"),
+        (MCP_HEALTH_TRIGGER, "extension_mcp_health_checks"),
+        (MCP_CALL_TRIGGER, "extension_mcp_calls"),
     ] {
         let exists: bool = conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM sqlite_master
@@ -469,6 +563,10 @@ pub struct ExtensionDeletionOutcome {
     pub removed_lock_revisions: usize,
     pub removed_blocks: usize,
     pub removed_notifications: usize,
+    pub removed_worker_runs: usize,
+    pub removed_mcp_servers: usize,
+    pub removed_mcp_health_checks: usize,
+    pub removed_mcp_calls: usize,
     pub removed_audit: usize,
 }
 
@@ -638,6 +736,210 @@ pub struct ExtensionRollbackOutcome {
     pub source_revision: u32,
     pub revision_digest: String,
     pub entries: Vec<ExtensionLockEntryOutcome>,
+}
+
+// ---------------------------------------------------------------------------
+// Slice 3 public request, plan and record types (workers and MCP servers)
+// ---------------------------------------------------------------------------
+
+pub struct ExtensionWorkerRequest<'a> {
+    pub project_id: &'a str,
+    pub key: ExtensionKey<'a>,
+    pub actor: &'a str,
+    /// Required opaque approval token. An empty value fails closed with
+    /// `extension_worker_unauthorized`; an invalid token fails
+    /// `extension_approval_ref`.
+    pub approval_ref: &'a str,
+    /// Request context used to resolve the install's activation availability.
+    pub context: ScopeContext,
+    pub entry_point_path: &'a str,
+    pub inputs: Vec<WorkerInput>,
+    pub env_names: Vec<String>,
+    pub credential_names: Vec<String>,
+    pub config_keys: Vec<String>,
+    pub timeout_seconds: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionWorkerPlan {
+    pub project_id: String,
+    pub install_seq: i64,
+    pub install_scope: InstallScope,
+    pub extension_id: String,
+    pub version: String,
+    pub permission_digest: String,
+    pub scope_kind: String,
+    pub scope_id: String,
+    pub entry_point_kind: String,
+    pub entry_point_path: String,
+    pub input_names: Vec<String>,
+    pub input_digest: String,
+    pub env_names: Vec<String>,
+    pub credential_names: Vec<String>,
+    pub config_keys: Vec<String>,
+    pub timeout_seconds: u32,
+    pub actor: String,
+    pub approval_ref: String,
+    /// Canonical bounded JSON passed to the host-selected fixture worker.
+    pub payload_json: String,
+}
+
+pub struct ExtensionWorkerCompletion<'a> {
+    pub outcome: &'a str,
+    pub reason: &'a str,
+    pub worker_started: bool,
+    pub worker_stopped: bool,
+    /// Empty string when the worker produced no bounded payload.
+    pub output_digest: &'a str,
+    pub output_size: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionWorkerRunRecord {
+    pub run_seq: i64,
+    pub project_id: String,
+    pub install_scope: InstallScope,
+    pub extension_id: String,
+    pub version: String,
+    pub scope_kind: String,
+    pub scope_id: String,
+    pub entry_point_kind: String,
+    pub entry_point_path: String,
+    pub input_names: Vec<String>,
+    pub input_digest: String,
+    pub env_names: Vec<String>,
+    pub credential_names: Vec<String>,
+    pub config_keys: Vec<String>,
+    pub timeout_seconds: u32,
+    pub outcome: String,
+    pub reason: String,
+    pub worker_started: bool,
+    pub worker_stopped: bool,
+    pub output_digest: String,
+    pub output_size: u32,
+    pub actor: String,
+    pub created_at: i64,
+}
+
+pub struct ExtensionMcpRegisterRequest<'a> {
+    pub project_id: &'a str,
+    pub key: ExtensionKey<'a>,
+    pub actor: &'a str,
+    /// Required opaque approval token. An empty value fails closed with
+    /// `extension_mcp_unauthorized`.
+    pub approval_ref: &'a str,
+    pub transport_kind: &'a str,
+    pub transport_ref: &'a str,
+    pub timeout_seconds: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionMcpServerRecord {
+    pub server_seq: i64,
+    pub project_id: String,
+    pub install_seq: i64,
+    pub install_scope: InstallScope,
+    pub extension_id: String,
+    pub version: String,
+    pub server_id: String,
+    pub transport_kind: String,
+    pub transport_ref: String,
+    pub timeout_seconds: u32,
+    pub permission_digest: String,
+    pub state: String,
+    pub approval_ref: String,
+    pub registered_by: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Validated plan for one lazy MCP health check or tool call. Health plans
+/// leave `tool_name`, `arguments_json` and `arguments_digest` empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionMcpPlan {
+    pub project_id: String,
+    pub server_seq: i64,
+    pub server_id: String,
+    pub install_seq: i64,
+    pub install_scope: InstallScope,
+    pub extension_id: String,
+    pub version: String,
+    pub permission_digest: String,
+    pub transport_kind: String,
+    pub transport_ref: String,
+    pub timeout_seconds: u32,
+    pub actor: String,
+    pub approval_ref: String,
+    pub scope_kind: String,
+    pub scope_id: String,
+    pub tool_name: String,
+    pub arguments_json: String,
+    pub arguments_digest: String,
+}
+
+pub struct ExtensionMcpAccessRequest<'a> {
+    pub project_id: &'a str,
+    pub actor: &'a str,
+    pub server_id: &'a str,
+    /// Required opaque approval token.
+    pub approval_ref: &'a str,
+    pub context: ScopeContext,
+}
+
+pub struct ExtensionMcpCallRequest<'a> {
+    pub project_id: &'a str,
+    pub actor: &'a str,
+    pub server_id: &'a str,
+    pub approval_ref: &'a str,
+    pub context: ScopeContext,
+    pub tool_name: &'a str,
+    pub arguments_json: &'a str,
+}
+
+pub struct ExtensionMcpHealthCompletion<'a> {
+    pub outcome: &'a str,
+    pub reason: &'a str,
+    pub connected: bool,
+    pub tools_count: u32,
+}
+
+pub struct ExtensionMcpCallCompletion<'a> {
+    pub outcome: &'a str,
+    pub reason: &'a str,
+    pub is_error: bool,
+    pub output_digest: &'a str,
+    pub output_size: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionMcpHealthRecord {
+    pub check_seq: i64,
+    pub server_seq: i64,
+    pub project_id: String,
+    pub server_id: String,
+    pub outcome: String,
+    pub reason: String,
+    pub connected: bool,
+    pub tools_count: u32,
+    pub checked_by: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionMcpCallRecord {
+    pub call_seq: i64,
+    pub server_seq: i64,
+    pub project_id: String,
+    pub server_id: String,
+    pub tool_name: String,
+    pub arguments_digest: String,
+    pub outcome: String,
+    pub reason: String,
+    pub is_error: bool,
+    pub output_digest: String,
+    pub output_size: u32,
+    pub called_by: String,
+    pub created_at: i64,
 }
 
 // ---------------------------------------------------------------------------
@@ -1870,8 +2172,723 @@ fn candidates(
         .collect())
 }
 
+// ---------------------------------------------------------------------------
+// Slice 3 helpers, decoding and stored-row revalidation
+// ---------------------------------------------------------------------------
+
+fn decode_token_list(
+    text: &str,
+    max_items: usize,
+    check: fn(&str) -> bool,
+) -> Result<Vec<String>, StorageError> {
+    let value: Value = serde_json::from_str(text).map_err(|_| payload_error())?;
+    let items = value.as_array().ok_or_else(payload_error)?;
+    if items.len() > max_items {
+        return Err(payload_error());
+    }
+    let mut names = Vec::with_capacity(items.len());
+    for item in items {
+        let name = item.as_str().ok_or_else(payload_error)?;
+        if !check(name) {
+            return Err(payload_error());
+        }
+        names.push(name.to_string());
+    }
+    if names.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err(payload_error());
+    }
+    Ok(names)
+}
+
+fn name_token_check(name: &str) -> bool {
+    is_name_token(name)
+}
+
+fn host_token_check(name: &str) -> bool {
+    is_host_token(name, 64)
+}
+
+fn encode_sorted(mut values: Vec<String>) -> String {
+    values.sort();
+    json!(values).to_string()
+}
+
+fn install_active_for(
+    conn: &Connection,
+    project_id: &str,
+    install_seq: i64,
+    context: &ScopeContext,
+) -> Result<bool, StorageError> {
+    let rules = install_rules(conn, project_id, install_seq)?;
+    Ok(resolve_availability(&rules, context) == Availability::Active)
+}
+
+fn check_unique_tokens(
+    values: &[String],
+    max: usize,
+    check: fn(&str) -> bool,
+    label: &'static str,
+) -> Result<(), StorageError> {
+    if values.len() > max {
+        return Err(ext_error(label));
+    }
+    let mut seen = BTreeSet::new();
+    for value in values {
+        if !check(value) || !seen.insert(value.as_str()) {
+            return Err(ext_error(label));
+        }
+    }
+    Ok(())
+}
+
+fn load_install_by_seq(
+    conn: &Connection,
+    project_id: &str,
+    install_seq: i64,
+) -> Result<Option<InstallRow>, StorageError> {
+    let raw = conn
+        .query_row(
+            &format!(
+                "{INSTALL_SELECT} WHERE install_seq = ?1 AND (install_scope = 'global' \
+                 OR (install_scope = 'project' AND project_id = ?2))"
+            ),
+            params![install_seq, project_id],
+            raw_install,
+        )
+        .optional()?;
+    raw.map(decode_install).transpose()
+}
+
+fn digest_or_empty(value: &str) -> bool {
+    value.is_empty() || (value.len() == 64 && is_hex_digest(value))
+}
+
+fn u32_field(value: i64) -> Result<u32, StorageError> {
+    u32::try_from(value).map_err(|_| payload_error())
+}
+
+type RawWorkerRun = (
+    i64,
+    String,
+    i64,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    String,
+    String,
+    i64,
+    i64,
+    String,
+    i64,
+    String,
+    i64,
+);
+
+const WORKER_RUN_SELECT: &str = "SELECT run_seq, project_id, install_seq, install_scope, extension_id, \
+    version, scope_kind, scope_id, entry_point_kind, entry_point_path, input_names_json, input_digest, \
+    env_names_json, credential_names_json, config_keys_json, timeout_seconds, outcome, reason, \
+    worker_started, worker_stopped, output_digest, output_size, actor, created_at \
+    FROM extension_worker_runs";
+
+fn raw_worker_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawWorkerRun> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+        row.get(6)?,
+        row.get(7)?,
+        row.get(8)?,
+        row.get(9)?,
+        row.get(10)?,
+        row.get(11)?,
+        row.get(12)?,
+        row.get(13)?,
+        row.get(14)?,
+        row.get(15)?,
+        row.get(16)?,
+        row.get(17)?,
+        row.get(18)?,
+        row.get(19)?,
+        row.get(20)?,
+        row.get(21)?,
+        row.get(22)?,
+        row.get(23)?,
+    ))
+}
+
+fn decode_worker_run(raw: RawWorkerRun) -> Result<ExtensionWorkerRunRecord, StorageError> {
+    let (
+        run_seq,
+        project_id,
+        _install_seq,
+        install_scope_label,
+        extension_id,
+        version,
+        scope_kind_label,
+        scope_id,
+        entry_point_kind,
+        entry_point_path,
+        input_names_json,
+        input_digest,
+        env_names_json,
+        credential_names_json,
+        config_keys_json,
+        timeout_seconds,
+        outcome,
+        reason,
+        worker_started,
+        worker_stopped,
+        output_digest,
+        output_size,
+        actor,
+        created_at,
+    ) = raw;
+    if run_seq < 1
+        || !is_host_token(&project_id, MAX_EXTENSION_PROJECT_CHARS)
+        || project_id == "global"
+        || !is_extension_id(&extension_id)
+        || validate_version_text(&version).is_err()
+        || ScopeKind::from_label(&scope_kind_label).is_none()
+        || !is_host_token(&scope_id, 64)
+        || !matches!(entry_point_kind.as_str(), "script" | "executable")
+        || validate_relative_path(&entry_point_path, "extension_payload").is_err()
+        || !is_hex_digest(&input_digest)
+        || !(1..=60).contains(&timeout_seconds)
+        || !(0..=1).contains(&worker_started)
+        || !(0..=1).contains(&worker_stopped)
+        || !digest_or_empty(&output_digest)
+        || (output_digest.is_empty() && output_size != 0)
+        || !(0..=4096).contains(&output_size)
+        || !is_host_token(&actor, MAX_EXTENSION_ACTOR_CHARS)
+    {
+        return Err(payload_error());
+    }
+    let install_scope = InstallScope::from_label(&install_scope_label).ok_or_else(payload_error)?;
+    let input_names = decode_token_list(&input_names_json, 16, name_token_check)?;
+    let env_names = decode_token_list(&env_names_json, 16, host_token_check)?;
+    let credential_names = decode_token_list(&credential_names_json, 16, name_token_check)?;
+    let config_keys = decode_token_list(&config_keys_json, 16, name_token_check)?;
+    let started = worker_started != 0;
+    let stopped = worker_stopped != 0;
+    validate_worker_completion(&outcome, &reason, started, stopped).map_err(|_| payload_error())?;
+    Ok(ExtensionWorkerRunRecord {
+        run_seq,
+        project_id,
+        install_scope,
+        extension_id,
+        version,
+        scope_kind: scope_kind_label,
+        scope_id,
+        entry_point_kind,
+        entry_point_path,
+        input_names,
+        input_digest,
+        env_names,
+        credential_names,
+        config_keys,
+        timeout_seconds: u32_field(timeout_seconds)?,
+        outcome,
+        reason,
+        worker_started: started,
+        worker_stopped: stopped,
+        output_digest,
+        output_size: u32_field(output_size)?,
+        actor,
+        created_at,
+    })
+}
+
+type RawMcpServer = (
+    i64,
+    String,
+    i64,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+);
+
+const MCP_SERVER_SELECT: &str = "SELECT server_seq, project_id, install_seq, install_scope, extension_id, \
+    version, server_id, transport_kind, transport_ref, timeout_seconds, permission_digest, state, \
+    approval_ref, registered_by, created_at, updated_at FROM extension_mcp_servers";
+
+fn raw_mcp_server(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawMcpServer> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+        row.get(6)?,
+        row.get(7)?,
+        row.get(8)?,
+        row.get(9)?,
+        row.get(10)?,
+        row.get(11)?,
+        row.get(12)?,
+        row.get(13)?,
+        row.get(14)?,
+        row.get(15)?,
+    ))
+}
+
+fn decode_mcp_server(raw: RawMcpServer) -> Result<ExtensionMcpServerRecord, StorageError> {
+    let (
+        server_seq,
+        project_id,
+        install_seq,
+        install_scope_label,
+        extension_id,
+        version,
+        server_id,
+        transport_kind,
+        transport_ref,
+        timeout_seconds,
+        permission_digest,
+        state,
+        approval_ref,
+        registered_by,
+        created_at,
+        updated_at,
+    ) = raw;
+    if server_seq < 1
+        || !is_host_token(&project_id, MAX_EXTENSION_PROJECT_CHARS)
+        || project_id == "global"
+        || !is_extension_id(&extension_id)
+        || validate_version_text(&version).is_err()
+        || !is_extension_id(&server_id)
+        || validate_mcp_transport(&transport_kind, &transport_ref).is_err()
+        || !(1..=60).contains(&timeout_seconds)
+        || !is_hex_digest(&permission_digest)
+        || !matches!(state.as_str(), "registered" | "disconnected")
+        || !is_host_token(&approval_ref, MAX_EXTENSION_APPROVAL_REF_CHARS)
+        || !is_host_token(&registered_by, MAX_EXTENSION_ACTOR_CHARS)
+    {
+        return Err(payload_error());
+    }
+    let install_scope = InstallScope::from_label(&install_scope_label).ok_or_else(payload_error)?;
+    Ok(ExtensionMcpServerRecord {
+        server_seq,
+        project_id,
+        install_seq,
+        install_scope,
+        extension_id,
+        version,
+        server_id,
+        transport_kind,
+        transport_ref,
+        timeout_seconds: u32_field(timeout_seconds)?,
+        permission_digest,
+        state,
+        approval_ref,
+        registered_by,
+        created_at,
+        updated_at,
+    })
+}
+
+fn load_mcp_server(
+    conn: &Connection,
+    project_id: &str,
+    server_id: &str,
+) -> Result<Option<ExtensionMcpServerRecord>, StorageError> {
+    let raw = conn
+        .query_row(
+            &format!("{MCP_SERVER_SELECT} WHERE project_id = ?1 AND server_id = ?2"),
+            params![project_id, server_id],
+            raw_mcp_server,
+        )
+        .optional()?;
+    raw.map(decode_mcp_server).transpose()
+}
+
+fn load_mcp_server_by_seq(
+    conn: &Connection,
+    project_id: &str,
+    server_seq: i64,
+) -> Result<Option<ExtensionMcpServerRecord>, StorageError> {
+    let raw = conn
+        .query_row(
+            &format!("{MCP_SERVER_SELECT} WHERE project_id = ?1 AND server_seq = ?2"),
+            params![project_id, server_seq],
+            raw_mcp_server,
+        )
+        .optional()?;
+    raw.map(decode_mcp_server).transpose()
+}
+
+type RawMcpHealth = (
+    i64,
+    i64,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+    String,
+    i64,
+);
+
+const MCP_HEALTH_SELECT: &str = "SELECT check_seq, server_seq, project_id, server_id, outcome, reason, \
+    connected, tools_count, checked_by, created_at FROM extension_mcp_health_checks";
+
+fn raw_mcp_health(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawMcpHealth> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+        row.get(6)?,
+        row.get(7)?,
+        row.get(8)?,
+        row.get(9)?,
+    ))
+}
+
+fn decode_mcp_health(raw: RawMcpHealth) -> Result<ExtensionMcpHealthRecord, StorageError> {
+    let (
+        check_seq,
+        server_seq,
+        project_id,
+        server_id,
+        outcome,
+        reason,
+        connected,
+        tools_count,
+        checked_by,
+        created_at,
+    ) = raw;
+    if check_seq < 1
+        || server_seq < 1
+        || !is_host_token(&project_id, MAX_EXTENSION_PROJECT_CHARS)
+        || project_id == "global"
+        || !is_extension_id(&server_id)
+        || !(0..=1).contains(&connected)
+        || !(0..=32).contains(&tools_count)
+        || !is_host_token(&checked_by, MAX_EXTENSION_ACTOR_CHARS)
+    {
+        return Err(payload_error());
+    }
+    let is_connected = connected != 0;
+    let count = u32_field(tools_count)?;
+    validate_mcp_health_completion(&outcome, &reason, is_connected, count)
+        .map_err(|_| payload_error())?;
+    Ok(ExtensionMcpHealthRecord {
+        check_seq,
+        server_seq,
+        project_id,
+        server_id,
+        outcome,
+        reason,
+        connected: is_connected,
+        tools_count: count,
+        checked_by,
+        created_at,
+    })
+}
+
+type RawMcpCall = (
+    i64,
+    i64,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    String,
+    i64,
+    String,
+    i64,
+);
+
+const MCP_CALL_SELECT: &str = "SELECT call_seq, server_seq, project_id, server_id, tool_name, \
+    arguments_digest, outcome, reason, is_error, output_digest, output_size, called_by, created_at \
+    FROM extension_mcp_calls";
+
+fn raw_mcp_call(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawMcpCall> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+        row.get(6)?,
+        row.get(7)?,
+        row.get(8)?,
+        row.get(9)?,
+        row.get(10)?,
+        row.get(11)?,
+        row.get(12)?,
+    ))
+}
+
+fn decode_mcp_call(raw: RawMcpCall) -> Result<ExtensionMcpCallRecord, StorageError> {
+    let (
+        call_seq,
+        server_seq,
+        project_id,
+        server_id,
+        tool_name,
+        arguments_digest,
+        outcome,
+        reason,
+        is_error,
+        output_digest,
+        output_size,
+        called_by,
+        created_at,
+    ) = raw;
+    if call_seq < 1
+        || server_seq < 1
+        || !is_host_token(&project_id, MAX_EXTENSION_PROJECT_CHARS)
+        || project_id == "global"
+        || !is_extension_id(&server_id)
+        || validate_mcp_tool_name(&tool_name).is_err()
+        || !is_hex_digest(&arguments_digest)
+        || !(0..=1).contains(&is_error)
+        || !digest_or_empty(&output_digest)
+        || (output_digest.is_empty() && output_size != 0)
+        || !(0..=65536).contains(&output_size)
+        || !is_host_token(&called_by, MAX_EXTENSION_ACTOR_CHARS)
+    {
+        return Err(payload_error());
+    }
+    let size = u32_field(output_size)?;
+    let error_flag = is_error != 0;
+    validate_mcp_call_completion(&outcome, &reason, error_flag, size)
+        .map_err(|_| payload_error())?;
+    Ok(ExtensionMcpCallRecord {
+        call_seq,
+        server_seq,
+        project_id,
+        server_id,
+        tool_name,
+        arguments_digest,
+        outcome,
+        reason,
+        is_error: error_flag,
+        output_digest,
+        output_size: size,
+        called_by,
+        created_at,
+    })
+}
+
+fn prepare_mcp_plan(
+    conn: &mut Connection,
+    request: &ExtensionMcpAccessRequest<'_>,
+    tool: Option<(&str, &str, &str)>,
+    clock: &dyn Clock,
+    redactor: &dyn PayloadRedactor,
+) -> Result<ExtensionMcpPlan, StorageError> {
+    require_extension_schema(conn)?;
+    validate_project(request.project_id)?;
+    validate_actor(request.actor)?;
+    if !is_extension_id(request.server_id) {
+        return Err(ext_error("extension_identity"));
+    }
+    if request.approval_ref.is_empty() {
+        return Err(ext_error("extension_mcp_unauthorized"));
+    }
+    validate_approval_ref(request.approval_ref)?;
+    request.context.validate().map_err(pure_error)?;
+    if request.context.project_id != request.project_id {
+        return Err(ext_error("extension_scope_invalid"));
+    }
+    let mut payload = json!({
+        "project_id": request.project_id,
+        "actor": request.actor,
+        "server_id": request.server_id,
+        "approval_ref": request.approval_ref,
+    });
+    if let Some((tool_name, arguments_json, arguments_digest)) = tool {
+        payload["tool"] = json!({
+            "tool_name": tool_name,
+            "arguments_json": arguments_json,
+            "arguments_digest": arguments_digest,
+        });
+    }
+    redact_unchanged(redactor, &payload, "extension_redaction")?;
+    let now = clock.now_unix_seconds();
+    let project_id = request.project_id;
+    let scope = ScopeRef::project(project_id);
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let server = load_mcp_server(&tx, project_id, request.server_id)?
+        .ok_or_else(|| ext_error("extension_mcp_not_found"))?;
+    let install = load_install_by_seq(&tx, project_id, server.install_seq)?
+        .ok_or_else(|| ext_error("extension_mcp_not_found"))?;
+    let refusal = |tx: Transaction<'_>, label: &'static str| {
+        refuse::<ExtensionMcpPlan>(
+            tx,
+            project_id,
+            &install.record,
+            Some(&scope),
+            request.actor,
+            now,
+            label,
+        )
+    };
+    if server.state == "disconnected" {
+        return refusal(tx, "extension_mcp_disconnected");
+    }
+    if install.record.state == InstallState::Disabled {
+        return refusal(tx, "extension_install_disabled");
+    }
+    let manifest = &install.record.manifest;
+    if mcp_entry_point(manifest).is_none() {
+        return refusal(tx, "extension_executable_unsupported");
+    }
+    match load_review(&tx, project_id, &install)? {
+        Some(review)
+            if review.permission_digest == install.record.permission_digest
+                && server.permission_digest == install.record.permission_digest => {}
+        _ => return refusal(tx, "extension_permission_unreviewed"),
+    }
+    if !install_active_for(&tx, project_id, install.install_seq, &request.context)? {
+        return refusal(tx, "extension_not_active");
+    }
+    if let Err(error) = validate_mcp_permission(manifest) {
+        return refusal(tx, error.label());
+    }
+    if let Err(error) = validate_mcp_timeout(server.timeout_seconds, manifest) {
+        return refusal(tx, error.label());
+    }
+    if let Some((tool_name, _, _)) = tool
+        && !manifest.tools.iter().any(|declared| declared == tool_name)
+    {
+        return refusal(tx, "extension_mcp_tool_undeclared");
+    }
+    redact_unchanged(
+        redactor,
+        &json!({
+            "extension_id": server.extension_id,
+            "version": server.version,
+            "server_id": server.server_id,
+            "transport_kind": server.transport_kind,
+            "transport_ref": server.transport_ref,
+        }),
+        "extension_redaction",
+    )?;
+    let (tool_name, arguments_json, arguments_digest) = match tool {
+        Some((name, json_text, digest)) => {
+            (name.to_string(), json_text.to_string(), digest.to_string())
+        }
+        None => (String::new(), String::new(), String::new()),
+    };
+    Ok(ExtensionMcpPlan {
+        project_id: project_id.to_string(),
+        server_seq: server.server_seq,
+        server_id: server.server_id.clone(),
+        install_seq: server.install_seq,
+        install_scope: server.install_scope,
+        extension_id: server.extension_id,
+        version: server.version,
+        permission_digest: server.permission_digest,
+        transport_kind: server.transport_kind,
+        transport_ref: server.transport_ref,
+        timeout_seconds: server.timeout_seconds,
+        actor: request.actor.to_string(),
+        approval_ref: request.approval_ref.to_string(),
+        scope_kind: "project".to_string(),
+        scope_id: project_id.to_string(),
+        tool_name,
+        arguments_json,
+        arguments_digest,
+    })
+}
+
+fn validate_mcp_plan(plan: &ExtensionMcpPlan) -> Result<(), StorageError> {
+    validate_project(&plan.project_id)?;
+    validate_actor(&plan.actor)?;
+    if plan.server_seq < 1
+        || plan.install_seq < 1
+        || !is_extension_id(&plan.server_id)
+        || !is_extension_id(&plan.extension_id)
+        || validate_version_text(&plan.version).is_err()
+        || !is_hex_digest(&plan.permission_digest)
+        || validate_mcp_transport(&plan.transport_kind, &plan.transport_ref).is_err()
+        || !(1..=60).contains(&plan.timeout_seconds)
+        || validate_approval_ref(&plan.approval_ref).is_err()
+        || !is_host_token(&plan.scope_id, 64)
+        || ScopeKind::from_label(&plan.scope_kind).is_none()
+    {
+        return Err(payload_error());
+    }
+    Ok(())
+}
+
+fn verify_plan_server(tx: &Transaction<'_>, plan: &ExtensionMcpPlan) -> Result<(), StorageError> {
+    let server = load_mcp_server_by_seq(tx, &plan.project_id, plan.server_seq)?
+        .ok_or_else(|| ext_error("extension_mcp_not_found"))?;
+    if server.server_id != plan.server_id
+        || server.state != "registered"
+        || server.install_seq != plan.install_seq
+        || server.extension_id != plan.extension_id
+        || server.version != plan.version
+        || server.install_scope != plan.install_scope
+        || server.permission_digest != plan.permission_digest
+        || server.transport_kind != plan.transport_kind
+        || server.transport_ref != plan.transport_ref
+        || server.timeout_seconds != plan.timeout_seconds
+    {
+        return Err(ext_error("extension_mcp_conflict"));
+    }
+    Ok(())
+}
+
+fn verify_worker_plan_install(
+    tx: &Transaction<'_>,
+    plan: &ExtensionWorkerPlan,
+) -> Result<(), StorageError> {
+    let install = load_install_by_seq(tx, &plan.project_id, plan.install_seq)?
+        .ok_or_else(|| ext_error("extension_worker_conflict"))?;
+    if install.record.extension_id != plan.extension_id
+        || install.record.version != plan.version
+        || install.record.install_scope != plan.install_scope
+        || install.record.permission_digest != plan.permission_digest
+    {
+        return Err(ext_error("extension_worker_conflict"));
+    }
+    Ok(())
+}
+
+fn validate_plan_token_list(values: &[String], max: usize, check: fn(&str) -> bool) -> bool {
+    values.len() <= max
+        && values.iter().all(|value| check(value))
+        && !values.windows(2).any(|pair| pair[0] >= pair[1])
+}
+
 impl Database {
-    /// True when the schema-27 extension tables are present and exact.
+    /// True when the schema-28 extension tables are present and exact.
     pub fn has_extension_schema(&self) -> Result<bool, StorageError> {
         has_extension_schema(&self.conn)
     }
@@ -2230,7 +3247,7 @@ impl Database {
         if install.record.state == InstallState::Disabled {
             return refusal(tx, "extension_install_disabled");
         }
-        if !install.record.extension_type.is_activatable() {
+        if manifest_activation_kind(&install.record.manifest).is_none() {
             return refusal(tx, "extension_executable_unsupported");
         }
         let Some(approval_ref) = request.approval_ref else {
@@ -3700,6 +4717,898 @@ impl Database {
         })
     }
 
+    /// Validates a worker-run request and returns a plan for the orchestrator
+    /// to supervise through the WP04 process-worker boundary. Nothing is
+    /// written; post-install refusals are recorded as refusal audit rows.
+    pub fn prepare_extension_worker_run(
+        &mut self,
+        request: &ExtensionWorkerRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionWorkerPlan, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_project(request.project_id)?;
+        validate_key(&request.key)?;
+        validate_actor(request.actor)?;
+        if request.approval_ref.is_empty() {
+            return Err(ext_error("extension_worker_unauthorized"));
+        }
+        validate_approval_ref(request.approval_ref)?;
+        request.context.validate().map_err(pure_error)?;
+        if request.context.project_id != request.project_id {
+            return Err(ext_error("extension_scope_invalid"));
+        }
+        validate_relative_path(request.entry_point_path, "extension_worker_entry")
+            .map_err(pure_error)?;
+        validate_worker_inputs(&request.inputs).map_err(pure_error)?;
+        check_unique_tokens(
+            &request.env_names,
+            16,
+            host_token_check,
+            "extension_worker_env",
+        )?;
+        check_unique_tokens(
+            &request.credential_names,
+            16,
+            name_token_check,
+            "extension_worker_credential",
+        )?;
+        check_unique_tokens(
+            &request.config_keys,
+            16,
+            name_token_check,
+            "extension_worker_config",
+        )?;
+        if request.timeout_seconds == 0 || request.timeout_seconds > 60 {
+            return Err(ext_error("extension_worker_timeout"));
+        }
+        redact_unchanged(
+            redactor,
+            &json!({
+                "project_id": request.project_id,
+                "actor": request.actor,
+                "approval_ref": request.approval_ref,
+                "extension_id": request.key.extension_id,
+                "version": request.key.version,
+                "install_scope": request.key.scope.as_str(),
+                "entry_point_path": request.entry_point_path,
+                "inputs": request
+                    .inputs
+                    .iter()
+                    .map(|input| json!({ "name": input.name, "value": input.value }))
+                    .collect::<Vec<_>>(),
+                "env_names": request.env_names,
+                "credential_names": request.credential_names,
+                "config_keys": request.config_keys,
+                "timeout_seconds": request.timeout_seconds,
+            }),
+            "extension_redaction",
+        )?;
+        let now = clock.now_unix_seconds();
+        let project_id = request.project_id;
+        let scope = ScopeRef::project(project_id);
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let install = require_install(&tx, project_id, &request.key)?;
+        let refusal = |tx: Transaction<'_>, label: &'static str| {
+            refuse::<ExtensionWorkerPlan>(
+                tx,
+                project_id,
+                &install.record,
+                Some(&scope),
+                request.actor,
+                now,
+                label,
+            )
+        };
+        if install.record.state == InstallState::Disabled {
+            return refusal(tx, "extension_install_disabled");
+        }
+        let manifest = &install.record.manifest;
+        if worker_entry_point(manifest).is_none() {
+            return refusal(tx, "extension_executable_unsupported");
+        }
+        match load_review(&tx, project_id, &install)? {
+            Some(review) if review.permission_digest == install.record.permission_digest => {}
+            _ => return refusal(tx, "extension_permission_unreviewed"),
+        }
+        if !install_active_for(&tx, project_id, install.install_seq, &request.context)? {
+            return refusal(tx, "extension_not_active");
+        }
+        let entry = match validate_worker_entry(manifest, request.entry_point_path) {
+            Ok(entry) => entry,
+            Err(error) => return refusal(tx, error.label()),
+        };
+        if let Err(error) = validate_worker_env_names(&request.env_names, manifest) {
+            return refusal(tx, error.label());
+        }
+        if let Err(error) = validate_worker_credential_names(&request.credential_names, manifest) {
+            return refusal(tx, error.label());
+        }
+        if let Err(error) = validate_worker_config_keys(&request.config_keys, manifest) {
+            return refusal(tx, error.label());
+        }
+        if let Err(error) = validate_worker_timeout(request.timeout_seconds, manifest) {
+            return refusal(tx, error.label());
+        }
+        let input_digest = worker_input_digest(&request.inputs);
+        let input_names = input_names(&request.inputs);
+        let payload_json = worker_payload_json(
+            entry.kind.as_str(),
+            &entry.path,
+            &input_digest,
+            &request.inputs,
+            &request.env_names,
+            &request.credential_names,
+            &request.config_keys,
+        );
+        let payload_value: Value =
+            serde_json::from_str(&payload_json).map_err(|_| payload_error())?;
+        redact_unchanged(
+            redactor,
+            &json!({ "worker_payload": payload_value }),
+            "extension_redaction",
+        )?;
+        Ok(ExtensionWorkerPlan {
+            project_id: project_id.to_string(),
+            install_seq: install.install_seq,
+            install_scope: install.record.install_scope,
+            extension_id: install.record.extension_id.clone(),
+            version: install.record.version.clone(),
+            permission_digest: install.record.permission_digest.clone(),
+            scope_kind: "project".to_string(),
+            scope_id: project_id.to_string(),
+            entry_point_kind: entry.kind.as_str().to_string(),
+            entry_point_path: entry.path.clone(),
+            input_names,
+            input_digest,
+            env_names: request.env_names.clone(),
+            credential_names: request.credential_names.clone(),
+            config_keys: request.config_keys.clone(),
+            timeout_seconds: request.timeout_seconds,
+            actor: request.actor.to_string(),
+            approval_ref: request.approval_ref.to_string(),
+            payload_json,
+        })
+    }
+
+    /// Records the supervised outcome of a prepared worker run in one
+    /// immediate transaction with its audit row. No output body is stored,
+    /// only its digest and size.
+    pub fn finish_extension_worker_run(
+        &mut self,
+        plan: &ExtensionWorkerPlan,
+        completion: &ExtensionWorkerCompletion<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionWorkerRunRecord, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_project(&plan.project_id)?;
+        validate_actor(&plan.actor)?;
+        if plan.install_seq < 1
+            || !is_extension_id(&plan.extension_id)
+            || validate_version_text(&plan.version).is_err()
+            || !is_hex_digest(&plan.permission_digest)
+            || !is_hex_digest(&plan.input_digest)
+            || !(1..=60).contains(&plan.timeout_seconds)
+            || validate_approval_ref(&plan.approval_ref).is_err()
+            || validate_relative_path(&plan.entry_point_path, "extension_payload").is_err()
+            || !matches!(plan.entry_point_kind.as_str(), "script" | "executable")
+            || !matches!(
+                plan.scope_kind.as_str(),
+                "project" | "agent" | "workflow" | "task" | "session" | "request"
+            )
+            || !is_host_token(&plan.scope_id, 64)
+            || !validate_plan_token_list(&plan.input_names, 16, name_token_check)
+            || !validate_plan_token_list(&plan.env_names, 16, host_token_check)
+            || !validate_plan_token_list(&plan.credential_names, 16, name_token_check)
+            || !validate_plan_token_list(&plan.config_keys, 16, name_token_check)
+        {
+            return Err(payload_error());
+        }
+        validate_worker_completion(
+            completion.outcome,
+            completion.reason,
+            completion.worker_started,
+            completion.worker_stopped,
+        )
+        .map_err(pure_error)?;
+        if !digest_or_empty(completion.output_digest)
+            || completion.output_size > 4096
+            || (completion.output_digest.is_empty() && completion.output_size != 0)
+        {
+            return Err(ext_error("extension_worker_label"));
+        }
+        redact_unchanged(
+            redactor,
+            &json!({
+                "project_id": plan.project_id,
+                "actor": plan.actor,
+                "approval_ref": plan.approval_ref,
+                "extension_id": plan.extension_id,
+                "version": plan.version,
+                "install_scope": plan.install_scope.as_str(),
+                "permission_digest": plan.permission_digest,
+                "scope_kind": plan.scope_kind,
+                "scope_id": plan.scope_id,
+                "entry_point_kind": plan.entry_point_kind,
+                "entry_point_path": plan.entry_point_path,
+                "input_digest": plan.input_digest,
+                "input_names": plan.input_names,
+                "env_names": plan.env_names,
+                "credential_names": plan.credential_names,
+                "config_keys": plan.config_keys,
+                "timeout_seconds": plan.timeout_seconds,
+                "outcome": completion.outcome,
+                "reason": completion.reason,
+                "worker_started": completion.worker_started,
+                "worker_stopped": completion.worker_stopped,
+                "output_digest": completion.output_digest,
+                "output_size": completion.output_size,
+            }),
+            "extension_redaction",
+        )?;
+        let now = clock.now_unix_seconds();
+        let project_id = &plan.project_id;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        verify_worker_plan_install(&tx, plan)?;
+        let input_names_json = encode_sorted(plan.input_names.clone());
+        let env_names_json = encode_sorted(plan.env_names.clone());
+        let credential_names_json = encode_sorted(plan.credential_names.clone());
+        let config_keys_json = encode_sorted(plan.config_keys.clone());
+        tx.execute(
+            "INSERT INTO extension_worker_runs
+                (project_id, install_seq, install_scope, extension_id, version, scope_kind,
+                 scope_id, entry_point_kind, entry_point_path, input_names_json, input_digest,
+                 env_names_json, credential_names_json, config_keys_json, timeout_seconds,
+                 outcome, reason, worker_started, worker_stopped, output_digest, output_size,
+                 actor, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+                     ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+            params![
+                project_id,
+                plan.install_seq,
+                plan.install_scope.as_str(),
+                plan.extension_id,
+                plan.version,
+                plan.scope_kind,
+                plan.scope_id,
+                plan.entry_point_kind,
+                plan.entry_point_path,
+                input_names_json,
+                plan.input_digest,
+                env_names_json,
+                credential_names_json,
+                config_keys_json,
+                i64::from(plan.timeout_seconds),
+                completion.outcome,
+                completion.reason,
+                i64::from(completion.worker_started),
+                i64::from(completion.worker_stopped),
+                completion.output_digest,
+                i64::from(completion.output_size),
+                plan.actor,
+                now,
+            ],
+        )?;
+        let run_seq = tx.last_insert_rowid();
+        insert_audit(
+            &tx,
+            &AuditEntry {
+                project_id,
+                install_scope: plan.install_scope,
+                extension_id: &plan.extension_id,
+                version: &plan.version,
+                decision: "worker",
+                reason: completion.reason,
+                scope_kind: &plan.scope_kind,
+                scope_id: &plan.scope_id,
+                actor: &plan.actor,
+                now,
+            },
+        )?;
+        let raw = tx
+            .query_row(
+                &format!("{WORKER_RUN_SELECT} WHERE run_seq = ?1"),
+                params![run_seq],
+                raw_worker_run,
+            )
+            .optional()?
+            .ok_or_else(payload_error)?;
+        let record = decode_worker_run(raw)?;
+        tx.commit()?;
+        Ok(record)
+    }
+
+    pub fn get_extension_worker_run(
+        &self,
+        project_id: &str,
+        run_seq: i64,
+    ) -> Result<ExtensionWorkerRunRecord, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_project(project_id)?;
+        if run_seq < 1 {
+            return Err(ext_error("extension_limit"));
+        }
+        let raw = self
+            .conn
+            .query_row(
+                &format!("{WORKER_RUN_SELECT} WHERE project_id = ?1 AND run_seq = ?2"),
+                params![project_id, run_seq],
+                raw_worker_run,
+            )
+            .optional()?
+            .ok_or_else(|| ext_error("extension_not_found"))?;
+        decode_worker_run(raw)
+    }
+
+    pub fn list_extension_worker_runs(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ExtensionWorkerRunRecord>, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_project(project_id)?;
+        limit_ok(limit)?;
+        let mut stmt = self.conn.prepare(&format!(
+            "{WORKER_RUN_SELECT} WHERE project_id = ?1 ORDER BY run_seq ASC LIMIT ?2"
+        ))?;
+        let raws = stmt
+            .query_map(params![project_id, i64::from(limit)], raw_worker_run)?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter().map(decode_worker_run).collect()
+    }
+
+    /// Registers (or refreshes) a project-scoped MCP server bound to an
+    /// active, reviewed `mcp_server` install. Never starts a transport.
+    pub fn register_extension_mcp_server(
+        &mut self,
+        request: &ExtensionMcpRegisterRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionMcpServerRecord, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_project(request.project_id)?;
+        validate_key(&request.key)?;
+        validate_actor(request.actor)?;
+        if request.approval_ref.is_empty() {
+            return Err(ext_error("extension_mcp_unauthorized"));
+        }
+        validate_approval_ref(request.approval_ref)?;
+        validate_mcp_transport(request.transport_kind, request.transport_ref)
+            .map_err(pure_error)?;
+        if request.timeout_seconds == 0 || request.timeout_seconds > 60 {
+            return Err(ext_error("extension_mcp_timeout"));
+        }
+        redact_unchanged(
+            redactor,
+            &json!({
+                "project_id": request.project_id,
+                "actor": request.actor,
+                "approval_ref": request.approval_ref,
+                "extension_id": request.key.extension_id,
+                "version": request.key.version,
+                "install_scope": request.key.scope.as_str(),
+                "transport_kind": request.transport_kind,
+                "transport_ref": request.transport_ref,
+                "timeout_seconds": request.timeout_seconds,
+            }),
+            "extension_redaction",
+        )?;
+        let now = clock.now_unix_seconds();
+        let project_id = request.project_id;
+        let scope = ScopeRef::project(project_id);
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let install = require_install(&tx, project_id, &request.key)?;
+        let refusal = |tx: Transaction<'_>, label: &'static str| {
+            refuse::<ExtensionMcpServerRecord>(
+                tx,
+                project_id,
+                &install.record,
+                Some(&scope),
+                request.actor,
+                now,
+                label,
+            )
+        };
+        if install.record.state == InstallState::Disabled {
+            return refusal(tx, "extension_install_disabled");
+        }
+        let manifest = &install.record.manifest;
+        if mcp_entry_point(manifest).is_none() {
+            return refusal(tx, "extension_executable_unsupported");
+        }
+        match load_review(&tx, project_id, &install)? {
+            Some(review) if review.permission_digest == install.record.permission_digest => {}
+            _ => return refusal(tx, "extension_permission_unreviewed"),
+        }
+        let project_context = ScopeContext::project(project_id);
+        if !install_active_for(&tx, project_id, install.install_seq, &project_context)? {
+            return refusal(tx, "extension_not_active");
+        }
+        if let Err(error) = validate_mcp_permission(manifest) {
+            return refusal(tx, error.label());
+        }
+        if let Err(error) = validate_mcp_timeout(request.timeout_seconds, manifest) {
+            return refusal(tx, error.label());
+        }
+        let server_id = manifest.id.clone();
+        let existing = load_mcp_server(&tx, project_id, &server_id)?;
+        if let Some(row) = &existing
+            && row.install_seq == install.install_seq
+            && row.transport_kind == request.transport_kind
+            && row.transport_ref == request.transport_ref
+            && row.timeout_seconds == request.timeout_seconds
+            && row.permission_digest == install.record.permission_digest
+            && row.state == "registered"
+            && row.approval_ref == request.approval_ref
+        {
+            return Ok(row.clone());
+        }
+        if existing.is_some() {
+            tx.execute(
+                "UPDATE extension_mcp_servers
+                 SET install_seq = ?3, install_scope = ?4, extension_id = ?5, version = ?6,
+                     transport_kind = ?7, transport_ref = ?8, timeout_seconds = ?9,
+                     permission_digest = ?10, state = 'registered', approval_ref = ?11,
+                     registered_by = ?12, updated_at = ?13
+                 WHERE project_id = ?1 AND server_id = ?2",
+                params![
+                    project_id,
+                    server_id,
+                    install.install_seq,
+                    install.record.install_scope.as_str(),
+                    install.record.extension_id,
+                    install.record.version,
+                    request.transport_kind,
+                    request.transport_ref,
+                    i64::from(request.timeout_seconds),
+                    install.record.permission_digest,
+                    request.approval_ref,
+                    request.actor,
+                    now,
+                ],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO extension_mcp_servers
+                    (project_id, install_seq, install_scope, extension_id, version, server_id,
+                     transport_kind, transport_ref, timeout_seconds, permission_digest, state,
+                     approval_ref, registered_by, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'registered', ?11, ?12, ?13, ?13)",
+                params![
+                    project_id,
+                    install.install_seq,
+                    install.record.install_scope.as_str(),
+                    install.record.extension_id,
+                    install.record.version,
+                    server_id,
+                    request.transport_kind,
+                    request.transport_ref,
+                    i64::from(request.timeout_seconds),
+                    install.record.permission_digest,
+                    request.approval_ref,
+                    request.actor,
+                    now,
+                ],
+            )?;
+        }
+        insert_audit(
+            &tx,
+            &AuditEntry {
+                project_id,
+                install_scope: install.record.install_scope,
+                extension_id: &install.record.extension_id,
+                version: &install.record.version,
+                decision: "mcp_register",
+                reason: "ok",
+                scope_kind: "project",
+                scope_id: project_id,
+                actor: request.actor,
+                now,
+            },
+        )?;
+        let record = load_mcp_server(&tx, project_id, &server_id)?.ok_or_else(payload_error)?;
+        tx.commit()?;
+        Ok(record)
+    }
+
+    pub fn get_extension_mcp_server(
+        &self,
+        project_id: &str,
+        server_id: &str,
+    ) -> Result<Option<ExtensionMcpServerRecord>, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_project(project_id)?;
+        if !is_extension_id(server_id) {
+            return Err(ext_error("extension_identity"));
+        }
+        load_mcp_server(&self.conn, project_id, server_id)
+    }
+
+    pub fn list_extension_mcp_servers(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ExtensionMcpServerRecord>, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_project(project_id)?;
+        limit_ok(limit)?;
+        let mut stmt = self.conn.prepare(&format!(
+            "{MCP_SERVER_SELECT} WHERE project_id = ?1 ORDER BY server_seq ASC LIMIT ?2"
+        ))?;
+        let raws = stmt
+            .query_map(params![project_id, i64::from(limit)], raw_mcp_server)?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter().map(decode_mcp_server).collect()
+    }
+
+    /// Validates a lazy MCP health check against the project's registered
+    /// server, activation, review digest and permissions. Writes nothing.
+    pub fn prepare_extension_mcp_health(
+        &mut self,
+        request: &ExtensionMcpAccessRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionMcpPlan, StorageError> {
+        prepare_mcp_plan(&mut self.conn, request, None, clock, redactor)
+    }
+
+    /// Validates a lazy MCP tool call against the project's registered server,
+    /// activation, review digest, permissions and bounded arguments. Writes
+    /// nothing.
+    pub fn prepare_extension_mcp_call(
+        &mut self,
+        request: &ExtensionMcpCallRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionMcpPlan, StorageError> {
+        validate_mcp_tool_name(request.tool_name).map_err(pure_error)?;
+        validate_mcp_arguments(request.arguments_json).map_err(pure_error)?;
+        let parsed: Value =
+            serde_json::from_str(request.arguments_json).map_err(|_| payload_error())?;
+        let canonical = canonical_json(&parsed);
+        let digest = content_sha256(canonical.as_bytes());
+        let access = ExtensionMcpAccessRequest {
+            project_id: request.project_id,
+            actor: request.actor,
+            server_id: request.server_id,
+            approval_ref: request.approval_ref,
+            context: request.context.clone(),
+        };
+        prepare_mcp_plan(
+            &mut self.conn,
+            &access,
+            Some((request.tool_name, &canonical, &digest)),
+            clock,
+            redactor,
+        )
+    }
+
+    pub fn finish_extension_mcp_health(
+        &mut self,
+        plan: &ExtensionMcpPlan,
+        completion: &ExtensionMcpHealthCompletion<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionMcpHealthRecord, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_mcp_plan(plan)?;
+        if !plan.tool_name.is_empty() || !plan.arguments_json.is_empty() {
+            return Err(payload_error());
+        }
+        validate_mcp_health_completion(
+            completion.outcome,
+            completion.reason,
+            completion.connected,
+            completion.tools_count,
+        )
+        .map_err(pure_error)?;
+        redact_unchanged(
+            redactor,
+            &json!({
+                "project_id": plan.project_id,
+                "server_id": plan.server_id,
+                "actor": plan.actor,
+                "approval_ref": plan.approval_ref,
+                "transport_kind": plan.transport_kind,
+                "transport_ref": plan.transport_ref,
+                "outcome": completion.outcome,
+                "reason": completion.reason,
+                "connected": completion.connected,
+                "tools_count": completion.tools_count,
+            }),
+            "extension_redaction",
+        )?;
+        let now = clock.now_unix_seconds();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        verify_plan_server(&tx, plan)?;
+        tx.execute(
+            "INSERT INTO extension_mcp_health_checks
+                (server_seq, project_id, server_id, outcome, reason, connected, tools_count,
+                 checked_by, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                plan.server_seq,
+                plan.project_id,
+                plan.server_id,
+                completion.outcome,
+                completion.reason,
+                i64::from(completion.connected),
+                i64::from(completion.tools_count),
+                plan.actor,
+                now,
+            ],
+        )?;
+        let check_seq = tx.last_insert_rowid();
+        if completion.outcome == "ok" {
+            insert_audit(
+                &tx,
+                &AuditEntry {
+                    project_id: &plan.project_id,
+                    install_scope: plan.install_scope,
+                    extension_id: &plan.extension_id,
+                    version: &plan.version,
+                    decision: "mcp_connect",
+                    reason: "ok",
+                    scope_kind: &plan.scope_kind,
+                    scope_id: &plan.scope_id,
+                    actor: &plan.actor,
+                    now,
+                },
+            )?;
+        }
+        insert_audit(
+            &tx,
+            &AuditEntry {
+                project_id: &plan.project_id,
+                install_scope: plan.install_scope,
+                extension_id: &plan.extension_id,
+                version: &plan.version,
+                decision: "mcp_health",
+                reason: completion.reason,
+                scope_kind: &plan.scope_kind,
+                scope_id: &plan.scope_id,
+                actor: &plan.actor,
+                now,
+            },
+        )?;
+        let raw = tx
+            .query_row(
+                &format!("{MCP_HEALTH_SELECT} WHERE check_seq = ?1"),
+                params![check_seq],
+                raw_mcp_health,
+            )
+            .optional()?
+            .ok_or_else(payload_error)?;
+        let record = decode_mcp_health(raw)?;
+        tx.commit()?;
+        Ok(record)
+    }
+
+    pub fn finish_extension_mcp_call(
+        &mut self,
+        plan: &ExtensionMcpPlan,
+        completion: &ExtensionMcpCallCompletion<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionMcpCallRecord, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_mcp_plan(plan)?;
+        if validate_mcp_tool_name(&plan.tool_name).is_err()
+            || !is_hex_digest(&plan.arguments_digest)
+            || plan.arguments_json.is_empty()
+        {
+            return Err(payload_error());
+        }
+        validate_mcp_call_completion(
+            completion.outcome,
+            completion.reason,
+            completion.is_error,
+            completion.output_size,
+        )
+        .map_err(pure_error)?;
+        if !digest_or_empty(completion.output_digest)
+            || (completion.output_digest.is_empty() && completion.output_size != 0)
+        {
+            return Err(ext_error("extension_mcp_label"));
+        }
+        redact_unchanged(
+            redactor,
+            &json!({
+                "project_id": plan.project_id,
+                "server_id": plan.server_id,
+                "actor": plan.actor,
+                "approval_ref": plan.approval_ref,
+                "tool_name": plan.tool_name,
+                "arguments_digest": plan.arguments_digest,
+                "transport_kind": plan.transport_kind,
+                "transport_ref": plan.transport_ref,
+                "extension_id": plan.extension_id,
+                "version": plan.version,
+                "install_scope": plan.install_scope.as_str(),
+                "outcome": completion.outcome,
+                "reason": completion.reason,
+                "is_error": completion.is_error,
+                "output_digest": completion.output_digest,
+                "output_size": completion.output_size,
+            }),
+            "extension_redaction",
+        )?;
+        let now = clock.now_unix_seconds();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        verify_plan_server(&tx, plan)?;
+        tx.execute(
+            "INSERT INTO extension_mcp_calls
+                (server_seq, project_id, server_id, tool_name, arguments_digest, outcome, reason,
+                 is_error, output_digest, output_size, called_by, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                plan.server_seq,
+                plan.project_id,
+                plan.server_id,
+                plan.tool_name,
+                plan.arguments_digest,
+                completion.outcome,
+                completion.reason,
+                i64::from(completion.is_error),
+                completion.output_digest,
+                i64::from(completion.output_size),
+                plan.actor,
+                now,
+            ],
+        )?;
+        let call_seq = tx.last_insert_rowid();
+        insert_audit(
+            &tx,
+            &AuditEntry {
+                project_id: &plan.project_id,
+                install_scope: plan.install_scope,
+                extension_id: &plan.extension_id,
+                version: &plan.version,
+                decision: "mcp_call",
+                reason: completion.reason,
+                scope_kind: &plan.scope_kind,
+                scope_id: &plan.scope_id,
+                actor: &plan.actor,
+                now,
+            },
+        )?;
+        let raw = tx
+            .query_row(
+                &format!("{MCP_CALL_SELECT} WHERE call_seq = ?1"),
+                params![call_seq],
+                raw_mcp_call,
+            )
+            .optional()?
+            .ok_or_else(payload_error)?;
+        let record = decode_mcp_call(raw)?;
+        tx.commit()?;
+        Ok(record)
+    }
+
+    /// Marks one registered server disconnected. Idempotent; no transport is
+    /// contacted.
+    pub fn disconnect_extension_mcp_server(
+        &mut self,
+        project_id: &str,
+        server_id: &str,
+        actor: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionMcpServerRecord, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_project(project_id)?;
+        validate_actor(actor)?;
+        if !is_extension_id(server_id) {
+            return Err(ext_error("extension_identity"));
+        }
+        redact_unchanged(
+            redactor,
+            &json!({
+                "project_id": project_id,
+                "server_id": server_id,
+                "actor": actor,
+            }),
+            "extension_redaction",
+        )?;
+        let now = clock.now_unix_seconds();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let server = load_mcp_server(&tx, project_id, server_id)?
+            .ok_or_else(|| ext_error("extension_mcp_not_found"))?;
+        if server.state == "disconnected" {
+            return Ok(server);
+        }
+        tx.execute(
+            "UPDATE extension_mcp_servers SET state = 'disconnected', updated_at = ?3
+             WHERE project_id = ?1 AND server_id = ?2",
+            params![project_id, server_id, now],
+        )?;
+        insert_audit(
+            &tx,
+            &AuditEntry {
+                project_id,
+                install_scope: server.install_scope,
+                extension_id: &server.extension_id,
+                version: &server.version,
+                decision: "mcp_disconnect",
+                reason: "ok",
+                scope_kind: "project",
+                scope_id: project_id,
+                actor,
+                now,
+            },
+        )?;
+        let record = load_mcp_server(&tx, project_id, server_id)?.ok_or_else(payload_error)?;
+        tx.commit()?;
+        Ok(record)
+    }
+
+    pub fn list_extension_mcp_health_checks(
+        &self,
+        project_id: &str,
+        server_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ExtensionMcpHealthRecord>, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_project(project_id)?;
+        if !is_extension_id(server_id) {
+            return Err(ext_error("extension_identity"));
+        }
+        limit_ok(limit)?;
+        load_mcp_server(&self.conn, project_id, server_id)?
+            .ok_or_else(|| ext_error("extension_mcp_not_found"))?;
+        let mut stmt = self.conn.prepare(&format!(
+            "{MCP_HEALTH_SELECT} WHERE project_id = ?1 AND server_id = ?2 \
+             ORDER BY check_seq ASC LIMIT ?3"
+        ))?;
+        let raws = stmt
+            .query_map(
+                params![project_id, server_id, i64::from(limit)],
+                raw_mcp_health,
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter().map(decode_mcp_health).collect()
+    }
+
+    pub fn list_extension_mcp_calls(
+        &self,
+        project_id: &str,
+        server_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ExtensionMcpCallRecord>, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_project(project_id)?;
+        if !is_extension_id(server_id) {
+            return Err(ext_error("extension_identity"));
+        }
+        limit_ok(limit)?;
+        load_mcp_server(&self.conn, project_id, server_id)?
+            .ok_or_else(|| ext_error("extension_mcp_not_found"))?;
+        let mut stmt = self.conn.prepare(&format!(
+            "{MCP_CALL_SELECT} WHERE project_id = ?1 AND server_id = ?2 \
+             ORDER BY call_seq ASC LIMIT ?3"
+        ))?;
+        let raws = stmt
+            .query_map(
+                params![project_id, server_id, i64::from(limit)],
+                raw_mcp_call,
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter().map(decode_mcp_call).collect()
+    }
+
     /// Deletes one project's extension rows (its installs, inventories,
     /// reviews, activations and audit rows) in one immediate transaction.
     /// Global installs and every other project stay untouched.
@@ -3729,6 +5638,22 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let removed_mcp_calls = tx.execute(
+            "DELETE FROM extension_mcp_calls WHERE project_id = ?1",
+            params![project_id],
+        )?;
+        let removed_mcp_health_checks = tx.execute(
+            "DELETE FROM extension_mcp_health_checks WHERE project_id = ?1",
+            params![project_id],
+        )?;
+        let removed_mcp_servers = tx.execute(
+            "DELETE FROM extension_mcp_servers WHERE project_id = ?1",
+            params![project_id],
+        )?;
+        let removed_worker_runs = tx.execute(
+            "DELETE FROM extension_worker_runs WHERE project_id = ?1",
+            params![project_id],
+        )?;
         let removed_reviews = tx.execute(
             "DELETE FROM extension_reviews WHERE project_id = ?1",
             params![project_id],
@@ -3774,6 +5699,10 @@ impl Database {
             removed_lock_revisions,
             removed_blocks,
             removed_notifications,
+            removed_worker_runs,
+            removed_mcp_servers,
+            removed_mcp_health_checks,
+            removed_mcp_calls,
             removed_audit,
         })
     }

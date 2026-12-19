@@ -630,7 +630,7 @@ fn upgrades_schema_five_without_rewriting_current_attempt_or_lease() {
     );
     assert_eq!(db.schema_version().unwrap(), 5);
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 22);
+    assert_eq!(applied.len(), 23);
     assert_eq!(applied[0].name, "0006_delegation");
     assert_eq!(applied[1].name, "0007_nested_delegation");
     assert_eq!(applied[2].name, "0008_delegation_evidence");
@@ -652,7 +652,7 @@ fn upgrades_schema_five_without_rewriting_current_attempt_or_lease() {
     assert_eq!(applied[18].name, "0024_knowledge_retention_boundary");
     assert_eq!(applied[19].name, "0025_knowledge_telemetry");
     assert_eq!(applied[20].name, "0026_extensions");
-    assert_eq!(applied[21].name, "0027_extension_lockfile");
+    assert_eq!(applied[22].name, "0028_extension_workers");
     assert!(db.migrate(&clock).unwrap().is_empty());
     assert_eq!(db.get_task("project", "task").unwrap(), claim.task);
     db.start_delegation(fence(&claim), "first-slot", true, &clock)

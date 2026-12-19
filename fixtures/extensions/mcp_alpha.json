@@ -1,0 +1,68 @@
+{
+  "manifest": {
+    "schema_version": 1,
+    "id": "alpha-mcp",
+    "type": "mcp_server",
+    "version": "0.1.0",
+    "name": "Alpha MCP",
+    "description": "Fixture MCP server registered lazily behind the WP04 client",
+    "license": "Apache-2.0",
+    "origin": "archive",
+    "compatibility": {
+      "min_extension_contract": 1,
+      "platforms": [
+        "any"
+      ]
+    },
+    "dependencies": [],
+    "entry_points": [
+      {
+        "kind": "server",
+        "path": "server"
+      },
+      {
+        "kind": "instructions",
+        "path": "SKILL.md"
+      }
+    ],
+    "tools": [
+      "report_lookup",
+      "missing_tool"
+    ],
+    "permissions": [
+      {
+        "kind": "mcp",
+        "target": "fixture"
+      }
+    ],
+    "credentials": [],
+    "resource_limits": {
+      "max_context_tokens": 2000,
+      "max_runtime_seconds": 20,
+      "max_memory_mb": 128
+    },
+    "config_keys": [],
+    "persistence": "none",
+    "activation": {
+      "languages": [],
+      "phases": [],
+      "roles": []
+    }
+  },
+  "files": [
+    {
+      "path": "server",
+      "size": 25,
+      "sha256": "6b31078c3236da4b62add778a3f810f5e572804ae47952ed6d3e23646b1f3380",
+      "kind": "other"
+    },
+    {
+      "path": "SKILL.md",
+      "size": 209,
+      "sha256": "c623200796b3f006f9cc30ab2cf9a5508029845bbdbb7c20e35ca961865380c3",
+      "kind": "instructions"
+    }
+  ],
+  "skill_md": "---\nname: alpha-mcp\ndescription: Fixture MCP server registered lazily behind the WP04 client\nversion: 0.1.0\n---\n# Alpha MCP\n\nFixture MCP note. Marker MCP-EXT-CANARY-0002 appears only in this instruction body.\n",
+  "integrity_digest": "bb28a7ec1a69f1c815a39c3e2f5d10c192e56780347cae0473a3f53c44477ea8"
+}

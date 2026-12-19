@@ -138,12 +138,16 @@ pub use synapbench_storage::{
     ExtensionCacheEntryRecord, ExtensionCacheOutcome, ExtensionDeletionOutcome,
     ExtensionInstallOutcome, ExtensionInstallRecord, ExtensionInstallRequest,
     ExtensionInstructions, ExtensionKey, ExtensionLockEntryOutcome, ExtensionLockRevisionRecord,
-    ExtensionLockWriteOutcome, ExtensionLockfileRequest, ExtensionProjectDeletion,
+    ExtensionLockWriteOutcome, ExtensionLockfileRequest, ExtensionMcpAccessRequest,
+    ExtensionMcpCallCompletion, ExtensionMcpCallRecord, ExtensionMcpCallRequest,
+    ExtensionMcpHealthCompletion, ExtensionMcpHealthRecord, ExtensionMcpPlan,
+    ExtensionMcpRegisterRequest, ExtensionMcpServerRecord, ExtensionProjectDeletion,
     ExtensionReproduceOutcome, ExtensionReproduceRequest, ExtensionReviewRecord,
     ExtensionReviewRequest, ExtensionRollbackOutcome, ExtensionRollbackRequest,
     ExtensionScopeChange, ExtensionUpdateCheckOutcome, ExtensionUpdateCheckRequest,
     ExtensionUpdateNotificationRecord, ExtensionUpdatePreview, ExtensionUpdatePreviewRequest,
-    InstallTarget, MAX_EXTENSION_LIST,
+    ExtensionWorkerCompletion, ExtensionWorkerPlan, ExtensionWorkerRequest,
+    ExtensionWorkerRunRecord, InstallTarget, MAX_EXTENSION_LIST, WorkerInput,
 };
 
 pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;

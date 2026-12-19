@@ -11,11 +11,11 @@ use synapbench_extensions::{
 use synapbench_orchestrator::{
     ActivationState, Availability, CatalogFilter, CheckpointDraft, EXTENSION_SCHEMA_REASON,
     ExtensionActivationRequest, ExtensionBlockRequest, ExtensionInstallRequest, ExtensionKey,
-    ExtensionLockfileRequest, ExtensionProjectDeletion, ExtensionReproduceRequest,
-    ExtensionReviewRequest, ExtensionRollbackRequest, ExtensionScopeChange,
-    ExtensionUpdateCheckRequest, ExtensionUpdatePreviewRequest, FinishRequest, InstallScope,
-    InstallState, InstallTarget, Orchestrator, OrchestratorError, ScopeContext, ScopeKind,
-    ScopeRef,
+    ExtensionLockfileRequest, ExtensionMcpRegisterRequest, ExtensionProjectDeletion,
+    ExtensionReproduceRequest, ExtensionReviewRequest, ExtensionRollbackRequest,
+    ExtensionScopeChange, ExtensionUpdateCheckRequest, ExtensionUpdatePreviewRequest,
+    FinishRequest, InstallScope, InstallState, InstallTarget, Orchestrator, OrchestratorError,
+    ScopeContext, ScopeKind, ScopeRef,
 };
 use synapbench_storage::{FinishOutcome, LeaseProof};
 
@@ -2148,9 +2148,9 @@ fn bounded_listings_and_identity_validation_use_fixed_labels() {
             "extension_identity"
         );
     }
-    assert_eq!(synapbench_core::EXTENSION_CONTRACT_VERSION, 2);
-    assert_eq!(synapbench_core::DB_SCHEMA_VERSION, 27);
-    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 31);
+    assert_eq!(synapbench_core::EXTENSION_CONTRACT_VERSION, 3);
+    assert_eq!(synapbench_core::DB_SCHEMA_VERSION, 28);
+    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 32);
     assert_eq!(
         synapbench_extensions::SUPPORTED_EXTENSION_CONTRACT_VERSION,
         synapbench_core::EXTENSION_CONTRACT_VERSION
@@ -2212,7 +2212,11 @@ fn seed_legacy_db(dir: &Path, name: &str) -> PathBuf {
     drop(orch);
     let raw = Connection::open(&db_path).unwrap();
     raw.execute_batch(
-        "DROP TABLE extension_cache_files;
+        "DROP TABLE extension_mcp_calls;
+         DROP TABLE extension_mcp_health_checks;
+         DROP TABLE extension_mcp_servers;
+         DROP TABLE extension_worker_runs;
+         DROP TABLE extension_cache_files;
          DROP TABLE extension_cache_entries;
          DROP TABLE extension_update_notifications;
          DROP TABLE extension_version_blocks;
@@ -2224,7 +2228,7 @@ fn seed_legacy_db(dir: &Path, name: &str) -> PathBuf {
          DROP TABLE extension_audit;
          DROP TABLE extension_installs;
          DELETE FROM sqlite_sequence WHERE name LIKE 'extension_%';
-         DELETE FROM schema_migrations WHERE version IN (26, 27);",
+         DELETE FROM schema_migrations WHERE version IN (26, 27, 28);",
     )
     .unwrap();
     db_path
@@ -2355,6 +2359,32 @@ fn schema_calls(orch: &mut Orchestrator, clock: &FixedClock) -> Vec<&'static str
             },
             &redactor,
         )),
+        label(orch.get_extension_worker_run(ALPHA, 1)),
+        label(orch.list_extension_worker_runs(ALPHA, 8)),
+        label(orch.register_extension_mcp_server(
+            &ExtensionMcpRegisterRequest {
+                project_id: ALPHA,
+                key,
+                actor: "owner",
+                approval_ref: "approval-1",
+                transport_kind: "stdio",
+                transport_ref: "fixture-mcp",
+                timeout_seconds: 5,
+            },
+            clock,
+            &redactor,
+        )),
+        label(orch.get_extension_mcp_server(ALPHA, "alpha-review")),
+        label(orch.list_extension_mcp_servers(ALPHA, 8)),
+        label(orch.disconnect_extension_mcp_server(
+            ALPHA,
+            "alpha-review",
+            "owner",
+            clock,
+            &redactor,
+        )),
+        label(orch.list_extension_mcp_health_checks(ALPHA, "alpha-review", 8)),
+        label(orch.list_extension_mcp_calls(ALPHA, "alpha-review", 8)),
     ]
 }
 
@@ -2371,7 +2401,7 @@ fn assert_all_schema_refusals(path: &Path, clock: &FixedClock) {
         EXTENSION_SCHEMA_REASON
     );
     let labels = schema_calls(&mut orch, clock);
-    assert_eq!(labels.len(), 29);
+    assert_eq!(labels.len(), 37);
     assert!(
         labels.iter().all(|label| *label == EXTENSION_SCHEMA_REASON),
         "{labels:?}"
@@ -2389,7 +2419,7 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
     // Missing tables on schema 25: every API fails closed, the probe says false.
     assert!(!orch.database().has_extension_schema().unwrap());
     let labels = schema_calls(&mut orch, &clock);
-    assert_eq!(labels.len(), 29);
+    assert_eq!(labels.len(), 37);
     assert!(
         labels.iter().all(|label| *label == EXTENSION_SCHEMA_REASON),
         "{labels:?}"
@@ -2408,12 +2438,14 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
             .collect()
     };
     let applied = orch.database_mut().migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 2);
+    assert_eq!(applied.len(), 3);
     assert_eq!(applied[0].version, 26);
     assert_eq!(applied[0].name, "0026_extensions");
     assert_eq!(applied[1].version, 27);
     assert_eq!(applied[1].name, "0027_extension_lockfile");
-    assert_eq!(orch.database().schema_version().unwrap(), 27);
+    assert_eq!(applied[2].version, 28);
+    assert_eq!(applied[2].name, "0028_extension_workers");
+    assert_eq!(orch.database().schema_version().unwrap(), 28);
     assert!(orch.database().has_extension_schema().unwrap());
     let after: Vec<(String, Vec<String>)> = {
         let raw = Connection::open(&db_path).unwrap();
@@ -2425,15 +2457,20 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
             })
             .collect()
     };
-    // schema_migrations gained exactly the 0026 and 0027 rows; every other table is identical.
+    // schema_migrations gained exactly the 0026, 0027 and 0028 rows; every other table is identical.
     for ((table, rows_before), (_, rows_after)) in before.iter().zip(after.iter()) {
         if table == "schema_migrations" {
-            assert_eq!(rows_after.len(), rows_before.len() + 2);
+            assert_eq!(rows_after.len(), rows_before.len() + 3);
             assert!(rows_after.iter().any(|row| row.contains("0026_extensions")));
             assert!(
                 rows_after
                     .iter()
                     .any(|row| row.contains("0027_extension_lockfile"))
+            );
+            assert!(
+                rows_after
+                    .iter()
+                    .any(|row| row.contains("0028_extension_workers"))
             );
         } else {
             assert_eq!(rows_before, rows_after, "{table} changed during upgrade");
@@ -2443,9 +2480,9 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
     // The registry works after the upgrade.
     install_project(&mut orch, &clock, ALPHA, &snap(SKILL_ALPHA));
     assert_eq!(orch.list_extension_installs(ALPHA, 8).unwrap().len(), 1);
-    // Migration list ends at 0027.
+    // Migration list ends at 0028.
     let last = synapbench_storage::MIGRATIONS.last().unwrap();
-    assert_eq!((last.version, last.name), (27, "0027_extension_lockfile"));
+    assert_eq!((last.version, last.name), (28, "0028_extension_workers"));
 }
 
 #[test]
@@ -2474,6 +2511,13 @@ fn partial_drifted_and_trigger_less_schemas_fail_closed_for_every_api() {
             "extension_lock_revisions",
             "DROP TRIGGER extension_lock_revisions_no_update; DROP TABLE extension_lock_revisions;",
         ),
+        ("extension_worker_runs", "DROP TABLE extension_worker_runs;"),
+        ("extension_mcp_servers", "DROP TABLE extension_mcp_servers;"),
+        (
+            "extension_mcp_health_checks",
+            "DROP TABLE extension_mcp_health_checks;",
+        ),
+        ("extension_mcp_calls", "DROP TABLE extension_mcp_calls;"),
     ];
     for (table, sql) in drops {
         let (orch, _clock, db_path) = open_fresh(dir.path(), &format!("partial-{table}.sqlite"));
@@ -2495,6 +2539,10 @@ fn partial_drifted_and_trigger_less_schemas_fail_closed_for_every_api() {
         "extension_lock_revisions",
         "extension_version_blocks",
         "extension_update_notifications",
+        "extension_worker_runs",
+        "extension_mcp_servers",
+        "extension_mcp_health_checks",
+        "extension_mcp_calls",
     ] {
         let (orch, _clock, db_path) = open_fresh(dir.path(), &format!("drift-{table}.sqlite"));
         drop(orch);
@@ -2507,6 +2555,9 @@ fn partial_drifted_and_trigger_less_schemas_fail_closed_for_every_api() {
     for trigger in [
         "extension_audit_no_update",
         "extension_lock_revisions_no_update",
+        "extension_worker_runs_no_update",
+        "extension_mcp_health_checks_no_update",
+        "extension_mcp_calls_no_update",
     ] {
         let (orch, _clock, db_path) =
             open_fresh(dir.path(), &format!("no-trigger-{trigger}.sqlite"));

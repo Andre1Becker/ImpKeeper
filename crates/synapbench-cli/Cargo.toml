@@ -30,6 +30,10 @@ path = "src/bin/browser_worker.rs"
 name = "synapbench-shell-worker"
 path = "src/bin/shell_worker.rs"
 
+[[bin]]
+name = "synapbench-extension-worker"
+path = "src/bin/extension_worker.rs"
+
 [dependencies]
 synapbench-core = { path = "../synapbench-core", version = "0.1.0" }
 synapbench-context = { path = "../synapbench-context", version = "0.1.0" }
