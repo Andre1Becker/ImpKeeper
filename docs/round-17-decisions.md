@@ -1,6 +1,6 @@
 # Round 17 — Activity visualization: pixel-art office direction
 
-On 2026-12-17 the owner rejected the four direction options of the activity study ([four views](../prototypes/activity/four-views.html)) and amended the direction with an own proposal: a pixel-art office in which workers sit at desks, talk in speech bubbles and occasionally walk to another desk to hand over paper. A first interactive study was built under [pixel office](../prototypes/activity/pixel-office.html). This round records the answered direction and concept dimensions (Q228–Q244); no implementation, package scope or budget is authorized.
+On 2026-12-17 the owner rejected the four direction options of the activity study ([four views](../prototypes/activity/four-views.html)) and amended the direction with an own proposal: a pixel-art office in which workers sit at desks, talk in speech bubbles and occasionally walk to another desk to hand over paper. A first interactive study was built under [pixel office](../prototypes/activity/pixel-office.html). This round records the answered direction and concept dimensions (Q228–Q244); the WP17 brief was proposed 2026-12-17 and the owner approved its first slice on 2026-12-19 under the standing owner approval, while no later slice is authorized.
 
 | Question | Source | Decision |
 |---|---|---|
@@ -67,7 +67,7 @@ The Q233 catalogue is app-wide and complete (11 visible, 6 hidden); none of its 
 
 ## Planned acceptance checks (not results)
 
-These checks are mirrored in [docs/work-plan/activity-office-achievements.md](work-plan/activity-office-achievements.md); the [WP17 brief](packages/WP17-activity-office-achievements.md) remains a proposal awaiting owner approval.
+These checks are mirrored in [docs/work-plan/activity-office-achievements.md](work-plan/activity-office-achievements.md); the [WP17 brief](packages/WP17-activity-office-achievements.md) first slice was owner-approved 2026-12-19 under the standing owner approval while later slices remain unauthorized.
 
 - Activity office view (Q237/Q239/Q244): Verify the Office view exists as an optional project-scoped view in the Workbench switcher, shows only the active project's floor, uses the shared inspector, and is absent from the Android companion (which keeps Quiet compact text activity). Verify the office contains no achievements UI.
 - Office event projection (Q238): Feed recorded WP01 events and verified receipts through the contract and verify the office is deterministic (same events produce the same state), replayable from stored events, invents no progress, never renders hidden reasoning, and has no separate simulation path.

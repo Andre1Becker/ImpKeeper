@@ -1,6 +1,6 @@
 # WP17 — Activity office and app-wide achievements
 
-- Status: proposed — awaiting owner approval; no implementation, package scope or budget beyond the first-slice proposal is authorized
+- Status: in progress — first slice (contract and fixture-backed projection slice) owner-approved 2026-12-19 under the standing owner approval; implementation in progress; later slices remain proposed and unauthorized
 - Dependencies: WP01 event envelope, event types and signed replay cursor; WP05 recorded events and verified receipts (task lifecycle, delegation, handover, conflict, loop, emergency stop); WP12 shared design system, shell structure and interface contract for the Workbench Office view and app-shell profile menu; WP13 live product API/event stream for live mode; WP16 mobile companion for the later parity of the app-wide achievements page and unlock notices. The first slice is fixture-backed and needs no live accounts, providers or product server.
 - Reviewer: owner for scope and budget; independent event-projection/data-integrity review before achievement triggers and persistence are accepted; independent accessibility review before the Office view and achievements page are accepted.
 
@@ -50,10 +50,14 @@ Every row is exercised on recorded fixtures unless labelled build or live; fixtu
 
 ## Budget
 
-- First slice (contract and fixture-backed projection slice): proposed cap 8 agent-hours, €0 external spend, local fixtures and pinned package downloads only. Stop for owner review at the cap or if external access, credentials, spending, remote deployment or a new mandatory runtime dependency would be needed.
+- First slice (contract and fixture-backed projection slice): approved cap 8 agent-hours, €0 external spend, local fixtures and pinned package downloads only. Stop if external access, credentials, spending, remote deployment or a new mandatory runtime dependency would be needed.
 - Later slices are budgeted separately before work starts; record actual wall-clock time, token use if the runtime exposes it (otherwise say so, do not estimate), cost and untested checks with each Result.
-- No implementation, package scope or budget is authorized until the owner accepts this brief.
+- Later slices are not authorized; only the first slice is owner-approved under the standing owner approval.
 
 ## Result
 
-Not started; brief proposed only. No code, test, contract, schema or UI change exists yet. The [pixel-office study](../../prototypes/activity/pixel-office.html) and its recorded GIF remain fixture-only simulation evidence from Round 17.
+### Owner decision — first slice approved, 2026-12-19
+
+Under the standing owner approval recorded in [AGENTS.md](../../AGENTS.md) on 2026-12-18, the owner approved this brief and its first slice (contract and fixture-backed projection slice) on 2026-12-19: scope item 1 deliverables, allowed files and tools, acceptance tests and the proposed cap of 8 agent-hours with €0 external spend. Implementation is authorized and in progress; later slices remain separately budgeted and not authorized. This approval accepts no result.
+
+Implementation not started at approval time; no code, test, contract, schema or UI change existed yet. The [pixel-office study](../../prototypes/activity/pixel-office.html) and its recorded GIF remain fixture-only simulation evidence from Round 17.
