@@ -14,9 +14,16 @@ use thiserror::Error;
 
 pub mod catalog;
 pub mod frontmatter;
+pub mod lockfile;
 pub mod manifest;
 pub mod package;
 pub mod scope;
+
+pub use lockfile::{
+    LOCKFILE_SCHEMA_VERSION, LockDependency, LockEntry, Lockfile, MAX_LOCK_DEPENDENCIES,
+    MAX_LOCK_ENTRIES, MAX_LOCKFILE_BYTES, MAX_REVISION_CHARS, PermissionDiff, check_dependencies,
+    dependency_diff, is_update_candidate, parse_lockfile, permission_diff, platform_compatible,
+};
 
 pub use catalog::{
     CatalogCandidate, CatalogEntry, CatalogFilter, CatalogMetadata, ExposureItem,
@@ -34,7 +41,7 @@ pub use manifest::{
     MAX_PERMISSIONS, MAX_TOOLS, Manifest, ORIGIN_KIND_ORDER, OriginKind, PERMISSION_KIND_ORDER,
     PERSISTENCE_ORDER, PLATFORM_ORDER, PermissionKind, PermissionRequest, Persistence, Platform,
     ResourceLimits, SemVer, canonical_json, is_extension_id, is_host_token, is_name_token,
-    parse_manifest, parse_manifest_value, validate_relative_path,
+    is_permission_target, parse_manifest, parse_manifest_value, validate_relative_path,
 };
 pub use package::{
     FILE_KIND_ORDER, FileEntry, FileKind, MAX_BODY_BYTES, MAX_FILE_BYTES, MAX_PACKAGE_BYTES,
@@ -50,7 +57,7 @@ pub use scope::{
 
 /// Highest extension contract version this crate can validate manifests for.
 /// The storage crate asserts it equals `synapbench_core::EXTENSION_CONTRACT_VERSION`.
-pub const SUPPORTED_EXTENSION_CONTRACT_VERSION: u32 = 1;
+pub const SUPPORTED_EXTENSION_CONTRACT_VERSION: u32 = 2;
 
 /// Fixed rule-violation labels exported across the extension boundary.
 #[derive(Debug, Error, PartialEq, Eq)]

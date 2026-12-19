@@ -1179,7 +1179,7 @@ fn validation_schema_upgrade_dry_run_and_canary_redaction_fail_closed() {
     assert_eq!(claim.task.task_id, "legacy-task");
 
     let applied = legacy.migrate(&legacy_clock).expect("migrate");
-    assert_eq!(applied.len(), 16);
+    assert_eq!(applied.len(), 17);
     assert_eq!(
         applied
             .iter()
@@ -1202,9 +1202,10 @@ fn validation_schema_upgrade_dry_run_and_canary_redaction_fail_closed() {
             "0024_knowledge_retention_boundary",
             "0025_knowledge_telemetry",
             "0026_extensions",
+            "0027_extension_lockfile",
         ]
     );
-    assert_eq!(legacy.schema_version().expect("schema"), 26);
+    assert_eq!(legacy.schema_version().expect("schema"), 27);
     assert!(legacy.list_triggers(PROJECT).expect("triggers").is_empty());
     assert!(matches!(
         legacy.list_trigger_firings(PROJECT, "legacy").unwrap_err(),

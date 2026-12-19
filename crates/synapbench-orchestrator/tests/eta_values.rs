@@ -1180,7 +1180,7 @@ fn persistence_reopen_replay_and_schema_thirteen_upgrade_without_backfill() {
     assert_eq!(finished.status, TaskStatus::Completed);
 
     let applied = legacy.migrate(&legacy_clock).unwrap();
-    assert_eq!(applied.len(), 13);
+    assert_eq!(applied.len(), 14);
     assert_eq!(applied[0].name, "0014_eta");
     assert_eq!(applied[1].name, "0015_quota_failover");
     assert_eq!(applied[2].name, "0016_route_scope_policy");
@@ -1194,7 +1194,8 @@ fn persistence_reopen_replay_and_schema_thirteen_upgrade_without_backfill() {
     assert_eq!(applied[10].name, "0024_knowledge_retention_boundary");
     assert_eq!(applied[11].name, "0025_knowledge_telemetry");
     assert_eq!(applied[12].name, "0026_extensions");
-    assert_eq!(legacy.schema_version().unwrap(), 26);
+    assert_eq!(applied[13].name, "0027_extension_lockfile");
+    assert_eq!(legacy.schema_version().unwrap(), 27);
     // Upgrade preserves rows and backfills no ETA rows or events.
     assert!(
         legacy

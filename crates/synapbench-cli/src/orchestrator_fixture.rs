@@ -140,6 +140,7 @@ pub enum Scenario {
     KnowledgeRetention,
     KnowledgeTelemetry,
     ExtensionRegistry,
+    ExtensionLockfile,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -332,6 +333,7 @@ pub fn run(
         Scenario::KnowledgeRetention => knowledge_retention(),
         Scenario::KnowledgeTelemetry => knowledge_telemetry(),
         Scenario::ExtensionRegistry => extension_registry(),
+        Scenario::ExtensionLockfile => extension_lockfile(),
     }
 }
 
@@ -13895,6 +13897,591 @@ fn extension_registry() -> Result<Value, Box<dyn std::error::Error>> {
         ("deletion_ok", deletion_ok),
         ("core_unchanged_ok", core_unchanged_ok),
         ("canary_absent", canary_absent),
+    ] {
+        out.insert(key.into(), json!(value));
+    }
+    Ok(Value::Object(out))
+}
+
+fn extension_lock_foreign_counts(
+    path: &Path,
+) -> Result<Vec<(String, i64)>, Box<dyn std::error::Error>> {
+    let conn = rusqlite::Connection::open(path)?;
+    let mut stmt = conn.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table'
+         AND name NOT LIKE 'extension_%' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    )?;
+    let names = stmt
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut counts = Vec::new();
+    for name in names {
+        let count: i64 =
+            conn.query_row(&format!("SELECT COUNT(*) FROM \"{name}\""), [], |row| {
+                row.get(0)
+            })?;
+        counts.push((name, count));
+    }
+    Ok(counts)
+}
+
+fn extension_corrupt_cached_file(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let conn = rusqlite::Connection::open(path)?;
+    conn.execute(
+        "UPDATE extension_cache_files SET size_bytes = size_bytes + 1
+         WHERE extension_id = 'beta-planner'",
+        [],
+    )?;
+    Ok(())
+}
+
+fn extension_lockfile() -> Result<Value, Box<dyn std::error::Error>> {
+    use synapbench_orchestrator::{
+        ActivationState, CatalogFilter, ExtensionActivationRequest, ExtensionBlockRequest,
+        ExtensionKey, ExtensionLockfileRequest, ExtensionReproduceRequest, ExtensionReviewRequest,
+        ExtensionRollbackRequest, ExtensionScopeChange, ExtensionUpdateCheckRequest,
+        ExtensionUpdatePreviewRequest, InstallScope, InstallState, InstallTarget, LockDependency,
+        LockEntry, Lockfile, ScopeContext, ScopeKind, ScopeRef, SemVer, compute_permission_digest,
+        parse_package_snapshot,
+    };
+
+    const ALPHA: &str = "project-alpha";
+    const BETA: &str = "project-beta";
+    const SKILL_ALPHA: &str = include_str!("../../../fixtures/extensions/skill_alpha.json");
+    const SKILL_ALPHA_NEXT: &str =
+        include_str!("../../../fixtures/extensions/skill_alpha_next.json");
+    const SKILL_BETA: &str = include_str!("../../../fixtures/extensions/skill_beta.json");
+    const LOCKFILE_ALPHA: &str = include_str!("../../../fixtures/extensions/lockfile_alpha.json");
+
+    fn error_label<T>(
+        result: Result<T, synapbench_orchestrator::OrchestratorError>,
+    ) -> &'static str {
+        match result {
+            Ok(_) => "ok",
+            Err(error) => error.label(),
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("extension-lockfile.sqlite");
+    let clock = FixedClock::new(NOW);
+    let empty = Redactor::empty();
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let alpha = parse_package_snapshot(SKILL_ALPHA)?;
+    let next = parse_package_snapshot(SKILL_ALPHA_NEXT)?;
+    let beta = parse_package_snapshot(SKILL_BETA)?;
+    orch.database_mut()
+        .create_task(ALPHA, "extension-lock-task", &clock, &empty)?;
+    let task_before = orch.database().get_task(ALPHA, "extension-lock-task")?;
+    let foreign_before = extension_lock_foreign_counts(&db_path)?;
+
+    let make_entry = |snapshot: &synapbench_orchestrator::PackageSnapshot| LockEntry {
+        id: snapshot.manifest.id.clone(),
+        version: snapshot.manifest.version,
+        revision: None,
+        integrity_digest: snapshot.integrity_digest.clone(),
+        permission_digest: compute_permission_digest(&snapshot.manifest),
+        pinned: false,
+        dependencies: Vec::new(),
+    };
+    let write_lock = |orch: &mut Orchestrator, project: &str, lock: &Lockfile| {
+        let text = lock.canonical_json();
+        orch.write_extension_lockfile(
+            &ExtensionLockfileRequest {
+                project_id: project,
+                lockfile_json: &text,
+                approval_ref: Some("approval-lock-1"),
+                actor: "owner",
+            },
+            &clock,
+            &empty,
+        )
+    };
+
+    // Strict lockfile labels.
+    let strict_ok = error_label(orch.write_extension_lockfile(
+        &ExtensionLockfileRequest {
+            project_id: ALPHA,
+            lockfile_json: "{\"schema_version\":1,\"entries\":[],\"extra\":true}",
+            approval_ref: Some("approval-lock-1"),
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )) == "extension_lockfile_unknown_key"
+        && error_label(orch.write_extension_lockfile(
+            &ExtensionLockfileRequest {
+                project_id: ALPHA,
+                lockfile_json: "{\"schema_version\":2,\"entries\":[]}",
+                approval_ref: Some("approval-lock-1"),
+                actor: "owner",
+            },
+            &clock,
+            &empty,
+        )) == "extension_lockfile_schema"
+        && error_label(orch.write_extension_lockfile(
+            &ExtensionLockfileRequest {
+                project_id: ALPHA,
+                lockfile_json: "{\"schema_version\":1,\"entries\":[]}",
+                approval_ref: Some("approval-lock-1"),
+                actor: "owner",
+            },
+            &clock,
+            &empty,
+        )) == "extension_lockfile_entries"
+        && orch.get_extension_lockfile(ALPHA)?.is_none();
+
+    // Dependency labels (missing, version, cycle).
+    let mut missing = Lockfile {
+        schema_version: 1,
+        entries: vec![make_entry(&alpha)],
+    };
+    missing.entries[0].dependencies.push(LockDependency {
+        id: "missing-dep".into(),
+        version: SemVer::parse("1.0.0")?,
+        integrity_digest: "a".repeat(64),
+    });
+    let mut version_locked = Lockfile {
+        schema_version: 1,
+        entries: vec![make_entry(&alpha)],
+    };
+    version_locked.entries[0].dependencies.push(LockDependency {
+        id: "beta-planner".into(),
+        version: SemVer::parse("1.0.0")?,
+        integrity_digest: beta.integrity_digest.clone(),
+    });
+    version_locked.entries.push(LockEntry {
+        id: "beta-planner".into(),
+        version: SemVer::parse("2.1.0")?,
+        revision: None,
+        integrity_digest: beta.integrity_digest.clone(),
+        permission_digest: compute_permission_digest(&beta.manifest),
+        pinned: false,
+        dependencies: Vec::new(),
+    });
+    let cycle_lock = Lockfile {
+        schema_version: 1,
+        entries: vec![
+            LockEntry {
+                id: "cycle-a".into(),
+                version: SemVer::parse("1.0.0")?,
+                revision: None,
+                integrity_digest: "a".repeat(64),
+                permission_digest: "b".repeat(64),
+                pinned: false,
+                dependencies: vec![LockDependency {
+                    id: "cycle-b".into(),
+                    version: SemVer::parse("1.0.0")?,
+                    integrity_digest: "a".repeat(64),
+                }],
+            },
+            LockEntry {
+                id: "cycle-b".into(),
+                version: SemVer::parse("1.0.0")?,
+                revision: None,
+                integrity_digest: "a".repeat(64),
+                permission_digest: "b".repeat(64),
+                pinned: false,
+                dependencies: vec![LockDependency {
+                    id: "cycle-a".into(),
+                    version: SemVer::parse("1.0.0")?,
+                    integrity_digest: "a".repeat(64),
+                }],
+            },
+        ],
+    };
+    let dependency_ok = error_label(write_lock(&mut orch, ALPHA, &missing))
+        == "extension_dependency_missing"
+        && error_label(write_lock(&mut orch, ALPHA, &version_locked))
+            == "extension_dependency_version"
+        && error_label(write_lock(&mut orch, ALPHA, &cycle_lock)) == "extension_dependency_cycle";
+
+    // Cache, lockfile write, idempotent rewrite and reproduction.
+    let cached = orch.cache_extension_package(&alpha, "owner", &clock, &empty)?;
+    let cached_again = orch.cache_extension_package(&alpha, "owner", &clock, &empty)?;
+    orch.cache_extension_package(&next, "owner", &clock, &empty)?;
+    let first = orch.write_extension_lockfile(
+        &ExtensionLockfileRequest {
+            project_id: ALPHA,
+            lockfile_json: LOCKFILE_ALPHA,
+            approval_ref: Some("approval-lock-1"),
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let rewritten = orch.write_extension_lockfile(
+        &ExtensionLockfileRequest {
+            project_id: ALPHA,
+            lockfile_json: LOCKFILE_ALPHA,
+            approval_ref: Some("approval-lock-1"),
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let reproduced = orch.reproduce_extension_lockfile(
+        &ExtensionReproduceRequest {
+            project_id: ALPHA,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let reproduced_again = orch.reproduce_extension_lockfile(
+        &ExtensionReproduceRequest {
+            project_id: ALPHA,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let alpha_key = ExtensionKey {
+        scope: InstallScope::Project,
+        extension_id: "alpha-review",
+        version: "1.0.0",
+    };
+    let alpha_install = orch.get_extension_install(ALPHA, &alpha_key)?;
+    let cache_reproduce_ok = !cached.already_cached
+        && cached_again.already_cached
+        && first.record.revision == 1
+        && rewritten.unchanged
+        && reproduced.entries.len() == 1
+        && reproduced.entries[0].installed
+        && reproduced_again.entries[0].already_installed
+        && alpha_install.state == InstallState::InstalledDisabled
+        && orch.list_extension_activations(ALPHA, 8)?.is_empty()
+        && orch.get_extension_review(ALPHA, &alpha_key)?.is_none();
+
+    // Tampered cache refuses atomically in a separate database.
+    let tamper_path = dir.path().join("extension-lockfile-tamper.sqlite");
+    let mut tamper = new_orchestrator(&tamper_path, &clock)?;
+    tamper.cache_extension_package(&beta, "owner", &clock, &empty)?;
+    let beta_lock = Lockfile {
+        schema_version: 1,
+        entries: vec![make_entry(&beta)],
+    };
+    let beta_text = beta_lock.canonical_json();
+    tamper.write_extension_lockfile(
+        &ExtensionLockfileRequest {
+            project_id: BETA,
+            lockfile_json: &beta_text,
+            approval_ref: Some("approval-lock-1"),
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    extension_corrupt_cached_file(&tamper_path)?;
+    let tamper_label = error_label(tamper.reproduce_extension_lockfile(
+        &ExtensionReproduceRequest {
+            project_id: BETA,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    ));
+    let tampered_cache_ok = tamper_label == "extension_integrity_mismatch"
+        && tamper.list_extension_installs(BETA, 8)?.is_empty();
+
+    // Missing cache content refuses atomically too.
+    write_lock(
+        &mut orch,
+        BETA,
+        &Lockfile {
+            schema_version: 1,
+            entries: vec![make_entry(&beta)],
+        },
+    )?;
+    let missing_cache_label = error_label(orch.reproduce_extension_lockfile(
+        &ExtensionReproduceRequest {
+            project_id: BETA,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    ));
+    let missing_cache_ok = missing_cache_label == "extension_cache_missing"
+        && orch.list_extension_installs(BETA, 8)?.is_empty();
+
+    // Read-only upgrade preview with a permission increase.
+    let audit_before_preview = orch.list_extension_audit(ALPHA, 0, 128)?.len();
+    let preview = orch.preview_extension_update(
+        &ExtensionUpdatePreviewRequest {
+            project_id: ALPHA,
+            key: alpha_key,
+            candidate: &next,
+        },
+        &empty,
+    )?;
+    let preview_update_ok = preview.from_version == "1.0.0"
+        && preview.to_version == "1.1.0"
+        && preview.integrity_digest_changed
+        && preview.permission_digest_changed
+        && preview.diff.added_permissions.len() == 1
+        && preview.diff.added_credentials == ["EXAMPLE_API"]
+        && preview.diff.added_tools == ["diff-writer"]
+        && preview.diff.permission_increase
+        && preview.compatible
+        && !preview.blocked
+        && preview.review_required
+        && orch.list_extension_audit(ALPHA, 0, 128)?.len() == audit_before_preview
+        && orch.list_extension_lock_revisions(ALPHA, 8)?.len() == 1;
+
+    // Explicit update check records a notification and installs nothing.
+    let installs_before_check = orch.list_extension_installs(ALPHA, 8)?.len();
+    let check = orch.check_extension_updates(
+        &ExtensionUpdateCheckRequest {
+            project_id: ALPHA,
+            candidates: std::slice::from_ref(&next),
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let check_again = orch.check_extension_updates(
+        &ExtensionUpdateCheckRequest {
+            project_id: ALPHA,
+            candidates: std::slice::from_ref(&next),
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let notifications = orch.list_extension_update_notifications(ALPHA, 16)?;
+    let notifications_ok = check.recorded == 1
+        && check_again.recorded == 0
+        && check_again.already_notified == 1
+        && notifications.len() == 1
+        && notifications[0].to_version == "1.1.0"
+        && notifications[0].diff.permission_increase
+        && orch.list_extension_installs(ALPHA, 8)?.len() == installs_before_check
+        && orch.get_extension_review(ALPHA, &alpha_key)?.is_none()
+        && orch.list_extension_activations(ALPHA, 8)?.is_empty()
+        && orch.list_extension_lock_revisions(ALPHA, 8)?.len() == 1;
+
+    // Global block refuses cache and lock writes and is listed.
+    let blocked = orch.block_extension_version(
+        &ExtensionBlockRequest {
+            target: InstallTarget::Global,
+            extension_id: "beta-planner",
+            version: "2.1.0",
+            integrity_digest: None,
+            reason: "security-advisory",
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let blocked_ok = !blocked.already_blocked
+        && error_label(orch.cache_extension_package(&beta, "owner", &clock, &empty))
+            == "extension_version_blocked"
+        && error_label(orch.reproduce_extension_lockfile(
+            &ExtensionReproduceRequest {
+                project_id: BETA,
+                actor: "owner",
+            },
+            &clock,
+            &empty,
+        )) == "extension_version_blocked"
+        && orch.list_extension_blocks(ALPHA, 8)?.len() == 1;
+
+    // Second revision with the next version; activation needs a fresh review.
+    let next_only = Lockfile {
+        schema_version: 1,
+        entries: vec![make_entry(&next)],
+    };
+    let second_revision = write_lock(&mut orch, ALPHA, &next_only)?;
+    orch.reproduce_extension_lockfile(
+        &ExtensionReproduceRequest {
+            project_id: ALPHA,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let next_key = ExtensionKey {
+        scope: InstallScope::Project,
+        extension_id: "alpha-review",
+        version: "1.1.0",
+    };
+    let next_install = orch.get_extension_install(ALPHA, &next_key)?;
+    let review_activate_ok = second_revision.record.revision == 2
+        && orch.list_extension_installs(ALPHA, 8)?.len() == 2
+        && error_label(orch.activate_extension(
+            &ExtensionActivationRequest {
+                project_id: ALPHA,
+                key: next_key,
+                scope: ScopeRef::new(ScopeKind::Project, ALPHA),
+                approval_ref: Some("approval-activate-2"),
+                actor: "owner",
+            },
+            &clock,
+            &empty,
+        )) == "extension_permission_unreviewed"
+        && {
+            orch.review_extension_permissions(
+                &ExtensionReviewRequest {
+                    project_id: ALPHA,
+                    key: next_key,
+                    permission_digest: &next_install.permission_digest,
+                    approval_ref: "approval-review-2",
+                    actor: "owner",
+                },
+                &clock,
+                &empty,
+            )?;
+            orch.activate_extension(
+                &ExtensionActivationRequest {
+                    project_id: ALPHA,
+                    key: next_key,
+                    scope: ScopeRef::new(ScopeKind::Project, ALPHA),
+                    approval_ref: Some("approval-activate-2"),
+                    actor: "owner",
+                },
+                &clock,
+                &empty,
+            )?;
+            let reviewed_preview = orch.preview_extension_update(
+                &ExtensionUpdatePreviewRequest {
+                    project_id: ALPHA,
+                    key: alpha_key,
+                    candidate: &next,
+                },
+                &empty,
+            )?;
+            !reviewed_preview.review_required
+                && orch
+                    .extension_exposure(&ScopeContext::project(ALPHA), &CatalogFilter::default())?
+                    .items
+                    .len()
+                    == 1
+        };
+
+    // Revocation blocks rollback to the earlier revision.
+    orch.revoke_extension(
+        &ExtensionScopeChange {
+            project_id: ALPHA,
+            key: next_key,
+            scope: ScopeRef::new(ScopeKind::Project, ALPHA),
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let rollback_revoked_label = error_label(orch.rollback_extension_lockfile(
+        &ExtensionRollbackRequest {
+            project_id: ALPHA,
+            to_revision: 1,
+            approval_ref: "approval-rollback-1",
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    ));
+    let rollback_revoked_ok = rollback_revoked_label == "extension_rollback_revoked"
+        && orch.list_extension_lock_revisions(ALPHA, 8)?.len() == 2
+        && orch
+            .list_extension_activations(ALPHA, 8)?
+            .iter()
+            .any(|row| row.state == ActivationState::Revoked);
+
+    // Successful rollback in a project without revoked access.
+    let rollback_path = dir.path().join("extension-lockfile-rollback.sqlite");
+    let mut rollback_orch = new_orchestrator(&rollback_path, &clock)?;
+    rollback_orch.cache_extension_package(&alpha, "owner", &clock, &empty)?;
+    rollback_orch.cache_extension_package(&next, "owner", &clock, &empty)?;
+    write_lock(
+        &mut rollback_orch,
+        BETA,
+        &Lockfile {
+            schema_version: 1,
+            entries: vec![make_entry(&alpha)],
+        },
+    )?;
+    write_lock(&mut rollback_orch, BETA, &next_only)?;
+    let target_digest = rollback_orch.list_extension_lock_revisions(BETA, 8)?[0]
+        .revision_digest
+        .clone();
+    let rolled = rollback_orch.rollback_extension_lockfile(
+        &ExtensionRollbackRequest {
+            project_id: BETA,
+            to_revision: 1,
+            approval_ref: "approval-rollback-1",
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let rollback_ok = rolled.new_revision == 3
+        && rolled.revision_digest == target_digest
+        && rollback_orch.list_extension_lock_revisions(BETA, 8)?.len() == 3
+        && rollback_orch
+            .get_extension_install(
+                BETA,
+                &ExtensionKey {
+                    scope: InstallScope::Project,
+                    extension_id: "alpha-review",
+                    version: "1.0.0",
+                },
+            )?
+            .state
+            == InstallState::InstalledDisabled
+        && rollback_orch
+            .list_extension_activations(BETA, 8)?
+            .is_empty();
+
+    let task_after = orch.database().get_task(ALPHA, "extension-lock-task")?;
+    let core_unchanged_ok =
+        task_before == task_after && foreign_before == extension_lock_foreign_counts(&db_path)?;
+
+    let audit_decisions: Vec<String> = orch
+        .list_extension_audit(ALPHA, 0, 128)?
+        .into_iter()
+        .map(|row| row.decision)
+        .collect();
+    let host_decisions: Vec<String> = orch
+        .list_extension_host_audit(0, 128)?
+        .into_iter()
+        .map(|row| row.decision)
+        .collect();
+    let audit_ok = audit_decisions.iter().any(|d| d == "lock")
+        && audit_decisions.iter().any(|d| d == "reproduce")
+        && audit_decisions.iter().any(|d| d == "notify")
+        && host_decisions.iter().any(|d| d == "block");
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert(
+        "extension_contract_version".into(),
+        json!(synapbench_core::EXTENSION_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    out.insert("notification_count".into(), json!(notifications.len()));
+    out.insert(
+        "lock_revision_count".into(),
+        json!(orch.list_extension_lock_revisions(ALPHA, 8)?.len()),
+    );
+    for (key, value) in [
+        ("strict_ok", strict_ok),
+        ("dependency_ok", dependency_ok),
+        ("cache_reproduce_ok", cache_reproduce_ok),
+        ("tampered_cache_ok", tampered_cache_ok),
+        ("missing_cache_ok", missing_cache_ok),
+        ("preview_update_ok", preview_update_ok),
+        ("notifications_ok", notifications_ok),
+        ("blocked_ok", blocked_ok),
+        ("review_activate_ok", review_activate_ok),
+        ("rollback_revoked_ok", rollback_revoked_ok),
+        ("rollback_ok", rollback_ok),
+        ("audit_ok", audit_ok),
+        ("core_unchanged_ok", core_unchanged_ok),
     ] {
         out.insert(key.into(), json!(value));
     }

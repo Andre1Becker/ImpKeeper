@@ -190,6 +190,7 @@ jobs:
           cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario knowledge-retention
           cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario knowledge-telemetry
           cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario extension-registry
+          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario extension-lockfile
       - name: Default CI rejects live provider calls
         run: |
           unset SYNAPBENCH_ALLOW_LIVE_CALLS SYNAPBENCH_COST_CEILING_EUR

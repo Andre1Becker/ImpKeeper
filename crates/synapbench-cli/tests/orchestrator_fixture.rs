@@ -2193,7 +2193,9 @@ fn extension_fixtures_on_disk_match_embedded_snapshots_and_stay_synthetic() {
     assert_eq!(
         names,
         [
+            "lockfile_alpha.json",
             "skill_alpha.json",
+            "skill_alpha_next.json",
             "skill_beta.json",
             "skill_global.json",
             "tool_alpha_linter.json"
@@ -2201,8 +2203,16 @@ fn extension_fixtures_on_disk_match_embedded_snapshots_and_stay_synthetic() {
     );
     for (name, embedded) in [
         (
+            "lockfile_alpha.json",
+            include_str!("../../../fixtures/extensions/lockfile_alpha.json"),
+        ),
+        (
             "skill_alpha.json",
             include_str!("../../../fixtures/extensions/skill_alpha.json"),
+        ),
+        (
+            "skill_alpha_next.json",
+            include_str!("../../../fixtures/extensions/skill_alpha_next.json"),
         ),
         (
             "skill_beta.json",
@@ -2229,9 +2239,60 @@ fn extension_fixtures_on_disk_match_embedded_snapshots_and_stay_synthetic() {
         for forbidden in ["token=", "api_key=", "password=", "secret="] {
             assert!(!lowered.contains(forbidden), "{name} contains {forbidden}");
         }
-        let snapshot = synapbench_orchestrator::parse_package_snapshot(&text)
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
-        synapbench_orchestrator::validate_package(&snapshot)
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        if name == "lockfile_alpha.json" {
+            synapbench_orchestrator::parse_lockfile(&text)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+        } else {
+            let snapshot = synapbench_orchestrator::parse_package_snapshot(&text)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            synapbench_orchestrator::validate_package(&snapshot)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+        }
+    }
+}
+
+#[test]
+fn extension_lockfile_fixture_proves_lockfile_reproduce_update_and_rollback_gates() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "extension-lockfile"])
+        .output()
+        .expect("run extension-lockfile fixture");
+    let canary = b"ALPHA-EXT-CANARY-0001";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["extension_contract_version"],
+        synapbench_core::EXTENSION_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(out["notification_count"], 1);
+    assert_eq!(out["lock_revision_count"], 2);
+    for key in [
+        "strict_ok",
+        "dependency_ok",
+        "cache_reproduce_ok",
+        "tampered_cache_ok",
+        "missing_cache_ok",
+        "preview_update_ok",
+        "notifications_ok",
+        "blocked_ok",
+        "review_activate_ok",
+        "rollback_revoked_ok",
+        "rollback_ok",
+        "audit_ok",
+        "core_unchanged_ok",
+    ] {
+        assert_eq!(out[key], true, "{key}");
     }
 }

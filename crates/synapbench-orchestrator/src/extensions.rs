@@ -14,9 +14,15 @@ use synapbench_extensions::{
 };
 use synapbench_storage::{
     ExtensionActivationRecord, ExtensionActivationRequest, ExtensionAuditRecord,
-    ExtensionDeletionOutcome, ExtensionInstallOutcome, ExtensionInstallRecord,
-    ExtensionInstallRequest, ExtensionInstructions, ExtensionKey, ExtensionProjectDeletion,
-    ExtensionReviewRecord, ExtensionReviewRequest, ExtensionScopeChange,
+    ExtensionBlockOutcome, ExtensionBlockRecord, ExtensionBlockRequest, ExtensionCacheEntryRecord,
+    ExtensionCacheOutcome, ExtensionDeletionOutcome, ExtensionInstallOutcome,
+    ExtensionInstallRecord, ExtensionInstallRequest, ExtensionInstructions, ExtensionKey,
+    ExtensionLockRevisionRecord, ExtensionLockWriteOutcome, ExtensionLockfileRequest,
+    ExtensionProjectDeletion, ExtensionReproduceOutcome, ExtensionReproduceRequest,
+    ExtensionReviewRecord, ExtensionReviewRequest, ExtensionRollbackOutcome,
+    ExtensionRollbackRequest, ExtensionScopeChange, ExtensionUpdateCheckOutcome,
+    ExtensionUpdateCheckRequest, ExtensionUpdateNotificationRecord, ExtensionUpdatePreview,
+    ExtensionUpdatePreviewRequest,
 };
 
 use crate::{Orchestrator, OrchestratorError};
@@ -167,5 +173,125 @@ impl Orchestrator {
         redactor: &dyn PayloadRedactor,
     ) -> Result<ExtensionDeletionOutcome, OrchestratorError> {
         Ok(self.db.delete_project_extensions(request, redactor)?)
+    }
+
+    pub fn cache_extension_package(
+        &mut self,
+        snapshot: &synapbench_extensions::PackageSnapshot,
+        actor: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionCacheOutcome, OrchestratorError> {
+        Ok(self
+            .db
+            .cache_extension_package(snapshot, actor, clock, redactor)?)
+    }
+
+    pub fn get_extension_cache_entry(
+        &self,
+        extension_id: &str,
+        version: &str,
+        integrity_digest: &str,
+    ) -> Result<Option<ExtensionCacheEntryRecord>, OrchestratorError> {
+        Ok(self
+            .db
+            .get_extension_cache_entry(extension_id, version, integrity_digest)?)
+    }
+
+    pub fn list_extension_cache_entries(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<ExtensionCacheEntryRecord>, OrchestratorError> {
+        Ok(self.db.list_extension_cache_entries(limit)?)
+    }
+
+    pub fn write_extension_lockfile(
+        &mut self,
+        request: &ExtensionLockfileRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionLockWriteOutcome, OrchestratorError> {
+        Ok(self.db.write_extension_lockfile(request, clock, redactor)?)
+    }
+
+    pub fn get_extension_lockfile(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<ExtensionLockRevisionRecord>, OrchestratorError> {
+        Ok(self.db.get_extension_lockfile(project_id)?)
+    }
+
+    pub fn list_extension_lock_revisions(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ExtensionLockRevisionRecord>, OrchestratorError> {
+        Ok(self.db.list_extension_lock_revisions(project_id, limit)?)
+    }
+
+    pub fn reproduce_extension_lockfile(
+        &mut self,
+        request: &ExtensionReproduceRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionReproduceOutcome, OrchestratorError> {
+        Ok(self
+            .db
+            .reproduce_extension_lockfile(request, clock, redactor)?)
+    }
+
+    pub fn block_extension_version(
+        &mut self,
+        request: &ExtensionBlockRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionBlockOutcome, OrchestratorError> {
+        Ok(self.db.block_extension_version(request, clock, redactor)?)
+    }
+
+    pub fn list_extension_blocks(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ExtensionBlockRecord>, OrchestratorError> {
+        Ok(self.db.list_extension_blocks(project_id, limit)?)
+    }
+
+    pub fn preview_extension_update(
+        &self,
+        request: &ExtensionUpdatePreviewRequest<'_>,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionUpdatePreview, OrchestratorError> {
+        Ok(self.db.preview_extension_update(request, redactor)?)
+    }
+
+    pub fn check_extension_updates(
+        &mut self,
+        request: &ExtensionUpdateCheckRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionUpdateCheckOutcome, OrchestratorError> {
+        Ok(self.db.check_extension_updates(request, clock, redactor)?)
+    }
+
+    pub fn list_extension_update_notifications(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ExtensionUpdateNotificationRecord>, OrchestratorError> {
+        Ok(self
+            .db
+            .list_extension_update_notifications(project_id, limit)?)
+    }
+
+    pub fn rollback_extension_lockfile(
+        &mut self,
+        request: &ExtensionRollbackRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionRollbackOutcome, OrchestratorError> {
+        Ok(self
+            .db
+            .rollback_extension_lockfile(request, clock, redactor)?)
     }
 }

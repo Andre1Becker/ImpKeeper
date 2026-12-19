@@ -81,11 +81,18 @@ pub use evidence::{
 };
 pub use extensions::{
     EXTENSION_SCHEMA_REASON, EXTENSION_TABLES, ExtensionActivationRecord,
-    ExtensionActivationRequest, ExtensionAuditRecord, ExtensionDeletionOutcome,
-    ExtensionInstallOutcome, ExtensionInstallRecord, ExtensionInstallRequest,
-    ExtensionInstructions, ExtensionKey, ExtensionProjectDeletion, ExtensionReviewRecord,
-    ExtensionReviewRequest, ExtensionScopeChange, InstallTarget, MAX_EXTENSION_ACTOR_CHARS,
+    ExtensionActivationRequest, ExtensionAuditRecord, ExtensionBlockOutcome, ExtensionBlockRecord,
+    ExtensionBlockRequest, ExtensionCacheEntryRecord, ExtensionCacheOutcome,
+    ExtensionDeletionOutcome, ExtensionInstallOutcome, ExtensionInstallRecord,
+    ExtensionInstallRequest, ExtensionInstructions, ExtensionKey, ExtensionLockEntryOutcome,
+    ExtensionLockRevisionRecord, ExtensionLockWriteOutcome, ExtensionLockfileRequest,
+    ExtensionProjectDeletion, ExtensionReproduceOutcome, ExtensionReproduceRequest,
+    ExtensionReviewRecord, ExtensionReviewRequest, ExtensionRollbackOutcome,
+    ExtensionRollbackRequest, ExtensionScopeChange, ExtensionUpdateCheckOutcome,
+    ExtensionUpdateCheckRequest, ExtensionUpdateNotificationRecord, ExtensionUpdatePreview,
+    ExtensionUpdatePreviewRequest, InstallTarget, MAX_EXTENSION_ACTOR_CHARS,
     MAX_EXTENSION_APPROVAL_REF_CHARS, MAX_EXTENSION_LIST, MAX_EXTENSION_PROJECT_CHARS,
+    MAX_EXTENSION_REASON_CHARS,
 };
 pub use failover::{
     FailoverActionDraft, FailoverApplication, FailoverAppliedAction, FailoverApplyDraft,

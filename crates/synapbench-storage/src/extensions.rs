@@ -1,8 +1,10 @@
-//! WP09 slice 1: durable extension registry, permission reviews, scoped
-//! activation of declarative skills, the metadata-only lazy catalog, the
-//! instruction loader, the exposure projection and an append-only audit.
+//! WP09 extension manager: durable extension registry, permission reviews,
+//! scoped activation of declarative skills, the metadata-only lazy catalog,
+//! the instruction loader, the exposure projection, an append-only audit, the
+//! project lockfile with an offline package cache, blocked versions, update
+//! notifications and rollback.
 //!
-//! Every API is an explicit trusted-host call, is schema-26 gated (failing
+//! Every API is an explicit trusted-host call, is schema-27 gated (failing
 //! closed with `extension_schema` on older, partial or drifted schemas) and
 //! never spawns a process, opens a network connection, reads package files or
 //! calls a provider, model, worker or MCP server. Installation records
@@ -21,12 +23,15 @@ use synapbench_core::clock::Clock;
 use synapbench_core::redaction::PayloadRedactor;
 use synapbench_extensions::{
     ActivationState, Availability, CatalogCandidate, CatalogEntry, CatalogFilter, CatalogMetadata,
-    ExposureProjection, ExtensionError, ExtensionType, FileEntry, FileKind, InstallScope,
-    InstallState, Manifest, OriginKind, PackageSnapshot, ScopeContext, ScopeKind, ScopeRef,
-    ScopeRule, SemVer, canonical_json, check_activation_allowed, compute_permission_digest,
-    estimate_tokens, filter_catalog, is_extension_id, is_host_token, parse_manifest,
-    parse_manifest_value, project_exposure, resolve_availability, split_skill_md,
-    validate_activation_scope, validate_package,
+    Dependency, ExposureProjection, ExtensionError, ExtensionType, FileEntry, FileKind,
+    InstallScope, InstallState, LockEntry, Lockfile, Manifest, OriginKind, PackageSnapshot,
+    PermissionDiff, PermissionKind, PermissionRequest, ScopeContext, ScopeKind, ScopeRef,
+    ScopeRule, SemVer, canonical_json, check_activation_allowed, check_dependencies,
+    compute_permission_digest, content_sha256, dependency_diff, estimate_tokens, filter_catalog,
+    is_extension_id, is_host_token, is_permission_target, is_update_candidate, parse_lockfile,
+    parse_manifest, parse_manifest_value, parse_skill_md, permission_diff, platform_compatible,
+    project_exposure, resolve_availability, split_skill_md, validate_activation_scope,
+    validate_package, validate_relative_path,
 };
 
 use crate::db::Database;
@@ -34,17 +39,23 @@ use crate::error::StorageError;
 use crate::orchestrator::table_exists;
 
 pub const EXTENSION_SCHEMA_REASON: &str = "extension_schema";
-pub const EXTENSION_TABLES: [&str; 5] = [
+pub const EXTENSION_TABLES: [&str; 10] = [
     "extension_installs",
     "extension_files",
     "extension_reviews",
     "extension_activations",
     "extension_audit",
+    "extension_cache_entries",
+    "extension_cache_files",
+    "extension_lock_revisions",
+    "extension_version_blocks",
+    "extension_update_notifications",
 ];
 pub const MAX_EXTENSION_LIST: u32 = 256;
 pub const MAX_EXTENSION_ACTOR_CHARS: usize = 128;
 pub const MAX_EXTENSION_PROJECT_CHARS: usize = 64;
 pub const MAX_EXTENSION_APPROVAL_REF_CHARS: usize = 128;
+pub const MAX_EXTENSION_REASON_CHARS: usize = 128;
 
 const _: () = assert!(
     synapbench_extensions::SUPPORTED_EXTENSION_CONTRACT_VERSION
@@ -101,7 +112,61 @@ const AUDIT_COLUMNS: [&str; 11] = [
     "actor",
     "created_at",
 ];
+const CACHE_ENTRY_COLUMNS: [&str; 11] = [
+    "extension_id",
+    "version",
+    "integrity_digest",
+    "permission_digest",
+    "extension_type",
+    "manifest_json",
+    "instruction_body",
+    "rendition_digest",
+    "file_count",
+    "cached_by",
+    "cached_at",
+];
+const CACHE_FILE_COLUMNS: [&str; 7] = [
+    "extension_id",
+    "version",
+    "integrity_digest",
+    "path",
+    "size_bytes",
+    "sha256",
+    "kind",
+];
+const LOCK_REVISION_COLUMNS: [&str; 6] = [
+    "project_id",
+    "revision",
+    "lock_json",
+    "revision_digest",
+    "written_by",
+    "created_at",
+];
+const BLOCK_COLUMNS: [&str; 9] = [
+    "block_seq",
+    "block_scope",
+    "project_id",
+    "extension_id",
+    "version",
+    "integrity_digest",
+    "reason",
+    "blocked_by",
+    "blocked_at",
+];
+const NOTIFICATION_COLUMNS: [&str; 10] = [
+    "notification_seq",
+    "project_id",
+    "extension_id",
+    "from_version",
+    "to_version",
+    "integrity_digest",
+    "permission_digest",
+    "permission_diff_json",
+    "checked_by",
+    "created_at",
+];
 const AUDIT_TRIGGER: &str = "extension_audit_no_update";
+const LOCK_TRIGGER: &str = "extension_lock_revisions_no_update";
 
 fn ext_error(label: &'static str) -> StorageError {
     StorageError::Extension(label)
@@ -135,39 +200,46 @@ pub(crate) fn has_extension_schema(conn: &Connection) -> Result<bool, StorageErr
     } else {
         0
     };
-    if version < 26 {
+    if version < 27 {
         return if present == 0 {
             Ok(false)
         } else {
             Err(ext_error(EXTENSION_SCHEMA_REASON))
         };
     }
-    if present == 0 {
-        return Ok(false);
-    }
     if present != EXTENSION_TABLES.len() {
         return Err(ext_error(EXTENSION_SCHEMA_REASON));
     }
-    let expected: [(&str, &[&str]); 5] = [
+    let expected: [(&str, &[&str]); 10] = [
         (EXTENSION_TABLES[0], &INSTALL_COLUMNS),
         (EXTENSION_TABLES[1], &FILE_COLUMNS),
         (EXTENSION_TABLES[2], &REVIEW_COLUMNS),
         (EXTENSION_TABLES[3], &ACTIVATION_COLUMNS),
         (EXTENSION_TABLES[4], &AUDIT_COLUMNS),
+        (EXTENSION_TABLES[5], &CACHE_ENTRY_COLUMNS),
+        (EXTENSION_TABLES[6], &CACHE_FILE_COLUMNS),
+        (EXTENSION_TABLES[7], &LOCK_REVISION_COLUMNS),
+        (EXTENSION_TABLES[8], &BLOCK_COLUMNS),
+        (EXTENSION_TABLES[9], &NOTIFICATION_COLUMNS),
     ];
     for (table, columns) in expected {
         if table_columns(conn, table)? != columns {
             return Err(ext_error(EXTENSION_SCHEMA_REASON));
         }
     }
-    let trigger: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sqlite_master
-         WHERE type = 'trigger' AND name = ?1 AND tbl_name = 'extension_audit')",
-        params![AUDIT_TRIGGER],
-        |row| row.get(0),
-    )?;
-    if !trigger {
-        return Err(ext_error(EXTENSION_SCHEMA_REASON));
+    for (trigger, table) in [
+        (AUDIT_TRIGGER, "extension_audit"),
+        (LOCK_TRIGGER, "extension_lock_revisions"),
+    ] {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master
+             WHERE type = 'trigger' AND name = ?1 AND tbl_name = ?2)",
+            params![trigger, table],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(ext_error(EXTENSION_SCHEMA_REASON));
+        }
     }
     Ok(true)
 }
@@ -204,14 +276,18 @@ fn validate_approval_ref(value: &str) -> Result<(), StorageError> {
     Ok(())
 }
 
+fn validate_version_text(version: &str) -> Result<(), StorageError> {
+    match SemVer::parse(version) {
+        Ok(parsed) if parsed.to_string() == version => Ok(()),
+        _ => Err(ext_error("extension_identity")),
+    }
+}
+
 fn validate_key(key: &ExtensionKey<'_>) -> Result<(), StorageError> {
     if !is_extension_id(key.extension_id) {
         return Err(ext_error("extension_identity"));
     }
-    match SemVer::parse(key.version) {
-        Ok(version) if version.to_string() == key.version => Ok(()),
-        _ => Err(ext_error("extension_identity")),
-    }
+    validate_version_text(key.version)
 }
 
 fn validate_context(context: &ScopeContext) -> Result<(), StorageError> {
@@ -390,7 +466,939 @@ pub struct ExtensionDeletionOutcome {
     pub removed_files: usize,
     pub removed_reviews: usize,
     pub removed_activations: usize,
+    pub removed_lock_revisions: usize,
+    pub removed_blocks: usize,
+    pub removed_notifications: usize,
     pub removed_audit: usize,
+}
+
+// ---------------------------------------------------------------------------
+// Slice 2 public request and record types (lockfile, cache, blocks, updates,
+// rollback)
+// ---------------------------------------------------------------------------
+
+pub struct ExtensionCacheOutcome {
+    pub record: ExtensionCacheEntryRecord,
+    pub already_cached: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionCacheEntryRecord {
+    pub extension_id: String,
+    pub version: String,
+    pub integrity_digest: String,
+    pub permission_digest: String,
+    pub extension_type: ExtensionType,
+    pub file_count: u32,
+    pub cached_by: String,
+    pub cached_at: i64,
+    pub manifest: Manifest,
+}
+
+pub struct ExtensionLockfileRequest<'a> {
+    pub project_id: &'a str,
+    /// Raw `.synapbench/extensions.lock` JSON text (in memory).
+    pub lockfile_json: &'a str,
+    pub approval_ref: Option<&'a str>,
+    pub actor: &'a str,
+}
+
+pub struct ExtensionLockWriteOutcome {
+    pub record: ExtensionLockRevisionRecord,
+    /// True when the canonical lockfile equals the latest revision already.
+    pub unchanged: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionLockRevisionRecord {
+    pub project_id: String,
+    pub revision: u32,
+    pub revision_digest: String,
+    pub lockfile: Lockfile,
+    pub written_by: String,
+    pub created_at: i64,
+}
+
+pub struct ExtensionReproduceRequest<'a> {
+    pub project_id: &'a str,
+    pub actor: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionLockEntryOutcome {
+    pub extension_id: String,
+    pub version: String,
+    pub installed: bool,
+    pub already_installed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionReproduceOutcome {
+    pub project_id: String,
+    pub revision: u32,
+    pub entries: Vec<ExtensionLockEntryOutcome>,
+}
+
+pub struct ExtensionBlockRequest<'a> {
+    pub target: InstallTarget<'a>,
+    pub extension_id: &'a str,
+    pub version: &'a str,
+    /// `None` blocks every digest of this id and version.
+    pub integrity_digest: Option<&'a str>,
+    pub reason: &'a str,
+    pub actor: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionBlockRecord {
+    pub block_scope: InstallScope,
+    /// Owning project; empty for global blocks.
+    pub project_id: String,
+    pub extension_id: String,
+    pub version: String,
+    /// Empty string means every digest of this id and version is blocked.
+    pub integrity_digest: String,
+    pub reason: String,
+    pub blocked_by: String,
+    pub blocked_at: i64,
+}
+
+pub struct ExtensionBlockOutcome {
+    pub record: ExtensionBlockRecord,
+    pub already_blocked: bool,
+}
+
+pub struct ExtensionUpdatePreviewRequest<'a> {
+    pub project_id: &'a str,
+    pub key: ExtensionKey<'a>,
+    pub candidate: &'a PackageSnapshot,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionUpdatePreview {
+    pub project_id: String,
+    pub extension_id: String,
+    pub from_version: String,
+    pub to_version: String,
+    pub from_integrity_digest: String,
+    pub to_integrity_digest: String,
+    pub from_permission_digest: String,
+    pub to_permission_digest: String,
+    pub integrity_digest_changed: bool,
+    pub permission_digest_changed: bool,
+    pub diff: PermissionDiff,
+    pub added_dependencies: Vec<Dependency>,
+    pub removed_dependencies: Vec<Dependency>,
+    pub compatible: bool,
+    pub blocked: bool,
+    pub review_required: bool,
+}
+
+pub struct ExtensionUpdateCheckRequest<'a> {
+    pub project_id: &'a str,
+    pub candidates: &'a [PackageSnapshot],
+    pub actor: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionUpdateNotificationRecord {
+    pub notification_seq: i64,
+    pub project_id: String,
+    pub extension_id: String,
+    pub from_version: String,
+    pub to_version: String,
+    pub integrity_digest: String,
+    pub permission_digest: String,
+    pub diff: PermissionDiff,
+    pub checked_by: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionUpdateCheckOutcome {
+    pub checked: usize,
+    pub recorded: usize,
+    pub already_notified: usize,
+    pub not_applicable: usize,
+    pub blocked_skipped: usize,
+    pub notifications: Vec<ExtensionUpdateNotificationRecord>,
+}
+
+pub struct ExtensionRollbackRequest<'a> {
+    pub project_id: &'a str,
+    pub to_revision: u32,
+    pub approval_ref: &'a str,
+    pub actor: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionRollbackOutcome {
+    pub project_id: String,
+    pub new_revision: u32,
+    pub source_revision: u32,
+    pub revision_digest: String,
+    pub entries: Vec<ExtensionLockEntryOutcome>,
+}
+
+// ---------------------------------------------------------------------------
+// Slice 2 internal helpers
+// ---------------------------------------------------------------------------
+
+fn validate_digest(value: &str) -> Result<(), StorageError> {
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(ext_error("extension_identity"));
+    }
+    Ok(())
+}
+
+/// Redacts the free-text manifest fields and the instruction body, revalidates
+/// the stored rendition and returns `(stored_manifest, manifest_json, body)`.
+fn redact_package_free_text(
+    manifest: &Manifest,
+    skill_md: &str,
+    redactor: &dyn PayloadRedactor,
+) -> Result<(Manifest, String, String), StorageError> {
+    let text = json!({
+        "name": manifest.name,
+        "description": manifest.description,
+        "license": manifest.license,
+        "instruction_body": skill_md,
+    });
+    let redacted = redactor
+        .redact(&text)
+        .map_err(|_| ext_error("extension_redaction"))?;
+    let redacted_field = |key: &str| -> Result<String, StorageError> {
+        redacted
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| ext_error("extension_redaction"))
+    };
+    if redacted.as_object().map(|map| map.len()) != Some(4) {
+        return Err(ext_error("extension_redaction"));
+    }
+    let mut stored_manifest = manifest.clone();
+    stored_manifest.name = redacted_field("name")?;
+    stored_manifest.description = redacted_field("description")?;
+    stored_manifest.license = redacted_field("license")?;
+    let stored_body = redacted_field("instruction_body")?;
+    let stored_manifest = parse_manifest_value(&stored_manifest.to_value())
+        .map_err(|_| ext_error("extension_redaction"))?;
+    if stored_body.len() > synapbench_extensions::MAX_BODY_BYTES
+        || (stored_body.is_empty() != skill_md.is_empty())
+    {
+        return Err(ext_error("extension_redaction"));
+    }
+    if !stored_body.is_empty() {
+        let Ok((frontmatter, _)) = parse_skill_md(&stored_body) else {
+            return Err(ext_error("extension_redaction"));
+        };
+        let version_text = stored_manifest.version.to_string();
+        if frontmatter.name != stored_manifest.id
+            || frontmatter
+                .version
+                .as_deref()
+                .is_some_and(|version| version != version_text)
+        {
+            return Err(ext_error("extension_redaction"));
+        }
+    }
+    let manifest_json = canonical_json(&stored_manifest.to_value());
+    Ok((stored_manifest, manifest_json, stored_body))
+}
+
+fn identity_manifest_value(manifest: &Manifest) -> Value {
+    let mut value = manifest.to_value();
+    if let Some(map) = value.as_object_mut() {
+        for key in ["name", "description", "license"] {
+            map.remove(key);
+        }
+    }
+    value
+}
+
+fn is_hex_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+struct CachedPackage {
+    manifest_json: String,
+    instruction_body: String,
+    manifest: Manifest,
+    files: Vec<FileEntry>,
+}
+
+fn files_identity(files: &[FileEntry]) -> Value {
+    let mut sorted: Vec<&FileEntry> = files.iter().collect();
+    sorted.sort_by(|a, b| a.path.cmp(&b.path));
+    Value::Array(
+        sorted
+            .iter()
+            .map(|file| {
+                json!({
+                    "path": file.path,
+                    "size": file.size,
+                    "sha256": file.sha256,
+                    "kind": file.kind.as_str(),
+                })
+            })
+            .collect(),
+    )
+}
+
+fn cached_identity(cached: &CachedPackage) -> Value {
+    json!({
+        "manifest": identity_manifest_value(&cached.manifest),
+        "files": files_identity(&cached.files),
+    })
+}
+
+fn load_latest_lock_row(
+    conn: &Connection,
+    project_id: &str,
+) -> Result<Option<ExtensionLockRevisionRecord>, StorageError> {
+    let raw = conn
+        .query_row(
+            "SELECT project_id, revision, lock_json, revision_digest, written_by, created_at
+             FROM extension_lock_revisions WHERE project_id = ?1
+             ORDER BY revision DESC LIMIT 1",
+            params![project_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    raw.map(
+        |(project_id, revision, lock_json, revision_digest, written_by, created_at)| {
+            let lockfile = parse_lockfile(&lock_json).map_err(|_| payload_error())?;
+            if lockfile.revision_digest() != revision_digest
+                || u32::try_from(revision).map_err(|_| payload_error())? == 0
+            {
+                return Err(payload_error());
+            }
+            Ok(ExtensionLockRevisionRecord {
+                project_id,
+                revision: u32::try_from(revision).map_err(|_| payload_error())?,
+                revision_digest,
+                lockfile,
+                written_by,
+                created_at,
+            })
+        },
+    )
+    .transpose()
+}
+
+fn load_lock_revision(
+    conn: &Connection,
+    project_id: &str,
+    revision: u32,
+) -> Result<Option<ExtensionLockRevisionRecord>, StorageError> {
+    let raw = conn
+        .query_row(
+            "SELECT project_id, revision, lock_json, revision_digest, written_by, created_at
+             FROM extension_lock_revisions WHERE project_id = ?1 AND revision = ?2",
+            params![project_id, i64::from(revision)],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    raw.map(
+        |(project_id, revision, lock_json, revision_digest, written_by, created_at)| {
+            let lockfile = parse_lockfile(&lock_json).map_err(|_| payload_error())?;
+            if lockfile.revision_digest() != revision_digest {
+                return Err(payload_error());
+            }
+            Ok(ExtensionLockRevisionRecord {
+                project_id,
+                revision: u32::try_from(revision).map_err(|_| payload_error())?,
+                revision_digest,
+                lockfile,
+                written_by,
+                created_at,
+            })
+        },
+    )
+    .transpose()
+}
+
+/// First visible block (global or the project's own) matching id, version and
+/// digest (an empty stored digest matches every digest). Returns the reason.
+fn lookup_block(
+    conn: &Connection,
+    project_id: &str,
+    extension_id: &str,
+    version: &str,
+    integrity_digest: &str,
+) -> Result<Option<String>, StorageError> {
+    conn.query_row(
+        "SELECT reason FROM extension_version_blocks
+         WHERE (block_scope = 'global' OR (block_scope = 'project' AND project_id = ?1))
+           AND extension_id = ?2 AND version = ?3
+           AND (integrity_digest = '' OR integrity_digest = ?4)
+         ORDER BY block_seq ASC LIMIT 1",
+        params![project_id, extension_id, version, integrity_digest],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+type RawCacheTuple = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    String,
+    i64,
+);
+
+struct CachedRow {
+    record: ExtensionCacheEntryRecord,
+    body: String,
+    files: Vec<FileEntry>,
+}
+
+const CACHE_SELECT: &str = "SELECT extension_id, version, integrity_digest, permission_digest,
+        extension_type, manifest_json, instruction_body, rendition_digest, file_count, cached_by,
+        cached_at
+     FROM extension_cache_entries";
+
+/// Deterministic digest over the stored rendition (redacted manifest, stored
+/// inventory metadata and stored instruction body). It detects tampering of
+/// any stored cache field even when free text was redacted at write time.
+fn cache_rendition_digest(manifest: &Manifest, files: &[FileEntry], body: &str) -> String {
+    let mut sorted: Vec<&FileEntry> = files.iter().collect();
+    sorted.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut buffer = String::from("synapbench-extension-cache-rendition-v1\n");
+    buffer.push_str(&canonical_json(&manifest.to_value()));
+    buffer.push('\n');
+    for file in sorted {
+        buffer.push_str(&format!(
+            "{}\0{}\0{}\0{}\n",
+            file.path,
+            file.sha256,
+            file.size,
+            file.kind.as_str()
+        ));
+    }
+    buffer.push_str(body);
+    content_sha256(buffer.as_bytes())
+}
+
+fn decode_cache_tuple(
+    raw: RawCacheTuple,
+) -> Result<(ExtensionCacheEntryRecord, String, String), StorageError> {
+    let (
+        id,
+        version,
+        digest,
+        permission_digest,
+        type_label,
+        manifest_json,
+        body,
+        rendition_digest,
+        file_count,
+        cached_by,
+        cached_at,
+    ) = raw;
+    let manifest = parse_manifest(&manifest_json).map_err(|_| payload_error())?;
+    let extension_type = ExtensionType::from_label(&type_label).ok_or_else(payload_error)?;
+    if !is_hex_digest(&digest)
+        || !is_hex_digest(&permission_digest)
+        || !is_hex_digest(&rendition_digest)
+        || manifest.id != id
+        || manifest.version.to_string() != version
+        || manifest.extension_type != extension_type
+        || compute_permission_digest(&manifest) != permission_digest
+        || !(0..=synapbench_extensions::MAX_PACKAGE_FILES as i64).contains(&file_count)
+        || body.len() > synapbench_extensions::MAX_BODY_BYTES
+        || !is_host_token(&cached_by, MAX_EXTENSION_ACTOR_CHARS)
+    {
+        return Err(payload_error());
+    }
+    Ok((
+        ExtensionCacheEntryRecord {
+            extension_id: id,
+            version,
+            integrity_digest: digest,
+            permission_digest,
+            extension_type,
+            file_count: u32::try_from(file_count).map_err(|_| payload_error())?,
+            cached_by,
+            cached_at,
+            manifest,
+        },
+        body,
+        rendition_digest,
+    ))
+}
+
+fn validate_cached_body(
+    manifest: &Manifest,
+    files: &[FileEntry],
+    body: &str,
+) -> Result<(), StorageError> {
+    if body.len() > synapbench_extensions::MAX_BODY_BYTES
+        || body
+            .chars()
+            .any(|c| c == '\0' || (c.is_control() && !matches!(c, '\n' | '\t' | '\r')))
+    {
+        return Err(payload_error());
+    }
+    let skill_entry = files
+        .iter()
+        .any(|file| file.path == synapbench_extensions::SKILL_FILE_PATH);
+    if manifest.extension_type == ExtensionType::Skill && (!skill_entry || body.is_empty()) {
+        return Err(payload_error());
+    }
+    if body.is_empty() == skill_entry {
+        return Err(payload_error());
+    }
+    if !body.is_empty() {
+        let Ok((frontmatter, _)) = parse_skill_md(body) else {
+            return Err(payload_error());
+        };
+        let version_text = manifest.version.to_string();
+        if frontmatter.name != manifest.id
+            || frontmatter
+                .version
+                .as_deref()
+                .is_some_and(|version| version != version_text)
+        {
+            return Err(payload_error());
+        }
+    }
+    for entry in &manifest.entry_points {
+        if !files.iter().any(|file| file.path == entry.path) {
+            return Err(payload_error());
+        }
+    }
+    Ok(())
+}
+
+fn load_cache_row(
+    conn: &Connection,
+    extension_id: &str,
+    version: &str,
+    integrity_digest: &str,
+) -> Result<Option<CachedRow>, StorageError> {
+    let stored = conn
+        .query_row(
+            &format!(
+                "{CACHE_SELECT} WHERE extension_id = ?1 AND version = ?2 AND integrity_digest = ?3"
+            ),
+            params![extension_id, version, integrity_digest],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, i64>(8)?,
+                    row.get::<_, String>(9)?,
+                    row.get::<_, i64>(10)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((record, body, rendition_digest)) = stored.map(decode_cache_tuple).transpose()? else {
+        return Ok(None);
+    };
+    let files = load_cache_files(conn, extension_id, version, integrity_digest)?;
+    if files.len() != record.file_count as usize
+        || cache_rendition_digest(&record.manifest, &files, &body) != rendition_digest
+    {
+        return Err(payload_error());
+    }
+    validate_cached_body(&record.manifest, &files, &body)?;
+    Ok(Some(CachedRow {
+        record,
+        body,
+        files,
+    }))
+}
+
+fn load_cache_files(
+    conn: &Connection,
+    extension_id: &str,
+    version: &str,
+    integrity_digest: &str,
+) -> Result<Vec<FileEntry>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT path, size_bytes, sha256, kind FROM extension_cache_files
+         WHERE extension_id = ?1 AND version = ?2 AND integrity_digest = ?3
+         ORDER BY path ASC",
+    )?;
+    let rows = stmt
+        .query_map(params![extension_id, version, integrity_digest], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut total: u64 = 0;
+    let mut files = Vec::with_capacity(rows.len());
+    for (path, size, sha256, kind) in rows {
+        validate_relative_path(&path, "extension_payload").map_err(|_| payload_error())?;
+        if !is_hex_digest(&sha256) {
+            return Err(payload_error());
+        }
+        let size = u64::try_from(size).map_err(|_| payload_error())?;
+        if size > synapbench_extensions::MAX_FILE_BYTES {
+            return Err(payload_error());
+        }
+        total = total.saturating_add(size);
+        let kind = FileKind::from_label(&kind).ok_or_else(payload_error)?;
+        if (kind == FileKind::Instructions) != (path == synapbench_extensions::SKILL_FILE_PATH) {
+            return Err(payload_error());
+        }
+        files.push(FileEntry {
+            path,
+            size,
+            sha256,
+            kind,
+        });
+    }
+    if total > synapbench_extensions::MAX_PACKAGE_BYTES {
+        return Err(payload_error());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for file in &files {
+        if !seen.insert(file.path.to_ascii_lowercase()) {
+            return Err(payload_error());
+        }
+    }
+    Ok(files)
+}
+
+/// Loads and revalidates a cached package against a lock entry. Any missing
+/// cache row, malformed stored row or digest mismatch fails with the fixed
+/// label `extension_integrity_mismatch` (a tampered cache).
+fn prepare_cached_entry(
+    conn: &Connection,
+    entry: &LockEntry,
+) -> Result<CachedPackage, StorageError> {
+    let version_text = entry.version.to_string();
+    let Some(row) = load_cache_row(conn, &entry.id, &version_text, &entry.integrity_digest)
+        .map_err(|_| ext_error("extension_integrity_mismatch"))?
+    else {
+        return Err(ext_error("extension_cache_missing"));
+    };
+    if row.record.permission_digest != entry.permission_digest
+        || row.record.integrity_digest != entry.integrity_digest
+        || row.record.manifest.id != entry.id
+        || row.record.manifest.version != entry.version
+    {
+        return Err(ext_error("extension_integrity_mismatch"));
+    }
+    let manifest_json = canonical_json(&row.record.manifest.to_value());
+    Ok(CachedPackage {
+        manifest_json,
+        instruction_body: row.body,
+        manifest: row.record.manifest,
+        files: row.files,
+    })
+}
+
+/// Installs a prepared cached package into the project's own scope as
+/// `installed_disabled`, writing the audit row with `decision`. Never writes
+/// a review, activation or grant.
+fn write_cached_install(
+    tx: &Transaction<'_>,
+    project_id: &str,
+    entry: &LockEntry,
+    cached: &CachedPackage,
+    actor: &str,
+    now: i64,
+    decision: &'static str,
+) -> Result<ExtensionLockEntryOutcome, StorageError> {
+    let version_text = entry.version.to_string();
+    let key = ExtensionKey {
+        scope: InstallScope::Project,
+        extension_id: &entry.id,
+        version: &version_text,
+    };
+    if let Some(existing) = load_install(tx, project_id, &key)? {
+        if existing.record.integrity_digest != entry.integrity_digest {
+            return Err(ext_error("extension_integrity_conflict"));
+        }
+        // Already present: pure no-op with no audit row.
+        return Ok(ExtensionLockEntryOutcome {
+            extension_id: entry.id.clone(),
+            version: version_text,
+            installed: false,
+            already_installed: true,
+        });
+    }
+    tx.execute(
+        "INSERT INTO extension_installs
+            (install_scope, project_id, extension_id, version, extension_type,
+             integrity_digest, permission_digest, origin_kind, state, manifest_json,
+             instruction_body, file_count, installed_by, installed_at)
+         VALUES ('project', ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'installed_disabled', ?8, ?9, ?10, ?11, ?12)",
+        params![
+            project_id,
+            entry.id,
+            version_text,
+            cached.manifest.extension_type.as_str(),
+            entry.integrity_digest,
+            entry.permission_digest,
+            cached.manifest.origin.as_str(),
+            cached.manifest_json,
+            cached.instruction_body,
+            cached.files.len() as i64,
+            actor,
+            now,
+        ],
+    )?;
+    let install_seq = tx.last_insert_rowid();
+    for file in &cached.files {
+        tx.execute(
+            "INSERT INTO extension_files (install_seq, path, size_bytes, sha256, kind)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                install_seq,
+                file.path,
+                i64::try_from(file.size).map_err(|_| payload_error())?,
+                file.sha256,
+                file.kind.as_str(),
+            ],
+        )?;
+    }
+    insert_audit(
+        tx,
+        &AuditEntry {
+            project_id,
+            install_scope: InstallScope::Project,
+            extension_id: &entry.id,
+            version: &version_text,
+            decision,
+            reason: "installed",
+            scope_kind: "",
+            scope_id: "",
+            actor,
+            now,
+        },
+    )?;
+    Ok(ExtensionLockEntryOutcome {
+        extension_id: entry.id.clone(),
+        version: version_text,
+        installed: true,
+        already_installed: false,
+    })
+}
+
+type RawBlockTuple = (String, String, String, String, String, String, String, i64);
+
+fn decode_block_tuple(raw: RawBlockTuple) -> Result<ExtensionBlockRecord, StorageError> {
+    let (
+        scope_label,
+        project_id,
+        extension_id,
+        version,
+        integrity_digest,
+        reason,
+        blocked_by,
+        blocked_at,
+    ) = raw;
+    let block_scope = InstallScope::from_label(&scope_label).ok_or_else(payload_error)?;
+    if !is_extension_id(&extension_id)
+        || validate_version_text(&version).is_err()
+        || !(integrity_digest.is_empty() || is_hex_digest(&integrity_digest))
+        || !is_host_token(&reason, MAX_EXTENSION_REASON_CHARS)
+        || !is_host_token(&blocked_by, MAX_EXTENSION_ACTOR_CHARS)
+    {
+        return Err(payload_error());
+    }
+    match block_scope {
+        InstallScope::Global if !project_id.is_empty() => return Err(payload_error()),
+        InstallScope::Project
+            if !is_host_token(&project_id, MAX_EXTENSION_PROJECT_CHARS)
+                || project_id == "global" =>
+        {
+            return Err(payload_error());
+        }
+        _ => {}
+    }
+    Ok(ExtensionBlockRecord {
+        block_scope,
+        project_id,
+        extension_id,
+        version,
+        integrity_digest,
+        reason,
+        blocked_by,
+        blocked_at,
+    })
+}
+
+fn load_block(
+    conn: &Connection,
+    scope: InstallScope,
+    owner: &str,
+    extension_id: &str,
+    version: &str,
+    integrity_digest: &str,
+) -> Result<Option<ExtensionBlockRecord>, StorageError> {
+    let raw = conn
+        .query_row(
+            "SELECT block_scope, project_id, extension_id, version, integrity_digest,
+                    reason, blocked_by, blocked_at
+             FROM extension_version_blocks
+             WHERE block_scope = ?1 AND project_id = ?2 AND extension_id = ?3
+               AND version = ?4 AND integrity_digest = ?5",
+            params![
+                scope.as_str(),
+                owner,
+                extension_id,
+                version,
+                integrity_digest
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, i64>(7)?,
+                ))
+            },
+        )
+        .optional()?;
+    raw.map(decode_block_tuple).transpose()
+}
+
+fn decode_permission_request(value: &Value) -> Result<PermissionRequest, StorageError> {
+    let map = value.as_object().ok_or_else(payload_error)?;
+    if map.len() != 2 || !map.contains_key("kind") || !map.contains_key("target") {
+        return Err(payload_error());
+    }
+    let kind_label = map
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(payload_error)?;
+    let target = map
+        .get("target")
+        .and_then(Value::as_str)
+        .ok_or_else(payload_error)?;
+    let kind = PermissionKind::from_label(kind_label).ok_or_else(payload_error)?;
+    if !is_permission_target(target) {
+        return Err(payload_error());
+    }
+    Ok(PermissionRequest {
+        kind,
+        target: target.to_string(),
+    })
+}
+
+fn decode_string_list(value: &Value) -> Result<Vec<String>, StorageError> {
+    let items = value.as_array().ok_or_else(payload_error)?;
+    let mut names = Vec::with_capacity(items.len());
+    for item in items {
+        let name = item.as_str().ok_or_else(payload_error)?;
+        if !synapbench_extensions::is_name_token(name) {
+            return Err(payload_error());
+        }
+        names.push(name.to_string());
+    }
+    if names.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err(payload_error());
+    }
+    Ok(names)
+}
+
+fn decode_permission_diff(text: &str) -> Result<PermissionDiff, StorageError> {
+    let value: Value = serde_json::from_str(text).map_err(|_| payload_error())?;
+    let map = value.as_object().ok_or_else(payload_error)?;
+    let expected = [
+        "added_permissions",
+        "removed_permissions",
+        "added_credentials",
+        "removed_credentials",
+        "added_tools",
+        "removed_tools",
+        "permission_increase",
+    ];
+    if map.len() != expected.len() || expected.iter().any(|key| !map.contains_key(*key)) {
+        return Err(payload_error());
+    }
+    let decode_perms = |key: &str| -> Result<Vec<PermissionRequest>, StorageError> {
+        let requests: Vec<PermissionRequest> = map
+            .get(key)
+            .and_then(Value::as_array)
+            .ok_or_else(payload_error)?
+            .iter()
+            .map(decode_permission_request)
+            .collect::<Result<_, _>>()?;
+        if requests.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(payload_error());
+        }
+        Ok(requests)
+    };
+    let added_permissions = decode_perms("added_permissions")?;
+    let removed_permissions = decode_perms("removed_permissions")?;
+    let added_credentials =
+        decode_string_list(map.get("added_credentials").ok_or_else(payload_error)?)?;
+    let removed_credentials =
+        decode_string_list(map.get("removed_credentials").ok_or_else(payload_error)?)?;
+    let added_tools = decode_string_list(map.get("added_tools").ok_or_else(payload_error)?)?;
+    let removed_tools = decode_string_list(map.get("removed_tools").ok_or_else(payload_error)?)?;
+    let permission_increase = map
+        .get("permission_increase")
+        .and_then(Value::as_bool)
+        .ok_or_else(payload_error)?;
+    let expected_increase =
+        !added_permissions.is_empty() || !added_credentials.is_empty() || !added_tools.is_empty();
+    if permission_increase != expected_increase {
+        return Err(payload_error());
+    }
+    Ok(PermissionDiff {
+        added_permissions,
+        removed_permissions,
+        added_credentials,
+        removed_credentials,
+        added_tools,
+        removed_tools,
+        permission_increase,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -863,7 +1871,7 @@ fn candidates(
 }
 
 impl Database {
-    /// True when the schema-26 extension tables are present and exact.
+    /// True when the schema-27 extension tables are present and exact.
     pub fn has_extension_schema(&self) -> Result<bool, StorageError> {
         has_extension_schema(&self.conn)
     }
@@ -897,12 +1905,7 @@ impl Database {
 
         // Identity and token fields must survive redaction unchanged; the
         // free-text fields are stored in their redacted rendition.
-        let mut identity_manifest = manifest.to_value();
-        if let Some(map) = identity_manifest.as_object_mut() {
-            for key in ["name", "description", "license"] {
-                map.remove(key);
-            }
-        }
+        let identity_manifest = identity_manifest_value(manifest);
         let identity = json!({
             "project_id": owner,
             "install_scope": install_scope.as_str(),
@@ -918,54 +1921,8 @@ impl Database {
             })).collect::<Vec<_>>(),
         });
         redact_unchanged(redactor, &identity, "extension_redaction")?;
-        let text = json!({
-            "name": manifest.name,
-            "description": manifest.description,
-            "license": manifest.license,
-            "instruction_body": validated.snapshot.skill_md,
-        });
-        let redacted = redactor
-            .redact(&text)
-            .map_err(|_| ext_error("extension_redaction"))?;
-        let redacted_field = |key: &str| -> Result<String, StorageError> {
-            redacted
-                .get(key)
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .ok_or_else(|| ext_error("extension_redaction"))
-        };
-        if redacted.as_object().map(|map| map.len()) != Some(4) {
-            return Err(ext_error("extension_redaction"));
-        }
-        let mut stored_manifest = manifest.clone();
-        stored_manifest.name = redacted_field("name")?;
-        stored_manifest.description = redacted_field("description")?;
-        stored_manifest.license = redacted_field("license")?;
-        let stored_body = redacted_field("instruction_body")?;
-        let stored_manifest = parse_manifest_value(&stored_manifest.to_value())
-            .map_err(|_| ext_error("extension_redaction"))?;
-        if stored_body.len() > synapbench_extensions::MAX_BODY_BYTES
-            || (stored_body.is_empty() != validated.snapshot.skill_md.is_empty())
-        {
-            return Err(ext_error("extension_redaction"));
-        }
-        if !stored_body.is_empty() {
-            // The stored rendition must still parse as a strict SKILL.md and
-            // keep the frontmatter identity bound to the stored manifest.
-            let Ok((frontmatter, _)) = synapbench_extensions::parse_skill_md(&stored_body) else {
-                return Err(ext_error("extension_redaction"));
-            };
-            let version_text = stored_manifest.version.to_string();
-            if frontmatter.name != stored_manifest.id
-                || frontmatter
-                    .version
-                    .as_deref()
-                    .is_some_and(|version| version != version_text)
-            {
-                return Err(ext_error("extension_redaction"));
-            }
-        }
-        let manifest_json = canonical_json(&stored_manifest.to_value());
+        let (_stored_manifest, manifest_json, stored_body) =
+            redact_package_free_text(manifest, &validated.snapshot.skill_md, redactor)?;
 
         let now = clock.now_unix_seconds();
         let key = ExtensionKey {
@@ -1668,6 +2625,1081 @@ impl Database {
         list_audit(&self.conn, "", after_seq, limit)
     }
 
+    /// Validates and caches a package snapshot in the host-scoped offline
+    /// cache (metadata and instruction body only; no script, reference,
+    /// template or asset content). Runs nothing, downloads nothing and grants
+    /// nothing.
+    pub fn cache_extension_package(
+        &mut self,
+        snapshot: &PackageSnapshot,
+        actor: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionCacheOutcome, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_actor(actor)?;
+        let validated = validate_package(snapshot).map_err(pure_error)?;
+        let manifest = &validated.snapshot.manifest;
+        let version_text = manifest.version.to_string();
+        if lookup_block(
+            &self.conn,
+            "",
+            &manifest.id,
+            &version_text,
+            &validated.integrity_digest,
+        )?
+        .is_some()
+        {
+            return Err(ext_error("extension_version_blocked"));
+        }
+        let mut files: Vec<&FileEntry> = validated.snapshot.files.iter().collect();
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        let identity = json!({
+            "actor": actor,
+            "extension_id": manifest.id,
+            "version": version_text,
+            "integrity_digest": validated.integrity_digest,
+            "permission_digest": validated.permission_digest,
+            "manifest": identity_manifest_value(manifest),
+            "files": files.iter().map(|file| json!({
+                "path": file.path,
+                "size": file.size,
+                "sha256": file.sha256,
+                "kind": file.kind.as_str(),
+            })).collect::<Vec<_>>(),
+        });
+        redact_unchanged(redactor, &identity, "extension_redaction")?;
+        let (stored_manifest, manifest_json, stored_body) =
+            redact_package_free_text(manifest, &validated.snapshot.skill_md, redactor)?;
+        let rendition_digest =
+            cache_rendition_digest(&stored_manifest, &validated.snapshot.files, &stored_body);
+        let now = clock.now_unix_seconds();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(row) = load_cache_row(
+            &tx,
+            &manifest.id,
+            &version_text,
+            &validated.integrity_digest,
+        )? {
+            return Ok(ExtensionCacheOutcome {
+                record: row.record,
+                already_cached: true,
+            });
+        }
+        tx.execute(
+            "INSERT INTO extension_cache_entries
+                (extension_id, version, integrity_digest, permission_digest, extension_type,
+                 manifest_json, instruction_body, rendition_digest, file_count, cached_by,
+                 cached_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                manifest.id,
+                version_text,
+                validated.integrity_digest,
+                validated.permission_digest,
+                manifest.extension_type.as_str(),
+                manifest_json,
+                stored_body,
+                rendition_digest,
+                files.len() as i64,
+                actor,
+                now,
+            ],
+        )?;
+        for file in &files {
+            tx.execute(
+                "INSERT INTO extension_cache_files
+                    (extension_id, version, integrity_digest, path, size_bytes, sha256, kind)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    manifest.id,
+                    version_text,
+                    validated.integrity_digest,
+                    file.path,
+                    i64::try_from(file.size).map_err(|_| payload_error())?,
+                    file.sha256,
+                    file.kind.as_str(),
+                ],
+            )?;
+        }
+        insert_audit(
+            &tx,
+            &AuditEntry {
+                project_id: "",
+                install_scope: InstallScope::Global,
+                extension_id: &manifest.id,
+                version: &version_text,
+                decision: "cache",
+                reason: "ok",
+                scope_kind: "",
+                scope_id: "",
+                actor,
+                now,
+            },
+        )?;
+        let row = load_cache_row(
+            &tx,
+            &manifest.id,
+            &version_text,
+            &validated.integrity_digest,
+        )?
+        .ok_or_else(payload_error)?;
+        tx.commit()?;
+        Ok(ExtensionCacheOutcome {
+            record: row.record,
+            already_cached: false,
+        })
+    }
+
+    /// Reads one offline-cache entry by exact identity.
+    pub fn get_extension_cache_entry(
+        &self,
+        extension_id: &str,
+        version: &str,
+        integrity_digest: &str,
+    ) -> Result<Option<ExtensionCacheEntryRecord>, StorageError> {
+        require_extension_schema(&self.conn)?;
+        if !is_extension_id(extension_id) {
+            return Err(ext_error("extension_identity"));
+        }
+        validate_version_text(version)?;
+        validate_digest(integrity_digest)?;
+        Ok(
+            load_cache_row(&self.conn, extension_id, version, integrity_digest)?
+                .map(|row| row.record),
+        )
+    }
+
+    /// Bounded listing (1..=256) of cache entries in deterministic order.
+    pub fn list_extension_cache_entries(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<ExtensionCacheEntryRecord>, StorageError> {
+        require_extension_schema(&self.conn)?;
+        limit_ok(limit)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT extension_id, version, integrity_digest FROM extension_cache_entries
+             ORDER BY extension_id ASC, version ASC, integrity_digest ASC LIMIT ?1",
+        )?;
+        let keys = stmt
+            .query_map(params![i64::from(limit)], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        keys.into_iter()
+            .map(|(id, version, digest)| {
+                load_cache_row(&self.conn, &id, &version, &digest)?
+                    .map(|row| row.record)
+                    .ok_or_else(payload_error)
+            })
+            .collect()
+    }
+
+    /// Validates a strict lockfile, refuses blocked entries and appends one
+    /// redacted revision when the canonical content changed. Identical rewrite
+    /// is idempotent.
+    pub fn write_extension_lockfile(
+        &mut self,
+        request: &ExtensionLockfileRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionLockWriteOutcome, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_project(request.project_id)?;
+        validate_actor(request.actor)?;
+        if let Some(approval_ref) = request.approval_ref {
+            validate_approval_ref(approval_ref)?;
+        }
+        redact_unchanged(
+            redactor,
+            &json!({
+                "project_id": request.project_id,
+                "actor": request.actor,
+                "approval_ref": request.approval_ref,
+            }),
+            "extension_redaction",
+        )?;
+        let lockfile = parse_lockfile(request.lockfile_json).map_err(pure_error)?;
+        check_dependencies(&lockfile).map_err(pure_error)?;
+        redact_unchanged(
+            redactor,
+            &json!({ "lockfile": lockfile.to_value() }),
+            "extension_redaction",
+        )?;
+        let lock_json = lockfile.canonical_json();
+        let revision_digest = lockfile.revision_digest();
+        let now = clock.now_unix_seconds();
+        let project_id = request.project_id;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for entry in &lockfile.entries {
+            let version_text = entry.version.to_string();
+            if lookup_block(
+                &tx,
+                project_id,
+                &entry.id,
+                &version_text,
+                &entry.integrity_digest,
+            )?
+            .is_some()
+            {
+                return Err(ext_error("extension_version_blocked"));
+            }
+        }
+        if let Some(latest) = load_latest_lock_row(&tx, project_id)?
+            && latest.lockfile.canonical_json() == lock_json
+        {
+            return Ok(ExtensionLockWriteOutcome {
+                record: latest,
+                unchanged: true,
+            });
+        }
+        let next_revision = match load_latest_lock_row(&tx, project_id)? {
+            Some(latest) => latest.revision.checked_add(1).ok_or_else(payload_error)?,
+            None => 1,
+        };
+        tx.execute(
+            "INSERT INTO extension_lock_revisions
+                (project_id, revision, lock_json, revision_digest, written_by, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                project_id,
+                i64::from(next_revision),
+                lock_json,
+                revision_digest,
+                request.actor,
+                now,
+            ],
+        )?;
+        for entry in &lockfile.entries {
+            let version_text = entry.version.to_string();
+            insert_audit(
+                &tx,
+                &AuditEntry {
+                    project_id,
+                    install_scope: InstallScope::Project,
+                    extension_id: &entry.id,
+                    version: &version_text,
+                    decision: "lock",
+                    reason: "ok",
+                    scope_kind: "",
+                    scope_id: "",
+                    actor: request.actor,
+                    now,
+                },
+            )?;
+        }
+        let record = load_latest_lock_row(&tx, project_id)?.ok_or_else(payload_error)?;
+        tx.commit()?;
+        Ok(ExtensionLockWriteOutcome {
+            record,
+            unchanged: false,
+        })
+    }
+
+    /// Current (latest) lockfile revision of the project, if any.
+    pub fn get_extension_lockfile(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<ExtensionLockRevisionRecord>, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_project(project_id)?;
+        load_latest_lock_row(&self.conn, project_id)
+    }
+
+    /// Bounded ascending listing (1..=256) of one project's lock revisions.
+    pub fn list_extension_lock_revisions(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ExtensionLockRevisionRecord>, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_project(project_id)?;
+        limit_ok(limit)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT revision FROM extension_lock_revisions
+             WHERE project_id = ?1 ORDER BY revision ASC LIMIT ?2",
+        )?;
+        let revisions = stmt
+            .query_map(params![project_id, i64::from(limit)], |row| {
+                row.get::<_, i64>(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        revisions
+            .into_iter()
+            .map(|revision| {
+                let revision = u32::try_from(revision).map_err(|_| payload_error())?;
+                load_lock_revision(&self.conn, project_id, revision)?.ok_or_else(payload_error)
+            })
+            .collect()
+    }
+
+    /// Resolves every entry of the project's latest lockfile from the offline
+    /// cache only and installs missing entries as `installed_disabled`.
+    /// Writes nothing on any refusal.
+    pub fn reproduce_extension_lockfile(
+        &mut self,
+        request: &ExtensionReproduceRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionReproduceOutcome, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_project(request.project_id)?;
+        validate_actor(request.actor)?;
+        redact_unchanged(
+            redactor,
+            &json!({
+                "project_id": request.project_id,
+                "actor": request.actor,
+            }),
+            "extension_redaction",
+        )?;
+        let project_id = request.project_id;
+        let now = clock.now_unix_seconds();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let record = load_latest_lock_row(&tx, project_id)?
+            .ok_or_else(|| ext_error("extension_lockfile_missing"))?;
+        check_dependencies(&record.lockfile).map_err(pure_error)?;
+        let mut prepared: Vec<(LockEntry, CachedPackage)> =
+            Vec::with_capacity(record.lockfile.entries.len());
+        for entry in &record.lockfile.entries {
+            let version_text = entry.version.to_string();
+            if lookup_block(
+                &tx,
+                project_id,
+                &entry.id,
+                &version_text,
+                &entry.integrity_digest,
+            )?
+            .is_some()
+            {
+                return Err(ext_error("extension_version_blocked"));
+            }
+            prepared.push((entry.clone(), prepare_cached_entry(&tx, entry)?));
+        }
+        redact_unchanged(
+            redactor,
+            &json!({
+                "project_id": project_id,
+                "actor": request.actor,
+                "lockfile": record.lockfile.to_value(),
+                "packages": prepared
+                    .iter()
+                    .map(|(_, cached)| cached_identity(cached))
+                    .collect::<Vec<_>>(),
+            }),
+            "extension_redaction",
+        )?;
+        let mut entries = Vec::with_capacity(prepared.len());
+        for (entry, cached) in &prepared {
+            entries.push(write_cached_install(
+                &tx,
+                project_id,
+                entry,
+                cached,
+                request.actor,
+                now,
+                "reproduce",
+            )?);
+        }
+        tx.commit()?;
+        Ok(ExtensionReproduceOutcome {
+            project_id: project_id.to_string(),
+            revision: record.revision,
+            entries,
+        })
+    }
+
+    /// Records a global or project-scoped block for an extension version
+    /// and/or digest. Idempotent for an exact duplicate.
+    pub fn block_extension_version(
+        &mut self,
+        request: &ExtensionBlockRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionBlockOutcome, StorageError> {
+        require_extension_schema(&self.conn)?;
+        let (block_scope, owner) = match request.target {
+            InstallTarget::Global => (InstallScope::Global, ""),
+            InstallTarget::Project(project_id) => {
+                validate_project(project_id)?;
+                (InstallScope::Project, project_id)
+            }
+        };
+        if !is_extension_id(request.extension_id) {
+            return Err(ext_error("extension_identity"));
+        }
+        validate_version_text(request.version)?;
+        if let Some(digest) = request.integrity_digest {
+            validate_digest(digest)?;
+        }
+        validate_actor(request.actor)?;
+        if !is_host_token(request.reason, MAX_EXTENSION_REASON_CHARS) {
+            return Err(ext_error("extension_block"));
+        }
+        let digest = request.integrity_digest.unwrap_or("");
+        redact_unchanged(
+            redactor,
+            &json!({
+                "project_id": owner,
+                "block_scope": block_scope.as_str(),
+                "extension_id": request.extension_id,
+                "version": request.version,
+                "integrity_digest": digest,
+                "reason": request.reason,
+                "actor": request.actor,
+            }),
+            "extension_redaction",
+        )?;
+        let now = clock.now_unix_seconds();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(record) = load_block(
+            &tx,
+            block_scope,
+            owner,
+            request.extension_id,
+            request.version,
+            digest,
+        )? {
+            return Ok(ExtensionBlockOutcome {
+                record,
+                already_blocked: true,
+            });
+        }
+        tx.execute(
+            "INSERT INTO extension_version_blocks
+                (block_scope, project_id, extension_id, version, integrity_digest,
+                 reason, blocked_by, blocked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                block_scope.as_str(),
+                owner,
+                request.extension_id,
+                request.version,
+                digest,
+                request.reason,
+                request.actor,
+                now,
+            ],
+        )?;
+        insert_audit(
+            &tx,
+            &AuditEntry {
+                project_id: owner,
+                install_scope: block_scope,
+                extension_id: request.extension_id,
+                version: request.version,
+                decision: "block",
+                reason: "ok",
+                scope_kind: "",
+                scope_id: "",
+                actor: request.actor,
+                now,
+            },
+        )?;
+        let record = load_block(
+            &tx,
+            block_scope,
+            owner,
+            request.extension_id,
+            request.version,
+            digest,
+        )?
+        .ok_or_else(payload_error)?;
+        tx.commit()?;
+        Ok(ExtensionBlockOutcome {
+            record,
+            already_blocked: false,
+        })
+    }
+
+    /// Bounded listing (1..=256) of the blocks visible to a project: global
+    /// blocks and its own project blocks.
+    pub fn list_extension_blocks(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ExtensionBlockRecord>, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_project(project_id)?;
+        limit_ok(limit)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT block_scope, project_id, extension_id, version, integrity_digest,
+                    reason, blocked_by, blocked_at
+             FROM extension_version_blocks
+             WHERE block_scope = 'global' OR (block_scope = 'project' AND project_id = ?1)
+             ORDER BY block_seq ASC LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![project_id, i64::from(limit)], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, i64>(7)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter().map(decode_block_tuple).collect()
+    }
+
+    /// Read-only upgrade preview comparing one installed current package with
+    /// a candidate snapshot. Writes no row and audits nothing.
+    pub fn preview_extension_update(
+        &self,
+        request: &ExtensionUpdatePreviewRequest<'_>,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionUpdatePreview, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_project(request.project_id)?;
+        validate_key(&request.key)?;
+        let validated = validate_package(request.candidate).map_err(pure_error)?;
+        let candidate = &validated.snapshot.manifest;
+        let to_version = candidate.version.to_string();
+        redact_unchanged(
+            redactor,
+            &json!({
+                "project_id": request.project_id,
+                "key": {
+                    "scope": request.key.scope.as_str(),
+                    "extension_id": request.key.extension_id,
+                    "version": request.key.version,
+                },
+                "candidate": {
+                    "integrity_digest": validated.integrity_digest,
+                    "permission_digest": validated.permission_digest,
+                    "manifest": identity_manifest_value(candidate),
+                    "files": files_identity(&validated.snapshot.files),
+                },
+            }),
+            "extension_redaction",
+        )?;
+        let current_install = load_install(&self.conn, request.project_id, &request.key)?;
+        let current_identity = match &current_install {
+            Some(row) => json!({
+                "scope": request.key.scope.as_str(),
+                "extension_id": request.key.extension_id,
+                "version": request.key.version,
+                "integrity_digest": row.record.integrity_digest,
+                "permission_digest": row.record.permission_digest,
+                "manifest": identity_manifest_value(&row.record.manifest),
+            }),
+            None => Value::Null,
+        };
+        redact_unchanged(
+            redactor,
+            &json!({
+                "project_id": request.project_id,
+                "current": current_identity,
+                "candidate": {
+                    "integrity_digest": validated.integrity_digest,
+                    "permission_digest": validated.permission_digest,
+                    "manifest": identity_manifest_value(candidate),
+                    "files": files_identity(&validated.snapshot.files),
+                },
+            }),
+            "extension_redaction",
+        )?;
+        if candidate.id != request.key.extension_id {
+            return Err(ext_error("extension_update_target"));
+        }
+        let current = current_install.ok_or_else(|| ext_error("extension_not_found"))?;
+        let blocked = lookup_block(
+            &self.conn,
+            request.project_id,
+            &candidate.id,
+            &to_version,
+            &validated.integrity_digest,
+        )?
+        .is_some();
+        let diff = permission_diff(&current.record.manifest, candidate);
+        let (added_dependencies, removed_dependencies) =
+            dependency_diff(&current.record.manifest, candidate);
+        let candidate_key = ExtensionKey {
+            scope: request.key.scope,
+            extension_id: &candidate.id,
+            version: &to_version,
+        };
+        let review_required = match load_install(&self.conn, request.project_id, &candidate_key)? {
+            Some(install) => match load_review(&self.conn, request.project_id, &install)? {
+                Some(review) => review.permission_digest != validated.permission_digest,
+                None => true,
+            },
+            None => true,
+        };
+        Ok(ExtensionUpdatePreview {
+            project_id: request.project_id.to_string(),
+            extension_id: candidate.id.clone(),
+            from_version: current.record.version.clone(),
+            to_version,
+            from_integrity_digest: current.record.integrity_digest.clone(),
+            to_integrity_digest: validated.integrity_digest.clone(),
+            from_permission_digest: current.record.permission_digest.clone(),
+            to_permission_digest: validated.permission_digest.clone(),
+            integrity_digest_changed: current.record.integrity_digest != validated.integrity_digest,
+            permission_digest_changed: current.record.permission_digest
+                != validated.permission_digest,
+            diff,
+            added_dependencies,
+            removed_dependencies,
+            compatible: platform_compatible(candidate),
+            blocked,
+            review_required,
+        })
+    }
+
+    /// Explicit update check over local candidate snapshots. Records project
+    /// notification rows for higher or permission-changed candidates; installs
+    /// nothing and changes no lockfile, install, review or activation.
+    pub fn check_extension_updates(
+        &mut self,
+        request: &ExtensionUpdateCheckRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionUpdateCheckOutcome, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_project(request.project_id)?;
+        validate_actor(request.actor)?;
+        if request.candidates.len() > synapbench_extensions::MAX_LOCK_ENTRIES {
+            return Err(ext_error("extension_limit"));
+        }
+        let mut validated_candidates = Vec::with_capacity(request.candidates.len());
+        for candidate in request.candidates {
+            validated_candidates.push(validate_package(candidate).map_err(pure_error)?);
+        }
+        let identities: Vec<Value> = validated_candidates
+            .iter()
+            .map(|validated| {
+                json!({
+                    "integrity_digest": validated.integrity_digest,
+                    "permission_digest": validated.permission_digest,
+                    "manifest": identity_manifest_value(&validated.snapshot.manifest),
+                    "files": files_identity(&validated.snapshot.files),
+                })
+            })
+            .collect();
+        redact_unchanged(
+            redactor,
+            &json!({
+                "project_id": request.project_id,
+                "actor": request.actor,
+                "candidates": &identities,
+            }),
+            "extension_redaction",
+        )?;
+        let now = clock.now_unix_seconds();
+        let project_id = request.project_id;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let record = load_latest_lock_row(&tx, project_id)?
+            .ok_or_else(|| ext_error("extension_lockfile_missing"))?;
+        let lockfile = record.lockfile.canonicalized();
+        let mut current_identities = Vec::new();
+        for validated in &validated_candidates {
+            let candidate = &validated.snapshot.manifest;
+            let Some(current) = lockfile
+                .entries
+                .iter()
+                .filter(|entry| entry.id == candidate.id)
+                .max_by(|a, b| a.version.cmp(&b.version))
+            else {
+                continue;
+            };
+            let from_version = current.version.to_string();
+            let project_key = ExtensionKey {
+                scope: InstallScope::Project,
+                extension_id: &current.id,
+                version: &from_version,
+            };
+            let global_key = ExtensionKey {
+                scope: InstallScope::Global,
+                extension_id: &current.id,
+                version: &from_version,
+            };
+            if let Some(install) = load_install(&tx, project_id, &project_key)? {
+                current_identities.push(json!({
+                    "from_version": from_version,
+                    "integrity_digest": current.integrity_digest,
+                    "permission_digest": current.permission_digest,
+                    "manifest": identity_manifest_value(&install.record.manifest),
+                }));
+            } else if let Some(install) = load_install(&tx, project_id, &global_key)? {
+                current_identities.push(json!({
+                    "from_version": from_version,
+                    "integrity_digest": current.integrity_digest,
+                    "permission_digest": current.permission_digest,
+                    "manifest": identity_manifest_value(&install.record.manifest),
+                }));
+            } else if let Some(row) =
+                load_cache_row(&tx, &current.id, &from_version, &current.integrity_digest)?
+            {
+                current_identities.push(json!({
+                    "from_version": from_version,
+                    "integrity_digest": current.integrity_digest,
+                    "permission_digest": current.permission_digest,
+                    "manifest": identity_manifest_value(&row.record.manifest),
+                    "files": files_identity(&row.files),
+                }));
+            }
+        }
+        redact_unchanged(
+            redactor,
+            &json!({
+                "project_id": project_id,
+                "actor": request.actor,
+                "lockfile": lockfile.to_value(),
+                "current": current_identities,
+                "candidates": identities,
+            }),
+            "extension_redaction",
+        )?;
+        let mut recorded = 0usize;
+        let mut already_notified = 0usize;
+        let mut not_applicable = 0usize;
+        let mut blocked_skipped = 0usize;
+        let mut notifications = Vec::new();
+        for validated in &validated_candidates {
+            let candidate = &validated.snapshot.manifest;
+            let to_version = candidate.version.to_string();
+            if lookup_block(
+                &tx,
+                project_id,
+                &candidate.id,
+                &to_version,
+                &validated.integrity_digest,
+            )?
+            .is_some()
+            {
+                blocked_skipped += 1;
+                continue;
+            }
+            let Some(current) = lockfile
+                .entries
+                .iter()
+                .filter(|entry| entry.id == candidate.id)
+                .max_by(|a, b| a.version.cmp(&b.version))
+            else {
+                not_applicable += 1;
+                continue;
+            };
+            let from_version = current.version.to_string();
+            if !is_update_candidate(
+                current.version,
+                &current.permission_digest,
+                candidate.version,
+                &validated.permission_digest,
+            ) {
+                not_applicable += 1;
+                continue;
+            }
+            let current_manifest = if let Some(install) = load_install(
+                &tx,
+                project_id,
+                &ExtensionKey {
+                    scope: InstallScope::Project,
+                    extension_id: &current.id,
+                    version: &from_version,
+                },
+            )? {
+                install.record.manifest
+            } else if let Some(install) = load_install(
+                &tx,
+                project_id,
+                &ExtensionKey {
+                    scope: InstallScope::Global,
+                    extension_id: &current.id,
+                    version: &from_version,
+                },
+            )? {
+                install.record.manifest
+            } else {
+                prepare_cached_entry(&tx, current)?.manifest
+            };
+            let diff = permission_diff(&current_manifest, candidate);
+            let existing: Option<i64> = tx
+                .query_row(
+                    "SELECT notification_seq FROM extension_update_notifications
+                     WHERE project_id = ?1 AND extension_id = ?2 AND from_version = ?3
+                       AND to_version = ?4 AND integrity_digest = ?5",
+                    params![
+                        project_id,
+                        candidate.id,
+                        from_version,
+                        to_version,
+                        validated.integrity_digest,
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if existing.is_some() {
+                already_notified += 1;
+                continue;
+            }
+            let diff_json = canonical_json(&diff.to_value());
+            tx.execute(
+                "INSERT INTO extension_update_notifications
+                    (project_id, extension_id, from_version, to_version, integrity_digest,
+                     permission_digest, permission_diff_json, checked_by, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    project_id,
+                    candidate.id,
+                    from_version,
+                    to_version,
+                    validated.integrity_digest,
+                    validated.permission_digest,
+                    diff_json,
+                    request.actor,
+                    now,
+                ],
+            )?;
+            let notification_seq = tx.last_insert_rowid();
+            insert_audit(
+                &tx,
+                &AuditEntry {
+                    project_id,
+                    install_scope: InstallScope::Project,
+                    extension_id: &candidate.id,
+                    version: &to_version,
+                    decision: "notify",
+                    reason: "ok",
+                    scope_kind: "",
+                    scope_id: "",
+                    actor: request.actor,
+                    now,
+                },
+            )?;
+            recorded += 1;
+            notifications.push(ExtensionUpdateNotificationRecord {
+                notification_seq,
+                project_id: project_id.to_string(),
+                extension_id: candidate.id.clone(),
+                from_version,
+                to_version,
+                integrity_digest: validated.integrity_digest.clone(),
+                permission_digest: validated.permission_digest.clone(),
+                diff,
+                checked_by: request.actor.to_string(),
+                created_at: now,
+            });
+        }
+        tx.commit()?;
+        Ok(ExtensionUpdateCheckOutcome {
+            checked: validated_candidates.len(),
+            recorded,
+            already_notified,
+            not_applicable,
+            blocked_skipped,
+            notifications,
+        })
+    }
+
+    /// Bounded ascending listing (1..=256) of one project's update
+    /// notifications.
+    pub fn list_extension_update_notifications(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ExtensionUpdateNotificationRecord>, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_project(project_id)?;
+        limit_ok(limit)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT notification_seq, project_id, extension_id, from_version, to_version,
+                    integrity_digest, permission_digest, permission_diff_json, checked_by,
+                    created_at
+             FROM extension_update_notifications
+             WHERE project_id = ?1 ORDER BY notification_seq ASC LIMIT ?2",
+        )?;
+        let raws = stmt
+            .query_map(params![project_id, i64::from(limit)], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, String>(8)?,
+                    row.get::<_, i64>(9)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        raws.into_iter()
+            .map(
+                |(
+                    notification_seq,
+                    project_id,
+                    extension_id,
+                    from_version,
+                    to_version,
+                    integrity_digest,
+                    permission_digest,
+                    permission_diff_json,
+                    checked_by,
+                    created_at,
+                )| {
+                    if !is_hex_digest(&integrity_digest)
+                        || !is_hex_digest(&permission_digest)
+                        || !is_extension_id(&extension_id)
+                    {
+                        return Err(payload_error());
+                    }
+                    validate_version_text(&from_version).map_err(|_| payload_error())?;
+                    validate_version_text(&to_version).map_err(|_| payload_error())?;
+                    Ok(ExtensionUpdateNotificationRecord {
+                        notification_seq,
+                        project_id,
+                        extension_id,
+                        from_version,
+                        to_version,
+                        integrity_digest,
+                        permission_digest,
+                        diff: decode_permission_diff(&permission_diff_json)?,
+                        checked_by,
+                        created_at,
+                    })
+                },
+            )
+            .collect()
+    }
+
+    /// Appends a new lockfile revision equal to `to_revision`, reinstalls only
+    /// missing target packages as `installed_disabled` from the offline cache
+    /// and refuses with `extension_rollback_revoked` when any target extension
+    /// has a revoked activation in the project. Never writes or deletes
+    /// activation, review or revocation rows.
+    pub fn rollback_extension_lockfile(
+        &mut self,
+        request: &ExtensionRollbackRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionRollbackOutcome, StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_project(request.project_id)?;
+        validate_actor(request.actor)?;
+        validate_approval_ref(request.approval_ref)?;
+        redact_unchanged(
+            redactor,
+            &json!({
+                "project_id": request.project_id,
+                "actor": request.actor,
+                "approval_ref": request.approval_ref,
+                "to_revision": request.to_revision,
+            }),
+            "extension_redaction",
+        )?;
+        let project_id = request.project_id;
+        let now = clock.now_unix_seconds();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let target = load_lock_revision(&tx, project_id, request.to_revision)?
+            .ok_or_else(|| ext_error("extension_lockfile_missing"))?;
+        check_dependencies(&target.lockfile).map_err(pure_error)?;
+        for entry in &target.lockfile.entries {
+            let revoked: bool = tx.query_row(
+                "SELECT EXISTS (
+                    SELECT 1 FROM extension_activations a
+                    JOIN extension_installs i ON i.install_seq = a.install_seq
+                    WHERE a.project_id = ?1 AND a.state = 'revoked'
+                      AND i.extension_id = ?2)",
+                params![project_id, entry.id],
+                |row| row.get(0),
+            )?;
+            if revoked {
+                return Err(ext_error("extension_rollback_revoked"));
+            }
+        }
+        let mut prepared: Vec<(LockEntry, CachedPackage)> =
+            Vec::with_capacity(target.lockfile.entries.len());
+        for entry in &target.lockfile.entries {
+            let version_text = entry.version.to_string();
+            if lookup_block(
+                &tx,
+                project_id,
+                &entry.id,
+                &version_text,
+                &entry.integrity_digest,
+            )?
+            .is_some()
+            {
+                return Err(ext_error("extension_version_blocked"));
+            }
+            prepared.push((entry.clone(), prepare_cached_entry(&tx, entry)?));
+        }
+        redact_unchanged(
+            redactor,
+            &json!({
+                "project_id": project_id,
+                "actor": request.actor,
+                "approval_ref": request.approval_ref,
+                "to_revision": request.to_revision,
+                "lockfile": target.lockfile.to_value(),
+                "packages": prepared
+                    .iter()
+                    .map(|(_, cached)| cached_identity(cached))
+                    .collect::<Vec<_>>(),
+            }),
+            "extension_redaction",
+        )?;
+        let next_revision = match load_latest_lock_row(&tx, project_id)? {
+            Some(latest) => latest.revision.checked_add(1).ok_or_else(payload_error)?,
+            None => 1,
+        };
+        tx.execute(
+            "INSERT INTO extension_lock_revisions
+                (project_id, revision, lock_json, revision_digest, written_by, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                project_id,
+                i64::from(next_revision),
+                target.lockfile.canonical_json(),
+                target.lockfile.revision_digest(),
+                request.actor,
+                now,
+            ],
+        )?;
+        let mut entries = Vec::with_capacity(prepared.len());
+        for (entry, cached) in &prepared {
+            entries.push(write_cached_install(
+                &tx,
+                project_id,
+                entry,
+                cached,
+                request.actor,
+                now,
+                "rollback",
+            )?);
+        }
+        tx.commit()?;
+        Ok(ExtensionRollbackOutcome {
+            project_id: project_id.to_string(),
+            new_revision: next_revision,
+            source_revision: request.to_revision,
+            revision_digest: target.lockfile.revision_digest(),
+            entries,
+        })
+    }
+
     /// Deletes one project's extension rows (its installs, inventories,
     /// reviews, activations and audit rows) in one immediate transaction.
     /// Global installs and every other project stay untouched.
@@ -1715,6 +3747,19 @@ impl Database {
             "DELETE FROM extension_installs WHERE install_scope = 'project' AND project_id = ?1",
             params![project_id],
         )?;
+        let removed_lock_revisions = tx.execute(
+            "DELETE FROM extension_lock_revisions WHERE project_id = ?1",
+            params![project_id],
+        )?;
+        let removed_blocks = tx.execute(
+            "DELETE FROM extension_version_blocks
+             WHERE block_scope = 'project' AND project_id = ?1",
+            params![project_id],
+        )?;
+        let removed_notifications = tx.execute(
+            "DELETE FROM extension_update_notifications WHERE project_id = ?1",
+            params![project_id],
+        )?;
         let removed_audit = tx.execute(
             "DELETE FROM extension_audit WHERE project_id = ?1",
             params![project_id],
@@ -1726,6 +3771,9 @@ impl Database {
             removed_files,
             removed_reviews,
             removed_activations,
+            removed_lock_revisions,
+            removed_blocks,
+            removed_notifications,
             removed_audit,
         })
     }

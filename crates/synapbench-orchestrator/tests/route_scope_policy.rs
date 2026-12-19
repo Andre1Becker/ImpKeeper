@@ -1335,7 +1335,7 @@ fn explanation_validation_rollback_and_schema_upgrade() {
 
     let mut upgraded = Database::open(&db_path).unwrap();
     let applied = upgraded.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 11);
+    assert_eq!(applied.len(), 12);
     assert_eq!(applied[0].name, "0016_route_scope_policy");
     assert_eq!(applied[1].name, "0017_route_health_clock");
     assert_eq!(applied[2].name, "0018_context_engine");
@@ -1347,7 +1347,8 @@ fn explanation_validation_rollback_and_schema_upgrade() {
     assert_eq!(applied[8].name, "0024_knowledge_retention_boundary");
     assert_eq!(applied[9].name, "0025_knowledge_telemetry");
     assert_eq!(applied[10].name, "0026_extensions");
-    assert_eq!(upgraded.schema_version().unwrap(), 26);
+    assert_eq!(applied[11].name, "0027_extension_lockfile");
+    assert_eq!(upgraded.schema_version().unwrap(), 27);
     assert_eq!(
         upgraded.get_task(PROJECT, "legacy-task").unwrap().status,
         TaskStatus::Running

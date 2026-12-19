@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "id": "alpha-review",
+      "version": "1.0.0",
+      "revision": "rev-alpha-1",
+      "integrity_digest": "4d2fc14e7866983873871231b01d6124d6db2721d0805875b4ee328078e5d224",
+      "permission_digest": "da91fb9ddec6b3ced66e22d20cd8eb7ba139d7d60f8ec537e2b95cc5e66fe9dd",
+      "pinned": true,
+      "dependencies": []
+    }
+  ]
+}

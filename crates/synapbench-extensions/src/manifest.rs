@@ -420,7 +420,7 @@ fn is_license(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
 }
 
-fn is_permission_target(value: &str) -> bool {
+pub fn is_permission_target(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_PERMISSION_TARGET_CHARS
         && value.bytes().all(|b| {

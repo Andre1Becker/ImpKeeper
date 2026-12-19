@@ -65,10 +65,12 @@ pub use synapbench_core::{
 pub use synapbench_extensions::{
     ActivationState, Availability, CatalogCandidate, CatalogEntry, CatalogFilter, CatalogMetadata,
     EXTENSION_TYPE_ORDER, ExposureItem, ExposureProjection, ExtensionError, ExtensionType,
-    FileEntry, FileKind, InstallScope, InstallState, Manifest, OriginKind, PackageSnapshot,
-    PermissionKind, PermissionRequest, ScopeContext, ScopeKind, ScopeRef, ScopeRule, SemVer,
-    TOKEN_ESTIMATE_BASIS, ValidatedPackage, compute_integrity_digest, compute_permission_digest,
-    content_sha256, parse_manifest, parse_package_snapshot, validate_package,
+    FileEntry, FileKind, InstallScope, InstallState, LOCKFILE_SCHEMA_VERSION, LockDependency,
+    LockEntry, Lockfile, Manifest, OriginKind, PackageSnapshot, PermissionDiff, PermissionKind,
+    PermissionRequest, ScopeContext, ScopeKind, ScopeRef, ScopeRule, SemVer, TOKEN_ESTIMATE_BASIS,
+    ValidatedPackage, check_dependencies, compute_integrity_digest, compute_permission_digest,
+    content_sha256, dependency_diff, is_update_candidate, parse_lockfile, parse_manifest,
+    parse_package_snapshot, permission_diff, platform_compatible, validate_package,
 };
 pub use synapbench_knowledge::{
     AggregateCounts, ExportDecision, FixtureSemanticScorer, IndexBuild, IndexEntry, IndexEntryKind,
@@ -132,9 +134,15 @@ pub use synapbench_storage::{
 };
 pub use synapbench_storage::{
     EXTENSION_SCHEMA_REASON, ExtensionActivationRecord, ExtensionActivationRequest,
-    ExtensionAuditRecord, ExtensionDeletionOutcome, ExtensionInstallOutcome,
-    ExtensionInstallRecord, ExtensionInstallRequest, ExtensionInstructions, ExtensionKey,
-    ExtensionProjectDeletion, ExtensionReviewRecord, ExtensionReviewRequest, ExtensionScopeChange,
+    ExtensionAuditRecord, ExtensionBlockOutcome, ExtensionBlockRecord, ExtensionBlockRequest,
+    ExtensionCacheEntryRecord, ExtensionCacheOutcome, ExtensionDeletionOutcome,
+    ExtensionInstallOutcome, ExtensionInstallRecord, ExtensionInstallRequest,
+    ExtensionInstructions, ExtensionKey, ExtensionLockEntryOutcome, ExtensionLockRevisionRecord,
+    ExtensionLockWriteOutcome, ExtensionLockfileRequest, ExtensionProjectDeletion,
+    ExtensionReproduceOutcome, ExtensionReproduceRequest, ExtensionReviewRecord,
+    ExtensionReviewRequest, ExtensionRollbackOutcome, ExtensionRollbackRequest,
+    ExtensionScopeChange, ExtensionUpdateCheckOutcome, ExtensionUpdateCheckRequest,
+    ExtensionUpdateNotificationRecord, ExtensionUpdatePreview, ExtensionUpdatePreviewRequest,
     InstallTarget, MAX_EXTENSION_LIST,
 };
 

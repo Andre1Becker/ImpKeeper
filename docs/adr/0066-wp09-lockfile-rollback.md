@@ -1,0 +1,31 @@
+# ADR 0066 — WP09 extension lockfile, offline cache, blocked versions, updates and rollback
+
+- Status: recorded 2026-12-19; local fixture evidence recorded in the [WP09 brief](../packages/WP09-extension-manager.md); remote CI and owner review pending
+- Decision scope: WP09 scope item 2, extension contract 2, orchestrator contract 31, SQLite schema 27 via migration `0027_extension_lockfile.sql`; no new event type, no new third-party dependency
+- Related: [extension contracts](../contracts/extension-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [WP09 brief](../packages/WP09-extension-manager.md), [ADR 0007](0007-extension-lifecycle.md), [ADR 0011](0011-runtime-dependency-budget.md), [ADR 0065](0065-wp09-extension-registry.md), [Round 8 decisions](../round-8-decisions.md)
+
+## Context
+
+Round 8 Q127–Q128 requires a project-specific `.synapbench/extensions.lock` with exact versions or revisions, integrity hashes and resolved dependencies, pins, missing-dependency reports, upgrade previews, rollback, an offline cache and no automatic checks or installation (Q119, Q122, Q126). The first slice delivered the install-disabled registry, permission reviews, scoped lazy activation and audit but no durable lockfile, cache, block or rollback path. The second slice must add those boundaries without any network fetch, Git invocation, package manager, file read or executed extension code.
+
+## Decision
+
+- A new pure `synapbench-extensions::lockfile` module holds the strict 2-key lockfile (`schema_version` 1, 1..=64 entries), each entry with exact keys, optional bounded revision token, digests, pin flag and bounded dependencies, a fixed validation order with `extension_lockfile_*` labels, the canonical sorted form and revision digest `synapbench-extension-lock-v1`, dependency-closure validation (`extension_dependency_missing`, `extension_dependency_version`, `extension_dependency_cycle`), the exact permission/dependency differences and the update-candidate rule (higher version or different permission digest).
+- Migration `0027_extension_lockfile.sql` adds five STRICT tables with no backfill: host-scoped `extension_cache_entries`/`extension_cache_files` (metadata and instruction body only, plus a stored rendition digest that binds the stored manifest, inventory and body), project-scoped append-only `extension_lock_revisions` (UPDATE-rejecting trigger), global or project-scoped `extension_version_blocks` and project-scoped `extension_update_notifications`. It rebuilds `extension_audit` to extend the `decision` CHECK with `cache`, `lock`, `reproduce`, `rollback`, `block` and `notify` while preserving rows, index and trigger. The schema gate now requires all ten tables, exact columns and both UPDATE-rejecting triggers.
+- Reproduction, preview, update checks and rollback fail closed on identity-field redaction before resource lookups and on full lockfile, cache-package, current and candidate identities afterwards; reproduction and rollback install only from the offline cache after re-decoding and re-validating the stored render (manifest, inventory, stored `SKILL.md` rules, permission digest, rendition digest and digests against the lock entry), treat already-present entries as pure no-ops and write nothing on any refusal; every multi-write path commits in one immediate transaction with its audit rows.
+- Blocks are host-recorded global or project-scoped rows with an optional digest; global blocks apply everywhere and cannot be weakened by a project. Preview is read-only and reports the block status; cache install, lock write, reproduction and rollback refuse blocked entries; update checks skip them with a counter.
+- Update checks run only on explicit trusted-host calls over supplied local candidate snapshots, write notification rows and audit rows but never install, review, activate or change the lockfile. Rollback appends a new lock revision equal to the target content and refuses `extension_rollback_revoked` whenever any target extension id has a revoked activation in the project, so rollback can never restore revoked access; it never touches activation, review or revocation rows.
+- Core constants: `EXTENSION_CONTRACT_VERSION = 2`, `ORCHESTRATOR_CONTRACT_VERSION = 31`, `DB_SCHEMA_VERSION = 27`. New fixtures `skill_alpha_next.json` and `lockfile_alpha.json`, the `extension-lockfile` CLI scenario (registered in CI, 36 orchestrator scenarios) and the `extension_lockfile` integration tests exercise the acceptance rows; legacy upgrade assertions move to schema 27.
+
+## Consequences
+
+- Projects can pin exact versions and offline revision tokens, reproduce locked packages from the cached fixture set as `installed_disabled`, preview upgrades with exact permission differences, see notifications without any automatic installation and roll back without restoring revoked access, all with deterministic fixture evidence and fixed failure labels.
+- Fixture-only limitation: revision tokens are opaque bounded tokens recorded offline; no Git fetch, clone, archive extraction, registry download, signature check or live update check exists. Executable workers and MCP integration (item 3), hooks, templates and workflows (item 4) and compatibility, provenance, registry staging and the WP10 telemetry boundary (item 5) remain open, as do live evidence, WP15 review and Gate D.
+
+## Alternatives rejected
+
+- Deleting lock revisions to implement rollback: it would destroy history and allow revocation rows to be outpaced; append-only revisions preserve what was restored.
+- A DELETE-rejecting trigger on lock revisions: project deletion must remove one project's rows; the UPDATE-only trigger plus the authorization-gated deletion follows the existing audit pattern.
+- Reusing the install table as the cache: cache entries are host-scoped and may hold several digests of one id/version without being installed; keeping them separate preserves install semantics.
+- Treating a block as a soft warning: blocked versions, digests and dependencies must fail closed with `extension_version_blocked` in writes and reproduction, and update checks must skip them.
+- Automatic update checks or installation: Q128 forbids both by default; explicit trusted-host calls record notifications only.
