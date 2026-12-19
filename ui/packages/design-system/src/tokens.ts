@@ -24,6 +24,7 @@ export interface SemanticTokens {
   raised: string;
   line: string;
   lineStrong: string;
+  control: string;
   text: string;
   muted: string;
   accent: string;
@@ -74,6 +75,7 @@ const DARK_RELAY: SemanticTokens = {
   raised: '#1D2340',
   line: 'rgba(255, 255, 255, .10)',
   lineStrong: 'rgba(255, 255, 255, .20)',
+  control: 'rgba(255, 255, 255, .42)',
   text: '#EDF1FB',
   muted: '#A9B4CF',
   accent: '#78B5FF',
@@ -102,6 +104,7 @@ const DARK_OVERRIDES: Record<Exclude<PaletteFamily, 'relay'>, Partial<SemanticTo
     raised: '#182B47',
     line: 'rgba(160, 200, 255, .13)',
     lineStrong: 'rgba(160, 200, 255, .26)',
+    control: 'rgba(160, 200, 255, .58)',
     text: '#EAF2FF',
     muted: '#A6B6D2',
     accent: '#78B5FF',
@@ -117,6 +120,7 @@ const DARK_OVERRIDES: Record<Exclude<PaletteFamily, 'relay'>, Partial<SemanticTo
     raised: '#2A2248',
     line: 'rgba(216, 190, 255, .14)',
     lineStrong: 'rgba(216, 190, 255, .28)',
+    control: 'rgba(216, 190, 255, .56)',
     text: '#F0EBFF',
     muted: '#B3A8D2',
     accent: '#C6A1FF',
@@ -132,6 +136,7 @@ const DARK_OVERRIDES: Record<Exclude<PaletteFamily, 'relay'>, Partial<SemanticTo
     raised: '#123020',
     line: 'rgba(160, 255, 200, .13)',
     lineStrong: 'rgba(160, 255, 200, .26)',
+    control: 'rgba(160, 255, 200, .50)',
     text: '#E4FFEC',
     muted: '#A3CDB0',
     accent: '#85FBA1',
@@ -149,6 +154,7 @@ const LIGHT_RELAY: SemanticTokens = {
   raised: '#FFFFFF',
   line: 'rgba(15, 23, 42, .12)',
   lineStrong: 'rgba(15, 23, 42, .24)',
+  control: 'rgba(15, 23, 42, .54)',
   text: '#0E1526',
   muted: '#445068',
   accent: '#1B54BA',
@@ -258,6 +264,7 @@ export const CSS_VARIABLE_NAMES: Record<keyof SemanticTokens, string> = {
   raised: '--raised',
   line: '--line',
   lineStrong: '--line-strong',
+  control: '--control',
   text: '--text',
   muted: '--muted',
   accent: '--accent',

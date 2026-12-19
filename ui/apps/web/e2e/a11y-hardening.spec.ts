@@ -1,0 +1,660 @@
+import { expect, test } from 'playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+
+const BASE_URL = 'http://127.0.0.1:4173';
+const HIDDEN_MARKER = 'hidden-reasoning-marker-must-not-render';
+
+let externalRequests: string[] = [];
+let pageErrors: string[] = [];
+let consoleErrors: string[] = [];
+
+test.beforeEach(async ({ page }) => {
+  externalRequests = [];
+  pageErrors = [];
+  consoleErrors = [];
+  page.on('request', (request) => {
+    const url = request.url();
+    if (!url.startsWith(BASE_URL) && !url.startsWith('data:')) {
+      externalRequests.push(url);
+    }
+  });
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  page.on('console', (message) => {
+    if (message.type() === 'error') {
+      consoleErrors.push(message.text());
+    }
+  });
+  await page.goto('/');
+  await expect(page.getByTestId('shell-root')).toBeVisible();
+});
+
+test.afterEach(() => {
+  expect(externalRequests, 'external network requests').toEqual([]);
+  expect(pageErrors, 'page errors').toEqual([]);
+  expect(consoleErrors, 'console errors').toEqual([]);
+});
+
+interface TabStop {
+  tag: string;
+  testid: string;
+  role: string;
+  label: string;
+  outlineStyle: string;
+  outlineWidth: string;
+}
+
+async function activeStop(page: import('playwright/test').Page): Promise<TabStop | null> {
+  return await page.evaluate(() => {
+    const element = document.activeElement as HTMLElement | null;
+    if (!element || element === document.body) {
+      return null;
+    }
+    const style = getComputedStyle(element);
+    return {
+      tag: element.tagName,
+      testid: element.getAttribute('data-testid') ?? '',
+      role: element.getAttribute('role') ?? '',
+      label:
+        element.getAttribute('aria-label') ??
+        (element.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 80),
+      outlineStyle: style.outlineStyle,
+      outlineWidth: style.outlineWidth,
+    };
+  });
+}
+
+async function tabToTestId(page: import('playwright/test').Page, testid: string): Promise<boolean> {
+  for (let index = 0; index < 200; index += 1) {
+    await page.keyboard.press('Tab');
+    const found = await page.evaluate(
+      (id) => document.activeElement?.getAttribute('data-testid') === id,
+      testid,
+    );
+    if (found) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function settle(page: import('playwright/test').Page): Promise<void> {
+  await page.evaluate(async () => {
+    const animations = document.getAnimations?.() ?? [];
+    await Promise.all(
+      animations.map((animation) =>
+        Promise.race([
+          animation.finished.catch(() => undefined),
+          new Promise<void>((resolve) => {
+            setTimeout(resolve, 500);
+          }),
+        ]),
+      ),
+    );
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => resolve());
+      });
+    });
+  });
+}
+
+test('keyboard-only walkthrough reaches every shell action with visible focus', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await page.keyboard.press('Tab');
+  const first = await activeStop(page);
+  expect(first?.tag).toBe('A');
+  expect(first?.label).toBe('Skip to conversation');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#conversation')).toBeFocused();
+
+  await page.reload();
+  await expect(page.getByTestId('shell-root')).toBeVisible();
+  const stops: TabStop[] = [];
+  for (let index = 0; index < 200; index += 1) {
+    await page.keyboard.press('Tab');
+    const stop = await activeStop(page);
+    if (!stop) {
+      continue;
+    }
+    if (stops.length > 0 && stop.tag === stops[0]!.tag && stop.testid === stops[0]!.testid) {
+      break;
+    }
+    stops.push(stop);
+  }
+  expect(stops.length).toBeGreaterThanOrEqual(40);
+  for (const stop of stops) {
+    expect(stop.outlineStyle, `${stop.testid} outline style`).toBe('solid');
+    expect(
+      Number.parseFloat(stop.outlineWidth),
+      `${stop.testid} outline width`,
+    ).toBeGreaterThanOrEqual(2);
+  }
+  const byKey = new Set(stops.map((stop) => `${stop.testid}|${stop.role}|${stop.label}`));
+  const requiredTestIds = [
+    'layout-preset-workbench',
+    'layout-preset-focus',
+    'layout-preset-control-center',
+    'family-relay',
+    'family-ion',
+    'family-pulsar',
+    'family-phosphor',
+    'appearance-dark',
+    'appearance-light',
+    'appearance-system',
+    'open-palette',
+    'toggle-left',
+    'toggle-right',
+    'scenario-question',
+    'scenario-coding',
+    'scenario-goal',
+    'task-task-cache-question',
+    'search-input',
+    'replay-probe-from-start',
+    'replay-probe-saved',
+    'replay-probe-tampered',
+    'replay-probe-cross-project',
+    'replay-probe-cross-task',
+    'replay-probe-malformed',
+    'replay-probe-future',
+    'replay-probe-resync',
+    'motion-expressive',
+    'motion-calm',
+    'reduce-motion-sim',
+    'accent-input',
+    'accent-apply',
+    'accent-clear',
+    'shortcut-input-palette',
+    'shortcut-input-toggleSidebar',
+    'shortcut-input-toggleInspector',
+    'shortcut-input-search',
+    'shortcut-input-resetLayout',
+  ];
+  for (const testId of requiredTestIds) {
+    expect(
+      stops.some((stop) => stop.testid === testId),
+      `keyboard reachable: ${testId}`,
+    ).toBe(true);
+  }
+  expect(stops.filter((stop) => stop.role === 'separator')).toHaveLength(2);
+  expect(byKey.size).toBeGreaterThanOrEqual(requiredTestIds.length);
+  expect(stops.some((stop) => stop.label === 'Reset scenario')).toBe(true);
+  expect(stops.some((stop) => stop.label === 'Restore default shortcuts')).toBe(true);
+
+  await page.reload();
+  await expect(page.getByTestId('shell-root')).toBeVisible();
+  expect(await tabToTestId(page, 'open-palette')).toBe(true);
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Command palette' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel('Filter commands')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(page.getByTestId('open-palette')).toBeFocused();
+
+  await page.reload();
+  await expect(page.getByTestId('shell-root')).toBeVisible();
+  expect(await tabToTestId(page, 'layout-preset-focus')).toBe(true);
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('shell-root')).toHaveAttribute('data-layout', 'focus');
+
+  await page.reload();
+  await expect(page.getByTestId('shell-root')).toBeVisible();
+  expect(await tabToTestId(page, 'family-ion')).toBe(true);
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('shell-root')).toHaveAttribute('data-family', 'ion');
+  await page.reload();
+  await expect(page.getByTestId('shell-root')).toBeVisible();
+  expect(await tabToTestId(page, 'appearance-light')).toBe(true);
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('shell-root')).toHaveAttribute('data-resolved', 'light');
+
+  await page.reload();
+  await expect(page.getByTestId('shell-root')).toBeVisible();
+  expect(await tabToTestId(page, 'scenario-coding')).toBe(true);
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('scenario-coding')).toHaveAttribute('aria-current', 'true');
+  expect(await tabToTestId(page, 'replay-probe-saved')).toBe(true);
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('replay-success')).toContainText('3 events');
+  expect(await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))).toBe(
+    'replay-probe-saved',
+  );
+});
+
+test('screen-reader announcements are grouped per change and never per event or token', async ({
+  page,
+}) => {
+  await page.evaluate(() => {
+    const store = { mutations: [] as { count: number; types: string[]; text: string }[] };
+    (
+      window as unknown as { __announcementMutations: typeof store.mutations }
+    ).__announcementMutations = store.mutations;
+    const target = document.querySelector('[data-testid="activity-announcement"]');
+    if (!target) {
+      throw new Error('missing activity announcement');
+    }
+    const observer = new MutationObserver((records) => {
+      store.mutations.push({
+        count: records.length,
+        types: records.map((record) => record.type),
+        text: target.textContent ?? '',
+      });
+    });
+    observer.observe(target, { subtree: true, childList: true, characterData: true });
+  });
+
+  await page.getByTestId('scenario-coding').click();
+  await expect(page.getByTestId('activity-announcement')).toContainText('Activity updated');
+  await settle(page);
+  const mutations = await page.evaluate(
+    () =>
+      (window as unknown as { __announcementMutations: { count: number; types: string[] }[] })
+        .__announcementMutations,
+  );
+  expect(mutations).toHaveLength(1);
+  expect(mutations[0]!.count).toBe(1);
+  expect(mutations[0]!.types).toEqual(['characterData']);
+
+  const itemCount = await page.locator('.sb-activity-item').count();
+  const groupCount = await page.locator('.sb-activity-group').count();
+  expect(itemCount).toBeGreaterThan(1);
+  const announcement = await page.getByTestId('activity-announcement').textContent();
+  expect(announcement).toContain(
+    `Activity updated: ${itemCount} recorded events in ${groupCount} tasks.`,
+  );
+  expect(await page.locator('.sb-activity [role="status"]').count()).toBe(1);
+  expect(await page.locator('.sb-activity [aria-live]').count()).toBe(1);
+  expect(
+    await page.locator('.sb-activity-item [role="status"], .sb-activity-item [aria-live]').count(),
+  ).toBe(0);
+
+  await page.evaluate(() => {
+    (
+      window as unknown as { __announcementMutations: { count: number; types: string[] }[] }
+    ).__announcementMutations.length = 0;
+  });
+  await page.getByTestId('search-input').fill('Shorten');
+  await settle(page);
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as { __announcementMutations: { count: number; types: string[] }[] })
+          .__announcementMutations,
+    ),
+  ).toEqual([]);
+  await page.getByTestId('search-input').fill('');
+
+  expect(await page.evaluate(() => document.body.innerText)).not.toContain(HIDDEN_MARKER);
+  expect(await page.content()).not.toContain(HIDDEN_MARKER);
+});
+
+test('200 percent zoom keeps the shell usable without horizontal overflow', async ({ page }) => {
+  // Browser zoom at 200 % halves the CSS viewport: 1280 × 900 -> 640 × 450 CSS px.
+  await page.setViewportSize({ width: 640, height: 450 });
+  await page.reload();
+  await expect(page.getByTestId('shell-root')).toBeVisible();
+  const metrics = await page.evaluate(() => {
+    const status = document.querySelector('[data-testid="status-bar"]')?.getBoundingClientRect();
+    const main = document.querySelector('.sb-main')?.getBoundingClientRect();
+    return {
+      horizontalOverflow:
+        document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      verticalOverflow:
+        document.documentElement.scrollHeight - document.documentElement.clientHeight,
+      viewportHeight: window.innerHeight,
+      statusHeight: status?.height ?? 0,
+      statusBottom: status?.bottom ?? 0,
+      mainHeight: main?.height ?? 0,
+    };
+  });
+  expect(metrics.horizontalOverflow).toBeLessThanOrEqual(1);
+  expect(metrics.verticalOverflow).toBeLessThanOrEqual(1);
+  expect(metrics.statusHeight).toBeGreaterThan(0);
+  expect(metrics.statusBottom).toBeLessThanOrEqual(metrics.viewportHeight + 1);
+  expect(metrics.mainHeight).toBeGreaterThan(50);
+
+  await page.getByTestId('scenario-coding').click();
+  await expect(page.getByTestId('pending-approval')).toContainText('Pending approval');
+  await page.getByTestId('open-palette').click();
+  await expect(page.getByRole('dialog', { name: 'Command palette' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Command palette' })).toBeHidden();
+
+  const axe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(axe.violations).toEqual([]);
+});
+
+interface ContrastFailure {
+  theme: string;
+  kind: 'text' | 'boundary';
+  selector: string;
+  ratio: number;
+  minimum: number;
+  text: string;
+}
+
+interface ContrastAuditResult {
+  failures: ContrastFailure[];
+  sampled: Record<string, number>;
+}
+
+const TEXT_CONTRAST_SELECTORS = [
+  '.sb-conv-title',
+  '.sb-conv-kicker',
+  '.sb-thread .sb-message p',
+  '.sb-message-role',
+  '.sb-activity-label',
+  '.sb-activity-detail',
+  '.sb-pill-label',
+  '.sb-muted-note',
+  '.sb-readonly-note',
+  '.sb-sb-item',
+  '.sb-card p',
+  '.sb-scenario-title',
+  '.sb-scenario-sub',
+  '.sb-task-title',
+  '.sb-panel h2',
+  '.sb-panel h3',
+  '.sb-banner',
+  '.sb-error-note',
+];
+
+const BOUNDARY_CONTRAST_SELECTORS = [
+  '.sb-search',
+  '.sb-input',
+  '.sb-seg',
+  '.sb-palette-switch',
+  '.sb-ghost-btn',
+  '.sb-primary-btn',
+];
+
+const DEPENDENCY_CONTRAST_SELECTORS = ['.sb-dep-state'];
+
+async function auditRenderedContrast(
+  page: import('playwright/test').Page,
+  theme: string,
+  selectors: { text?: string[]; boundary?: string[] } = {},
+): Promise<ContrastAuditResult> {
+  return await page.evaluate(
+    ({ themeName, textSelectors, boundarySelectors }) => {
+      function parse(color: string) {
+        const match =
+          /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,/\s]+([\d.]+))?\s*\)$/.exec(
+            color.trim(),
+          );
+        if (!match) {
+          return null;
+        }
+        return {
+          r: Number(match[1]),
+          g: Number(match[2]),
+          b: Number(match[3]),
+          a: match[4] === undefined ? 1 : Number(match[4]),
+        };
+      }
+      type Colour = { r: number; g: number; b: number; a: number };
+      function overlay(top: Colour, bottom: Colour): Colour {
+        const alpha = top.a + bottom.a * (1 - top.a);
+        if (alpha === 0) {
+          return { r: 0, g: 0, b: 0, a: 0 };
+        }
+        return {
+          r: (top.r * top.a + bottom.r * bottom.a * (1 - top.a)) / alpha,
+          g: (top.g * top.a + bottom.g * bottom.a * (1 - top.a)) / alpha,
+          b: (top.b * top.a + bottom.b * bottom.a * (1 - top.a)) / alpha,
+          a: alpha,
+        };
+      }
+      function backdropFor(element: Element): Colour {
+        const layers: Colour[] = [];
+        let node: Element | null = element;
+        while (node) {
+          const style = getComputedStyle(node);
+          const colour = parse(style.backgroundColor);
+          if (colour && colour.a > 0) {
+            layers.push(colour);
+          }
+          if (colour && colour.a >= 1) {
+            break;
+          }
+          node = node.parentElement;
+        }
+        let result: Colour = { r: 255, g: 255, b: 255, a: 1 };
+        for (let index = layers.length - 1; index >= 0; index -= 1) {
+          result = overlay(layers[index]!, result);
+        }
+        return result;
+      }
+      function linear(channel: number): number {
+        const value = channel / 255;
+        return value <= 0.03928 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+      }
+      function luminance(colour: Colour): number {
+        return 0.2126 * linear(colour.r) + 0.7152 * linear(colour.g) + 0.0722 * linear(colour.b);
+      }
+      function ratio(first: Colour, second: Colour): number {
+        const a = luminance(first);
+        const b = luminance(second);
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      }
+      function visible(element: Element): boolean {
+        const rect = element.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) {
+          return false;
+        }
+        const style = getComputedStyle(element);
+        return (
+          style.visibility !== 'hidden' &&
+          style.display !== 'none' &&
+          Number.parseFloat(style.opacity) > 0
+        );
+      }
+      const failures: {
+        theme: string;
+        kind: 'text' | 'boundary';
+        selector: string;
+        ratio: number;
+        minimum: number;
+        text: string;
+      }[] = [];
+      const sampled: Record<string, number> = {};
+      const sample = (selector: string) => {
+        sampled[selector] = (sampled[selector] ?? 0) + 1;
+      };
+
+      for (const selector of textSelectors) {
+        for (const element of document.querySelectorAll(selector)) {
+          if (!visible(element)) {
+            continue;
+          }
+          const text = (element.textContent ?? '').trim();
+          if (!text) {
+            continue;
+          }
+          const style = getComputedStyle(element);
+          const foreground = parse(style.color);
+          if (!foreground) {
+            failures.push({
+              theme: themeName,
+              kind: 'text',
+              selector,
+              ratio: 0,
+              minimum: 4.5,
+              text: 'unparseable-colour',
+            });
+            continue;
+          }
+          sample(selector);
+          const background = backdropFor(element);
+          const opaqueForeground = overlay(foreground, background);
+          const fontSize = Number.parseFloat(style.fontSize);
+          const fontWeight = Number.parseInt(style.fontWeight, 10) || 400;
+          const large = fontSize >= 24 || (fontSize >= 18.66 && fontWeight >= 700);
+          const minimum = large ? 3 : 4.5;
+          const measured = ratio(opaqueForeground, background);
+          if (measured < minimum) {
+            failures.push({
+              theme: themeName,
+              kind: 'text',
+              selector,
+              ratio: Number(measured.toFixed(2)),
+              minimum,
+              text: text.slice(0, 40),
+            });
+          }
+        }
+      }
+
+      for (const selector of boundarySelectors) {
+        for (const element of document.querySelectorAll(selector)) {
+          if (!visible(element) || (element as HTMLButtonElement).disabled) {
+            continue;
+          }
+          const style = getComputedStyle(element);
+          const width = Number.parseFloat(style.borderTopWidth) || 0;
+          if (width <= 0) {
+            continue;
+          }
+          const border = parse(style.borderTopColor);
+          if (!border) {
+            failures.push({
+              theme: themeName,
+              kind: 'boundary',
+              selector,
+              ratio: 0,
+              minimum: 3,
+              text: 'unparseable-colour',
+            });
+            continue;
+          }
+          if (border.a === 0) {
+            continue;
+          }
+          sample(selector);
+          const ownStyle = parse(style.backgroundColor);
+          const hasOwnFill = ownStyle !== null && ownStyle.a >= 1;
+          const ownBackground = backdropFor(element);
+          const parentBackground = backdropFor(element.parentElement ?? element);
+          const paintedBorder = overlay(border, ownBackground);
+          const minimum = 3;
+          const sameAsFill =
+            hasOwnFill &&
+            Math.abs(paintedBorder.r - ownBackground.r) <= 1 &&
+            Math.abs(paintedBorder.g - ownBackground.g) <= 1 &&
+            Math.abs(paintedBorder.b - ownBackground.b) <= 1;
+          const measured = !hasOwnFill
+            ? ratio(paintedBorder, parentBackground)
+            : sameAsFill
+              ? ratio(ownBackground, parentBackground)
+              : Math.min(
+                  ratio(paintedBorder, ownBackground),
+                  ratio(paintedBorder, parentBackground),
+                );
+          if (measured < minimum) {
+            failures.push({
+              theme: themeName,
+              kind: 'boundary',
+              selector,
+              ratio: Number(measured.toFixed(2)),
+              minimum,
+              text: '',
+            });
+          }
+        }
+      }
+      return { failures, sampled };
+    },
+    {
+      themeName: theme,
+      textSelectors: selectors.text ?? TEXT_CONTRAST_SELECTORS,
+      boundarySelectors: selectors.boundary ?? BOUNDARY_CONTRAST_SELECTORS,
+    },
+  );
+}
+
+test('computed text and control-boundary contrast passes in both appearances across every palette', async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  await page.getByTestId('scenario-coding').click();
+  await page.getByTestId('accent-input').fill('#223355');
+  await expect(page.getByTestId('accent-message')).toContainText('Refused');
+  await page.getByTestId('accent-input').fill('#78B5FF');
+  await expect(page.getByTestId('accent-message')).toContainText('AA check passed');
+  const duplicate = page.getByTestId('shortcut-input-toggleInspector');
+  await duplicate.fill('Ctrl+B');
+  await duplicate.press('Enter');
+  await expect(page.getByTestId('shortcut-message')).toBeVisible();
+
+  const failures: ContrastFailure[] = [];
+  for (const family of ['relay', 'ion', 'pulsar', 'phosphor'] as const) {
+    for (const appearance of ['dark', 'light'] as const) {
+      const theme = `${family}/${appearance}`;
+      await page.getByTestId('scenario-coding').click();
+      await page.getByTestId('replay-probe-tampered').click();
+      await expect(page.getByTestId('resync-banner')).toBeVisible();
+      await page.getByTestId(`family-${family}`).click();
+      await page.getByTestId(`appearance-${appearance}`).click();
+      const themeAccent = await page.evaluate(() =>
+        getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(),
+      );
+      expect(themeAccent).toMatch(/^#[0-9a-fA-F]{6}$/);
+      await page.getByTestId('accent-input').fill(themeAccent);
+      await expect(page.getByTestId('accent-apply')).toBeEnabled();
+      await settle(page);
+      const main = await auditRenderedContrast(page, theme);
+      failures.push(...main.failures);
+      for (const selector of [...TEXT_CONTRAST_SELECTORS, ...BOUNDARY_CONTRAST_SELECTORS]) {
+        expect(main.sampled[selector] ?? 0, `${theme} sampled ${selector}`).toBeGreaterThan(0);
+      }
+      await page.getByTestId('scenario-goal').click();
+      await settle(page);
+      const dependencies = await auditRenderedContrast(page, `${theme} dependencies`, {
+        text: DEPENDENCY_CONTRAST_SELECTORS,
+        boundary: [],
+      });
+      failures.push(...dependencies.failures);
+      expect(
+        dependencies.sampled['.sb-dep-state'] ?? 0,
+        `${theme} sampled dependency states`,
+      ).toBeGreaterThan(0);
+    }
+  }
+  expect(failures).toEqual([]);
+});
+
+test('status is never conveyed by colour alone in every scenario', async ({ page }) => {
+  for (const scenario of ['question', 'coding', 'goal'] as const) {
+    await page.getByTestId(`scenario-${scenario}`).click();
+    const pills = page.locator('.sb-pill');
+    const count = await pills.count();
+    expect(count, `${scenario} status pills`).toBeGreaterThan(0);
+    for (let index = 0; index < count; index += 1) {
+      const pill = pills.nth(index);
+      await expect(pill.locator('.ph')).toHaveCount(1);
+      await expect(pill.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
+      await expect(pill.locator('.sb-pill-label')).not.toBeEmpty();
+    }
+    const dependencyStates = page.locator('.sb-dep-state');
+    const dependencyCount = await dependencyStates.count();
+    for (let index = 0; index < dependencyCount; index += 1) {
+      const state = dependencyStates.nth(index);
+      await expect(state.locator('.ph')).toHaveCount(1);
+      await expect(state.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
+      await expect(state).toContainText(/Satisfied|Blocked/);
+    }
+    if (scenario === 'goal') {
+      expect(dependencyCount).toBeGreaterThan(0);
+    }
+    if (scenario === 'coding') {
+      const approvalHead = page.getByTestId('pending-approval').locator('.sb-card-head');
+      await expect(approvalHead.locator('.ph')).toHaveCount(1);
+      await expect(approvalHead.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
+      await expect(approvalHead).toContainText('Pending approval');
+    }
+  }
+});

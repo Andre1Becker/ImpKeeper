@@ -51,6 +51,8 @@ jobs:
         run: npm run typecheck
       - name: UI contract and unit tests
         run: npm test
+      - name: UI flake policy
+        run: npm run policy:check
       - name: UI web build
         run: npm run build
       - name: Install Playwright Chromium

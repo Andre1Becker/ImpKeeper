@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  AA_NON_TEXT_CONTRAST,
   AA_TEXT_CONTRAST,
   DEFAULT_FAMILY,
   DEFAULT_MOTION,
@@ -19,6 +20,9 @@ import {
   CSS_VARIABLE_NAMES,
   applyCustomAccent,
   auditTokenContrast,
+  contrastRatio,
+  resolveColour,
+  rgbToHex,
   checkCustomAccent,
   cssVariablesFor,
   resolveMotion,
@@ -139,6 +143,37 @@ describe('design tokens', () => {
       }
     }
     expect(AA_TEXT_CONTRAST).toBe(4.5);
+    expect(AA_NON_TEXT_CONTRAST).toBe(3);
+  });
+
+  it('keeps control-boundary contrast at 3:1 against every adjacent surface in every theme', () => {
+    const surfaces = ['bg', 'panel', 'panel2', 'raised'] as const;
+    for (const family of PALETTE_FAMILIES) {
+      for (const appearance of ['dark', 'light'] as const) {
+        const tokens = appearance === 'dark' ? DARK_TOKENS[family] : LIGHT_TOKENS[family];
+        const base = tokens.bg;
+        for (const own of surfaces) {
+          const ownColour = resolveColour(tokens[own], [0, 0, 0]);
+          const adjacent = resolveColour(tokens[own], [0, 0, 0]);
+          const painted = resolveColour(tokens.control, adjacent ?? [0, 0, 0]);
+          expect(ownColour, own).not.toBeNull();
+          expect(painted, `${family}/${appearance} ${own}`).not.toBeNull();
+          for (const other of surfaces) {
+            const otherColour = resolveColour(tokens[other], [0, 0, 0]);
+            if (!painted || !otherColour) {
+              continue;
+            }
+            const ratio = contrastRatio(rgbToHex(painted), rgbToHex(otherColour));
+            expect(ratio, `${family}/${appearance} control over ${own} vs ${other}`).not.toBeNull();
+            expect(
+              ratio ?? 0,
+              `${family}/${appearance} control over ${own} vs ${other}`,
+            ).toBeGreaterThanOrEqual(AA_NON_TEXT_CONTRAST);
+          }
+        }
+        expect(base.length).toBeGreaterThan(0);
+      }
+    }
   });
 
   it('keeps fixed status colours identical across families in each appearance', () => {

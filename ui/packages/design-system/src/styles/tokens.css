@@ -43,6 +43,7 @@
   --raised: #1d2340;
   --line: rgba(255, 255, 255, 0.1);
   --line-strong: rgba(255, 255, 255, 0.2);
+  --control: rgba(255, 255, 255, 0.42);
   --text: #edf1fb;
   --muted: #a9b4cf;
   --accent: #78b5ff;
@@ -75,6 +76,7 @@
   --raised: #182b47;
   --line: rgba(160, 200, 255, 0.13);
   --line-strong: rgba(160, 200, 255, 0.26);
+  --control: rgba(160, 200, 255, 0.58);
   --text: #eaf2ff;
   --muted: #a6b6d2;
   --accent: #78b5ff;
@@ -91,6 +93,7 @@
   --raised: #2a2248;
   --line: rgba(216, 190, 255, 0.14);
   --line-strong: rgba(216, 190, 255, 0.28);
+  --control: rgba(216, 190, 255, 0.56);
   --text: #f0ebff;
   --muted: #b3a8d2;
   --accent: #c6a1ff;
@@ -107,6 +110,7 @@
   --raised: #123020;
   --line: rgba(160, 255, 200, 0.13);
   --line-strong: rgba(160, 255, 200, 0.26);
+  --control: rgba(160, 255, 200, 0.5);
   --text: #e4ffec;
   --muted: #a3cdb0;
   --accent: #85fba1;
@@ -124,6 +128,7 @@
   --raised: #ffffff;
   --line: rgba(15, 23, 42, 0.12);
   --line-strong: rgba(15, 23, 42, 0.24);
+  --control: rgba(15, 23, 42, 0.54);
   --text: #0e1526;
   --muted: #445068;
   --accent: #1b54ba;

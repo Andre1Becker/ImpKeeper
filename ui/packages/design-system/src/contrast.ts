@@ -6,6 +6,7 @@
 import type { SemanticTokens } from './tokens';
 
 export const AA_TEXT_CONTRAST = 4.5;
+export const AA_NON_TEXT_CONTRAST = 3;
 
 export type Rgb = readonly [number, number, number];
 
@@ -143,6 +144,9 @@ export const REQUIRED_CONTRAST_PAIRS: readonly ContrastRequirement[] = [
   { foreground: 'success', background: 'raised', minimum: AA_TEXT_CONTRAST },
   { foreground: 'diffDelFg', background: 'diffDelBg', minimum: AA_TEXT_CONTRAST },
   { foreground: 'diffAddFg', background: 'diffAddBg', minimum: AA_TEXT_CONTRAST },
+  { foreground: 'control', background: 'bg', minimum: AA_NON_TEXT_CONTRAST },
+  { foreground: 'control', background: 'panel', minimum: AA_NON_TEXT_CONTRAST },
+  { foreground: 'control', background: 'panel2', minimum: AA_NON_TEXT_CONTRAST },
 ];
 
 export interface ContrastFailure {

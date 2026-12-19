@@ -1,0 +1,33 @@
+# ADR 0062 — WP12 accessibility hardening, computed contrast audit and flake policy
+
+- Status: recorded 2026-12-19; local fixture/build and gate evidence recorded in the [WP12 brief](../packages/WP12-interface.md); remote CI and owner review pending
+- Decision scope: WP12 shell slice sub-slice 5 (scope item 6), interface contract version 4 (`UI_CONTRACT_VERSION = 4`); no SQLite schema, backend contract or event-type change
+- Related: [interface contracts](../contracts/interface-contracts.md), [WP12 brief](../packages/WP12-interface.md), [ADR 0012](0012-ui-resource-measurement.md), [ADR 0035](0035-wp12-shell-stack-and-editor-validation.md), [ADR 0059](0059-wp12-design-system-shell.md), [ADR 0060](0060-wp12-fixture-replay-binding.md), [ADR 0061](0061-wp12-desktop-web-parity.md)
+
+## Context
+
+Scope item 6 of the approved WP12 shell slice requires automated accessibility checks, a keyboard-only review with visible focus, grouped screen-reader announcements without per-token chatter, 200 % zoom, contrast in both themes across every palette (text 4.5:1, large text and UI 3:1), reduced motion, status never by colour alone, CI gates that keep rejecting live provider calls, and a flake policy with at most one non-critical quarantined test naming its owner while a flaky critical test keeps the release gate blocked.
+
+Sub-slice 4 delivered automated axe over all eight themes, focus visibility on the first tab stop, reduced motion and the shared desktop/web parity driver. A rendered-DOM contrast probe found that interactive control borders used `--line` (for example 1.32:1 against the panel in Relay dark), below the 3:1 non-text requirement. The remaining scope-item checks (keyboard-only walkthrough across every action, announcement grouping, 200 % zoom, computed contrast, status-not-colour-alone across scenarios) and the flake policy did not exist yet.
+
+## Decision
+
+1. **Control-boundary token.** Add semantic token `control` (`--control`) to every theme: `rgba(255, 255, 255, .42)` Relay dark, `rgba(160, 200, 255, .58)` Ion dark, `rgba(216, 190, 255, .56)` Pulsar dark, `rgba(160, 255, 200, .50)` Phosphor dark and `rgba(15, 23, 42, .54)` light. It is applied to bordered interactive controls (`.sb-search`, `.sb-input`, `.sb-seg`, `.sb-palette-switch`, `.sb-ghost-btn`, `.sb-primary-btn`); the ghost hover border uses `--accent`. Decorative panel, card and divider lines keep `--line`. `contrast.ts` adds `AA_NON_TEXT_CONTRAST = 3` with control pairs on `bg`, `panel` and `panel-2`; `tokens.test.ts` audits every control-over-surface combination against every adjacent surface across all eight themes. The tokens/CSS parity test continues to reject drift.
+2. **Accessibility hardening checks.** Add `ui/apps/web/e2e/a11y-hardening.spec.ts` with five Playwright checks: (a) keyboard-only walkthrough starting at the skip link, tabbing through every shell control with a visible solid focus outline of at least 2 px and activating the command palette (Esc restores focus), layout preset, palette family, appearance, scenario switch and replay probe with Enter; (b) grouped announcements observed through a `MutationObserver` as one grouped `characterData` mutation per scenario change, no mutation on unrelated search typing, one polite status region in the activity panel and none on activity items; (c) 200 % zoom emulated as the 640 × 450 CSS px viewport of a 1280 × 900 display, asserting no horizontal or vertical overflow, the status bar inside the viewport, a usable command palette and zero axe violations; (d) computed rendered-DOM contrast across all eight themes for text (4.5:1, large text 3:1) and control boundaries (3:1 against adjacent surfaces); (e) status never colour alone in every scenario (every status pill, dependency state and pending-approval card header carries an `aria-hidden` icon and a text label).
+3. **Flake policy.** Add `ui/flake-policy.json` (schema version 1, exact keys `version`, `critical`, `quarantined`) and the fail-closed validator `ui/scripts/flake-policy.mjs` with fixed label `interface_flake_policy`: at most one non-critical flaky test may be quarantined; each entry needs `test`, a named `owner` and a `reason`; a critical test can never be quarantined; every listed title must exist in a current e2e spec so renames cannot leave a vacuous policy. The policy lists every current e2e title (16) as critical and starts with an empty quarantine list; the validator rejects an empty `critical` list, duplicate spec titles and any e2e title neither critical nor quarantined. `npm run policy:check` runs the validator in Vitest and as its own CI `ui` job step. The Playwright config throws on an invalid policy, applies `grepInvert` only to a validated quarantined title and keeps `retries: 0`, so a flaky critical test still blocks the gate.
+4. **CI boundary.** The existing `ui` job keeps running formatting, lint, type checks, Vitest, build and Playwright with automated axe and now runs the flake-policy check; the `desktop` job keeps running the WebKitGTK smoke test; the `checks` job keeps `assert-live-calls-disabled` so default CI rejects live provider calls. No live service, credential, network egress or mandatory runtime dependency is added.
+
+## Alternatives considered
+
+- Retrying or silently suppressing flaky tests was rejected: it hides flakes and would let a critical flake pass the release gate.
+- A manual-only accessibility audit was rejected: the slice requires executed automated checks with reproducible evidence.
+- Keeping `--line` for control boundaries and lowering the requirement was rejected: it fails the 3:1 UI contrast acceptance row.
+- Emulating zoom with CSS `zoom: 2` on the root was rejected: it scales the fixed layout height to 1800 px and misrepresents browser zoom; browser zoom at 200 % halves the CSS viewport.
+
+## Consequences and limits
+
+- Scope item 6 is covered by local fixture/build evidence; remote CI and owner acceptance remain separate evidence.
+- Automated axe, computed contrast, keyboard and viewport checks are not manual WCAG 2.2 AA conformance. Screen-reader, OS-level keyboard and native-zoom checks stay manual and carried forward.
+- The control token applies only to bordered interactive controls; decorative dividers intentionally stay subtle.
+- The policy's critical list names current Playwright titles; renaming or removing a test requires updating the policy and fails `npm test` / `npm run policy:check` otherwise.
+- No live product API server, WP13 integration, shared task views, ETA presentation, packaged installer or release hardware matrix is added by this sub-slice.
