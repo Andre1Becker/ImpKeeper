@@ -189,7 +189,7 @@
   }
 
   function countNoAuthorityButtons() {
-    var pattern = /^(approve|deny|pause|stop|cancel|steer|retry|reorder|reassign)/i;
+    var pattern = /^(approve|deny|pause|stop|cancel|steer|retry|reorder|reassign|inspect|follow)/i;
     return allBySelector('button').filter(function (button) {
       var label = (button.getAttribute('aria-label') || textOf(button) || '').trim();
       return pattern.test(label);
@@ -523,6 +523,85 @@
         !!byTestId('thread') &&
           byTestId('view-conversation').getAttribute('aria-pressed') === 'true',
       );
+
+      // --- Read-only orchestrator views: graph, agents and goals ---
+      check(
+        'orchestrator.switcherPresent',
+        !!byTestId('view-graph') &&
+          !!byTestId('view-agents') &&
+          !!byTestId('view-goals') &&
+          byTestId('view-graph').getAttribute('aria-pressed') === 'false' &&
+          byTestId('view-agents').getAttribute('aria-pressed') === 'false' &&
+          byTestId('view-goals').getAttribute('aria-pressed') === 'false',
+      );
+      byTestId('view-graph').click();
+      await nextFrame();
+      check(
+        'orchestrator.graph',
+        !!byTestId('task-view-graph') &&
+          byTestId('view-graph').getAttribute('aria-pressed') === 'true' &&
+          textOf(byTestId('graph-layer-0')).indexOf('Prepare patch snapshot') >= 0 &&
+          textOf(byTestId('graph-layer-1')).indexOf('Independent verification') >= 0 &&
+          textOf(byTestId('graph-edge-0')).indexOf('task-goal-build') >= 0 &&
+          textOf(byTestId('graph-edge-0')).indexOf('task-goal-verify') >= 0 &&
+          textOf(byTestId('graph-edge-0')).indexOf('Blocked') >= 0,
+      );
+      byTestId('graph-node-task-goal-verify').click();
+      await nextFrame();
+      check(
+        'orchestrator.graphSelection',
+        textOf(byTestId('task-detail')).indexOf('Independent verification') >= 0 &&
+          byTestId('graph-node-task-goal-verify').getAttribute('aria-current') === 'true',
+      );
+      byTestId('graph-edge-from-0').click();
+      await nextFrame();
+      check(
+        'orchestrator.edgeSelection',
+        textOf(byTestId('task-detail')).indexOf('Prepare patch snapshot') >= 0 &&
+          byTestId('graph-edge-from-0').getAttribute('aria-current') === 'true',
+      );
+      byTestId('view-agents').click();
+      await nextFrame();
+      check(
+        'orchestrator.agents',
+        !!byTestId('task-view-agents') &&
+          textOf(byTestId('agent-agent-builder')).indexOf('agent-builder') >= 0 &&
+          textOf(byTestId('agent-agent-builder')).indexOf('Prepare patch snapshot') >= 0 &&
+          textOf(byTestId('agent-agent-verifier')).indexOf('Independent verification') >= 0 &&
+          textOf(byTestId('agent-unassigned')).indexOf('No unassigned tasks.') >= 0,
+      );
+      byTestId('view-goals').click();
+      await nextFrame();
+      check(
+        'orchestrator.goals',
+        !!byTestId('task-view-goals') &&
+          textOf(byTestId('goal-title')) === 'Verify the cache change' &&
+          byTestId('goal-state').getAttribute('data-state') === 'blocked' &&
+          textOf(byTestId('goal-state')).indexOf('Blocked') >= 0 &&
+          textOf(byTestId('goal-counts')) === '2 tasks · 1 completed · 1 blocked' &&
+          textOf(byTestId('goal-task-task-goal-verify')).indexOf('Blocked by task-goal-build') >= 0,
+      );
+      byTestId('goal-task-task-goal-verify').click();
+      await nextFrame();
+      check(
+        'orchestrator.goalsSelection',
+        textOf(byTestId('task-detail')).indexOf('Independent verification') >= 0 &&
+          byTestId('goal-task-task-goal-verify').getAttribute('aria-current') === 'true',
+      );
+      check('orchestrator.noAuthorityButtons', countNoAuthorityButtons() === 0);
+      byTestId('scenario-question').click();
+      await nextFrame();
+      byTestId('view-agents').click();
+      await nextFrame();
+      check(
+        'orchestrator.emptyAgents',
+        !!byTestId('agents-empty') &&
+          textOf(byTestId('agents-empty')) === 'No recorded agent assignments.',
+      );
+      byTestId('scenario-goal').click();
+      await nextFrame();
+      byTestId('view-conversation').click();
+      await nextFrame();
 
       // --- Read-only knowledge management view ---
       check(

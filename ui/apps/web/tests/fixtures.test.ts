@@ -208,4 +208,95 @@ describe('shared fixture validation', () => {
       expect(valid.value.scenarios[0]!.tasks[0]!.nextEligibleAt).toBeNull();
     }
   });
+
+  it('validates recorded fixture agent assignments and normalizes an absent list', () => {
+    const valid = validateShellFixture(fixture);
+    expect(valid.ok).toBe(true);
+    if (valid.ok) {
+      expect(valid.value.scenarios.map((scenario) => scenario.agents.length)).toEqual([0, 0, 2, 0]);
+      expect(valid.value.scenarios[2]!.agents).toEqual([
+        { id: 'agent-builder', name: 'Builder', taskIds: ['task-goal-build'] },
+        { id: 'agent-verifier', name: 'Verifier', taskIds: ['task-goal-verify'] },
+      ]);
+    }
+    const absent = structuredClone(fixture) as unknown as {
+      scenarios: Record<string, unknown>[];
+    };
+    delete absent.scenarios[2]!.agents;
+    const parsedAbsent = validateShellFixture(absent);
+    expect(parsedAbsent.ok).toBe(true);
+    if (parsedAbsent.ok) {
+      expect(parsedAbsent.value.scenarios[2]!.agents).toEqual([]);
+    }
+
+    const invalid = (mutate: (agents: Record<string, unknown>[]) => void) => {
+      const clone = structuredClone(fixture);
+      const agents = clone.scenarios[2]!.agents as unknown as Record<string, unknown>[];
+      mutate(agents);
+      expect(validateShellFixture(clone)).toEqual({ ok: false, label: FIXTURE_INVALID });
+    };
+
+    const nonArray = structuredClone(fixture) as unknown as {
+      scenarios: Record<string, unknown>[];
+    };
+    nonArray.scenarios[2]!.agents = 'agent-builder';
+    expect(validateShellFixture(nonArray)).toEqual({ ok: false, label: FIXTURE_INVALID });
+    const nullAgents = structuredClone(fixture) as unknown as {
+      scenarios: Record<string, unknown>[];
+    };
+    nullAgents.scenarios[2]!.agents = null;
+    expect(validateShellFixture(nullAgents)).toEqual({ ok: false, label: FIXTURE_INVALID });
+
+    const duplicateTaskIds = structuredClone(fixture);
+    duplicateTaskIds.scenarios[2]!.tasks[1] = structuredClone(
+      duplicateTaskIds.scenarios[2]!.tasks[0]!,
+    );
+    expect(validateShellFixture(duplicateTaskIds)).toEqual({
+      ok: false,
+      label: FIXTURE_INVALID,
+    });
+
+    invalid((agents) => {
+      agents[0]!.extra = true;
+    });
+    invalid((agents) => {
+      delete agents[0]!.name;
+    });
+    invalid((agents) => {
+      agents[0]!.id = '';
+    });
+    invalid((agents) => {
+      agents[0]!.id = 'a'.repeat(65);
+    });
+    invalid((agents) => {
+      agents[0]!.name = 'n'.repeat(121);
+    });
+    invalid((agents) => {
+      agents[0]!.name = 'Bad\nname';
+    });
+    invalid((agents) => {
+      agents[0]!.name = 'Bad\u0085name';
+    });
+    invalid((agents) => {
+      agents[1]!.id = agents[0]!.id;
+    });
+    invalid((agents) => {
+      agents[0]!.taskIds = [];
+    });
+    invalid((agents) => {
+      agents[0]!.taskIds = ['task-goal-build', 'task-goal-build'];
+    });
+    invalid((agents) => {
+      agents[0]!.taskIds = ['task-missing'];
+    });
+    invalid((agents) => {
+      agents[0]!.taskIds = ['task-goal-build', 7];
+    });
+    invalid((agents) => {
+      agents[1]!.taskIds = ['task-goal-build'];
+    });
+    const boundary = structuredClone(fixture);
+    boundary.scenarios[2]!.agents[0]!.name = 'n'.repeat(120);
+    expect(validateShellFixture(boundary).ok).toBe(true);
+  });
 });

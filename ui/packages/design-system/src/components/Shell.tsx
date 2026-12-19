@@ -59,6 +59,7 @@ import { ActivityPanel } from './ActivityPanel';
 import { CommandPalette, type PaletteCommand } from './CommandPalette';
 import { EtaDetailSection } from './Eta';
 import { KnowledgeView } from './KnowledgeView';
+import { AgentsTaskView, GoalsTaskView, GraphTaskView } from './OrchestratorViews';
 import { Resizer } from './Resizer';
 import { StatusPill } from './StatusPill';
 import {
@@ -834,16 +835,39 @@ export function Shell({ fixture, timeZone }: ShellProps) {
                 selectedTaskId={selectedTask?.id ?? null}
                 onSelectTask={selectTask}
               />
-            ) : taskView === 'knowledge' ? (
-              <KnowledgeView model={fixture.knowledge} />
-            ) : (
+            ) : taskView === 'timeline' ? (
               <TimelineTaskView
                 rows={taskRows}
                 etaContext={etaContext}
                 selectedTaskId={selectedTask?.id ?? null}
                 onSelectTask={selectTask}
               />
-            )}
+            ) : taskView === 'knowledge' ? (
+              <KnowledgeView model={fixture.knowledge} />
+            ) : scenario ? (
+              taskView === 'graph' ? (
+                <GraphTaskView
+                  scenario={scenario}
+                  rows={taskRows}
+                  selectedTaskId={selectedTask?.id ?? null}
+                  onSelectTask={selectTask}
+                />
+              ) : taskView === 'agents' ? (
+                <AgentsTaskView
+                  scenario={scenario}
+                  rows={taskRows}
+                  selectedTaskId={selectedTask?.id ?? null}
+                  onSelectTask={selectTask}
+                />
+              ) : (
+                <GoalsTaskView
+                  scenario={scenario}
+                  rows={taskRows}
+                  selectedTaskId={selectedTask?.id ?? null}
+                  onSelectTask={selectTask}
+                />
+              )
+            ) : null}
             <p className="sb-readonly-note" data-testid="readonly-note">
               Fixture conversation only · no model call · the shell renders events and never
               authorizes actions.

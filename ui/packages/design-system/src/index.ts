@@ -23,6 +23,12 @@ export { Shell, type ShellProps } from './components/Shell';
 export { EtaCountdown, EtaDetailSection, EtaLine } from './components/Eta';
 export { KnowledgeView } from './components/KnowledgeView';
 export {
+  AgentsTaskView,
+  GoalsTaskView,
+  GraphTaskView,
+  type OrchestratorViewProps,
+} from './components/OrchestratorViews';
+export {
   BoardTaskView,
   ListTaskView,
   TaskDetailSection,

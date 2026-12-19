@@ -1361,6 +1361,105 @@ pre {
   font-weight: 650;
 }
 
+/* ---------- orchestrator views: graph, agents, goals ---------- */
+.sb-graph-layers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sb-graph-layer,
+.sb-graph-edges,
+.sb-agent {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  background: var(--panel);
+  box-shadow: var(--inset);
+}
+.sb-graph-layer h4,
+.sb-graph-edges h4,
+.sb-agent h4 {
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  font-weight: 650;
+}
+.sb-graph-edge-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+.sb-graph-edge-list li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.sb-graph-endpoint {
+  border: 1px solid var(--control);
+  border-radius: var(--r-ctl);
+  background: var(--panel-2);
+  color: var(--text);
+  padding: 2px 6px;
+  font: inherit;
+  cursor: pointer;
+}
+.sb-graph-endpoint[aria-current='true'] {
+  border-color: var(--accent);
+}
+.sb-graph-arrow {
+  color: var(--muted);
+}
+.sb-agent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sb-goal-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sb-goal-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.sb-goal-state[data-state='failed'] {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+  background: color-mix(in srgb, var(--danger) 10%, var(--panel));
+}
+.sb-goal-state[data-state='blocked'] {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 35%, transparent);
+  background: color-mix(in srgb, var(--warning) 10%, var(--panel));
+}
+.sb-goal-state[data-state='completed'] {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 35%, transparent);
+  background: color-mix(in srgb, var(--success) 10%, var(--panel));
+}
+
 /* ---------- responsive / 200% zoom ---------- */
 @media (max-width: 1100px) {
   .sb-topbar {

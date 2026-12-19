@@ -482,6 +482,196 @@ describe('shared task views in jsdom', () => {
   });
 });
 
+describe('orchestrator views in jsdom', () => {
+  it('renders graph layers, agent assignments and the derived goal state read-only', () => {
+    const { container } = render(<Shell fixture={fixture} />);
+    fireEvent.click(screen.getByTestId('scenario-goal'));
+    fireEvent.click(screen.getByTestId('view-graph'));
+    expect(screen.getByTestId('view-graph').getAttribute('aria-pressed')).toBe('true');
+    const graph = screen.getByTestId('task-view-graph');
+    expect(graph.textContent).toContain('Dependency graph');
+    expect(graph.textContent).toContain('Recorded dependencies only');
+    const layerIds = Array.from(graph.querySelectorAll('[data-testid^="graph-layer-"]')).map(
+      (node) => node.getAttribute('data-testid'),
+    );
+    expect(layerIds).toEqual(['graph-layer-0', 'graph-layer-1']);
+    expect(screen.getByTestId('graph-layer-0').textContent).toContain('Prepare patch snapshot');
+    expect(screen.getByTestId('graph-layer-1').textContent).toContain('Independent verification');
+    expect(screen.getByTestId('graph-edge-0').textContent).toContain('task-goal-build');
+    expect(screen.getByTestId('graph-edge-0').textContent).toContain('task-goal-verify');
+    expect(screen.getByTestId('graph-edge-0').textContent).toContain('Blocked');
+    expect(
+      screen.getByTestId('graph-edge-0').querySelector('.ph')?.getAttribute('aria-hidden'),
+    ).toBe('true');
+
+    fireEvent.click(screen.getByTestId('graph-node-task-goal-verify'));
+    expect(screen.getByTestId('graph-node-task-goal-verify').getAttribute('aria-current')).toBe(
+      'true',
+    );
+    expect(screen.getByTestId('task-detail').textContent).toContain('Independent verification');
+    fireEvent.click(screen.getByTestId('graph-edge-from-0'));
+    expect(screen.getByTestId('graph-edge-from-0').getAttribute('aria-current')).toBe('true');
+    expect(screen.getByTestId('task-detail').textContent).toContain('Prepare patch snapshot');
+
+    expect(
+      screen.queryAllByRole('button', {
+        name: /^(approve|deny|pause|stop|cancel|steer|retry|reorder|reassign|inspect|follow)/i,
+      }),
+    ).toHaveLength(0);
+    expect(container.textContent).not.toContain(hiddenReasoningMarker);
+
+    fireEvent.click(screen.getByTestId('view-agents'));
+    expect(screen.getByTestId('task-view-agents').textContent).toContain('Agents');
+    expect(screen.getByTestId('agent-agent-builder').textContent).toContain('Builder');
+    expect(screen.getByTestId('agent-agent-builder').textContent).toContain(
+      'Prepare patch snapshot',
+    );
+    expect(screen.getByTestId('agent-agent-verifier').textContent).toContain('Verifier');
+    expect(screen.getByTestId('agent-agent-verifier').textContent).toContain(
+      'Independent verification',
+    );
+    expect(screen.getByTestId('agent-unassigned').textContent).toContain('Unassigned tasks (0)');
+    expect(screen.getByTestId('agent-unassigned').textContent).toContain('No unassigned tasks.');
+    fireEvent.click(screen.getByTestId('agent-task-agent-builder-task-goal-build'));
+    expect(screen.getByTestId('task-detail').textContent).toContain('Prepare patch snapshot');
+
+    fireEvent.click(screen.getByTestId('view-goals'));
+    expect(screen.getByTestId('goal-title').textContent).toBe('Verify the cache change');
+    expect(screen.getByTestId('goal-state').getAttribute('data-state')).toBe('blocked');
+    expect(screen.getByTestId('goal-state').textContent).toContain('Blocked');
+    expect(screen.getByTestId('goal-state').querySelector('.ph')?.getAttribute('aria-hidden')).toBe(
+      'true',
+    );
+    expect(screen.getByTestId('goal-counts').textContent).toBe('2 tasks · 1 completed · 1 blocked');
+    expect(screen.getByTestId('goal-task-task-goal-verify').textContent).toContain(
+      'Blocked by task-goal-build',
+    );
+    fireEvent.click(screen.getByTestId('goal-task-task-goal-verify'));
+    expect(screen.getByTestId('goal-task-task-goal-verify').getAttribute('aria-current')).toBe(
+      'true',
+    );
+    expect(screen.getByTestId('task-detail').textContent).toContain('Independent verification');
+    expect(
+      screen.queryAllByRole('button', {
+        name: /^(approve|deny|pause|stop|cancel|steer|retry|reorder|reassign|inspect|follow)/i,
+      }),
+    ).toHaveLength(0);
+    expect(container.textContent).not.toContain(hiddenReasoningMarker);
+
+    fireEvent.click(screen.getByText('Reset scenario'));
+    expect(screen.getByTestId('view-conversation').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('thread')).toBeTruthy();
+  });
+
+  it('shows explicit empty states for absent agents, empty filters and cycles', () => {
+    const { container } = render(<Shell fixture={fixture} />);
+    fireEvent.click(screen.getByTestId('scenario-question'));
+    fireEvent.click(screen.getByTestId('view-agents'));
+    expect(screen.getByTestId('agents-empty').textContent).toBe('No recorded agent assignments.');
+    expect(screen.queryByTestId('agent-unassigned')).toBeNull();
+    expect(screen.getByTestId('task-view-agents').textContent).not.toContain(hiddenReasoningMarker);
+    fireEvent.click(screen.getByTestId('view-graph'));
+    expect(screen.getByTestId('task-view-graph').textContent).not.toContain(hiddenReasoningMarker);
+    expect(screen.getByTestId('task-view-graph').textContent).toContain('Read cache lifetime');
+
+    fireEvent.click(screen.getByTestId('scenario-goal'));
+    fireEvent.change(screen.getByTestId('search-input'), { target: { value: 'no-such-task' } });
+    for (const view of ['graph', 'agents', 'goals'] as const) {
+      fireEvent.click(screen.getByTestId(`view-${view}`));
+      expect(screen.getByTestId(`task-view-${view}`).textContent).toContain('No matching tasks.');
+    }
+    expect(screen.queryByTestId('graph-layers')).toBeNull();
+    expect(screen.queryByTestId('agent-agent-builder')).toBeNull();
+
+    const cyclic = structuredClone(fixture);
+    cyclic.scenarios[2]!.dependencies.push({
+      fromTaskId: 'task-goal-verify',
+      toTaskId: 'task-goal-build',
+      satisfied: false,
+    });
+    const parsed = validateShellFixture(cyclic);
+    expect(parsed.ok).toBe(true);
+    expect(container.textContent).not.toContain(hiddenReasoningMarker);
+    cleanup();
+    render(<Shell fixture={parsed.ok ? parsed.value : fixture} />);
+    fireEvent.click(screen.getByTestId('scenario-goal'));
+    fireEvent.click(screen.getByTestId('view-graph'));
+    const alert = screen.getByTestId('graph-cycle');
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(alert.textContent).toContain('Recorded dependency cycle');
+    expect(screen.queryByTestId('graph-layers')).toBeNull();
+    expect(screen.queryByTestId('graph-edge-0')).toBeNull();
+    expect(screen.queryByTestId('task-view-graph')?.textContent).not.toContain('Layer 0');
+  });
+
+  it('replaces the new views with the visible resync state when the recorded stream fails', () => {
+    const broken = structuredClone(fixture);
+    const events = broken.scenarios[0]!.tasks[0]!.events;
+    events[1]!.seq = events[0]!.seq;
+    const { container } = render(<Shell fixture={broken} />);
+    fireEvent.click(screen.getByTestId('view-graph'));
+    expect(screen.getByTestId('fixture-stream-resync-card')).toBeTruthy();
+    expect(screen.queryByTestId('task-view-graph')).toBeNull();
+    fireEvent.click(screen.getByTestId('view-agents'));
+    expect(screen.getByTestId('fixture-stream-resync-card')).toBeTruthy();
+    expect(screen.queryByTestId('task-view-agents')).toBeNull();
+    fireEvent.click(screen.getByTestId('view-goals'));
+    expect(screen.getByTestId('fixture-stream-resync-card')).toBeTruthy();
+    expect(screen.queryByTestId('task-view-goals')).toBeNull();
+    expect(container.textContent).not.toContain(hiddenReasoningMarker);
+  });
+
+  it('renders a non-empty unassigned group for tasks without a recorded agent', () => {
+    const partial = structuredClone(fixture);
+    partial.scenarios[2]!.agents = [
+      { id: 'agent-builder', name: 'Builder', taskIds: ['task-goal-build'] },
+    ];
+    const parsed = validateShellFixture(partial);
+    expect(parsed.ok).toBe(true);
+    render(<Shell fixture={parsed.ok ? parsed.value : fixture} />);
+    fireEvent.click(screen.getByTestId('scenario-goal'));
+    fireEvent.click(screen.getByTestId('view-agents'));
+    expect(screen.getByTestId('agent-agent-builder').textContent).toContain(
+      'Prepare patch snapshot',
+    );
+    expect(screen.queryByTestId('agent-agent-verifier')).toBeNull();
+    const unassigned = screen.getByTestId('agent-unassigned');
+    expect(unassigned.textContent).toContain('Unassigned tasks (1)');
+    fireEvent.click(screen.getByTestId('agent-unassigned-task-goal-verify'));
+    expect(
+      screen.getByTestId('agent-unassigned-task-goal-verify').getAttribute('aria-current'),
+    ).toBe('true');
+    expect(screen.getByTestId('task-detail').textContent).toContain('Independent verification');
+    expect(
+      screen.queryAllByRole('button', {
+        name: /^(approve|deny|pause|stop|cancel|steer|retry|reorder|reassign|inspect|follow)/i,
+      }),
+    ).toHaveLength(0);
+  });
+
+  it('preserves a new view across layout presets and scenario changes without changing authority', () => {
+    render(<Shell fixture={fixture} />);
+    fireEvent.click(screen.getByTestId('scenario-coding'));
+    fireEvent.click(screen.getByTestId('view-goals'));
+    const pendingBefore = screen.getByTestId('pending-approval').textContent;
+    for (const preset of ['focus', 'control-center', 'workbench']) {
+      fireEvent.click(screen.getByTestId(`layout-preset-${preset}`));
+      expect(screen.getByTestId('view-goals').getAttribute('aria-pressed')).toBe('true');
+      expect(screen.getByTestId('task-view-goals')).toBeTruthy();
+      expect(screen.getByTestId('pending-approval').textContent).toBe(pendingBefore);
+    }
+    expect(screen.getByTestId('goal-state').getAttribute('data-state')).toBe('in_progress');
+    fireEvent.click(screen.getByTestId('scenario-goal'));
+    expect(screen.getByTestId('view-goals').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('goal-state').getAttribute('data-state')).toBe('blocked');
+    fireEvent.click(screen.getByTestId('view-graph'));
+    fireEvent.click(screen.getByTestId('scenario-question'));
+    expect(screen.getByTestId('view-graph').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('graph-layer-0').textContent).toContain('Read cache lifetime');
+    expect(screen.getByTestId('graph-edges').textContent).toContain('No recorded dependencies.');
+  });
+});
+
 describe('ETA presentation in jsdom', () => {
   const ZONE = 'Asia/Kolkata';
   const EXPECTED_LINES: Record<string, string> = {

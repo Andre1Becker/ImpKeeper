@@ -1,0 +1,23 @@
+# ADR 0072 — WP12 orchestrator views: dependency graph, agents and goals
+
+- Status: recorded 2026-12-19; local fixture/build and gate evidence recorded in the [WP12 brief](../packages/WP12-interface.md); remote CI and owner acceptance pending at recording time
+- Decision scope: WP12 Graph, Agents and Goals views slice, interface contract version 8 (`UI_CONTRACT_VERSION = 8`), optional fixture agent assignments; no SQLite schema, migration, backend contract, event-type change, product API or live task-graph server
+- Related: [interface contracts](../contracts/interface-contracts.md), [WP12 brief](../packages/WP12-interface.md), [Round 9](../round-9-decisions.md) Q150, [ADR 0011](0011-runtime-dependency-budget.md), [ADR 0063](0063-wp12-shared-task-views.md), [ADR 0064](0064-wp12-eta-presentation.md), [ADR 0071](0071-wp12-knowledge-management-view.md)
+
+## Context
+
+Round 9 Q150 asks for a dedicated orchestrator with list (default), board, graph, timeline, agent and goal views of the same task graph and states that "The graph shows real dependencies only". List, board, timeline and the inspector task detail were accepted in the shared task views slice (ADR 0063); the remaining Graph, Agents and Goals views stayed carried forward. The WP12 shell is a fixture-backed read-only client: it has no live product API, no task-authority controls and no durable tables. The fixture scenarios already record tasks with statuses and task-to-task dependencies, but no agent assignments.
+
+## Decision
+
+- Extend the pure shared view model (`ui/packages/design-system/src/views.ts`) with `buildDependencyGraph`, `buildAgentsView` and `buildGoalView` and extend `TASK_VIEW_IDS` to the fixed order `conversation`, `list`, `board`, `timeline`, `graph`, `agents`, `goals`, `knowledge` (interface contract version 8).
+- Graph view: layers and edges derive only from the shared filtered rows and the recorded scenario `dependencies`; an edge row exists per recorded dependency whose endpoints are visible, no edge is ever inferred, layer depth is the longest recorded incoming path with roots at depth 0 and scenario order inside a layer, and a recorded dependency cycle (including a self-dependency) fails closed into one visible `role="alert"` card labelled `Recorded dependency cycle` with no partial layers or edge rows. Nodes and edge endpoints select the shared task (`aria-current`); edge states render an icon and `Satisfied`/`Blocked` text, and the direction is exposed as screen-reader-only `blocks` text beside the aria-hidden arrow.
+- Fixture model: each scenario accepts an optional `agents` list normalized to an empty list when absent; each agent has exact keys `id`, `name`, `taskIds` with bounded non-empty id/name without control characters, unique agent ids, unique existing scenario task ids and at most one agent per task. Malformed assignments fail closed with `interface_fixture_invalid`. The app fixture records `agent-builder` and `agent-verifier` in the goal scenario.
+- Agents view: one row per recorded agent with its name, id and assigned visible tasks, an explicit `Unassigned tasks (N)` group and `No recorded agent assignments.` when no agent is recorded; read-only with no reassign, follow or other authority control.
+- Goals view: one goal per scenario from the scenario kicker/title with a derived state over all recorded scenario tasks in the fixed precedence `Failed` > `Blocked` > `Completed` > `In progress`, recorded counts only (`N tasks · M completed · K blocked`), no percent or ETA, and each task's blocking dependency meta; the shared search filter narrows only the displayed rows, never the derived state or counts.
+- Extend the shared parity smoke driver by nine orchestrator checks (92 total), add `e2e/orchestrator-views.spec.ts` with four critical titles and extend the keyboard, 200 % zoom, contrast and status-not-colour checks to the new views.
+
+## Consequences
+
+- All three views are fixture-only and read-only: no live task-graph server, product API, WP13 binding, WP17 activity office, WP10 analytics or WP11 scoring exists; the new views carry no ETA (Q248 keeps the ETA surfaces to list, board, timeline and inspector) and no Goal ETA aggregation (Q253).
+- No durable schema, migration, Rust contract or trusted-host API composition boundary changes (schema version 30 unchanged). Manual assistive-technology, OS-keyboard and native-zoom checks, full scenario end states, shared-element morphing, packaged installers, WP13 integration, WP12 closure and Gate D remain carried forward. Automated axe, contrast, keyboard, 200 % zoom and parity checks are automated fixture evidence, not manual WCAG 2.2 AA conformance.

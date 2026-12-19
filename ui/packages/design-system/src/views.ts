@@ -13,7 +13,16 @@ import { taskEtaDisplay, type TaskEtaDisplay } from './eta';
 import { waitReasonLabel, type TaskStatus } from './events';
 import type { FixtureScenario, FixtureTask } from './fixtures';
 
-export const TASK_VIEW_IDS = ['conversation', 'list', 'board', 'timeline', 'knowledge'] as const;
+export const TASK_VIEW_IDS = [
+  'conversation',
+  'list',
+  'board',
+  'timeline',
+  'graph',
+  'agents',
+  'goals',
+  'knowledge',
+] as const;
 export type TaskViewId = (typeof TASK_VIEW_IDS)[number];
 /** The conversation stays the default Workbench centre view. */
 export const DEFAULT_TASK_VIEW: TaskViewId = 'conversation';
@@ -22,6 +31,9 @@ export const TASK_VIEW_LABELS: Record<TaskViewId, string> = {
   list: 'List',
   board: 'Board',
   timeline: 'Timeline',
+  graph: 'Graph',
+  agents: 'Agents',
+  goals: 'Goals',
   knowledge: 'Knowledge',
 };
 export const TASK_VIEW_SWITCHER_LABEL = 'Project view';
@@ -240,4 +252,155 @@ export function buildTimelineRows(rows: readonly TaskRow[]): TaskRow[] {
       return left.index - right.index;
     })
     .map((entry) => entry.row);
+}
+
+/* ---------- orchestrator views: dependency graph, agents and goals ---------- */
+
+export const GRAPH_CYCLE_REASON = 'Recorded dependency cycle';
+export const GOAL_STATE_IDS = ['failed', 'blocked', 'completed', 'in_progress'] as const;
+export type GoalStateId = (typeof GOAL_STATE_IDS)[number];
+export const GOAL_STATE_LABELS: Record<GoalStateId, string> = {
+  failed: 'Failed',
+  blocked: 'Blocked',
+  completed: 'Completed',
+  in_progress: 'In progress',
+};
+
+export interface GraphEdge {
+  fromTaskId: string;
+  toTaskId: string;
+  satisfied: boolean;
+}
+
+export interface GraphLayer {
+  depth: number;
+  rows: TaskRow[];
+}
+
+export type DependencyGraph =
+  | { kind: 'graph'; layers: GraphLayer[]; edges: GraphEdge[] }
+  | { kind: 'cycle'; reason: typeof GRAPH_CYCLE_REASON };
+
+/**
+ * Deterministic dependency graph over the visible shared rows. Only recorded
+ * `dependencies` whose endpoints are both visible become edges; no edge is
+ * ever inferred. Layer depth is the longest recorded incoming path (roots at
+ * depth 0) and a recorded cycle fails closed without layers or edges.
+ */
+export function buildDependencyGraph(
+  scenario: FixtureScenario,
+  rows: readonly TaskRow[],
+): DependencyGraph {
+  const visibleIds = new Set(rows.map((row) => row.id));
+  const edges: GraphEdge[] = scenario.dependencies
+    .filter(
+      (dependency) => visibleIds.has(dependency.fromTaskId) && visibleIds.has(dependency.toTaskId),
+    )
+    .map((dependency) => ({
+      fromTaskId: dependency.fromTaskId,
+      toTaskId: dependency.toTaskId,
+      satisfied: dependency.satisfied,
+    }));
+  const depth = new Map<string, number>();
+  for (const row of rows) {
+    depth.set(row.id, 0);
+  }
+  let changed = false;
+  for (let pass = 0; pass <= rows.length; pass += 1) {
+    changed = false;
+    for (const edge of edges) {
+      const from = depth.get(edge.fromTaskId) ?? 0;
+      const to = depth.get(edge.toTaskId) ?? 0;
+      if (from + 1 > to) {
+        depth.set(edge.toTaskId, from + 1);
+        changed = true;
+      }
+    }
+    if (!changed) {
+      break;
+    }
+    if (pass === rows.length) {
+      return { kind: 'cycle', reason: GRAPH_CYCLE_REASON };
+    }
+  }
+  const layers: GraphLayer[] = [];
+  for (const row of rows) {
+    const rowDepth = depth.get(row.id) ?? 0;
+    const existing = layers.find((layer) => layer.depth === rowDepth);
+    if (existing) {
+      existing.rows.push(row);
+    } else {
+      layers.push({ depth: rowDepth, rows: [row] });
+    }
+  }
+  layers.sort((left, right) => left.depth - right.depth);
+  return { kind: 'graph', layers, edges };
+}
+
+export interface AgentRow {
+  id: string;
+  name: string;
+  tasks: TaskRow[];
+}
+
+export interface AgentsView {
+  agents: AgentRow[];
+  unassigned: TaskRow[];
+}
+
+/** Read-only Agents view model over the scenario's recorded assignments. */
+export function buildAgentsView(scenario: FixtureScenario, rows: readonly TaskRow[]): AgentsView {
+  const agents: AgentRow[] = scenario.agents.map((agent) => ({
+    id: agent.id,
+    name: agent.name,
+    tasks: rows.filter((row) => agent.taskIds.includes(row.id)),
+  }));
+  const assigned = new Set(scenario.agents.flatMap((agent) => agent.taskIds));
+  return {
+    agents,
+    unassigned: rows.filter((row) => !assigned.has(row.id)),
+  };
+}
+
+export interface GoalView {
+  kicker: string;
+  title: string;
+  state: GoalStateId;
+  stateLabel: string;
+  taskCount: number;
+  completedCount: number;
+  blockedCount: number;
+  rows: TaskRow[];
+}
+
+/**
+ * Derived goal state over the scenario's recorded tasks. Precedence is fixed:
+ * `failed` (any task status `failed`), `blocked` (any `blocked` status or
+ * unsatisfied incoming recorded dependency), `completed` (every task
+ * `completed`), otherwise `in_progress`. Search filtering only narrows the
+ * displayed rows, never the derived state or counts.
+ */
+export function buildGoalView(scenario: FixtureScenario, rows: readonly TaskRow[]): GoalView {
+  const allRows = buildTaskRows(scenario, '');
+  const hasFailed = allRows.some((row) => row.status === 'failed');
+  const hasBlocked = allRows.some((row) => row.status === 'blocked' || row.blockedBy.length > 0);
+  const allCompleted = allRows.length > 0 && allRows.every((row) => row.status === 'completed');
+  const state: GoalStateId = hasFailed
+    ? 'failed'
+    : hasBlocked
+      ? 'blocked'
+      : allCompleted
+        ? 'completed'
+        : 'in_progress';
+  return {
+    kicker: scenario.kicker,
+    title: scenario.title,
+    state,
+    stateLabel: GOAL_STATE_LABELS[state],
+    taskCount: allRows.length,
+    completedCount: allRows.filter((row) => row.status === 'completed').length,
+    blockedCount: allRows.filter((row) => row.status === 'blocked' || row.blockedBy.length > 0)
+      .length,
+    rows: [...rows],
+  };
 }

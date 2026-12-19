@@ -138,6 +138,9 @@ test('keyboard-only walkthrough reaches every shell action with visible focus', 
     'view-list',
     'view-board',
     'view-timeline',
+    'view-graph',
+    'view-agents',
+    'view-goals',
     'view-knowledge',
     'layout-preset-focus',
     'layout-preset-control-center',
@@ -233,6 +236,13 @@ test('keyboard-only walkthrough reaches every shell action with visible focus', 
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('view-board')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('task-view-board')).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByTestId('shell-root')).toBeVisible();
+  expect(await tabToTestId(page, 'view-graph')).toBe(true);
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('view-graph')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('task-view-graph')).toBeVisible();
 
   await page.reload();
   await expect(page.getByTestId('shell-root')).toBeVisible();
@@ -341,7 +351,7 @@ test('200 percent zoom keeps the shell usable without horizontal overflow', asyn
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog', { name: 'Command palette' })).toBeHidden();
 
-  for (const view of ['list', 'board', 'timeline'] as const) {
+  for (const view of ['list', 'board', 'timeline', 'graph', 'agents', 'goals'] as const) {
     await page.getByTestId(`view-${view}`).click();
     await expect(page.getByTestId(`task-view-${view}`)).toBeVisible();
     const viewMetrics = await page.evaluate(() => ({
@@ -470,6 +480,22 @@ const KNOWLEDGE_CONTRAST_SELECTORS = [
   '.sb-kn-entry .sb-task-title',
   '.sb-kn-layer h4',
 ] as const;
+
+const ORCHESTRATOR_CONTRAST_SELECTORS = {
+  graph: [
+    '.sb-graph-layer h4',
+    '.sb-graph-endpoint code',
+    '.sb-dep-state',
+    '.sb-task-detail-title',
+  ],
+  agents: ['.sb-agent h4', '.sb-agent .sb-task-title', '.sb-task-detail-title'],
+  goals: [
+    '.sb-goal-state',
+    '.sb-goal-head .sb-conv-kicker',
+    '.sb-goal-head h3',
+    '.sb-task-detail-title',
+  ],
+} as const;
 
 async function auditRenderedContrast(
   page: import('playwright/test').Page,
@@ -736,6 +762,35 @@ test('computed text and control-boundary contrast passes in both appearances acr
           ).toBeGreaterThan(0);
         }
       }
+      for (const view of ['graph', 'agents', 'goals'] as const) {
+        await page.getByTestId(`view-${view}`).click();
+        const selectors = [...ORCHESTRATOR_CONTRAST_SELECTORS[view]];
+        const boundaries = view === 'graph' ? ['.sb-graph-endpoint'] : [];
+        await settle(page);
+        const orchestratorAudit = await auditRenderedContrast(page, `${theme} ${view} view`, {
+          text: selectors,
+          boundary: boundaries,
+        });
+        failures.push(...orchestratorAudit.failures);
+        for (const selector of [...selectors, ...boundaries]) {
+          expect(
+            orchestratorAudit.sampled[selector] ?? 0,
+            `${theme} ${view} sampled ${selector}`,
+          ).toBeGreaterThan(0);
+        }
+      }
+      await page.getByTestId('scenario-question').click();
+      await page.getByTestId('view-goals').click();
+      await settle(page);
+      const goalCompleted = await auditRenderedContrast(page, `${theme} goal completed`, {
+        text: ['.sb-goal-state'],
+        boundary: [],
+      });
+      failures.push(...goalCompleted.failures);
+      expect(
+        goalCompleted.sampled['.sb-goal-state'] ?? 0,
+        `${theme} goal completed sampled`,
+      ).toBeGreaterThan(0);
       await page.getByTestId('scenario-eta').click();
       await page.getByTestId('view-list').click();
       await page.getByTestId('list-task-task-eta-deadline').click();
@@ -761,6 +816,17 @@ test('computed text and control-boundary contrast passes in both appearances acr
       expect(etaReason.sampled['.sb-eta-reset'] ?? 0, `${theme} ETA reset sampled`).toBeGreaterThan(
         0,
       );
+      await page.getByTestId('view-goals').click();
+      await settle(page);
+      const goalInProgress = await auditRenderedContrast(page, `${theme} goal in progress`, {
+        text: ['.sb-goal-state'],
+        boundary: [],
+      });
+      failures.push(...goalInProgress.failures);
+      expect(
+        goalInProgress.sampled['.sb-goal-state'] ?? 0,
+        `${theme} goal in progress sampled`,
+      ).toBeGreaterThan(0);
       await page.getByTestId('view-knowledge').click();
       await settle(page);
       const knowledgeAudit = await auditRenderedContrast(page, `${theme} knowledge view`, {
@@ -824,6 +890,33 @@ test('status is never conveyed by colour alone in every scenario', async ({ page
       await expect(pill.locator('.sb-pill-label')).not.toBeEmpty();
     }
   }
+  for (const view of ['graph', 'agents', 'goals'] as const) {
+    await page.getByTestId(`view-${view}`).click();
+    const viewContainer = page.getByTestId(`task-view-${view}`);
+    const viewPills = viewContainer.locator('.sb-pill');
+    const viewPillCount = await viewPills.count();
+    expect(viewPillCount, `${view} view status pills`).toBeGreaterThan(0);
+    for (let index = 0; index < viewPillCount; index += 1) {
+      const pill = viewPills.nth(index);
+      await expect(pill.locator('.ph')).toHaveCount(1);
+      await expect(pill.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
+      await expect(pill.locator('.sb-pill-label')).not.toBeEmpty();
+    }
+  }
+  await page.getByTestId('view-graph').click();
+  const graphStates = page.getByTestId('graph-edges').locator('.sb-dep-state');
+  expect(await graphStates.count(), 'graph edge dependency states').toBeGreaterThan(0);
+  for (let index = 0; index < (await graphStates.count()); index += 1) {
+    const state = graphStates.nth(index);
+    await expect(state.locator('.ph')).toHaveCount(1);
+    await expect(state.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
+    await expect(state).toContainText(/Satisfied|Blocked/);
+  }
+  await page.getByTestId('view-goals').click();
+  const goalState = page.getByTestId('goal-state');
+  await expect(goalState.locator('.ph')).toHaveCount(1);
+  await expect(goalState.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
+  await expect(goalState).not.toBeEmpty();
   const detailStates = page.getByTestId('task-detail').locator('.sb-dep-state');
   const detailStateCount = await detailStates.count();
   expect(detailStateCount, 'task detail dependency states').toBeGreaterThan(0);

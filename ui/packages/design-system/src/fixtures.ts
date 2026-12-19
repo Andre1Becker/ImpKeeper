@@ -51,6 +51,21 @@ export interface FixtureDependency {
   satisfied: boolean;
 }
 
+/**
+ * Recorded fixture agent assignment for the read-only Agents view. This is
+ * simulation data only; it grants no authority and starts no agent process.
+ */
+export interface FixtureAgent {
+  id: string;
+  name: string;
+  taskIds: string[];
+}
+
+export const FIXTURE_AGENT_ID_MAX = 64;
+export const FIXTURE_AGENT_NAME_MAX = 120;
+export const FIXTURE_AGENT_TASK_IDS_MAX = 64;
+export const FIXTURE_AGENTS_MAX = 32;
+
 export interface FixtureScenario {
   id: string;
   kicker: string;
@@ -59,6 +74,8 @@ export interface FixtureScenario {
   pendingApproval: FixtureApproval | null;
   changedFiles: FixtureChangedFile[];
   dependencies: FixtureDependency[];
+  /** Optional recorded agent assignments; normalized to an empty list when absent. */
+  agents: FixtureAgent[];
 }
 
 export interface FixtureRetentionProbe {
@@ -85,6 +102,24 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
+}
+
+function hasControlCharacters(value: string): boolean {
+  for (const character of value) {
+    const code = character.codePointAt(0) ?? 0;
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isBoundedAgentText(value: unknown, max: number): value is string {
+  if (typeof value !== 'string' || hasControlCharacters(value)) {
+    return false;
+  }
+  const points = Array.from(value).length;
+  return points > 0 && points <= max;
 }
 
 export function validateShellFixture(input: unknown): ParseResult<ShellFixture> {
@@ -220,6 +255,9 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
         nextEligibleAt,
       });
     }
+    if (new Set(tasks.map((task) => task.id)).size !== tasks.length) {
+      return { ok: false, label: FIXTURE_INVALID };
+    }
     const changedFiles: FixtureChangedFile[] = [];
     for (const rawFile of rawScenario.changedFiles) {
       if (
@@ -268,6 +306,54 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
         return { ok: false, label: FIXTURE_INVALID };
       }
     }
+    const agents: FixtureAgent[] = [];
+    const rawAgents = rawScenario.agents;
+    if (rawAgents !== undefined) {
+      if (!Array.isArray(rawAgents) || rawAgents.length > FIXTURE_AGENTS_MAX) {
+        return { ok: false, label: FIXTURE_INVALID };
+      }
+      const agentIds = new Set<string>();
+      const assignedTaskIds = new Set<string>();
+      for (const rawAgent of rawAgents) {
+        if (!isRecord(rawAgent)) {
+          return { ok: false, label: FIXTURE_INVALID };
+        }
+        const agentKeys = Object.keys(rawAgent);
+        if (
+          agentKeys.length !== 3 ||
+          !agentKeys.includes('id') ||
+          !agentKeys.includes('name') ||
+          !agentKeys.includes('taskIds')
+        ) {
+          return { ok: false, label: FIXTURE_INVALID };
+        }
+        if (
+          !isBoundedAgentText(rawAgent.id, FIXTURE_AGENT_ID_MAX) ||
+          agentIds.has(rawAgent.id) ||
+          !isBoundedAgentText(rawAgent.name, FIXTURE_AGENT_NAME_MAX) ||
+          !Array.isArray(rawAgent.taskIds) ||
+          rawAgent.taskIds.length === 0 ||
+          rawAgent.taskIds.length > FIXTURE_AGENT_TASK_IDS_MAX
+        ) {
+          return { ok: false, label: FIXTURE_INVALID };
+        }
+        agentIds.add(rawAgent.id);
+        const agentTaskIds: string[] = [];
+        for (const rawTaskId of rawAgent.taskIds) {
+          if (
+            typeof rawTaskId !== 'string' ||
+            !taskIds.has(rawTaskId) ||
+            assignedTaskIds.has(rawTaskId) ||
+            agentTaskIds.includes(rawTaskId)
+          ) {
+            return { ok: false, label: FIXTURE_INVALID };
+          }
+          assignedTaskIds.add(rawTaskId);
+          agentTaskIds.push(rawTaskId);
+        }
+        agents.push({ id: rawAgent.id, name: rawAgent.name, taskIds: agentTaskIds });
+      }
+    }
     scenarios.push({
       id: rawScenario.id,
       kicker: rawScenario.kicker,
@@ -276,6 +362,7 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
       pendingApproval: rawScenario.pendingApproval as unknown as FixtureApproval | null,
       changedFiles,
       dependencies,
+      agents,
     });
   }
   const rawProbe = input.retentionProbe;

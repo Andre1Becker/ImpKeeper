@@ -366,6 +366,7 @@ export const fixture: ShellFixture = {
       pendingApproval: null,
       changedFiles: [],
       dependencies: [],
+      agents: [],
     },
     {
       id: 'coding',
@@ -420,6 +421,7 @@ export const fixture: ShellFixture = {
         { path: 'test/cache.js', additions: 1, deletions: 1 },
       ],
       dependencies: [],
+      agents: [],
     },
     {
       id: 'goal',
@@ -483,6 +485,10 @@ export const fixture: ShellFixture = {
       changedFiles: [],
       dependencies: [
         { fromTaskId: 'task-goal-build', toTaskId: 'task-goal-verify', satisfied: false },
+      ],
+      agents: [
+        { id: 'agent-builder', name: 'Builder', taskIds: ['task-goal-build'] },
+        { id: 'agent-verifier', name: 'Verifier', taskIds: ['task-goal-verify'] },
       ],
     },
     {
@@ -702,6 +708,7 @@ export const fixture: ShellFixture = {
       pendingApproval: null,
       changedFiles: [],
       dependencies: [],
+      agents: [],
     },
   ],
 };
