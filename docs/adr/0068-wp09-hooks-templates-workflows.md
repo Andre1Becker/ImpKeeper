@@ -1,6 +1,6 @@
 # ADR 0068 — WP09 hooks, agent templates and declarative workflows
 
-- Status: recorded 2026-12-19; local fixture evidence recorded in the [WP09 brief](../packages/WP09-extension-manager.md); remote CI and owner review pending
+- Status: recorded 2026-12-19; local fixture evidence recorded in the [WP09 brief](../packages/WP09-extension-manager.md); remote CI run [50498888974](https://github.com/Andre1Becker/SynapBench/actions/runs/50498888974) passed on `cbf41cc`; accepted 2026-12-19 under the standing owner approval
 - Decision scope: WP09 scope item 4, extension contract 4, orchestrator contract 33, SQLite schema 29 via migration `0029_extension_hooks_workflows.sql`; no new core event type, no new third-party dependency
 - Related: [extension contracts](../contracts/extension-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [WP09 brief](../packages/WP09-extension-manager.md), [ADR 0007](0007-extension-lifecycle.md), [ADR 0011](0011-runtime-dependency-budget.md), [ADR 0065](0065-wp09-extension-registry.md), [ADR 0066](0066-wp09-lockfile-rollback.md), [ADR 0067](0067-wp09-executable-workers-mcp.md), [Round 8 decisions](../round-8-decisions.md)
 
