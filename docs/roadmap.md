@@ -61,7 +61,7 @@ The remote second-device recovery scenario in the [work plan](work-plan.md#mvp-a
 ## Open work (ordered)
 
 1. **WP09 closure:** all five scope items are delivered and accepted (the fifth slice is recorded in the [WP09 brief](packages/WP09-extension-manager.md)); closure review and carried-forward items (live evidence, Hermes migration Q135, WP15 review) remain.
-2. **WP05 handover slice (proposed):** [WP06/WP07 handover integration](packages/WP05-orchestrator.md#next-slice--wp06wp07-handover-integration) — failover adoption of the canonical-context handover and cross-package handover evidence; awaits scope and budget review under the standing owner approval; prerequisite for WP05 closure and Gate C.
+2. **WP05 handover slice:** [WP06/WP07 handover integration](packages/WP05-orchestrator.md#current-slice--wp06wp07-handover-integration) — failover adoption of the canonical-context handover and cross-package handover evidence; owner-approved 2026-12-19 under the standing owner approval, implementation in progress; prerequisite for WP05 closure and Gate C.
 3. **WP12/WP13 integration:** live binding, product API, Graph/Agents/Goals views, manual accessibility/OS-keyboard/native-zoom checks, packaged installers.
 4. **WP10, WP11, WP14:** telemetry/analytics across WP03–09, adaptive router after WP03/06/07/10, self-optimization after WP08–11.
 5. **Live evidence (Gate B/MVP):** owner supplies authorized OpenAI/Anthropic accounts and cost ceilings; run live provider smoke tests and the MVP demonstration.
