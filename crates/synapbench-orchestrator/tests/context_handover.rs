@@ -238,7 +238,7 @@ fn context_handover_schema_fails_closed_on_legacy_and_partial_schemas() {
     );
 
     let applied = legacy.database_mut().migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 8);
+    assert_eq!(applied.len(), 9);
     assert_eq!(applied[0].name, "0018_context_engine");
     assert_eq!(applied[1].name, "0019_context_profiles");
     assert_eq!(applied[2].name, "0020_context_inspector_cache");
@@ -247,7 +247,8 @@ fn context_handover_schema_fails_closed_on_legacy_and_partial_schemas() {
     assert_eq!(applied[5].name, "0023_knowledge_memory_lifecycle");
     assert_eq!(applied[6].name, "0024_knowledge_retention_boundary");
     assert_eq!(applied[7].name, "0025_knowledge_telemetry");
-    assert_eq!(legacy.database().schema_version().unwrap(), 25);
+    assert_eq!(applied[8].name, "0026_extensions");
+    assert_eq!(legacy.database().schema_version().unwrap(), 26);
     assert_eq!(
         legacy
             .database()

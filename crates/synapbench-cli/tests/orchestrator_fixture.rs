@@ -2130,3 +2130,108 @@ fn knowledge_telemetry_fixture_proves_boundary_telemetry_and_gates() {
         assert_eq!(out[key], true, "{key}");
     }
 }
+
+#[test]
+fn extension_registry_fixture_proves_install_scope_and_isolation_gates() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "extension-registry"])
+        .output()
+        .expect("run extension-registry fixture");
+    let canary = b"ALPHA-EXT-CANARY-0001";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["extension_contract_version"],
+        synapbench_core::EXTENSION_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(out["installed_count"], 3);
+    assert_eq!(out["type_count"], 15);
+    assert_eq!(out["activatable_type_count"], 1);
+    assert_eq!(out["exposure_token_basis"], "estimate_bytes_div_4");
+    assert!(out["exposure_estimated_tokens"].as_u64().unwrap() > 0);
+    assert_eq!(out["removed_alpha_installs"], 2);
+    assert!(out["removed_alpha_audit_rows"].as_u64().unwrap() >= 10);
+    for key in [
+        "install_ok",
+        "integrity_ok",
+        "review_activation_ok",
+        "lazy_before_ok",
+        "lazy_after_ok",
+        "sentinel_untouched",
+        "scope_ok",
+        "revocation_ok",
+        "global_ok",
+        "isolation_ok",
+        "deletion_ok",
+        "core_unchanged_ok",
+        "canary_absent",
+    ] {
+        assert_eq!(out[key], true, "{key}");
+    }
+}
+
+#[test]
+fn extension_fixtures_on_disk_match_embedded_snapshots_and_stay_synthetic() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/extensions");
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .expect("fixtures/extensions")
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "skill_alpha.json",
+            "skill_beta.json",
+            "skill_global.json",
+            "tool_alpha_linter.json"
+        ]
+    );
+    for (name, embedded) in [
+        (
+            "skill_alpha.json",
+            include_str!("../../../fixtures/extensions/skill_alpha.json"),
+        ),
+        (
+            "skill_beta.json",
+            include_str!("../../../fixtures/extensions/skill_beta.json"),
+        ),
+        (
+            "skill_global.json",
+            include_str!("../../../fixtures/extensions/skill_global.json"),
+        ),
+        (
+            "tool_alpha_linter.json",
+            include_str!("../../../fixtures/extensions/tool_alpha_linter.json"),
+        ),
+    ] {
+        let on_disk = std::fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!(
+            on_disk, embedded,
+            "fixture {name} drifted from the embedded snapshot"
+        );
+    }
+    for name in names {
+        let text = std::fs::read_to_string(dir.join(&name)).unwrap();
+        let lowered = text.to_ascii_lowercase();
+        for forbidden in ["token=", "api_key=", "password=", "secret="] {
+            assert!(!lowered.contains(forbidden), "{name} contains {forbidden}");
+        }
+        let snapshot = synapbench_orchestrator::parse_package_snapshot(&text)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        synapbench_orchestrator::validate_package(&snapshot)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+}

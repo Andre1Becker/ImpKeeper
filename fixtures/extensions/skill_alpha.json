@@ -1,0 +1,77 @@
+{
+  "manifest": {
+    "schema_version": 1,
+    "id": "alpha-review",
+    "type": "skill",
+    "version": "1.0.0",
+    "name": "Alpha review",
+    "description": "Review rust changes with the alpha checklist",
+    "license": "Apache-2.0",
+    "origin": "local_directory",
+    "compatibility": {
+      "min_extension_contract": 1,
+      "platforms": [
+        "any"
+      ]
+    },
+    "dependencies": [],
+    "entry_points": [
+      {
+        "kind": "instructions",
+        "path": "SKILL.md"
+      },
+      {
+        "kind": "script",
+        "path": "scripts/run.sh"
+      }
+    ],
+    "tools": [
+      "diff-reader"
+    ],
+    "permissions": [
+      {
+        "kind": "file_read",
+        "target": "src/**"
+      }
+    ],
+    "credentials": [],
+    "resource_limits": {
+      "max_context_tokens": 2000,
+      "max_runtime_seconds": 0,
+      "max_memory_mb": 0
+    },
+    "config_keys": [],
+    "persistence": "none",
+    "activation": {
+      "languages": [
+        "rust"
+      ],
+      "phases": [
+        "review"
+      ],
+      "roles": []
+    }
+  },
+  "files": [
+    {
+      "path": "scripts/run.sh",
+      "size": 51,
+      "sha256": "2658964c2471e2269e7a69380ea7c92f6e439474a3b16e4709d837c6fcef5458",
+      "kind": "script"
+    },
+    {
+      "path": "references/checklist.md",
+      "size": 26,
+      "sha256": "c80114edd3bfe793678b57bbe8097e6b48e1ceb096c2be876cf67b7632d6aacd",
+      "kind": "reference"
+    },
+    {
+      "path": "SKILL.md",
+      "size": 251,
+      "sha256": "51ad240537c60b10d105657878c23ec746eb6eb0aa60eddd26a65854f68e4612",
+      "kind": "instructions"
+    }
+  ],
+  "skill_md": "---\nname: alpha-review\ndescription: Review rust changes with the alpha checklist\nversion: 1.0.0\ntags:\n- review\n---\n# Alpha review\n\nMarker ALPHA-EXT-CANARY-0001 appears only in this synthetic project skill.\nRead the diff and list findings by severity.\n",
+  "integrity_digest": "4d2fc14e7866983873871231b01d6124d6db2721d0805875b4ee328078e5d224"
+}

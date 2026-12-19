@@ -1219,6 +1219,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "synapbench-extensions"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
 name = "synapbench-fixture"
 version = "0.1.0"
 dependencies = [
@@ -1249,6 +1260,7 @@ dependencies = [
  "serde_json",
  "synapbench-context",
  "synapbench-core",
+ "synapbench-extensions",
  "synapbench-knowledge",
  "synapbench-providers",
  "synapbench-security",
@@ -1320,6 +1332,7 @@ dependencies = [
  "sha2",
  "synapbench-context",
  "synapbench-core",
+ "synapbench-extensions",
  "synapbench-knowledge",
  "tempfile",
  "thiserror",

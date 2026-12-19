@@ -1,0 +1,63 @@
+{
+  "manifest": {
+    "schema_version": 1,
+    "id": "alpha-linter",
+    "type": "tool",
+    "version": "0.3.0",
+    "name": "Alpha linter",
+    "description": "Executable lint tool recorded installed-disabled only",
+    "license": "Apache-2.0",
+    "origin": "archive",
+    "compatibility": {
+      "min_extension_contract": 1,
+      "platforms": [
+        "any"
+      ]
+    },
+    "dependencies": [],
+    "entry_points": [
+      {
+        "kind": "executable",
+        "path": "bin/lint"
+      }
+    ],
+    "tools": [
+      "lint"
+    ],
+    "permissions": [
+      {
+        "kind": "process",
+        "target": "lint"
+      },
+      {
+        "kind": "file_read",
+        "target": "src/**"
+      }
+    ],
+    "credentials": [],
+    "resource_limits": {
+      "max_context_tokens": 2000,
+      "max_runtime_seconds": 0,
+      "max_memory_mb": 0
+    },
+    "config_keys": [],
+    "persistence": "none",
+    "activation": {
+      "languages": [
+        "rust"
+      ],
+      "phases": [],
+      "roles": []
+    }
+  },
+  "files": [
+    {
+      "path": "bin/lint",
+      "size": 34,
+      "sha256": "a0423647d01e8d9ab3e5fc5d8344c21a9983dda102e70594a3ccbae86ca78475",
+      "kind": "other"
+    }
+  ],
+  "skill_md": "",
+  "integrity_digest": "b73447af14d7ff7a64c33436e46c3cc3176ac5aaa3d14d466bc06e745d65bca2"
+}

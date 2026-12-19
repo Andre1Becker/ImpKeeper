@@ -1,0 +1,54 @@
+{
+  "manifest": {
+    "schema_version": 1,
+    "id": "beta-planner",
+    "type": "skill",
+    "version": "2.1.0",
+    "name": "Beta planner",
+    "description": "Plan work items for beta projects",
+    "license": "Apache-2.0",
+    "origin": "local_directory",
+    "compatibility": {
+      "min_extension_contract": 1,
+      "platforms": [
+        "any"
+      ]
+    },
+    "dependencies": [],
+    "entry_points": [
+      {
+        "kind": "instructions",
+        "path": "SKILL.md"
+      }
+    ],
+    "tools": [],
+    "permissions": [],
+    "credentials": [],
+    "resource_limits": {
+      "max_context_tokens": 2000,
+      "max_runtime_seconds": 0,
+      "max_memory_mb": 0
+    },
+    "config_keys": [],
+    "persistence": "none",
+    "activation": {
+      "languages": [],
+      "phases": [
+        "plan"
+      ],
+      "roles": [
+        "planner"
+      ]
+    }
+  },
+  "files": [
+    {
+      "path": "SKILL.md",
+      "size": 125,
+      "sha256": "693612cdd4e8ba3374d0d4dce8105c25dc86b0b15267cbe26beadee00798e328",
+      "kind": "instructions"
+    }
+  ],
+  "skill_md": "---\nname: beta-planner\ndescription: Plan work items for beta projects\n---\n# Beta planner\n\nBREAK the task into ordered steps.\n",
+  "integrity_digest": "9f720ec147e60e4af21c96465bb5dab278156635309c67277ed8c98490d7f293"
+}

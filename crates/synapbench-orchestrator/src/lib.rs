@@ -28,6 +28,7 @@ pub mod context;
 pub mod delegation;
 pub mod emergency_stop;
 pub mod eta;
+pub mod extensions;
 pub mod failover;
 pub mod handover;
 pub mod health;
@@ -60,6 +61,14 @@ pub use synapbench_core::quota::{
 pub use synapbench_core::{
     CONTEXT_ENGINE_CONTRACT_VERSION, ETA_CONTRACT_VERSION, KNOWLEDGE_CONTRACT_VERSION,
     QUOTA_FAILOVER_CONTRACT_VERSION, SESSION_HANDOVER_CONTRACT_VERSION,
+};
+pub use synapbench_extensions::{
+    ActivationState, Availability, CatalogCandidate, CatalogEntry, CatalogFilter, CatalogMetadata,
+    EXTENSION_TYPE_ORDER, ExposureItem, ExposureProjection, ExtensionError, ExtensionType,
+    FileEntry, FileKind, InstallScope, InstallState, Manifest, OriginKind, PackageSnapshot,
+    PermissionKind, PermissionRequest, ScopeContext, ScopeKind, ScopeRef, ScopeRule, SemVer,
+    TOKEN_ESTIMATE_BASIS, ValidatedPackage, compute_integrity_digest, compute_permission_digest,
+    content_sha256, parse_manifest, parse_package_snapshot, validate_package,
 };
 pub use synapbench_knowledge::{
     AggregateCounts, ExportDecision, FixtureSemanticScorer, IndexBuild, IndexEntry, IndexEntryKind,
@@ -120,6 +129,13 @@ pub use synapbench_storage::{
     InspectorSectionDraft, InspectorUsage, ResolvedContextProfile, RetrievedArtifact,
     RotationDraft, SEMANTIC_KIND_PREFIX, context_stable_prefix_sha256, parse_rotation_reason,
     rotation_reason_allowed,
+};
+pub use synapbench_storage::{
+    EXTENSION_SCHEMA_REASON, ExtensionActivationRecord, ExtensionActivationRequest,
+    ExtensionAuditRecord, ExtensionDeletionOutcome, ExtensionInstallOutcome,
+    ExtensionInstallRecord, ExtensionInstallRequest, ExtensionInstructions, ExtensionKey,
+    ExtensionProjectDeletion, ExtensionReviewRecord, ExtensionReviewRequest, ExtensionScopeChange,
+    InstallTarget, MAX_EXTENSION_LIST,
 };
 
 pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;
@@ -187,6 +203,7 @@ impl OrchestratorError {
             Self::Storage(StorageError::RoutePolicy(reason)) => reason,
             Self::Storage(StorageError::Context(reason)) => reason,
             Self::Storage(StorageError::Knowledge(reason)) => reason,
+            Self::Storage(StorageError::Extension(reason)) => reason,
             Self::Storage(StorageError::Eta(reason)) => reason,
             Self::Storage(StorageError::TriggerVersionConflict { .. }) => "version_conflict",
             Self::Storage(StorageError::Redaction(_)) => "redaction_failed",

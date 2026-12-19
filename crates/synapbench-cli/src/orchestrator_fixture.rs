@@ -139,6 +139,7 @@ pub enum Scenario {
     KnowledgeLifecycle,
     KnowledgeRetention,
     KnowledgeTelemetry,
+    ExtensionRegistry,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -330,6 +331,7 @@ pub fn run(
         Scenario::KnowledgeLifecycle => knowledge_lifecycle(),
         Scenario::KnowledgeRetention => knowledge_retention(),
         Scenario::KnowledgeTelemetry => knowledge_telemetry(),
+        Scenario::ExtensionRegistry => extension_registry(),
     }
 }
 
@@ -13364,6 +13366,534 @@ fn knowledge_telemetry() -> Result<Value, Box<dyn std::error::Error>> {
         ("cross_project_ok", cross_project_ok),
         ("fuzz_ok", fuzz_ok),
         ("read_only_ok", read_only_ok),
+        ("canary_absent", canary_absent),
+    ] {
+        out.insert(key.into(), json!(value));
+    }
+    Ok(Value::Object(out))
+}
+
+fn extension_registry() -> Result<Value, Box<dyn std::error::Error>> {
+    use synapbench_orchestrator::{
+        ActivationState, Availability, CatalogFilter, ExtensionActivationRequest,
+        ExtensionInstallRequest, ExtensionKey, ExtensionProjectDeletion, ExtensionReviewRequest,
+        ExtensionScopeChange, FileKind, InstallScope, InstallState, InstallTarget, PackageSnapshot,
+        ScopeContext, ScopeKind, ScopeRef, parse_package_snapshot,
+    };
+
+    const ALPHA: &str = "project-alpha";
+    const BETA: &str = "project-beta";
+    const CANARY: &str = "ALPHA-EXT-CANARY-0001";
+    const SENTINEL_PATH: &str = "/tmp/ALPHA-EXT-SENTINEL-DO-NOT-RUN";
+    const SKILL_ALPHA: &str = include_str!("../../../fixtures/extensions/skill_alpha.json");
+    const SKILL_BETA: &str = include_str!("../../../fixtures/extensions/skill_beta.json");
+    const SKILL_GLOBAL: &str = include_str!("../../../fixtures/extensions/skill_global.json");
+    const TOOL_ALPHA: &str = include_str!("../../../fixtures/extensions/tool_alpha_linter.json");
+
+    fn foreign_counts(path: &Path) -> Result<Vec<(String, i64)>, Box<dyn std::error::Error>> {
+        let conn = rusqlite::Connection::open(path)?;
+        let mut stmt = conn.prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table'
+             AND name NOT LIKE 'extension_%' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )?;
+        let names = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut counts = Vec::new();
+        for name in names {
+            let count: i64 =
+                conn.query_row(&format!("SELECT COUNT(*) FROM \"{name}\""), [], |row| {
+                    row.get(0)
+                })?;
+            counts.push((name, count));
+        }
+        Ok(counts)
+    }
+
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("extension-registry.sqlite");
+    let clock = FixedClock::new(NOW);
+    let empty = Redactor::empty();
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let alpha = parse_package_snapshot(SKILL_ALPHA)?;
+    let beta = parse_package_snapshot(SKILL_BETA)?;
+    let global = parse_package_snapshot(SKILL_GLOBAL)?;
+    let tool = parse_package_snapshot(TOOL_ALPHA)?;
+    let alpha_key = ExtensionKey {
+        scope: InstallScope::Project,
+        extension_id: "alpha-review",
+        version: "1.0.0",
+    };
+    let global_key = ExtensionKey {
+        scope: InstallScope::Global,
+        extension_id: "global-style",
+        version: "1.0.0",
+    };
+    let tool_key = ExtensionKey {
+        scope: InstallScope::Project,
+        extension_id: "alpha-linter",
+        version: "0.3.0",
+    };
+    let alpha_ctx = ScopeContext::project(ALPHA);
+    let beta_ctx = ScopeContext::project(BETA);
+    let no_filter = CatalogFilter::default();
+
+    // Empty tables: exposure is empty and a task flow still works.
+    let empty_exposure_ok = orch
+        .extension_exposure(&alpha_ctx, &no_filter)?
+        .items
+        .is_empty()
+        && orch
+            .list_extension_catalog(&alpha_ctx, &no_filter)?
+            .is_empty();
+    orch.database_mut()
+        .create_task(ALPHA, "extension-task", &clock, &empty)?;
+    let task_before = orch.database().get_task(ALPHA, "extension-task")?;
+    let foreign_before = foreign_counts(&db_path)?;
+
+    // Install: everything records installed_disabled and grants nothing.
+    let install = |orch: &mut Orchestrator,
+                   target: InstallTarget<'_>,
+                   snapshot: &PackageSnapshot|
+     -> Result<bool, Box<dyn std::error::Error>> {
+        let outcome = orch.install_extension_package(
+            &ExtensionInstallRequest {
+                target,
+                snapshot,
+                actor: "owner",
+            },
+            &clock,
+            &empty,
+        )?;
+        Ok(outcome.record.state == InstallState::InstalledDisabled && !outcome.already_installed)
+    };
+    let installs_ok = install(&mut orch, InstallTarget::Project(ALPHA), &alpha)?
+        && install(&mut orch, InstallTarget::Project(BETA), &beta)?
+        && install(&mut orch, InstallTarget::Global, &global)?
+        && install(&mut orch, InstallTarget::Project(ALPHA), &tool)?;
+    let reinstall = orch.install_extension_package(
+        &ExtensionInstallRequest {
+            target: InstallTarget::Project(ALPHA),
+            snapshot: &alpha,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let alpha_install = orch.get_extension_install(ALPHA, &alpha_key)?;
+    let alpha_visible_installs = orch.list_extension_installs(ALPHA, 16)?.len();
+    let install_ok = installs_ok
+        && reinstall.already_installed
+        && alpha_install.integrity_digest == alpha.integrity_digest
+        && alpha_install.file_count == 3
+        && alpha_visible_installs == 3
+        && orch.list_extension_activations(ALPHA, 16)?.is_empty();
+
+    // Integrity, tamper and validation refusals leave no partial write.
+    let installs_before = orch.list_extension_installs(ALPHA, 64)?.len();
+    let mut tampered = alpha.clone();
+    tampered.skill_md = tampered.skill_md.replace("severity", "colour");
+    let mut renamed_path = alpha.clone();
+    renamed_path.files[0].path = "../escape.sh".to_string();
+    let mut oversize = alpha.clone();
+    oversize.skill_md.push_str(&"x".repeat(70 * 1024));
+    let broken_frontmatter = PackageSnapshot::assemble(
+        alpha.manifest.clone(),
+        "---\nname: alpha-review\nrun: rm\n---\nbody\n",
+        &[("scripts/run.sh", FileKind::Script, b"x")],
+    );
+    let conflicting = PackageSnapshot::assemble(
+        alpha.manifest.clone(),
+        &format!("{}extra\n", alpha.skill_md),
+        &[
+            ("scripts/run.sh", FileKind::Script, b"x"),
+            ("references/checklist.md", FileKind::Reference, b"y"),
+        ],
+    );
+    let refused = |orch: &mut Orchestrator, snapshot: &PackageSnapshot| {
+        error_label(orch.install_extension_package(
+            &ExtensionInstallRequest {
+                target: InstallTarget::Project(ALPHA),
+                snapshot,
+                actor: "owner",
+            },
+            &clock,
+            &empty,
+        ))
+    };
+    let mut unknown_key: Value = serde_json::from_str(SKILL_ALPHA)?;
+    unknown_key["manifest"]["surprise"] = json!(true);
+    let mut unknown_permission: Value = serde_json::from_str(SKILL_ALPHA)?;
+    unknown_permission["manifest"]["permissions"][0]["kind"] = json!("root_access");
+    let integrity_ok = refused(&mut orch, &tampered) == "extension_integrity_mismatch"
+        && refused(&mut orch, &renamed_path) == "extension_path"
+        && refused(&mut orch, &oversize) == "extension_body_size"
+        && refused(&mut orch, &broken_frontmatter) == "extension_frontmatter_key"
+        && refused(&mut orch, &conflicting) == "extension_integrity_conflict"
+        && parse_package_snapshot(&unknown_key.to_string())
+            .map_err(|error| error.label())
+            .err()
+            == Some("extension_manifest_unknown_key")
+        && parse_package_snapshot(&unknown_permission.to_string())
+            .map_err(|error| error.label())
+            .err()
+            == Some("extension_permission_kind")
+        && orch.list_extension_installs(ALPHA, 64)?.len() == installs_before;
+
+    // Review and activation gates.
+    let digest = alpha_install.permission_digest.clone();
+    let unreviewed = error_label(orch.activate_extension(
+        &ExtensionActivationRequest {
+            project_id: ALPHA,
+            key: alpha_key,
+            scope: ScopeRef::project(ALPHA),
+            approval_ref: Some("approval-activate-1"),
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    ));
+    let mismatch = error_label(orch.review_extension_permissions(
+        &ExtensionReviewRequest {
+            project_id: ALPHA,
+            key: alpha_key,
+            permission_digest: &"0".repeat(64),
+            approval_ref: "approval-review-1",
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    ));
+    orch.review_extension_permissions(
+        &ExtensionReviewRequest {
+            project_id: ALPHA,
+            key: alpha_key,
+            permission_digest: &digest,
+            approval_ref: "approval-review-1",
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let unauthorized = error_label(orch.activate_extension(
+        &ExtensionActivationRequest {
+            project_id: ALPHA,
+            key: alpha_key,
+            scope: ScopeRef::project(ALPHA),
+            approval_ref: None,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    ));
+    let tool_digest = orch
+        .get_extension_install(ALPHA, &tool_key)?
+        .permission_digest;
+    orch.review_extension_permissions(
+        &ExtensionReviewRequest {
+            project_id: ALPHA,
+            key: tool_key,
+            permission_digest: &tool_digest,
+            approval_ref: "approval-review-2",
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let executable = error_label(orch.activate_extension(
+        &ExtensionActivationRequest {
+            project_id: ALPHA,
+            key: tool_key,
+            scope: ScopeRef::project(ALPHA),
+            approval_ref: Some("approval-activate-2"),
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    ));
+    let review_activation_ok = unreviewed == "extension_permission_unreviewed"
+        && mismatch == "extension_review_mismatch"
+        && unauthorized == "extension_activation_unauthorized"
+        && executable == "extension_executable_unsupported";
+
+    // Lazy catalog and loader before activation: metadata only, no body.
+    let catalog = orch.list_extension_catalog(&alpha_ctx, &no_filter)?;
+    let catalog_text = format!("{catalog:?}");
+    let not_active_before = error_label(orch.load_extension_instructions(
+        &alpha_ctx,
+        &alpha_key,
+        "agent-runner",
+        &clock,
+        &empty,
+    ));
+    let lazy_before_ok = catalog.len() == 3
+        && !catalog_text.contains(CANARY)
+        && catalog
+            .iter()
+            .all(|entry| entry.availability == Availability::Inactive)
+        && not_active_before == "extension_not_active"
+        && orch
+            .extension_exposure(&alpha_ctx, &no_filter)?
+            .items
+            .is_empty();
+
+    // Activation, scoped exposure and load.
+    orch.activate_extension(
+        &ExtensionActivationRequest {
+            project_id: ALPHA,
+            key: alpha_key,
+            scope: ScopeRef::new(ScopeKind::Agent, "agent-1"),
+            approval_ref: Some("approval-activate-1"),
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let agent_ctx = ScopeContext::project(ALPHA).with_agent("agent-1");
+    let agent_scope_ok = orch.extension_exposure(&agent_ctx, &no_filter)?.items.len() == 1
+        && orch
+            .extension_exposure(&alpha_ctx, &no_filter)?
+            .items
+            .is_empty();
+    orch.activate_extension(
+        &ExtensionActivationRequest {
+            project_id: ALPHA,
+            key: alpha_key,
+            scope: ScopeRef::project(ALPHA),
+            approval_ref: Some("approval-activate-1"),
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let exposure = orch.extension_exposure(&alpha_ctx, &no_filter)?;
+    let loaded =
+        orch.load_extension_instructions(&alpha_ctx, &alpha_key, "agent-runner", &clock, &empty)?;
+    let lazy_after_ok = exposure.items.len() == 1
+        && exposure.items[0].tool_names == ["diff-reader"]
+        && exposure.total_estimated_tokens > 0
+        && loaded.instructions.contains(CANARY)
+        && !loaded.instructions.contains("description:");
+    let sentinel_untouched = !Path::new(SENTINEL_PATH).exists();
+
+    // Narrower scopes cannot weaken a broader restriction.
+    orch.revoke_extension(
+        &ExtensionScopeChange {
+            project_id: ALPHA,
+            key: alpha_key,
+            scope: ScopeRef::project(ALPHA),
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let restricted = error_label(orch.activate_extension(
+        &ExtensionActivationRequest {
+            project_id: ALPHA,
+            key: alpha_key,
+            scope: ScopeRef::new(ScopeKind::Task, "task-1"),
+            approval_ref: Some("approval-activate-1"),
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    ));
+    let revoked_ctx = ScopeContext::project(ALPHA).with_agent("agent-1");
+    let scope_ok = agent_scope_ok
+        && restricted == "extension_scope_restricted"
+        && orch
+            .extension_exposure(&revoked_ctx, &no_filter)?
+            .items
+            .is_empty();
+    let revocation_ok = error_label(orch.load_extension_instructions(
+        &revoked_ctx,
+        &alpha_key,
+        "agent-runner",
+        &clock,
+        &empty,
+    )) == "extension_not_active"
+        && orch
+            .list_extension_catalog(&alpha_ctx, &no_filter)?
+            .iter()
+            .any(|entry| {
+                entry.metadata.extension_id == "alpha-review"
+                    && entry.availability == Availability::Denied
+            })
+        && orch
+            .list_extension_activations(ALPHA, 16)?
+            .iter()
+            .any(|row| row.state == ActivationState::Revoked);
+
+    // Global install: never active until a project activates it.
+    let global_idle = orch
+        .extension_exposure(&beta_ctx, &no_filter)?
+        .items
+        .is_empty()
+        && error_label(orch.load_extension_instructions(
+            &beta_ctx,
+            &global_key,
+            "agent-runner",
+            &clock,
+            &empty,
+        )) == "extension_not_active";
+    let global_digest = orch
+        .get_extension_install(BETA, &global_key)?
+        .permission_digest;
+    orch.review_extension_permissions(
+        &ExtensionReviewRequest {
+            project_id: BETA,
+            key: global_key,
+            permission_digest: &global_digest,
+            approval_ref: "approval-review-3",
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    orch.activate_extension(
+        &ExtensionActivationRequest {
+            project_id: BETA,
+            key: global_key,
+            scope: ScopeRef::project(BETA),
+            approval_ref: Some("approval-activate-3"),
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let global_ok = global_idle
+        && orch.extension_exposure(&beta_ctx, &no_filter)?.items.len() == 1
+        && orch
+            .extension_exposure(&alpha_ctx, &no_filter)?
+            .items
+            .is_empty();
+
+    // Isolation: beta never sees alpha's skill, canary or audit rows.
+    let beta_views = format!(
+        "{:?}{:?}{:?}{:?}{:?}",
+        orch.list_extension_catalog(&beta_ctx, &no_filter)?,
+        orch.extension_exposure(&beta_ctx, &no_filter)?,
+        orch.list_extension_installs(BETA, 64)?,
+        orch.list_extension_activations(BETA, 64)?,
+        orch.list_extension_audit(BETA, 0, 64)?,
+    );
+    let beta_probe = error_label(orch.get_extension_install(BETA, &alpha_key))
+        == "extension_not_found"
+        && error_label(orch.load_extension_instructions(
+            &beta_ctx,
+            &alpha_key,
+            "agent-runner",
+            &clock,
+            &empty,
+        )) == "extension_not_found";
+    let isolation_ok = beta_probe
+        && !beta_views.contains(CANARY)
+        && !beta_views.contains("alpha-review")
+        && beta_views.contains("beta-planner");
+
+    // Project deletion removes only alpha's rows.
+    let beta_installs_before = orch.list_extension_installs(BETA, 64)?.len();
+    let deletion_refused = error_label(orch.delete_project_extensions(
+        &ExtensionProjectDeletion {
+            project_id: ALPHA,
+            actor: "owner",
+            approval_ref: None,
+        },
+        &empty,
+    )) == "extension_delete_authorization_required";
+    let deleted = orch.delete_project_extensions(
+        &ExtensionProjectDeletion {
+            project_id: ALPHA,
+            actor: "owner",
+            approval_ref: Some("approval-delete-1"),
+        },
+        &empty,
+    )?;
+    let deletion_ok = deletion_refused
+        && deleted.removed_installs == 2
+        && orch.list_extension_audit(ALPHA, 0, 64)?.is_empty()
+        && orch.list_extension_installs(BETA, 64)?.len() == beta_installs_before
+        && orch
+            .list_extension_installs(ALPHA, 64)?
+            .iter()
+            .all(|record| record.install_scope == InstallScope::Global)
+        && orch.extension_exposure(&beta_ctx, &no_filter)?.items.len() == 1;
+
+    // Core state: no task or foreign table changed.
+    let task_after = orch.database().get_task(ALPHA, "extension-task")?;
+    let core_unchanged_ok = empty_exposure_ok
+        && task_before == task_after
+        && foreign_before == foreign_counts(&db_path)?;
+
+    // A database holding only beta's data never contains alpha's canary.
+    let beta_path = dir.path().join("only-beta.sqlite");
+    let mut only_beta = new_orchestrator(&beta_path, &clock)?;
+    only_beta.install_extension_package(
+        &ExtensionInstallRequest {
+            target: InstallTarget::Project(BETA),
+            snapshot: &beta,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let canary_absent = !db_bytes_contain(&beta_path, CANARY);
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert(
+        "extension_contract_version".into(),
+        json!(synapbench_core::EXTENSION_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    out.insert("installed_count".into(), json!(alpha_visible_installs));
+    out.insert(
+        "type_count".into(),
+        json!(synapbench_orchestrator::EXTENSION_TYPE_ORDER.len()),
+    );
+    let activatable_type_count = synapbench_orchestrator::EXTENSION_TYPE_ORDER
+        .iter()
+        .filter(|kind| kind.is_activatable())
+        .count();
+    out.insert(
+        "activatable_type_count".into(),
+        json!(activatable_type_count),
+    );
+    out.insert(
+        "exposure_estimated_tokens".into(),
+        json!(exposure.total_estimated_tokens),
+    );
+    out.insert(
+        "exposure_token_basis".into(),
+        json!(synapbench_orchestrator::TOKEN_ESTIMATE_BASIS),
+    );
+    out.insert(
+        "removed_alpha_installs".into(),
+        json!(deleted.removed_installs),
+    );
+    out.insert(
+        "removed_alpha_audit_rows".into(),
+        json!(deleted.removed_audit),
+    );
+    for (key, value) in [
+        ("install_ok", install_ok),
+        ("integrity_ok", integrity_ok),
+        ("review_activation_ok", review_activation_ok),
+        ("lazy_before_ok", lazy_before_ok),
+        ("lazy_after_ok", lazy_after_ok),
+        ("sentinel_untouched", sentinel_untouched),
+        ("scope_ok", scope_ok),
+        ("revocation_ok", revocation_ok),
+        ("global_ok", global_ok),
+        ("isolation_ok", isolation_ok),
+        ("deletion_ok", deletion_ok),
+        ("core_unchanged_ok", core_unchanged_ok),
         ("canary_absent", canary_absent),
     ] {
         out.insert(key.into(), json!(value));

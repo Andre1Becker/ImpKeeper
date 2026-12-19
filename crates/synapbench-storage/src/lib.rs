@@ -12,6 +12,7 @@ pub mod emergency_stop;
 pub mod error;
 pub mod eta;
 mod evidence;
+pub mod extensions;
 pub mod failover;
 pub mod handover;
 pub mod health;
@@ -77,6 +78,14 @@ pub use eta::{
 pub use evidence::{
     CheckpointDelegationLink, CheckpointEvidenceRequest, DelegationReceipt, LinkedCheckpoint,
     MAX_CHECKPOINT_DELEGATION_LINKS,
+};
+pub use extensions::{
+    EXTENSION_SCHEMA_REASON, EXTENSION_TABLES, ExtensionActivationRecord,
+    ExtensionActivationRequest, ExtensionAuditRecord, ExtensionDeletionOutcome,
+    ExtensionInstallOutcome, ExtensionInstallRecord, ExtensionInstallRequest,
+    ExtensionInstructions, ExtensionKey, ExtensionProjectDeletion, ExtensionReviewRecord,
+    ExtensionReviewRequest, ExtensionScopeChange, InstallTarget, MAX_EXTENSION_ACTOR_CHARS,
+    MAX_EXTENSION_APPROVAL_REF_CHARS, MAX_EXTENSION_LIST, MAX_EXTENSION_PROJECT_CHARS,
 };
 pub use failover::{
     FailoverActionDraft, FailoverApplication, FailoverAppliedAction, FailoverApplyDraft,

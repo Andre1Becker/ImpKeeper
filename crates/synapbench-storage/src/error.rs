@@ -109,6 +109,8 @@ pub enum StorageError {
     Context(&'static str),
     #[error("knowledge rule violation: {0}")]
     Knowledge(&'static str),
+    #[error("extension rule violation: {0}")]
+    Extension(&'static str),
     #[error("version conflict for trigger {trigger_id}: expected {expected}, found {found}")]
     TriggerVersionConflict {
         trigger_id: String,

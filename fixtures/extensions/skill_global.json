@@ -1,0 +1,50 @@
+{
+  "manifest": {
+    "schema_version": 1,
+    "id": "global-style",
+    "type": "skill",
+    "version": "1.0.0",
+    "name": "Global style",
+    "description": "Shared writing style guide",
+    "license": "Apache-2.0",
+    "origin": "manual",
+    "compatibility": {
+      "min_extension_contract": 1,
+      "platforms": [
+        "any"
+      ]
+    },
+    "dependencies": [],
+    "entry_points": [
+      {
+        "kind": "instructions",
+        "path": "SKILL.md"
+      }
+    ],
+    "tools": [],
+    "permissions": [],
+    "credentials": [],
+    "resource_limits": {
+      "max_context_tokens": 2000,
+      "max_runtime_seconds": 0,
+      "max_memory_mb": 0
+    },
+    "config_keys": [],
+    "persistence": "none",
+    "activation": {
+      "languages": [],
+      "phases": [],
+      "roles": []
+    }
+  },
+  "files": [
+    {
+      "path": "SKILL.md",
+      "size": 107,
+      "sha256": "34eb96beaac4f37d15cd834fad6b80dac7979945ce4d3fa644dc1090d81ee1c1",
+      "kind": "instructions"
+    }
+  ],
+  "skill_md": "---\nname: global-style\ndescription: Shared writing style guide\n---\n# Global style\n\nPrefer short sentences.\n",
+  "integrity_digest": "b790137f8cfef4397f01494eb4817b45a6a652f4a7644e10c32e72266a916980"
+}

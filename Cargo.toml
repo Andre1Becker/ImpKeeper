@@ -4,6 +4,7 @@ members = [
     "crates/synapbench-core",
     "crates/synapbench-context",
     "crates/synapbench-knowledge",
+    "crates/synapbench-extensions",
     "crates/synapbench-storage",
     "crates/synapbench-security",
     "crates/synapbench-providers",

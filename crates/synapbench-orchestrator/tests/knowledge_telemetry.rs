@@ -1161,7 +1161,12 @@ fn schema_24_gate_partial_drift_and_upgrade_preserves_all_rows() {
         raw.execute_batch(
             "DROP TABLE knowledge_index_telemetry;
              DROP TABLE knowledge_retrieval_telemetry;
-             DELETE FROM schema_migrations WHERE version = 25;",
+             DROP TABLE extension_files;
+             DROP TABLE extension_reviews;
+             DROP TABLE extension_activations;
+             DROP TABLE extension_audit;
+             DROP TABLE extension_installs;
+             DELETE FROM schema_migrations WHERE version IN (25, 26);",
         )
         .unwrap();
     }
@@ -1185,9 +1190,10 @@ fn schema_24_gate_partial_drift_and_upgrade_preserves_all_rows() {
             .collect()
     };
     let applied = orch.database_mut().migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 1);
+    assert_eq!(applied.len(), 2);
     assert_eq!(applied[0].name, "0025_knowledge_telemetry");
-    assert_eq!(orch.database().schema_version().unwrap(), 25);
+    assert_eq!(applied[1].name, "0026_extensions");
+    assert_eq!(orch.database().schema_version().unwrap(), 26);
     assert!(orch.database().has_knowledge_schema().unwrap());
     let after: Vec<Vec<String>> = {
         let raw = Connection::open(&db_path).unwrap();
