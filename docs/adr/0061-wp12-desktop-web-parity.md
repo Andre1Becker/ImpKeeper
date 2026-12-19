@@ -1,6 +1,6 @@
 # ADR 0061 — WP12 desktop wrapper, shared WebKitGTK smoke parity and release measurements
 
-- Status: recorded 2026-12-19; local fixture/build and gate evidence recorded in the [WP12 brief](../packages/WP12-interface.md); remote CI and owner review pending
+- Status: recorded 2026-12-19; local fixture/build and gate evidence recorded in the [WP12 brief](../packages/WP12-interface.md); passing remote CI run [50453358152](https://github.com/Andre1Becker/SynapBench/actions/runs/50453358152) on `bfb0e4a`; owner accepted 2026-12-19 under the standing owner approval
 - Decision scope: WP12 shell slice sub-slice 4 (scope item 5), interface contract version 3 (`UI_CONTRACT_VERSION = 3`); no SQLite schema, backend contract or event-type change
 - Related: [interface contracts](../contracts/interface-contracts.md), [WP12 brief](../packages/WP12-interface.md), [ADR 0012](0012-ui-resource-measurement.md), [ADR 0035](0035-wp12-shell-stack-and-editor-validation.md), [ADR 0059](0059-wp12-design-system-shell.md), [ADR 0060](0060-wp12-fixture-replay-binding.md)
 
