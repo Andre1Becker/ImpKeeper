@@ -48,7 +48,7 @@ use crate::error::StorageError;
 use crate::orchestrator::table_exists;
 
 pub const EXTENSION_SCHEMA_REASON: &str = "extension_schema";
-pub const EXTENSION_TABLES: [&str; 14] = [
+pub const EXTENSION_TABLES: [&str; 21] = [
     "extension_installs",
     "extension_files",
     "extension_reviews",
@@ -63,6 +63,13 @@ pub const EXTENSION_TABLES: [&str; 14] = [
     "extension_mcp_servers",
     "extension_mcp_health_checks",
     "extension_mcp_calls",
+    "extension_hooks",
+    "extension_hook_invocations",
+    "extension_agent_templates",
+    "extension_workflow_templates",
+    "extension_workflow_runs",
+    "extension_workflow_nodes",
+    "extension_workflow_node_attempts",
 ];
 pub const MAX_EXTENSION_LIST: u32 = 256;
 pub const MAX_EXTENSION_ACTOR_CHARS: usize = 128;
@@ -249,17 +256,135 @@ const MCP_CALL_COLUMNS: [&str; 13] = [
     "called_by",
     "created_at",
 ];
+const HOOK_COLUMNS: [&str; 15] = [
+    "hook_seq",
+    "project_id",
+    "install_seq",
+    "install_scope",
+    "extension_id",
+    "version",
+    "hook_id",
+    "definition_json",
+    "definition_digest",
+    "priority",
+    "mode",
+    "events_json",
+    "registered_by",
+    "created_at",
+    "updated_at",
+];
+const HOOK_INVOCATION_COLUMNS: [&str; 14] = [
+    "invocation_seq",
+    "hook_seq",
+    "project_id",
+    "hook_id",
+    "event_kind",
+    "event_ref",
+    "idempotency_key",
+    "origin",
+    "outcome",
+    "reason",
+    "action",
+    "duration_ms",
+    "actor",
+    "created_at",
+];
+const AGENT_TEMPLATE_COLUMNS: [&str; 12] = [
+    "template_seq",
+    "project_id",
+    "install_seq",
+    "install_scope",
+    "extension_id",
+    "version",
+    "template_id",
+    "definition_json",
+    "definition_digest",
+    "registered_by",
+    "created_at",
+    "updated_at",
+];
+const WORKFLOW_TEMPLATE_COLUMNS: [&str; 11] = [
+    "workflow_seq",
+    "project_id",
+    "install_seq",
+    "install_scope",
+    "extension_id",
+    "version",
+    "definition_json",
+    "definition_digest",
+    "registered_by",
+    "created_at",
+    "updated_at",
+];
+const WORKFLOW_RUN_COLUMNS: [&str; 19] = [
+    "run_seq",
+    "project_id",
+    "install_seq",
+    "install_scope",
+    "extension_id",
+    "version",
+    "run_key",
+    "task_id",
+    "definition_digest",
+    "parameters_json",
+    "parameters_digest",
+    "plan_json",
+    "max_concurrency",
+    "budget_units_total",
+    "budget_units_used",
+    "state",
+    "created_by",
+    "created_at",
+    "updated_at",
+];
+const WORKFLOW_NODE_COLUMNS: [&str; 20] = [
+    "node_seq",
+    "run_seq",
+    "project_id",
+    "node_id",
+    "kind",
+    "tool",
+    "operation",
+    "template",
+    "depends_on_json",
+    "conditions_json",
+    "optional",
+    "retries",
+    "requires_approval",
+    "checkpoint",
+    "budget_units",
+    "state",
+    "attempts",
+    "last_reason",
+    "evidence_digest",
+    "updated_at",
+];
+const WORKFLOW_ATTEMPT_COLUMNS: [&str; 11] = [
+    "attempt_seq",
+    "node_seq",
+    "run_seq",
+    "project_id",
+    "node_id",
+    "attempt",
+    "outcome",
+    "reason",
+    "evidence_digest",
+    "actor",
+    "created_at",
+];
 const AUDIT_TRIGGER: &str = "extension_audit_no_update";
 const LOCK_TRIGGER: &str = "extension_lock_revisions_no_update";
 const WORKER_TRIGGER: &str = "extension_worker_runs_no_update";
 const MCP_HEALTH_TRIGGER: &str = "extension_mcp_health_checks_no_update";
 const MCP_CALL_TRIGGER: &str = "extension_mcp_calls_no_update";
+const HOOK_INVOCATION_TRIGGER: &str = "extension_hook_invocations_no_update";
+const WORKFLOW_ATTEMPT_TRIGGER: &str = "extension_workflow_node_attempts_no_update";
 
-fn ext_error(label: &'static str) -> StorageError {
+pub(crate) fn ext_error(label: &'static str) -> StorageError {
     StorageError::Extension(label)
 }
 
-fn pure_error(error: ExtensionError) -> StorageError {
+pub(crate) fn pure_error(error: ExtensionError) -> StorageError {
     StorageError::Extension(error.label())
 }
 
@@ -287,7 +412,7 @@ pub(crate) fn has_extension_schema(conn: &Connection) -> Result<bool, StorageErr
     } else {
         0
     };
-    if version < 28 {
+    if version < 29 {
         return if present == 0 {
             Ok(false)
         } else {
@@ -297,7 +422,7 @@ pub(crate) fn has_extension_schema(conn: &Connection) -> Result<bool, StorageErr
     if present != EXTENSION_TABLES.len() {
         return Err(ext_error(EXTENSION_SCHEMA_REASON));
     }
-    let expected: [(&str, &[&str]); 14] = [
+    let expected: [(&str, &[&str]); 21] = [
         (EXTENSION_TABLES[0], &INSTALL_COLUMNS),
         (EXTENSION_TABLES[1], &FILE_COLUMNS),
         (EXTENSION_TABLES[2], &REVIEW_COLUMNS),
@@ -312,6 +437,13 @@ pub(crate) fn has_extension_schema(conn: &Connection) -> Result<bool, StorageErr
         (EXTENSION_TABLES[11], &MCP_SERVER_COLUMNS),
         (EXTENSION_TABLES[12], &MCP_HEALTH_COLUMNS),
         (EXTENSION_TABLES[13], &MCP_CALL_COLUMNS),
+        (EXTENSION_TABLES[14], &HOOK_COLUMNS),
+        (EXTENSION_TABLES[15], &HOOK_INVOCATION_COLUMNS),
+        (EXTENSION_TABLES[16], &AGENT_TEMPLATE_COLUMNS),
+        (EXTENSION_TABLES[17], &WORKFLOW_TEMPLATE_COLUMNS),
+        (EXTENSION_TABLES[18], &WORKFLOW_RUN_COLUMNS),
+        (EXTENSION_TABLES[19], &WORKFLOW_NODE_COLUMNS),
+        (EXTENSION_TABLES[20], &WORKFLOW_ATTEMPT_COLUMNS),
     ];
     for (table, columns) in expected {
         if table_columns(conn, table)? != columns {
@@ -324,6 +456,8 @@ pub(crate) fn has_extension_schema(conn: &Connection) -> Result<bool, StorageErr
         (WORKER_TRIGGER, "extension_worker_runs"),
         (MCP_HEALTH_TRIGGER, "extension_mcp_health_checks"),
         (MCP_CALL_TRIGGER, "extension_mcp_calls"),
+        (HOOK_INVOCATION_TRIGGER, "extension_hook_invocations"),
+        (WORKFLOW_ATTEMPT_TRIGGER, "extension_workflow_node_attempts"),
     ] {
         let exists: bool = conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM sqlite_master
@@ -338,7 +472,7 @@ pub(crate) fn has_extension_schema(conn: &Connection) -> Result<bool, StorageErr
     Ok(true)
 }
 
-fn require_extension_schema(conn: &Connection) -> Result<(), StorageError> {
+pub(crate) fn require_extension_schema(conn: &Connection) -> Result<(), StorageError> {
     if !has_extension_schema(conn)? {
         return Err(ext_error(EXTENSION_SCHEMA_REASON));
     }
@@ -349,14 +483,14 @@ fn require_extension_schema(conn: &Connection) -> Result<(), StorageError> {
 // Validation helpers
 // ---------------------------------------------------------------------------
 
-fn validate_project(project_id: &str) -> Result<(), StorageError> {
+pub(crate) fn validate_project(project_id: &str) -> Result<(), StorageError> {
     if !is_host_token(project_id, MAX_EXTENSION_PROJECT_CHARS) || project_id == "global" {
         return Err(ext_error("extension_identity"));
     }
     Ok(())
 }
 
-fn validate_actor(actor: &str) -> Result<(), StorageError> {
+pub(crate) fn validate_actor(actor: &str) -> Result<(), StorageError> {
     if !is_host_token(actor, MAX_EXTENSION_ACTOR_CHARS) {
         return Err(ext_error("extension_identity"));
     }
@@ -377,7 +511,7 @@ fn validate_version_text(version: &str) -> Result<(), StorageError> {
     }
 }
 
-fn validate_key(key: &ExtensionKey<'_>) -> Result<(), StorageError> {
+pub(crate) fn validate_key(key: &ExtensionKey<'_>) -> Result<(), StorageError> {
     if !is_extension_id(key.extension_id) {
         return Err(ext_error("extension_identity"));
     }
@@ -388,7 +522,7 @@ fn validate_context(context: &ScopeContext) -> Result<(), StorageError> {
     context.validate().map_err(pure_error)
 }
 
-fn redact_unchanged(
+pub(crate) fn redact_unchanged(
     redactor: &dyn PayloadRedactor,
     payload: &Value,
     label: &'static str,
@@ -400,7 +534,7 @@ fn redact_unchanged(
     Ok(())
 }
 
-fn limit_ok(limit: u32) -> Result<(), StorageError> {
+pub(crate) fn limit_ok(limit: u32) -> Result<(), StorageError> {
     if limit == 0 || limit > MAX_EXTENSION_LIST {
         return Err(ext_error("extension_limit"));
     }
@@ -567,6 +701,13 @@ pub struct ExtensionDeletionOutcome {
     pub removed_mcp_servers: usize,
     pub removed_mcp_health_checks: usize,
     pub removed_mcp_calls: usize,
+    pub removed_hooks: usize,
+    pub removed_hook_invocations: usize,
+    pub removed_agent_templates: usize,
+    pub removed_workflow_templates: usize,
+    pub removed_workflow_runs: usize,
+    pub removed_workflow_nodes: usize,
+    pub removed_workflow_node_attempts: usize,
     pub removed_audit: usize,
 }
 
@@ -1707,10 +1848,10 @@ fn decode_permission_diff(text: &str) -> Result<PermissionDiff, StorageError> {
 // Row decoding
 // ---------------------------------------------------------------------------
 
-struct InstallRow {
-    install_seq: i64,
-    record: ExtensionInstallRecord,
-    instruction_bytes: usize,
+pub(crate) struct InstallRow {
+    pub(crate) install_seq: i64,
+    pub(crate) record: ExtensionInstallRecord,
+    pub(crate) instruction_bytes: usize,
 }
 
 const INSTALL_SELECT: &str = "SELECT install_seq, install_scope, project_id, extension_id, version,
@@ -1756,7 +1897,7 @@ fn raw_install(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawInstall> {
     ))
 }
 
-fn payload_error() -> StorageError {
+pub(crate) fn payload_error() -> StorageError {
     ext_error("extension_payload")
 }
 
@@ -1813,7 +1954,7 @@ fn decode_install(raw: RawInstall) -> Result<InstallRow, StorageError> {
     })
 }
 
-fn load_install(
+pub(crate) fn load_install(
     conn: &Connection,
     project_id: &str,
     key: &ExtensionKey<'_>,
@@ -1832,7 +1973,7 @@ fn load_install(
     raw.map(decode_install).transpose()
 }
 
-fn require_install(
+pub(crate) fn require_install(
     conn: &Connection,
     project_id: &str,
     key: &ExtensionKey<'_>,
@@ -1840,7 +1981,10 @@ fn require_install(
     load_install(conn, project_id, key)?.ok_or_else(|| ext_error("extension_not_found"))
 }
 
-fn visible_installs(conn: &Connection, project_id: &str) -> Result<Vec<InstallRow>, StorageError> {
+pub(crate) fn visible_installs(
+    conn: &Connection,
+    project_id: &str,
+) -> Result<Vec<InstallRow>, StorageError> {
     let mut stmt = conn.prepare(&format!(
         "{INSTALL_SELECT}
          WHERE (install_scope = 'project' AND project_id = ?1) OR install_scope = 'global'
@@ -1861,7 +2005,7 @@ fn decode_scope_rule(kind: &str, id: String, state: &str) -> Result<ScopeRule, S
     })
 }
 
-fn install_rules(
+pub(crate) fn install_rules(
     conn: &Connection,
     project_id: &str,
     install_seq: i64,
@@ -1987,20 +2131,20 @@ fn load_activation(
 // Audit
 // ---------------------------------------------------------------------------
 
-struct AuditEntry<'a> {
-    project_id: &'a str,
-    install_scope: InstallScope,
-    extension_id: &'a str,
-    version: &'a str,
-    decision: &'static str,
-    reason: &'a str,
-    scope_kind: &'a str,
-    scope_id: &'a str,
-    actor: &'a str,
-    now: i64,
+pub(crate) struct AuditEntry<'a> {
+    pub(crate) project_id: &'a str,
+    pub(crate) install_scope: InstallScope,
+    pub(crate) extension_id: &'a str,
+    pub(crate) version: &'a str,
+    pub(crate) decision: &'static str,
+    pub(crate) reason: &'a str,
+    pub(crate) scope_kind: &'a str,
+    pub(crate) scope_id: &'a str,
+    pub(crate) actor: &'a str,
+    pub(crate) now: i64,
 }
 
-fn insert_audit(tx: &Transaction<'_>, entry: &AuditEntry<'_>) -> Result<(), StorageError> {
+pub(crate) fn insert_audit(tx: &Connection, entry: &AuditEntry<'_>) -> Result<(), StorageError> {
     tx.execute(
         "INSERT INTO extension_audit
             (project_id, install_scope, extension_id, version, decision, reason,
@@ -2024,7 +2168,7 @@ fn insert_audit(tx: &Transaction<'_>, entry: &AuditEntry<'_>) -> Result<(), Stor
 
 /// Records a refusal against a visible install and commits it, then returns
 /// the refusal label as the call's error.
-fn refuse<T>(
+pub(crate) fn refuse<T>(
     tx: Transaction<'_>,
     project_id: &str,
     install: &ExtensionInstallRecord,
@@ -2093,7 +2237,7 @@ fn list_audit(
     Ok(records)
 }
 
-fn load_review(
+pub(crate) fn load_review(
     conn: &Connection,
     project_id: &str,
     install: &InstallRow,
@@ -2213,7 +2357,7 @@ fn encode_sorted(mut values: Vec<String>) -> String {
     json!(values).to_string()
 }
 
-fn install_active_for(
+pub(crate) fn install_active_for(
     conn: &Connection,
     project_id: &str,
     install_seq: i64,
@@ -2241,7 +2385,7 @@ fn check_unique_tokens(
     Ok(())
 }
 
-fn load_install_by_seq(
+pub(crate) fn load_install_by_seq(
     conn: &Connection,
     project_id: &str,
     install_seq: i64,
@@ -5638,6 +5782,34 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let removed_workflow_node_attempts = tx.execute(
+            "DELETE FROM extension_workflow_node_attempts WHERE project_id = ?1",
+            params![project_id],
+        )?;
+        let removed_workflow_nodes = tx.execute(
+            "DELETE FROM extension_workflow_nodes WHERE project_id = ?1",
+            params![project_id],
+        )?;
+        let removed_workflow_runs = tx.execute(
+            "DELETE FROM extension_workflow_runs WHERE project_id = ?1",
+            params![project_id],
+        )?;
+        let removed_workflow_templates = tx.execute(
+            "DELETE FROM extension_workflow_templates WHERE project_id = ?1",
+            params![project_id],
+        )?;
+        let removed_agent_templates = tx.execute(
+            "DELETE FROM extension_agent_templates WHERE project_id = ?1",
+            params![project_id],
+        )?;
+        let removed_hook_invocations = tx.execute(
+            "DELETE FROM extension_hook_invocations WHERE project_id = ?1",
+            params![project_id],
+        )?;
+        let removed_hooks = tx.execute(
+            "DELETE FROM extension_hooks WHERE project_id = ?1",
+            params![project_id],
+        )?;
         let removed_mcp_calls = tx.execute(
             "DELETE FROM extension_mcp_calls WHERE project_id = ?1",
             params![project_id],
@@ -5703,6 +5875,13 @@ impl Database {
             removed_mcp_servers,
             removed_mcp_health_checks,
             removed_mcp_calls,
+            removed_hooks,
+            removed_hook_invocations,
+            removed_agent_templates,
+            removed_workflow_templates,
+            removed_workflow_runs,
+            removed_workflow_nodes,
+            removed_workflow_node_attempts,
             removed_audit,
         })
     }

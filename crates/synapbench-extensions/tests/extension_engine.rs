@@ -153,7 +153,13 @@ fn all_fifteen_types_validate_and_only_skill_is_activatable() {
         }
         let mut value = manifest_value();
         value["type"] = json!(label);
-        value["entry_points"] = json!([{"kind": "module", "path": "module.wasm"}]);
+        let (kind, path) = match label {
+            "hook" => ("hook", "hook.json"),
+            "agent_template" => ("template", "agent-template.json"),
+            "workflow_template" => ("workflow", "workflow.json"),
+            _ => ("module", "module.wasm"),
+        };
+        value["entry_points"] = json!([{"kind": kind, "path": path}]);
         parse_manifest_value(&value).unwrap_or_else(|error| panic!("{label}: {error}"));
     }
     assert_eq!(ExtensionType::from_label("Skill"), None);
@@ -289,7 +295,7 @@ fn manifest_validation_labels_follow_the_documented_order() {
     );
     assert_eq!(
         manifest_label(|v| {
-            v["compatibility"]["min_extension_contract"] = json!(4);
+            v["compatibility"]["min_extension_contract"] = json!(5);
         }),
         "extension_incompatible"
     );

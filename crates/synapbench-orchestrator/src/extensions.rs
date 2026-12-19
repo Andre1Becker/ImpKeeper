@@ -758,3 +758,527 @@ fn mcp_failure_label(error: McpError) -> (&'static str, &'static str) {
         McpError::CredentialDenied | McpError::WaitingLocked => ("denied", "mcp_denied"),
     }
 }
+
+// ---------------------------------------------------------------------------
+// WP09 slice 4: hooks, agent templates and declarative workflows
+// ---------------------------------------------------------------------------
+
+use crate::{FinishOutcome, FinishRequest, LeaseProof, RecoveryAuthority, evaluate_authority};
+use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
+use synapbench_storage::WaitRequest;
+use synapbench_storage::extensions_hooks::{
+    ExtensionAgentTemplateOutcome, ExtensionAgentTemplateRecord, ExtensionAgentTemplateRequest,
+    ExtensionHookDispatchOutcome, ExtensionHookDispatchRequest, ExtensionHookInvocationRecord,
+    ExtensionHookRecord, ExtensionHookRegisterOutcome, ExtensionHookRegisterRequest,
+};
+use synapbench_storage::extensions_workflows::{
+    ExtensionWorkflowDispatchOutcome, ExtensionWorkflowDispatchRequest,
+    ExtensionWorkflowFinalizeRequest, ExtensionWorkflowNodeAttemptRecord,
+    ExtensionWorkflowNodeFinishOutcome, ExtensionWorkflowNodeFinishRequest,
+    ExtensionWorkflowRunDetail, ExtensionWorkflowRunRecord, ExtensionWorkflowStartOutcome,
+    ExtensionWorkflowStartRequest, ExtensionWorkflowTemplateOutcome,
+    ExtensionWorkflowTemplateRecord, ExtensionWorkflowTemplateRequest,
+    ExtensionWorkflowWaitRequest,
+};
+
+/// Evaluates the WP02 approval state bound to the run's durable task through
+/// the shared live authority evaluation. `false` means the node must wait.
+fn workflow_approval_cleared(
+    db: &synapbench_storage::Database,
+    project_id: &str,
+    task_id: &str,
+    authority: Option<&RecoveryAuthority<'_>>,
+    clock: &dyn Clock,
+) -> Result<bool, OrchestratorError> {
+    let Some(authority) = authority else {
+        return Ok(false);
+    };
+    let Some(refs) = authority.refs.get(task_id) else {
+        return Ok(false);
+    };
+    if refs.approval_ids.is_empty() {
+        return Ok(false);
+    }
+    let blocked = evaluate_authority(
+        db,
+        &authority.stores,
+        project_id,
+        task_id,
+        refs,
+        clock.now_unix_seconds(),
+    )?;
+    Ok(blocked.is_none())
+}
+
+impl Orchestrator {
+    pub fn register_extension_hook(
+        &mut self,
+        request: &ExtensionHookRegisterRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionHookRegisterOutcome, OrchestratorError> {
+        Ok(self.db.register_extension_hook(request, clock, redactor)?)
+    }
+
+    pub fn get_extension_hook(
+        &self,
+        project_id: &str,
+        hook_id: &str,
+    ) -> Result<ExtensionHookRecord, OrchestratorError> {
+        Ok(self.db.get_extension_hook(project_id, hook_id)?)
+    }
+
+    pub fn list_extension_hooks(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ExtensionHookRecord>, OrchestratorError> {
+        Ok(self.db.list_extension_hooks(project_id, limit)?)
+    }
+
+    pub fn dispatch_extension_hook_event(
+        &mut self,
+        request: &ExtensionHookDispatchRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionHookDispatchOutcome, OrchestratorError> {
+        Ok(self
+            .db
+            .dispatch_extension_hook_event(request, clock, redactor)?)
+    }
+
+    pub fn dry_run_extension_hook_event(
+        &self,
+        request: &ExtensionHookDispatchRequest<'_>,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionHookDispatchOutcome, OrchestratorError> {
+        Ok(self.db.dry_run_extension_hook_event(request, redactor)?)
+    }
+
+    pub fn list_extension_hook_invocations(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ExtensionHookInvocationRecord>, OrchestratorError> {
+        Ok(self.db.list_extension_hook_invocations(project_id, limit)?)
+    }
+
+    pub fn register_extension_agent_template(
+        &mut self,
+        request: &ExtensionAgentTemplateRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionAgentTemplateOutcome, OrchestratorError> {
+        Ok(self
+            .db
+            .register_extension_agent_template(request, clock, redactor)?)
+    }
+
+    pub fn get_extension_agent_template(
+        &self,
+        project_id: &str,
+        template_id: &str,
+    ) -> Result<ExtensionAgentTemplateRecord, OrchestratorError> {
+        Ok(self
+            .db
+            .get_extension_agent_template(project_id, template_id)?)
+    }
+
+    pub fn list_extension_agent_templates(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ExtensionAgentTemplateRecord>, OrchestratorError> {
+        Ok(self.db.list_extension_agent_templates(project_id, limit)?)
+    }
+
+    pub fn instantiate_extension_agent_template(
+        &self,
+        project_id: &str,
+        template_id: &str,
+        actor: &str,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<serde_json::Value, OrchestratorError> {
+        Ok(self.db.instantiate_extension_agent_template(
+            project_id,
+            template_id,
+            actor,
+            redactor,
+        )?)
+    }
+
+    pub fn register_extension_workflow_template(
+        &mut self,
+        request: &ExtensionWorkflowTemplateRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionWorkflowTemplateOutcome, OrchestratorError> {
+        Ok(self
+            .db
+            .register_extension_workflow_template(request, clock, redactor)?)
+    }
+
+    pub fn get_extension_workflow_template(
+        &self,
+        project_id: &str,
+        extension_id: &str,
+    ) -> Result<ExtensionWorkflowTemplateRecord, OrchestratorError> {
+        Ok(self
+            .db
+            .get_extension_workflow_template(project_id, extension_id)?)
+    }
+
+    pub fn list_extension_workflow_templates(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ExtensionWorkflowTemplateRecord>, OrchestratorError> {
+        Ok(self
+            .db
+            .list_extension_workflow_templates(project_id, limit)?)
+    }
+
+    pub fn start_extension_workflow(
+        &mut self,
+        request: &ExtensionWorkflowStartRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionWorkflowStartOutcome, OrchestratorError> {
+        Ok(self.db.start_extension_workflow(request, clock, redactor)?)
+    }
+
+    pub fn get_extension_workflow_run(
+        &self,
+        project_id: &str,
+        run_seq: i64,
+    ) -> Result<ExtensionWorkflowRunDetail, OrchestratorError> {
+        Ok(self.db.get_extension_workflow_run(project_id, run_seq)?)
+    }
+
+    pub fn list_extension_workflow_runs(
+        &self,
+        project_id: &str,
+        limit: u32,
+    ) -> Result<Vec<ExtensionWorkflowRunRecord>, OrchestratorError> {
+        Ok(self.db.list_extension_workflow_runs(project_id, limit)?)
+    }
+
+    pub fn list_extension_workflow_node_attempts(
+        &self,
+        project_id: &str,
+        run_seq: i64,
+        limit: u32,
+    ) -> Result<Vec<ExtensionWorkflowNodeAttemptRecord>, OrchestratorError> {
+        Ok(self
+            .db
+            .list_extension_workflow_node_attempts(project_id, run_seq, limit)?)
+    }
+
+    /// Dispatches one workflow node through the existing durable orchestrator:
+    /// the run task must be the currently claimed, unexpired lease; a node
+    /// with a required approval moves the task through `WaitReason::Approval`
+    /// and only dispatches once the shared authority evaluation clears.
+    pub fn dispatch_extension_workflow_node(
+        &mut self,
+        request: &ExtensionWorkflowDispatchRequest<'_>,
+        authority: Option<&RecoveryAuthority<'_>>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionWorkflowDispatchOutcome, OrchestratorError> {
+        let detail = self
+            .db
+            .get_extension_workflow_run(request.project_id, request.run_seq)?;
+        let node = detail
+            .nodes
+            .iter()
+            .find(|node| node.node_id == request.node_id)
+            .cloned()
+            .ok_or_else(|| {
+                OrchestratorError::Storage(synapbench_storage::StorageError::Extension(
+                    "extension_workflow_not_found",
+                ))
+            })?;
+        let cleared = if node.requires_approval {
+            workflow_approval_cleared(
+                &self.db,
+                request.project_id,
+                &detail.run.task_id,
+                authority,
+                clock,
+            )?
+        } else {
+            true
+        };
+        // Reconciles an interrupted approval-wait composition: the durable task
+        // is already Waiting while the node row is still pending.
+        if node.requires_approval && !cleared && node.state == "pending" {
+            let task = self.db.get_task(request.project_id, &detail.run.task_id)?;
+            if task.status == TaskStatus::Waiting {
+                if task.lease_epoch != request.lease_epoch
+                    || task.version != request.expected_task_version.wrapping_add(1)
+                {
+                    return Err(OrchestratorError::Storage(
+                        synapbench_storage::StorageError::Extension("extension_workflow_lease"),
+                    ));
+                }
+                let updated = self.db.mark_extension_workflow_waiting(
+                    &ExtensionWorkflowWaitRequest {
+                        project_id: request.project_id,
+                        actor: request.actor,
+                        run_seq: request.run_seq,
+                        node_id: request.node_id,
+                        reason: "approval_required",
+                    },
+                    clock,
+                    redactor,
+                )?;
+                return Ok(ExtensionWorkflowDispatchOutcome {
+                    outcome: "waiting_approval".to_string(),
+                    reason: "approval_required".to_string(),
+                    node: updated,
+                    attempt: None,
+                });
+            }
+        }
+        if node.state == "waiting_approval" && !cleared {
+            let task = self.db.get_task(request.project_id, &detail.run.task_id)?;
+            if task.status == TaskStatus::Running {
+                if task.version != request.expected_task_version
+                    || task.lease_epoch != request.lease_epoch
+                {
+                    return Err(OrchestratorError::Storage(
+                        synapbench_storage::StorageError::Extension("extension_workflow_lease"),
+                    ));
+                }
+                self.wait(
+                    &WaitRequest {
+                        project_id: request.project_id,
+                        task_id: &detail.run.task_id,
+                        expected_version: task.version,
+                        reason: WaitReason::Approval,
+                        resume_policy: ResumePolicy::Manual,
+                        next_eligible_at: None,
+                    },
+                    clock,
+                    redactor,
+                )?;
+            } else if task.status != TaskStatus::Waiting {
+                return Err(OrchestratorError::Storage(
+                    synapbench_storage::StorageError::Extension("extension_workflow_lease"),
+                ));
+            }
+            return Ok(ExtensionWorkflowDispatchOutcome {
+                outcome: "waiting_approval".to_string(),
+                reason: node.last_reason.clone(),
+                node,
+                attempt: None,
+            });
+        }
+        if node.state == "waiting_approval" && cleared {
+            let task = self.db.get_task(request.project_id, &detail.run.task_id)?;
+            if task.status == TaskStatus::Waiting {
+                // The waiting task released its lease row in `mark_waiting`; the
+                // recorded lease epoch and the pre-wait task version fence the
+                // resume path to the claim that entered the approval wait.
+                if task.lease_epoch != request.lease_epoch
+                    || task.version != request.expected_task_version.wrapping_add(1)
+                {
+                    return Err(OrchestratorError::Storage(
+                        synapbench_storage::StorageError::Extension("extension_workflow_lease"),
+                    ));
+                }
+                self.resume(
+                    request.project_id,
+                    &detail.run.task_id,
+                    task.version,
+                    clock,
+                    redactor,
+                )?;
+                return Ok(ExtensionWorkflowDispatchOutcome {
+                    outcome: "approval_cleared".to_string(),
+                    reason: "approval_cleared".to_string(),
+                    node,
+                    attempt: None,
+                });
+            }
+        }
+        let effective = ExtensionWorkflowDispatchRequest {
+            project_id: request.project_id,
+            actor: request.actor,
+            run_seq: request.run_seq,
+            node_id: request.node_id,
+            owner: request.owner,
+            lease_epoch: request.lease_epoch,
+            expected_task_version: request.expected_task_version,
+            approval_cleared: cleared,
+        };
+        let outcome = self
+            .db
+            .dispatch_extension_workflow_node(&effective, clock, redactor)?;
+        if outcome.outcome != "approval_required" {
+            return Ok(outcome);
+        }
+        let task = self.db.get_task(request.project_id, &detail.run.task_id)?;
+        if task.status == TaskStatus::Running {
+            self.wait(
+                &WaitRequest {
+                    project_id: request.project_id,
+                    task_id: &detail.run.task_id,
+                    expected_version: task.version,
+                    reason: WaitReason::Approval,
+                    resume_policy: ResumePolicy::Manual,
+                    next_eligible_at: None,
+                },
+                clock,
+                redactor,
+            )?;
+        }
+        let updated = self.db.mark_extension_workflow_waiting(
+            &ExtensionWorkflowWaitRequest {
+                project_id: request.project_id,
+                actor: request.actor,
+                run_seq: request.run_seq,
+                node_id: request.node_id,
+                reason: "approval_required",
+            },
+            clock,
+            redactor,
+        )?;
+        Ok(ExtensionWorkflowDispatchOutcome {
+            outcome: "waiting_approval".to_string(),
+            reason: "approval_required".to_string(),
+            node: updated,
+            attempt: None,
+        })
+    }
+
+    pub fn finish_extension_workflow_node(
+        &mut self,
+        request: &ExtensionWorkflowNodeFinishRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionWorkflowNodeFinishOutcome, OrchestratorError> {
+        Ok(self
+            .db
+            .finish_extension_workflow_node(request, clock, redactor)?)
+    }
+
+    /// Cancels a workflow run: undispatched nodes are skipped without any
+    /// dispatch. The durable task is cancelled through the existing
+    /// orchestrator cancel transition when no node is still dispatched; while
+    /// dispatched nodes remain, the task keeps its claim so hosts can finish
+    /// them as cancelled and `finish_extension_workflow` cancels the task.
+    pub fn cancel_extension_workflow(
+        &mut self,
+        request: &ExtensionWorkflowFinalizeRequest<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionWorkflowRunDetail, OrchestratorError> {
+        let detail = self
+            .db
+            .cancel_extension_workflow_run(request, clock, redactor)?;
+        let any_dispatched = detail.nodes.iter().any(|node| node.state == "dispatched");
+        if !any_dispatched {
+            let task = self.db.get_task(request.project_id, &detail.run.task_id)?;
+            if !task.status.is_terminal() && task.status != TaskStatus::Cancelled {
+                self.cancel(
+                    request.project_id,
+                    &detail.run.task_id,
+                    task.version,
+                    clock,
+                    redactor,
+                )?;
+            }
+        }
+        Ok(self
+            .db
+            .get_extension_workflow_run(request.project_id, detail.run.run_seq)?)
+    }
+
+    /// Finalizes a run whose nodes are all terminal: completes or fails the
+    /// durable task through the existing finish/cancel semantics and records
+    /// the terminal run state and one `workflow_finish` audit row.
+    pub fn finish_extension_workflow(
+        &mut self,
+        request: &ExtensionWorkflowFinalizeRequest<'_>,
+        proof: Option<LeaseProof<'_>>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<ExtensionWorkflowRunDetail, OrchestratorError> {
+        let detail = self
+            .db
+            .get_extension_workflow_run(request.project_id, request.run_seq)?;
+        if !detail
+            .nodes
+            .iter()
+            .all(|node| synapbench_extensions::is_terminal_node_state(&node.state))
+        {
+            return Err(OrchestratorError::Storage(
+                synapbench_storage::StorageError::Extension("extension_workflow_incomplete"),
+            ));
+        }
+        let states: Vec<String> = detail.nodes.iter().map(|node| node.state.clone()).collect();
+        let outcome = synapbench_extensions::workflow_outcome(&states);
+        let task = self.db.get_task(request.project_id, &detail.run.task_id)?;
+        let expected_status = match outcome {
+            "completed" => TaskStatus::Completed,
+            "cancelled" => TaskStatus::Cancelled,
+            _ => TaskStatus::Failed,
+        };
+        if !task.status.is_terminal() {
+            if outcome == "cancelled" {
+                self.cancel(
+                    request.project_id,
+                    &detail.run.task_id,
+                    task.version,
+                    clock,
+                    redactor,
+                )?;
+            } else if task.status.requires_lease() {
+                let Some(proof) = proof else {
+                    return Err(OrchestratorError::Storage(
+                        synapbench_storage::StorageError::Extension("extension_workflow_lease"),
+                    ));
+                };
+                let finish_outcome = match outcome {
+                    "completed" => FinishOutcome::Completed,
+                    "failed" => FinishOutcome::Failed {
+                        reason: "workflow_failed",
+                    },
+                    "budget_exhausted" => FinishOutcome::Failed {
+                        reason: "budget_exhausted",
+                    },
+                    _ => {
+                        return Err(OrchestratorError::Storage(
+                            synapbench_storage::StorageError::Extension(
+                                "extension_workflow_conflict",
+                            ),
+                        ));
+                    }
+                };
+                self.finish(
+                    &FinishRequest {
+                        project_id: request.project_id,
+                        task_id: &detail.run.task_id,
+                        expected_version: task.version,
+                        proof,
+                        outcome: finish_outcome,
+                    },
+                    clock,
+                    redactor,
+                )?;
+            } else {
+                return Err(OrchestratorError::Storage(
+                    synapbench_storage::StorageError::Extension("extension_workflow_lease"),
+                ));
+            }
+        } else if task.status != expected_status {
+            return Err(OrchestratorError::Storage(
+                synapbench_storage::StorageError::Extension("extension_workflow_conflict"),
+            ));
+        }
+        Ok(self
+            .db
+            .finalize_extension_workflow_run(request, clock, redactor)?)
+    }
+}

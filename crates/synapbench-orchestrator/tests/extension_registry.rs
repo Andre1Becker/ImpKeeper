@@ -17,6 +17,14 @@ use synapbench_orchestrator::{
     FinishRequest, InstallScope, InstallState, InstallTarget, Orchestrator, OrchestratorError,
     ScopeContext, ScopeKind, ScopeRef,
 };
+use synapbench_storage::extensions_hooks::{
+    ExtensionAgentTemplateRequest, ExtensionHookDispatchRequest, ExtensionHookRegisterRequest,
+};
+use synapbench_storage::extensions_workflows::{
+    ExtensionWorkflowDispatchRequest, ExtensionWorkflowFinalizeRequest,
+    ExtensionWorkflowNodeFinishRequest, ExtensionWorkflowStartRequest,
+    ExtensionWorkflowTemplateRequest, ExtensionWorkflowWaitRequest,
+};
 use synapbench_storage::{FinishOutcome, LeaseProof};
 
 const ALPHA: &str = "project-alpha";
@@ -360,6 +368,8 @@ fn source_gate_new_modules_have_no_process_network_or_file_read_surface() {
         .map(|entry| entry.unwrap().path())
         .collect();
     sources.push(root.join("synapbench-storage/src/extensions.rs"));
+    sources.push(root.join("synapbench-storage/src/extensions_hooks.rs"));
+    sources.push(root.join("synapbench-storage/src/extensions_workflows.rs"));
     sources.push(root.join("synapbench-orchestrator/src/extensions.rs"));
     assert!(sources.len() >= 8);
     let forbidden = [
@@ -395,7 +405,11 @@ fn source_gate_new_modules_have_no_process_network_or_file_read_surface() {
     // same surface too.
     let cli_source = root.join("synapbench-cli/src/orchestrator_fixture.rs");
     let cli_text = std::fs::read_to_string(&cli_source).unwrap();
-    for function in ["extension_registry", "extension_lockfile"] {
+    for function in [
+        "extension_registry",
+        "extension_lockfile",
+        "extension_workflow",
+    ] {
         let marker = format!("fn {function}() ->");
         let start = cli_text
             .find(&marker)
@@ -576,12 +590,18 @@ fn all_fifteen_types_install_disabled_and_only_skills_activate() {
                 .replace("name: alpha-review", &format!("name: {id}"));
             PackageSnapshot::assemble(manifest, &md, &[("scripts/run.sh", FileKind::Script, b"x")])
         } else {
+            let (kind, path) = match label_text {
+                "hook" => ("hook", "hook.json"),
+                "agent_template" => ("template", "agent-template.json"),
+                "workflow_template" => ("workflow", "workflow.json"),
+                _ => ("module", "module.bin"),
+            };
             let mut value = skill.manifest.to_value();
             value["id"] = json!(id);
             value["type"] = json!(label_text);
-            value["entry_points"] = json!([{"kind": "module", "path": "module.bin"}]);
+            value["entry_points"] = json!([{"kind": kind, "path": path}]);
             let manifest = parse_manifest_value(&value).unwrap();
-            PackageSnapshot::assemble(manifest, "", &[("module.bin", FileKind::Other, b"bytes")])
+            PackageSnapshot::assemble(manifest, "", &[(path, FileKind::Other, b"bytes")])
         };
         let installed = install_project(&mut orch, &clock, ALPHA, &snapshot).record;
         assert_eq!(installed.extension_type, extension_type);
@@ -593,7 +613,10 @@ fn all_fifteen_types_install_disabled_and_only_skills_activate() {
         };
         review(&mut orch, &clock, ALPHA, key);
         let result = activate_at(&mut orch, &clock, ALPHA, key, ScopeRef::project(ALPHA));
-        if label_text == "skill" {
+        if matches!(
+            label_text,
+            "skill" | "hook" | "agent_template" | "workflow_template"
+        ) {
             assert_eq!(result.unwrap().state, ActivationState::Active);
         } else {
             assert_eq!(
@@ -615,7 +638,7 @@ fn all_fifteen_types_install_disabled_and_only_skills_activate() {
         .into_iter()
         .filter(|row| row.reason == "extension_executable_unsupported")
         .count();
-    assert_eq!(refusals, 14);
+    assert_eq!(refusals, 11);
 }
 
 #[test]
@@ -2148,9 +2171,9 @@ fn bounded_listings_and_identity_validation_use_fixed_labels() {
             "extension_identity"
         );
     }
-    assert_eq!(synapbench_core::EXTENSION_CONTRACT_VERSION, 3);
-    assert_eq!(synapbench_core::DB_SCHEMA_VERSION, 28);
-    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 32);
+    assert_eq!(synapbench_core::EXTENSION_CONTRACT_VERSION, 4);
+    assert_eq!(synapbench_core::DB_SCHEMA_VERSION, 29);
+    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 33);
     assert_eq!(
         synapbench_extensions::SUPPORTED_EXTENSION_CONTRACT_VERSION,
         synapbench_core::EXTENSION_CONTRACT_VERSION
@@ -2212,7 +2235,14 @@ fn seed_legacy_db(dir: &Path, name: &str) -> PathBuf {
     drop(orch);
     let raw = Connection::open(&db_path).unwrap();
     raw.execute_batch(
-        "DROP TABLE extension_mcp_calls;
+        "DROP TABLE extension_workflow_node_attempts;
+         DROP TABLE extension_workflow_nodes;
+         DROP TABLE extension_workflow_runs;
+         DROP TABLE extension_workflow_templates;
+         DROP TABLE extension_agent_templates;
+         DROP TABLE extension_hook_invocations;
+         DROP TABLE extension_hooks;
+         DROP TABLE extension_mcp_calls;
          DROP TABLE extension_mcp_health_checks;
          DROP TABLE extension_mcp_servers;
          DROP TABLE extension_worker_runs;
@@ -2228,7 +2258,7 @@ fn seed_legacy_db(dir: &Path, name: &str) -> PathBuf {
          DROP TABLE extension_audit;
          DROP TABLE extension_installs;
          DELETE FROM sqlite_sequence WHERE name LIKE 'extension_%';
-         DELETE FROM schema_migrations WHERE version IN (26, 27, 28);",
+         DELETE FROM schema_migrations WHERE version IN (26, 27, 28, 29);",
     )
     .unwrap();
     db_path
@@ -2385,6 +2415,150 @@ fn schema_calls(orch: &mut Orchestrator, clock: &FixedClock) -> Vec<&'static str
         )),
         label(orch.list_extension_mcp_health_checks(ALPHA, "alpha-review", 8)),
         label(orch.list_extension_mcp_calls(ALPHA, "alpha-review", 8)),
+        label(orch.register_extension_hook(
+            &ExtensionHookRegisterRequest {
+                project_id: ALPHA,
+                key,
+                actor: "owner",
+                definition_json: "{}",
+            },
+            clock,
+            &redactor,
+        )),
+        label(orch.get_extension_hook(ALPHA, "alpha-review")),
+        label(orch.list_extension_hooks(ALPHA, 8)),
+        label(orch.dispatch_extension_hook_event(
+            &ExtensionHookDispatchRequest {
+                project_id: ALPHA,
+                actor: "owner",
+                event_kind: "tool",
+                event_ref: "event-ref-1",
+                origin: "host",
+                idempotency_key: "idem-1",
+                tool_name: Some("alpha-review"),
+                task_id: None,
+            },
+            clock,
+            &redactor,
+        )),
+        label(orch.dry_run_extension_hook_event(
+            &ExtensionHookDispatchRequest {
+                project_id: ALPHA,
+                actor: "owner",
+                event_kind: "tool",
+                event_ref: "event-ref-1",
+                origin: "host",
+                idempotency_key: "idem-1",
+                tool_name: Some("alpha-review"),
+                task_id: None,
+            },
+            &redactor,
+        )),
+        label(orch.list_extension_hook_invocations(ALPHA, 8)),
+        label(orch.register_extension_agent_template(
+            &ExtensionAgentTemplateRequest {
+                project_id: ALPHA,
+                key,
+                actor: "owner",
+                definition_json: "{}",
+            },
+            clock,
+            &redactor,
+        )),
+        label(orch.get_extension_agent_template(ALPHA, "alpha-review")),
+        label(orch.list_extension_agent_templates(ALPHA, 8)),
+        label(orch.instantiate_extension_agent_template(ALPHA, "alpha-review", "owner", &redactor)),
+        label(orch.register_extension_workflow_template(
+            &ExtensionWorkflowTemplateRequest {
+                project_id: ALPHA,
+                key,
+                actor: "owner",
+                definition_json: "{}",
+            },
+            clock,
+            &redactor,
+        )),
+        label(orch.get_extension_workflow_template(ALPHA, "alpha-review")),
+        label(orch.list_extension_workflow_templates(ALPHA, 8)),
+        label(orch.start_extension_workflow(
+            &ExtensionWorkflowStartRequest {
+                project_id: ALPHA,
+                key,
+                run_key: "run-1",
+                parameters_json: "{}",
+                actor: "owner",
+            },
+            clock,
+            &redactor,
+        )),
+        label(orch.get_extension_workflow_run(ALPHA, 1)),
+        label(orch.list_extension_workflow_runs(ALPHA, 8)),
+        label(orch.list_extension_workflow_node_attempts(ALPHA, 1, 8)),
+        label(orch.dispatch_extension_workflow_node(
+            &ExtensionWorkflowDispatchRequest {
+                project_id: ALPHA,
+                actor: "owner",
+                run_seq: 1,
+                node_id: "a",
+                owner: "worker",
+                lease_epoch: 1,
+                expected_task_version: 1,
+                approval_cleared: false,
+            },
+            None,
+            clock,
+            &redactor,
+        )),
+        label(orch.finish_extension_workflow_node(
+            &ExtensionWorkflowNodeFinishRequest {
+                project_id: ALPHA,
+                actor: "owner",
+                run_seq: 1,
+                node_id: "a",
+                owner: "worker",
+                lease_epoch: 1,
+                expected_task_version: 1,
+                attempt: 1,
+                outcome: "completed",
+                reason: "node_completed",
+                evidence_digest: &"a".repeat(64),
+            },
+            clock,
+            &redactor,
+        )),
+        match orch.database_mut().mark_extension_workflow_waiting(
+            &ExtensionWorkflowWaitRequest {
+                project_id: ALPHA,
+                actor: "owner",
+                run_seq: 1,
+                node_id: "a",
+                reason: "approval_required",
+            },
+            clock,
+            &redactor,
+        ) {
+            Err(synapbench_storage::StorageError::Extension(reason)) => reason,
+            other => panic!("expected schema refusal, got {other:?}"),
+        },
+        label(orch.cancel_extension_workflow(
+            &ExtensionWorkflowFinalizeRequest {
+                project_id: ALPHA,
+                actor: "owner",
+                run_seq: 1,
+            },
+            clock,
+            &redactor,
+        )),
+        label(orch.finish_extension_workflow(
+            &ExtensionWorkflowFinalizeRequest {
+                project_id: ALPHA,
+                actor: "owner",
+                run_seq: 1,
+            },
+            None,
+            clock,
+            &redactor,
+        )),
     ]
 }
 
@@ -2401,7 +2575,7 @@ fn assert_all_schema_refusals(path: &Path, clock: &FixedClock) {
         EXTENSION_SCHEMA_REASON
     );
     let labels = schema_calls(&mut orch, clock);
-    assert_eq!(labels.len(), 37);
+    assert_eq!(labels.len(), 59);
     assert!(
         labels.iter().all(|label| *label == EXTENSION_SCHEMA_REASON),
         "{labels:?}"
@@ -2419,7 +2593,7 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
     // Missing tables on schema 25: every API fails closed, the probe says false.
     assert!(!orch.database().has_extension_schema().unwrap());
     let labels = schema_calls(&mut orch, &clock);
-    assert_eq!(labels.len(), 37);
+    assert_eq!(labels.len(), 59);
     assert!(
         labels.iter().all(|label| *label == EXTENSION_SCHEMA_REASON),
         "{labels:?}"
@@ -2438,14 +2612,16 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
             .collect()
     };
     let applied = orch.database_mut().migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 3);
+    assert_eq!(applied.len(), 4);
     assert_eq!(applied[0].version, 26);
     assert_eq!(applied[0].name, "0026_extensions");
     assert_eq!(applied[1].version, 27);
     assert_eq!(applied[1].name, "0027_extension_lockfile");
     assert_eq!(applied[2].version, 28);
     assert_eq!(applied[2].name, "0028_extension_workers");
-    assert_eq!(orch.database().schema_version().unwrap(), 28);
+    assert_eq!(applied[3].version, 29);
+    assert_eq!(applied[3].name, "0029_extension_hooks_workflows");
+    assert_eq!(orch.database().schema_version().unwrap(), 29);
     assert!(orch.database().has_extension_schema().unwrap());
     let after: Vec<(String, Vec<String>)> = {
         let raw = Connection::open(&db_path).unwrap();
@@ -2457,10 +2633,10 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
             })
             .collect()
     };
-    // schema_migrations gained exactly the 0026, 0027 and 0028 rows; every other table is identical.
+    // schema_migrations gained exactly the 0026, 0027, 0028 and 0029 rows; every other table is identical.
     for ((table, rows_before), (_, rows_after)) in before.iter().zip(after.iter()) {
         if table == "schema_migrations" {
-            assert_eq!(rows_after.len(), rows_before.len() + 3);
+            assert_eq!(rows_after.len(), rows_before.len() + 4);
             assert!(rows_after.iter().any(|row| row.contains("0026_extensions")));
             assert!(
                 rows_after
@@ -2472,6 +2648,11 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
                     .iter()
                     .any(|row| row.contains("0028_extension_workers"))
             );
+            assert!(
+                rows_after
+                    .iter()
+                    .any(|row| row.contains("0029_extension_hooks_workflows"))
+            );
         } else {
             assert_eq!(rows_before, rows_after, "{table} changed during upgrade");
         }
@@ -2480,9 +2661,12 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
     // The registry works after the upgrade.
     install_project(&mut orch, &clock, ALPHA, &snap(SKILL_ALPHA));
     assert_eq!(orch.list_extension_installs(ALPHA, 8).unwrap().len(), 1);
-    // Migration list ends at 0028.
+    // Migration list ends at 0029.
     let last = synapbench_storage::MIGRATIONS.last().unwrap();
-    assert_eq!((last.version, last.name), (28, "0028_extension_workers"));
+    assert_eq!(
+        (last.version, last.name),
+        (29, "0029_extension_hooks_workflows")
+    );
 }
 
 #[test]
@@ -2518,6 +2702,31 @@ fn partial_drifted_and_trigger_less_schemas_fail_closed_for_every_api() {
             "DROP TABLE extension_mcp_health_checks;",
         ),
         ("extension_mcp_calls", "DROP TABLE extension_mcp_calls;"),
+        ("extension_hooks", "DROP TABLE extension_hooks;"),
+        (
+            "extension_hook_invocations",
+            "DROP TRIGGER extension_hook_invocations_no_update; DROP TABLE extension_hook_invocations;",
+        ),
+        (
+            "extension_agent_templates",
+            "DROP TABLE extension_agent_templates;",
+        ),
+        (
+            "extension_workflow_templates",
+            "DROP TABLE extension_workflow_templates;",
+        ),
+        (
+            "extension_workflow_runs",
+            "DROP TABLE extension_workflow_runs;",
+        ),
+        (
+            "extension_workflow_nodes",
+            "DROP TABLE extension_workflow_nodes;",
+        ),
+        (
+            "extension_workflow_node_attempts",
+            "DROP TRIGGER extension_workflow_node_attempts_no_update; DROP TABLE extension_workflow_node_attempts;",
+        ),
     ];
     for (table, sql) in drops {
         let (orch, _clock, db_path) = open_fresh(dir.path(), &format!("partial-{table}.sqlite"));
@@ -2543,6 +2752,13 @@ fn partial_drifted_and_trigger_less_schemas_fail_closed_for_every_api() {
         "extension_mcp_servers",
         "extension_mcp_health_checks",
         "extension_mcp_calls",
+        "extension_hooks",
+        "extension_hook_invocations",
+        "extension_agent_templates",
+        "extension_workflow_templates",
+        "extension_workflow_runs",
+        "extension_workflow_nodes",
+        "extension_workflow_node_attempts",
     ] {
         let (orch, _clock, db_path) = open_fresh(dir.path(), &format!("drift-{table}.sqlite"));
         drop(orch);
@@ -2558,6 +2774,8 @@ fn partial_drifted_and_trigger_less_schemas_fail_closed_for_every_api() {
         "extension_worker_runs_no_update",
         "extension_mcp_health_checks_no_update",
         "extension_mcp_calls_no_update",
+        "extension_hook_invocations_no_update",
+        "extension_workflow_node_attempts_no_update",
     ] {
         let (orch, _clock, db_path) =
             open_fresh(dir.path(), &format!("no-trigger-{trigger}.sqlite"));

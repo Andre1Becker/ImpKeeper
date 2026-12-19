@@ -275,7 +275,7 @@ fn context_schema_fails_closed_on_schema_seventeen_then_upgrades() {
     );
 
     let applied = legacy.database_mut().migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 11);
+    assert_eq!(applied.len(), 12);
     assert_eq!(applied[0].name, "0018_context_engine");
     assert_eq!(applied[1].name, "0019_context_profiles");
     assert_eq!(applied[2].name, "0020_context_inspector_cache");
@@ -286,7 +286,9 @@ fn context_schema_fails_closed_on_schema_seventeen_then_upgrades() {
     assert_eq!(applied[7].name, "0025_knowledge_telemetry");
     assert_eq!(applied[8].name, "0026_extensions");
     assert_eq!(applied[10].name, "0028_extension_workers");
-    assert_eq!(legacy.database().schema_version().unwrap(), 28);
+    assert_eq!(applied[11].version, 29);
+    assert_eq!(applied[11].name, "0029_extension_hooks_workflows");
+    assert_eq!(legacy.database().schema_version().unwrap(), 29);
     assert!(legacy.database().has_context_engine_schema().unwrap());
     assert_eq!(
         legacy

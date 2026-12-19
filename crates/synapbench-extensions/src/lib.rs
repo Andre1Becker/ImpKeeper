@@ -14,11 +14,45 @@ use thiserror::Error;
 
 pub mod catalog;
 pub mod frontmatter;
+pub mod hook;
 pub mod lockfile;
 pub mod manifest;
 pub mod package;
 pub mod scope;
+pub mod template;
 pub mod worker;
+pub mod workflow;
+
+pub use hook::{
+    HOOK_DECISIONS, HOOK_EVENT_KIND_ORDER, HOOK_OUTCOME_ORDER, HOOK_SCHEMA_VERSION, HookAction,
+    HookActionKind, HookDecision, HookDefinition, HookEvaluation, HookEventKind, HookFailureMode,
+    HookMode, HookOutcome, MAX_HOOK_ACTIONS, MAX_HOOK_DEFINITION_BYTES, MAX_HOOK_DURATION_MS,
+    MAX_HOOK_FILTER_VALUES, MAX_HOOK_INVOCATIONS, MAX_HOOK_PRIORITY, MAX_HOOK_TIMEOUT_MS,
+    aggregate_hook_decision, evaluate_hook, matches_hook_event, order_hooks, parse_hook_definition,
+};
+
+pub use template::{
+    AgentTemplateDefinition, MAX_TEMPLATE_BUDGET_UNITS, MAX_TEMPLATE_DEFINITION_BYTES,
+    MAX_TEMPLATE_DELEGATIONS, MAX_TEMPLATE_LIST, MAX_TEMPLATE_OUTPUT_BYTES,
+    MAX_TEMPLATE_PERMISSIONS, MAX_TEMPLATE_RUNTIME_SECONDS, MAX_TEMPLATE_STRING_CHARS,
+    MAX_TEMPLATE_TEXT_CHARS, MAX_TEMPLATE_TOKENS, MAX_TEMPLATE_TOOLS, RouteMode,
+    TEMPLATE_SCHEMA_VERSION, TemplateContext, TemplateDelegation, TemplateEffort, TemplateOutput,
+    TemplateOutputFormat, TemplateResourceLimits, TemplateRouting, instantiate_descriptor,
+    parse_agent_template,
+};
+
+pub use workflow::{
+    ATTEMPT_OUTCOMES, ExpandedNode, ExpandedPlan, MAX_WORKFLOW_BUDGET_UNITS,
+    MAX_WORKFLOW_CONCURRENCY, MAX_WORKFLOW_DEFINITION_BYTES, MAX_WORKFLOW_NODE_BUDGET_UNITS,
+    MAX_WORKFLOW_NODE_ID_CHARS, MAX_WORKFLOW_NODES, MAX_WORKFLOW_PARAMETER_VALUES_BYTES,
+    MAX_WORKFLOW_PARAMETERS, MAX_WORKFLOW_RETRIES, MAX_WORKFLOW_STRING_LENGTH,
+    MAX_WORKFLOW_SUBWORKFLOW_DEPTH, ParameterKind, ResolvedParameters, WORKFLOW_NODE_STATES,
+    WORKFLOW_PARAMETER_DIGEST_TAG, WORKFLOW_RUN_STATES, WORKFLOW_SCHEMA_VERSION, WorkflowCondition,
+    WorkflowDefinition, WorkflowNode, WorkflowNodeKind, WorkflowParameter, evaluate_condition,
+    expand_workflow_plan, is_terminal_node_state, is_terminal_run_state, node_blocks_dependency,
+    node_satisfies_dependency, parse_workflow_definition, resolve_workflow_parameters,
+    validate_attempt_outcome, workflow_outcome, workflow_parameters_digest,
+};
 
 pub use lockfile::{
     LOCKFILE_SCHEMA_VERSION, LockDependency, LockEntry, Lockfile, MAX_LOCK_DEPENDENCIES,
@@ -62,19 +96,19 @@ pub use worker::{
     MAX_WORKER_ENV_NAMES, MAX_WORKER_INPUT_NAME_CHARS, MAX_WORKER_INPUT_TOTAL_BYTES,
     MAX_WORKER_INPUT_VALUE_BYTES, MAX_WORKER_INPUTS, MAX_WORKER_TIMEOUT_SECONDS, MCP_CALL_OUTCOMES,
     MCP_CALL_REASONS, MCP_HEALTH_OUTCOMES, MCP_HEALTH_REASONS, WORKER_ELIGIBLE_TYPES,
-    WORKER_OUTCOMES, WORKER_REASONS, WorkerInput, input_names, is_mcp_type, is_worker_type,
-    manifest_activation_kind, mcp_entry_point, parse_loopback_endpoint, validate_mcp_arguments,
-    validate_mcp_call_completion, validate_mcp_health_completion, validate_mcp_permission,
-    validate_mcp_timeout, validate_mcp_tool_name, validate_mcp_transport,
-    validate_worker_completion, validate_worker_config_keys, validate_worker_credential_names,
-    validate_worker_entry, validate_worker_env_names, validate_worker_inputs,
-    validate_worker_timeout, worker_entry_point, worker_input_digest, worker_payload_json,
-    worker_timeout_cap,
+    WORKER_OUTCOMES, WORKER_REASONS, WorkerInput, hook_entry_point, input_names, is_mcp_type,
+    is_worker_type, manifest_activation_kind, mcp_entry_point, parse_loopback_endpoint,
+    template_entry_point, validate_mcp_arguments, validate_mcp_call_completion,
+    validate_mcp_health_completion, validate_mcp_permission, validate_mcp_timeout,
+    validate_mcp_tool_name, validate_mcp_transport, validate_worker_completion,
+    validate_worker_config_keys, validate_worker_credential_names, validate_worker_entry,
+    validate_worker_env_names, validate_worker_inputs, validate_worker_timeout, worker_entry_point,
+    worker_input_digest, worker_payload_json, worker_timeout_cap, workflow_entry_point,
 };
 
 /// Highest extension contract version this crate can validate manifests for.
 /// The storage crate asserts it equals `synapbench_core::EXTENSION_CONTRACT_VERSION`.
-pub const SUPPORTED_EXTENSION_CONTRACT_VERSION: u32 = 3;
+pub const SUPPORTED_EXTENSION_CONTRACT_VERSION: u32 = 4;
 
 /// Fixed rule-violation labels exported across the extension boundary.
 #[derive(Debug, Error, PartialEq, Eq)]

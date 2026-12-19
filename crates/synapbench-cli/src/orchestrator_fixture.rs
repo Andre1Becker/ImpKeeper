@@ -142,6 +142,7 @@ pub enum Scenario {
     ExtensionRegistry,
     ExtensionLockfile,
     ExtensionWorker,
+    ExtensionWorkflow,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -336,6 +337,7 @@ pub fn run(
         Scenario::ExtensionRegistry => extension_registry(),
         Scenario::ExtensionLockfile => extension_lockfile(),
         Scenario::ExtensionWorker => extension_worker(),
+        Scenario::ExtensionWorkflow => extension_workflow(),
     }
 }
 
@@ -15521,5 +15523,918 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
         json!(foreign_before == foreign_after),
     );
     out.insert("worker_run_count".into(), json!(worker_run_total));
+    Ok(Value::Object(out))
+}
+
+fn extension_workflow() -> Result<Value, Box<dyn std::error::Error>> {
+    use std::collections::HashMap;
+
+    use synapbench_orchestrator::{
+        AuthorityStores, ExtensionActivationRequest, ExtensionInstallRequest, ExtensionKey,
+        ExtensionProjectDeletion, ExtensionReviewRequest, InstallScope, InstallTarget,
+        RecoveryAuthority, ScopeRef, TaskAuthorityRefs, parse_package_snapshot,
+    };
+    use synapbench_security::approvals::ApprovalScope;
+    use synapbench_security::policy::RiskTier;
+    use synapbench_storage::LeaseProof;
+    use synapbench_storage::extensions_hooks::{
+        ExtensionAgentTemplateRequest, ExtensionHookDispatchRequest, ExtensionHookRegisterRequest,
+    };
+    use synapbench_storage::extensions_workflows::{
+        ExtensionWorkflowDispatchRequest, ExtensionWorkflowFinalizeRequest,
+        ExtensionWorkflowNodeFinishRequest, ExtensionWorkflowStartRequest,
+        ExtensionWorkflowTemplateRequest,
+    };
+
+    const ALPHA: &str = "project-alpha";
+    const BETA: &str = "project-beta";
+    const HOOK_CANARY: &str = "HOOK-EXT-CANARY-0003";
+    const TEMPLATE_CANARY: &str = "TEMPLATE-EXT-CANARY-0004";
+    const WORKFLOW_CANARY: &str = "WORKFLOW-EXT-CANARY-0005";
+    const SUBWORKFLOW_CANARY: &str = "SUBWORKFLOW-EXT-CANARY-0006";
+    const HOOK: &str = include_str!("../../../fixtures/extensions/hook_alpha.json");
+    const TEMPLATE: &str = include_str!("../../../fixtures/extensions/agent_template_alpha.json");
+    const WORKFLOW: &str = include_str!("../../../fixtures/extensions/workflow_alpha.json");
+    const SUBWORKFLOW: &str = include_str!("../../../fixtures/extensions/workflow_sub_alpha.json");
+    const SKILL: &str = include_str!("../../../fixtures/extensions/skill_alpha.json");
+
+    fn key(extension_id: &'static str, version: &'static str) -> ExtensionKey<'static> {
+        ExtensionKey {
+            scope: InstallScope::Project,
+            extension_id,
+            version,
+        }
+    }
+
+    fn install(
+        orch: &mut Orchestrator,
+        clock: &FixedClock,
+        project: &str,
+        text: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let snapshot = parse_package_snapshot(text)?;
+        orch.install_extension_package(
+            &ExtensionInstallRequest {
+                target: InstallTarget::Project(project),
+                snapshot: &snapshot,
+                actor: "owner",
+            },
+            clock,
+            &Redactor::empty(),
+        )?;
+        Ok(())
+    }
+
+    fn review_activate(
+        orch: &mut Orchestrator,
+        clock: &FixedClock,
+        project: &str,
+        key: ExtensionKey<'_>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let digest = orch.get_extension_install(project, &key)?.permission_digest;
+        orch.review_extension_permissions(
+            &ExtensionReviewRequest {
+                project_id: project,
+                key,
+                permission_digest: &digest,
+                approval_ref: "approval-review-1",
+                actor: "owner",
+            },
+            clock,
+            &Redactor::empty(),
+        )?;
+        orch.activate_extension(
+            &ExtensionActivationRequest {
+                project_id: project,
+                key,
+                scope: ScopeRef::project(project),
+                approval_ref: Some("approval-activate-1"),
+                actor: "owner",
+            },
+            clock,
+            &Redactor::empty(),
+        )?;
+        Ok(())
+    }
+
+    fn hook_definition() -> Value {
+        json!({
+            "schema_version": 1,
+            "hook_id": "alpha-tool-guard",
+            "events": ["tool"],
+            "mode": "sync",
+            "priority": 10,
+            "timeout_ms": 500,
+            "failure_mode": "fail_closed",
+            "idempotent": true,
+            "max_invocations": 3,
+            "actions": [{"kind": "deny", "reason": "hook_denied"}],
+            "tool_names": ["alpha_tool"]
+        })
+    }
+
+    fn template_definition() -> Value {
+        json!({
+            "schema_version": 1,
+            "template_id": "alpha-template",
+            "role": "reviewer",
+            "objectives": ["Review the change"],
+            "instructions": "Read the diff and report findings.",
+            "routing": {"route_mode": "default"},
+            "effort": "medium",
+            "skills": ["alpha-review"],
+            "tools": ["diff-reader"],
+            "permissions": [{"kind": "file_read", "target": "src/**"}],
+            "context": {"max_context_tokens": 2000},
+            "resource_limits": {"max_runtime_seconds": 60, "max_delegations": 2, "max_budget_units": 1000},
+            "delegation": {"allowed": true, "max_depth": 1},
+            "output": {"format": "report", "max_bytes": 8192},
+            "acceptance": ["Findings cite file and line"],
+            "verification": ["evidence_required"]
+        })
+    }
+
+    fn approval_workflow() -> Value {
+        json!({
+            "schema_version": 1,
+            "parameters": [{"name": "mode", "kind": "string", "required": true}],
+            "nodes": [
+                {
+                    "id": "gate", "kind": "tool", "tool": "alpha_tool", "operation": "gate",
+                    "depends_on": [], "optional": false, "retries": 0,
+                    "requires_approval": true, "checkpoint": true, "budget_units": 1
+                },
+                {
+                    "id": "after", "kind": "tool", "tool": "alpha_tool", "operation": "after",
+                    "depends_on": ["gate"], "optional": false, "retries": 1,
+                    "requires_approval": false, "checkpoint": false, "budget_units": 1
+                },
+                {
+                    "id": "branch", "kind": "tool", "tool": "alpha_tool", "operation": "branch",
+                    "depends_on": [], "optional": false, "retries": 0,
+                    "requires_approval": false, "checkpoint": false, "budget_units": 1,
+                    "when": {"parameter": "mode", "equals": "special"}
+                }
+            ],
+            "max_concurrency": 1,
+            "budget_units": 5
+        })
+    }
+
+    fn plain_workflow() -> Value {
+        json!({
+            "schema_version": 1,
+            "parameters": [],
+            "nodes": [
+                {
+                    "id": "x", "kind": "tool", "tool": "alpha_tool", "operation": "x",
+                    "depends_on": [], "optional": false, "retries": 0,
+                    "requires_approval": false, "checkpoint": false, "budget_units": 1
+                },
+                {
+                    "id": "y", "kind": "tool", "tool": "alpha_tool", "operation": "y",
+                    "depends_on": ["x"], "optional": false, "retries": 1,
+                    "requires_approval": false, "checkpoint": false, "budget_units": 1
+                }
+            ],
+            "max_concurrency": 1,
+            "budget_units": 4
+        })
+    }
+
+    fn budget_workflow() -> Value {
+        json!({
+            "schema_version": 1,
+            "parameters": [],
+            "nodes": [{
+                "id": "big", "kind": "tool", "tool": "alpha_tool", "operation": "big",
+                "depends_on": [], "optional": false, "retries": 0,
+                "requires_approval": false, "checkpoint": false, "budget_units": 100
+            }],
+            "max_concurrency": 1,
+            "budget_units": 10
+        })
+    }
+
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("extension-workflow.sqlite");
+    let clock = FixedClock::new(NOW);
+    let empty = Redactor::empty();
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let sec = security_environment(dir.path())?;
+
+    let hook_key = key("alpha-hook", "0.1.0");
+    let template_key = key("alpha-template", "1.0.0");
+    let workflow_key = key("alpha-workflow", "1.0.0");
+    let subworkflow_key = key("alpha-subworkflow", "1.0.0");
+    let skill_key = key("alpha-review", "1.0.0");
+
+    // Installs start disabled (not activated): activation before review is refused.
+    for text in [HOOK, TEMPLATE, WORKFLOW, SUBWORKFLOW, SKILL] {
+        install(&mut orch, &clock, ALPHA, text)?;
+    }
+    let pre_review = orch.activate_extension(
+        &ExtensionActivationRequest {
+            project_id: ALPHA,
+            key: hook_key,
+            scope: ScopeRef::project(ALPHA),
+            approval_ref: Some("approval-activate-early"),
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    );
+    let installs_disabled_ok = error_label(pre_review) == "extension_permission_unreviewed";
+    for key_value in [
+        hook_key,
+        template_key,
+        workflow_key,
+        subworkflow_key,
+        skill_key,
+    ] {
+        review_activate(&mut orch, &clock, ALPHA, key_value)?;
+    }
+    install(&mut orch, &clock, BETA, WORKFLOW)?;
+    install(&mut orch, &clock, BETA, SUBWORKFLOW)?;
+    install(&mut orch, &clock, BETA, SKILL)?;
+    review_activate(&mut orch, &clock, BETA, workflow_key)?;
+    let eligibility_ok = orch.list_extension_activations(ALPHA, 16)?.len() == 5;
+
+    // Hook gates: dry run, ordering, duplicate suppression and recursion refusal.
+    let hook_def = hook_definition().to_string();
+    orch.register_extension_hook(
+        &ExtensionHookRegisterRequest {
+            project_id: ALPHA,
+            key: hook_key,
+            actor: "owner",
+            definition_json: &hook_def,
+        },
+        &clock,
+        &empty,
+    )?;
+    let approve = json!({
+        "schema_version": 1,
+        "hook_id": "approval-guard",
+        "events": ["tool"],
+        "mode": "sync",
+        "priority": 20,
+        "timeout_ms": 500,
+        "failure_mode": "continue",
+        "idempotent": true,
+        "max_invocations": 10,
+        "actions": [{"kind": "require_approval", "reason": "needs_approval"}],
+        "tool_names": ["approval_tool"]
+    });
+    orch.register_extension_hook(
+        &ExtensionHookRegisterRequest {
+            project_id: ALPHA,
+            key: hook_key,
+            actor: "owner",
+            definition_json: &approve.to_string(),
+        },
+        &clock,
+        &empty,
+    )?;
+    let dry = orch.dry_run_extension_hook_event(
+        &ExtensionHookDispatchRequest {
+            project_id: ALPHA,
+            actor: "owner",
+            event_kind: "tool",
+            event_ref: "event-ref-1",
+            origin: "host",
+            idempotency_key: "idem-1",
+            tool_name: Some("alpha_tool"),
+            task_id: None,
+        },
+        &empty,
+    )?;
+    let dry_run_ok = dry.decision == "denied"
+        && !dry.evaluations.is_empty()
+        && dry.evaluations.iter().all(|e| !e.recorded)
+        && orch.list_extension_hook_invocations(ALPHA, 16)?.is_empty();
+    let first = orch.dispatch_extension_hook_event(
+        &ExtensionHookDispatchRequest {
+            project_id: ALPHA,
+            actor: "owner",
+            event_kind: "tool",
+            event_ref: "event-ref-1",
+            origin: "host",
+            idempotency_key: "idem-1",
+            tool_name: Some("alpha_tool"),
+            task_id: None,
+        },
+        &clock,
+        &empty,
+    )?;
+    let duplicate = orch.dispatch_extension_hook_event(
+        &ExtensionHookDispatchRequest {
+            project_id: ALPHA,
+            actor: "owner",
+            event_kind: "tool",
+            event_ref: "event-ref-1",
+            origin: "host",
+            idempotency_key: "idem-1",
+            tool_name: Some("alpha_tool"),
+            task_id: None,
+        },
+        &clock,
+        &empty,
+    )?;
+    let recursive = orch.dispatch_extension_hook_event(
+        &ExtensionHookDispatchRequest {
+            project_id: ALPHA,
+            actor: "owner",
+            event_kind: "tool",
+            event_ref: "event-ref-1",
+            origin: "hook",
+            idempotency_key: "idem-2",
+            tool_name: Some("alpha_tool"),
+            task_id: None,
+        },
+        &clock,
+        &empty,
+    );
+    let hook_invocation_count = orch.list_extension_hook_invocations(ALPHA, 16)?.len();
+    let hooks_ok = dry_run_ok
+        && first.decision == "denied"
+        && first.reason == "hook_denied"
+        && duplicate.decision == "allowed"
+        && duplicate
+            .evaluations
+            .iter()
+            .all(|e| e.outcome == "duplicate")
+        && error_label(recursive) == "extension_hook_recursion"
+        && hook_invocation_count == 1;
+
+    // Agent templates: descriptor lists only active in-project skills and
+    // grants nothing; instantiating creates no worker or delegation rows.
+    orch.register_extension_agent_template(
+        &ExtensionAgentTemplateRequest {
+            project_id: ALPHA,
+            key: template_key,
+            actor: "owner",
+            definition_json: &template_definition().to_string(),
+        },
+        &clock,
+        &empty,
+    )?;
+    let descriptor =
+        orch.instantiate_extension_agent_template(ALPHA, "alpha-template", "owner", &empty)?;
+    let templates_ok = descriptor["active_skills"] == json!(["alpha-review"])
+        && descriptor["inactive_skills"] == json!([])
+        && descriptor["grants"] == json!([])
+        && descriptor["tools"] == json!(["diff-reader"]);
+    let beta_template =
+        orch.instantiate_extension_agent_template(BETA, "alpha-template", "owner", &empty);
+    let templates_ok = templates_ok && error_label(beta_template) == "extension_not_found";
+
+    // Workflow template, parameter resolution and approval-gated run.
+    orch.register_extension_workflow_template(
+        &ExtensionWorkflowTemplateRequest {
+            project_id: ALPHA,
+            key: workflow_key,
+            actor: "owner",
+            definition_json: &approval_workflow().to_string(),
+        },
+        &clock,
+        &empty,
+    )?;
+    let started = orch.start_extension_workflow(
+        &ExtensionWorkflowStartRequest {
+            project_id: ALPHA,
+            key: workflow_key,
+            run_key: "run-complete",
+            parameters_json: r#"{"mode":"plain"}"#,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let run = started.detail.run.clone();
+    let branch_skipped = started
+        .detail
+        .nodes
+        .iter()
+        .find(|node| node.node_id == "branch")
+        .map(|node| node.state == "skipped_condition")
+        .unwrap_or(false);
+    let repeated = orch.start_extension_workflow(
+        &ExtensionWorkflowStartRequest {
+            project_id: ALPHA,
+            key: workflow_key,
+            run_key: "run-complete",
+            parameters_json: r#"{"mode":"plain"}"#,
+            actor: "owner",
+        },
+        &clock,
+        &empty,
+    )?;
+    let start_idempotent_ok = repeated.unchanged && repeated.detail.run.run_seq == run.run_seq;
+    let claim = orch
+        .claim_next(ALPHA, "worker", 30, &clock, &empty)?
+        .ok_or("missing claim")?;
+    let proof = LeaseProof {
+        owner: "worker",
+        lease_epoch: claim.lease.lease_epoch,
+    };
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_node(
+        orch: &mut Orchestrator,
+        clock: &FixedClock,
+        run_seq: i64,
+        node: &str,
+        epoch: u32,
+        version: u32,
+        authority: Option<&RecoveryAuthority<'_>>,
+    ) -> Result<
+        synapbench_storage::extensions_workflows::ExtensionWorkflowDispatchOutcome,
+        Box<dyn std::error::Error>,
+    > {
+        Ok(orch.dispatch_extension_workflow_node(
+            &ExtensionWorkflowDispatchRequest {
+                project_id: ALPHA,
+                actor: "owner",
+                run_seq,
+                node_id: node,
+                owner: "worker",
+                lease_epoch: epoch,
+                expected_task_version: version,
+                approval_cleared: false,
+            },
+            authority,
+            clock,
+            &Redactor::empty(),
+        )?)
+    }
+    let waiting = dispatch_node(
+        &mut orch,
+        &clock,
+        run.run_seq,
+        "gate",
+        proof.lease_epoch,
+        claim.task.version,
+        None,
+    )?;
+    let task_waiting = orch.database().get_task(ALPHA, &run.task_id)?;
+    let scope = ApprovalScope {
+        project_id: ALPHA.to_string(),
+        task_id: run.task_id.clone(),
+        tool: "workflow_node".to_string(),
+        operation: "approve".to_string(),
+        target: "gate".to_string(),
+        parameters: json!({}),
+        credential_scope: Vec::new(),
+        risk: RiskTier::R2Modify,
+    };
+    let approval_id = sec.approvals.submit(scope.clone(), None, true)?;
+    let mut refs = HashMap::new();
+    refs.insert(
+        run.task_id.clone(),
+        TaskAuthorityRefs {
+            approval_ids: vec![approval_id.clone()],
+            ..TaskAuthorityRefs::default()
+        },
+    );
+    let authority = RecoveryAuthority {
+        stores: AuthorityStores {
+            approvals: &sec.approvals,
+            broker: &sec.broker,
+        },
+        refs: &refs,
+    };
+    let pending = dispatch_node(
+        &mut orch,
+        &clock,
+        run.run_seq,
+        "gate",
+        proof.lease_epoch,
+        claim.task.version,
+        Some(&authority),
+    )?;
+    sec.approvals.approve(&approval_id, &scope, "owner", None)?;
+    let cleared = dispatch_node(
+        &mut orch,
+        &clock,
+        run.run_seq,
+        "gate",
+        proof.lease_epoch,
+        claim.task.version,
+        Some(&authority),
+    )?;
+    let claim2 = orch
+        .claim_next(ALPHA, "worker", 30, &clock, &empty)?
+        .ok_or("missing claim after approval")?;
+    let proof2 = LeaseProof {
+        owner: "worker",
+        lease_epoch: claim2.lease.lease_epoch,
+    };
+    let proof = proof2;
+    let gate = dispatch_node(
+        &mut orch,
+        &clock,
+        run.run_seq,
+        "gate",
+        proof.lease_epoch,
+        claim2.task.version,
+        Some(&authority),
+    )?;
+    let gate_finish = orch.finish_extension_workflow_node(
+        &ExtensionWorkflowNodeFinishRequest {
+            project_id: ALPHA,
+            actor: "owner",
+            run_seq: run.run_seq,
+            node_id: "gate",
+            owner: "worker",
+            lease_epoch: proof.lease_epoch,
+            expected_task_version: claim2.task.version,
+            attempt: 1,
+            outcome: "completed",
+            reason: "node_completed",
+            evidence_digest: &"a".repeat(64),
+        },
+        &clock,
+        &empty,
+    )?;
+    let task_version = orch.database().get_task(ALPHA, &run.task_id)?.version;
+    dispatch_node(
+        &mut orch,
+        &clock,
+        run.run_seq,
+        "after",
+        proof.lease_epoch,
+        task_version,
+        Some(&authority),
+    )?;
+    let retry = orch.finish_extension_workflow_node(
+        &ExtensionWorkflowNodeFinishRequest {
+            project_id: ALPHA,
+            actor: "owner",
+            run_seq: run.run_seq,
+            node_id: "after",
+            owner: "worker",
+            lease_epoch: proof.lease_epoch,
+            expected_task_version: task_version,
+            attempt: 1,
+            outcome: "failed",
+            reason: "worker_failed",
+            evidence_digest: "",
+        },
+        &clock,
+        &empty,
+    )?;
+    let second_after = dispatch_node(
+        &mut orch,
+        &clock,
+        run.run_seq,
+        "after",
+        proof.lease_epoch,
+        task_version,
+        Some(&authority),
+    )?;
+    let after_finish = orch.finish_extension_workflow_node(
+        &ExtensionWorkflowNodeFinishRequest {
+            project_id: ALPHA,
+            actor: "owner",
+            run_seq: run.run_seq,
+            node_id: "after",
+            owner: "worker",
+            lease_epoch: proof.lease_epoch,
+            expected_task_version: task_version,
+            attempt: 2,
+            outcome: "completed",
+            reason: "node_completed",
+            evidence_digest: &"b".repeat(64),
+        },
+        &clock,
+        &empty,
+    )?;
+    let finished = orch.finish_extension_workflow(
+        &ExtensionWorkflowFinalizeRequest {
+            project_id: ALPHA,
+            actor: "owner",
+            run_seq: run.run_seq,
+        },
+        Some(proof),
+        &clock,
+        &empty,
+    )?;
+    let task_done = orch.database().get_task(ALPHA, &run.task_id)?;
+    let audit_rows = orch.list_extension_audit(ALPHA, 0, 256)?;
+    let finish_audits = audit_rows
+        .iter()
+        .filter(|row| row.decision == "workflow_finish")
+        .count();
+    let workflow_ok = branch_skipped
+        && start_idempotent_ok
+        && waiting.outcome == "waiting_approval"
+        && task_waiting.status == TaskStatus::Waiting
+        && pending.outcome == "waiting_approval"
+        && cleared.outcome == "approval_cleared"
+        && gate.outcome == "dispatched"
+        && gate_finish.checkpoint_written
+        && retry.node.state == "pending_retry"
+        && second_after.attempt == Some(2)
+        && after_finish.node.state == "completed"
+        && finished.run.state == "completed"
+        && task_done.status == TaskStatus::Completed
+        && finish_audits == 1;
+
+    // Cancel in-flight run, then exhaust budget on a re-registered template.
+    orch.register_extension_workflow_template(
+        &ExtensionWorkflowTemplateRequest {
+            project_id: ALPHA,
+            key: workflow_key,
+            actor: "owner",
+            definition_json: &plain_workflow().to_string(),
+        },
+        &clock,
+        &empty,
+    )?;
+    let cancel_run = orch
+        .start_extension_workflow(
+            &ExtensionWorkflowStartRequest {
+                project_id: ALPHA,
+                key: workflow_key,
+                run_key: "run-cancel",
+                parameters_json: "{}",
+                actor: "owner",
+            },
+            &clock,
+            &empty,
+        )?
+        .detail
+        .run;
+    let claim3 = orch
+        .claim_next(ALPHA, "worker", 30, &clock, &empty)?
+        .ok_or("missing claim for cancel")?;
+    let proof3 = LeaseProof {
+        owner: "worker",
+        lease_epoch: claim3.lease.lease_epoch,
+    };
+    let proof = proof3;
+    dispatch_node(
+        &mut orch,
+        &clock,
+        cancel_run.run_seq,
+        "x",
+        proof.lease_epoch,
+        claim3.task.version,
+        None,
+    )?;
+    let cancelled = orch.cancel_extension_workflow(
+        &ExtensionWorkflowFinalizeRequest {
+            project_id: ALPHA,
+            actor: "owner",
+            run_seq: cancel_run.run_seq,
+        },
+        &clock,
+        &empty,
+    )?;
+    let cancelled_task = orch.database().get_task(ALPHA, &cancel_run.task_id)?;
+    orch.finish_extension_workflow_node(
+        &ExtensionWorkflowNodeFinishRequest {
+            project_id: ALPHA,
+            actor: "owner",
+            run_seq: cancel_run.run_seq,
+            node_id: "x",
+            owner: "worker",
+            lease_epoch: proof.lease_epoch,
+            expected_task_version: claim3.task.version,
+            attempt: 1,
+            outcome: "cancelled",
+            reason: "node_cancelled",
+            evidence_digest: "",
+        },
+        &clock,
+        &empty,
+    )?;
+    let cancelled_finished = orch.finish_extension_workflow(
+        &ExtensionWorkflowFinalizeRequest {
+            project_id: ALPHA,
+            actor: "owner",
+            run_seq: cancel_run.run_seq,
+        },
+        None,
+        &clock,
+        &empty,
+    )?;
+    let y_skipped = cancelled
+        .nodes
+        .iter()
+        .find(|node| node.node_id == "y")
+        .map(|node| node.state == "skipped_cancelled")
+        .unwrap_or(false);
+
+    orch.register_extension_workflow_template(
+        &ExtensionWorkflowTemplateRequest {
+            project_id: ALPHA,
+            key: workflow_key,
+            actor: "owner",
+            definition_json: &budget_workflow().to_string(),
+        },
+        &clock,
+        &empty,
+    )?;
+    let budget_run = orch
+        .start_extension_workflow(
+            &ExtensionWorkflowStartRequest {
+                project_id: ALPHA,
+                key: workflow_key,
+                run_key: "run-budget",
+                parameters_json: "{}",
+                actor: "owner",
+            },
+            &clock,
+            &empty,
+        )?
+        .detail
+        .run;
+    let claim4 = orch
+        .claim_next(ALPHA, "worker", 30, &clock, &empty)?
+        .ok_or("missing claim for budget")?;
+    let proof4 = LeaseProof {
+        owner: "worker",
+        lease_epoch: claim4.lease.lease_epoch,
+    };
+    let proof = proof4;
+    let skipped_budget = dispatch_node(
+        &mut orch,
+        &clock,
+        budget_run.run_seq,
+        "big",
+        proof.lease_epoch,
+        claim4.task.version,
+        None,
+    )?;
+    let budget_finished = orch.finish_extension_workflow(
+        &ExtensionWorkflowFinalizeRequest {
+            project_id: ALPHA,
+            actor: "owner",
+            run_seq: budget_run.run_seq,
+        },
+        Some(proof),
+        &clock,
+        &empty,
+    )?;
+    let cancelled_done_task = orch.database().get_task(ALPHA, &cancel_run.task_id)?.status;
+    let cancel_budget_ok = y_skipped
+        && cancelled_task.status == TaskStatus::Running
+        && cancelled_done_task == TaskStatus::Cancelled
+        && cancelled_finished.run.state == "cancelled"
+        && skipped_budget.outcome == "skipped_budget"
+        && skipped_budget.reason == "budget_exhausted"
+        && budget_finished.run.state == "budget_exhausted"
+        && orch.database().get_task(ALPHA, &budget_run.task_id)?.status == TaskStatus::Failed;
+
+    // BETA isolation: its own run succeeds; ALPHA runs stay invisible.
+    orch.register_extension_workflow_template(
+        &ExtensionWorkflowTemplateRequest {
+            project_id: BETA,
+            key: workflow_key,
+            actor: "owner",
+            definition_json: &plain_workflow().to_string(),
+        },
+        &clock,
+        &empty,
+    )?;
+    let beta_run = orch
+        .start_extension_workflow(
+            &ExtensionWorkflowStartRequest {
+                project_id: BETA,
+                key: workflow_key,
+                run_key: "beta-run",
+                parameters_json: "{}",
+                actor: "owner",
+            },
+            &clock,
+            &empty,
+        )?
+        .detail
+        .run;
+    let beta_probe = orch.get_extension_workflow_run(BETA, run.run_seq);
+    let beta_runs = orch.list_extension_workflow_runs(BETA, 16)?;
+    let isolation_ok = error_label(beta_probe) == "extension_workflow_not_found"
+        && beta_runs.len() == 1
+        && beta_runs[0].run_seq == beta_run.run_seq;
+
+    // Only the durable tasks of started workflow runs exist in core tables.
+    let conn = rusqlite::Connection::open(&db_path)?;
+    let count_rows = |table: &str| -> Result<i64, Box<dyn std::error::Error>> {
+        Ok(
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })?,
+        )
+    };
+    let task_count = count_rows("tasks")?;
+    let delegation_count = count_rows("task_delegations")?;
+    let worker_run_count = count_rows("extension_worker_runs")?;
+    let mcp_server_count = count_rows("extension_mcp_servers")?;
+    let workflow_run_count = orch.list_extension_workflow_runs(ALPHA, 16)?.len();
+    let node_attempt_total = count_rows("extension_workflow_node_attempts")?;
+    let core_counts_ok = task_count == 4
+        && delegation_count == 0
+        && worker_run_count == 0
+        && mcp_server_count == 0
+        && workflow_run_count == 3;
+
+    // Fixture canaries never reach new records, audit rows or new tables.
+    let records = format!(
+        "{:?}{:?}{:?}",
+        orch.list_extension_hooks(ALPHA, 16)?,
+        orch.list_extension_agent_templates(ALPHA, 16)?,
+        orch.list_extension_workflow_runs(ALPHA, 16)?
+    );
+    let audit_text = format!(
+        "{:?}{:?}",
+        audit_rows,
+        orch.list_extension_audit(BETA, 0, 128)?
+    );
+    let canary_absent = [
+        HOOK_CANARY,
+        TEMPLATE_CANARY,
+        WORKFLOW_CANARY,
+        SUBWORKFLOW_CANARY,
+    ]
+    .iter()
+    .all(|canary| !records.contains(canary) && !audit_text.contains(canary))
+        && {
+            let mut leaked = 0i64;
+            for table in [
+                "extension_hooks",
+                "extension_hook_invocations",
+                "extension_agent_templates",
+                "extension_workflow_templates",
+                "extension_workflow_runs",
+                "extension_workflow_nodes",
+                "extension_workflow_node_attempts",
+            ] {
+                let mut stmt = conn.prepare(&format!("SELECT * FROM {table}"))?;
+                let columns = stmt.column_count();
+                let mut rows = stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    for index in 0..columns {
+                        let value: rusqlite::types::Value = row.get(index)?;
+                        if format!("{value:?}").contains("CANARY") {
+                            leaked += 1;
+                        }
+                    }
+                }
+            }
+            leaked == 0
+        };
+
+    let foreign_before = extension_lock_foreign_counts(&db_path)?;
+    let deleted = orch.delete_project_extensions(
+        &ExtensionProjectDeletion {
+            project_id: ALPHA,
+            actor: "owner",
+            approval_ref: Some("approval-delete-ext"),
+        },
+        &empty,
+    )?;
+    let foreign_after = extension_lock_foreign_counts(&db_path)?;
+    let deletion_ok = deleted.removed_hooks == 2
+        && deleted.removed_hook_invocations >= 1
+        && deleted.removed_agent_templates == 1
+        && deleted.removed_workflow_templates == 1
+        && deleted.removed_workflow_runs == 3
+        && deleted.removed_workflow_nodes > 0
+        && deleted.removed_workflow_node_attempts >= 2
+        && deleted.removed_audit > 0
+        && orch.list_extension_hooks(ALPHA, 8)?.is_empty()
+        && orch.list_extension_workflow_runs(ALPHA, 8)?.is_empty()
+        && orch.list_extension_workflow_runs(BETA, 8)?.len() == 1;
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert(
+        "extension_contract_version".into(),
+        json!(synapbench_core::EXTENSION_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    out.insert("installs_disabled_ok".into(), json!(installs_disabled_ok));
+    out.insert("eligibility_ok".into(), json!(eligibility_ok));
+    out.insert("hooks_ok".into(), json!(hooks_ok));
+    out.insert("templates_ok".into(), json!(templates_ok));
+    out.insert("workflow_ok".into(), json!(workflow_ok));
+    out.insert("cancel_budget_ok".into(), json!(cancel_budget_ok));
+    out.insert("isolation_ok".into(), json!(isolation_ok));
+    out.insert("core_counts_ok".into(), json!(core_counts_ok));
+    out.insert("canary_absent".into(), json!(canary_absent));
+    out.insert("deletion_ok".into(), json!(deletion_ok));
+    out.insert(
+        "foreign_counts_unchanged".into(),
+        json!(foreign_before == foreign_after),
+    );
+    out.insert("hook_invocation_count".into(), json!(hook_invocation_count));
+    out.insert("workflow_run_count".into(), json!(workflow_run_count));
+    out.insert("node_attempt_total".into(), json!(node_attempt_total));
     Ok(Value::Object(out))
 }

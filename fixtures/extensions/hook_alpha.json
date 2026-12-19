@@ -1,0 +1,64 @@
+{
+  "manifest": {
+    "schema_version": 1,
+    "id": "alpha-hook",
+    "type": "hook",
+    "version": "0.1.0",
+    "name": "Alpha hook",
+    "description": "Fixture restriction-only hook package",
+    "license": "Apache-2.0",
+    "origin": "archive",
+    "compatibility": {
+      "min_extension_contract": 1,
+      "platforms": [
+        "any"
+      ]
+    },
+    "dependencies": [],
+    "entry_points": [
+      {
+        "kind": "hook",
+        "path": "hook.json"
+      },
+      {
+        "kind": "instructions",
+        "path": "SKILL.md"
+      }
+    ],
+    "tools": [
+      "alpha_tool"
+    ],
+    "permissions": [],
+    "credentials": [],
+    "resource_limits": {
+      "max_context_tokens": 2000,
+      "max_runtime_seconds": 30,
+      "max_memory_mb": 64
+    },
+    "config_keys": [],
+    "persistence": "none",
+    "activation": {
+      "languages": [
+        "rust"
+      ],
+      "phases": [],
+      "roles": []
+    }
+  },
+  "files": [
+    {
+      "path": "SKILL.md",
+      "size": 198,
+      "sha256": "f7fc94e9c48a0d604bd4d346bbb4a7dff532ed6d07376cf5e18d031e0253fd03",
+      "kind": "instructions"
+    },
+    {
+      "path": "hook.json",
+      "size": 25,
+      "sha256": "216a4bcd2fb9da507d921728ea9ef4e600c38b8e020597a4e9f5913837c0f363",
+      "kind": "template"
+    }
+  ],
+  "skill_md": "---\nname: alpha-hook\ndescription: Fixture restriction-only hook package\nversion: 0.1.0\n---\n# alpha-hook\n\nFixture instruction note. Marker HOOK-EXT-CANARY-0003 appears only in this instruction body.\n",
+  "integrity_digest": "675ab5278adaa2151f7e939f8e3d0c8bd5c62eb097f13bb7923162e8e2279b71"
+}

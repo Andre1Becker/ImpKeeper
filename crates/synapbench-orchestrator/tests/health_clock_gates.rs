@@ -240,7 +240,7 @@ fn health_clock_schema_fails_closed_on_schema_sixteen_then_upgrades() {
     );
 
     let applied = legacy.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 12);
+    assert_eq!(applied.len(), 13);
     assert_eq!(applied[0].name, "0017_route_health_clock");
     assert_eq!(applied[1].name, "0018_context_engine");
     assert_eq!(applied[2].name, "0019_context_profiles");
@@ -252,7 +252,9 @@ fn health_clock_schema_fails_closed_on_schema_sixteen_then_upgrades() {
     assert_eq!(applied[8].name, "0025_knowledge_telemetry");
     assert_eq!(applied[9].name, "0026_extensions");
     assert_eq!(applied[11].name, "0028_extension_workers");
-    assert_eq!(legacy.schema_version().unwrap(), 28);
+    assert_eq!(applied[12].version, 29);
+    assert_eq!(applied[12].name, "0029_extension_hooks_workflows");
+    assert_eq!(legacy.schema_version().unwrap(), 29);
     assert!(legacy.has_health_clock_schema().unwrap());
     assert_eq!(
         legacy.get_task(PROJECT, "legacy-task").unwrap().status,

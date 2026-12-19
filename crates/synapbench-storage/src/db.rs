@@ -158,6 +158,61 @@ pub enum RecoveryOutcome {
     SkippedFinal { idem_key: String },
 }
 
+/// Creates one queued durable task row, its first attempt, the `task_created`
+/// event and the ETA projection inside an existing transaction.
+pub(crate) fn create_task_tx(
+    tx: &Transaction<'_>,
+    project_id: &str,
+    task_id: &str,
+    now: i64,
+    redactor: &dyn PayloadRedactor,
+) -> Result<EventEnvelope, StorageError> {
+    let exists: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM tasks WHERE task_id = ?1",
+            params![task_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if exists.is_some() {
+        return Err(StorageError::TaskAlreadyExists {
+            task_id: task_id.to_string(),
+        });
+    }
+    tx.execute(
+        "INSERT INTO tasks
+            (task_id, project_id, status, step, version, wait_reason, updated_at)
+         VALUES (?1, ?2, ?3, 0, 1, NULL, ?4)",
+        params![task_id, project_id, TaskStatus::Queued.as_str(), now],
+    )?;
+    crate::emergency_stop::register_task_if_active(
+        tx,
+        project_id,
+        task_id,
+        TaskStatus::Queued.as_str(),
+    )?;
+    tx.execute(
+        "INSERT INTO task_attempts
+            (attempt_id, project_id, task_id, attempt_number, mode,
+             settings_json, created_at, ended_at)
+         VALUES (?1, ?2, ?3, 1, 'initial', '{}', ?4, NULL)",
+        params![attempt_key(task_id, 1), project_id, task_id, now],
+    )?;
+    let payload = json!({"project_id": project_id, "task_id": task_id});
+    let event = insert_event_tx(
+        tx,
+        project_id,
+        task_id,
+        EventType::TaskCreated,
+        payload,
+        1,
+        now,
+        redactor,
+    )?;
+    crate::eta::recompute_eta_tx(tx, project_id, task_id, redactor, now)?;
+    Ok(event)
+}
+
 impl Database {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StorageError> {
         let conn = Connection::open(path)?;
@@ -239,50 +294,8 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let exists: Option<i64> = tx
-            .query_row(
-                "SELECT 1 FROM tasks WHERE task_id = ?1",
-                params![task_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if exists.is_some() {
-            return Err(StorageError::TaskAlreadyExists {
-                task_id: task_id.to_string(),
-            });
-        }
         let now = clock.now_unix_seconds();
-        tx.execute(
-            "INSERT INTO tasks
-                (task_id, project_id, status, step, version, wait_reason, updated_at)
-             VALUES (?1, ?2, ?3, 0, 1, NULL, ?4)",
-            params![task_id, project_id, TaskStatus::Queued.as_str(), now],
-        )?;
-        crate::emergency_stop::register_task_if_active(
-            &tx,
-            project_id,
-            task_id,
-            TaskStatus::Queued.as_str(),
-        )?;
-        tx.execute(
-            "INSERT INTO task_attempts
-                (attempt_id, project_id, task_id, attempt_number, mode,
-                 settings_json, created_at, ended_at)
-             VALUES (?1, ?2, ?3, 1, 'initial', '{}', ?4, NULL)",
-            params![attempt_key(task_id, 1), project_id, task_id, now],
-        )?;
-        let payload = json!({"project_id": project_id, "task_id": task_id});
-        let event = insert_event_tx(
-            &tx,
-            project_id,
-            task_id,
-            EventType::TaskCreated,
-            payload,
-            1,
-            now,
-            redactor,
-        )?;
-        crate::eta::recompute_eta_tx(&tx, project_id, task_id, redactor, now)?;
+        let event = create_task_tx(&tx, project_id, task_id, now, redactor)?;
         tx.commit()?;
         Ok(event)
     }

@@ -1,0 +1,69 @@
+{
+  "manifest": {
+    "schema_version": 1,
+    "id": "alpha-template",
+    "type": "agent_template",
+    "version": "1.0.0",
+    "name": "Alpha template",
+    "description": "Fixture reusable specialist agent template",
+    "license": "Apache-2.0",
+    "origin": "archive",
+    "compatibility": {
+      "min_extension_contract": 1,
+      "platforms": [
+        "any"
+      ]
+    },
+    "dependencies": [],
+    "entry_points": [
+      {
+        "kind": "template",
+        "path": "agent-template.json"
+      },
+      {
+        "kind": "instructions",
+        "path": "SKILL.md"
+      }
+    ],
+    "tools": [
+      "diff-reader"
+    ],
+    "permissions": [
+      {
+        "kind": "file_read",
+        "target": "src/**"
+      }
+    ],
+    "credentials": [],
+    "resource_limits": {
+      "max_context_tokens": 4000,
+      "max_runtime_seconds": 120,
+      "max_memory_mb": 128
+    },
+    "config_keys": [],
+    "persistence": "none",
+    "activation": {
+      "languages": [
+        "rust"
+      ],
+      "phases": [],
+      "roles": []
+    }
+  },
+  "files": [
+    {
+      "path": "SKILL.md",
+      "size": 215,
+      "sha256": "8b08ac006d2fec7ac3bb28900b640b953d673751cb5cf02e34dac8341bbfcf19",
+      "kind": "instructions"
+    },
+    {
+      "path": "agent-template.json",
+      "size": 33,
+      "sha256": "ec057c1f33e5f8a49ac5d58f0750fb50308cf078c44fc6cf034032489e6ab680",
+      "kind": "template"
+    }
+  ],
+  "skill_md": "---\nname: alpha-template\ndescription: Fixture reusable specialist agent template\nversion: 1.0.0\n---\n# alpha-template\n\nFixture instruction note. Marker TEMPLATE-EXT-CANARY-0004 appears only in this instruction body.\n",
+  "integrity_digest": "4ec5424506bbe8d6e2091a9f3897baeaeded0fc0f4391f21dc695e08cf03764b"
+}

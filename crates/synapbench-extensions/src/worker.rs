@@ -98,13 +98,17 @@ pub const MCP_CALL_REASONS: [&str; 10] = [
     "mcp_denied",
 ];
 
-/// How an installation may be activated in contract version 3: declarative
-/// skills, worker-backed executable types and MCP servers.
+/// How an installation may be activated in contract version 4: declarative
+/// skills, worker-backed executable types, MCP servers and the declarative
+/// hook, agent template and workflow template types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActivationKind {
     Skill,
     Worker,
     Mcp,
+    Hook,
+    AgentTemplate,
+    WorkflowTemplate,
 }
 
 pub fn is_worker_type(extension_type: ExtensionType) -> bool {
@@ -113,6 +117,47 @@ pub fn is_worker_type(extension_type: ExtensionType) -> bool {
 
 pub fn is_mcp_type(extension_type: ExtensionType) -> bool {
     matches!(extension_type, ExtensionType::McpServer)
+}
+
+fn single_entry_point(manifest: &Manifest, expected: EntryPointKind) -> Option<&EntryPoint> {
+    let mut found: Option<&EntryPoint> = None;
+    for entry in &manifest.entry_points {
+        match entry.kind {
+            EntryPointKind::Instructions => {}
+            kind if kind == expected => {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(entry);
+            }
+            _ => return None,
+        }
+    }
+    found
+}
+
+/// The single `hook` entry point of a `hook` install.
+pub fn hook_entry_point(manifest: &Manifest) -> Option<&EntryPoint> {
+    if !matches!(manifest.extension_type, ExtensionType::Hook) {
+        return None;
+    }
+    single_entry_point(manifest, EntryPointKind::Hook)
+}
+
+/// The single `template` entry point of an `agent_template` install.
+pub fn template_entry_point(manifest: &Manifest) -> Option<&EntryPoint> {
+    if !matches!(manifest.extension_type, ExtensionType::AgentTemplate) {
+        return None;
+    }
+    single_entry_point(manifest, EntryPointKind::Template)
+}
+
+/// The single `workflow` entry point of a `workflow_template` install.
+pub fn workflow_entry_point(manifest: &Manifest) -> Option<&EntryPoint> {
+    if !matches!(manifest.extension_type, ExtensionType::WorkflowTemplate) {
+        return None;
+    }
+    single_entry_point(manifest, EntryPointKind::Workflow)
 }
 
 /// The single `script` or `executable` entry point of a worker-eligible type.
@@ -131,7 +176,11 @@ pub fn worker_entry_point(manifest: &Manifest) -> Option<&EntryPoint> {
                 found = Some(entry);
             }
             EntryPointKind::Instructions => {}
-            EntryPointKind::Server | EntryPointKind::Module => return None,
+            EntryPointKind::Server
+            | EntryPointKind::Module
+            | EntryPointKind::Hook
+            | EntryPointKind::Template
+            | EntryPointKind::Workflow => return None,
         }
     }
     found
@@ -152,7 +201,12 @@ pub fn mcp_entry_point(manifest: &Manifest) -> Option<&EntryPoint> {
                 found = Some(entry);
             }
             EntryPointKind::Instructions => {}
-            EntryPointKind::Script | EntryPointKind::Executable | EntryPointKind::Module => {
+            EntryPointKind::Script
+            | EntryPointKind::Executable
+            | EntryPointKind::Module
+            | EntryPointKind::Hook
+            | EntryPointKind::Template
+            | EntryPointKind::Workflow => {
                 return None;
             }
         }
@@ -167,6 +221,12 @@ pub fn manifest_activation_kind(manifest: &Manifest) -> Option<ActivationKind> {
         Some(ActivationKind::Worker)
     } else if mcp_entry_point(manifest).is_some() {
         Some(ActivationKind::Mcp)
+    } else if hook_entry_point(manifest).is_some() {
+        Some(ActivationKind::Hook)
+    } else if template_entry_point(manifest).is_some() {
+        Some(ActivationKind::AgentTemplate)
+    } else if workflow_entry_point(manifest).is_some() {
+        Some(ActivationKind::WorkflowTemplate)
     } else {
         None
     }

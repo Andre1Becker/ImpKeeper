@@ -1,0 +1,64 @@
+{
+  "manifest": {
+    "schema_version": 1,
+    "id": "alpha-workflow",
+    "type": "workflow_template",
+    "version": "1.0.0",
+    "name": "Alpha workflow",
+    "description": "Fixture declarative workflow template",
+    "license": "Apache-2.0",
+    "origin": "archive",
+    "compatibility": {
+      "min_extension_contract": 1,
+      "platforms": [
+        "any"
+      ]
+    },
+    "dependencies": [],
+    "entry_points": [
+      {
+        "kind": "workflow",
+        "path": "workflow.json"
+      },
+      {
+        "kind": "instructions",
+        "path": "SKILL.md"
+      }
+    ],
+    "tools": [
+      "alpha_tool"
+    ],
+    "permissions": [],
+    "credentials": [],
+    "resource_limits": {
+      "max_context_tokens": 2000,
+      "max_runtime_seconds": 120,
+      "max_memory_mb": 64
+    },
+    "config_keys": [],
+    "persistence": "none",
+    "activation": {
+      "languages": [
+        "rust"
+      ],
+      "phases": [],
+      "roles": []
+    }
+  },
+  "files": [
+    {
+      "path": "SKILL.md",
+      "size": 210,
+      "sha256": "d35ccc189b3a79f9a121ace8f937c0809901ff88a5dd5ea13d4666e880999c9e",
+      "kind": "instructions"
+    },
+    {
+      "path": "workflow.json",
+      "size": 30,
+      "sha256": "56e601607f1644c44513cbbee840d9176304a1fc0f78cb59cfa47454c73e7656",
+      "kind": "template"
+    }
+  ],
+  "skill_md": "---\nname: alpha-workflow\ndescription: Fixture declarative workflow template\nversion: 1.0.0\n---\n# alpha-workflow\n\nFixture instruction note. Marker WORKFLOW-EXT-CANARY-0005 appears only in this instruction body.\n",
+  "integrity_digest": "7257caef560636064403d68abbafa5a9ea29b75dfbb3e99dea578ad5a6c4bec1"
+}

@@ -231,14 +231,20 @@ pub enum EntryPointKind {
     Executable,
     Server,
     Module,
+    Hook,
+    Template,
+    Workflow,
 }
 
-pub const ENTRY_POINT_KIND_ORDER: [EntryPointKind; 5] = [
+pub const ENTRY_POINT_KIND_ORDER: [EntryPointKind; 8] = [
     EntryPointKind::Instructions,
     EntryPointKind::Script,
     EntryPointKind::Executable,
     EntryPointKind::Server,
     EntryPointKind::Module,
+    EntryPointKind::Hook,
+    EntryPointKind::Template,
+    EntryPointKind::Workflow,
 ];
 
 impl EntryPointKind {
@@ -249,6 +255,9 @@ impl EntryPointKind {
             Self::Executable => "executable",
             Self::Server => "server",
             Self::Module => "module",
+            Self::Hook => "hook",
+            Self::Template => "template",
+            Self::Workflow => "workflow",
         }
     }
 
@@ -897,6 +906,32 @@ fn validate_raw(raw: RawManifest) -> Result<Manifest, ExtensionError> {
             )
         });
         if instructions.len() != 1 || instructions[0].path != "SKILL.md" || !only_declarative {
+            return Err(rule("extension_entry_point"));
+        }
+    } else if matches!(
+        extension_type,
+        ExtensionType::Hook | ExtensionType::AgentTemplate | ExtensionType::WorkflowTemplate
+    ) {
+        let expected = match extension_type {
+            ExtensionType::Hook => EntryPointKind::Hook,
+            ExtensionType::AgentTemplate => EntryPointKind::Template,
+            ExtensionType::WorkflowTemplate => EntryPointKind::Workflow,
+            _ => unreachable!(),
+        };
+        let declared: Vec<&EntryPoint> = entry_points
+            .iter()
+            .filter(|entry| entry.kind == expected)
+            .collect();
+        let only_expected = entry_points.iter().all(|entry| {
+            matches!(entry.kind, EntryPointKind::Instructions) || entry.kind == expected
+        });
+        let instructions: Vec<&EntryPoint> = entry_points
+            .iter()
+            .filter(|entry| entry.kind == EntryPointKind::Instructions)
+            .collect();
+        let instructions_ok =
+            instructions.len() <= 1 && instructions.iter().all(|entry| entry.path == "SKILL.md");
+        if declared.len() != 1 || !only_expected || !instructions_ok {
             return Err(rule("extension_entry_point"));
         }
     } else if entry_points.is_empty() {

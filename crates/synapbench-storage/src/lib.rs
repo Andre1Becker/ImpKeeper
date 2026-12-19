@@ -13,6 +13,8 @@ pub mod error;
 pub mod eta;
 mod evidence;
 pub mod extensions;
+pub mod extensions_hooks;
+pub mod extensions_workflows;
 pub mod failover;
 pub mod handover;
 pub mod health;

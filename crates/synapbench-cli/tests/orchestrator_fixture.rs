@@ -2193,6 +2193,8 @@ fn extension_fixtures_on_disk_match_embedded_snapshots_and_stay_synthetic() {
     assert_eq!(
         names,
         [
+            "agent_template_alpha.json",
+            "hook_alpha.json",
             "lockfile_alpha.json",
             "mcp_alpha.json",
             "skill_alpha.json",
@@ -2200,7 +2202,9 @@ fn extension_fixtures_on_disk_match_embedded_snapshots_and_stay_synthetic() {
             "skill_beta.json",
             "skill_global.json",
             "tool_alpha_linter.json",
-            "tool_alpha_worker.json"
+            "tool_alpha_worker.json",
+            "workflow_alpha.json",
+            "workflow_sub_alpha.json"
         ]
     );
     for (name, embedded) in [
@@ -2235,6 +2239,22 @@ fn extension_fixtures_on_disk_match_embedded_snapshots_and_stay_synthetic() {
         (
             "tool_alpha_worker.json",
             include_str!("../../../fixtures/extensions/tool_alpha_worker.json"),
+        ),
+        (
+            "hook_alpha.json",
+            include_str!("../../../fixtures/extensions/hook_alpha.json"),
+        ),
+        (
+            "agent_template_alpha.json",
+            include_str!("../../../fixtures/extensions/agent_template_alpha.json"),
+        ),
+        (
+            "workflow_alpha.json",
+            include_str!("../../../fixtures/extensions/workflow_alpha.json"),
+        ),
+        (
+            "workflow_sub_alpha.json",
+            include_str!("../../../fixtures/extensions/workflow_sub_alpha.json"),
         ),
     ] {
         let on_disk = std::fs::read_to_string(dir.join(name)).unwrap();
@@ -2369,4 +2389,59 @@ fn extension_worker_fixture_proves_worker_and_mcp_gates() {
     ] {
         assert_eq!(out[key], true, "{key}");
     }
+}
+
+#[test]
+fn extension_workflow_fixture_proves_hooks_templates_and_workflows() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "extension-workflow"])
+        .output()
+        .expect("run extension-workflow fixture");
+    for marker in [
+        b"HOOK-EXT-CANARY-0003".as_slice(),
+        b"TEMPLATE-EXT-CANARY-0004".as_slice(),
+        b"WORKFLOW-EXT-CANARY-0005".as_slice(),
+        b"SUBWORKFLOW-EXT-CANARY-0006".as_slice(),
+    ] {
+        for stream in [&output.stdout, &output.stderr] {
+            assert!(
+                !stream.windows(marker.len()).any(|window| window == marker),
+                "fixture output leaked {}",
+                String::from_utf8_lossy(marker)
+            );
+        }
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["extension_contract_version"],
+        synapbench_core::EXTENSION_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    for key in [
+        "installs_disabled_ok",
+        "eligibility_ok",
+        "hooks_ok",
+        "templates_ok",
+        "workflow_ok",
+        "cancel_budget_ok",
+        "isolation_ok",
+        "core_counts_ok",
+        "canary_absent",
+        "deletion_ok",
+        "foreign_counts_unchanged",
+    ] {
+        assert_eq!(out[key], true, "{key}");
+    }
+    assert_eq!(out["hook_invocation_count"], 1);
+    assert_eq!(out["workflow_run_count"], 3);
+    assert_eq!(out["node_attempt_total"], 4);
 }
