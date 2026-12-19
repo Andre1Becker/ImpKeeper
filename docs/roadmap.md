@@ -1,6 +1,6 @@
 # SynapBench implementation roadmap
 
-Current-only program view for agents. Detailed slice history, test counts and CI run IDs moved to the [roadmap history archive](archive/roadmap-history.md); acceptance checks and package scope are in the [work plan](work-plan.md), decisions in the [round records](round-1-decisions.md) and per-slice evidence in the [package briefs](packages/README.md).
+Current-only program view for agents. Detailed slice history, test counts and CI run IDs moved to the [roadmap history archive](archive/roadmap-history.md); the completed discovery plan and earlier work-plan status narrative are in the [work plan history archive](archive/work-plan-history.md). Current scope, acceptance checks and gates are in the [work plan](work-plan.md), decisions in the [round records](round-1-decisions.md) and per-slice evidence in the [package briefs](packages/README.md).
 
 Last reviewed: 2026-12-19. All ten interview rounds are decided; the standing owner approval covers slice proposals, implementation starts and owner reviews. Every accepted slice is fixture-only evidence — no live accounts, credentials, paid calls, remote deployment or schedules.
 
