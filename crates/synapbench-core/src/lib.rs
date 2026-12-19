@@ -21,9 +21,9 @@ pub const DB_SCHEMA_VERSION: u32 = 30;
 /// steering, delegation join, evidence, conflict, loop-detection,
 /// trigger/scheduling, emergency-stop, session-handover, ETA, quota-wait and
 /// context-engine contract.
-pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 34;
+pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 35;
 /// Version of the WP07 context-engine contract.
-pub const CONTEXT_ENGINE_CONTRACT_VERSION: u32 = 5;
+pub const CONTEXT_ENGINE_CONTRACT_VERSION: u32 = 6;
 /// Version of the WP08 project knowledge and memory contract.
 pub const KNOWLEDGE_CONTRACT_VERSION: u32 = 5;
 /// Version of the WP09 extension manifest, registry, lockfile and scoped
@@ -35,7 +35,7 @@ pub const SESSION_HANDOVER_CONTRACT_VERSION: u32 = 1;
 /// Version of the source-labelled ETA value and display contract.
 pub const ETA_CONTRACT_VERSION: u32 = 1;
 /// Version of the WP06 quota ledger and controlled-failover contract.
-pub const QUOTA_FAILOVER_CONTRACT_VERSION: u32 = 5;
+pub const QUOTA_FAILOVER_CONTRACT_VERSION: u32 = 6;
 
 /// Maximum number of criterion positions in a verified delegation receipt set.
 pub const MAX_DELEGATION_RECEIPTS: usize = 16;

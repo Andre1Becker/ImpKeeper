@@ -40,8 +40,9 @@ pub mod telemetry;
 pub mod triggers;
 
 pub use failover::{
-    FailoverHandoverFields, FailoverResolution, ProviderFailureDraft, ProviderFailureInput,
-    ProviderRequestAdmission, ProviderRequestDraft, QuotaResumeDraft, route_breaker_key,
+    FailoverHandoverBuildFields, FailoverHandoverFields, FailoverResolution, ProviderFailureDraft,
+    ProviderFailureInput, ProviderRequestAdmission, ProviderRequestDraft, QuotaResumeDraft,
+    route_breaker_key,
 };
 pub use route_policy::{
     PinChangeApproval, ResolvedRouteScope, RouteExplanationRequest, RouteScopeResolveDraft,
@@ -94,10 +95,10 @@ pub use synapbench_storage::{
     EmergencyInterruptedTask, EmergencyStopHistoryEntry, EmergencyStopReport, EmergencyStopState,
     EmergencyTaskRef, EmergencyTriggerRef, EmergencyUncertainEffect, EtaAgentHint, EtaBoundDraft,
     EtaScope, EtaSource, EtaStage, EtaValue, FailoverActionDraft, FailoverApplication,
-    FailoverAppliedAction, FailoverApplyDraft, FailoverDecision, FailoverDecisionDraft,
-    FailoverHandoverDraft, HEALTH_CLOCK_SCHEMA_REASON, HandoverDraft, HandoverKind,
-    HandoverOutcome, LabelCount, LinkedCheckpoint, LoopEvidence, LoopStop, LoopTrigger,
-    MAX_AGENT_ESTIMATE_SECONDS, MAX_BREAKER_CONSECUTIVE_FAILURES, MAX_CONTEXT_ENTRIES,
+    FailoverAppliedAction, FailoverApplyDraft, FailoverContextBuildDraft, FailoverDecision,
+    FailoverDecisionDraft, FailoverHandoverDraft, HEALTH_CLOCK_SCHEMA_REASON, HandoverDraft,
+    HandoverKind, HandoverOutcome, LabelCount, LinkedCheckpoint, LoopEvidence, LoopStop,
+    LoopTrigger, MAX_AGENT_ESTIMATE_SECONDS, MAX_BREAKER_CONSECUTIVE_FAILURES, MAX_CONTEXT_ENTRIES,
     MAX_CONTEXT_ENTRY_CHARS, MAX_CONTEXT_ENTRY_KIND_CHARS, MAX_EMERGENCY_ACTOR_CHARS,
     MAX_EMERGENCY_HISTORY, MAX_EMERGENCY_REPORT_ROWS, MAX_EMERGENCY_SELECTION,
     MAX_ETA_BOUND_SECONDS, MAX_ETA_HISTORY, MAX_HANDOVER_ACTOR_CHARS, MAX_HANDOVER_LIST,

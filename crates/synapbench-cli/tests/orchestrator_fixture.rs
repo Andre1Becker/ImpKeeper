@@ -2554,3 +2554,61 @@ fn extension_provenance_fixture_proves_compatibility_provenance_registry_dev_and
     assert_eq!(out["dev_validation_count"], 2);
     assert_eq!(out["telemetry_remaining"], 1);
 }
+
+#[test]
+fn handover_continuity_fixture_proves_failover_build_and_cross_package_handover() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "handover-continuity"])
+        .output()
+        .expect("run handover-continuity fixture");
+    let canary = b"fixture-handover-continuity-canary-wp05";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["context_engine_contract_version"],
+        synapbench_core::CONTEXT_ENGINE_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["quota_failover_contract_version"],
+        synapbench_core::QUOTA_FAILOVER_CONTRACT_VERSION
+    );
+    assert_eq!(
+        out["session_handover_contract_version"],
+        synapbench_core::SESSION_HANDOVER_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(out["context_source_label"], "failover_handover_context");
+    assert_eq!(out["rotation_reason_label"], "context_handover_rotation");
+    for key in [
+        "failover_build_ok",
+        "reference_settings_ok",
+        "snapshot_ok",
+        "rotation_ok",
+        "continuation_ok",
+        "events_ok",
+        "evidence_preserved",
+        "approval_preserved",
+        "context_source_refused",
+        "rotation_reason_refused",
+        "no_partial_write",
+        "approval_blocked",
+        "reconciliation_required",
+        "reconciliation_ok",
+        "retry_no_repeat",
+        "revoked_grant_blocked",
+        "canaries_absent",
+    ] {
+        assert_eq!(out[key], true, "{key}");
+    }
+}

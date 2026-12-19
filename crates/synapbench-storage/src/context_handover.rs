@@ -146,10 +146,18 @@ fn push_caller_entry<'a>(
 /// authoritative task row, the referenced checkpoint, the latest loop stop and
 /// the uncertain/dispatched journal effects (sorted by idempotency key), plus
 /// trusted host authority entries and model-supplied `semantic.` entries.
+pub(crate) struct SnapshotBuildInput<'a> {
+    pub project_id: &'a str,
+    pub task_id: &'a str,
+    pub checkpoint_version: u32,
+    pub authority_entries: &'a [ContextEntryDraft<'a>],
+    pub semantic_entries: &'a [ContextEntryDraft<'a>],
+}
+
 fn build_snapshot_entries(
     tx: &rusqlite::Connection,
     task: &crate::db::Task,
-    draft: &ContextHandoverDraft<'_>,
+    input: &SnapshotBuildInput<'_>,
 ) -> Result<Vec<ContextEntry>, StorageError> {
     let mut entries = Vec::new();
     entries.push(ContextEntry {
@@ -166,9 +174,9 @@ fn build_snapshot_entries(
         "SELECT step FROM checkpoint_history
          WHERE project_id = ?1 AND task_id = ?2 AND version = ?3",
         params![
-            draft.project_id,
-            draft.task_id,
-            i64::from(draft.checkpoint_version)
+            input.project_id,
+            input.task_id,
+            i64::from(input.checkpoint_version)
         ],
         |row| row.get(0),
     )?;
@@ -176,11 +184,11 @@ fn build_snapshot_entries(
         kind: "checkpoint".into(),
         content: format!(
             "version={};step={}",
-            draft.checkpoint_version, checkpoint_step
+            input.checkpoint_version, checkpoint_step
         ),
     });
     let mut caller_kinds: Vec<&str> = Vec::new();
-    for entry in draft.authority_entries {
+    for entry in input.authority_entries {
         push_caller_entry(&mut entries, &mut caller_kinds, entry, false)?;
     }
     let mut stmt = tx.prepare(
@@ -190,7 +198,7 @@ fn build_snapshot_entries(
          ORDER BY idem_key ASC",
     )?;
     let effects = stmt
-        .query_map(params![draft.project_id, draft.task_id], |row| {
+        .query_map(params![input.project_id, input.task_id], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -211,7 +219,7 @@ fn build_snapshot_entries(
             "SELECT ordinal, attempt, trigger FROM loop_stops
              WHERE project_id = ?1 AND task_id = ?2
              ORDER BY ordinal DESC LIMIT 1",
-            params![draft.project_id, draft.task_id],
+            params![input.project_id, input.task_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
@@ -223,7 +231,7 @@ fn build_snapshot_entries(
             content,
         });
     }
-    for entry in draft.semantic_entries {
+    for entry in input.semantic_entries {
         push_caller_entry(&mut entries, &mut caller_kinds, entry, true)?;
     }
     if entries.is_empty() || entries.len() > MAX_CONTEXT_ENTRIES {
@@ -283,6 +291,208 @@ fn rotation_payload(
         "actor": actor,
         "note": note,
     })
+}
+
+/// Redacted canonical snapshot plus its protected-context floor.
+pub(crate) struct PreparedContextSnapshot {
+    pub entries: Vec<ContextEntry>,
+    pub loss_notes: Vec<String>,
+    pub floor: u64,
+}
+
+/// Validated rotation coordinates and the redacted `context_rotated` payload.
+pub(crate) struct PreparedRotation {
+    pub rotation_seq: u32,
+    pub previous_counter: u32,
+    pub payload: Value,
+    pub payload_json: String,
+}
+
+/// Builds the canonical snapshot entries in the recorded fixed order and
+/// validates loss notes, fail-closed redaction and the protected-context floor.
+/// Shared by `context_handover_task` and the atomic failover handover build.
+pub(crate) fn prepare_canonical_snapshot(
+    conn: &rusqlite::Connection,
+    task: &crate::db::Task,
+    input: &SnapshotBuildInput<'_>,
+    loss_notes: &[&str],
+    target_context_tokens: Option<u64>,
+    redactor: &dyn PayloadRedactor,
+) -> Result<PreparedContextSnapshot, StorageError> {
+    let entries = build_snapshot_entries(conn, task, input)?;
+    if loss_notes.len() > MAX_LOSS_NOTES {
+        return Err(StorageError::Handover("handover_context"));
+    }
+    let mut raw_notes = Vec::with_capacity(loss_notes.len());
+    for note in loss_notes {
+        validate_text("handover_context", note, MAX_LOSS_NOTE_CHARS)?;
+        raw_notes.push((*note).to_string());
+    }
+    let redacted_entries = redact_entries(redactor, &entries)?;
+    let redacted_loss_notes = redact_loss_notes(redactor, &raw_notes)?;
+    let floor = protected_context_floor(&redacted_entries);
+    if target_context_tokens.is_none_or(|capacity| capacity < floor) {
+        return Err(StorageError::Handover("handover_context_too_small"));
+    }
+    Ok(PreparedContextSnapshot {
+        entries: redacted_entries,
+        loss_notes: redacted_loss_notes,
+        floor,
+    })
+}
+
+/// Computes the next rotation sequence, the compression counter value and the
+/// redacted rotation payload for a caller-supplied `context_rotated` record.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_rotation(
+    conn: &rusqlite::Connection,
+    project_id: &str,
+    task_id: &str,
+    reason: RotationReason,
+    resource: RotationResource,
+    actor: &str,
+    note: &str,
+    redactor: &dyn PayloadRedactor,
+) -> Result<PreparedRotation, StorageError> {
+    let previous_counter = Database::compression_count(conn, project_id, task_id)?;
+    let next_rotation_seq: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(rotation_seq), 0) + 1 FROM context_rotations
+         WHERE project_id = ?1 AND task_id = ?2",
+        params![project_id, task_id],
+        |row| row.get(0),
+    )?;
+    let rotation_seq =
+        u32::try_from(next_rotation_seq).map_err(|_| StorageError::Context("context_rotation"))?;
+    let payload = rotation_payload(
+        rotation_seq,
+        reason,
+        previous_counter,
+        resource,
+        actor,
+        note,
+    );
+    if redactor
+        .redact(&payload)
+        .map_err(|_| StorageError::Handover("handover_redaction"))?
+        != payload
+    {
+        return Err(StorageError::Handover("handover_redaction"));
+    }
+    let payload_json = serde_json::to_string(&payload)?;
+    Ok(PreparedRotation {
+        rotation_seq,
+        previous_counter,
+        payload,
+        payload_json,
+    })
+}
+
+pub(crate) fn next_snapshot_version(
+    conn: &rusqlite::Connection,
+    project_id: &str,
+    task_id: &str,
+) -> Result<u32, StorageError> {
+    let next_snapshot: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) + 1 FROM task_context_snapshots
+         WHERE project_id = ?1 AND task_id = ?2",
+        params![project_id, task_id],
+        |row| row.get(0),
+    )?;
+    u32::try_from(next_snapshot)
+        .map_err(|_| StorageError::InvalidStoredValue("context_version".into()))
+}
+
+/// Writes the next canonical snapshot, one rotation row, the compression
+/// counter reset and one `context_rotated` event at the transition task
+/// version inside the caller's immediate transaction.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_canonical_rotation_tx(
+    tx: &rusqlite::Transaction<'_>,
+    project_id: &str,
+    task_id: &str,
+    new_version: u32,
+    snapshot_version: u32,
+    reason: RotationReason,
+    resource: RotationResource,
+    actor: &str,
+    note: &str,
+    snapshot: &PreparedContextSnapshot,
+    rotation: &PreparedRotation,
+    now: i64,
+) -> Result<(TaskContextSnapshot, ContextRotation), StorageError> {
+    let entries_json = serde_json::to_string(&snapshot.entries)?;
+    let loss_notes_json = serde_json::to_string(&snapshot.loss_notes)?;
+    tx.execute(
+        "INSERT INTO task_context_snapshots
+            (project_id, task_id, version, entries_json, loss_notes_json, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            project_id,
+            task_id,
+            i64::from(snapshot_version),
+            entries_json,
+            loss_notes_json,
+            now
+        ],
+    )?;
+    tx.execute(
+        "INSERT INTO context_rotations
+            (project_id, task_id, rotation_seq, reason, compression_requests,
+             tokens_before, tokens_after, actor, note, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            project_id,
+            task_id,
+            i64::from(rotation.rotation_seq),
+            reason.as_str(),
+            i64::from(rotation.previous_counter),
+            resource.tokens_before as i64,
+            resource.tokens_after as i64,
+            actor,
+            note,
+            now
+        ],
+    )?;
+    tx.execute(
+        "INSERT INTO context_rotation_state
+            (project_id, task_id, compression_requests, updated_at)
+         VALUES (?1, ?2, 0, ?3)
+         ON CONFLICT(project_id, task_id) DO UPDATE SET
+            compression_requests = 0,
+            updated_at = excluded.updated_at",
+        params![project_id, task_id, now],
+    )?;
+    insert_event_row_tx(
+        tx,
+        project_id,
+        task_id,
+        EventType::ContextRotated,
+        rotation.payload.clone(),
+        &rotation.payload_json,
+        new_version,
+        now,
+    )?;
+    let task_snapshot = TaskContextSnapshot {
+        project_id: project_id.to_string(),
+        task_id: task_id.to_string(),
+        version: snapshot_version,
+        entries: snapshot.entries.clone(),
+        loss_notes: snapshot.loss_notes.clone(),
+        created_at: now,
+    };
+    let context_rotation = ContextRotation {
+        project_id: project_id.to_string(),
+        task_id: task_id.to_string(),
+        rotation_seq: rotation.rotation_seq,
+        reason,
+        compression_requests: rotation.previous_counter,
+        tokens_before: resource.tokens_before,
+        tokens_after: resource.tokens_after,
+        actor: actor.to_string(),
+        note: Some(note.to_string()),
+        created_at: now,
+    };
+    Ok((task_snapshot, context_rotation))
 }
 
 impl Database {
@@ -346,24 +556,21 @@ impl Database {
             .resource
             .validate()
             .map_err(|_| StorageError::Context("context_rotation"))?;
-        let entries = build_snapshot_entries(&tx, &task, &draft)?;
-        if draft.loss_notes.len() > MAX_LOSS_NOTES {
-            return Err(StorageError::Handover("handover_context"));
-        }
-        let mut loss_notes = Vec::with_capacity(draft.loss_notes.len());
-        for note in draft.loss_notes {
-            validate_text("handover_context", note, MAX_LOSS_NOTE_CHARS)?;
-            loss_notes.push((*note).to_string());
-        }
-        let redacted_entries = redact_entries(redactor, &entries)?;
-        let redacted_loss_notes = redact_loss_notes(redactor, &loss_notes)?;
-        let floor = protected_context_floor(&redacted_entries);
-        if draft
-            .target_context_tokens
-            .is_none_or(|capacity| capacity < floor)
-        {
-            return Err(StorageError::Handover("handover_context_too_small"));
-        }
+        let input = SnapshotBuildInput {
+            project_id: draft.project_id,
+            task_id: draft.task_id,
+            checkpoint_version: draft.checkpoint_version,
+            authority_entries: draft.authority_entries,
+            semantic_entries: draft.semantic_entries,
+        };
+        let snapshot = prepare_canonical_snapshot(
+            &tx,
+            &task,
+            &input,
+            draft.loss_notes,
+            draft.target_context_tokens,
+            redactor,
+        )?;
         validate_text("handover_note", draft.note, MAX_HANDOVER_NOTE_CHARS)?;
         let note = redact_text(redactor, draft.note)?;
         validate_text("handover_redaction", &note, MAX_HANDOVER_NOTE_CHARS)?;
@@ -379,95 +586,31 @@ impl Database {
         ] {
             redact_unchanged(redactor, token)?;
         }
-
-        // All validation and pre-write redaction checks are complete; the
-        // first SQLite write happens below inside the one immediate
-        // transaction, so a refusal never leaves a row or WAL trace.
-        let previous_counter = Database::compression_count(&tx, draft.project_id, draft.task_id)?;
-        let next_rotation_seq: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(rotation_seq), 0) + 1 FROM context_rotations
-             WHERE project_id = ?1 AND task_id = ?2",
-            params![draft.project_id, draft.task_id],
-            |row| row.get(0),
-        )?;
-        let rotation_seq = u32::try_from(next_rotation_seq)
-            .map_err(|_| StorageError::Context("context_rotation"))?;
-        let payload = rotation_payload(
-            rotation_seq,
-            draft.rotation_reason,
-            previous_counter,
-            draft.resource,
-            draft.actor,
-            &note,
-        );
-        if redactor
-            .redact(&payload)
-            .map_err(|_| StorageError::Handover("handover_redaction"))?
-            != payload
-        {
-            return Err(StorageError::Handover("handover_redaction"));
-        }
-        let next_snapshot: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(version), 0) + 1 FROM task_context_snapshots
-             WHERE project_id = ?1 AND task_id = ?2",
-            params![draft.project_id, draft.task_id],
-            |row| row.get(0),
-        )?;
-        let snapshot_version = u32::try_from(next_snapshot)
-            .map_err(|_| StorageError::InvalidStoredValue("context_version".into()))?;
-        let now = clock.now_unix_seconds();
-        let new_version = task.version + 1;
-        let entries_json = serde_json::to_string(&redacted_entries)?;
-        let loss_notes_json = serde_json::to_string(&redacted_loss_notes)?;
-        tx.execute(
-            "INSERT INTO task_context_snapshots
-                (project_id, task_id, version, entries_json, loss_notes_json, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                draft.project_id,
-                draft.task_id,
-                i64::from(snapshot_version),
-                entries_json,
-                loss_notes_json,
-                now
-            ],
-        )?;
-        tx.execute(
-            "INSERT INTO context_rotations
-                (project_id, task_id, rotation_seq, reason, compression_requests,
-                 tokens_before, tokens_after, actor, note, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![
-                draft.project_id,
-                draft.task_id,
-                i64::from(rotation_seq),
-                draft.rotation_reason.as_str(),
-                i64::from(previous_counter),
-                draft.resource.tokens_before as i64,
-                draft.resource.tokens_after as i64,
-                draft.actor,
-                note,
-                now
-            ],
-        )?;
-        tx.execute(
-            "INSERT INTO context_rotation_state
-                (project_id, task_id, compression_requests, updated_at)
-             VALUES (?1, ?2, 0, ?3)
-             ON CONFLICT(project_id, task_id) DO UPDATE SET
-                compression_requests = 0,
-                updated_at = excluded.updated_at",
-            params![draft.project_id, draft.task_id, now],
-        )?;
-        let payload_json = serde_json::to_string(&payload)?;
-        insert_event_row_tx(
+        let rotation = prepare_rotation(
             &tx,
             draft.project_id,
             draft.task_id,
-            EventType::ContextRotated,
-            payload,
-            &payload_json,
+            draft.rotation_reason,
+            draft.resource,
+            draft.actor,
+            &note,
+            redactor,
+        )?;
+        let snapshot_version = next_snapshot_version(&tx, draft.project_id, draft.task_id)?;
+        let now = clock.now_unix_seconds();
+        let new_version = task.version + 1;
+        let (task_snapshot, context_rotation) = write_canonical_rotation_tx(
+            &tx,
+            draft.project_id,
+            draft.task_id,
             new_version,
+            snapshot_version,
+            draft.rotation_reason,
+            draft.resource,
+            draft.actor,
+            &note,
+            &snapshot,
+            &rotation,
             now,
         )?;
         let handover_draft = HandoverDraft {
@@ -498,30 +641,12 @@ impl Database {
         )?;
         tx.commit()?;
         Ok(ContextHandoverOutcome {
-            snapshot: TaskContextSnapshot {
-                project_id: draft.project_id.to_string(),
-                task_id: draft.task_id.to_string(),
-                version: snapshot_version,
-                entries: redacted_entries,
-                loss_notes: redacted_loss_notes,
-                created_at: now,
-            },
-            rotation: ContextRotation {
-                project_id: draft.project_id.to_string(),
-                task_id: draft.task_id.to_string(),
-                rotation_seq,
-                reason: draft.rotation_reason,
-                compression_requests: previous_counter,
-                tokens_before: draft.resource.tokens_before,
-                tokens_after: draft.resource.tokens_after,
-                actor: draft.actor.to_string(),
-                note: Some(note),
-                created_at: now,
-            },
+            snapshot: task_snapshot,
+            rotation: context_rotation,
             handover: outcome.handover,
             task: outcome.task,
             attempt: outcome.attempt,
-            protected_context_floor: floor,
+            protected_context_floor: snapshot.floor,
         })
     }
 

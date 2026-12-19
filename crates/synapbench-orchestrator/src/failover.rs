@@ -5,6 +5,7 @@
 //! worker or network call happens here.
 
 use serde::Serialize;
+use synapbench_context::{RotationReason, RotationResource};
 use synapbench_core::clock::Clock;
 use synapbench_core::ids::RandomSource;
 use synapbench_core::quota::{
@@ -21,9 +22,10 @@ use synapbench_providers::quota_failover::{
     resolve_route_policy,
 };
 use synapbench_storage::{
-    BreakerState, Database, DecisionExclusionDraft, FailoverActionDraft, FailoverAppliedAction,
-    FailoverApplyDraft, FailoverDecision, FailoverDecisionDraft, FailoverHandoverDraft,
-    HandoverOutcome, QuotaReservationLine, QuotaReserveDraft, QuotaSnapshot, StorageError, Task,
+    BreakerState, ContextEntryDraft, Database, DecisionExclusionDraft, FailoverActionDraft,
+    FailoverAppliedAction, FailoverApplyDraft, FailoverContextBuildDraft, FailoverDecision,
+    FailoverDecisionDraft, FailoverHandoverDraft, HandoverOutcome, QuotaReservationLine,
+    QuotaReserveDraft, QuotaSnapshot, StorageError, Task,
 };
 
 use crate::route_policy::route_entry_from_setting;
@@ -88,6 +90,18 @@ pub struct FailoverHandoverFields<'a> {
     pub target_context_tokens: Option<u64>,
     pub actor: &'a str,
     pub note: &'a str,
+    pub build: Option<FailoverHandoverBuildFields<'a>>,
+}
+
+/// Inputs for building the canonical provider-neutral snapshot and one
+/// `provider_change` rotation inside the atomic failover handover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FailoverHandoverBuildFields<'a> {
+    pub rotation_reason: RotationReason,
+    pub resource: RotationResource,
+    pub authority_entries: &'a [ContextEntryDraft<'a>],
+    pub semantic_entries: &'a [ContextEntryDraft<'a>],
+    pub loss_notes: &'a [&'a str],
 }
 
 pub struct ProviderFailureDraft<'a> {
@@ -585,6 +599,13 @@ impl Orchestrator {
                 target_context_tokens: handover.target_context_tokens,
                 actor: handover.actor,
                 note: handover.note,
+                build: handover.build.map(|build| FailoverContextBuildDraft {
+                    rotation_reason: build.rotation_reason,
+                    resource: build.resource,
+                    authority_entries: build.authority_entries,
+                    semantic_entries: build.semantic_entries,
+                    loss_notes: build.loss_notes,
+                }),
             };
             self.db.apply_failover(
                 FailoverApplyDraft {

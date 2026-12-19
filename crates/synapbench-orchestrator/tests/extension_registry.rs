@@ -2175,7 +2175,7 @@ fn bounded_listings_and_identity_validation_use_fixed_labels() {
     }
     assert_eq!(synapbench_core::EXTENSION_CONTRACT_VERSION, 5);
     assert_eq!(synapbench_core::DB_SCHEMA_VERSION, 30);
-    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 34);
+    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 35);
     assert_eq!(
         synapbench_extensions::SUPPORTED_EXTENSION_CONTRACT_VERSION,
         synapbench_core::EXTENSION_CONTRACT_VERSION

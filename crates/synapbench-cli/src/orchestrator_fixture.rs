@@ -63,15 +63,16 @@ use synapbench_orchestrator::{
     CheckpointDraft, CompressionRequestDraft, CompressionResult, ContextArtifactDraft,
     ContextEntryDraft, ContextHandoverDraft, ContextInspectorDraft, ContextProfileDraft,
     ContextSnapshotDraft, CostEvidenceDraft, DecisionExclusionDraft, EmergencyTaskRef,
-    EtaBoundDraft, EtaSource, FailoverDecisionDraft, FailoverHandoverFields, FailoverResolution,
-    FailureClass, FinishRequest, GlobalPromotionResolution, HandoverDraft, HandoverKind,
-    InspectorSectionDraft, KnowledgeRecordDraft, KnowledgeReviewResolution, LimitScope,
-    LinkedCheckpointRequest, MissedPolicy, Orchestrator, OrchestratorError, PinChangeApproval,
-    PreferenceCapture, PricingSnapshotDraft, ProbeOutcome, ProjectPolicy, ProviderFailureDraft,
-    ProviderFailureInput, ProviderRequestDraft, QuotaLabel, QuotaLineDraft, QuotaReserveDraft,
-    QuotaResumeDraft, QuotaSnapshotDraft, QuotaWaitDraft, QuotaWindow, RecoveryAuthority,
-    ReservationState, ResetWindow, RetentionPolicy, RetentionPolicyDraft, RouteExplanationRequest,
-    RouteMode, RouteScopeKind, RouteScopeResolveDraft, SteerUpdate, StepKind, StepOutcomeInput,
+    EtaBoundDraft, EtaSource, FailoverDecisionDraft, FailoverHandoverBuildFields,
+    FailoverHandoverFields, FailoverResolution, FailureClass, FinishRequest,
+    GlobalPromotionResolution, HandoverDraft, HandoverKind, InspectorSectionDraft,
+    KnowledgeRecordDraft, KnowledgeReviewResolution, LimitScope, LinkedCheckpointRequest,
+    MissedPolicy, Orchestrator, OrchestratorError, PinChangeApproval, PreferenceCapture,
+    PricingSnapshotDraft, ProbeOutcome, ProjectPolicy, ProviderFailureDraft, ProviderFailureInput,
+    ProviderRequestDraft, QuotaLabel, QuotaLineDraft, QuotaReserveDraft, QuotaResumeDraft,
+    QuotaSnapshotDraft, QuotaWaitDraft, QuotaWindow, RecoveryAuthority, ReservationState,
+    ResetWindow, RetentionPolicy, RetentionPolicyDraft, RouteExplanationRequest, RouteMode,
+    RouteScopeKind, RouteScopeResolveDraft, SteerUpdate, StepKind, StepOutcomeInput,
     StrategyChangeRequest, TaskAuthorityRefs, TaskRevalidation, TelemetryLabel,
     TelemetryPricingRates, TelemetryPruneDraft, TelemetryTokens, ThresholdStage, TriggerControl,
     TriggerDraft, TriggerKind, pin_change_approval_scope, protected_context_floor,
@@ -144,6 +145,7 @@ pub enum Scenario {
     ExtensionWorker,
     ExtensionWorkflow,
     ExtensionProvenance,
+    HandoverContinuity,
 }
 
 struct SharedClock(Arc<FixedClock>);
@@ -340,6 +342,7 @@ pub fn run(
         Scenario::ExtensionWorker => extension_worker(),
         Scenario::ExtensionWorkflow => extension_workflow(),
         Scenario::ExtensionProvenance => extension_provenance(),
+        Scenario::HandoverContinuity => handover_continuity(),
     }
 }
 
@@ -8112,6 +8115,7 @@ fn quota_failover_integration() -> Result<Value, Box<dyn std::error::Error>> {
         target_context_tokens: Some(10_000),
         actor: "owner",
         note: &format!("failover {canary}"),
+        build: None,
     };
     let failover_resolution = orch.handle_provider_failure(
         ProviderFailureDraft {
@@ -8236,6 +8240,7 @@ fn quota_failover_integration() -> Result<Value, Box<dyn std::error::Error>> {
         target_context_tokens: Some(10_000),
         actor: "owner",
         note: "blocked failover",
+        build: None,
     };
     let blocked_label = error_label(orch.handle_provider_failure(
         ProviderFailureDraft {
@@ -17255,5 +17260,581 @@ fn extension_provenance() -> Result<Value, Box<dyn std::error::Error>> {
     out.insert("registry_entry_count".into(), json!(registry_after.len()));
     out.insert("dev_validation_count".into(), json!(validation_count));
     out.insert("telemetry_remaining".into(), json!(telemetry_remaining));
+    Ok(Value::Object(out))
+}
+
+fn handover_continuity() -> Result<Value, Box<dyn std::error::Error>> {
+    const TASK: &str = "handover-continuity";
+    const REFUSED_TASK: &str = "handover-refused";
+    const CANARY: &str = "fixture-handover-continuity-canary-wp05";
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("handover-continuity.sqlite");
+    let clock = FixedClock::new(NOW);
+    let redactor = Redactor::empty();
+    let canary_redactor = Redactor::new([CANARY])?;
+    let env = security_environment(dir.path())?;
+    let stores = AuthorityStores {
+        approvals: env.approvals.as_ref(),
+        broker: &env.broker,
+    };
+    env.broker
+        .store_grant(fixture_grant("g-cont", None, "cred-active", None))?;
+    let pending_scope = ApprovalScope {
+        project_id: PROJECT.to_string(),
+        task_id: TASK.to_string(),
+        tool: "fixture".to_string(),
+        operation: "fixture_op".to_string(),
+        target: "fixture-target".to_string(),
+        parameters: json!({}),
+        credential_scope: vec![],
+        risk: RiskTier::R2Modify,
+    };
+    let pending_id = env.approvals.submit(pending_scope.clone(), None, false)?;
+
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+    let (_, _, _) = fixture_create_claim(&mut orch, &clock, REFUSED_TASK)?;
+    let refused_initial = orch.database().get_task(PROJECT, REFUSED_TASK)?.version;
+    let refused_stopped = orch.stop(
+        PROJECT,
+        REFUSED_TASK,
+        refused_initial,
+        Some(&CheckpointDraft::minimal(1, "refused goal", "next")),
+        &clock,
+        &redactor,
+    )?;
+    let refused_cp = orch
+        .database()
+        .latest_checkpoint_version(PROJECT, REFUSED_TASK)?
+        .ok_or("refused checkpoint")?
+        .version;
+    orch.database_mut()
+        .create_task(PROJECT, TASK, &clock, &redactor)?;
+    let claim = orch
+        .claim_next(PROJECT, "worker", 60, &clock, &redactor)?
+        .ok_or("claim missing")?;
+    let fence = DelegationFence::from_claim(&claim).map_err(|_| "fence")?;
+    orch.database_mut()
+        .start_delegation(fence, "slot-1", true, &clock)?;
+    orch.database_mut().settle_verified_delegation(
+        fence,
+        "slot-1",
+        &[NonZeroU32::new(41).ok_or("receipt")?],
+        &clock,
+    )?;
+    orch.checkpoint_with_evidence(
+        LinkedCheckpointRequest {
+            project_id: PROJECT,
+            task_id: TASK,
+            expected_task_version: claim.task.version,
+            draft: &CheckpointDraft::minimal(1, "handover goal", "continue"),
+            slots: &["slot-1"],
+        },
+        &clock,
+        &redactor,
+    )?;
+    orch.database_mut().prepare_effect(
+        &NewEffect {
+            project_id: PROJECT,
+            task_id: TASK,
+            idem_key: "idem-conf",
+            effect_id: "effect-conf",
+            payload: &json!({"step": "confirmed"}),
+        },
+        &clock,
+        &redactor,
+    )?;
+    orch.database_mut()
+        .try_mark_dispatched("idem-conf", &clock, &redactor)?;
+    orch.database_mut()
+        .confirm_effect("idem-conf", &json!({"ok": true}), &clock, &redactor)?;
+    let version_before = orch.database().get_task(PROJECT, TASK)?.version;
+    orch.pause(
+        PROJECT,
+        TASK,
+        version_before,
+        &CheckpointDraft::minimal(2, "handover goal", "continue on target"),
+        &clock,
+        &redactor,
+    )?;
+    let checkpoint_version = orch
+        .database()
+        .latest_checkpoint_version(PROJECT, TASK)?
+        .ok_or("checkpoint missing")?
+        .version;
+    let paused = orch.database().get_task(PROJECT, TASK)?;
+    fixture_provider_snapshot(&mut orch, &clock, "openai", 100, 100, None)?;
+    fixture_provider_snapshot(&mut orch, &clock, "anthropic", 100, 0, None)?;
+    let openai = fixture_route_candidate(ProviderKind::OpenAi, "acct-a", "gpt");
+    let anthropic = fixture_route_candidate(ProviderKind::Anthropic, "acct-b", "claude");
+    let candidates = [openai.clone(), anthropic.clone()];
+    let requirements = RouteRequirements::default();
+    let policy = BackoffPolicy::default();
+    let objective = format!("handover objective {CANARY}");
+    let authority_entries = [ContextEntryDraft {
+        kind: "objective",
+        content: objective.as_str(),
+    }];
+    let semantic_entries = [ContextEntryDraft {
+        kind: "semantic.plan",
+        content: "verify on target",
+    }];
+    let loss_note = format!("provider cache {CANARY} omitted");
+    let loss_notes = [loss_note.as_str()];
+    let note = format!("failover {CANARY}");
+    let build = FailoverHandoverBuildFields {
+        rotation_reason: RotationReason::ProviderChange,
+        resource: RotationResource {
+            tokens_before: 900,
+            tokens_after: 300,
+        },
+        authority_entries: &authority_entries,
+        semantic_entries: &semantic_entries,
+        loss_notes: &loss_notes,
+    };
+    let handover_fields = FailoverHandoverFields {
+        source_provider: "openai",
+        source_model: "gpt",
+        source_session: "session-a",
+        target_session: "session-b",
+        checkpoint_version,
+        context_version: 0,
+        target_context_tokens: Some(10_000),
+        actor: "owner",
+        note: &note,
+        build: Some(build),
+    };
+    let events_before = match orch.database().replay(PROJECT, TASK, None)? {
+        ReplayOutcome::Events(page) => page.events.len(),
+        ReplayOutcome::ResyncRequired { .. } => return Err("unexpected resync".into()),
+    };
+    let grant_refs = TaskAuthorityRefs {
+        grant_ids: vec!["g-cont".into()],
+        ..TaskAuthorityRefs::default()
+    };
+    let resolution = orch.handle_provider_failure(
+        ProviderFailureDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            expected_task_version: paused.version,
+            failure: ProviderFailureInput::Normalized(ErrorKind::ServerError),
+            breaker_key: &route_breaker_key(ProviderKind::OpenAi, "acct-a", "gpt"),
+            breaker_failure_threshold: 3,
+            breaker_open_duration_s: 600,
+            quota_reset_at: None,
+            wait_attempt: 0,
+            wait_policy: &policy,
+            wait_limit_seconds: 3_600,
+            wait_resume_policy: ResumePolicy::Auto,
+            candidates: &candidates,
+            requirements: &requirements,
+            handover: Some(&handover_fields),
+            decision_note: "provider failover",
+            authority: Some(&stores),
+            authority_refs: &grant_refs,
+        },
+        &clock,
+        &mut DeterministicRandom::new(5),
+        &canary_redactor,
+    )?;
+    let FailoverResolution::Handover { decision, outcome } = resolution else {
+        return Err("expected failover handover".into());
+    };
+    let failover_build_ok = decision.selected_provider.as_deref() == Some("anthropic")
+        && outcome.handover.kind == HandoverKind::Failover
+        && outcome.handover.context_version == 1
+        && outcome.handover.handover_seq == 1
+        && outcome.handover.checkpoint_version == checkpoint_version
+        && outcome.task.attempt == 2
+        && outcome.task.status == TaskStatus::Queued;
+    let reference_settings_ok = outcome.attempt.settings
+        == json!({"handover_seq": 1, "checkpoint_version": checkpoint_version, "context_version": 1})
+        && outcome.attempt.handover_seq == Some(1)
+        && outcome.attempt.mode == AttemptMode::Handover;
+    let snapshot = orch
+        .context_snapshot(PROJECT, TASK, 1)?
+        .ok_or("snapshot missing")?;
+    let kinds: Vec<&str> = snapshot
+        .entries
+        .iter()
+        .map(|entry| entry.kind.as_str())
+        .collect();
+    let snapshot_ok = kinds == vec!["task_status", "checkpoint", "objective", "semantic.plan"]
+        && snapshot.entries[1].content == format!("version={checkpoint_version};step=2")
+        && snapshot.loss_notes.len() == 1
+        && snapshot.entries[2].content.contains("[REDACTED]")
+        && !snapshot.entries[2].content.contains(CANARY)
+        && snapshot.loss_notes[0].contains("[REDACTED]")
+        && !snapshot.loss_notes[0].contains(CANARY);
+    let rotations = orch.list_context_rotations(PROJECT, TASK)?;
+    let rotation_ok = rotations.len() == 1
+        && rotations[0].reason == RotationReason::ProviderChange
+        && rotations[0].rotation_seq == 1
+        && rotations[0].compression_requests == 0
+        && rotations[0].tokens_before == 900
+        && rotations[0].tokens_after == 300
+        && orch.compression_request_state(PROJECT, TASK)? == 0;
+    let continuation =
+        orch.context_continuation(PROJECT, TASK, "anthropic", "claude", Some(10_000))?;
+    let continuation_ok = continuation.kind == HandoverKind::Failover
+        && continuation.handover_seq == 1
+        && continuation.context_version == 1
+        && continuation.entries == snapshot.entries
+        && continuation.loss_notes == snapshot.loss_notes
+        && continuation.protected_context_floor == protected_context_floor(&snapshot.entries);
+    let events_ok = match orch.database().replay(PROJECT, TASK, None)? {
+        ReplayOutcome::Events(page) => {
+            let after = &page.events[events_before..];
+            after.len() == 4
+                && after[0].event_type == EventType::FailoverDecisionRecorded
+                && after[1].event_type == EventType::ContextRotated
+                && after[2].event_type == EventType::TaskHandoverRecorded
+                && after[3].event_type == EventType::TaskStatusChanged
+                && after[0].state_version == paused.version
+                && after[1].state_version == paused.version + 1
+        }
+        ReplayOutcome::ResyncRequired { .. } => false,
+    };
+    let evidence_preserved = orch
+        .read_checkpoint_with_evidence(PROJECT, TASK, 1)?
+        .is_some_and(|linked| linked.links.len() == 1 && linked.links[0].slot == "slot-1")
+        && orch
+            .list_delegation_receipts(PROJECT, TASK, "slot-1")?
+            .len()
+            == 1;
+    let approval_preserved = env
+        .approvals
+        .get(&pending_id)
+        .is_some_and(|approval| approval.status == ApprovalStatus::Pending);
+
+    // An unreconciled dispatched effect blocks a further failover until
+    // read-back reconciliation.
+    orch.database_mut().prepare_effect(
+        &NewEffect {
+            project_id: PROJECT,
+            task_id: TASK,
+            idem_key: "idem-disp",
+            effect_id: "effect-disp",
+            payload: &json!({"step": "dispatched"}),
+        },
+        &clock,
+        &redactor,
+    )?;
+    orch.database_mut()
+        .try_mark_dispatched("idem-disp", &clock, &redactor)?;
+    let queued_version = orch.database().get_task(PROJECT, TASK)?.version;
+    let reconciliation_required = error_label(orch.handle_provider_failure(
+        ProviderFailureDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            expected_task_version: queued_version,
+            failure: ProviderFailureInput::Normalized(ErrorKind::ServerError),
+            breaker_key: &route_breaker_key(ProviderKind::OpenAi, "acct-a", "gpt"),
+            breaker_failure_threshold: 3,
+            breaker_open_duration_s: 600,
+            quota_reset_at: None,
+            wait_attempt: 0,
+            wait_policy: &policy,
+            wait_limit_seconds: 3_600,
+            wait_resume_policy: ResumePolicy::Auto,
+            candidates: &candidates,
+            requirements: &requirements,
+            handover: None,
+            decision_note: "blocked by journal",
+            authority: Some(&stores),
+            authority_refs: &grant_refs,
+        },
+        &clock,
+        &mut DeterministicRandom::new(8),
+        &redactor,
+    )) == "reconciliation_required";
+
+    // Ambiguous context source and wrong rotation reason refuse without writes.
+    let refused_candidates = [openai.clone(), anthropic.clone()];
+    let refused_ambiguous = FailoverHandoverFields {
+        source_provider: "openai",
+        source_model: "gpt",
+        source_session: "session-a",
+        target_session: "session-b",
+        checkpoint_version: refused_cp,
+        context_version: 1,
+        target_context_tokens: Some(10_000),
+        actor: "owner",
+        note: "ambiguous context",
+        build: Some(FailoverHandoverBuildFields {
+            rotation_reason: RotationReason::ProviderChange,
+            resource: RotationResource {
+                tokens_before: 100,
+                tokens_after: 50,
+            },
+            authority_entries: &authority_entries,
+            semantic_entries: &semantic_entries,
+            loss_notes: &loss_notes,
+        }),
+    };
+    let context_source_label = error_label(orch.handle_provider_failure(
+        ProviderFailureDraft {
+            project_id: PROJECT,
+            task_id: REFUSED_TASK,
+            expected_task_version: refused_stopped.version,
+            failure: ProviderFailureInput::Normalized(ErrorKind::ServerError),
+            breaker_key: &route_breaker_key(ProviderKind::OpenAi, "acct-a", "gpt"),
+            breaker_failure_threshold: 3,
+            breaker_open_duration_s: 600,
+            quota_reset_at: None,
+            wait_attempt: 0,
+            wait_policy: &policy,
+            wait_limit_seconds: 3_600,
+            wait_resume_policy: ResumePolicy::Auto,
+            candidates: &refused_candidates,
+            requirements: &requirements,
+            handover: Some(&refused_ambiguous),
+            decision_note: "ambiguous context",
+            authority: Some(&stores),
+            authority_refs: &grant_refs,
+        },
+        &clock,
+        &mut DeterministicRandom::new(6),
+        &redactor,
+    ));
+    let context_source_refused = context_source_label == "failover_handover_context";
+    let refused_reason = FailoverHandoverFields {
+        source_provider: "openai",
+        source_model: "gpt",
+        source_session: "session-a",
+        target_session: "session-b",
+        checkpoint_version: refused_cp,
+        context_version: 0,
+        target_context_tokens: Some(10_000),
+        actor: "owner",
+        note: "wrong rotation",
+        build: Some(FailoverHandoverBuildFields {
+            rotation_reason: RotationReason::Manual,
+            resource: RotationResource {
+                tokens_before: 100,
+                tokens_after: 50,
+            },
+            authority_entries: &authority_entries,
+            semantic_entries: &semantic_entries,
+            loss_notes: &loss_notes,
+        }),
+    };
+    let rotation_reason_label = error_label(orch.handle_provider_failure(
+        ProviderFailureDraft {
+            project_id: PROJECT,
+            task_id: REFUSED_TASK,
+            expected_task_version: refused_stopped.version,
+            failure: ProviderFailureInput::Normalized(ErrorKind::ServerError),
+            breaker_key: &route_breaker_key(ProviderKind::OpenAi, "acct-a", "gpt"),
+            breaker_failure_threshold: 3,
+            breaker_open_duration_s: 600,
+            quota_reset_at: None,
+            wait_attempt: 0,
+            wait_policy: &policy,
+            wait_limit_seconds: 3_600,
+            wait_resume_policy: ResumePolicy::Auto,
+            candidates: &refused_candidates,
+            requirements: &requirements,
+            handover: Some(&refused_reason),
+            decision_note: "wrong rotation",
+            authority: Some(&stores),
+            authority_refs: &grant_refs,
+        },
+        &clock,
+        &mut DeterministicRandom::new(7),
+        &redactor,
+    ));
+    let rotation_reason_refused = rotation_reason_label == "context_handover_rotation";
+    let no_partial_write = orch.context_snapshot(PROJECT, REFUSED_TASK, 1)?.is_none()
+        && orch
+            .list_context_rotations(PROJECT, REFUSED_TASK)?
+            .is_empty()
+        && orch.list_handovers(PROJECT, REFUSED_TASK)?.is_empty()
+        && orch
+            .list_failover_decisions(PROJECT, REFUSED_TASK)?
+            .is_empty()
+        && orch.database().list_attempts(PROJECT, REFUSED_TASK)?.len() == 1
+        && orch.database().get_task(PROJECT, REFUSED_TASK)?.status == TaskStatus::Stopped;
+
+    // Recovery blocks on the pending approval before reconciliation; after
+    // approval and resume the dispatched effect reconciles by read-back.
+    let mut checks = HashMap::new();
+    checks.insert(TASK.to_string(), TaskRevalidation::all_clear());
+    let mut refs = HashMap::new();
+    refs.insert(
+        TASK.to_string(),
+        TaskAuthorityRefs {
+            approval_ids: vec![pending_id.clone()],
+            grant_ids: vec!["g-cont".into()],
+            credential_id: None,
+        },
+    );
+    let recovery_authority = RecoveryAuthority {
+        stores: AuthorityStores {
+            approvals: env.approvals.as_ref(),
+            broker: &env.broker,
+        },
+        refs: &refs,
+    };
+    let mut receiver = HandoverFixtureReceiver::default();
+    let blocked = orch.recover(
+        PROJECT,
+        &mut receiver,
+        &checks,
+        Some(&recovery_authority),
+        &clock,
+        &redactor,
+    )?;
+    let approval_blocked = blocked.resumed.is_empty()
+        && blocked
+            .blocked
+            .iter()
+            .any(|entry| entry.task_id == TASK && entry.reason == "approval_pending")
+        && receiver.dispatch.get() == 0
+        && receiver.read_back.get() == 0
+        && orch.database().get_journal("idem-disp")?.state.as_str() == "dispatched";
+    env.approvals
+        .approve(&pending_id, &pending_scope, "owner", None)?;
+    let blocked_version = orch.database().get_task(PROJECT, TASK)?.version;
+    orch.resume(PROJECT, TASK, blocked_version, &clock, &redactor)?;
+    let recovered = orch.recover(
+        PROJECT,
+        &mut receiver,
+        &checks,
+        Some(&recovery_authority),
+        &clock,
+        &redactor,
+    )?;
+    let reconcilation_ok = recovered.resumed.len() == 1
+        && recovered.resumed[0].task_id == TASK
+        && receiver.dispatch.get() == 0
+        && receiver.read_back.get() == 1
+        && orch.database().get_journal("idem-disp")?.state.as_str() == "reconciled"
+        && orch.database().get_journal("idem-conf")?.state.as_str() == "confirmed";
+
+    // Retry never repeats the confirmed operation.
+    let claimed_retry = orch
+        .claim_next(PROJECT, "worker-2", 60, &clock, &redactor)?
+        .ok_or("replacement claim missing")?;
+    let failed = orch.finish(
+        &FinishRequest {
+            project_id: PROJECT,
+            task_id: TASK,
+            expected_version: claimed_retry.task.version,
+            proof: LeaseProof {
+                owner: &claimed_retry.lease.owner,
+                lease_epoch: claimed_retry.lease.lease_epoch,
+            },
+            outcome: FinishOutcome::Failed {
+                reason: "fixture_failure",
+            },
+        },
+        &clock,
+        &redactor,
+    )?;
+    let retried = orch.retry(PROJECT, TASK, failed.version, None, &clock, &redactor)?;
+    let existing = orch.database_mut().prepare_effect(
+        &NewEffect {
+            project_id: PROJECT,
+            task_id: TASK,
+            idem_key: "idem-conf",
+            effect_id: "effect-conf",
+            payload: &json!({"step": "confirmed"}),
+        },
+        &clock,
+        &redactor,
+    )?;
+    let no_repeat = orch
+        .database_mut()
+        .try_mark_dispatched("idem-conf", &clock, &redactor)?
+        .is_none();
+    let retry_no_repeat = retried.attempt == 3
+        && existing.state.as_str() == "confirmed"
+        && no_repeat
+        && receiver.dispatch.get() == 0;
+
+    // A grant revoked between sessions is not restored by the handover.
+    env.broker.revoke_grant("g-cont")?;
+    let mut revoked_refs = HashMap::new();
+    revoked_refs.insert(
+        TASK.to_string(),
+        TaskAuthorityRefs {
+            approval_ids: Vec::new(),
+            grant_ids: vec!["g-cont".into()],
+            credential_id: None,
+        },
+    );
+    let revoked_authority = RecoveryAuthority {
+        stores: AuthorityStores {
+            approvals: env.approvals.as_ref(),
+            broker: &env.broker,
+        },
+        refs: &revoked_refs,
+    };
+    let mut receiver_revoked = HandoverFixtureReceiver::default();
+    let revoked = orch.recover(
+        PROJECT,
+        &mut receiver_revoked,
+        &checks,
+        Some(&revoked_authority),
+        &clock,
+        &redactor,
+    )?;
+    let revoked_grant_blocked = revoked.resumed.is_empty()
+        && revoked
+            .blocked
+            .iter()
+            .any(|entry| entry.task_id == TASK && entry.reason == "grant_revoked")
+        && receiver_revoked.dispatch.get() == 0;
+
+    let canaries_absent = !serde_json::to_string(&snapshot)?.contains(CANARY)
+        && !serde_json::to_string(&rotations)?.contains(CANARY)
+        && !serde_json::to_string(&continuation)?.contains(CANARY)
+        && !serde_json::to_string(&orch.list_handovers(PROJECT, TASK)?)?.contains(CANARY)
+        && !db_bytes_contain(&db_path, CANARY);
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "contract_version".into(),
+        json!(ORCHESTRATOR_CONTRACT_VERSION),
+    );
+    out.insert(
+        "context_engine_contract_version".into(),
+        json!(CONTEXT_ENGINE_CONTRACT_VERSION),
+    );
+    out.insert(
+        "quota_failover_contract_version".into(),
+        json!(QUOTA_FAILOVER_CONTRACT_VERSION),
+    );
+    out.insert(
+        "session_handover_contract_version".into(),
+        json!(SESSION_HANDOVER_CONTRACT_VERSION),
+    );
+    out.insert(
+        "schema_version".into(),
+        json!(synapbench_core::DB_SCHEMA_VERSION),
+    );
+    out.insert("context_source_label".into(), json!(context_source_label));
+    out.insert("rotation_reason_label".into(), json!(rotation_reason_label));
+    for (key, value) in [
+        ("failover_build_ok", failover_build_ok),
+        ("reference_settings_ok", reference_settings_ok),
+        ("snapshot_ok", snapshot_ok),
+        ("rotation_ok", rotation_ok),
+        ("continuation_ok", continuation_ok),
+        ("events_ok", events_ok),
+        ("evidence_preserved", evidence_preserved),
+        ("approval_preserved", approval_preserved),
+        ("context_source_refused", context_source_refused),
+        ("rotation_reason_refused", rotation_reason_refused),
+        ("no_partial_write", no_partial_write),
+        ("approval_blocked", approval_blocked),
+        ("reconciliation_required", reconciliation_required),
+        ("reconciliation_ok", reconcilation_ok),
+        ("retry_no_repeat", retry_no_repeat),
+        ("revoked_grant_blocked", revoked_grant_blocked),
+        ("canaries_absent", canaries_absent),
+    ] {
+        out.insert(key.into(), json!(value));
+    }
     Ok(Value::Object(out))
 }

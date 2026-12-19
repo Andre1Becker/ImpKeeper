@@ -1720,6 +1720,7 @@ fn failover_handover_is_atomic_provider_neutral_and_reconciles_effects() {
         target_context_tokens: Some(10_000),
         actor: "owner",
         note: "failover to anthropic claude",
+        build: None,
     };
     let authority = AuthorityStores {
         approvals: approvals.as_ref(),
@@ -1979,6 +1980,7 @@ fn failover_handover_rolls_back_on_late_failure_redaction_and_ineligible_inputs(
             target_context_tokens: Some(10_000),
             actor: "owner",
             note: "failover",
+            build: None,
         };
         let mut random = DeterministicRandom::new(5);
         let events_before = events(&orch, "task-1").len();
@@ -2102,6 +2104,7 @@ fn failover_handover_rolls_back_on_late_failure_redaction_and_ineligible_inputs(
             target_context_tokens: Some(10_000),
             actor: "owner",
             note: &note,
+            build: None,
         };
         let redactor_failing = FailingRedactor;
         let canary_redactor = Redactor::new([CANARY]).unwrap();
@@ -2223,6 +2226,7 @@ fn failover_handover_rolls_back_on_late_failure_redaction_and_ineligible_inputs(
             target_context_tokens: Some(10_000),
             actor: "owner",
             note: &note,
+            build: None,
         };
         let canary_redactor = Redactor::new([CANARY]).unwrap();
         let mut random = DeterministicRandom::new(5);
@@ -2315,6 +2319,7 @@ fn failover_handover_rolls_back_on_late_failure_redaction_and_ineligible_inputs(
             target_context_tokens: Some(10_000),
             actor: "owner",
             note: "failover",
+            build: None,
         };
         let run = |orch: &mut Orchestrator,
                    task_id: &str,
@@ -3007,6 +3012,7 @@ fn failover_application_rejects_identity_selection_and_canary_selection() {
         target_context_tokens: Some(10_000),
         actor: "owner",
         note: "route failover",
+        build: None,
     };
     let mismatch = storage_label(orch.database_mut().apply_failover(
         FailoverApplyDraft {

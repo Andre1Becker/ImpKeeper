@@ -5,15 +5,26 @@
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
+use synapbench_context::{RotationReason, RotationResource};
 use synapbench_core::clock::Clock;
 use synapbench_core::redaction::PayloadRedactor;
 use synapbench_core::task::{ResumePolicy, WaitReason};
 
+use crate::context_engine::{
+    identity_redaction_unchecked, require_context_engine_schema, validate_context_identity,
+};
+use crate::context_handover::{
+    PreparedContextSnapshot, PreparedRotation, SnapshotBuildInput, next_snapshot_version,
+    prepare_canonical_snapshot, prepare_rotation, rotation_reason_allowed,
+    write_canonical_rotation_tx,
+};
 use crate::db::{Database, Task, load_task};
 use crate::error::StorageError;
 use crate::handover::{
-    HandoverDraft, HandoverKind, HandoverOutcome, require_handover_schema,
-    validate_handover_fields, write_handover_tx,
+    ContextEntryDraft, HandoverDraft, HandoverEnvelope, HandoverKind, HandoverOutcome,
+    MAX_HANDOVER_NOTE_CHARS, checkpoint_exists, redact_text, redact_unchanged,
+    require_handover_schema, validate_handover_envelope, validate_handover_fields, validate_text,
+    write_handover_tx,
 };
 use crate::quota::{
     FailoverDecision, FailoverDecisionDraft, QuotaWaitDraft, build_decision_payload,
@@ -33,10 +44,26 @@ pub struct FailoverHandoverDraft<'a> {
     pub source_session: &'a str,
     pub target_session: &'a str,
     pub checkpoint_version: u32,
+    /// Pre-recorded canonical snapshot version for the existing handover path;
+    /// must be `0` when `build` asks the transaction to build the snapshot.
     pub context_version: u32,
     pub target_context_tokens: Option<u64>,
     pub actor: &'a str,
     pub note: &'a str,
+    /// Optional build-from-authoritative-records canonical snapshot and
+    /// rotation, committed in the same failover transaction as the decision.
+    pub build: Option<FailoverContextBuildDraft<'a>>,
+}
+
+/// Inputs for building the canonical provider-neutral snapshot and one
+/// `provider_change` rotation inside an atomic failover handover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FailoverContextBuildDraft<'a> {
+    pub rotation_reason: RotationReason,
+    pub resource: RotationResource,
+    pub authority_entries: &'a [ContextEntryDraft<'a>],
+    pub semantic_entries: &'a [ContextEntryDraft<'a>],
+    pub loss_notes: &'a [&'a str],
 }
 
 /// The action applied together with the decision in the same transaction.
@@ -92,6 +119,22 @@ fn retained_checkpoint_exists(
     Ok(found.is_some())
 }
 
+struct BuiltHandover<'a> {
+    project_id: &'a str,
+    task_id: &'a str,
+    expected_task_version: u32,
+    source_provider: &'a str,
+    source_model: &'a str,
+    target_provider: &'a str,
+    target_model: &'a str,
+    source_session: &'a str,
+    target_session: &'a str,
+    checkpoint_version: u32,
+    context_version: u32,
+    target_context_tokens: Option<u64>,
+    actor: &'a str,
+}
+
 enum Prepared<'a> {
     RecordOnly,
     Wait(QuotaWaitDraft<'a>),
@@ -99,6 +142,15 @@ enum Prepared<'a> {
         draft: HandoverDraft<'a>,
         kind: HandoverKind,
         note: String,
+    },
+    HandoverBuilt {
+        handover: BuiltHandover<'a>,
+        kind: HandoverKind,
+        note: String,
+        reason: RotationReason,
+        resource: RotationResource,
+        snapshot: PreparedContextSnapshot,
+        rotation: PreparedRotation,
     },
 }
 
@@ -126,8 +178,13 @@ impl Database {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         require_quota_schema(&tx)?;
-        if matches!(draft.action, FailoverActionDraft::Handover(_)) {
+        if let FailoverActionDraft::Handover(handover) = &draft.action {
             require_handover_schema(&tx)?;
+            if handover.build.is_some() {
+                require_context_engine_schema(&tx)?;
+                validate_context_identity(draft.project_id, draft.task_id)?;
+                identity_redaction_unchecked(redactor, draft.project_id, draft.task_id, &[])?;
+            }
         }
         crate::emergency_stop::require_emergency_not_active(&tx)?;
         let task = load_task(&tx, draft.project_id, draft.task_id)?;
@@ -189,28 +246,132 @@ impl Database {
                 if !selection_matches {
                     return Err(StorageError::Quota("failover_handover_mismatch"));
                 }
-                let handover_draft = HandoverDraft {
-                    project_id: draft.project_id,
-                    task_id: draft.task_id,
-                    expected_task_version: draft.expected_task_version,
-                    kind: "failover",
-                    source_provider: handover.source_provider,
-                    source_model: handover.source_model,
-                    target_provider: handover.target_provider,
-                    target_model: handover.target_model,
-                    source_session: handover.source_session,
-                    target_session: handover.target_session,
-                    checkpoint_version: handover.checkpoint_version,
-                    context_version: handover.context_version,
-                    target_context_tokens: handover.target_context_tokens,
-                    actor: handover.actor,
-                    note: handover.note,
-                };
-                let (kind, note) = validate_handover_fields(&tx, &task, &handover_draft, redactor)?;
-                Prepared::Handover {
-                    draft: handover_draft,
-                    kind,
-                    note,
+                match (&handover.build, handover.context_version) {
+                    (Some(build), 0) => {
+                        let kind = validate_handover_envelope(
+                            &task,
+                            &HandoverEnvelope {
+                                kind: "failover",
+                                source_provider: handover.source_provider,
+                                source_model: handover.source_model,
+                                target_provider: handover.target_provider,
+                                target_model: handover.target_model,
+                                source_session: handover.source_session,
+                                target_session: handover.target_session,
+                                actor: handover.actor,
+                            },
+                        )?;
+                        if handover.checkpoint_version == 0
+                            || !checkpoint_exists(
+                                &tx,
+                                draft.project_id,
+                                draft.task_id,
+                                handover.checkpoint_version,
+                            )?
+                        {
+                            return Err(StorageError::Handover("handover_checkpoint_missing"));
+                        }
+                        if !rotation_reason_allowed(kind, build.rotation_reason) {
+                            return Err(StorageError::Context("context_handover_rotation"));
+                        }
+                        build
+                            .resource
+                            .validate()
+                            .map_err(|_| StorageError::Context("context_rotation"))?;
+                        let input = SnapshotBuildInput {
+                            project_id: draft.project_id,
+                            task_id: draft.task_id,
+                            checkpoint_version: handover.checkpoint_version,
+                            authority_entries: build.authority_entries,
+                            semantic_entries: build.semantic_entries,
+                        };
+                        let snapshot = prepare_canonical_snapshot(
+                            &tx,
+                            &task,
+                            &input,
+                            build.loss_notes,
+                            handover.target_context_tokens,
+                            redactor,
+                        )?;
+                        validate_text("handover_note", handover.note, MAX_HANDOVER_NOTE_CHARS)?;
+                        let note = redact_text(redactor, handover.note)?;
+                        validate_text("handover_redaction", &note, MAX_HANDOVER_NOTE_CHARS)?;
+                        redact_unchanged(redactor, handover.actor)?;
+                        redact_unchanged(redactor, kind.as_str())?;
+                        for token in [
+                            handover.source_provider,
+                            handover.source_model,
+                            handover.target_provider,
+                            handover.target_model,
+                            handover.source_session,
+                            handover.target_session,
+                        ] {
+                            redact_unchanged(redactor, token)?;
+                        }
+                        let rotation = prepare_rotation(
+                            &tx,
+                            draft.project_id,
+                            draft.task_id,
+                            build.rotation_reason,
+                            build.resource,
+                            handover.actor,
+                            &note,
+                            redactor,
+                        )?;
+                        let snapshot_version =
+                            next_snapshot_version(&tx, draft.project_id, draft.task_id)?;
+                        let built = BuiltHandover {
+                            project_id: draft.project_id,
+                            task_id: draft.task_id,
+                            expected_task_version: draft.expected_task_version,
+                            source_provider: handover.source_provider,
+                            source_model: handover.source_model,
+                            target_provider: handover.target_provider,
+                            target_model: handover.target_model,
+                            source_session: handover.source_session,
+                            target_session: handover.target_session,
+                            checkpoint_version: handover.checkpoint_version,
+                            context_version: snapshot_version,
+                            target_context_tokens: handover.target_context_tokens,
+                            actor: handover.actor,
+                        };
+                        Prepared::HandoverBuilt {
+                            handover: built,
+                            kind,
+                            note,
+                            reason: build.rotation_reason,
+                            resource: build.resource,
+                            snapshot,
+                            rotation,
+                        }
+                    }
+                    (None, version) if version != 0 => {
+                        let handover_draft = HandoverDraft {
+                            project_id: draft.project_id,
+                            task_id: draft.task_id,
+                            expected_task_version: draft.expected_task_version,
+                            kind: "failover",
+                            source_provider: handover.source_provider,
+                            source_model: handover.source_model,
+                            target_provider: handover.target_provider,
+                            target_model: handover.target_model,
+                            source_session: handover.source_session,
+                            target_session: handover.target_session,
+                            checkpoint_version: handover.checkpoint_version,
+                            context_version: handover.context_version,
+                            target_context_tokens: handover.target_context_tokens,
+                            actor: handover.actor,
+                            note: handover.note,
+                        };
+                        let (kind, note) =
+                            validate_handover_fields(&tx, &task, &handover_draft, redactor)?;
+                        Prepared::Handover {
+                            draft: handover_draft,
+                            kind,
+                            note,
+                        }
+                    }
+                    _ => return Err(StorageError::Quota("failover_handover_context")),
                 }
             }
         };
@@ -247,6 +408,58 @@ impl Database {
             } => {
                 let outcome =
                     write_handover_tx(&tx, &task, &handover_draft, kind, note, now, redactor)?;
+                FailoverAppliedAction::Handover(Box::new(outcome))
+            }
+            Prepared::HandoverBuilt {
+                handover,
+                kind,
+                note,
+                reason,
+                resource,
+                snapshot,
+                rotation,
+            } => {
+                let handover_draft = HandoverDraft {
+                    project_id: handover.project_id,
+                    task_id: handover.task_id,
+                    expected_task_version: handover.expected_task_version,
+                    kind: "failover",
+                    source_provider: handover.source_provider,
+                    source_model: handover.source_model,
+                    target_provider: handover.target_provider,
+                    target_model: handover.target_model,
+                    source_session: handover.source_session,
+                    target_session: handover.target_session,
+                    checkpoint_version: handover.checkpoint_version,
+                    context_version: handover.context_version,
+                    target_context_tokens: handover.target_context_tokens,
+                    actor: handover.actor,
+                    note: &note,
+                };
+                let new_version = task.version + 1;
+                write_canonical_rotation_tx(
+                    &tx,
+                    draft.project_id,
+                    draft.task_id,
+                    new_version,
+                    handover.context_version,
+                    reason,
+                    resource,
+                    handover.actor,
+                    &note,
+                    &snapshot,
+                    &rotation,
+                    now,
+                )?;
+                let outcome = write_handover_tx(
+                    &tx,
+                    &task,
+                    &handover_draft,
+                    kind,
+                    note.clone(),
+                    now,
+                    redactor,
+                )?;
                 FailoverAppliedAction::Handover(Box::new(outcome))
             }
         };

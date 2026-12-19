@@ -115,7 +115,7 @@ pub use extensions_provenance::{
 };
 pub use failover::{
     FailoverActionDraft, FailoverApplication, FailoverAppliedAction, FailoverApplyDraft,
-    FailoverHandoverDraft,
+    FailoverContextBuildDraft, FailoverHandoverDraft,
 };
 pub use handover::{
     ContextEntry, ContextEntryDraft, ContextSnapshotDraft, HandoverDraft, HandoverKind,

@@ -1195,6 +1195,14 @@ fn context_modules_use_no_sleep_or_ambient_clock() {
             include_str!("../../../crates/synapbench-storage/src/context_handover.rs"),
         ),
         (
+            "failover-storage",
+            include_str!("../../../crates/synapbench-storage/src/failover.rs"),
+        ),
+        (
+            "failover-orchestrator",
+            include_str!("../../../crates/synapbench-orchestrator/src/failover.rs"),
+        ),
+        (
             "context-profiles-storage",
             include_str!("../../../crates/synapbench-storage/src/context_profiles.rs"),
         ),
