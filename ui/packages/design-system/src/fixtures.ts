@@ -4,10 +4,12 @@
  * authority.
  */
 
+import { ETA_MAX_DISPLAY_SECONDS, parseEtaEvent } from './eta';
 import { parseEventEnvelope, type EventEnvelope, type ParseResult } from './events';
 
 export const FIXTURE_INVALID = 'interface_fixture_invalid';
 export const FIXTURE_EVENT_INVALID = 'interface_fixture_event';
+export const FIXTURE_ETA_INVALID = 'interface_fixture_eta';
 
 export const SIMULATION_LABEL = 'Local simulation' as const;
 
@@ -24,6 +26,8 @@ export interface FixtureTask {
   messages: FixtureMessage[];
   events: EventEnvelope[];
   retentionFloor: number | null;
+  /** Recorded known reset or next eligible time (unix seconds); never an ETA. */
+  nextEligibleAt: number | null;
 }
 
 export interface FixtureApproval {
@@ -169,8 +173,23 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
         if (parsed.value.seq <= previousSeq) {
           return { ok: false, label: FIXTURE_EVENT_INVALID };
         }
+        if (parsed.value.type === 'eta_updated' && !parseEtaEvent(parsed.value).ok) {
+          return { ok: false, label: FIXTURE_ETA_INVALID };
+        }
         previousSeq = parsed.value.seq;
         events.push(parsed.value);
+      }
+      let nextEligibleAt: number | null = null;
+      if (rawTask.nextEligibleAt !== null && rawTask.nextEligibleAt !== undefined) {
+        if (
+          typeof rawTask.nextEligibleAt !== 'number' ||
+          !Number.isSafeInteger(rawTask.nextEligibleAt) ||
+          rawTask.nextEligibleAt < 0 ||
+          rawTask.nextEligibleAt > ETA_MAX_DISPLAY_SECONDS
+        ) {
+          return { ok: false, label: FIXTURE_INVALID };
+        }
+        nextEligibleAt = rawTask.nextEligibleAt;
       }
       let retentionFloor: number | null = null;
       if (rawTask.retentionFloor !== null && rawTask.retentionFloor !== undefined) {
@@ -194,6 +213,7 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
         messages,
         events,
         retentionFloor,
+        nextEligibleAt,
       });
     }
     const changedFiles: FixtureChangedFile[] = [];

@@ -877,27 +877,32 @@ pre {
 .sb-pill--active {
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 35%, transparent);
-  background: var(--accent-soft);
+  /* Opaque over the panel so contrast never depends on a selected or hovered row. */
+  background: color-mix(in srgb, var(--accent) 10%, var(--panel));
 }
 .sb-pill--live {
   color: var(--live);
   border-color: color-mix(in srgb, var(--live) 35%, transparent);
-  background: var(--live-soft);
+  /* Opaque over the panel so contrast never depends on a selected or hovered row. */
+  background: color-mix(in srgb, var(--live) 10%, var(--panel));
 }
 .sb-pill--waiting {
   color: var(--warning);
   border-color: color-mix(in srgb, var(--warning) 35%, transparent);
-  background: var(--warning-soft);
+  /* Opaque over the panel so contrast never depends on a selected or hovered row. */
+  background: color-mix(in srgb, var(--warning) 10%, var(--panel));
 }
 .sb-pill--danger {
   color: var(--danger);
   border-color: color-mix(in srgb, var(--danger) 35%, transparent);
-  background: var(--danger-soft);
+  /* Opaque over the panel so contrast never depends on a selected or hovered row. */
+  background: color-mix(in srgb, var(--danger) 10%, var(--panel));
 }
 .sb-pill--success {
   color: var(--success);
   border-color: color-mix(in srgb, var(--success) 35%, transparent);
-  background: var(--success-soft);
+  /* Opaque over the panel so contrast never depends on a selected or hovered row. */
+  background: color-mix(in srgb, var(--success) 10%, var(--panel));
 }
 
 /* ---------- resizers ---------- */
@@ -1131,6 +1136,61 @@ pre {
   display: flex;
   flex-direction: column;
   gap: 5px;
+}
+
+/* ---------- estimated completion (ETA) ---------- */
+.sb-eta-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  font-size: 11.5px;
+  color: var(--text);
+}
+.sb-eta-text .ph {
+  color: var(--muted);
+}
+.sb-eta-reset {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.sb-eta-primary {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--text);
+}
+.sb-eta-relative {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.sb-eta-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0 0;
+}
+.sb-eta-facts > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+}
+.sb-eta-facts dt {
+  color: var(--muted);
+}
+.sb-eta-facts dd {
+  margin: 0;
+  text-align: right;
+  color: var(--text);
+}
+.sb-eta-hint {
+  margin: 8px 0 0;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+  font-size: 11.5px;
+  color: var(--muted);
 }
 
 /* ---------- motion and reduced motion ---------- */

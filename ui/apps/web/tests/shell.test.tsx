@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import {
   ActivityPanel,
   Shell,
@@ -13,6 +13,7 @@ import { fixture, hiddenReasoningMarker } from '../src/fixtures';
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  vi.useRealTimers();
 });
 
 describe('fixture contract', () => {
@@ -22,6 +23,7 @@ describe('fixture contract', () => {
       'question',
       'coding',
       'goal',
+      'eta',
     ]);
     const seqs = fixture.scenarios.flatMap((scenario) =>
       scenario.tasks.flatMap((task) => task.events.map((event) => event.seq)),
@@ -477,5 +479,252 @@ describe('shared task views in jsdom', () => {
       ).toHaveLength(0);
       expect(container.textContent).not.toContain(hiddenReasoningMarker);
     }
+  });
+});
+
+describe('ETA presentation in jsdom', () => {
+  const ZONE = 'Asia/Kolkata';
+  const EXPECTED_LINES: Record<string, string> = {
+    'task-eta-deadline': 'ETA ca. 06:10 · Under 4 hours',
+    'task-eta-unknown': 'ETA unknown',
+    'task-eta-quota': 'No ETA while waiting for quota',
+    'task-eta-resumed': 'ETA ca. 06:20 · Under 4 hours',
+    'task-eta-paused': 'No ETA while paused',
+  };
+
+  function openEtaScenario(view: 'list' | 'board' | 'timeline') {
+    const rendered = render(<Shell fixture={fixture} timeZone={ZONE} />);
+    fireEvent.click(screen.getByTestId('scenario-eta'));
+    fireEvent.click(screen.getByTestId(`view-${view}`));
+    return rendered;
+  }
+
+  it('renders identical ETA lines across list, board and timeline and in the inspector', () => {
+    for (const view of ['list', 'board', 'timeline'] as const) {
+      const { container, unmount } = openEtaScenario(view);
+      for (const [taskId, expected] of Object.entries(EXPECTED_LINES)) {
+        const line = screen.getByTestId(`eta-${taskId}`);
+        expect(line.textContent, `${view} ${taskId}`).toContain(expected);
+      }
+      expect(container.textContent).not.toContain(hiddenReasoningMarker);
+      unmount();
+    }
+    openEtaScenario('list');
+    fireEvent.click(screen.getByTestId('list-task-task-eta-deadline'));
+    const inspector = screen.getByTestId('eta-detail');
+    expect(inspector.getAttribute('data-eta')).toBe('estimate');
+    expect(screen.getByTestId('eta-primary').textContent).toBe('ca. 06:10');
+    expect(screen.getByTestId('eta-source').textContent).toBe('Deadline');
+    expect(screen.getByTestId('eta-stage').textContent).toBe('Under 4 hours');
+    expect(screen.getByTestId('eta-window').textContent).toBe(
+      'Latest bound 06:08 · no lower bound recorded',
+    );
+    expect(screen.getByTestId('eta-zone').textContent).toBe(ZONE);
+    expect(screen.queryByTestId('eta-sample')).toBeNull();
+    fireEvent.click(screen.getByTestId('list-task-task-eta-resumed'));
+    expect(screen.getByTestId('eta-primary').textContent).toBe('ca. 06:20');
+  });
+
+  it('uses only the latest task-scope value and keeps unknown, never zero or a placeholder', () => {
+    openEtaScenario('list');
+    // The attempt-scope event of the deadline task must not replace the task value.
+    // The attempt-scope value would render as 07:20 in this time zone.
+    expect(screen.getByTestId('eta-task-eta-deadline').textContent).not.toContain('07:20');
+    expect(screen.getByTestId('eta-task-eta-deadline').textContent).toContain('ca. 06:10');
+    fireEvent.click(screen.getByTestId('list-task-task-eta-unknown'));
+    expect(screen.getByTestId('eta-detail').getAttribute('data-eta')).toBe('unknown');
+    expect(screen.getByTestId('eta-primary').textContent).toBe('ETA unknown');
+    const line = screen.getByTestId('eta-task-eta-unknown').textContent ?? '';
+    expect(line).toContain('ETA unknown');
+    expect(line).not.toMatch(/\b0\b|--|n\/a|ca\./i);
+    expect(screen.queryByTestId('eta-relative')).toBeNull();
+  });
+
+  it('shows the wait or pause reason instead of an ETA and keeps a known quota reset separate', () => {
+    openEtaScenario('list');
+    fireEvent.click(screen.getByTestId('list-task-task-eta-quota'));
+    const detail = screen.getByTestId('eta-detail');
+    expect(detail.getAttribute('data-eta')).toBe('suppressed');
+    expect(screen.getByTestId('eta-primary').textContent).toBe('No ETA while waiting for quota');
+    expect(detail.textContent).toContain('Wait reason: Quota');
+    expect(screen.getByTestId('eta-quota-reset').textContent).toContain('Known reset at 07:06');
+    expect(screen.getByTestId('eta-reset-task-eta-quota').textContent).toBe('Known reset at 07:06');
+    expect(screen.getByTestId('eta-task-eta-quota').textContent).not.toContain('ca.');
+    expect(screen.queryByTestId('eta-relative')).toBeNull();
+    fireEvent.click(screen.getByTestId('list-task-task-eta-paused'));
+    expect(screen.getByTestId('eta-primary').textContent).toBe('No ETA while paused');
+    expect(screen.queryByTestId('eta-quota-reset')).toBeNull();
+    expect(screen.queryByTestId('eta-agent-hint')).toBeNull();
+  });
+
+  it('keeps the agent estimate inspector-only and never as the primary value', () => {
+    for (const view of ['list', 'board', 'timeline'] as const) {
+      const { unmount } = openEtaScenario(view);
+      const surface = screen.getByTestId(`task-view-${view}`).textContent ?? '';
+      expect(surface).not.toContain('Agent estimate');
+      expect(surface).not.toContain('fixture-model');
+      unmount();
+    }
+    openEtaScenario('list');
+    fireEvent.click(screen.getByTestId('list-task-task-eta-deadline'));
+    const hint = screen.getByTestId('eta-agent-hint').textContent ?? '';
+    expect(hint).toContain('Agent estimate (advisory): about 25 min when recorded');
+    expect(hint).toContain('fixture-model:1');
+    expect(hint).toContain('attempt 1');
+    expect(hint).toContain('does not replace the value above');
+    expect(screen.getByTestId('eta-primary').textContent).toBe('ca. 06:10');
+    expect(screen.getByTestId('status-bar').textContent).not.toContain('fixture-model');
+  });
+
+  it('has no percent bar, progress element, approximation symbol, status-bar field or authority control', () => {
+    for (const view of ['list', 'board', 'timeline'] as const) {
+      const { container, unmount } = openEtaScenario(view);
+      expect(container.querySelectorAll('progress, meter, [role="progressbar"]')).toHaveLength(0);
+      for (const element of container.querySelectorAll('[data-eta]')) {
+        expect(element.textContent ?? '').not.toMatch(/[~≈%]/);
+      }
+      expect(screen.getByTestId('status-bar').textContent).not.toMatch(/ETA|ca\./);
+      expect(screen.getByTestId('status-bar').querySelector('[data-eta]')).toBeNull();
+      expect(within(screen.getByTestId('eta-detail')).queryAllByRole('button')).toHaveLength(0);
+      expect(container.querySelector('[data-testid*="bubble" i]')).toBeNull();
+      unmount();
+    }
+  });
+
+  it('keeps the activity feed free of ETA values', () => {
+    render(<Shell fixture={fixture} timeZone={ZONE} />);
+    fireEvent.click(screen.getByTestId('scenario-eta'));
+    fireEvent.click(screen.getByTestId('task-task-eta-deadline'));
+    const activity = screen.getByRole('region', { name: 'Grouped activity' }).textContent ?? '';
+    expect(activity).toContain('ETA updated');
+    expect(activity).not.toMatch(/ca\.|06:|about \d+ min/);
+  });
+
+  it('counts the remaining time down on the client clock without any request', () => {
+    vi.useFakeTimers();
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      render(<Shell fixture={fixture} timeZone={ZONE} />);
+      fireEvent.click(screen.getByTestId('scenario-eta'));
+      fireEvent.click(screen.getByTestId('view-list'));
+      fireEvent.click(screen.getByTestId('list-task-task-eta-deadline'));
+      const primaryBefore = screen.getByTestId('eta-primary').textContent;
+      expect(screen.getByTestId('eta-relative').textContent).toBe('about 51 min left');
+      act(() => {
+        vi.advanceTimersByTime(300_000);
+      });
+      expect(screen.getByTestId('eta-relative').textContent).toBe('about 46 min left');
+      expect(screen.getByTestId('eta-primary').textContent).toBe(primaryBefore);
+      act(() => {
+        vi.advanceTimersByTime(3_600_000);
+      });
+      expect(screen.getByTestId('eta-relative').textContent).toBe(
+        'Estimated time reached; waiting for the next recorded update',
+      );
+      expect(screen.getByTestId('eta-primary').textContent).toBe('ca. 06:10');
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(screen.getByTestId('eta-relative').getAttribute('aria-live')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('suppresses recorded ETA values while resync is required', () => {
+    const floored = structuredClone(fixture);
+    floored.scenarios[3]!.tasks[0]!.retentionFloor = 18;
+    const parsed = validateShellFixture(floored);
+    expect(parsed.ok).toBe(true);
+    const { container } = render(
+      <Shell fixture={parsed.ok ? parsed.value : fixture} timeZone={ZONE} />,
+    );
+    fireEvent.click(screen.getByTestId('scenario-eta'));
+    expect(screen.getByTestId('fixture-stream-resync-card')).toBeTruthy();
+    expect(screen.getByTestId('eta-detail').getAttribute('data-eta')).toBe('resync');
+    expect(screen.getByTestId('eta-detail-resync')).toBeTruthy();
+    expect(screen.queryByTestId('eta-primary')).toBeNull();
+    expect(screen.queryByTestId('eta-agent-hint')).toBeNull();
+    expect(screen.queryByTestId('eta-relative')).toBeNull();
+    // No ETA line survives in any of the task views while resync is required.
+    for (const view of ['list', 'board', 'timeline'] as const) {
+      fireEvent.click(screen.getByTestId(`view-${view}`));
+      expect(screen.queryByTestId(`task-view-${view}`)).toBeNull();
+      expect(screen.queryByTestId('eta-task-eta-deadline')).toBeNull();
+      expect(screen.getByTestId('fixture-stream-resync-card')).toBeTruthy();
+    }
+    expect(container.querySelector('.sb-eta-line')).toBeNull();
+  });
+
+  it('suppresses the inspector ETA while the replay probe of the selected task requires resync', () => {
+    render(<Shell fixture={fixture} timeZone={ZONE} />);
+    fireEvent.click(screen.getByTestId('scenario-eta'));
+    fireEvent.click(screen.getByTestId('view-list'));
+    fireEvent.click(screen.getByTestId('list-task-task-eta-deadline'));
+    expect(screen.getByTestId('eta-primary').textContent).toBe('ca. 06:10');
+    // The recorded stream is intact, so the list line stays; the inspector value
+    // is suppressed because the selected task's replay probe failed closed.
+    fireEvent.click(screen.getByTestId('replay-probe-tampered'));
+    expect(screen.getByTestId('resync-banner').getAttribute('data-resync-reason')).toBe(
+      'interface_cursor_tampered',
+    );
+    expect(screen.getByTestId('eta-detail').getAttribute('data-eta')).toBe('resync');
+    expect(screen.getByTestId('eta-detail-resync')).toBeTruthy();
+    expect(screen.queryByTestId('eta-primary')).toBeNull();
+    expect(screen.queryByTestId('eta-relative')).toBeNull();
+    expect(screen.queryByTestId('eta-agent-hint')).toBeNull();
+    expect(screen.getByTestId('eta-task-eta-deadline').textContent).toContain('ca. 06:10');
+    fireEvent.click(screen.getByTestId('replay-probe-saved'));
+    expect(screen.getByTestId('eta-detail').getAttribute('data-eta')).toBe('estimate');
+    expect(screen.getByTestId('eta-primary').textContent).toBe('ca. 06:10');
+  });
+
+  it('shows no resume note or wait reason for terminal tasks and only a real quota wait reset', () => {
+    const terminal = structuredClone(fixture);
+    const etaScenario = terminal.scenarios[3]!;
+    const completed = etaScenario.tasks[0]!;
+    completed.status = 'completed';
+    completed.waitReason = null;
+    completed.nextEligibleAt = 1_768_009_017;
+    const failedQuota = etaScenario.tasks[1]!;
+    failedQuota.status = 'failed';
+    failedQuota.waitReason = 'quota';
+    failedQuota.nextEligibleAt = 1_768_009_017;
+    const approval = etaScenario.tasks[2]!;
+    approval.status = 'waiting_for_approval';
+    approval.waitReason = 'approval';
+    approval.nextEligibleAt = 1_768_009_017;
+    const paused = etaScenario.tasks[4]!;
+    paused.nextEligibleAt = 1_768_009_017;
+    const parsed = validateShellFixture(terminal);
+    expect(parsed.ok).toBe(true);
+    render(<Shell fixture={parsed.ok ? parsed.value : fixture} timeZone={ZONE} />);
+    fireEvent.click(screen.getByTestId('scenario-eta'));
+    fireEvent.click(screen.getByTestId('view-list'));
+
+    fireEvent.click(screen.getByTestId('list-task-task-eta-deadline'));
+    expect(screen.getByTestId('eta-primary').textContent).toBe('No ETA: task is completed');
+    expect(screen.getByTestId('eta-detail').textContent).not.toContain('after resume');
+    expect(screen.queryByTestId('eta-resume-note')).toBeNull();
+    expect(screen.getByTestId('eta-detail').textContent).not.toContain('Wait reason');
+    expect(screen.queryByTestId('eta-quota-reset')).toBeNull();
+    expect(screen.queryByTestId('eta-reset-task-eta-deadline')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('list-task-task-eta-unknown'));
+    expect(screen.getByTestId('eta-primary').textContent).toBe('No ETA: task is failed');
+    expect(screen.queryByTestId('eta-quota-reset')).toBeNull();
+    expect(screen.queryByTestId('eta-resume-note')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('list-task-task-eta-quota'));
+    expect(screen.getByTestId('eta-primary').textContent).toBe('No ETA while waiting for approval');
+    expect(screen.queryByTestId('eta-quota-reset')).toBeNull();
+    expect(screen.queryByTestId('eta-reset-task-eta-quota')).toBeNull();
+    expect(screen.getByTestId('eta-resume-note').textContent).toContain(
+      'computed anew after resume',
+    );
+
+    fireEvent.click(screen.getByTestId('list-task-task-eta-paused'));
+    expect(screen.getByTestId('eta-primary').textContent).toBe('No ETA while paused');
+    expect(screen.queryByTestId('eta-quota-reset')).toBeNull();
+    expect(screen.getByTestId('eta-resume-note')).toBeTruthy();
   });
 });

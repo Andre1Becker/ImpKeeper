@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { groupActivity } from '../activity';
 import { checkCustomAccent } from '../contrast';
+import { fixtureEtaReference, type EtaRenderContext } from '../eta';
 import type { EventEnvelope } from '../events';
 import type { ShellFixture } from '../fixtures';
 import {
@@ -56,6 +57,7 @@ import {
 } from '../tokens';
 import { ActivityPanel } from './ActivityPanel';
 import { CommandPalette, type PaletteCommand } from './CommandPalette';
+import { EtaDetailSection } from './Eta';
 import { Resizer } from './Resizer';
 import { StatusPill } from './StatusPill';
 import {
@@ -75,6 +77,8 @@ import {
 
 export interface ShellProps {
   fixture: ShellFixture;
+  /** IANA time zone for ETA clock times; defaults to the user's local time zone. */
+  timeZone?: string;
 }
 
 interface ShellReplayState {
@@ -127,7 +131,7 @@ const APPEARANCE_LABELS: Record<Appearance | 'system', string> = {
   system: 'System',
 };
 
-export function Shell({ fixture }: ShellProps) {
+export function Shell({ fixture, timeZone }: ShellProps) {
   const [layoutResult, setLayoutResult] = useState<LayoutParseResult>(() => readStoredLayout());
   const layout = layoutResult.state;
   const updateLayout = useCallback((next: ShellLayoutState) => {
@@ -286,6 +290,20 @@ export function Shell({ fixture }: ShellProps) {
     return { events, failures };
   }, [fixture, scenario]);
   const groups = useMemo(() => groupActivity(activityStream.events), [activityStream]);
+  // Fixture-backed countdown reference: the latest recorded event time of the
+  // shown scenario plus elapsed client time. The start instant lives in state,
+  // so a re-render never resets the countdown. No server event per second (Q254).
+  const [etaStartedAtMs] = useState(() => Date.now());
+  const etaContext = useMemo<EtaRenderContext>(
+    () => ({
+      referenceUnixSeconds: fixtureEtaReference(
+        scenario ? scenario.tasks.map((task) => task.events) : [],
+      ),
+      startedAtMs: etaStartedAtMs,
+      ...(timeZone ? { timeZone } : {}),
+    }),
+    [scenario, etaStartedAtMs, timeZone],
+  );
   const taskRows = useMemo(
     () => (scenario ? buildTaskRows(scenario, searchQuery) : []),
     [scenario, searchQuery],
@@ -778,18 +796,21 @@ export function Shell({ fixture }: ShellProps) {
             ) : taskView === 'list' ? (
               <ListTaskView
                 rows={taskRows}
+                etaContext={etaContext}
                 selectedTaskId={selectedTask?.id ?? null}
                 onSelectTask={selectTask}
               />
             ) : taskView === 'board' ? (
               <BoardTaskView
                 rows={taskRows}
+                etaContext={etaContext}
                 selectedTaskId={selectedTask?.id ?? null}
                 onSelectTask={selectTask}
               />
             ) : (
               <TimelineTaskView
                 rows={taskRows}
+                etaContext={etaContext}
                 selectedTaskId={selectedTask?.id ?? null}
                 onSelectTask={selectTask}
               />
@@ -815,6 +836,11 @@ export function Shell({ fixture }: ShellProps) {
             </div>
 
             <TaskDetailSection row={selectedRow} resync={activityStream.failures.length > 0} />
+            <EtaDetailSection
+              row={selectedRow}
+              context={etaContext}
+              resync={activityStream.failures.length > 0 || visibleResyncReason !== null}
+            />
 
             <section className="sb-inspector-section" aria-label="Pending approval">
               <h3>Pending approval</h3>

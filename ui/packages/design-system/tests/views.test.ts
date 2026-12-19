@@ -49,7 +49,16 @@ function task(
   events: EventEnvelope[],
   waitReason: string | null = null,
 ): FixtureTask {
-  return { id, title, status, waitReason, messages: [], events, retentionFloor: null };
+  return {
+    id,
+    title,
+    status,
+    waitReason,
+    messages: [],
+    events,
+    retentionFloor: null,
+    nextEligibleAt: null,
+  };
 }
 
 function scenario(tasks: FixtureTask[], dependencies: FixtureScenario['dependencies'] = []) {

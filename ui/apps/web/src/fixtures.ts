@@ -25,6 +25,77 @@ function event(
   };
 }
 
+interface EtaDeadlineValues {
+  estimatedAt: number;
+  roundedEstimatedAt: number;
+  remainingSeconds: number;
+  coarseStage: string;
+  agentHint?: { seconds: number; model: string; attempt: number };
+  scope?: 'task' | 'attempt';
+  scopeRef?: string;
+}
+
+/**
+ * Recorded `eta_updated` payload with every key of the WP05 ETA contract.
+ * All numbers are literal fixture values (computed_at is the envelope time);
+ * the fixture validator re-checks grid rounding, remaining time and stage.
+ */
+function etaDeadline(
+  seq: number,
+  taskId: string,
+  values: EtaDeadlineValues,
+  stateVersion: number,
+): EventEnvelope {
+  return event(
+    seq,
+    taskId,
+    'eta_updated',
+    {
+      scope: values.scope ?? 'task',
+      scope_ref: values.scopeRef ?? '',
+      source: 'deadline',
+      computed_at: BASE_TIME + seq * 60,
+      estimated_at: values.estimatedAt,
+      rounded_estimated_at: values.roundedEstimatedAt,
+      remaining_seconds: values.remainingSeconds,
+      earliest_at: null,
+      latest_at: values.estimatedAt,
+      coarse_stage: values.coarseStage,
+      agent_estimate_seconds: values.agentHint?.seconds ?? null,
+      agent_model: values.agentHint?.model ?? null,
+      agent_attempt: values.agentHint?.attempt ?? null,
+      sample_size: null,
+    },
+    stateVersion,
+  );
+}
+
+/** An `unknown` ETA event: no clock time, window, remaining time or stage. */
+function etaUnknown(seq: number, taskId: string, stateVersion: number): EventEnvelope {
+  return event(
+    seq,
+    taskId,
+    'eta_updated',
+    {
+      scope: 'task',
+      scope_ref: '',
+      source: 'unknown',
+      computed_at: BASE_TIME + seq * 60,
+      estimated_at: null,
+      rounded_estimated_at: null,
+      remaining_seconds: null,
+      earliest_at: null,
+      latest_at: null,
+      coarse_stage: 'unknown',
+      agent_estimate_seconds: null,
+      agent_model: null,
+      agent_attempt: null,
+      sample_size: null,
+    },
+    stateVersion,
+  );
+}
+
 /**
  * Fixture-only WP12 scenarios. The `reasoning` markers below are deliberate
  * negative probes: the shell whitelists payload fields and must never render
@@ -58,6 +129,7 @@ export const fixture: ShellFixture = {
           status: 'completed',
           waitReason: null,
           retentionFloor: null,
+          nextEligibleAt: null,
           messages: [
             {
               role: 'user',
@@ -101,6 +173,7 @@ export const fixture: ShellFixture = {
           status: 'waiting_for_approval',
           waitReason: 'approval',
           retentionFloor: null,
+          nextEligibleAt: null,
           messages: [
             {
               role: 'user',
@@ -154,6 +227,7 @@ export const fixture: ShellFixture = {
           status: 'completed',
           waitReason: null,
           retentionFloor: null,
+          nextEligibleAt: null,
           messages: [
             {
               role: 'user',
@@ -177,6 +251,7 @@ export const fixture: ShellFixture = {
           status: 'blocked',
           waitReason: 'dependency',
           retentionFloor: null,
+          nextEligibleAt: null,
           messages: [
             {
               role: 'user',
@@ -204,6 +279,224 @@ export const fixture: ShellFixture = {
       dependencies: [
         { fromTaskId: 'task-goal-build', toTaskId: 'task-goal-verify', satisfied: false },
       ],
+    },
+    {
+      id: 'eta',
+      kicker: 'Estimated completion',
+      title: 'Recorded ETA values',
+      tasks: [
+        {
+          id: 'task-eta-deadline',
+          title: 'Migrate tide archive',
+          status: 'running',
+          waitReason: null,
+          retentionFloor: null,
+          nextEligibleAt: null,
+          messages: [
+            {
+              role: 'user',
+              text: 'Migrate the tide archive to the new layout before the configured deadline.',
+            },
+            {
+              role: 'assistant',
+              text: 'The migration is running in this fixture. The estimate is a recorded deadline value, not a model prediction.',
+            },
+          ],
+          events: [
+            event(18, 'task-eta-deadline', 'task_created', { title: 'Migrate tide archive' }, 1),
+            event(19, 'task-eta-deadline', 'task_status_changed', { status: 'running' }, 2),
+            etaDeadline(
+              20,
+              'task-eta-deadline',
+              {
+                estimatedAt: 1_768_006_100,
+                roundedEstimatedAt: 1_768_006_200,
+                remainingSeconds: 4_900,
+                coarseStage: 'under_4_hours',
+              },
+              2,
+            ),
+            etaDeadline(
+              21,
+              'task-eta-deadline',
+              {
+                estimatedAt: 1_768_009_900,
+                roundedEstimatedAt: 1_768_009_800,
+                remainingSeconds: 8_640,
+                coarseStage: 'under_4_hours',
+                scope: 'attempt',
+                scopeRef: '1',
+              },
+              2,
+            ),
+            event(
+              22,
+              'task-eta-deadline',
+              'checkpoint_saved',
+              {
+                step: 'copy archive part 1',
+                reasoning: hiddenReasoningMarker,
+                reasoning_content: hiddenReasoningMarker,
+              },
+              3,
+            ),
+            etaDeadline(
+              23,
+              'task-eta-deadline',
+              {
+                estimatedAt: 1_768_005_530,
+                roundedEstimatedAt: 1_768_005_600,
+                remainingSeconds: 4_150,
+                coarseStage: 'under_4_hours',
+                agentHint: { seconds: 1_500, model: 'fixture-model:1', attempt: 1 },
+              },
+              3,
+            ),
+          ],
+        },
+        {
+          id: 'task-eta-unknown',
+          title: 'Index archive notes',
+          status: 'running',
+          waitReason: null,
+          retentionFloor: null,
+          nextEligibleAt: null,
+          messages: [
+            { role: 'user', text: 'Index the archive notes. No deadline or time budget is set.' },
+            {
+              role: 'assistant',
+              text: 'Without a recorded basis the estimate stays unknown in this fixture.',
+            },
+          ],
+          events: [
+            event(24, 'task-eta-unknown', 'task_created', { title: 'Index archive notes' }, 1),
+            event(
+              25,
+              'task-eta-unknown',
+              'task_status_changed',
+              { status: 'running', reasoning: hiddenReasoningMarker },
+              2,
+            ),
+          ],
+        },
+        {
+          id: 'task-eta-quota',
+          title: 'Sync tide stations',
+          status: 'waiting_for_quota',
+          waitReason: 'quota',
+          retentionFloor: null,
+          nextEligibleAt: 1_768_009_017,
+          messages: [
+            { role: 'user', text: 'Sync all tide stations once the quota allows it.' },
+            {
+              role: 'assistant',
+              text: 'The task waits for quota in this fixture; the recorded reset is shown separately from any estimate.',
+            },
+          ],
+          events: [
+            event(26, 'task-eta-quota', 'task_created', { title: 'Sync tide stations' }, 1),
+            event(27, 'task-eta-quota', 'task_status_changed', { status: 'running' }, 2),
+            etaDeadline(
+              28,
+              'task-eta-quota',
+              {
+                estimatedAt: 1_768_008_000,
+                roundedEstimatedAt: 1_768_008_000,
+                remainingSeconds: 6_320,
+                coarseStage: 'under_4_hours',
+              },
+              2,
+            ),
+            event(
+              29,
+              'task-eta-quota',
+              'task_status_changed',
+              { status: 'waiting_for_quota', wait_reason: 'quota' },
+              3,
+            ),
+            etaUnknown(30, 'task-eta-quota', 3),
+          ],
+        },
+        {
+          id: 'task-eta-resumed',
+          title: 'Rebuild search index',
+          status: 'running',
+          waitReason: null,
+          retentionFloor: null,
+          nextEligibleAt: null,
+          messages: [
+            { role: 'user', text: 'Rebuild the search index.' },
+            {
+              role: 'assistant',
+              text: 'The task was paused and resumed in this fixture; the estimate was computed anew after the resume.',
+            },
+          ],
+          events: [
+            event(31, 'task-eta-resumed', 'task_created', { title: 'Rebuild search index' }, 1),
+            event(32, 'task-eta-resumed', 'task_status_changed', { status: 'running' }, 2),
+            etaDeadline(
+              33,
+              'task-eta-resumed',
+              {
+                estimatedAt: 1_768_005_000,
+                roundedEstimatedAt: 1_768_005_000,
+                remainingSeconds: 3_020,
+                coarseStage: 'under_1_hour',
+              },
+              2,
+            ),
+            event(34, 'task-eta-resumed', 'task_status_changed', { status: 'paused' }, 3),
+            etaUnknown(35, 'task-eta-resumed', 3),
+            event(36, 'task-eta-resumed', 'task_status_changed', { status: 'running' }, 4),
+            etaDeadline(
+              37,
+              'task-eta-resumed',
+              {
+                estimatedAt: 1_768_006_300,
+                roundedEstimatedAt: 1_768_006_200,
+                remainingSeconds: 4_080,
+                coarseStage: 'under_4_hours',
+              },
+              4,
+            ),
+          ],
+        },
+        {
+          id: 'task-eta-paused',
+          title: 'Archive old logs',
+          status: 'paused',
+          waitReason: null,
+          retentionFloor: null,
+          nextEligibleAt: null,
+          messages: [
+            { role: 'user', text: 'Archive the old logs, then pause until I review them.' },
+            {
+              role: 'assistant',
+              text: 'The task is paused in this fixture, so no estimate is shown.',
+            },
+          ],
+          events: [
+            event(38, 'task-eta-paused', 'task_created', { title: 'Archive old logs' }, 1),
+            event(39, 'task-eta-paused', 'task_status_changed', { status: 'running' }, 2),
+            etaDeadline(
+              40,
+              'task-eta-paused',
+              {
+                estimatedAt: 1_768_004_200,
+                roundedEstimatedAt: 1_768_004_100,
+                remainingSeconds: 1_800,
+                coarseStage: 'under_1_hour',
+              },
+              2,
+            ),
+            event(41, 'task-eta-paused', 'task_status_changed', { status: 'paused' }, 3),
+            etaUnknown(42, 'task-eta-paused', 3),
+          ],
+        },
+      ],
+      pendingApproval: null,
+      changedFiles: [],
+      dependencies: [],
     },
   ],
 };

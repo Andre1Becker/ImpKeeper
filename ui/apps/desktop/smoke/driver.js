@@ -524,6 +524,96 @@
           byTestId('view-conversation').getAttribute('aria-pressed') === 'true',
       );
 
+      // --- Estimated completion (ETA) over the recorded eta scenario ---
+      byTestId('scenario-eta').click();
+      await nextFrame();
+      byTestId('view-list').click();
+      await nextFrame();
+      var etaListLine = textOf(byTestId('eta-task-eta-deadline'));
+      check(
+        'eta.listLines',
+        /ETA ca\. (\d{1,2} [A-Za-z]{3} )?\d{2}:\d{2} \u00b7 Under 4 hours/.test(etaListLine) &&
+          textOf(byTestId('eta-task-eta-unknown')).indexOf('ETA unknown') >= 0 &&
+          textOf(byTestId('eta-task-eta-quota')).indexOf('No ETA while waiting for quota') >= 0 &&
+          textOf(byTestId('eta-task-eta-paused')).indexOf('No ETA while paused') >= 0,
+        etaListLine,
+      );
+      byTestId('list-task-task-eta-deadline').click();
+      await nextFrame();
+      var etaPrimary = textOf(byTestId('eta-primary')).trim();
+      var etaMinutes = Number(etaPrimary.slice(-2));
+      check(
+        'eta.primaryOnGrid',
+        /^ca\. (\d{1,2} [A-Za-z]{3} )?\d{2}:\d{2}$/.test(etaPrimary) && etaMinutes % 5 === 0,
+        etaPrimary,
+      );
+      var etaLocalTime = new Intl.DateTimeFormat('en-GB', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      }).format(new Date(1768005600 * 1000));
+      check(
+        'eta.primaryMatchesLocalTime',
+        etaPrimary.slice(-5) === etaLocalTime,
+        etaPrimary + ' vs ' + etaLocalTime,
+      );
+      check(
+        'eta.detailFacts',
+        textOf(byTestId('eta-source')).trim() === 'Deadline' &&
+          textOf(byTestId('eta-stage')).trim() === 'Under 4 hours' &&
+          textOf(byTestId('eta-window')).toLowerCase().indexOf('no lower bound recorded') >= 0 &&
+          textOf(byTestId('eta-zone')).trim().length > 0,
+      );
+      check(
+        'eta.countdownClientSide',
+        /^(about \d+ (min|h)|under 1 min)/.test(textOf(byTestId('eta-relative')).trim()) &&
+          !byTestId('eta-relative').closest('[aria-live]'),
+        textOf(byTestId('eta-relative')),
+      );
+      byTestId('view-board').click();
+      await nextFrame();
+      var etaBoardLine = textOf(byTestId('eta-task-eta-deadline'));
+      byTestId('view-timeline').click();
+      await nextFrame();
+      var etaTimelineLine = textOf(byTestId('eta-task-eta-deadline'));
+      check(
+        'eta.sameAcrossViews',
+        etaListLine === etaBoardLine && etaBoardLine === etaTimelineLine,
+        etaListLine + ' | ' + etaBoardLine + ' | ' + etaTimelineLine,
+      );
+      byTestId('view-list').click();
+      await nextFrame();
+      byTestId('list-task-task-eta-quota').click();
+      await nextFrame();
+      check(
+        'eta.reasonInsteadOfValue',
+        textOf(byTestId('eta-primary')).trim() === 'No ETA while waiting for quota' &&
+          textOf(byTestId('eta-quota-reset')).indexOf('Known reset at') >= 0 &&
+          !byTestId('eta-relative') &&
+          textOf(byTestId('eta-task-eta-quota')).indexOf('ca.') < 0,
+      );
+      byTestId('list-task-task-eta-deadline').click();
+      await nextFrame();
+      check(
+        'eta.agentHintInspectorOnly',
+        textOf(byTestId('eta-agent-hint')).indexOf('Agent estimate (advisory)') >= 0 &&
+          textOf(byTestId('task-view-list')).indexOf('Agent estimate') < 0 &&
+          textOf(byTestId('eta-primary')).trim() === etaPrimary,
+      );
+      var etaTexts = allBySelector('[data-eta]').map(textOf);
+      check(
+        'eta.noPercentTildeOrStatusBarField',
+        etaTexts.length > 0 &&
+          etaTexts.every(function (text) {
+            return !/[~\u2248%]/.test(text);
+          }) &&
+          allBySelector('progress, meter, [role="progressbar"]').length === 0 &&
+          !byTestId('status-bar').querySelector('[data-eta]') &&
+          countNoAuthorityButtons() === 0,
+      );
+      byTestId('view-conversation').click();
+      await nextFrame();
+
       // --- Layout presets over the coding scenario ---
       byTestId('scenario-coding').click();
       await nextFrame();

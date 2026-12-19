@@ -9,6 +9,7 @@ export * from './replay';
 export * from './activity';
 export * from './fixtures';
 export * from './views';
+export * from './eta';
 export { StatusPill, type StatusPillProps } from './components/StatusPill';
 export { ActivityPanel, type ActivityPanelProps } from './components/ActivityPanel';
 export {
@@ -18,6 +19,7 @@ export {
 } from './components/CommandPalette';
 export { Resizer, type ResizerProps } from './components/Resizer';
 export { Shell, type ShellProps } from './components/Shell';
+export { EtaCountdown, EtaDetailSection, EtaLine } from './components/Eta';
 export {
   BoardTaskView,
   ListTaskView,

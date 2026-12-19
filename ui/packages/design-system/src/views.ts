@@ -9,6 +9,7 @@
  */
 
 import { activityItem } from './activity';
+import { taskEtaDisplay, type TaskEtaDisplay } from './eta';
 import { waitReasonLabel, type TaskStatus } from './events';
 import type { FixtureScenario, FixtureTask } from './fixtures';
 
@@ -97,6 +98,8 @@ export interface TaskRow {
   firstCreatedAt: number | null;
   lastCreatedAt: number | null;
   latestActivity: string | null;
+  /** One shared ETA decision, identical in list, board, timeline and inspector. */
+  eta: TaskEtaDisplay;
 }
 
 export interface BoardColumn {
@@ -184,6 +187,12 @@ export function buildTaskRow(scenario: FixtureScenario, task: FixtureTask): Task
     firstCreatedAt: recordedTimes.length > 0 ? Math.min(...recordedTimes) : null,
     lastCreatedAt: recordedTimes.length > 0 ? Math.max(...recordedTimes) : null,
     latestActivity,
+    eta: taskEtaDisplay({
+      status: task.status,
+      waitReason: task.waitReason,
+      events: task.events,
+      nextEligibleAt: task.nextEligibleAt,
+    }),
   };
 }
 

@@ -1,3 +1,4 @@
+import type { EtaRenderContext } from '../eta';
 import {
   buildBoardColumns,
   buildTimelineRows,
@@ -8,10 +9,12 @@ import {
   type TaskRow,
   type TaskViewId,
 } from '../views';
+import { EtaLine } from './Eta';
 import { StatusPill } from './StatusPill';
 
 export interface TaskViewListProps {
   rows: TaskRow[];
+  etaContext: EtaRenderContext;
   selectedTaskId: string | null;
   onSelectTask: (taskId: string) => void;
 }
@@ -55,7 +58,12 @@ function taskMetaText(row: TaskRow): string | null {
 }
 
 /** List view: one shared row per scenario task in scenario order. */
-export function ListTaskView({ rows, selectedTaskId, onSelectTask }: TaskViewListProps) {
+export function ListTaskView({
+  rows,
+  etaContext,
+  selectedTaskId,
+  onSelectTask,
+}: TaskViewListProps) {
   return (
     <section className="sb-view-panel" aria-label="Task list view" data-testid="task-view-list">
       <div className="sb-section-head">
@@ -79,6 +87,7 @@ export function ListTaskView({ rows, selectedTaskId, onSelectTask }: TaskViewLis
                   <span className="sb-task-title">{row.title}</span>
                   <StatusPill status={row.status} waitReason={row.waitReason} />
                 </span>
+                <EtaLine row={row} context={etaContext} />
                 {taskMetaText(row) ? (
                   <span className="sb-muted-note sb-view-row-meta">{taskMetaText(row)}</span>
                 ) : null}
@@ -92,7 +101,12 @@ export function ListTaskView({ rows, selectedTaskId, onSelectTask }: TaskViewLis
 }
 
 /** Board view: fixed stage columns over all 16 known statuses plus unknown. */
-export function BoardTaskView({ rows, selectedTaskId, onSelectTask }: TaskViewListProps) {
+export function BoardTaskView({
+  rows,
+  etaContext,
+  selectedTaskId,
+  onSelectTask,
+}: TaskViewListProps) {
   const columns = buildBoardColumns(rows);
   return (
     <section className="sb-view-panel" aria-label="Task board view" data-testid="task-view-board">
@@ -125,6 +139,7 @@ export function BoardTaskView({ rows, selectedTaskId, onSelectTask }: TaskViewLi
                       >
                         <span className="sb-task-title">{row.title}</span>
                         <StatusPill status={row.status} waitReason={row.waitReason} />
+                        <EtaLine row={row} context={etaContext} />
                         {taskMetaText(row) ? (
                           <span className="sb-muted-note sb-view-row-meta">
                             {taskMetaText(row)}
@@ -144,7 +159,12 @@ export function BoardTaskView({ rows, selectedTaskId, onSelectTask }: TaskViewLi
 }
 
 /** Timeline view: tasks ordered by recorded event timestamps and sequences only. */
-export function TimelineTaskView({ rows, selectedTaskId, onSelectTask }: TaskViewListProps) {
+export function TimelineTaskView({
+  rows,
+  etaContext,
+  selectedTaskId,
+  onSelectTask,
+}: TaskViewListProps) {
   const ordered = buildTimelineRows(rows);
   return (
     <section
@@ -175,6 +195,7 @@ export function TimelineTaskView({ rows, selectedTaskId, onSelectTask }: TaskVie
                     ? `Latest recorded activity: ${row.latestActivity}`
                     : 'No recorded activity'}
                 </span>
+                <EtaLine row={row} context={etaContext} />
                 {taskMetaText(row) ? (
                   <span className="sb-muted-note sb-view-row-meta">{taskMetaText(row)}</span>
                 ) : null}

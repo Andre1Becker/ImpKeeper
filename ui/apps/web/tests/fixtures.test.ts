@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  FIXTURE_ETA_INVALID,
   FIXTURE_EVENT_INVALID,
   FIXTURE_INVALID,
   validateShellFixture,
@@ -12,7 +13,7 @@ describe('shared fixture validation', () => {
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
       expect(parsed.value.label).toBe('Local simulation');
-      expect(parsed.value.scenarios.length).toBe(3);
+      expect(parsed.value.scenarios.length).toBe(4);
     }
   });
 
@@ -140,6 +141,34 @@ describe('shared fixture validation', () => {
     if (parsed.ok) {
       expect(parsed.value.scenarios[0]!.tasks[0]!.retentionFloor).toBe(1);
       expect(parsed.value.scenarios[0]!.tasks[0]!.events.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('fails closed on a malformed eta_updated event and a malformed known reset', () => {
+    const etaTask = (candidate: typeof fixture) => candidate.scenarios[3]!.tasks[0]!;
+    const tampered = structuredClone(fixture);
+    const etaEvent = etaTask(tampered).events.find((event) => event.type === 'eta_updated')!;
+    etaEvent.payload.rounded_estimated_at = (etaEvent.payload.rounded_estimated_at as number) + 60;
+    expect(validateShellFixture(tampered)).toEqual({ ok: false, label: FIXTURE_ETA_INVALID });
+
+    const extraKey = structuredClone(fixture);
+    etaTask(extraKey).events.find((event) => event.type === 'eta_updated')!.payload.reasoning =
+      'hidden-reasoning-marker-must-not-render';
+    expect(validateShellFixture(extraKey)).toEqual({ ok: false, label: FIXTURE_ETA_INVALID });
+
+    const negativeReset = structuredClone(fixture);
+    negativeReset.scenarios[3]!.tasks[2]!.nextEligibleAt = -1;
+    expect(validateShellFixture(negativeReset)).toEqual({ ok: false, label: FIXTURE_INVALID });
+
+    const fractionalReset = structuredClone(fixture);
+    fractionalReset.scenarios[3]!.tasks[2]!.nextEligibleAt = 1.5;
+    expect(validateShellFixture(fractionalReset)).toEqual({ ok: false, label: FIXTURE_INVALID });
+
+    const valid = validateShellFixture(fixture);
+    expect(valid.ok).toBe(true);
+    if (valid.ok) {
+      expect(valid.value.scenarios[3]!.tasks[2]!.nextEligibleAt).toBe(1_768_009_017);
+      expect(valid.value.scenarios[0]!.tasks[0]!.nextEligibleAt).toBeNull();
     }
   });
 });

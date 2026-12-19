@@ -351,6 +351,24 @@ test('200 percent zoom keeps the shell usable without horizontal overflow', asyn
       .analyze();
     expect(viewAxe.violations, `${view} view axe`).toEqual([]);
   }
+  await page.getByTestId('scenario-eta').click();
+  for (const view of ['list', 'board', 'timeline'] as const) {
+    await page.getByTestId(`view-${view}`).click();
+    await page.getByTestId('task-task-eta-deadline').click();
+    await expect(page.getByTestId('eta-primary')).toBeVisible();
+    const etaMetrics = await page.evaluate(() => ({
+      horizontalOverflow:
+        document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      verticalOverflow:
+        document.documentElement.scrollHeight - document.documentElement.clientHeight,
+    }));
+    expect(etaMetrics.horizontalOverflow, `ETA ${view} horizontal overflow`).toBeLessThanOrEqual(1);
+    expect(etaMetrics.verticalOverflow, `ETA ${view} vertical overflow`).toBeLessThanOrEqual(1);
+    const etaAxe = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(etaAxe.violations, `ETA ${view} axe at 200 percent zoom`).toEqual([]);
+  }
   await page.getByTestId('view-conversation').click();
 
   const axe = await new AxeBuilder({ page })
@@ -404,6 +422,16 @@ const BOUNDARY_CONTRAST_SELECTORS = [
 ];
 
 const DEPENDENCY_CONTRAST_SELECTORS = ['.sb-dep-state'];
+
+const ETA_CONTRAST_SELECTORS = [
+  '.sb-eta-line',
+  '.sb-eta-reset',
+  '.sb-eta-primary',
+  '.sb-eta-relative',
+  '.sb-eta-facts dt',
+  '.sb-eta-facts dd',
+  '.sb-eta-hint',
+];
 
 const VIEW_CONTRAST_SELECTORS = {
   list: ['.sb-view-row .sb-task-title', '.sb-task-detail-title'],
@@ -676,6 +704,31 @@ test('computed text and control-boundary contrast passes in both appearances acr
           ).toBeGreaterThan(0);
         }
       }
+      await page.getByTestId('scenario-eta').click();
+      await page.getByTestId('view-list').click();
+      await page.getByTestId('list-task-task-eta-deadline').click();
+      await settle(page);
+      const etaEstimate = await auditRenderedContrast(page, `${theme} ETA estimate`, {
+        text: ETA_CONTRAST_SELECTORS,
+        boundary: [],
+      });
+      failures.push(...etaEstimate.failures);
+      for (const selector of ETA_CONTRAST_SELECTORS) {
+        expect(
+          etaEstimate.sampled[selector] ?? 0,
+          `${theme} ETA sampled ${selector}`,
+        ).toBeGreaterThan(0);
+      }
+      await page.getByTestId('list-task-task-eta-quota').click();
+      await settle(page);
+      const etaReason = await auditRenderedContrast(page, `${theme} ETA reason`, {
+        text: ETA_CONTRAST_SELECTORS,
+        boundary: [],
+      });
+      failures.push(...etaReason.failures);
+      expect(etaReason.sampled['.sb-eta-reset'] ?? 0, `${theme} ETA reset sampled`).toBeGreaterThan(
+        0,
+      );
       await page.getByTestId('view-conversation').click();
     }
   }
@@ -683,7 +736,7 @@ test('computed text and control-boundary contrast passes in both appearances acr
 });
 
 test('status is never conveyed by colour alone in every scenario', async ({ page }) => {
-  for (const scenario of ['question', 'coding', 'goal'] as const) {
+  for (const scenario of ['question', 'coding', 'goal', 'eta'] as const) {
     await page.getByTestId(`scenario-${scenario}`).click();
     const pills = page.locator('.sb-pill');
     const count = await pills.count();

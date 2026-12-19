@@ -18,7 +18,14 @@
     "keyboard-only focus is visible and status is never colour alone",
     "small viewports avoid horizontal overflow and reduced motion disables transitions",
     "shared task views render the same tasks across list, board, timeline and inspector",
-    "shared task views pass automated accessibility in every palette and appearance"
+    "shared task views pass automated accessibility in every palette and appearance",
+    "ETA values render identically across list, board, timeline and inspector in local time",
+    "ETA shows unknown and the wait or pause reason instead of a value with a separate quota reset",
+    "ETA relative time counts down on the client clock without requests and the agent hint stays inspector-only",
+    "ETA has no percent bar, tilde, status-bar field, speech bubble or authority control",
+    "ETA clock times follow the browser time zone on the same recorded values",
+    "ETA surfaces pass automated accessibility in every palette and appearance",
+    "ETA keeps one clock time, reason or unknown across keyboard navigation and replay resync"
   ],
   "quarantined": []
 }
