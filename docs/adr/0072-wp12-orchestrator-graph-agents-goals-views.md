@@ -1,6 +1,6 @@
 # ADR 0072 — WP12 orchestrator views: dependency graph, agents and goals
 
-- Status: recorded 2026-12-19; local fixture/build and gate evidence recorded in the [WP12 brief](../packages/WP12-interface.md); remote CI and owner acceptance pending at recording time
+- Status: recorded 2026-12-19; local fixture/build and gate evidence recorded in the [WP12 brief](../packages/WP12-interface.md); passing remote CI run [50537988978](https://github.com/Andre1Becker/SynapBench/actions/runs/50537988978) on `b013dbb`; owner accepted 2026-12-19 under the standing owner approval
 - Decision scope: WP12 Graph, Agents and Goals views slice, interface contract version 8 (`UI_CONTRACT_VERSION = 8`), optional fixture agent assignments; no SQLite schema, migration, backend contract, event-type change, product API or live task-graph server
 - Related: [interface contracts](../contracts/interface-contracts.md), [WP12 brief](../packages/WP12-interface.md), [Round 9](../round-9-decisions.md) Q150, [ADR 0011](0011-runtime-dependency-budget.md), [ADR 0063](0063-wp12-shared-task-views.md), [ADR 0064](0064-wp12-eta-presentation.md), [ADR 0071](0071-wp12-knowledge-management-view.md)
 
