@@ -1,6 +1,6 @@
 # ADR 0069 — WP09 compatibility, provenance, offline staging and telemetry boundary
 
-- Status: recorded 2026-12-19; independent read-only review completed with changes requested and fixes applied (recorded in the [WP09 brief](../packages/WP09-extension-manager.md)); local fixture evidence recorded in the brief; remote CI and owner acceptance pending
+- Status: recorded 2026-12-19; independent read-only review completed with changes requested and fixes applied (recorded in the [WP09 brief](../packages/WP09-extension-manager.md)); local fixture evidence recorded in the brief; passing implementation remote CI run [50508106065](https://github.com/Andre1Becker/SynapBench/actions/runs/50508106065) on `fe48921`; owner accepted 2026-12-19 under the standing owner approval
 - Decision scope: WP09 scope item 5, extension contract 5, orchestrator contract 34, SQLite schema 30 via migration `0030_extension_provenance_telemetry.sql`; no new core event type, no new third-party dependency
 - Related: [extension contracts](../contracts/extension-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [WP09 brief](../packages/WP09-extension-manager.md), [ADR 0007](0007-extension-lifecycle.md), [ADR 0065](0065-wp09-extension-registry.md), [ADR 0066](0066-wp09-lockfile-rollback.md), [ADR 0067](0067-wp09-executable-workers-mcp.md), [ADR 0068](0068-wp09-hooks-templates-workflows.md), [Round 8 decisions](../round-8-decisions.md), [Round 10 decisions](../round-10-decisions.md)
 
