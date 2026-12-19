@@ -1,6 +1,6 @@
 # ADR 0063 — WP12 shared task views over the fixture task graph
 
-- Status: recorded 2026-12-19; local fixture/build and gate evidence recorded in the [WP12 brief](../packages/WP12-interface.md); remote CI and owner acceptance pending at recording time
+- Status: recorded 2026-12-19; local fixture/build and gate evidence recorded in the [WP12 brief](../packages/WP12-interface.md); passing remote CI run [50460140211](https://github.com/Andre1Becker/SynapBench/actions/runs/50460140211) on `182fd34`; owner accepted 2026-12-19 under the standing owner approval
 - Decision scope: WP12 shared task views slice, interface contract version 5 (`UI_CONTRACT_VERSION = 5`); no SQLite schema, backend contract or event-type change
 - Related: [interface contracts](../contracts/interface-contracts.md), [WP12 brief](../packages/WP12-interface.md), [Round 9](../round-9-decisions.md), [Round 18](../round-18-decisions.md), [ADR 0008](0008-workspace-presets.md), [ADR 0011](0011-runtime-dependency-budget.md), [ADR 0059](0059-wp12-design-system-shell.md), [ADR 0060](0060-wp12-fixture-replay-binding.md), [ADR 0061](0061-wp12-desktop-web-parity.md), [ADR 0062](0062-wp12-accessibility-ci-hardening.md)
 
