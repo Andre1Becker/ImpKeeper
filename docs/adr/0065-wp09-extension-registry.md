@@ -1,6 +1,6 @@
 # ADR 0065 — WP09 extension manifest, install-disabled registry and scoped lazy activation
 
-- Status: recorded 2026-12-19; local fixture evidence recorded in the [WP09 brief](../packages/WP09-extension-manager.md), remote CI and owner review pending
+- Status: recorded 2026-12-19; local fixture evidence recorded in the [WP09 brief](../packages/WP09-extension-manager.md); passing remote CI run [50474907702](https://github.com/Andre1Becker/SynapBench/actions/runs/50474907702) on `68a2b18`; owner accepted 2026-12-19 under the standing owner approval
 - Decision scope: WP09 scope item 1, extension contract 1, orchestrator contract 30, SQLite schema 26 via migration `0026_extensions.sql`; no new event type, no new third-party dependency
 - Related: [extension contracts](../contracts/extension-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [WP09 brief](../packages/WP09-extension-manager.md), [ADR 0007](0007-extension-lifecycle.md), [ADR 0011](0011-runtime-dependency-budget.md), [ADR 0058](0058-wp08-telemetry-boundary.md), [Round 8 decisions](../round-8-decisions.md)
 
