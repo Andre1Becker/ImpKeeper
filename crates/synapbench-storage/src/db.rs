@@ -403,24 +403,20 @@ impl Database {
                 claims.seq
             }
         };
+        // Read the task, retention floor, maximum sequence and selected events
+        // from one deferred SQLite transaction so a concurrent prune cannot
+        // move the floor between statements and silently skip events.
+        let tx = self.conn.unchecked_transaction()?;
         // Verify project/task ownership before serving any events.
-        let _task = load_task(&self.conn, project_id, task_id)?;
+        let _task = load_task(&tx, project_id, task_id)?;
 
-        let max_seq: i64 = self.conn.query_row(
+        let max_seq: i64 = tx.query_row(
             "SELECT COALESCE(MAX(seq), 0)
              FROM events WHERE project_id = ?1 AND task_id = ?2",
             params![project_id, task_id],
             |row| row.get(0),
         )?;
-        if cursor_seq > max_seq {
-            return Err(StorageError::FutureCursor {
-                cursor_seq,
-                max_seq,
-            });
-        }
-
-        let floor: Option<i64> = self
-            .conn
+        let floor: Option<i64> = tx
             .query_row(
                 "SELECT min_seq FROM retention_floor
                  WHERE project_id = ?1 AND task_id = ?2",
@@ -436,8 +432,18 @@ impl Database {
                 min_seq,
             });
         }
+        // Pruned events below the floor no longer contribute to MAX(seq); the
+        // floor minus one is the last known position, so a cursor at floor - 1
+        // resumes cleanly even when every remaining row was pruned.
+        let max_known = floor.map_or(max_seq, |min_seq| max_seq.max(min_seq.saturating_sub(1)));
+        if cursor_seq > max_known {
+            return Err(StorageError::FutureCursor {
+                cursor_seq,
+                max_seq: max_known,
+            });
+        }
 
-        let events = select_events_after(&self.conn, project_id, task_id, cursor_seq)?;
+        let events = select_events_after(&tx, project_id, task_id, cursor_seq)?;
         let next_cursor = match events.last() {
             Some(last) => Some(encode_cursor(secret, project_id, task_id, last.seq)?),
             None => cursor.map(str::to_string),

@@ -8,6 +8,7 @@ pub mod broker;
 pub mod browser;
 pub mod paths;
 pub mod policy;
+pub mod product_api;
 pub mod remote;
 pub mod sandbox;
 pub mod scanner;

@@ -19,6 +19,13 @@ use synapbench_core::redaction::Redactor;
 use thiserror::Error;
 
 use crate::audit::{AuditAction, AuditInput, AuditLog};
+use crate::product_api::{
+    PRODUCT_API_CONTRACT_VERSION, PRODUCT_ERROR_CURSOR_BINDING_MISMATCH,
+    PRODUCT_ERROR_INVALID_CURSOR, PRODUCT_ERROR_INVALID_QUERY, PRODUCT_ERROR_NOT_FOUND,
+    PRODUCT_ERROR_RESYNC_REQUIRED, PRODUCT_ERROR_SOURCE_UNAVAILABLE, PRODUCT_EVENT_KEYS,
+    PRODUCT_FRAME_KEYS, PRODUCT_TASK_LIST_LIMIT, ProductDataError, ProductDataSource, ProductEvent,
+    ProductReplay, ProductTask, has_exact_keys,
+};
 
 pub const API_VERSION: &str = "v1";
 pub const SESSION_COOKIE: &str = "synapbench_session";
@@ -261,6 +268,9 @@ struct Shared {
     auth_failures: Mutex<HashMap<String, Vec<i64>>>,
     shutdown: AtomicBool,
     next_id: Mutex<u64>,
+    /// Optional durable product data source (WP13 contract version 1). When
+    /// absent, the original in-memory fixture event source is used unchanged.
+    product: Option<Arc<dyn ProductDataSource>>,
 }
 
 impl Shared {
@@ -349,6 +359,48 @@ pub fn start_server(
     owner_reauth_secret: String,
     enrollment_token: String,
 ) -> Result<RunningServer, RemoteError> {
+    start_server_with_product(
+        config,
+        clock,
+        audit,
+        redactor,
+        owner_reauth_secret,
+        enrollment_token,
+        None,
+    )
+}
+
+/// Start the remote boundary with a durable product data source backing the
+/// read-only product API routes (task list, task detail, event stream).
+pub fn start_server_with_product_data(
+    config: RemoteConfig,
+    clock: Arc<dyn Clock>,
+    audit: Arc<AuditLog>,
+    redactor: Redactor,
+    owner_reauth_secret: String,
+    enrollment_token: String,
+    product: Arc<dyn ProductDataSource>,
+) -> Result<RunningServer, RemoteError> {
+    start_server_with_product(
+        config,
+        clock,
+        audit,
+        redactor,
+        owner_reauth_secret,
+        enrollment_token,
+        Some(product),
+    )
+}
+
+fn start_server_with_product(
+    config: RemoteConfig,
+    clock: Arc<dyn Clock>,
+    audit: Arc<AuditLog>,
+    redactor: Redactor,
+    owner_reauth_secret: String,
+    enrollment_token: String,
+    product: Option<Arc<dyn ProductDataSource>>,
+) -> Result<RunningServer, RemoteError> {
     let plan = validate_config(&config, clock.now_unix_seconds())?;
     let shared = Arc::new(Shared {
         config,
@@ -367,6 +419,7 @@ pub fn start_server(
         auth_failures: Mutex::new(HashMap::new()),
         shutdown: AtomicBool::new(false),
         next_id: Mutex::new(1),
+        product,
     });
     match &plan {
         StartupPlan::UnixSocket(path) => {
@@ -627,6 +680,7 @@ fn write_response(
         409 => "Conflict",
         413 => "Payload Too Large",
         429 => "Too Many Requests",
+        503 => "Service Unavailable",
         _ => "Error",
     };
     let mut head = format!(
@@ -1201,6 +1255,27 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome, _peer: &str
         );
         return HttpResponse::json(403, json!({"error": "project not allowed"}));
     }
+    if shared.product.is_some()
+        && request.method == "GET"
+        && segments[4] == "tasks"
+        && (segments.len() == 5 || segments.len() == 6)
+    {
+        if !request.query.is_empty() {
+            shared.audit(
+                Some(project_id),
+                &auth.session.device_id,
+                AuditAction::BlockedAction,
+                path,
+                "denied",
+                json!({"reason": "invalid_query"}),
+            );
+            return HttpResponse::json(400, json!({"error": PRODUCT_ERROR_INVALID_QUERY}));
+        }
+        if segments.len() == 5 {
+            return handle_product_list_tasks(shared, auth, project_id, path);
+        }
+        return handle_product_get_task(shared, auth, project_id, segments[5], path);
+    }
     if segments[4] == "tasks" && segments.len() >= 6 {
         let task_id = segments[5];
         if task_id == "task-b" && project_id == "project-a" {
@@ -1285,6 +1360,379 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome, _peer: &str
     HttpResponse::json(404, json!({"error": "not found"}))
 }
 
+fn product_error_response(
+    shared: &Shared,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+    error: &ProductDataError,
+) -> HttpResponse {
+    shared.audit(
+        Some(project_id),
+        &auth.session.device_id,
+        AuditAction::BlockedAction,
+        path,
+        "denied",
+        json!({"reason": error.label()}),
+    );
+    match error {
+        ProductDataError::NotFound => {
+            HttpResponse::json(404, json!({"error": PRODUCT_ERROR_NOT_FOUND}))
+        }
+        ProductDataError::InvalidCursor => {
+            HttpResponse::json(400, json!({"error": PRODUCT_ERROR_INVALID_CURSOR}))
+        }
+        ProductDataError::CursorBindingMismatch => {
+            HttpResponse::json(403, json!({"error": PRODUCT_ERROR_CURSOR_BINDING_MISMATCH}))
+        }
+        ProductDataError::ResyncRequired { min_seq } => HttpResponse::json(
+            409,
+            json!({"error": PRODUCT_ERROR_RESYNC_REQUIRED, "min_seq": min_seq}),
+        ),
+        ProductDataError::Unavailable => {
+            HttpResponse::json(503, json!({"error": PRODUCT_ERROR_SOURCE_UNAVAILABLE}))
+        }
+    }
+}
+
+fn handle_product_list_tasks(
+    shared: &Shared,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+) -> HttpResponse {
+    let Some(product) = shared.product.as_ref() else {
+        return HttpResponse::json(404, json!({"error": PRODUCT_ERROR_NOT_FOUND}));
+    };
+    let tasks = match product.list_tasks(project_id) {
+        Ok(tasks) => tasks,
+        Err(error) => return product_error_response(shared, auth, project_id, path, &error),
+    };
+    let truncated = tasks.len() > PRODUCT_TASK_LIST_LIMIT;
+    let bounded: Vec<Value> = tasks
+        .iter()
+        .take(PRODUCT_TASK_LIST_LIMIT)
+        .map(ProductTask::to_json)
+        .collect();
+    HttpResponse::json(
+        200,
+        json!({
+            "contract_version": PRODUCT_API_CONTRACT_VERSION,
+            "project_id": project_id,
+            "tasks": bounded,
+            "truncated": truncated,
+        }),
+    )
+}
+
+fn handle_product_get_task(
+    shared: &Shared,
+    auth: &AuthOutcome,
+    project_id: &str,
+    task_id: &str,
+    path: &str,
+) -> HttpResponse {
+    let Some(product) = shared.product.as_ref() else {
+        return HttpResponse::json(404, json!({"error": PRODUCT_ERROR_NOT_FOUND}));
+    };
+    match product.get_task(project_id, task_id) {
+        Ok(task) => HttpResponse::json(
+            200,
+            json!({
+                "contract_version": PRODUCT_API_CONTRACT_VERSION,
+                "task": task.to_json(),
+            }),
+        ),
+        Err(error) => product_error_response(shared, auth, project_id, path, &error),
+    }
+}
+
+fn product_cursor_from_query(query: &str) -> Result<Option<String>, ()> {
+    if query.is_empty() {
+        return Ok(None);
+    }
+    let mut cursor: Option<String> = None;
+    for pair in query.split('&') {
+        let (key, value) = match pair.split_once('=') {
+            Some((key, value)) => (key, value),
+            None => (pair, ""),
+        };
+        if key != "cursor" || value.is_empty() || cursor.is_some() {
+            return Err(());
+        }
+        if !value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-' || byte == b'_'
+        }) {
+            return Err(());
+        }
+        cursor = Some(value.to_string());
+    }
+    Ok(cursor)
+}
+
+fn product_event_frame(redactor: &Redactor, event: &ProductEvent) -> Result<String, ()> {
+    let envelope = event.envelope_json();
+    if !has_exact_keys(&envelope, &PRODUCT_EVENT_KEYS) {
+        return Err(());
+    }
+    let redacted = redactor.redact_json(&envelope).map_err(|_| ())?;
+    if !has_exact_keys(&redacted, &PRODUCT_EVENT_KEYS) {
+        return Err(());
+    }
+    for key in [
+        "seq",
+        "project_id",
+        "task_id",
+        "type",
+        "state_version",
+        "created_at",
+        "schema_version",
+    ] {
+        if redacted.get(key) != envelope.get(key) {
+            return Err(());
+        }
+    }
+    let frame = json!({
+        "contract_version": PRODUCT_API_CONTRACT_VERSION,
+        "cursor": event.cursor,
+        "event": redacted,
+    });
+    if !has_exact_keys(&frame, &PRODUCT_FRAME_KEYS) {
+        return Err(());
+    }
+    let frame_redacted = redactor.redact_json(&frame).map_err(|_| ())?;
+    if frame_redacted != frame {
+        return Err(());
+    }
+    let data = serde_json::to_string(&frame_redacted).map_err(|_| ())?;
+    Ok(format!(
+        "id: {}\nevent: task_event\ndata: {data}\n\n",
+        event.seq
+    ))
+}
+
+fn product_resync_frame(redactor: &Redactor, min_seq: i64) -> Result<String, ()> {
+    const RESYNC_KEYS: [&str; 3] = ["contract_version", "error", "min_seq"];
+    let frame = json!({
+        "contract_version": PRODUCT_API_CONTRACT_VERSION,
+        "error": PRODUCT_ERROR_RESYNC_REQUIRED,
+        "min_seq": min_seq,
+    });
+    if !has_exact_keys(&frame, &RESYNC_KEYS) {
+        return Err(());
+    }
+    let redacted = redactor.redact_json(&frame).map_err(|_| ())?;
+    if redacted != frame {
+        return Err(());
+    }
+    let body = serde_json::to_string(&redacted).map_err(|_| ())?;
+    Ok(format!("event: resync\ndata: {body}\n\n"))
+}
+
+fn handle_product_stream(
+    shared: &Arc<Shared>,
+    stream: &mut Connection,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    product: Arc<dyn ProductDataSource>,
+    project_id: &str,
+    task_id: &str,
+) {
+    let cursor = match product_cursor_from_query(&request.query) {
+        Ok(cursor) => cursor,
+        Err(()) => {
+            shared.audit(
+                Some(project_id),
+                &auth.session.device_id,
+                AuditAction::BlockedAction,
+                request.path.as_str(),
+                "denied",
+                json!({"reason": "invalid_query"}),
+            );
+            let response = HttpResponse::json(400, json!({"error": PRODUCT_ERROR_INVALID_QUERY}));
+            let _ = write_response(stream, &response, auth.secure_transport);
+            return;
+        }
+    };
+    let mut current_cursor = cursor;
+    let mut pending = match product.replay_events(project_id, task_id, current_cursor.as_deref()) {
+        Ok(ProductReplay::Events {
+            events,
+            next_cursor,
+        }) => {
+            if next_cursor.is_some() {
+                current_cursor = next_cursor;
+            }
+            events
+        }
+        Ok(ProductReplay::ResyncRequired { min_seq }) => {
+            let error = ProductDataError::ResyncRequired { min_seq };
+            let response =
+                product_error_response(shared, auth, project_id, request.path.as_str(), &error);
+            let _ = write_response(stream, &response, auth.secure_transport);
+            return;
+        }
+        Err(error) => {
+            let response =
+                product_error_response(shared, auth, project_id, request.path.as_str(), &error);
+            let _ = write_response(stream, &response, auth.secure_transport);
+            return;
+        }
+    };
+    let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+    if stream.write_all(headers.as_bytes()).is_err() || stream.flush().is_err() {
+        shared.audit(
+            Some(project_id),
+            &auth.session.device_id,
+            AuditAction::BlockedAction,
+            request.path.as_str(),
+            "stream_closed",
+            json!({"reason": "write_failed"}),
+        );
+        return;
+    }
+    let mut last_sent: Option<i64> = None;
+    loop {
+        for event in pending.drain(..) {
+            if last_sent.is_some_and(|last| event.seq <= last) {
+                shared.audit(
+                    Some(project_id),
+                    &auth.session.device_id,
+                    AuditAction::BlockedAction,
+                    request.path.as_str(),
+                    "stream_closed",
+                    json!({"reason": "non_monotonic_stream"}),
+                );
+                return;
+            }
+            match product_event_frame(&shared.redactor, &event) {
+                Ok(frame) => {
+                    if stream.write_all(frame.as_bytes()).is_err() || stream.flush().is_err() {
+                        shared.audit(
+                            Some(project_id),
+                            &auth.session.device_id,
+                            AuditAction::BlockedAction,
+                            request.path.as_str(),
+                            "stream_closed",
+                            json!({"reason": "write_failed"}),
+                        );
+                        return;
+                    }
+                    last_sent = Some(event.seq);
+                }
+                Err(()) => {
+                    shared.audit(
+                        Some(project_id),
+                        &auth.session.device_id,
+                        AuditAction::BlockedAction,
+                        request.path.as_str(),
+                        "stream_closed",
+                        json!({"reason": "redaction_failed"}),
+                    );
+                    return;
+                }
+            }
+        }
+        let now = shared.clock.now_unix_seconds();
+        let still_active = shared
+            .sessions
+            .lock()
+            .expect("sessions lock")
+            .get(&auth.session.id)
+            .is_some_and(|session| session.is_active(now));
+        if !still_active || shared.shutdown.load(Ordering::SeqCst) {
+            let reason = if still_active {
+                "shutdown"
+            } else {
+                "session_inactive"
+            };
+            shared.audit(
+                Some(project_id),
+                &auth.session.device_id,
+                AuditAction::SessionRevoked,
+                request.path.as_str(),
+                "stream_closed",
+                json!({"reason": reason}),
+            );
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        match product.replay_events(project_id, task_id, current_cursor.as_deref()) {
+            Ok(ProductReplay::Events {
+                events,
+                next_cursor,
+            }) => {
+                if let Some(next) = next_cursor {
+                    current_cursor = Some(next);
+                }
+                if events.is_empty() {
+                    continue;
+                }
+                if last_sent.is_some_and(|last| events[0].seq <= last) {
+                    shared.audit(
+                        Some(project_id),
+                        &auth.session.device_id,
+                        AuditAction::BlockedAction,
+                        request.path.as_str(),
+                        "stream_closed",
+                        json!({"reason": "duplicate_stream_event"}),
+                    );
+                    return;
+                }
+                pending = events;
+            }
+            Ok(ProductReplay::ResyncRequired { min_seq }) => {
+                match product_resync_frame(&shared.redactor, min_seq) {
+                    Ok(line) => {
+                        if stream.write_all(line.as_bytes()).is_err() || stream.flush().is_err() {
+                            shared.audit(
+                                Some(project_id),
+                                &auth.session.device_id,
+                                AuditAction::BlockedAction,
+                                request.path.as_str(),
+                                "stream_closed",
+                                json!({"reason": "write_failed"}),
+                            );
+                            return;
+                        }
+                    }
+                    Err(()) => {
+                        shared.audit(
+                            Some(project_id),
+                            &auth.session.device_id,
+                            AuditAction::BlockedAction,
+                            request.path.as_str(),
+                            "stream_closed",
+                            json!({"reason": "redaction_failed"}),
+                        );
+                        return;
+                    }
+                }
+                shared.audit(
+                    Some(project_id),
+                    &auth.session.device_id,
+                    AuditAction::BlockedAction,
+                    request.path.as_str(),
+                    "stream_closed",
+                    json!({"reason": "resync_required"}),
+                );
+                return;
+            }
+            Err(error) => {
+                shared.audit(
+                    Some(project_id),
+                    &auth.session.device_id,
+                    AuditAction::BlockedAction,
+                    request.path.as_str(),
+                    "stream_closed",
+                    json!({"reason": error.label()}),
+                );
+                return;
+            }
+        }
+    }
+}
+
 fn handle_control(
     shared: &Shared,
     request: &HttpRequest,
@@ -1362,7 +1810,7 @@ fn handle_stream(
     _peer: &str,
 ) {
     let segments: Vec<&str> = request.path.split('/').filter(|s| !s.is_empty()).collect();
-    if segments.len() < 7
+    if segments.len() != 7
         || segments[0] != "api"
         || segments[1] != "v1"
         || segments[2] != "projects"
@@ -1388,7 +1836,20 @@ fn handle_stream(
             "denied",
             json!({"reason": "project_not_allowed"}),
         );
-        let _ = write_response(stream, &HttpResponse::status(403), auth.secure_transport);
+        let response = HttpResponse::json(403, json!({"error": "project not allowed"}));
+        let _ = write_response(stream, &response, auth.secure_transport);
+        return;
+    }
+    if let Some(product) = shared.product.as_ref() {
+        handle_product_stream(
+            shared,
+            stream,
+            request,
+            auth,
+            Arc::clone(product),
+            project_id,
+            task_id,
+        );
         return;
     }
     // Subscribe: session validity is checked before and during the stream.
@@ -2407,5 +2868,1003 @@ mod tests {
         );
         assert!(!response.contains("status"));
         server.shutdown();
+    }
+
+    mod product_api_tests {
+        use super::*;
+        use crate::product_api::{
+            PRODUCT_API_CONTRACT_VERSION, PRODUCT_EVENT_KEYS, PRODUCT_FRAME_KEYS,
+            PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT, ProductTask, StorageProductData,
+        };
+        use crate::remote::{product_event_frame, product_resync_frame};
+        use std::sync::Mutex;
+        use synapbench_core::cursor::encode_cursor;
+        use synapbench_core::event::{EventType, NewEvent};
+        use synapbench_core::ids::DeterministicRandom;
+        use synapbench_core::task::TaskStatus;
+        use synapbench_storage::{Database, Transition};
+
+        fn open_writer(clock: &FixedClock, db_path: &Path, seed: u64) -> Database {
+            let mut random = DeterministicRandom::new(seed);
+            Database::open_migrated(db_path, clock, &mut random).unwrap()
+        }
+
+        fn start_product_server(
+            clock: Arc<FixedClock>,
+            product: Arc<dyn ProductDataSource>,
+            redactor_secrets: &[&str],
+        ) -> (RunningServer, TempDir, TempDir) {
+            let cert_dir = tempfile::tempdir().unwrap();
+            let audit_dir = tempfile::tempdir().unwrap();
+            let clock_dyn: Arc<dyn Clock> = {
+                struct SharedClock(Arc<FixedClock>);
+                impl Clock for SharedClock {
+                    fn now_unix_seconds(&self) -> i64 {
+                        self.0.now_unix_seconds()
+                    }
+                }
+                Arc::new(SharedClock(clock))
+            };
+            let audit = Arc::new(
+                AuditLog::open(&audit_dir.path().join("audit.db"), clock_dyn.clone()).unwrap(),
+            );
+            let tls = gen_cert(cert_dir.path(), false);
+            let config = RemoteConfig {
+                mode: Some(BindMode::Lan),
+                bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+                tls: Some(tls),
+                trusted_proxies: vec![],
+                allowed_hosts: vec!["localhost".into()],
+                allowed_origins: vec!["https://localhost".into()],
+                socket_path: None,
+                allow_wildcard_with_tls: false,
+            };
+            let secrets: Vec<String> = redactor_secrets.iter().map(|s| (*s).to_string()).collect();
+            let server = start_server_with_product_data(
+                config,
+                clock_dyn,
+                audit,
+                Redactor::new(secrets).unwrap(),
+                OWNER_REAUTH.into(),
+                ENROLL_TOKEN.into(),
+                product,
+            )
+            .unwrap();
+            (server, cert_dir, audit_dir)
+        }
+
+        fn start_product_tls(
+            clock: Arc<FixedClock>,
+            db_path: &Path,
+            redactor_secrets: &[&str],
+        ) -> (RunningServer, TempDir, TempDir) {
+            let db = {
+                let mut random = DeterministicRandom::new(17);
+                Database::open_migrated(db_path, clock.as_ref(), &mut random).unwrap()
+            };
+            start_product_server(
+                clock,
+                Arc::new(StorageProductData::new(db)),
+                redactor_secrets,
+            )
+        }
+
+        fn seed_task(
+            writer: &mut Database,
+            clock: &FixedClock,
+            project: &str,
+            task: &str,
+            status_payload: Value,
+        ) -> Vec<i64> {
+            let redactor = Redactor::empty();
+            let created = writer.create_task(project, task, clock, &redactor).unwrap();
+            let row = writer.get_task(project, task).unwrap();
+            let events = writer
+                .transition_task(
+                    &Transition {
+                        project_id: project,
+                        task_id: task,
+                        expected_version: row.version,
+                        new_status: TaskStatus::Queued,
+                        wait_reason: None,
+                        step: None,
+                        events: vec![NewEvent::new(EventType::TaskStatusChanged, status_payload)],
+                    },
+                    clock,
+                    &redactor,
+                )
+                .unwrap();
+            let mut seqs = vec![created.seq];
+            seqs.extend(events.iter().map(|event| event.seq));
+            seqs
+        }
+
+        fn append_event(
+            writer: &mut Database,
+            clock: &FixedClock,
+            project: &str,
+            task: &str,
+            status: TaskStatus,
+            payload: Value,
+        ) -> i64 {
+            let redactor = Redactor::empty();
+            let row = writer.get_task(project, task).unwrap();
+            let events = writer
+                .transition_task(
+                    &Transition {
+                        project_id: project,
+                        task_id: task,
+                        expected_version: row.version,
+                        new_status: status,
+                        wait_reason: None,
+                        step: None,
+                        events: vec![NewEvent::new(EventType::TaskStatusChanged, payload)],
+                    },
+                    clock,
+                    &redactor,
+                )
+                .unwrap();
+            events.last().unwrap().seq
+        }
+
+        fn subscriber(owner: &TlsClient, server: &RunningServer, cert_dir: &Path) -> TlsClient {
+            let mut client = connect_tls(server, cert_dir, "localhost");
+            client.cookie = owner.cookie.clone();
+            client.csrf = owner.csrf.clone();
+            client.session_id = owner.session_id.clone();
+            client
+        }
+
+        fn open_stream(
+            client: &TlsClient,
+            target: &str,
+        ) -> (Arc<Mutex<String>>, std::thread::JoinHandle<()>) {
+            let mut stream = client.open_stream();
+            stream
+                .write_all(
+                    format!(
+                        "GET {target} HTTP/1.1\r\nHost: localhost\r\nOrigin: https://localhost\r\nCookie: synapbench_session={}\r\nX-CSRF-Token: {}\r\n\r\n",
+                        client.cookie, client.csrf
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+            let _ = stream.flush();
+            let collected = Arc::new(Mutex::new(String::new()));
+            let sink = Arc::clone(&collected);
+            let handle = std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                loop {
+                    match stream.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => sink
+                            .lock()
+                            .unwrap()
+                            .push_str(&String::from_utf8_lossy(&buf[..n])),
+                        Err(_) => break,
+                    }
+                }
+            });
+            (collected, handle)
+        }
+
+        fn wait_until<F: Fn() -> bool>(check: F, timeout_ms: u64) {
+            let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
+            while std::time::Instant::now() < deadline {
+                if check() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(check(), "condition not reached within {timeout_ms} ms");
+        }
+
+        fn join_with_timeout(handle: std::thread::JoinHandle<()>, timeout_ms: u64) {
+            let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
+            while !handle.is_finished() {
+                if std::time::Instant::now() > deadline {
+                    panic!("stream thread did not finish within {timeout_ms} ms");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            handle.join().unwrap();
+        }
+
+        fn frames(collected: &Arc<Mutex<String>>) -> Vec<Value> {
+            let text = collected.lock().unwrap().clone();
+            text.lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .filter_map(|body| serde_json::from_str::<Value>(body).ok())
+                .collect()
+        }
+
+        fn data_lines(collected: &Arc<Mutex<String>>) -> Vec<String> {
+            collected
+                .lock()
+                .unwrap()
+                .lines()
+                .filter_map(|line| line.strip_prefix("data: ").map(str::to_string))
+                .collect()
+        }
+
+        fn assert_keys(value: &Value, expected: &[&str]) {
+            let object = value.as_object().expect("object");
+            assert_eq!(object.len(), expected.len(), "unexpected keys in {value}");
+            for key in expected {
+                assert!(object.contains_key(*key), "missing key {key} in {value}");
+            }
+        }
+
+        #[test]
+        fn product_api_task_routes_list_detail_scope_and_queries() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 5);
+            for index in 0..=PRODUCT_TASK_LIST_LIMIT {
+                let task_id = format!("task-{index:03}");
+                writer
+                    .create_task("project-a", &task_id, clock.as_ref(), &Redactor::empty())
+                    .unwrap();
+            }
+            writer
+                .create_task("project-b", "task-b1", clock.as_ref(), &Redactor::empty())
+                .unwrap();
+            let (server, cert_dir, _audit) = start_product_tls(clock.clone(), &db_path, &[CANARY]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/tasks", &[], b"");
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            let list: Value = serde_json::from_slice(&body).unwrap();
+            assert_keys(
+                &list,
+                &["contract_version", "project_id", "tasks", "truncated"],
+            );
+            assert_eq!(list["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_eq!(list["project_id"], "project-a");
+            assert_eq!(list["truncated"], true);
+            let tasks = list["tasks"].as_array().unwrap();
+            assert_eq!(tasks.len(), PRODUCT_TASK_LIST_LIMIT);
+            assert_eq!(tasks[0]["task_id"], "task-000");
+            assert_eq!(
+                tasks[PRODUCT_TASK_LIST_LIMIT - 1]["task_id"],
+                format!("task-{:03}", PRODUCT_TASK_LIST_LIMIT - 1)
+            );
+            for task in tasks {
+                assert_keys(task, &PRODUCT_TASK_KEYS);
+            }
+            let ids: Vec<&str> = tasks
+                .iter()
+                .map(|task| task["task_id"].as_str().unwrap())
+                .collect();
+            let mut sorted = ids.clone();
+            sorted.sort_unstable();
+            assert_eq!(ids, sorted, "listing must be deterministically sorted");
+
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/projects/project-b/tasks", &[], b"");
+            assert_eq!(status, 200);
+            let other: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(other["truncated"], false);
+            assert_eq!(other["tasks"].as_array().unwrap().len(), 1);
+            assert_eq!(other["tasks"][0]["task_id"], "task-b1");
+
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/tasks/task-000", &[], b"");
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            let detail: Value = serde_json::from_slice(&body).unwrap();
+            assert_keys(&detail, &["contract_version", "task"]);
+            assert_eq!(detail["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_keys(&detail["task"], &PRODUCT_TASK_KEYS);
+            assert_eq!(detail["task"]["task_id"], "task-000");
+            assert_eq!(detail["task"]["status"], "queued");
+            assert_eq!(detail["task"]["version"], 1);
+
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/tasks/unknown", &[], b"");
+            assert_eq!(status, 404);
+            let missing: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(missing, json!({"error": "not_found"}));
+
+            // A task in another project is reported as not found (no oracle).
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/projects/project-b/tasks/task-000", &[], b"");
+            assert_eq!(status, 404);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "not_found"})
+            );
+
+            // Foreign project is denied before routing.
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/projects/project-c/tasks", &[], b"");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap()["error"],
+                "project not allowed"
+            );
+
+            // Unknown/forged query parameters are rejected.
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/tasks?foo=1", &[], b"");
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "invalid_query"})
+            );
+            let (status, _, body) = owner.send_raw(
+                "GET",
+                "/api/v1/projects/project-a/tasks/task-000?cursor=x",
+                &[],
+                b"",
+            );
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "invalid_query"})
+            );
+
+            // Anonymous access is denied.
+            let mut anonymous = connect_tls(&server, cert_dir.path(), "localhost");
+            let (status, _, _) =
+                anonymous.send_raw("GET", "/api/v1/projects/project-a/tasks", &[], b"");
+            assert_eq!(status, 401);
+            server.shutdown();
+        }
+
+        #[test]
+        fn product_api_stream_replays_reconnects_follows_live_and_redacts() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 9);
+            let initial = seed_task(
+                &mut writer,
+                &clock,
+                "project-a",
+                "task-1",
+                json!({"tool_output": format!("token {CANARY}")}),
+            );
+            assert_eq!(initial.len(), 2);
+            seed_task(
+                &mut writer,
+                &clock,
+                "project-b",
+                "task-2",
+                json!({"note": "other project"}),
+            );
+            let (server, cert_dir, audit_dir) =
+                start_product_tls(clock.clone(), &db_path, &[CANARY]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+
+            // First client replays from the start and receives both events, redacted.
+            let client_a = subscriber(&owner, &server, cert_dir.path());
+            let (collected_a, handle_a) =
+                open_stream(&client_a, "/api/v1/projects/project-a/tasks/task-1/events");
+            wait_until(|| frames(&collected_a).len() >= 2, 9000);
+            let first_frames = frames(&collected_a);
+            for frame in &first_frames {
+                assert_keys(frame, &PRODUCT_FRAME_KEYS);
+                assert_eq!(frame["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+                assert_keys(&frame["event"], &PRODUCT_EVENT_KEYS);
+                assert!(frame["event"].get("thinking").is_none());
+                assert!(frame["event"].get("reasoning").is_none());
+            }
+            let initial_seqs: Vec<i64> = first_frames
+                .iter()
+                .map(|frame| frame["event"]["seq"].as_i64().unwrap())
+                .collect();
+            assert_eq!(initial_seqs, initial);
+            let text_a = collected_a.lock().unwrap().clone();
+            assert!(!text_a.contains(CANARY), "canary must be redacted");
+            assert!(text_a.contains("[REDACTED]"));
+            assert!(!text_a.contains("other project"));
+            for seq in &initial_seqs {
+                assert!(
+                    text_a.contains(&format!("id: {seq}\n")),
+                    "id line for {seq}"
+                );
+            }
+            let last_frame = first_frames.last().unwrap();
+            let cursor_after_second = last_frame["cursor"].as_str().unwrap().to_string();
+
+            // Second client sees the same ordered replay.
+            let client_b = subscriber(&owner, &server, cert_dir.path());
+            let (collected_b, handle_b) =
+                open_stream(&client_b, "/api/v1/projects/project-a/tasks/task-1/events");
+            wait_until(|| frames(&collected_b).len() >= 2, 9000);
+            let seqs_b: Vec<i64> = frames(&collected_b)
+                .iter()
+                .map(|frame| frame["event"]["seq"].as_i64().unwrap())
+                .collect();
+            assert_eq!(seqs_b, initial_seqs);
+
+            // Reconnecting with the saved cursor replays only later events.
+            let client_c = subscriber(&owner, &server, cert_dir.path());
+            let (collected_c, handle_c) = open_stream(
+                &client_c,
+                &format!(
+                    "/api/v1/projects/project-a/tasks/task-1/events?cursor={cursor_after_second}"
+                ),
+            );
+            wait_until(
+                || collected_c.lock().unwrap().contains("HTTP/1.1 200 OK"),
+                9000,
+            );
+            assert!(
+                data_lines(&collected_c).is_empty(),
+                "reconnect with the last cursor must not repeat events"
+            );
+
+            // A new stored event reaches every open stream exactly once.
+            let appended = append_event(
+                &mut writer,
+                &clock,
+                "project-a",
+                "task-1",
+                TaskStatus::Running,
+                json!({"note": "third"}),
+            );
+            wait_until(|| frames(&collected_a).len() >= 3, 9000);
+            wait_until(|| frames(&collected_b).len() >= 3, 9000);
+            wait_until(|| !frames(&collected_c).is_empty(), 9000);
+            let seqs_a: Vec<i64> = frames(&collected_a)
+                .iter()
+                .map(|frame| frame["event"]["seq"].as_i64().unwrap())
+                .collect();
+            let seqs_b: Vec<i64> = frames(&collected_b)
+                .iter()
+                .map(|frame| frame["event"]["seq"].as_i64().unwrap())
+                .collect();
+            let seqs_c: Vec<i64> = frames(&collected_c)
+                .iter()
+                .map(|frame| frame["event"]["seq"].as_i64().unwrap())
+                .collect();
+            let mut expected = initial_seqs.clone();
+            expected.push(appended);
+            assert_eq!(seqs_a, expected);
+            assert_eq!(seqs_b, expected);
+            assert_eq!(seqs_c, vec![appended]);
+
+            // A foreign project stream is denied with the documented JSON body.
+            let (status, _, body) = owner.send_raw(
+                "GET",
+                "/api/v1/projects/project-c/tasks/task-1/events",
+                &[],
+                b"",
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap()["error"],
+                "project not allowed"
+            );
+
+            // Revoking the session closes every active stream.
+            let (status, _, _) = owner.send_raw(
+                "POST",
+                "/api/v1/auth/reauth",
+                &[],
+                json!({"password": OWNER_REAUTH}).to_string().as_bytes(),
+            );
+            assert_eq!(status, 200);
+            let (status, _, _) = owner.send_raw(
+                "POST",
+                "/api/v1/auth/revoke-session",
+                &[],
+                json!({"session_id": owner.session_id})
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert_eq!(status, 200);
+            // A revoked session is denied on the product read routes as well.
+            let (status, _, _) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/tasks", &[], b"");
+            assert_eq!(status, 401);
+            join_with_timeout(handle_a, 5000);
+            join_with_timeout(handle_b, 5000);
+            join_with_timeout(handle_c, 5000);
+            let audit = AuditLog::open(
+                &audit_dir.path().join("audit.db"),
+                Arc::new(synapbench_core::clock::SystemClock),
+            )
+            .unwrap();
+            let export = String::from_utf8(audit.export_verified().unwrap()).unwrap();
+            assert!(!export.contains(CANARY));
+            server.shutdown();
+        }
+
+        #[test]
+        fn product_api_stream_rejects_bad_cursors_and_resyncs() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 13);
+            let initial = seed_task(
+                &mut writer,
+                &clock,
+                "project-a",
+                "task-1",
+                json!({"note": "first"}),
+            );
+            for payload in ["second", "third", "fourth"] {
+                append_event(
+                    &mut writer,
+                    &clock,
+                    "project-a",
+                    "task-1",
+                    TaskStatus::Running,
+                    json!({"note": payload}),
+                );
+            }
+            let secret = writer.cursor_secret().unwrap();
+            let cursor_at = |seq: i64| encode_cursor(&secret, "project-a", "task-1", seq).unwrap();
+            let (server, cert_dir, audit_dir) =
+                start_product_tls(clock.clone(), &db_path, &[CANARY]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let base = "/api/v1/projects/project-a/tasks/task-1/events";
+
+            let mut tampered = cursor_at(initial[1]);
+            let last = tampered.pop().unwrap();
+            tampered.push(if last == 'a' { 'b' } else { 'a' });
+            for (target, expected_status, expected_error) in [
+                (format!("{base}?cursor={tampered}"), 400, "invalid_cursor"),
+                (format!("{base}?cursor=not-a-cursor"), 400, "invalid_cursor"),
+                (format!("{base}?cursor=v9.00.00"), 400, "invalid_cursor"),
+                (
+                    format!(
+                        "{base}?cursor={}",
+                        encode_cursor(&secret, "project-a", "task-1", 99).unwrap()
+                    ),
+                    400,
+                    "invalid_cursor",
+                ),
+                (
+                    format!(
+                        "{base}?cursor={}",
+                        encode_cursor(&secret, "project-b", "task-1", 1).unwrap()
+                    ),
+                    403,
+                    "cursor_binding_mismatch",
+                ),
+                (
+                    format!(
+                        "{base}?cursor={}",
+                        encode_cursor(&secret, "project-a", "task-2", 1).unwrap()
+                    ),
+                    403,
+                    "cursor_binding_mismatch",
+                ),
+                (
+                    format!("{base}?cursor={}&other=1", cursor_at(1)),
+                    400,
+                    "invalid_query",
+                ),
+                (format!("{base}?cursor="), 400, "invalid_query"),
+                (
+                    format!("{base}?cursor={}&cursor={}", cursor_at(1), cursor_at(1)),
+                    400,
+                    "invalid_query",
+                ),
+            ] {
+                let (status, _, body) = owner.send_raw("GET", &target, &[], b"");
+                assert_eq!(status, expected_status, "target {target}");
+                let value: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(value["error"], expected_error, "target {target}");
+            }
+            let (status, _, body) = owner.send_raw(
+                "GET",
+                "/api/v1/projects/project-a/tasks/missing/events",
+                &[],
+                b"",
+            );
+            assert_eq!(status, 404);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "not_found"})
+            );
+
+            // Retention floor: a cursor behind the floor returns explicit resync.
+            let pruned_floor = initial[1] + 2;
+            writer
+                .prune_events_before("project-a", "task-1", pruned_floor)
+                .unwrap();
+            let (status, _, body) = owner.send_raw(
+                "GET",
+                &format!("{base}?cursor={}", cursor_at(initial[1])),
+                &[],
+                b"",
+            );
+            assert_eq!(status, 409);
+            let resync: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(resync["error"], "resync_required");
+            assert_eq!(resync["min_seq"], pruned_floor);
+            // Without a cursor replay starts at sequence 0 and also reports resync.
+            let (status, _, body) = owner.send_raw("GET", base, &[], b"");
+            assert_eq!(status, 409);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap()["error"],
+                "resync_required"
+            );
+
+            // A cursor at floor - 1 resumes cleanly and receives the retained tail.
+            let client = subscriber(&owner, &server, cert_dir.path());
+            let cursor_at_floor =
+                encode_cursor(&secret, "project-a", "task-1", pruned_floor - 1).unwrap();
+            let (collected, handle) =
+                open_stream(&client, &format!("{base}?cursor={cursor_at_floor}"));
+            wait_until(|| frames(&collected).len() >= 2, 9000);
+            let seqs: Vec<i64> = frames(&collected)
+                .iter()
+                .map(|frame| frame["event"]["seq"].as_i64().unwrap())
+                .collect();
+            assert_eq!(seqs, vec![pruned_floor, pruned_floor + 1]);
+            // Session expiry closes an open product stream on the next poll.
+            clock.set(NOW + 3601);
+            join_with_timeout(handle, 5000);
+            server.shutdown();
+            let audit = AuditLog::open(
+                &audit_dir.path().join("audit.db"),
+                Arc::new(synapbench_core::clock::SystemClock),
+            )
+            .unwrap();
+            let export = String::from_utf8(audit.export_verified().unwrap()).unwrap();
+            assert!(export.contains("session_inactive"));
+        }
+
+        struct ScriptedResyncSource {
+            calls: Mutex<usize>,
+            secret: Vec<u8>,
+        }
+
+        impl ProductDataSource for ScriptedResyncSource {
+            fn list_tasks(&self, _project_id: &str) -> Result<Vec<ProductTask>, ProductDataError> {
+                Ok(Vec::new())
+            }
+
+            fn get_task(
+                &self,
+                _project_id: &str,
+                _task_id: &str,
+            ) -> Result<ProductTask, ProductDataError> {
+                Err(ProductDataError::NotFound)
+            }
+
+            fn replay_events(
+                &self,
+                project_id: &str,
+                task_id: &str,
+                _cursor: Option<&str>,
+            ) -> Result<ProductReplay, ProductDataError> {
+                let mut calls = self.calls.lock().unwrap();
+                *calls += 1;
+                if *calls == 1 {
+                    let cursor = encode_cursor(&self.secret, project_id, task_id, 1).unwrap();
+                    Ok(ProductReplay::Events {
+                        events: vec![ProductEvent {
+                            seq: 1,
+                            project_id: project_id.to_string(),
+                            task_id: task_id.to_string(),
+                            event_type: "task_created".to_string(),
+                            payload: json!({"note": "first"}),
+                            state_version: 1,
+                            created_at: NOW,
+                            schema_version: 1,
+                            cursor: cursor.clone(),
+                        }],
+                        next_cursor: Some(cursor),
+                    })
+                } else {
+                    Ok(ProductReplay::ResyncRequired { min_seq: 5 })
+                }
+            }
+        }
+
+        #[test]
+        fn product_api_stream_emits_in_stream_resync_and_closes() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let source = Arc::new(ScriptedResyncSource {
+                calls: Mutex::new(0),
+                secret: b"scripted-resync-cursor-secret".to_vec(),
+            });
+            let (server, cert_dir, _audit) = start_product_server(clock, source, &[CANARY]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let client = subscriber(&owner, &server, cert_dir.path());
+            let (collected, handle) =
+                open_stream(&client, "/api/v1/projects/project-a/tasks/task-1/events");
+            join_with_timeout(handle, 5000);
+            let text = collected.lock().unwrap().clone();
+            let parsed = frames(&collected);
+            let event_frames: Vec<&Value> = parsed
+                .iter()
+                .filter(|frame| frame.get("event").is_some())
+                .collect();
+            assert_eq!(event_frames.len(), 1, "single replayed frame: {text:?}");
+            assert_eq!(event_frames[0]["event"]["seq"], 1);
+            assert!(
+                text.contains("event: resync"),
+                "in-stream resync frame: {text:?}"
+            );
+            assert!(text.contains("\"resync_required\""));
+            assert!(text.contains("\"min_seq\":5"));
+            server.shutdown();
+        }
+
+        #[test]
+        fn product_api_stream_fails_closed_when_identity_would_be_redacted() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 21);
+            seed_task(
+                &mut writer,
+                &clock,
+                "project-a",
+                "redactedtask",
+                json!({"note": "identity"}),
+            );
+            let (server, cert_dir, audit_dir) =
+                start_product_tls(clock.clone(), &db_path, &["redactedtask"]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let client = subscriber(&owner, &server, cert_dir.path());
+            let (collected, handle) = open_stream(
+                &client,
+                "/api/v1/projects/project-a/tasks/redactedtask/events",
+            );
+            join_with_timeout(handle, 5000);
+            let text = collected.lock().unwrap().clone();
+            assert!(text.contains("HTTP/1.1 200 OK"), "stream headers: {text}");
+            assert!(
+                !text.contains("data:"),
+                "redaction-changing identity must emit no event frame: {text}"
+            );
+            assert!(!text.contains("redactedtask"));
+            let audit = AuditLog::open(
+                &audit_dir.path().join("audit.db"),
+                Arc::new(synapbench_core::clock::SystemClock),
+            )
+            .unwrap();
+            let export = String::from_utf8(audit.export_verified().unwrap()).unwrap();
+            assert!(export.contains("redaction_failed"));
+            server.shutdown();
+        }
+
+        struct ScriptedSequenceSource {
+            calls: Mutex<usize>,
+            secret: Vec<u8>,
+            first: Vec<i64>,
+            next: Vec<i64>,
+        }
+
+        impl ProductDataSource for ScriptedSequenceSource {
+            fn list_tasks(&self, _project_id: &str) -> Result<Vec<ProductTask>, ProductDataError> {
+                Ok(Vec::new())
+            }
+
+            fn get_task(
+                &self,
+                _project_id: &str,
+                _task_id: &str,
+            ) -> Result<ProductTask, ProductDataError> {
+                Err(ProductDataError::NotFound)
+            }
+
+            fn replay_events(
+                &self,
+                project_id: &str,
+                task_id: &str,
+                _cursor: Option<&str>,
+            ) -> Result<ProductReplay, ProductDataError> {
+                let mut calls = self.calls.lock().unwrap();
+                *calls += 1;
+                let seqs = if *calls == 1 { &self.first } else { &self.next };
+                let events = seqs
+                    .iter()
+                    .map(|seq| ProductEvent {
+                        seq: *seq,
+                        project_id: project_id.to_string(),
+                        task_id: task_id.to_string(),
+                        event_type: "task_created".to_string(),
+                        payload: json!({"n": seq}),
+                        state_version: 1,
+                        created_at: NOW,
+                        schema_version: 1,
+                        cursor: encode_cursor(&self.secret, project_id, task_id, *seq).unwrap(),
+                    })
+                    .collect();
+                let next_cursor = seqs
+                    .last()
+                    .map(|seq| encode_cursor(&self.secret, project_id, task_id, *seq).unwrap());
+                Ok(ProductReplay::Events {
+                    events,
+                    next_cursor,
+                })
+            }
+        }
+
+        fn audit_export(audit_dir: &TempDir) -> String {
+            let audit = AuditLog::open(
+                &audit_dir.path().join("audit.db"),
+                Arc::new(synapbench_core::clock::SystemClock),
+            )
+            .unwrap();
+            String::from_utf8(audit.export_verified().unwrap()).unwrap()
+        }
+
+        #[test]
+        fn product_api_stream_fails_closed_on_non_monotonic_and_duplicate_events() {
+            for (first, next, reason) in [
+                (vec![1, 1], vec![1], "non_monotonic_stream"),
+                (vec![1], vec![1], "duplicate_stream_event"),
+            ] {
+                let clock = Arc::new(FixedClock::new(NOW));
+                let source = Arc::new(ScriptedSequenceSource {
+                    calls: Mutex::new(0),
+                    secret: b"scripted-sequence-cursor-secret".to_vec(),
+                    first,
+                    next,
+                });
+                let (server, cert_dir, audit_dir) = start_product_server(clock, source, &[CANARY]);
+                let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+                owner.enroll();
+                let client = subscriber(&owner, &server, cert_dir.path());
+                let (collected, handle) =
+                    open_stream(&client, "/api/v1/projects/project-a/tasks/task-1/events");
+                join_with_timeout(handle, 5000);
+                let text = collected.lock().unwrap().clone();
+                let event_frames = frames(&collected)
+                    .into_iter()
+                    .filter(|frame| frame.get("event").is_some())
+                    .count();
+                assert_eq!(event_frames, 1, "one frame before failing closed: {text:?}");
+                assert!(text.starts_with("HTTP/1.1 200 OK"));
+                assert!(
+                    audit_export(&audit_dir).contains(reason),
+                    "audit records {reason}"
+                );
+                server.shutdown();
+            }
+        }
+
+        #[test]
+        fn product_api_stream_reports_source_unavailable_without_cursor_secret() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 23);
+            seed_task(
+                &mut writer,
+                &clock,
+                "project-a",
+                "task-1",
+                json!({"note": "one"}),
+            );
+            // A connection opened without `open_migrated` has no cursor-signing
+            // secret: task reads still work, replay must fail closed with 503.
+            let raw = Database::open(&db_path).unwrap();
+            let (server, cert_dir, _audit) = start_product_server(
+                clock.clone(),
+                Arc::new(StorageProductData::new(raw)),
+                &[CANARY],
+            );
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/tasks", &[], b"");
+            assert_eq!(status, 200);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap()["tasks"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            let (status, _, body) = owner.send_raw(
+                "GET",
+                "/api/v1/projects/project-a/tasks/task-1/events",
+                &[],
+                b"",
+            );
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            server.shutdown();
+        }
+
+        #[test]
+        fn product_api_floor_minus_one_cursor_resumes_after_full_prune() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 27);
+            let initial = seed_task(
+                &mut writer,
+                &clock,
+                "project-a",
+                "task-1",
+                json!({"note": "x"}),
+            );
+            let floor = initial[1] + 1;
+            writer
+                .prune_events_before("project-a", "task-1", floor)
+                .unwrap();
+            let secret = writer.cursor_secret().unwrap();
+            let cursor = encode_cursor(&secret, "project-a", "task-1", floor - 1).unwrap();
+            let (server, cert_dir, _audit) = start_product_tls(clock, &db_path, &[CANARY]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let client = subscriber(&owner, &server, cert_dir.path());
+            let (collected, handle) = open_stream(
+                &client,
+                &format!("/api/v1/projects/project-a/tasks/task-1/events?cursor={cursor}"),
+            );
+            wait_until(
+                || collected.lock().unwrap().contains("HTTP/1.1 200 OK"),
+                9000,
+            );
+            std::thread::sleep(Duration::from_millis(120));
+            let text = collected.lock().unwrap().clone();
+            assert!(text.contains("HTTP/1.1 200 OK"), "clean resume: {text:?}");
+            assert!(!text.contains("data:"), "no phantom frames: {text:?}");
+            assert!(
+                !text.contains("resync_required"),
+                "no false resync: {text:?}"
+            );
+            server.shutdown();
+            join_with_timeout(handle, 5000);
+        }
+
+        #[test]
+        fn product_api_frame_helpers_fail_closed_on_redaction_and_key_sets() {
+            let event = ProductEvent {
+                seq: 1,
+                project_id: "project-a".to_string(),
+                task_id: "task-1".to_string(),
+                event_type: "task_created".to_string(),
+                payload: json!({"note": "ok"}),
+                state_version: 1,
+                created_at: NOW,
+                schema_version: 1,
+                cursor: "v1.616263.646566".to_string(),
+            };
+            let redactor = Redactor::new([CANARY]).unwrap();
+            let frame = product_event_frame(&redactor, &event).unwrap();
+            assert!(frame.starts_with("id: 1\nevent: task_event\ndata: "));
+            let data = frame
+                .lines()
+                .find_map(|line| line.strip_prefix("data: "))
+                .unwrap();
+            let parsed: Value = serde_json::from_str(data).unwrap();
+            assert_keys(&parsed, &PRODUCT_FRAME_KEYS);
+            assert_keys(&parsed["event"], &PRODUCT_EVENT_KEYS);
+            assert_eq!(parsed["cursor"], "v1.616263.646566");
+
+            // A secret inside the frame wrapper (cursor) fails closed.
+            let mut leaking = event.clone();
+            leaking.cursor = format!("v1.{CANARY}.cafe");
+            assert!(product_event_frame(&redactor, &leaking).is_err());
+
+            // A redactor that changes a key name breaks the exact key set.
+            let key_redactor = Redactor::new(["contract_version"]).unwrap();
+            assert!(product_event_frame(&key_redactor, &event).is_err());
+            assert!(product_resync_frame(&key_redactor, 4).is_err());
+
+            let resync = product_resync_frame(&redactor, 4).unwrap();
+            assert!(resync.starts_with("event: resync\ndata: "));
+            let resync_data = resync
+                .lines()
+                .find_map(|line| line.strip_prefix("data: "))
+                .unwrap();
+            let resync_json: Value = serde_json::from_str(resync_data).unwrap();
+            assert_keys(&resync_json, &["contract_version", "error", "min_seq"]);
+            assert_eq!(resync_json["min_seq"], 4);
+        }
     }
 }

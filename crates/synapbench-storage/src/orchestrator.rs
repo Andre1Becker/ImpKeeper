@@ -1796,6 +1796,28 @@ impl Database {
         Ok(tasks)
     }
 
+    /// Bounded task listing ordered by `task_id` ascending. Returns at most
+    /// `limit + 1` rows so a caller can compute a truncation flag without
+    /// loading a whole project into memory.
+    pub fn list_tasks_bounded(
+        &self,
+        project_id: &str,
+        limit: usize,
+    ) -> Result<Vec<Task>, StorageError> {
+        let probe = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
+        let mut stmt = self.conn.prepare(
+            "SELECT task_id FROM tasks WHERE project_id = ?1 ORDER BY task_id ASC LIMIT ?2",
+        )?;
+        let ids: Vec<String> = stmt
+            .query_map(params![project_id, probe], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut tasks = Vec::with_capacity(ids.len());
+        for task_id in ids {
+            tasks.push(load_task(&self.conn, project_id, &task_id)?);
+        }
+        Ok(tasks)
+    }
+
     /// True when the task has any journal entry whose outcome is still
     /// `uncertain`; such a task must never be claimed or auto-resumed.
     pub fn has_uncertain_journal(

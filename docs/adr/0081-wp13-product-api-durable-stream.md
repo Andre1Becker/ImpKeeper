@@ -1,0 +1,23 @@
+# ADR 0081 — WP13 product API contract and durable task/event stream binding
+
+- Status: recorded 2026-12-20; local fixture and gate evidence recorded in the [WP13 brief](../packages/WP13-live-ui-dashboards.md); remote CI and owner review pending
+- Decision scope: WP13 first slice (versioned product API contract and durable task/event stream binding); product API contract version 1 (`PRODUCT_API_CONTRACT_VERSION = 1`); durable `ProductDataSource` trait and `StorageProductData` adapter over `Database::list_tasks`, `Database::get_task` and `Database::replay`; `start_server_with_product_data` entry point; read-only task list/detail routes and the stored-event SSE stream with signed per-event cursors, explicit resync and fail-closed redaction; SQLite schema 31 unchanged, no migration, no new dependency, no UI change
+- Related: [product API contracts](../contracts/product-api-contracts.md), [security contracts](../contracts/security-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [WP13 brief](../packages/WP13-live-ui-dashboards.md), [Round 2](../round-2-decisions.md) Q17, [Round 9](../round-9-decisions.md) Q144/Q163, [Round 14](../round-14-decisions.md) Q219, [Round 15](../round-15-decisions.md) Q225
+
+## Context
+
+The WP12 Workbench shell renders recorded fixture data only, WP16 is blocked on the versioned product API/event-stream contract (Round 14 Q219, Round 15 Q225) and the MVP demonstration needs a second device to reconnect and replay events without duplicates. The WP02 remote boundary already carries per-device sessions, CSRF/Origin enforcement, allowed-project scoping, revocation, TLS/local-socket modes and audit, but its task events live in an in-memory fixture vector (`publish_event`) and it exposes no task read routes. The storage layer already provides signed replay cursors, retention-floor resync and a project-scoped task listing; no new persistence is needed.
+
+## Decision
+
+- Record `docs/contracts/product-api-contracts.md` version 1 for three read-only routes on the existing `/api/v1` boundary: bounded task listing (ascending `task_id`, cap 256, `truncated` flag), task detail, and the stored-event SSE stream with an optional signed `cursor` query parameter. Exact key sets, status codes and fixed error labels (`invalid_query`, `invalid_cursor`, `cursor_binding_mismatch`, `resync_required`, `not_found`, `source_unavailable`) are part of the contract.
+- Keep the HTTP/auth boundary independent from SQLite through `ProductDataSource` (task list, task detail, event replay outcomes) in `synapbench_security::product_api`; implement `StorageProductData` over the existing `Database` read APIs behind a mutex. A trusted host may write through a second connection to the same WAL database.
+- Add `start_server_with_product_data` while `start_server` keeps the existing in-memory fixture source and routes unchanged. Durable task routes activate only when a product data source is configured; foreign-project or missing tasks map to `not_found` rather than a cross-project oracle.
+- Stream each stored event once in ascending sequence order as `id: <seq>`, `event: task_event`, `data: {"contract_version","cursor","event"}` where `cursor` is the signed cursor anchored at that event. Reconnect with the last cursor resumes after it; an open stream follows newly stored events with bounded 20 ms polling; a retention-floor advance emits an `event: resync` frame with `min_seq` and closes; non-monotonic or duplicate delivery closes fail-closed.
+- Run the configured redactor over every outgoing envelope and frame; a redaction error or any change to envelope identity fields or the frame wrapper closes the stream without emitting the frame. Denied requests and stream closures are audited with metadata-only reason labels.
+- No migration, event-type change, dependency addition or TypeScript change: schema 31 and `API_SCHEMA_VERSION = 1` stay unchanged, and the durable routes reuse the existing `tasks`, `events` and `retention_floor` tables.
+
+## Consequences
+
+- WP13 has its versioned product API contract and a real durable read/stream path with loopback TLS and SQLite fixture evidence; WP12 live binding, write/control/approval/steering routes, context monitor, management views, analytics and generated TypeScript types remain carried forward for later slices.
+- Evidence is fixture-only: local loopback TLS, temporary SQLite databases, injected fixed clock and synthetic canary; no live provider, account, credential, paid call, deployed product server or network egress is added. Live provider evidence, the second-device MVP demonstration and Gate D remain open and evidence-gated.
