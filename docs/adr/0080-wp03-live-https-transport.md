@@ -1,6 +1,6 @@
 # ADR 0080 — Live HTTPS transport and explicit live-smoke command (WP03)
 
-- Status: recorded 2026-12-20; local fixture and gate evidence recorded in the [WP03 brief](../packages/WP03-provider-adapters.md); remote CI run and owner acceptance pending
+- Status: recorded 2026-12-20; local fixture and gate evidence recorded in the [WP03 brief](../packages/WP03-provider-adapters.md); passing remote CI run [50626134578](https://github.com/Andre1Becker/SynapBench/actions/runs/50626134578) on `870ac18`; owner accepted 2026-12-20 under the standing owner approval
 - Decision scope: WP03 live-smoke follow-up slice; live-smoke contract version 2 (`LIVE_SMOKE_CONTRACT_VERSION = 2`); `LiveHttpsTransport` over `rustls` (ring provider) with native roots, shared request-target validation and no redirects/proxy; explicit `synapbench live-smoke` command with fixed prompt, named credential environment variable, verified price snapshot, single-invocation consent gate and `--plan-only` dry check; owner live smoke runbook; pinned dependencies `rustls`, `rustls-native-certs` and dev-only `rcgen`; no schema or migration change; no live provider call in this slice or in default CI
 - Related: [live-smoke contracts](../contracts/live-smoke-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [provider contracts](../contracts/provider-contracts.md), [live smoke runbook](../runbooks/live-smoke.md), [WP03 brief](../packages/WP03-provider-adapters.md), [Round 20](../round-20-decisions.md) Q262–Q269, [ADR 0079](0079-wp03-live-smoke-policy.md)
 
