@@ -44,7 +44,10 @@
     "achievements support keyboard switching, zoom and status not colour alone",
     "achievements page passes automated accessibility in every palette and appearance",
     "achievements unlock toast and notices stay read-only and session-only",
-    "achievements stay profile-wide across layout presets, scenarios and palette choices"
+    "achievements stay profile-wide across layout presets, scenarios and palette choices",
+    "shared-element morphing runs between anchored views under catalogue B",
+    "shared-element morphing stays off under the calm catalogue and reduced motion",
+    "shared-element morphing skips unanchored views, resets to idle and passes accessibility"
   ],
   "quarantined": []
 }

@@ -55,7 +55,12 @@ function TaskRowButton({
       onClick={() => onSelectTask(row.id)}
     >
       <span className="sb-view-row-head">
-        <span className="sb-task-title">{row.title}</span>
+        <span
+          className="sb-task-title"
+          data-view-morph-anchor={row.id === selectedTaskId ? row.id : undefined}
+        >
+          {row.title}
+        </span>
         <StatusPill status={row.status} waitReason={row.waitReason} />
       </span>
       {meta ? <span className="sb-muted-note sb-view-row-meta">{meta}</span> : null}

@@ -84,7 +84,12 @@ export function ListTaskView({
                 onClick={() => onSelectTask(row.id)}
               >
                 <span className="sb-view-row-head">
-                  <span className="sb-task-title">{row.title}</span>
+                  <span
+                    className="sb-task-title"
+                    data-view-morph-anchor={row.id === selectedTaskId ? row.id : undefined}
+                  >
+                    {row.title}
+                  </span>
                   <StatusPill status={row.status} waitReason={row.waitReason} />
                 </span>
                 <EtaLine row={row} context={etaContext} />
@@ -137,7 +142,12 @@ export function BoardTaskView({
                         aria-current={row.id === selectedTaskId ? 'true' : undefined}
                         onClick={() => onSelectTask(row.id)}
                       >
-                        <span className="sb-task-title">{row.title}</span>
+                        <span
+                          className="sb-task-title"
+                          data-view-morph-anchor={row.id === selectedTaskId ? row.id : undefined}
+                        >
+                          {row.title}
+                        </span>
                         <StatusPill status={row.status} waitReason={row.waitReason} />
                         <EtaLine row={row} context={etaContext} />
                         {taskMetaText(row) ? (
@@ -187,7 +197,12 @@ export function TimelineTaskView({
               >
                 <span className="sb-timeline-span">{recordedSpanText(row)}</span>
                 <span className="sb-view-row-head">
-                  <span className="sb-task-title">{row.title}</span>
+                  <span
+                    className="sb-task-title"
+                    data-view-morph-anchor={row.id === selectedTaskId ? row.id : undefined}
+                  >
+                    {row.title}
+                  </span>
                   <StatusPill status={row.status} waitReason={row.waitReason} />
                 </span>
                 <span className="sb-timeline-latest">

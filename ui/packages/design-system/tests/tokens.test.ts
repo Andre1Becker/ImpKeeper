@@ -27,7 +27,12 @@ import {
   cssVariablesFor,
   resolveMotion,
   resolveTheme,
+  resolveViewMorph,
   themeStyle,
+  VIEW_MORPH_NO_SHARED_ELEMENT,
+  VIEW_MORPH_REASONS,
+  VIEW_MORPH_TRANSFORM_ORIGIN,
+  viewMorphKeyframes,
   type Appearance,
   type PaletteFamily,
   type SemanticTokens,
@@ -234,6 +239,84 @@ describe('design tokens', () => {
     const simulated = resolveMotion('expressive', false, true);
     expect(simulated.reducedMotion).toBe(true);
     expect(simulated.useSpring).toBe(false);
+  });
+
+  it('resolves the shared-element view morph only for catalogue B with reduced motion off and a selection', () => {
+    const expressive = resolveMotion('expressive', false);
+    const morph = resolveViewMorph(expressive, 'task-1');
+    expect(morph).toEqual({
+      kind: 'morph',
+      durationMs: MOTION_DURATIONS.spring,
+      easing: EASINGS.spring,
+    });
+    expect(resolveViewMorph(expressive, 'task-1')).toEqual(morph);
+    expect(resolveViewMorph(resolveMotion('calm', false), 'task-1')).toEqual({
+      kind: 'plain',
+      reason: 'calm-catalogue',
+    });
+    expect(resolveViewMorph(expressive, null)).toEqual({
+      kind: 'plain',
+      reason: 'no-selected-task',
+    });
+    expect(resolveViewMorph(expressive, '')).toEqual({
+      kind: 'plain',
+      reason: 'no-selected-task',
+    });
+    for (const catalogue of ['expressive', 'calm'] as const) {
+      for (const reduced of [
+        resolveMotion(catalogue, true),
+        resolveMotion(catalogue, false, true),
+      ]) {
+        expect(resolveViewMorph(reduced, 'task-1')).toEqual({
+          kind: 'plain',
+          reason: 'reduced-motion',
+        });
+      }
+    }
+    expect(VIEW_MORPH_NO_SHARED_ELEMENT).toBe('no-shared-element');
+    expect(VIEW_MORPH_REASONS).toEqual(['reduced-motion', 'calm-catalogue', 'no-selected-task']);
+    expect(VIEW_MORPH_TRANSFORM_ORIGIN).toBe('left top');
+  });
+
+  it('builds deterministic inverse-transform morph keyframes and fails closed on malformed rectangles', () => {
+    const from = { left: 100, top: 40, width: 200, height: 40 };
+    const to = { left: 120, top: 80, width: 100, height: 20 };
+    const frozenFrom = Object.freeze({ ...from });
+    const frozenTo = Object.freeze({ ...to });
+    const frames = viewMorphKeyframes(frozenFrom, frozenTo);
+    expect(frames).toEqual([
+      { transform: 'translate(-20px, -40px) scale(2, 2)', transformOrigin: 'left top' },
+      { transform: 'none', transformOrigin: 'left top' },
+    ]);
+    expect(viewMorphKeyframes(frozenFrom, frozenTo)).toEqual(frames);
+    expect(frozenFrom).toEqual(from);
+    expect(frozenTo).toEqual(to);
+    expect(
+      viewMorphKeyframes(
+        { left: -10, top: -20, width: 33.3333, height: 10 },
+        { left: 5, top: 10, width: 100, height: 20 },
+      ),
+    ).toEqual([
+      { transform: 'translate(-15px, -30px) scale(0.333, 0.5)', transformOrigin: 'left top' },
+      { transform: 'none', transformOrigin: 'left top' },
+    ]);
+    const bad = [
+      { left: 0, top: 0, width: 0, height: 10 },
+      { left: 0, top: 0, width: 10, height: 0 },
+      { left: 0, top: 0, width: -10, height: 10 },
+      { left: 0, top: 0, width: 10, height: -10 },
+      { left: Number.NaN, top: 0, width: 10, height: 10 },
+      { left: 0, top: Number.POSITIVE_INFINITY, width: 10, height: 10 },
+      { left: 0, top: 0, width: Number.NaN, height: 10 },
+      { left: 0, top: 0, width: 10, height: Number.NEGATIVE_INFINITY },
+    ];
+    for (const rect of bad) {
+      expect(viewMorphKeyframes(from, rect)).toBeNull();
+      expect(viewMorphKeyframes(rect, to)).toBeNull();
+    }
+    expect(viewMorphKeyframes(null as never, to)).toBeNull();
+    expect(viewMorphKeyframes(from, { left: 0, top: 0 } as never)).toBeNull();
+    expect(viewMorphKeyframes(from, 'rect' as never)).toBeNull();
   });
 });
 

@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -47,7 +48,15 @@ import {
   type LayoutParseResult,
   type ShellLayoutState,
 } from '../layout';
-import { resolveMotion } from '../motion';
+import {
+  resolveMotion,
+  resolveViewMorph,
+  VIEW_MORPH_NO_SHARED_ELEMENT,
+  viewMorphKeyframes,
+  type ViewMorphPlainReason,
+  type ViewMorphRect,
+  type ViewMorphStatus,
+} from '../motion';
 import {
   officeReplayPoints,
   officeReplayProjection,
@@ -177,6 +186,10 @@ export function Shell({ fixture, timeZone }: ShellProps) {
     scenario?.tasks.find((task) => task.id === selectedTaskId) ?? scenario?.tasks[0];
 
   const [taskView, setTaskView] = useState<TaskViewId>(DEFAULT_TASK_VIEW);
+  const [viewMorph, setViewMorph] = useState<{
+    status: ViewMorphStatus;
+    reason: ViewMorphPlainReason | null;
+  }>({ status: 'idle', reason: null });
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [replayState, setReplayState] = useState<ShellReplayState | null>(null);
   const [officeReplaySeq, setOfficeReplaySeq] = useState<number | null>(null);
@@ -201,6 +214,13 @@ export function Shell({ fixture, timeZone }: ShellProps) {
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const mainRef = useRef<HTMLDivElement | null>(null);
+  const pendingMorphRef = useRef<{
+    taskId: string;
+    from: ViewMorphRect;
+    durationMs: number;
+    easing: string;
+  } | null>(null);
+  const morphAnimationRef = useRef<{ cancel: () => void } | null>(null);
 
   const systemDark = useMediaQuery('(prefers-color-scheme: dark)');
   const systemReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
@@ -211,6 +231,128 @@ export function Shell({ fixture, timeZone }: ShellProps) {
   const theme = themeStyle(resolution);
   const motion = resolveMotion(layout.motion, systemReducedMotion, layout.simulateReducedMotion);
   const officeMotionPaused = motion.reducedMotion || officeMotionUserPaused;
+
+  const morphAnchorElement = (taskId: string): HTMLElement | null => {
+    if (typeof document === 'undefined') {
+      return null;
+    }
+    const anchors = document.querySelectorAll<HTMLElement>('[data-view-morph-anchor]');
+    for (let index = 0; index < anchors.length; index += 1) {
+      const anchor = anchors.item(index);
+      if (anchor !== null && anchor.getAttribute('data-view-morph-anchor') === taskId) {
+        return anchor;
+      }
+    }
+    return null;
+  };
+  const measureMorphAnchor = (taskId: string): ViewMorphRect | null => {
+    const anchor = morphAnchorElement(taskId);
+    if (anchor === null) {
+      return null;
+    }
+    const rect = anchor.getBoundingClientRect();
+    return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+  };
+  const resetViewMorph = useCallback(() => {
+    pendingMorphRef.current = null;
+    const current = morphAnimationRef.current;
+    morphAnimationRef.current = null;
+    if (current !== null) {
+      current.cancel();
+    }
+    if (typeof document !== 'undefined') {
+      const active = document.querySelectorAll<HTMLElement>('[data-morph-active]');
+      for (let index = 0; index < active.length; index += 1) {
+        active.item(index)?.removeAttribute('data-morph-active');
+      }
+    }
+    setViewMorph({ status: 'idle', reason: null });
+  }, []);
+  const switchTaskView = (next: TaskViewId) => {
+    if (next === taskView) {
+      return;
+    }
+    const taskId = selectedTask?.id ?? null;
+    const plan = resolveViewMorph(motion, taskId);
+    if (plan.kind === 'plain') {
+      pendingMorphRef.current = null;
+      setViewMorph({ status: 'plain', reason: plan.reason });
+      setTaskView(next);
+      return;
+    }
+    const from = taskId === null ? null : measureMorphAnchor(taskId);
+    if (taskId === null || from === null) {
+      pendingMorphRef.current = null;
+      setViewMorph({ status: 'plain', reason: VIEW_MORPH_NO_SHARED_ELEMENT });
+    } else {
+      pendingMorphRef.current = {
+        taskId,
+        from,
+        durationMs: plan.durationMs,
+        easing: plan.easing,
+      };
+    }
+    setTaskView(next);
+  };
+  useLayoutEffect(() => {
+    const pending = pendingMorphRef.current;
+    pendingMorphRef.current = null;
+    const previous = morphAnimationRef.current;
+    morphAnimationRef.current = null;
+    if (previous !== null) {
+      previous.cancel();
+    }
+    if (pending === null) {
+      return;
+    }
+    const anchor = morphAnchorElement(pending.taskId);
+    if (anchor === null) {
+      setViewMorph({ status: 'plain', reason: VIEW_MORPH_NO_SHARED_ELEMENT });
+      return;
+    }
+    const rect = anchor.getBoundingClientRect();
+    const keyframes = viewMorphKeyframes(pending.from, {
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+    });
+    if (keyframes === null || typeof anchor.animate !== 'function') {
+      setViewMorph({ status: 'plain', reason: VIEW_MORPH_NO_SHARED_ELEMENT });
+      return;
+    }
+    let animation: Animation;
+    try {
+      const frames: Keyframe[] = keyframes.map((frame) => ({
+        transform: frame.transform,
+        transformOrigin: frame.transformOrigin,
+      }));
+      animation = anchor.animate(frames, {
+        duration: pending.durationMs,
+        easing: pending.easing,
+        delay: 0,
+        fill: 'none',
+      });
+    } catch {
+      setViewMorph({ status: 'plain', reason: VIEW_MORPH_NO_SHARED_ELEMENT });
+      return;
+    }
+    morphAnimationRef.current = animation;
+    anchor.setAttribute('data-morph-active', 'true');
+    setViewMorph({ status: 'morph', reason: null });
+    const clearActive = () => {
+      anchor.removeAttribute('data-morph-active');
+      if (morphAnimationRef.current === animation) {
+        morphAnimationRef.current = null;
+      }
+    };
+    if (typeof animation.finished?.then === 'function') {
+      animation.finished.then(clearActive, clearActive);
+    } else {
+      clearActive();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [taskView]);
 
   const achievementParse = useMemo(() => {
     if (fixture.achievements === null || fixture.achievements === undefined) {
@@ -330,12 +472,13 @@ export function Shell({ fixture, timeZone }: ShellProps) {
         }
         setSearchFocusTick((tick) => tick + 1);
       } else if (action === 'resetLayout') {
+        resetViewMorph();
         updateLayout(defaultLayoutState());
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [closePalette, layout, openPalette, paletteOpen, updateLayout]);
+  }, [closePalette, layout, openPalette, paletteOpen, resetViewMorph, updateLayout]);
 
   useEffect(() => {
     setShortcutDrafts(layout.shortcuts);
@@ -525,6 +668,7 @@ export function Shell({ fixture, timeZone }: ShellProps) {
     if (!next) {
       return;
     }
+    resetViewMorph();
     setScenarioId(next.id);
     setSelectedTaskId(next.tasks[0]?.id ?? null);
     setReplayState(null);
@@ -622,7 +766,10 @@ export function Shell({ fixture, timeZone }: ShellProps) {
         group: 'Layout',
         label: 'Reset layout state',
         hint: layout.shortcuts.resetLayout,
-        run: () => updateLayout(defaultLayoutState()),
+        run: () => {
+          resetViewMorph();
+          updateLayout(defaultLayoutState());
+        },
       },
       {
         id: 'reset-scenario',
@@ -650,6 +797,8 @@ export function Shell({ fixture, timeZone }: ShellProps) {
     <div
       className="sb-app"
       data-testid="shell-root"
+      data-view-morph={viewMorph.status}
+      data-view-morph-reason={viewMorph.reason ?? undefined}
       {...{
         [THEME_ATTRIBUTES.family]: theme.family,
         [THEME_ATTRIBUTES.appearance]: theme.appearance,
@@ -984,7 +1133,7 @@ export function Shell({ fixture, timeZone }: ShellProps) {
                 )}
               </div>
               <div className="sb-view-bar">
-                <TaskViewSwitcher view={taskView} onChange={setTaskView} />
+                <TaskViewSwitcher view={taskView} onChange={switchTaskView} />
               </div>
               <div
                 className="sb-conv-scroll"

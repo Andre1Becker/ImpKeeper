@@ -577,6 +577,84 @@
           byTestId('view-conversation').getAttribute('aria-pressed') === 'true',
       );
 
+      // --- Shared-element morphing between views (Round 11 Q203) ---
+      var morphAnimations = [];
+      var originalAnimate = HTMLElement.prototype.animate;
+      HTMLElement.prototype.animate = function (frames, options) {
+        morphAnimations.push({ frames: frames, options: options });
+        return originalAnimate.apply(this, arguments);
+      };
+      byTestId('view-list').click();
+      await nextFrame();
+      var morphAnchors = document.querySelectorAll('[data-view-morph-anchor]');
+      check(
+        'morph.noAnchorPlain',
+        root.getAttribute('data-view-morph') === 'plain' &&
+          root.getAttribute('data-view-morph-reason') === 'no-shared-element' &&
+          morphAnimations.length === 0 &&
+          morphAnchors.length === 1 &&
+          morphAnchors[0].getAttribute('data-view-morph-anchor') === 'task-goal-verify',
+      );
+      byTestId('view-board').click();
+      await nextFrame();
+      var morphRecord = morphAnimations[0];
+      check(
+        'morph.appliedUnderExpressive',
+        morphAnimations.length === 1 &&
+          root.getAttribute('data-view-morph') === 'morph' &&
+          root.getAttribute('data-view-morph-reason') === null &&
+          !!morphRecord &&
+          morphRecord.options.duration === 420 &&
+          morphRecord.options.delay === 0 &&
+          morphRecord.options.fill === 'none' &&
+          morphRecord.frames.length === 2 &&
+          String(morphRecord.frames[0].transform).indexOf('translate(') === 0 &&
+          String(morphRecord.frames[0].transform).indexOf('scale(') > 0 &&
+          morphRecord.frames[0].transformOrigin === 'left top' &&
+          morphRecord.frames[1].transform === 'none' &&
+          morphRecord.frames[1].transformOrigin === 'left top',
+      );
+      byTestId('motion-calm').click();
+      await nextFrame();
+      byTestId('view-timeline').click();
+      await nextFrame();
+      check(
+        'morph.calmCataloguePlain',
+        root.getAttribute('data-view-morph') === 'plain' &&
+          root.getAttribute('data-view-morph-reason') === 'calm-catalogue' &&
+          morphAnimations.length === 1,
+      );
+      byTestId('motion-expressive').click();
+      await nextFrame();
+      byTestId('reduce-motion-sim').click();
+      await nextFrame();
+      byTestId('view-goals').click();
+      await nextFrame();
+      check(
+        'morph.reducedMotionPlain',
+        root.getAttribute('data-view-morph') === 'plain' &&
+          root.getAttribute('data-view-morph-reason') === 'reduced-motion' &&
+          morphAnimations.length === 1,
+      );
+      byTestId('reduce-motion-sim').click();
+      await nextFrame();
+      byTestId('view-graph').click();
+      await nextFrame();
+      byTestId('scenario-question').click();
+      await nextFrame();
+      check(
+        'morph.resetToIdle',
+        morphAnimations.length === 2 &&
+          root.getAttribute('data-view-morph') === 'idle' &&
+          root.getAttribute('data-view-morph-reason') === null &&
+          document.querySelectorAll('[data-morph-active="true"]').length === 0,
+      );
+      HTMLElement.prototype.animate = originalAnimate;
+      byTestId('scenario-goal').click();
+      await nextFrame();
+      byTestId('view-conversation').click();
+      await nextFrame();
+
       // --- Read-only orchestrator views: graph, agents and goals ---
       check(
         'orchestrator.switcherPresent',

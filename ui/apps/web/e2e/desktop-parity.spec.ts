@@ -56,7 +56,7 @@ test('the shared desktop parity smoke driver passes the same checks in Chromium'
   }
   expect(report.fatal).toBeNull();
   expect(report.checks.filter((entry) => !entry.ok)).toEqual([]);
-  expect(report.checks.length).toBe(110);
+  expect(report.checks.length).toBe(115);
   expect(report.axe.themes).toHaveLength(8);
   expect(report.axe.totalViolations).toBe(0);
   expect(report.privacy.externalRequests).toEqual([]);
