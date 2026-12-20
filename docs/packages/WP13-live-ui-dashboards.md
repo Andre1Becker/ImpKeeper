@@ -1,6 +1,6 @@
 # WP13 — Live UI and dashboards
 
-- Status: proposed — first slice (versioned product API contract and durable task/event stream binding) is proposed for separate schema, contract and budget review; no implementation is authorized
+- Status: in progress — first slice (versioned product API contract and durable task/event stream binding) is owner-approved 2026-12-20 under the standing owner approval; implementation in progress; later slices remain proposed and unauthorized
 - Dependencies: WP01 event envelope, event types and signed replay cursor; WP02 remote boundary (per-device sessions, CSRF/Origin, allowed projects, TLS/local-socket modes, audit and redaction); WP05 task lifecycle, checkpoints, steering, approvals and recovery; WP06 quota/cost telemetry, provider limits and failover records; WP07 context/cache inspector contract and rotation records; WP08 knowledge read-model view contract; WP09 extension registry and telemetry boundaries; WP12 shared design system, shell structure, view contract and fixture-replay client; WP10 analytics and WP11 scoring for the analytics and optimization dashboards; WP14 for optimization proposals; WP16 consumes this package's versioned product API/event-stream contract (Round 14 Q219, Round 15 Q225). The first slice is fixture-backed and needs no live accounts, providers, paid calls or remote deployment.
 - Reviewer: owner for scope and budget; independent security/data-integrity review before event-stream, approval and control slices are accepted; independent accessibility review before live UI slices are accepted.
 
@@ -47,7 +47,7 @@ Every row is exercised on recorded fixtures unless labelled build or live; fixtu
 
 ## First slice — Versioned product API contract and durable task/event stream binding
 
-- Status: proposed — awaiting separate scope, contract and budget review; no implementation is authorized
+- Status: owner-approved 2026-12-20 under the standing owner approval; implementation in progress. Documentation-only proposal CI run [50628549879](https://github.com/Andre1Becker/SynapBench/actions/runs/50628549879) passed on `608cba8`.
 - Contract boundary: `docs/contracts/product-api-contracts.md` version 1 (`PRODUCT_API_CONTRACT_VERSION = 1`) over the existing `/api/v1` routes and WP02 session/CSRF/Origin/allowed-project boundary; ADR 0081 recorded when the slice starts; SQLite schema 31 unchanged, no migration (the existing `events`, `retention_floor`, `tasks` tables and `Database::replay`/`list_tasks`/`get_task` read APIs suffice); new server entry point accepts a durable product data source next to the existing in-memory fixture source.
 - Reviewer: owner for scope and budget; independent read-only review over the full diff before commit.
 
@@ -81,10 +81,14 @@ Carried forward: WP12 shell live binding and reconnect UX, approval/steering/con
 
 ## Budget
 
-- First slice (versioned product API contract and durable task/event stream binding): proposed cap 8 agent-hours, €0 external spend, local fixtures and pinned package downloads only. Stop for owner review at the cap or if external access, credentials, spending, remote deployment or a new mandatory runtime dependency would be needed.
+- First slice (versioned product API contract and durable task/event stream binding): approved cap 8 agent-hours, €0 external spend, local fixtures and pinned package downloads only. Stop if external access, credentials, spending, remote deployment or a new mandatory runtime dependency would be needed.
 - Later slices are budgeted separately before work starts; record actual wall-clock time, token use if the runtime exposes it (otherwise say so, do not estimate), cost and untested checks with each Result.
-- No implementation, package scope or budget is authorized until the owner accepts this brief.
+- Later slices are not authorized; only the first slice is owner-approved under the standing owner approval.
 
 ## Result
 
-Not started; brief proposed only. No code, test, contract or UI change exists yet.
+### Owner decision — first slice approved, 2026-12-20
+
+Under the standing owner approval recorded in [AGENTS.md](../../AGENTS.md) on 2026-12-18, the owner approved this brief and its first slice (versioned product API contract and durable task/event stream binding) on 2026-12-20: scope item 1 deliverables, allowed files and tools, acceptance tests and the cap of 8 agent-hours with €0 external spend. Implementation is authorized and in progress; later slices remain separately budgeted and not authorized. This approval accepts no result.
+
+Implementation is in progress; no code, contract or UI change is accepted yet.
