@@ -154,35 +154,82 @@ fn migrate_and_replay_round_trip_through_cli() {
 
 #[test]
 fn default_environment_rejects_live_provider_calls() {
+    let routes = r#"[{"provider":"deepseek","account_id":"deepseek-api","mode":"api_key","total":{"amount":10,"currency":"USD"},"per_run":{"amount":2,"currency":"USD"}}]"#;
     let out = cli()
         .arg("assert-live-calls-disabled")
         .env_remove("SYNAPBENCH_ALLOW_LIVE_CALLS")
+        .env_remove("SYNAPBENCH_LIVE_ROUTES")
         .env_remove("SYNAPBENCH_COST_CEILING_EUR")
         .output()
         .expect("run guard");
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("live calls disabled"));
 
-    // Explicitly enabling live calls without a ceiling still fails closed.
+    // Explicitly enabling live calls without route rules still fails closed.
     let out = cli()
         .arg("assert-live-calls-disabled")
         .env("SYNAPBENCH_ALLOW_LIVE_CALLS", "1")
-        .env_remove("SYNAPBENCH_COST_CEILING_EUR")
+        .env_remove("SYNAPBENCH_LIVE_ROUTES")
         .output()
         .expect("run guard");
-    assert!(out.status.success(), "missing ceiling must stay denied");
+    assert!(out.status.success(), "missing rules must stay denied");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("live_route_missing"));
+
+    // The legacy EUR ceiling variable authorizes nothing (Q269).
+    let out = cli()
+        .arg("assert-live-calls-disabled")
+        .env("SYNAPBENCH_ALLOW_LIVE_CALLS", "1")
+        .env("SYNAPBENCH_COST_CEILING_EUR", "5")
+        .env_remove("SYNAPBENCH_LIVE_ROUTES")
+        .output()
+        .expect("run guard");
+    assert!(
+        out.status.success(),
+        "legacy EUR ceiling must not authorize live calls"
+    );
+
+    // Invalid route rules fail closed and authorize nothing.
+    let out = cli()
+        .arg("assert-live-calls-disabled")
+        .env("SYNAPBENCH_ALLOW_LIVE_CALLS", "1")
+        .env(
+            "SYNAPBENCH_LIVE_ROUTES",
+            "[{\"provider\":\"x\",\"account_id\":\"y\",\"mode\":\"api_key\"}]",
+        )
+        .output()
+        .expect("run guard");
+    assert!(out.status.success(), "invalid rules must stay denied");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("live_route_invalid"));
 
     // A fully authorized environment is rejected by the default-CI guard.
     let out = cli()
         .arg("assert-live-calls-disabled")
         .env("SYNAPBENCH_ALLOW_LIVE_CALLS", "1")
-        .env("SYNAPBENCH_COST_CEILING_EUR", "5")
+        .env("SYNAPBENCH_LIVE_ROUTES", routes)
         .output()
         .expect("run guard");
     assert!(
         !out.status.success(),
         "authorized live calls must fail CI guard"
     );
+}
+
+#[test]
+fn live_smoke_fixture_roundtrip_and_canary_gate() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture_dir = dir.path().join("wp03-live");
+    let out = run(&["live-smoke-fixture", "--dir", fixture_dir.to_str().unwrap()]);
+    let value = json_stdout(&out);
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["canary_absent"], true);
+    assert_eq!(value["routes"], 4);
+    assert_eq!(value["api_key_runs"], 5);
+    assert_eq!(value["total_spent_usd"], 8.0);
+    assert_eq!(value["checks"], 39);
+    let ledger =
+        std::fs::read_to_string(fixture_dir.join("live-smoke-ledger.json")).expect("ledger file");
+    assert!(ledger.contains("2026-01-01"));
+    assert!(!ledger.contains("CANARY_LIVE_SMOKE_KEY_WP03_9C4F"));
 }
 
 #[test]

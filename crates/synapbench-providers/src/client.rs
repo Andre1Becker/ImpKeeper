@@ -301,6 +301,12 @@ impl ProviderClient {
         &self.adapter
     }
 
+    /// Capabilities (including pricing) used to validate requests and compute
+    /// live-smoke cost under the recorded ceilings.
+    pub fn capabilities(&self) -> &ModelCapabilities {
+        &self.capabilities
+    }
+
     pub fn call(
         &self,
         context: &CallContext,

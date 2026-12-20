@@ -13,6 +13,7 @@ use synapbench_storage::{Database, ReplayOutcome};
 mod browser_fixture;
 mod dry_run;
 mod handoff_fixture;
+mod live_smoke_fixture;
 mod mcp_fixture;
 mod orchestrator_fixture;
 mod pool_fixture;
@@ -66,6 +67,11 @@ enum Command {
         dir: PathBuf,
         #[arg(long)]
         audit_db: PathBuf,
+    },
+    /// Run the reproducible WP03 live-smoke policy and ledger fixture.
+    LiveSmokeFixture {
+        #[arg(long)]
+        dir: PathBuf,
     },
     /// Run the offline WP04 read-only runtime fixture.
     RuntimeFixture {
@@ -201,6 +207,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let result = provider_fixture::run_provider_fixture(&dir, &audit_db)?;
             println!("{}", serde_json::to_string(&result)?);
         }
+        Command::LiveSmokeFixture { dir } => {
+            let result = live_smoke_fixture::run_live_smoke_fixture(&dir)?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
         Command::RuntimeFixture { scenario } => {
             println!("{}", runtime_fixture::run(scenario)?);
         }
@@ -247,15 +257,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::AssertLiveCallsDisabled => {
             let policy = LiveCallPolicy::from_env();
-            match policy.authorize() {
-                Ok(_) => {
+            match policy.disabled_label() {
+                Some(label) => println!("live calls disabled: {label}"),
+                None => {
                     return Err(
                         "live provider calls are authorized in this environment; default CI must stay local"
                             .into(),
                     );
-                }
-                Err(reason) => {
-                    println!("live calls disabled: {reason}");
                 }
             }
         }

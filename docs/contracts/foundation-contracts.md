@@ -70,7 +70,7 @@ Journal states: `prepared → dispatched → confirmed | rejected | uncertain | 
 
 ## Live provider call guard and CI gates
 
-- `LiveCallPolicy` denies live provider calls unless `SYNAPBENCH_ALLOW_LIVE_CALLS=1` and a positive finite `SYNAPBENCH_COST_CEILING_EUR` are set. Default CI runs `synapbench assert-live-calls-disabled`, which fails if an environment accidentally authorizes live calls (Round 10 Q170/Q187).
+- `LiveCallPolicy` denies live provider calls unless `SYNAPBENCH_ALLOW_LIVE_CALLS=1` and a valid route-aware, currency-neutral `SYNAPBENCH_LIVE_ROUTES` rule set is configured ([live-smoke contracts](live-smoke-contracts.md), contract version 1, Round 20 Q262–Q264/Q269); the pre-existing EUR ceiling variable was removed and authorizes nothing. Default CI runs `synapbench assert-live-calls-disabled`, which fails if an environment accidentally authorizes any live route (Round 10 Q170/Q187).
 - Defined CI checks (`.github/workflows/ci.yml`):
   1. Conventional Commit subject + DCO `Signed-off-by` check on the pushed/PR range (`scripts/check-commits.sh`).
   2. `cargo fmt --all -- --check`
@@ -90,7 +90,7 @@ Journal states: `prepared → dispatched → confirmed | rejected | uncertain | 
 - `crates/synapbench-security`: WP02 policy, approvals, vault, broker, audit chain, paths/browser fixture, scanner, remote boundary and sandbox (see [security contracts](security-contracts.md)).
 - `crates/synapbench-providers`: WP03 provider adapters, capability registry/consent, decision contracts, fixture transport/server (see [provider contracts](provider-contracts.md)).
 - `crates/synapbench-orchestrator`: WP05 durable queue/lease flow, checkpoint validation, task controls and restart recovery (see [orchestrator contracts](orchestrator-contracts.md)).
-- `crates/synapbench-cli`: `synapbench` binary with `migrate`, `replay`, `assert-live-calls-disabled`, `audit-verify`, `security-fixture`, `provider-fixture`, `orchestrator-fixture`, `scan-canaries`.
+- `crates/synapbench-cli`: `synapbench` binary with `migrate`, `replay`, `assert-live-calls-disabled`, `audit-verify`, `security-fixture`, `provider-fixture`, `live-smoke-fixture`, `orchestrator-fixture`, `scan-canaries`.
 - `crates/synapbench-fixture`: synthetic fixture binary (`demo`, `crash-after-effect`, `recover`).
 - `migrations/0001_foundation.sql`: foundation schema; `migrations/0002_security.sql`: append-only audit log (WP02); `migrations/0003_provider_catalog.sql`: provider catalog/consent tables (WP03); `migrations/0004_orchestrator.sql`: lease/attempt/checkpoint-history lifecycle (WP05); `migrations/0005_steering.sql`: steering version and steering records (WP05).
 - TypeScript workspace setup is deferred to WP12 because no real TypeScript package exists yet (avoids empty scaffolding per Round 2 Q14).

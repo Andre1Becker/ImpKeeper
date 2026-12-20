@@ -125,6 +125,8 @@ jobs:
         run: |
           cargo run --locked -p synapbench-cli -- provider-fixture --dir target/ci-wp03 --audit-db target/ci-wp03/audit.db
           cargo run --locked -p synapbench-cli -- audit-verify --db target/ci-wp03/audit.db
+      - name: Reproduce WP03 live-smoke policy fixture
+        run: cargo run --locked -p synapbench-cli -- live-smoke-fixture --dir target/ci-wp03-live
       - name: Reproduce WP04 runtime fixtures
         run: |
           cargo build --locked -p synapbench-cli --bins
@@ -198,7 +200,7 @@ jobs:
           cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario activity-achievements
       - name: Default CI rejects live provider calls
         run: |
-          unset SYNAPBENCH_ALLOW_LIVE_CALLS SYNAPBENCH_COST_CEILING_EUR
+          unset SYNAPBENCH_ALLOW_LIVE_CALLS SYNAPBENCH_LIVE_ROUTES SYNAPBENCH_COST_CEILING_EUR
           cargo run --locked -p synapbench-cli -- assert-live-calls-disabled
       - name: Install cargo-deny
         run: cargo install --locked cargo-deny --version 0.22.2
