@@ -4,6 +4,7 @@
  * authority.
  */
 
+import { parseAchievementPage, type AchievementPage } from './achievements';
 import { ETA_MAX_DISPLAY_SECONDS, parseEtaEvent } from './eta';
 import { parseEventEnvelope, type EventEnvelope, type ParseResult } from './events';
 import { parseKnowledgeReadModel, type KnowledgeReadModel } from './knowledge';
@@ -18,6 +19,7 @@ export const FIXTURE_INVALID = 'interface_fixture_invalid';
 export const FIXTURE_EVENT_INVALID = 'interface_fixture_event';
 export const FIXTURE_ETA_INVALID = 'interface_fixture_eta';
 export const FIXTURE_KNOWLEDGE_INVALID = 'interface_fixture_knowledge';
+export const FIXTURE_ACHIEVEMENTS_INVALID = 'interface_fixture_achievements';
 
 export const SIMULATION_LABEL = 'Local simulation' as const;
 
@@ -126,6 +128,8 @@ export interface ShellFixture {
   scenarios: FixtureScenario[];
   /** Optional WP08/WP12 knowledge read model for the Knowledge view. */
   knowledge?: KnowledgeReadModel | null;
+  /** Optional profile-wide WP17 achievements read model for the Achievements page. */
+  achievements?: AchievementPage | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -503,6 +507,14 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
     }
     knowledge = parsedKnowledge.value;
   }
+  let achievements: AchievementPage | null = null;
+  if (input.achievements !== null && input.achievements !== undefined) {
+    const parsedAchievements = parseAchievementPage(input.achievements);
+    if (!parsedAchievements.ok) {
+      return { ok: false, label: FIXTURE_ACHIEVEMENTS_INVALID };
+    }
+    achievements = parsedAchievements.value;
+  }
   return {
     ok: true,
     value: {
@@ -518,6 +530,7 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
       },
       scenarios,
       knowledge,
+      achievements,
     },
   };
 }

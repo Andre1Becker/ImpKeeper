@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  FIXTURE_ACHIEVEMENTS_INVALID,
   FIXTURE_ETA_INVALID,
   FIXTURE_EVENT_INVALID,
   FIXTURE_INVALID,
@@ -19,6 +20,49 @@ describe('shared fixture validation', () => {
       expect(parsed.value.knowledge?.entries).toHaveLength(8);
       expect(parsed.value.knowledge?.preferences).toHaveLength(3);
       expect(parsed.value.knowledge?.exclusions).toHaveLength(4);
+      expect(parsed.value.achievements?.profile_id).toBe('owner-profile');
+      expect(parsed.value.achievements?.unlocked_count).toBe(3);
+      expect(parsed.value.achievements?.unseen_count).toBe(2);
+      expect(parsed.value.achievements?.goals).toHaveLength(17);
+    }
+  });
+
+  it('fails closed on a malformed achievements read model and accepts an absent one', () => {
+    const hiddenLeak = structuredClone(fixture) as unknown as Record<string, unknown>;
+    const hiddenGoals = (hiddenLeak.achievements as Record<string, unknown>).goals as Record<
+      string,
+      unknown
+    >[];
+    hiddenGoals[11]!.name = 'Night Shift';
+    expect(validateShellFixture(hiddenLeak)).toEqual({
+      ok: false,
+      label: FIXTURE_ACHIEVEMENTS_INVALID,
+    });
+
+    const wrongTotal = structuredClone(fixture) as unknown as Record<string, unknown>;
+    (wrongTotal.achievements as Record<string, unknown>).total_count = 16;
+    expect(validateShellFixture(wrongTotal)).toEqual({
+      ok: false,
+      label: FIXTURE_ACHIEVEMENTS_INVALID,
+    });
+
+    const unlockedMasked = structuredClone(fixture) as unknown as Record<string, unknown>;
+    const maskedGoals = (unlockedMasked.achievements as Record<string, unknown>).goals as Record<
+      string,
+      unknown
+    >[];
+    maskedGoals[11]!.unlocked = true;
+    expect(validateShellFixture(unlockedMasked)).toEqual({
+      ok: false,
+      label: FIXTURE_ACHIEVEMENTS_INVALID,
+    });
+
+    const absent = structuredClone(fixture) as unknown as Record<string, unknown>;
+    delete absent.achievements;
+    const parsed = validateShellFixture(absent);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.achievements).toBeNull();
     }
   });
 

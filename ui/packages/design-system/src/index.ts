@@ -11,6 +11,7 @@ export * from './fixtures';
 export * from './views';
 export * from './eta';
 export * from './knowledge';
+export * from './achievements';
 export * from './office';
 export { StatusPill, type StatusPillProps } from './components/StatusPill';
 export { ActivityPanel, type ActivityPanelProps } from './components/ActivityPanel';
@@ -31,6 +32,16 @@ export {
   type OfficeViewProps,
   type OfficeWorkerSectionProps,
 } from './components/OfficeView';
+export {
+  AchievementToast,
+  AchievementsPage,
+  ProfileEntry,
+  ProfileMenu,
+  type AchievementToastProps,
+  type AchievementsPageProps,
+  type ProfileEntryProps,
+  type ProfileMenuProps,
+} from './components/Achievements';
 export {
   AgentsTaskView,
   GoalsTaskView,

@@ -1670,6 +1670,225 @@ pre {
   overflow-wrap: anywhere;
 }
 
+/* ---------- app-wide achievements (WP17) ---------- */
+.sb-profile-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--control);
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  flex: none;
+  transition-duration: var(--dur-feedback);
+  transition-timing-function: var(--ease);
+}
+.sb-profile-btn:hover,
+.sb-profile-btn[aria-expanded='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.sb-profile-unseen {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+}
+.sb-profile-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  min-width: 0;
+}
+.sb-profile-menu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sb-profile-menu-head h2 {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text);
+}
+.sb-profile-id {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.sb-profile-summary {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.sb-achievements {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+.sb-achievements-inner {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.sb-achievements-summary {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.sb-achievement-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sb-achievement {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  background: var(--panel);
+  box-shadow: var(--inset);
+  min-width: 0;
+}
+.sb-achievement-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.sb-achievement-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.sb-achievement-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.sb-achievement-meta,
+.sb-achievement-progress {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.sb-achievements-interactions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+  min-width: 0;
+}
+.sb-achievements-interactions h3 {
+  margin: 0;
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  font-weight: 650;
+}
+.sb-interaction-list {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.sb-interaction-seq {
+  font-family: var(--font-mono);
+  color: var(--muted);
+}
+.sb-interaction-kind {
+  font-weight: 600;
+  color: var(--text);
+}
+.sb-interaction-detail {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.sb-toast {
+  position: fixed;
+  right: 14px;
+  bottom: 46px;
+  z-index: 60;
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  max-width: min(520px, calc(100vw - 24px));
+  max-height: calc(100dvh - 60px);
+  overflow-y: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--control);
+  border-radius: var(--r-panel);
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.sb-toast-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  min-height: 0;
+}
+.sb-toast-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--text);
+}
+.sb-approval-details {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+  font-size: 12px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
 /* ---------- responsive / 200% zoom ---------- */
 @media (max-width: 1100px) {
   .sb-topbar {

@@ -834,6 +834,143 @@
         }).length === 0,
       );
       check('office.noAuthorityButtons', countNoAuthorityButtons() === 0);
+
+      // --- App-wide achievements page and unlock notices (WP17) ---
+      var toast = byTestId('achievement-toast');
+      check(
+        'achievements.toastNonBlocking',
+        !!toast &&
+          toast.getAttribute('role') === 'status' &&
+          toast.getAttribute('aria-live') === 'polite' &&
+          toast.getAttribute('aria-modal') !== 'true' &&
+          textOf(toast).indexOf('Achievement unlocked') >= 0 &&
+          textOf(toast).indexOf('Team Lead') >= 0 &&
+          textOf(toast).indexOf('Time Traveller') >= 0 &&
+          textOf(toast).indexOf('First Light') < 0 &&
+          (!document.activeElement || !toast.contains(document.activeElement)),
+      );
+      var profileEntry = byTestId('profile-entry');
+      check(
+        'achievements.profileEntry',
+        !!profileEntry &&
+          textOf(profileEntry).indexOf('Profile') >= 0 &&
+          textOf(byTestId('profile-unseen-marker')).indexOf('2 unseen') >= 0 &&
+          profileEntry.getAttribute('aria-expanded') === 'false',
+      );
+      if (profileEntry) {
+        profileEntry.click();
+        await nextFrame();
+      }
+      var menuSummary = textOf(byTestId('profile-summary'));
+      var menuUnseen = textOf(byTestId('profile-menu-unseen'));
+      var closeMenuButton = byTestId('close-profile-menu');
+      if (closeMenuButton) {
+        closeMenuButton.click();
+        await nextFrame();
+      }
+      var menuClosedByButton = !byTestId('profile-menu') && document.activeElement === profileEntry;
+      if (profileEntry) {
+        profileEntry.click();
+        await nextFrame();
+      }
+      var openButton = byTestId('open-achievements');
+      if (openButton) {
+        openButton.click();
+        await nextFrame();
+      }
+      check(
+        'achievements.profileMenu',
+        menuSummary === '3 of 17 unlocked' &&
+          menuUnseen.indexOf('Unseen achievements: 2') >= 0 &&
+          menuClosedByButton &&
+          !!byTestId('achievements-page') &&
+          !byTestId('profile-menu') &&
+          document.activeElement === byTestId('achievements-heading'),
+      );
+      var hiddenLeaksAbsent = [
+        'Night Shift',
+        'night-shift',
+        'Curious Colleague',
+        'curious-colleague',
+        'Fine Print',
+        'fine-print',
+        'Red Button',
+        'red-button',
+        'Clean Recovery',
+        'clean-recovery',
+      ].every(function (name) {
+        return (
+          textOf(document.body).indexOf(name) < 0 &&
+          document.documentElement.outerHTML.indexOf(name) < 0
+        );
+      });
+      var maskedGoals = ['hidden_1', 'hidden_2', 'hidden_3', 'hidden_4', 'hidden_5'].every(
+        function (slot) {
+          return (
+            textOf(byTestId('achievement-goal-' + slot)).indexOf('???') >= 0 &&
+            textOf(byTestId('achievement-goal-' + slot)).indexOf('Locked') >= 0
+          );
+        },
+      );
+      check(
+        'achievements.goals',
+        allBySelector('[data-testid^="achievement-goal-"]').length === 17 &&
+          textOf(byTestId('achievement-goal-first-light')).indexOf('Unlocked') >= 0 &&
+          textOf(byTestId('achievement-progress-steady-hands')) === 'Progress 3 of 10' &&
+          textOf(byTestId('achievement-progress-four-desks')) === 'Progress 2 of 4' &&
+          !byTestId('achievement-progress-first-light') &&
+          maskedGoals &&
+          hiddenLeaksAbsent &&
+          textOf(byTestId('achievement-goal-hidden_6')).indexOf('Time Traveller') >= 0 &&
+          textOf(byTestId('achievement-goal-hidden_6')).indexOf('???') < 0,
+      );
+      var interactionList = byTestId('owner-interactions');
+      check(
+        'achievements.interactions',
+        !!interactionList &&
+          textOf(interactionList).indexOf('Inspect item') >= 0 &&
+          textOf(interactionList).indexOf('Replay activity stream') >= 0 &&
+          textOf(interactionList).indexOf('From seq 3 to seq 4') >= 0 &&
+          textOf(interactionList).indexOf('???') < 0,
+      );
+      check('achievements.noAuthorityButtons', countNoAuthorityButtons() === 0);
+      await sleep(260);
+      var achievementsAxe = await runAxe('relay/dark/achievements');
+      report.axe.achievements = achievementsAxe;
+      report.axe.totalViolations += achievementsAxe.violations.length;
+      check(
+        'achievements.axe',
+        !achievementsAxe.error && achievementsAxe.violations.length === 0,
+        JSON.stringify(achievementsAxe),
+      );
+      var taskDetailBeforeSeen = textOf(byTestId('task-detail'));
+      var markSeen = byTestId('achievements-mark-seen');
+      if (markSeen) {
+        markSeen.click();
+        await nextFrame();
+      }
+      check(
+        'achievements.markSeen',
+        !byTestId('achievement-toast') &&
+          !byTestId('profile-unseen-marker') &&
+          textOf(profileEntry).indexOf('unseen') < 0 &&
+          markSeen.disabled === true &&
+          textOf(byTestId('achievements-unseen')).indexOf('Unseen achievements: 0') >= 0 &&
+          textOf(byTestId('task-detail')) === taskDetailBeforeSeen,
+      );
+      byTestId('close-achievements').click();
+      await nextFrame();
+      byTestId('view-office').click();
+      await nextFrame();
+      var officeText = textOf(byTestId('task-view-office'));
+      check(
+        'achievements.officeFree',
+        !!byTestId('task-view-office') &&
+          officeText.indexOf('Achievement') < 0 &&
+          officeText.indexOf('???') < 0 &&
+          officeText.indexOf('First Light') < 0 &&
+          !byTestId('achievements-page'),
+      );
       byTestId('view-conversation').click();
       await nextFrame();
 

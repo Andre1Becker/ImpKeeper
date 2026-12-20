@@ -515,6 +515,40 @@ const OFFICE_CONTRAST_SELECTORS = [
   '.sb-worker-facts dd',
 ] as const;
 
+const ACHIEVEMENTS_SHARED_CONTRAST_SELECTORS = [
+  '.sb-profile-btn',
+  '.sb-profile-unseen',
+  '.sb-toast',
+  '.sb-toast-list',
+] as const;
+
+const ACHIEVEMENTS_MENU_CONTRAST_SELECTORS = ['.sb-profile-id', '.sb-profile-summary'] as const;
+
+const ACHIEVEMENTS_PAGE_CONTRAST_SELECTORS = [
+  '.sb-achievements-summary',
+  '.sb-achievement-name',
+  '.sb-achievement-state',
+  '.sb-achievement-meta',
+  '.sb-achievement-progress',
+  '.sb-achievements-interactions h3',
+  '.sb-interaction-seq',
+  '.sb-interaction-kind',
+  '.sb-interaction-detail',
+] as const;
+
+const ACHIEVEMENTS_MENU_BOUNDARY_SELECTORS = [
+  '.sb-profile-btn',
+  '.sb-profile-menu .sb-primary-btn',
+  '.sb-profile-menu .sb-ghost-btn',
+  '.sb-toast .sb-ghost-btn',
+] as const;
+
+const ACHIEVEMENTS_PAGE_BOUNDARY_SELECTORS = [
+  '.sb-profile-btn',
+  '.sb-achievements .sb-ghost-btn',
+  '.sb-toast .sb-ghost-btn',
+] as const;
+
 async function auditRenderedContrast(
   page: import('playwright/test').Page,
   theme: string,
@@ -878,6 +912,44 @@ test('computed text and control-boundary contrast passes in both appearances acr
           `${theme} office sampled ${selector}`,
         ).toBeGreaterThan(0);
       }
+      await page.getByTestId('view-conversation').click();
+      await page.getByTestId('profile-entry').click();
+      await expect(page.getByTestId('profile-menu')).toBeVisible();
+      const menuText = [
+        ...ACHIEVEMENTS_SHARED_CONTRAST_SELECTORS,
+        ...ACHIEVEMENTS_MENU_CONTRAST_SELECTORS,
+      ];
+      const menuBoundary = [...ACHIEVEMENTS_MENU_BOUNDARY_SELECTORS];
+      const profileMenuAudit = await auditRenderedContrast(page, `${theme} profile menu`, {
+        text: menuText,
+        boundary: menuBoundary,
+      });
+      failures.push(...profileMenuAudit.failures);
+      for (const selector of [...menuText, ...menuBoundary]) {
+        expect(
+          profileMenuAudit.sampled[selector] ?? 0,
+          `${theme} profile menu sampled ${selector}`,
+        ).toBeGreaterThan(0);
+      }
+      await page.getByTestId('open-achievements').click();
+      await settle(page);
+      const pageText = [
+        ...ACHIEVEMENTS_SHARED_CONTRAST_SELECTORS,
+        ...ACHIEVEMENTS_PAGE_CONTRAST_SELECTORS,
+      ];
+      const pageBoundary = [...ACHIEVEMENTS_PAGE_BOUNDARY_SELECTORS];
+      const achievementsAudit = await auditRenderedContrast(page, `${theme} achievements page`, {
+        text: pageText,
+        boundary: pageBoundary,
+      });
+      failures.push(...achievementsAudit.failures);
+      for (const selector of [...pageText, ...pageBoundary]) {
+        expect(
+          achievementsAudit.sampled[selector] ?? 0,
+          `${theme} achievements sampled ${selector}`,
+        ).toBeGreaterThan(0);
+      }
+      await page.getByTestId('close-achievements').click();
       await page.getByTestId('view-conversation').click();
     }
   }

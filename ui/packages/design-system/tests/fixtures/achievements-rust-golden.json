@@ -1,0 +1,942 @@
+{
+  "contract_version": 1,
+  "pages": [
+    {
+      "name": "empty-masked",
+      "page": {
+        "goals": [
+          {
+            "id": "first-light",
+            "kind": "visible",
+            "name": "First Light",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "first-light",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "steady-hands",
+            "kind": "visible",
+            "name": "Steady Hands",
+            "notice_seq": null,
+            "progress": {
+              "current": 0,
+              "target": 10
+            },
+            "slot": "steady-hands",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "four-desks",
+            "kind": "visible",
+            "name": "Four Desks",
+            "notice_seq": null,
+            "progress": {
+              "current": 0,
+              "target": 4
+            },
+            "slot": "four-desks",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "team-lead",
+            "kind": "visible",
+            "name": "Team Lead",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "team-lead",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "long-haul",
+            "kind": "visible",
+            "name": "Long Haul",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "long-haul",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "pass-the-baton",
+            "kind": "visible",
+            "name": "Pass the Baton",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "pass-the-baton",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "look-before-leaping",
+            "kind": "visible",
+            "name": "Look Before Leaping",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "look-before-leaping",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "within-budget",
+            "kind": "visible",
+            "name": "Within Budget",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "within-budget",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "another-road",
+            "kind": "visible",
+            "name": "Another Road",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "another-road",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "steering-wheel",
+            "kind": "visible",
+            "name": "Steering Wheel",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "steering-wheel",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "receipt-reader",
+            "kind": "visible",
+            "name": "Receipt Reader",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "receipt-reader",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": null,
+            "kind": "hidden",
+            "name": "???",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "hidden_1",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": null,
+            "kind": "hidden",
+            "name": "???",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "hidden_2",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": null,
+            "kind": "hidden",
+            "name": "???",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "hidden_3",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": null,
+            "kind": "hidden",
+            "name": "???",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "hidden_4",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": null,
+            "kind": "hidden",
+            "name": "???",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "hidden_5",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": null,
+            "kind": "hidden",
+            "name": "???",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "hidden_6",
+            "unlocked": false,
+            "unlocked_at": null
+          }
+        ],
+        "profile_id": "owner-golden",
+        "total_count": 17,
+        "unlocked_count": 0,
+        "unseen_count": 0
+      }
+    },
+    {
+      "name": "progress",
+      "page": {
+        "goals": [
+          {
+            "id": "first-light",
+            "kind": "visible",
+            "name": "First Light",
+            "notice_seq": 1,
+            "progress": null,
+            "slot": "first-light",
+            "unlocked": true,
+            "unlocked_at": 1768010000
+          },
+          {
+            "id": "steady-hands",
+            "kind": "visible",
+            "name": "Steady Hands",
+            "notice_seq": null,
+            "progress": {
+              "current": 2,
+              "target": 10
+            },
+            "slot": "steady-hands",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "four-desks",
+            "kind": "visible",
+            "name": "Four Desks",
+            "notice_seq": null,
+            "progress": {
+              "current": 1,
+              "target": 4
+            },
+            "slot": "four-desks",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "team-lead",
+            "kind": "visible",
+            "name": "Team Lead",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "team-lead",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "long-haul",
+            "kind": "visible",
+            "name": "Long Haul",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "long-haul",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "pass-the-baton",
+            "kind": "visible",
+            "name": "Pass the Baton",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "pass-the-baton",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "look-before-leaping",
+            "kind": "visible",
+            "name": "Look Before Leaping",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "look-before-leaping",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "within-budget",
+            "kind": "visible",
+            "name": "Within Budget",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "within-budget",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "another-road",
+            "kind": "visible",
+            "name": "Another Road",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "another-road",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "steering-wheel",
+            "kind": "visible",
+            "name": "Steering Wheel",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "steering-wheel",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "receipt-reader",
+            "kind": "visible",
+            "name": "Receipt Reader",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "receipt-reader",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": null,
+            "kind": "hidden",
+            "name": "???",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "hidden_1",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": null,
+            "kind": "hidden",
+            "name": "???",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "hidden_2",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": null,
+            "kind": "hidden",
+            "name": "???",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "hidden_3",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": null,
+            "kind": "hidden",
+            "name": "???",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "hidden_4",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": null,
+            "kind": "hidden",
+            "name": "???",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "hidden_5",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": null,
+            "kind": "hidden",
+            "name": "???",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "hidden_6",
+            "unlocked": false,
+            "unlocked_at": null
+          }
+        ],
+        "profile_id": "owner-golden",
+        "total_count": 17,
+        "unlocked_count": 1,
+        "unseen_count": 1
+      }
+    },
+    {
+      "name": "hidden-unlocked",
+      "page": {
+        "goals": [
+          {
+            "id": "first-light",
+            "kind": "visible",
+            "name": "First Light",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "first-light",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "steady-hands",
+            "kind": "visible",
+            "name": "Steady Hands",
+            "notice_seq": null,
+            "progress": {
+              "current": 0,
+              "target": 10
+            },
+            "slot": "steady-hands",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "four-desks",
+            "kind": "visible",
+            "name": "Four Desks",
+            "notice_seq": null,
+            "progress": {
+              "current": 0,
+              "target": 4
+            },
+            "slot": "four-desks",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "team-lead",
+            "kind": "visible",
+            "name": "Team Lead",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "team-lead",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "long-haul",
+            "kind": "visible",
+            "name": "Long Haul",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "long-haul",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "pass-the-baton",
+            "kind": "visible",
+            "name": "Pass the Baton",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "pass-the-baton",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "look-before-leaping",
+            "kind": "visible",
+            "name": "Look Before Leaping",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "look-before-leaping",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "within-budget",
+            "kind": "visible",
+            "name": "Within Budget",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "within-budget",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "another-road",
+            "kind": "visible",
+            "name": "Another Road",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "another-road",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "steering-wheel",
+            "kind": "visible",
+            "name": "Steering Wheel",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "steering-wheel",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "receipt-reader",
+            "kind": "visible",
+            "name": "Receipt Reader",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "receipt-reader",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": null,
+            "kind": "hidden",
+            "name": "???",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "hidden_1",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": null,
+            "kind": "hidden",
+            "name": "???",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "hidden_2",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": null,
+            "kind": "hidden",
+            "name": "???",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "hidden_3",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": null,
+            "kind": "hidden",
+            "name": "???",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "hidden_4",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": null,
+            "kind": "hidden",
+            "name": "???",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "hidden_5",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "time-traveller",
+            "kind": "hidden",
+            "name": "Time Traveller",
+            "notice_seq": 3,
+            "progress": null,
+            "slot": "hidden_6",
+            "unlocked": true,
+            "unlocked_at": 1768010000
+          }
+        ],
+        "profile_id": "owner-golden",
+        "total_count": 17,
+        "unlocked_count": 1,
+        "unseen_count": 1
+      }
+    },
+    {
+      "name": "hidden-seen",
+      "page": {
+        "goals": [
+          {
+            "id": "first-light",
+            "kind": "visible",
+            "name": "First Light",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "first-light",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "steady-hands",
+            "kind": "visible",
+            "name": "Steady Hands",
+            "notice_seq": null,
+            "progress": {
+              "current": 0,
+              "target": 10
+            },
+            "slot": "steady-hands",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "four-desks",
+            "kind": "visible",
+            "name": "Four Desks",
+            "notice_seq": null,
+            "progress": {
+              "current": 0,
+              "target": 4
+            },
+            "slot": "four-desks",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "team-lead",
+            "kind": "visible",
+            "name": "Team Lead",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "team-lead",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "long-haul",
+            "kind": "visible",
+            "name": "Long Haul",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "long-haul",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "pass-the-baton",
+            "kind": "visible",
+            "name": "Pass the Baton",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "pass-the-baton",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "look-before-leaping",
+            "kind": "visible",
+            "name": "Look Before Leaping",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "look-before-leaping",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "within-budget",
+            "kind": "visible",
+            "name": "Within Budget",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "within-budget",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "another-road",
+            "kind": "visible",
+            "name": "Another Road",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "another-road",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "steering-wheel",
+            "kind": "visible",
+            "name": "Steering Wheel",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "steering-wheel",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "receipt-reader",
+            "kind": "visible",
+            "name": "Receipt Reader",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "receipt-reader",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": null,
+            "kind": "hidden",
+            "name": "???",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "hidden_1",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": null,
+            "kind": "hidden",
+            "name": "???",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "hidden_2",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": null,
+            "kind": "hidden",
+            "name": "???",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "hidden_3",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": null,
+            "kind": "hidden",
+            "name": "???",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "hidden_4",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": null,
+            "kind": "hidden",
+            "name": "???",
+            "notice_seq": null,
+            "progress": null,
+            "slot": "hidden_5",
+            "unlocked": false,
+            "unlocked_at": null
+          },
+          {
+            "id": "time-traveller",
+            "kind": "hidden",
+            "name": "Time Traveller",
+            "notice_seq": 3,
+            "progress": null,
+            "slot": "hidden_6",
+            "unlocked": true,
+            "unlocked_at": 1768010000
+          }
+        ],
+        "profile_id": "owner-golden",
+        "total_count": 17,
+        "unlocked_count": 1,
+        "unseen_count": 0
+      }
+    },
+    {
+      "name": "fully-unlocked",
+      "page": {
+        "goals": [
+          {
+            "id": "first-light",
+            "kind": "visible",
+            "name": "First Light",
+            "notice_seq": 13,
+            "progress": null,
+            "slot": "first-light",
+            "unlocked": true,
+            "unlocked_at": 1768010033
+          },
+          {
+            "id": "steady-hands",
+            "kind": "visible",
+            "name": "Steady Hands",
+            "notice_seq": 14,
+            "progress": {
+              "current": 10,
+              "target": 10
+            },
+            "slot": "steady-hands",
+            "unlocked": true,
+            "unlocked_at": 1768010033
+          },
+          {
+            "id": "four-desks",
+            "kind": "visible",
+            "name": "Four Desks",
+            "notice_seq": 15,
+            "progress": {
+              "current": 4,
+              "target": 4
+            },
+            "slot": "four-desks",
+            "unlocked": true,
+            "unlocked_at": 1768010033
+          },
+          {
+            "id": "team-lead",
+            "kind": "visible",
+            "name": "Team Lead",
+            "notice_seq": 16,
+            "progress": null,
+            "slot": "team-lead",
+            "unlocked": true,
+            "unlocked_at": 1768010033
+          },
+          {
+            "id": "long-haul",
+            "kind": "visible",
+            "name": "Long Haul",
+            "notice_seq": 17,
+            "progress": null,
+            "slot": "long-haul",
+            "unlocked": true,
+            "unlocked_at": 1768010033
+          },
+          {
+            "id": "pass-the-baton",
+            "kind": "visible",
+            "name": "Pass the Baton",
+            "notice_seq": 18,
+            "progress": null,
+            "slot": "pass-the-baton",
+            "unlocked": true,
+            "unlocked_at": 1768010033
+          },
+          {
+            "id": "look-before-leaping",
+            "kind": "visible",
+            "name": "Look Before Leaping",
+            "notice_seq": 19,
+            "progress": null,
+            "slot": "look-before-leaping",
+            "unlocked": true,
+            "unlocked_at": 1768010033
+          },
+          {
+            "id": "within-budget",
+            "kind": "visible",
+            "name": "Within Budget",
+            "notice_seq": 20,
+            "progress": null,
+            "slot": "within-budget",
+            "unlocked": true,
+            "unlocked_at": 1768010033
+          },
+          {
+            "id": "another-road",
+            "kind": "visible",
+            "name": "Another Road",
+            "notice_seq": 21,
+            "progress": null,
+            "slot": "another-road",
+            "unlocked": true,
+            "unlocked_at": 1768010033
+          },
+          {
+            "id": "steering-wheel",
+            "kind": "visible",
+            "name": "Steering Wheel",
+            "notice_seq": 22,
+            "progress": null,
+            "slot": "steering-wheel",
+            "unlocked": true,
+            "unlocked_at": 1768010033
+          },
+          {
+            "id": "receipt-reader",
+            "kind": "visible",
+            "name": "Receipt Reader",
+            "notice_seq": 23,
+            "progress": null,
+            "slot": "receipt-reader",
+            "unlocked": true,
+            "unlocked_at": 1768010033
+          },
+          {
+            "id": "night-shift",
+            "kind": "hidden",
+            "name": "Night Shift",
+            "notice_seq": 24,
+            "progress": null,
+            "slot": "hidden_1",
+            "unlocked": true,
+            "unlocked_at": 1768010033
+          },
+          {
+            "id": "curious-colleague",
+            "kind": "hidden",
+            "name": "Curious Colleague",
+            "notice_seq": 25,
+            "progress": null,
+            "slot": "hidden_2",
+            "unlocked": true,
+            "unlocked_at": 1768010033
+          },
+          {
+            "id": "fine-print",
+            "kind": "hidden",
+            "name": "Fine Print",
+            "notice_seq": 26,
+            "progress": null,
+            "slot": "hidden_3",
+            "unlocked": true,
+            "unlocked_at": 1768010033
+          },
+          {
+            "id": "red-button",
+            "kind": "hidden",
+            "name": "Red Button",
+            "notice_seq": 27,
+            "progress": null,
+            "slot": "hidden_4",
+            "unlocked": true,
+            "unlocked_at": 1768010033
+          },
+          {
+            "id": "clean-recovery",
+            "kind": "hidden",
+            "name": "Clean Recovery",
+            "notice_seq": 28,
+            "progress": null,
+            "slot": "hidden_5",
+            "unlocked": true,
+            "unlocked_at": 1768010033
+          },
+          {
+            "id": "time-traveller",
+            "kind": "hidden",
+            "name": "Time Traveller",
+            "notice_seq": 29,
+            "progress": null,
+            "slot": "hidden_6",
+            "unlocked": true,
+            "unlocked_at": 1768010033
+          }
+        ],
+        "profile_id": "owner-golden",
+        "total_count": 17,
+        "unlocked_count": 17,
+        "unseen_count": 17
+      }
+    }
+  ],
+  "profile_id": "owner-golden",
+  "schema": "synapbench.achievements-ui-golden.v1"
+}

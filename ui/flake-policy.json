@@ -39,7 +39,12 @@
     "activity office view passes automated accessibility in every palette and appearance",
     "activity office view stays read-only and preserved across layout presets and scenario changes",
     "activity office view pauses motion and replays earlier recorded points read-only",
-    "activity office worker selection shows role, status, activity and tool in the inspector read-only"
+    "activity office worker selection shows role, status, activity and tool in the inspector read-only",
+    "achievements page renders profile summary, visible goals, hidden masks and bounded progress read-only",
+    "achievements support keyboard switching, zoom and status not colour alone",
+    "achievements page passes automated accessibility in every palette and appearance",
+    "achievements unlock toast and notices stay read-only and session-only",
+    "achievements stay profile-wide across layout presets, scenarios and palette choices"
   ],
   "quarantined": []
 }

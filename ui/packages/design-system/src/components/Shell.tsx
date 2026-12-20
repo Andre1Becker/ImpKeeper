@@ -8,6 +8,16 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { groupActivity } from '../activity';
+import {
+  appendOwnerInteraction,
+  inspectItem,
+  openApprovalDetails,
+  openFinishedTaskDetails,
+  parseAchievementPage,
+  replayActivityStream,
+  type OwnerInteractionBuildResult,
+  type OwnerInteractionRecord,
+} from '../achievements';
 import { checkCustomAccent } from '../contrast';
 import { fixtureEtaReference, type EtaRenderContext } from '../eta';
 import type { EventEnvelope } from '../events';
@@ -62,6 +72,7 @@ import {
   type PaletteFamily,
 } from '../tokens';
 import { ActivityPanel } from './ActivityPanel';
+import { AchievementToast, AchievementsPage, ProfileEntry, ProfileMenu } from './Achievements';
 import { CommandPalette, type PaletteCommand } from './CommandPalette';
 import { EtaDetailSection } from './Eta';
 import { KnowledgeView } from './KnowledgeView';
@@ -178,8 +189,15 @@ export function Shell({ fixture, timeZone }: ShellProps) {
   const [searchFocusTick, setSearchFocusTick] = useState(0);
   const [shortcutDrafts, setShortcutDrafts] = useState<ShortcutMap>({ ...DEFAULT_SHORTCUTS });
   const [shortcutMessage, setShortcutMessage] = useState<string | null>(null);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [achievementsOpen, setAchievementsOpen] = useState(false);
+  const [noticesSeen, setNoticesSeen] = useState(false);
+  const [ownerInteractions, setOwnerInteractions] = useState<OwnerInteractionRecord[]>([]);
+  const [approvalDetailsOpen, setApprovalDetailsOpen] = useState(false);
 
   const paletteTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const profileEntryRef = useRef<HTMLButtonElement | null>(null);
+  const achievementsHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const mainRef = useRef<HTMLDivElement | null>(null);
@@ -193,6 +211,50 @@ export function Shell({ fixture, timeZone }: ShellProps) {
   const theme = themeStyle(resolution);
   const motion = resolveMotion(layout.motion, systemReducedMotion, layout.simulateReducedMotion);
   const officeMotionPaused = motion.reducedMotion || officeMotionUserPaused;
+
+  const achievementParse = useMemo(() => {
+    if (fixture.achievements === null || fixture.achievements === undefined) {
+      return null;
+    }
+    return parseAchievementPage(fixture.achievements);
+  }, [fixture.achievements]);
+  const achievementPage = achievementParse?.ok ? achievementParse.value : null;
+  const achievementError = achievementParse && !achievementParse.ok ? achievementParse.label : null;
+  const unseenCount = achievementPage && !noticesSeen ? achievementPage.unseen_count : 0;
+
+  const recordOwnerInteraction = useCallback((result: OwnerInteractionBuildResult) => {
+    if (!result.ok) {
+      return;
+    }
+    setOwnerInteractions((current) => {
+      const next = appendOwnerInteraction(current, result.value);
+      return next.ok ? next.value : current;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (achievementsOpen) {
+      achievementsHeadingRef.current?.focus();
+    }
+  }, [achievementsOpen]);
+
+  const openProfileMenu = () => setProfileMenuOpen((open) => !open);
+  const closeProfileMenu = () => {
+    setProfileMenuOpen(false);
+    profileEntryRef.current?.focus();
+  };
+  const openAchievements = () => {
+    setProfileMenuOpen(false);
+    setAchievementsOpen(true);
+    if (achievementsOpen) {
+      achievementsHeadingRef.current?.focus();
+    }
+  };
+  const closeAchievements = () => {
+    setAchievementsOpen(false);
+    profileEntryRef.current?.focus();
+  };
+  const markNoticesSeen = () => setNoticesSeen(true);
 
   const rootStyle = {
     ...theme.variables,
@@ -378,6 +440,11 @@ export function Shell({ fixture, timeZone }: ShellProps) {
       setSelectedTaskId(taskId);
       setReplayState(null);
     }
+    const task = scenario?.tasks.find((candidate) => candidate.id === taskId);
+    recordOwnerInteraction(inspectItem('task', taskId));
+    if (task?.status === 'completed') {
+      recordOwnerInteraction(openFinishedTaskDetails(taskId));
+    }
   };
   const selectOfficeWorker = (worker: OfficeWorker) => {
     if (worker.task_id !== selectedTask?.id) {
@@ -385,10 +452,24 @@ export function Shell({ fixture, timeZone }: ShellProps) {
       setReplayState(null);
     }
     setSelectedOfficeWorkerId(worker.worker_id);
+    const task = scenario?.tasks.find((candidate) => candidate.id === worker.task_id);
+    recordOwnerInteraction(inspectItem('task', worker.task_id));
+    if (task?.status === 'completed') {
+      recordOwnerInteraction(openFinishedTaskDetails(worker.task_id));
+    }
   };
   const selectOfficeReplayPoint = (seq: number | null) => {
     if (seq === null || officeReplayPointList.some((point) => point.seq === seq)) {
       setOfficeReplaySeq(seq);
+      if (seq !== null) {
+        const latestSeq =
+          officeFacts && officeFacts.events.length > 0
+            ? officeFacts.events[officeFacts.events.length - 1]!.seq
+            : null;
+        if (latestSeq !== null) {
+          recordOwnerInteraction(replayActivityStream(seq, latestSeq));
+        }
+      }
     }
   };
   const toggleOfficeMotion = () => {
@@ -450,13 +531,26 @@ export function Shell({ fixture, timeZone }: ShellProps) {
     setOfficeReplaySeq(null);
     setSelectedOfficeWorkerId(null);
     setSearchQuery('');
+    setProfileMenuOpen(false);
+    setApprovalDetailsOpen(false);
   };
 
   const resetScenario = () => {
     if (firstScenario) {
       setTaskView(DEFAULT_TASK_VIEW);
       setOfficeMotionUserPaused(false);
+      setProfileMenuOpen(false);
+      setAchievementsOpen(false);
+      setApprovalDetailsOpen(false);
       selectScenario(firstScenario.id);
+    }
+  };
+
+  const toggleApprovalDetails = () => {
+    const next = !approvalDetailsOpen;
+    setApprovalDetailsOpen(next);
+    if (next && scenario?.pendingApproval) {
+      recordOwnerInteraction(openApprovalDetails(scenario.pendingApproval.id));
     }
   };
 
@@ -685,6 +779,12 @@ export function Shell({ fixture, timeZone }: ShellProps) {
           >
             <span className="ph ph-command" aria-hidden="true" />
           </button>
+          <ProfileEntry
+            unseenCount={unseenCount}
+            expanded={profileMenuOpen}
+            onToggle={openProfileMenu}
+            buttonRef={profileEntryRef}
+          />
           <button
             type="button"
             className="sb-icon-btn sb-right-toggle"
@@ -698,6 +798,16 @@ export function Shell({ fixture, timeZone }: ShellProps) {
             <span className="ph ph-sidebar-simple sb-flip" aria-hidden="true" />
           </button>
         </header>
+
+        {profileMenuOpen ? (
+          <ProfileMenu
+            page={achievementPage}
+            error={achievementError}
+            unseenCount={unseenCount}
+            onOpenAchievements={openAchievements}
+            onClose={closeProfileMenu}
+          />
+        ) : null}
 
         {layoutResult.error ? (
           <p className="sb-banner" role="alert" data-testid="layout-error">
@@ -850,128 +960,142 @@ export function Shell({ fixture, timeZone }: ShellProps) {
           aria-label="Conversation"
           tabIndex={-1}
         >
-          <div className="sb-conv-head">
-            <div>
-              <p className="sb-conv-kicker">{scenario?.kicker ?? 'Fixture'}</p>
-              <h1 className="sb-conv-title">{scenario?.title ?? 'Unknown scenario'}</h1>
-            </div>
-            {selectedTask ? (
-              <StatusPill status={selectedTask.status} waitReason={selectedTask.waitReason} />
-            ) : (
-              <StatusPill status="unknown" />
-            )}
-          </div>
-          <div className="sb-view-bar">
-            <TaskViewSwitcher view={taskView} onChange={setTaskView} />
-          </div>
-          <div
-            className="sb-conv-scroll"
-            role="region"
-            aria-label="Conversation content"
-            tabIndex={0}
-          >
-            {activityStream.failures.length > 0 ? (
+          {achievementsOpen ? (
+            <AchievementsPage
+              page={achievementPage}
+              error={achievementError}
+              unseenCount={unseenCount}
+              onClose={closeAchievements}
+              onMarkSeen={markNoticesSeen}
+              interactions={ownerInteractions}
+              headingRef={achievementsHeadingRef}
+            />
+          ) : (
+            <>
+              <div className="sb-conv-head">
+                <div>
+                  <p className="sb-conv-kicker">{scenario?.kicker ?? 'Fixture'}</p>
+                  <h1 className="sb-conv-title">{scenario?.title ?? 'Unknown scenario'}</h1>
+                </div>
+                {selectedTask ? (
+                  <StatusPill status={selectedTask.status} waitReason={selectedTask.waitReason} />
+                ) : (
+                  <StatusPill status="unknown" />
+                )}
+              </div>
+              <div className="sb-view-bar">
+                <TaskViewSwitcher view={taskView} onChange={setTaskView} />
+              </div>
               <div
-                className="sb-card sb-card--resync"
-                data-testid="fixture-stream-resync-card"
-                data-resync-reason={activityStream.failures[0]}
+                className="sb-conv-scroll"
+                role="region"
+                aria-label="Conversation content"
+                tabIndex={0}
               >
-                <strong>Resync required · {activityStream.failures.join(', ')}</strong>
-                <p>{activityStream.failures.map(resyncReasonLabel).join('; ')}</p>
-                <p className="sb-muted-note">
-                  Activity is not rendered because the recorded fixture stream failed closed.
+                {activityStream.failures.length > 0 ? (
+                  <div
+                    className="sb-card sb-card--resync"
+                    data-testid="fixture-stream-resync-card"
+                    data-resync-reason={activityStream.failures[0]}
+                  >
+                    <strong>Resync required · {activityStream.failures.join(', ')}</strong>
+                    <p>{activityStream.failures.map(resyncReasonLabel).join('; ')}</p>
+                    <p className="sb-muted-note">
+                      Activity is not rendered because the recorded fixture stream failed closed.
+                    </p>
+                  </div>
+                ) : taskView === 'conversation' ? (
+                  <>
+                    <div className="sb-thread" data-testid="thread">
+                      {(selectedTask?.messages ?? []).map((message, index) => (
+                        <article
+                          key={`${selectedTask?.id ?? 'task'}-${index}`}
+                          className={`sb-message sb-message--${message.role}`}
+                          data-role={message.role}
+                        >
+                          <span className="sb-message-role">
+                            {message.role === 'user' ? 'Owner request' : 'Fixture answer'}
+                          </span>
+                          <p>{message.text}</p>
+                        </article>
+                      ))}
+                    </div>
+                    <ActivityPanel groups={groups} />
+                  </>
+                ) : taskView === 'list' ? (
+                  <ListTaskView
+                    rows={taskRows}
+                    etaContext={etaContext}
+                    selectedTaskId={selectedTask?.id ?? null}
+                    onSelectTask={selectTask}
+                  />
+                ) : taskView === 'board' ? (
+                  <BoardTaskView
+                    rows={taskRows}
+                    etaContext={etaContext}
+                    selectedTaskId={selectedTask?.id ?? null}
+                    onSelectTask={selectTask}
+                  />
+                ) : taskView === 'timeline' ? (
+                  <TimelineTaskView
+                    rows={taskRows}
+                    etaContext={etaContext}
+                    selectedTaskId={selectedTask?.id ?? null}
+                    onSelectTask={selectTask}
+                  />
+                ) : taskView === 'knowledge' ? (
+                  <KnowledgeView model={fixture.knowledge} />
+                ) : taskView === 'office' ? (
+                  scenario && officeProjectionResult ? (
+                    <OfficeView
+                      projection={officeProjectionResult}
+                      projectName={fixture.projectName}
+                      replay={{
+                        points: officeReplayPointList,
+                        activeSeq: officeReplayActive,
+                        onSelect: selectOfficeReplayPoint,
+                      }}
+                      motion={{
+                        paused: officeMotionPaused,
+                        reducedMotion: motion.reducedMotion,
+                        onToggle: toggleOfficeMotion,
+                      }}
+                      selectedTaskId={selectedTask?.id ?? null}
+                      selectedWorkerId={selectedOfficeWorkerId}
+                      onSelectWorker={selectOfficeWorker}
+                    />
+                  ) : null
+                ) : scenario ? (
+                  taskView === 'graph' ? (
+                    <GraphTaskView
+                      scenario={scenario}
+                      rows={taskRows}
+                      selectedTaskId={selectedTask?.id ?? null}
+                      onSelectTask={selectTask}
+                    />
+                  ) : taskView === 'agents' ? (
+                    <AgentsTaskView
+                      scenario={scenario}
+                      rows={taskRows}
+                      selectedTaskId={selectedTask?.id ?? null}
+                      onSelectTask={selectTask}
+                    />
+                  ) : (
+                    <GoalsTaskView
+                      scenario={scenario}
+                      rows={taskRows}
+                      selectedTaskId={selectedTask?.id ?? null}
+                      onSelectTask={selectTask}
+                    />
+                  )
+                ) : null}
+                <p className="sb-readonly-note" data-testid="readonly-note">
+                  Fixture conversation only · no model call · the shell renders events and never
+                  authorizes actions.
                 </p>
               </div>
-            ) : taskView === 'conversation' ? (
-              <>
-                <div className="sb-thread" data-testid="thread">
-                  {(selectedTask?.messages ?? []).map((message, index) => (
-                    <article
-                      key={`${selectedTask?.id ?? 'task'}-${index}`}
-                      className={`sb-message sb-message--${message.role}`}
-                      data-role={message.role}
-                    >
-                      <span className="sb-message-role">
-                        {message.role === 'user' ? 'Owner request' : 'Fixture answer'}
-                      </span>
-                      <p>{message.text}</p>
-                    </article>
-                  ))}
-                </div>
-                <ActivityPanel groups={groups} />
-              </>
-            ) : taskView === 'list' ? (
-              <ListTaskView
-                rows={taskRows}
-                etaContext={etaContext}
-                selectedTaskId={selectedTask?.id ?? null}
-                onSelectTask={selectTask}
-              />
-            ) : taskView === 'board' ? (
-              <BoardTaskView
-                rows={taskRows}
-                etaContext={etaContext}
-                selectedTaskId={selectedTask?.id ?? null}
-                onSelectTask={selectTask}
-              />
-            ) : taskView === 'timeline' ? (
-              <TimelineTaskView
-                rows={taskRows}
-                etaContext={etaContext}
-                selectedTaskId={selectedTask?.id ?? null}
-                onSelectTask={selectTask}
-              />
-            ) : taskView === 'knowledge' ? (
-              <KnowledgeView model={fixture.knowledge} />
-            ) : taskView === 'office' ? (
-              scenario && officeProjectionResult ? (
-                <OfficeView
-                  projection={officeProjectionResult}
-                  projectName={fixture.projectName}
-                  replay={{
-                    points: officeReplayPointList,
-                    activeSeq: officeReplayActive,
-                    onSelect: selectOfficeReplayPoint,
-                  }}
-                  motion={{
-                    paused: officeMotionPaused,
-                    reducedMotion: motion.reducedMotion,
-                    onToggle: toggleOfficeMotion,
-                  }}
-                  selectedTaskId={selectedTask?.id ?? null}
-                  selectedWorkerId={selectedOfficeWorkerId}
-                  onSelectWorker={selectOfficeWorker}
-                />
-              ) : null
-            ) : scenario ? (
-              taskView === 'graph' ? (
-                <GraphTaskView
-                  scenario={scenario}
-                  rows={taskRows}
-                  selectedTaskId={selectedTask?.id ?? null}
-                  onSelectTask={selectTask}
-                />
-              ) : taskView === 'agents' ? (
-                <AgentsTaskView
-                  scenario={scenario}
-                  rows={taskRows}
-                  selectedTaskId={selectedTask?.id ?? null}
-                  onSelectTask={selectTask}
-                />
-              ) : (
-                <GoalsTaskView
-                  scenario={scenario}
-                  rows={taskRows}
-                  selectedTaskId={selectedTask?.id ?? null}
-                  onSelectTask={selectTask}
-                />
-              )
-            ) : null}
-            <p className="sb-readonly-note" data-testid="readonly-note">
-              Fixture conversation only · no model call · the shell renders events and never
-              authorizes actions.
-            </p>
-          </div>
+            </>
+          )}
         </section>
 
         <aside
@@ -1012,6 +1136,32 @@ export function Shell({ fixture, timeZone }: ShellProps) {
                   <p>{scenario.pendingApproval.summary}</p>
                   <code className="sb-task-id">{scenario.pendingApproval.id}</code>
                   <p className="sb-muted-note">Reading a request never approves it.</p>
+                  <button
+                    type="button"
+                    className="sb-ghost-btn"
+                    data-testid="approval-details-toggle"
+                    aria-expanded={approvalDetailsOpen}
+                    aria-controls="approval-details"
+                    onClick={toggleApprovalDetails}
+                  >
+                    {approvalDetailsOpen ? 'Hide approval details' : 'Approval details'}
+                  </button>
+                  {approvalDetailsOpen ? (
+                    <div
+                      id="approval-details"
+                      className="sb-approval-details"
+                      data-testid="approval-details"
+                    >
+                      <p>
+                        Approval <code>{scenario.pendingApproval.id}</code> for task{' '}
+                        <code>{scenario.pendingApproval.taskId}</code> · state{' '}
+                        {scenario.pendingApproval.state}
+                      </p>
+                      <p className="sb-muted-note">
+                        Reading approval details never approves or denies it.
+                      </p>
+                    </div>
+                  ) : null}
                 </div>
               ) : (
                 <p className="sb-empty">No pending approval in this fixture.</p>
@@ -1318,6 +1468,14 @@ export function Shell({ fixture, timeZone }: ShellProps) {
         ) : null}
         <span className="sb-sb-item sb-sb-sim">{simulationTag}</span>
       </footer>
+
+      {achievementPage ? (
+        <AchievementToast
+          page={achievementPage}
+          unseenCount={unseenCount}
+          onMarkSeen={markNoticesSeen}
+        />
+      ) : null}
 
       <CommandPalette open={paletteOpen} commands={commands} onClose={closePalette} />
     </div>
