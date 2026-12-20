@@ -2,13 +2,13 @@
 
 Current-only program view for agents. Detailed slice history, test counts and CI run IDs moved to the [roadmap history archive](archive/roadmap-history.md); the completed discovery plan and earlier work-plan status narrative are in the [work plan history archive](archive/work-plan-history.md). Current scope, acceptance checks and gates are in the [work plan](work-plan.md), decisions in the [round records](round-1-decisions.md) and per-slice evidence in the [package briefs](packages/README.md).
 
-Last reviewed: 2026-12-19. All ten interview rounds are decided; the standing owner approval covers slice proposals, implementation starts and owner reviews. Every accepted slice is fixture-only evidence — no live accounts, credentials, paid calls, remote deployment or schedules.
+Last reviewed: 2026-12-20. All ten interview rounds are decided; the standing owner approval covers slice proposals, implementation starts and owner reviews. Every accepted slice is fixture-only evidence — no live accounts, credentials, paid calls, remote deployment or schedules. Live-evidence prerequisites (mixed ceilings, authorized routes, second device, review path, manual checks) are recorded in [Round 20](round-20-decisions.md); no live test has been executed.
 
 ## Package status
 
 | Package | State | Latest accepted slice | Open remainder |
 |---|---|---|---|
-| [WP00 Discovery](packages/WP00-discovery.md) | Complete (accepted 2026-12-16) | Decision review and ADRs 0010–0013 | Live-test cost ceiling and account confirmation before any live smoke test |
+| [WP00 Discovery](packages/WP00-discovery.md) | Complete (accepted 2026-12-16) | Decision review and ADRs 0010–0013 | — |
 | [WP01 Foundation](packages/WP01-foundation.md) | Complete (accepted 2026-12-16) | Build, migration and replay in CI | — |
 | [WP02 Security and vault](packages/WP02-security-vault.md) | Complete (accepted 2026-12-16) | Policy, vault, broker, remote boundary, sandbox, audit | Independent security review (Gate E); WP16 passkey amendment not started |
 | [WP03 Provider adapters](packages/WP03-provider-adapters.md) | Complete (accepted 2026-12-16) | Six adapters, capability registry, model consent (fixtures) | Authorized live smoke tests; non-streaming parsing and real TLS transport |
@@ -56,7 +56,7 @@ A partial dependency permits integration only against a reviewed contract, never
 
 ## MVP demonstration
 
-The remote second-device recovery scenario in the [work plan](work-plan.md#mvp-acceptance-scenario--recover-a-coding-task-remotely) is not executed. It requires two authorized live generative routes (OpenAI API key/SIWC token-sharing and Anthropic API key are shortlisted), owner-supplied accounts and recorded cost ceilings. Offline fixtures alone pass only the control flow, never the MVP gate.
+The remote second-device recovery scenario in the [work plan](work-plan.md#mvp-acceptance-scenario--recover-a-coding-task-remotely) is not executed. [Round 20](round-20-decisions.md) (2026-12-20) records the authorized live routes (OpenAI subscription and Anthropic subscription under ADR 0009 experimental harness-emulation OAuth; DeepSeek API key additionally available), the mixed live-test ceilings (API-key routes €10 total, €2 per run, abort at 80 %; subscription/OAuth plan quota only, max one run/day), the same-LAN TLS second device and the review/manual-check paths; the live smoke harness, the live smoke runs and the scenario itself remain unexecuted. Offline fixtures alone pass only the control flow, never the MVP gate.
 
 ## Open work (ordered)
 
@@ -64,7 +64,7 @@ The remote second-device recovery scenario in the [work plan](work-plan.md#mvp-a
 2. **WP05 handover slice:** [WP06/WP07 handover integration](packages/WP05-orchestrator.md#accepted-slice--wp06wp07-handover-integration) — failover adoption of the canonical-context handover and cross-package handover evidence; accepted 2026-12-19 under the standing owner approval with local fixture/gate evidence (orchestrator contract 35, quota/failover contract 6, context-engine contract 6, schema 30 unchanged) and passing remote CI run [50514813100](https://github.com/Andre1Becker/SynapBench/actions/runs/50514813100) on `29f9d6d`; WP05 closure remains proposed and Gate C remains open.
 3. **WP12/WP13 integration:** live binding, product API, manual accessibility/OS-keyboard/native-zoom checks, packaged installers.
 4. **WP10, WP11, WP14:** telemetry/analytics across WP03–09, adaptive router after WP03/06/07/10, self-optimization after WP08–11.
-5. **Live evidence (Gate B/MVP):** owner supplies authorized OpenAI/Anthropic accounts and cost ceilings; run live provider smoke tests and the MVP demonstration.
+5. **Live evidence (Gate B/MVP):** prerequisites recorded 2026-12-20 in [Round 20](round-20-decisions.md): mixed ceilings, OpenAI/Anthropic subscription routes under ADR 0009 and a DeepSeek API key, same-LAN TLS second device, fresh independent agent review now with an external human reviewer before Gate E, and owner manual checks on the Linux desktop with Linux-first packaging. Outstanding: build the live smoke harness/runbook, run live provider smoke tests and the MVP demonstration, and execute the reviews and manual checks.
 6. **WP16/WP17:** WP17 first slice (contract and fixture-backed projection slice) is accepted 2026-12-19 under the standing owner approval with local fixture/gate evidence and remote CI run 50546381698 on `647c137` passed; the second WP17 slice ([Workbench Office view (fixture-backed)](packages/WP17-activity-office-achievements.md#accepted-slice--workbench-office-view-fixture-backed)) is accepted 2026-12-20 under the standing owner approval with local fixture/build and gate evidence and passing remote CI run 50583782551 on `0adef82`; the third WP17 slice ([Office controls and worker inspector (fixture-backed)](packages/WP17-activity-office-achievements.md#accepted-slice--office-controls-and-worker-inspector-fixture-backed)) is accepted 2026-12-20 under the standing owner approval with local fixture/build and gate evidence and passing remote CI run 50589024855 on `e000d85`; later WP17 slices remain proposed. WP16 stays proposed and needs the WP02 passkey amendment and product API contract first.
 7. **WP15:** end-to-end scenarios, independent security/architecture reviews, packaging, upgrade/restore, Hermes migration Q135.
 

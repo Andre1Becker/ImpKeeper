@@ -153,6 +153,8 @@ Inspected on 2026-12-16 at `/mnt/daten-4/Sourcecode/TokenAppMobile` (Android/Kot
 
 Selected for the MVP path subject to the owner's authorized accounts and explicit cost ceilings (no account or live call has been verified in WP00). **Owner confirmation 2026-12-16:** both routes below are authorized as the two MVP generative routes; all available accounts may be used for later live smoke tests once separately authorized, but an explicit cost ceiling remains to be recorded before any live test/spend.
 
+**Owner confirmation 2026-12-20:** the available authorized live routes are the OpenAI subscription, the Anthropic subscription and a DeepSeek API key ([Round 20](../round-20-decisions.md) Q264). The OpenAI and Anthropic subscription routes use the Hermes-style experimental harness-emulation OAuth route under ADR 0009 — Codex OAuth/backend for OpenAI and Claude Code setup-token/Claude Code credentials with Claude Code identity for Anthropic (Q265). Live-test ceilings are recorded in Q262–Q263: API-key routes €10 total, €2 per run, abort at 80 %; subscription/OAuth routes plan quota only, at most one live smoke run per day. No live call or account verification has been executed yet.
+
 1. **OpenAI — official routes** (Responses API):
    - **API key** (self-serve, pay-as-you-go), and/or
    - **Sign in with ChatGPT official open-source/local token-sharing** (dynamic client registration `dynamic_agent_client` + `ext_agent_host_id`; user grants `chatgpt.tokens.use.direct`; eligible Plus/Pro; public Responses API only; paid/remote apps require interest form). This is now a documented route and may fit SynapBench as a locally hosted Apache-2.0 app; eligibility and scope behaviour must be verified live with the owner's account.
@@ -166,10 +168,10 @@ Selected for the MVP path subject to the owner's authorized accounts and explici
 
 ## Open questions and required follow-up
 
-1. **Owner eligibility and cost ceilings:** owner confirmed (2026-12-16) that all available accounts may be used once live smoke tests are separately authorized; an explicit cost ceiling (per month or total) is still missing and must be recorded before any live test/spend. (WP00 does not authorize live calls.)
-2. **OpenAI route choice:** implement the official SIWC OSS token-sharing flow in addition to API keys? It requires per-user dynamic registration, stable host ID, scope validation and plan-usage-only Responses constraints; confirm eligibility of the owner's account and whether the project qualifies as open-source/local. The partner plugin flow remains limited-trial. Experimental harness-emulation mode is permitted opt-in per ADR 0009.
+1. **Owner eligibility and cost ceilings:** resolved 2026-12-20 in [Round 20](../round-20-decisions.md) Q262–Q265: authorized live routes and mixed ceilings recorded; live smoke tests remain unexecuted and run only under the recorded per-route limits. (WP00 itself authorizes no live call.)
+2. **OpenAI route choice:** decided 2026-12-20 in Round 20 Q265: the owner's OpenAI subscription uses the Hermes-style experimental harness-emulation OAuth route under ADR 0009; the official SIWC OSS token-sharing flow remains a documented option for a later review, not the chosen MVP route.
 3. **Google AI Ultra pilot:** SynapBench is not in the seven-app list; API key remains default. Google AI Ultra plan connect is available only if Google explicitly lists SynapBench; experimental Antigravity/Cloud Code harness OAuth is permitted opt-in per ADR 0009 with provider-block risk.
-4. **Anthropic CLI option:** decide whether an optional unmodified Claude Code CLI integration is in scope; otherwise API key default. Experimental harness OAuth is permitted opt-in per ADR 0009; never commit embedded client secrets or copy another app's credentials into the repo.
+4. **Anthropic CLI option:** decided 2026-12-20 in Round 20 Q265: the Anthropic subscription uses the Hermes-style harness-emulation OAuth route (setup-token/Claude Code credentials with Claude Code identity) under ADR 0009, not the unmodified Claude Code CLI integration; that CLI option stays a separate optional review item. Never commit embedded client secrets or copy another app's credentials into the repo.
 5. **Model catalog and prices** change frequently; WP03 must snapshot provenance and require per-model consent per Round 3. No model name/price in this document is a commitment.
 6. **Exact numeric limits** for OpenAI/Anthropic/Gemini/Mistral/Kimi/DeepSeek accounts are account-tier-specific; probe/record from console/API responses in WP03 with fixtures, not hard-coded constants.
 7. **Structured-output coverage** varies by model even within one provider; capability registry must carry per-model flags and a probed/declared provenance label.
@@ -178,4 +180,4 @@ Selected for the MVP path subject to the owner's authorized accounts and explici
 
 ## Evidence limit statement
 
-All rows are documentation review as of 2026-12-16. Nothing here claims observed live behavior, account eligibility, subscription entitlement or guaranteed availability. Provider APIs, models, pricing and terms are subject to change; WP03 must re-verify against live authorized accounts before adoption.
+All rows are documentation review as of 2026-12-16, with owner confirmations appended 2026-12-20. Nothing here claims observed live behavior, account eligibility, subscription entitlement or guaranteed availability; no live call was executed. Provider APIs, models, pricing and terms are subject to change; WP03 must re-verify against live authorized accounts before adoption.
