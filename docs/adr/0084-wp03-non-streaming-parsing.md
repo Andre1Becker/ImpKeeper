@@ -1,6 +1,6 @@
 # ADR 0084 — Non-streaming request and response parsing (WP03)
 
-- Status: proposed 2026-12-20 under the standing owner approval; implemented locally with fixture/build and gate evidence recorded in the [WP03 brief](../packages/WP03-provider-adapters.md); remote CI and acceptance pending
+- Status: accepted 2026-12-20 under the standing owner approval with local fixture/build and gate evidence recorded in the [WP03 brief](../packages/WP03-provider-adapters.md) and passing remote CI run [50649115064](https://github.com/Andre1Becker/SynapBench/actions/runs/50649115064) on `8ee643f`
 - Decision scope: WP03 adapter-contract follow-up slice; provider contract version 2 (`PROVIDER_CONTRACT_VERSION = 2`); request validation, request shape, endpoint selection and whole-body response parsing for `stream = false` across every generation wire family; no schema or migration change, no new dependency, no live-smoke contract change and no live provider call, real credential, account or paid spend
 - Related: [provider contracts](../contracts/provider-contracts.md), [WP03 brief](../packages/WP03-provider-adapters.md), [ADR 0015](0015-wp03-provider-contract.md), [ADR 0083](0083-wp03-gemini-antigravity-cloudcode-inference.md)
 
