@@ -1,6 +1,6 @@
 # ADR 0077 — WP12 Shared-element morphing between views (fixture-backed)
 
-- Status: recorded 2026-12-20; local fixture/build and gate evidence recorded in the [WP12 brief](../packages/WP12-interface.md); remote CI and owner acceptance pending
+- Status: recorded 2026-12-20; local fixture/build and gate evidence recorded in the [WP12 brief](../packages/WP12-interface.md); passing remote CI run [50605329870](https://github.com/Andre1Becker/SynapBench/actions/runs/50605329870) on `59ddcc2`; owner accepted 2026-12-20 under the standing owner approval
 - Decision scope: WP12 shared-element morphing between views (fixture-backed), interface contract version 12 (`UI_CONTRACT_VERSION = 12`), pure view-morph plan and keyframe helpers over the spring tokens, shared selected-task anchors in the read-only task views, one WAAPI inverse-transform morph per view switch under motion catalogue B, plain switches under catalogue A, reduced motion, missing selection or missing anchor, idle reset on scenario change, `Reset scenario` and `Reset layout state`; no schema, migration, Rust crate, fixture-model, view-id, view-switcher-order or layout-persistence change
 - Related: [interface contracts](../contracts/interface-contracts.md), [WP12 brief](../packages/WP12-interface.md), [Round 11](../round-11-decisions.md) Q203, [ADR 0059](0059-wp12-design-system-shell.md), [ADR 0062](0062-wp12-accessibility-ci-hardening.md), [ADR 0072](0072-wp12-orchestrator-graph-agents-goals-views.md)
 
