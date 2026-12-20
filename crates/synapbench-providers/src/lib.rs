@@ -12,6 +12,7 @@ pub mod client;
 pub mod contract;
 pub mod decision;
 pub mod fixture_server;
+pub mod gemini_cloudcode;
 pub mod live_smoke;
 pub mod live_transport;
 pub mod oauth_client_discovery;

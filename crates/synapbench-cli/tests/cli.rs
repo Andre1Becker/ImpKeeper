@@ -271,7 +271,7 @@ fn subscription_fixture_roundtrip_and_reset_guard() {
     assert_eq!(value["ok"], true);
     assert_eq!(value["canary_absent"], true);
     assert_eq!(value["routes"], 4);
-    assert_eq!(value["subscription_runs"], 1);
+    assert_eq!(value["subscription_runs"], 2);
     assert_eq!(value["ledger_version"], 1);
     assert!(value["checks"].as_u64().expect("checks") >= 40);
     let ledger =

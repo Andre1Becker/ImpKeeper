@@ -8,7 +8,13 @@ use crate::contract::{
     Effort, ErrorKind, MAX_TEXT_BYTES, MAX_TOOL_ARGUMENTS_BYTES, Message, Modality,
     NormalizedEvent, ProviderKind, ProviderRequest, ResponseFormat, Role, RouteClass, UsageSource,
 };
+use crate::gemini_cloudcode::{
+    GEMINI_CLOUDCODE_BASE_URL, GEMINI_CLOUDCODE_MAX_REQUEST_ID_BYTES,
+    GEMINI_CLOUDCODE_REQUEST_TYPE, GEMINI_CLOUDCODE_STREAM_PATH, GEMINI_CLOUDCODE_USER_AGENT,
+    GEMINI_CLOUDCODE_USER_AGENT_FIELD,
+};
 use crate::transport::{HttpRequest, HttpResponse, TransportError, split_base_url};
+use synapbench_core::live::strict_json_without_duplicate_keys;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WireFamily {
@@ -16,6 +22,7 @@ pub enum WireFamily {
     OpenAiChat,
     AnthropicMessages,
     GeminiGenerateContent,
+    GeminiCloudCode,
     OllamaChat,
 }
 
@@ -41,6 +48,8 @@ pub enum AdapterError {
     InvalidBaseUrl,
     #[error("missing provider credential")]
     MissingCredential,
+    #[error("invalid cloud code project id")]
+    InvalidProject,
 }
 
 #[derive(Debug, Clone)]
@@ -54,6 +63,9 @@ pub struct ProviderAdapter {
     experimental_notice: Option<String>,
     permission_status: String,
     experimental_opt_in: bool,
+    /// Cloud Code project id of the experimental Gemini / Antigravity route;
+    /// only set by `gemini_antigravity_subscription`.
+    project_id: Option<String>,
 }
 
 impl ProviderAdapter {
@@ -68,6 +80,7 @@ impl ProviderAdapter {
             experimental_notice: None,
             permission_status: "official_api_route".into(),
             experimental_opt_in: false,
+            project_id: None,
         }
     }
 
@@ -165,6 +178,7 @@ impl ProviderAdapter {
                 "reported_by_owner; provider terms prohibit third-party account emulation without written authorization"
                     .into(),
             experimental_opt_in: false,
+            project_id: None,
         }
     }
 
@@ -197,6 +211,7 @@ impl ProviderAdapter {
                 .permission_status()
                 .into(),
             experimental_opt_in: false,
+            project_id: None,
         }
     }
 
@@ -234,6 +249,37 @@ impl ProviderAdapter {
                 .permission_status()
                 .into(),
             experimental_opt_in: false,
+            project_id: None,
+        }
+    }
+
+    /// Experimental Gemini / Antigravity Cloud Code inference route (ADR 0009,
+    /// Round 20 Q265): bearer Google OAuth token and the documented Cloud Code
+    /// envelope against `v1internal:streamGenerateContent?alt=sse`. The
+    /// `project_id` comes from the `v1internal:loadCodeAssist` discovery step
+    /// and must be validated with `gemini_cloudcode::valid_cloudcode_project`
+    /// before construction.
+    pub fn gemini_antigravity_subscription(project_id: impl Into<String>) -> Self {
+        Self {
+            kind: ProviderKind::Gemini,
+            family: WireFamily::GeminiCloudCode,
+            base_url: GEMINI_CLOUDCODE_BASE_URL.into(),
+            auth_style: AuthStyle::Bearer,
+            extra_headers: vec![
+                ("User-Agent".into(), GEMINI_CLOUDCODE_USER_AGENT.into()),
+                ("Accept".into(), "text/event-stream".into()),
+            ],
+            route_class: RouteClass::Experimental,
+            experimental_notice: Some(
+                crate::subscription::SubscriptionRoute::GeminiAntigravity
+                    .experimental_notice()
+                    .into(),
+            ),
+            permission_status: crate::subscription::SubscriptionRoute::GeminiAntigravity
+                .permission_status()
+                .into(),
+            experimental_opt_in: false,
+            project_id: Some(project_id.into()),
         }
     }
 
@@ -293,6 +339,13 @@ impl ProviderAdapter {
     }
 
     pub fn endpoint(&self, model_id: &str) -> Result<Endpoint, AdapterError> {
+        if self.family == WireFamily::GeminiCloudCode
+            && !crate::gemini_cloudcode::valid_cloudcode_project(
+                self.project_id.as_deref().unwrap_or(""),
+            )
+        {
+            return Err(AdapterError::InvalidProject);
+        }
         let (scheme, host, port, prefix) =
             split_base_url(&self.base_url).map_err(|_| AdapterError::InvalidBaseUrl)?;
         let raw_path = match self.family {
@@ -315,6 +368,7 @@ impl ProviderAdapter {
             WireFamily::GeminiGenerateContent => {
                 format!("/v1beta/models/{model_id}:streamGenerateContent?alt=sse")
             }
+            WireFamily::GeminiCloudCode => GEMINI_CLOUDCODE_STREAM_PATH.to_string(),
             WireFamily::OllamaChat => "/api/chat".to_string(),
         };
         let path = if prefix.is_empty() {
@@ -539,51 +593,17 @@ impl ProviderAdapter {
                 }
                 body
             }
-            WireFamily::GeminiGenerateContent => {
-                let contents = request
-                    .messages
-                    .iter()
-                    .map(|m| {
-                        json!({
-                            "role": if m.role == Role::Assistant { "model" } else { "user" },
-                            "parts": [{"text": m.content}],
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                let mut generation_config = serde_json::Map::new();
-                if let Some(max) = request.max_output_tokens {
-                    generation_config.insert("maxOutputTokens".into(), json!(max));
-                }
-                if let Some(effort) = effort {
-                    generation_config
-                        .insert("thinkingConfig".into(), json!({"thinkingLevel": effort}));
-                }
-                match &request.response_format {
-                    ResponseFormat::Text => {}
-                    ResponseFormat::JsonObject => {
-                        generation_config
-                            .insert("responseMimeType".into(), json!("application/json"));
-                    }
-                    ResponseFormat::JsonSchema { schema, .. } => {
-                        generation_config
-                            .insert("responseMimeType".into(), json!("application/json"));
-                        generation_config.insert("responseSchema".into(), schema.clone());
-                    }
-                }
-                let mut body = json!({"contents": contents});
-                if !generation_config.is_empty() {
-                    body["generationConfig"] = Value::Object(generation_config);
-                }
-                if !request.tools.is_empty() {
-                    body["tools"] = json!([{
-                        "functionDeclarations": request.tools.iter().map(|tool| json!({
-                            "name": tool.name,
-                            "description": tool.description,
-                            "parameters": tool.schema,
-                        })).collect::<Vec<_>>()
-                    }]);
-                }
-                body
+            WireFamily::GeminiGenerateContent => gemini_request_body(request, effort),
+            WireFamily::GeminiCloudCode => {
+                let project = self.project_id.clone().unwrap_or_default();
+                json!({
+                    "project": project,
+                    "model": request.model_id,
+                    "request": gemini_request_body(request, effort),
+                    "requestType": GEMINI_CLOUDCODE_REQUEST_TYPE,
+                    "userAgent": GEMINI_CLOUDCODE_USER_AGENT_FIELD,
+                    "requestId": cloudcode_request_id(request),
+                })
             }
             WireFamily::OllamaChat => {
                 let mut body = json!({
@@ -641,11 +661,12 @@ impl ProviderAdapter {
         cancel: &dyn Fn() -> bool,
     ) -> Vec<NormalizedEvent> {
         if !(200..300).contains(&response.status) {
-            return vec![classify_http_error(
-                response.status,
-                &response.headers,
-                &response.body,
-            )];
+            let event = if self.family == WireFamily::GeminiCloudCode {
+                classify_cloudcode_http_error(response.status, &response.headers, &response.body)
+            } else {
+                classify_http_error(response.status, &response.headers, &response.body)
+            };
+            return vec![event];
         }
         let body = response.body_text_lossy();
         let mut collector = Collector::default();
@@ -654,6 +675,7 @@ impl ProviderAdapter {
             WireFamily::OpenAiChat => parse_openai_chat(&body, &mut collector, cancel),
             WireFamily::AnthropicMessages => parse_anthropic(&body, &mut collector, cancel),
             WireFamily::GeminiGenerateContent => parse_gemini(&body, &mut collector, cancel),
+            WireFamily::GeminiCloudCode => parse_gemini_cloudcode(&body, &mut collector, cancel),
             WireFamily::OllamaChat => parse_ollama(&body, &mut collector, cancel),
         }
         if !collector.terminal {
@@ -665,6 +687,73 @@ impl ProviderAdapter {
         }
         collector.events
     }
+}
+
+/// Gemini-shaped request body shared by the official Gemini route and the
+/// experimental Gemini / Antigravity Cloud Code envelope.
+fn gemini_request_body(request: &ProviderRequest, effort: Option<&str>) -> Value {
+    let contents = request
+        .messages
+        .iter()
+        .map(|m| {
+            json!({
+                "role": if m.role == Role::Assistant { "model" } else { "user" },
+                "parts": [{"text": m.content}],
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut generation_config = serde_json::Map::new();
+    if let Some(max) = request.max_output_tokens {
+        generation_config.insert("maxOutputTokens".into(), json!(max));
+    }
+    if let Some(effort) = effort {
+        generation_config.insert("thinkingConfig".into(), json!({"thinkingLevel": effort}));
+    }
+    match &request.response_format {
+        ResponseFormat::Text => {}
+        ResponseFormat::JsonObject => {
+            generation_config.insert("responseMimeType".into(), json!("application/json"));
+        }
+        ResponseFormat::JsonSchema { schema, .. } => {
+            generation_config.insert("responseMimeType".into(), json!("application/json"));
+            generation_config.insert("responseSchema".into(), schema.clone());
+        }
+    }
+    let mut body = json!({"contents": contents});
+    if !generation_config.is_empty() {
+        body["generationConfig"] = Value::Object(generation_config);
+    }
+    if !request.tools.is_empty() {
+        body["tools"] = json!([{
+            "functionDeclarations": request.tools.iter().map(|tool| json!({
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": tool.schema,
+            })).collect::<Vec<_>>()
+        }]);
+    }
+    body
+}
+
+/// Bounded opaque request id of the Cloud Code envelope, derived
+/// deterministically from the trusted-host project and task ids.
+fn cloudcode_request_id(request: &ProviderRequest) -> String {
+    let raw = format!("agent-{}-{}", request.project_id, request.task_id);
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if out.len() >= GEMINI_CLOUDCODE_MAX_REQUEST_ID_BYTES {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+            out.push(ch);
+        } else {
+            out.push('-');
+        }
+    }
+    if out.is_empty() {
+        out.push_str("agent-synapbench");
+    }
+    out
 }
 
 fn role_name(role: Role) -> &'static str {
@@ -1282,6 +1371,57 @@ fn parse_anthropic(body: &str, collector: &mut Collector, cancel: &dyn Fn() -> b
     collector.finish_success(stop);
 }
 
+fn inspect_gemini_chunk(
+    value: &Value,
+    collector: &mut Collector,
+    finish_seen: &mut bool,
+    tool_counter: &mut usize,
+) {
+    if let Some(id) = value.get("responseId").and_then(Value::as_str) {
+        collector.provider_request_id = Some(id.to_string());
+    }
+    if let Some(usage) = value.get("usageMetadata") {
+        collector.merge_usage(gemini_usage(usage));
+    }
+    if let Some(candidates) = value.get("candidates").and_then(Value::as_array) {
+        for candidate in candidates {
+            if let Some(parts) = candidate
+                .pointer("/content/parts")
+                .and_then(Value::as_array)
+            {
+                for part in parts {
+                    if let Some(text) = part.get("text").and_then(Value::as_str) {
+                        if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                            collector.push_reasoning(text);
+                        } else {
+                            collector.push_text(text);
+                        }
+                    }
+                    if let Some(call) = part.get("functionCall") {
+                        *tool_counter += 1;
+                        let name = call
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let id = call
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| format!("gemini-tool-{tool_counter}"));
+                        let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
+                        collector.push_tool_direct(id, name, args);
+                    }
+                }
+            }
+            if let Some(reason) = candidate.get("finishReason").and_then(Value::as_str) {
+                collector.stop_reason = Some(map_gemini_stop(reason));
+                *finish_seen = true;
+            }
+        }
+    }
+}
+
 fn parse_gemini(body: &str, collector: &mut Collector, cancel: &dyn Fn() -> bool) {
     let mut finish_seen = false;
     let mut tool_counter = 0usize;
@@ -1312,49 +1452,83 @@ fn parse_gemini(body: &str, collector: &mut Collector, cancel: &dyn Fn() -> bool
             collector.fail_with(error_event_from_payload(&value, None, None));
             break;
         }
-        if let Some(id) = value.get("responseId").and_then(Value::as_str) {
-            collector.provider_request_id = Some(id.to_string());
+        inspect_gemini_chunk(&value, collector, &mut finish_seen, &mut tool_counter);
+    }
+    if collector.terminal || collector.failed {
+        return;
+    }
+    if !finish_seen {
+        collector.fail(ErrorKind::Disconnected);
+        return;
+    }
+    let stop = collector
+        .stop_reason
+        .clone()
+        .unwrap_or_else(|| "stop".into());
+    collector.finish_success(stop);
+}
+
+/// Wrapped Cloud Code SSE parser of the experimental Gemini / Antigravity
+/// route: each `data:` frame is a strict JSON object carrying the Gemini chunk
+/// under `response` (`{"response": {"candidates": [...], "usageMetadata": ...}}`)
+/// or directly. Malformed JSON, duplicate keys, unexpected envelopes, error
+/// frames and streams without a terminal finish reason fail closed.
+fn parse_gemini_cloudcode(body: &str, collector: &mut Collector, cancel: &dyn Fn() -> bool) {
+    let mut finish_seen = false;
+    let mut tool_counter = 0usize;
+    for line in body.lines() {
+        if collector.terminal {
+            break;
         }
-        if let Some(usage) = value.get("usageMetadata") {
-            collector.merge_usage(gemini_usage(usage));
+        if cancel() {
+            collector.fail(ErrorKind::Cancelled);
+            break;
         }
-        if let Some(candidates) = value.get("candidates").and_then(Value::as_array) {
-            for candidate in candidates {
-                if let Some(parts) = candidate
-                    .pointer("/content/parts")
-                    .and_then(Value::as_array)
-                {
-                    for part in parts {
-                        if let Some(text) = part.get("text").and_then(Value::as_str) {
-                            if part.get("thought").and_then(Value::as_bool) == Some(true) {
-                                collector.push_reasoning(text);
-                            } else {
-                                collector.push_text(text);
-                            }
-                        }
-                        if let Some(call) = part.get("functionCall") {
-                            tool_counter += 1;
-                            let name = call
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            let id = call
-                                .get("id")
-                                .and_then(Value::as_str)
-                                .map(str::to_string)
-                                .unwrap_or_else(|| format!("gemini-tool-{tool_counter}"));
-                            let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
-                            collector.push_tool_direct(id, name, args);
-                        }
-                    }
-                }
-                if let Some(reason) = candidate.get("finishReason").and_then(Value::as_str) {
-                    collector.stop_reason = Some(map_gemini_stop(reason));
-                    finish_seen = true;
-                }
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(':') || line.starts_with("event:") {
+            continue;
+        }
+        let Some(payload) = line.strip_prefix("data:") else {
+            continue;
+        };
+        let payload = payload.trim();
+        if payload.is_empty() || payload == "[DONE]" {
+            continue;
+        }
+        if !strict_json_without_duplicate_keys(payload) {
+            collector.fail(ErrorKind::Malformed);
+            break;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(payload) else {
+            collector.fail(ErrorKind::Malformed);
+            break;
+        };
+        if value.get("error").is_some() {
+            collector.fail_with(cloudcode_error_event_from_payload(&value));
+            break;
+        }
+        let chunk = if let Some(response) = value.get("response") {
+            if response.is_object() {
+                response
+            } else {
+                collector.fail(ErrorKind::Malformed);
+                break;
             }
+        } else if value.get("candidates").is_some()
+            || value.get("usageMetadata").is_some()
+            || value.get("responseId").is_some()
+            || value.get("promptFeedback").is_some()
+        {
+            &value
+        } else {
+            collector.fail(ErrorKind::Malformed);
+            break;
+        };
+        if chunk.get("error").is_some() {
+            collector.fail_with(cloudcode_error_event_from_payload(chunk));
+            break;
         }
+        inspect_gemini_chunk(chunk, collector, &mut finish_seen, &mut tool_counter);
     }
     if collector.terminal || collector.failed {
         return;
@@ -1701,6 +1875,65 @@ fn error_event_from_payload(
 ) -> NormalizedEvent {
     let code = extract_error_code(value).unwrap_or_else(|| "server_error".into());
     classify_error_code(&code, status, headers)
+}
+
+/// Cloud Code HTTP error classification (experimental Gemini / Antigravity
+/// route only; the shared `classify_error_code` behaviour of the official
+/// routes stays unchanged): an HTTP 429 carrying a Google
+/// `RESOURCE_EXHAUSTED` payload or `code: 429` is a quota exhaustion, while a
+/// bare/other HTTP 429 stays `rate_limited`; every other status uses the
+/// shared HTTP classification.
+fn classify_cloudcode_http_error(
+    status: u16,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> NormalizedEvent {
+    if status == 429
+        && let Ok(value) = serde_json::from_slice::<Value>(body)
+        && let Some(error) = value.get("error").and_then(Value::as_object)
+    {
+        let exhausted = error
+            .get("status")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.eq_ignore_ascii_case("RESOURCE_EXHAUSTED"))
+            || error.get("code").and_then(Value::as_u64) == Some(429);
+        if exhausted {
+            return classify_error_code("quota_exhausted", Some(status), Some(headers));
+        }
+    }
+    classify_http_error(status, headers, body)
+}
+
+/// Cloud Code error-frame classification scoped to the Gemini / Antigravity
+/// route: Google API status/code names (`RESOURCE_EXHAUSTED`/429,
+/// `UNAUTHENTICATED`/401, `PERMISSION_DENIED`/403, `NOT_FOUND`/404) map to the
+/// documented error kinds; everything else uses the shared payload mapping.
+fn cloudcode_error_event_from_payload(value: &Value) -> NormalizedEvent {
+    if let Some(error) = value.get("error").and_then(Value::as_object) {
+        let status = error
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::to_ascii_lowercase);
+        let code = error
+            .get("code")
+            .map(|code| match code {
+                Value::String(text) => text.to_ascii_lowercase(),
+                Value::Number(number) => number.to_string(),
+                _ => String::new(),
+            })
+            .unwrap_or_default();
+        let mapped = match (status.as_deref(), code.as_str()) {
+            (Some("resource_exhausted"), _) | (_, "429") => Some("quota_exhausted"),
+            (Some("unauthenticated"), _) | (_, "401") => Some("auth_expired"),
+            (Some("permission_denied"), _) | (_, "403") => Some("auth_revoked"),
+            (Some("not_found"), _) | (_, "404") => Some("invalid_request"),
+            _ => None,
+        };
+        if let Some(code) = mapped {
+            return classify_error_code(code, None, None);
+        }
+    }
+    error_event_from_payload(value, None, None)
 }
 
 pub fn classify_http_error(

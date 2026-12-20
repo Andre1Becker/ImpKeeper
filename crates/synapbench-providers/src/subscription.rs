@@ -258,6 +258,8 @@ pub enum SubscriptionError {
     OAuthInvalid,
     #[error("subscription client id invalid")]
     ClientIdInvalid,
+    #[error("subscription cloud code project unavailable")]
+    ProjectUnavailable,
 }
 
 impl SubscriptionError {
@@ -274,6 +276,7 @@ impl SubscriptionError {
             Self::Transport => "subscription_transport_error",
             Self::OAuthInvalid => "subscription_oauth_invalid",
             Self::ClientIdInvalid => "subscription_client_id_invalid",
+            Self::ProjectUnavailable => "subscription_project_unavailable",
         }
     }
 }

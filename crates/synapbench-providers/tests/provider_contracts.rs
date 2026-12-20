@@ -2019,3 +2019,452 @@ fn experimental_subscription_adapters_carry_identity_and_require_opt_in() {
     assert_eq!(captured[0].header("originator"), Some("synapbench"));
     assert_eq!(captured[0].header("x-app"), None);
 }
+
+#[test]
+fn gemini_antigravity_cloudcode_envelope_wrapped_stream_and_opt_in_gate() {
+    use synapbench_providers::adapters::{AuthStyle, WireFamily};
+    use synapbench_providers::transport::HttpResponse;
+
+    let adapter = ProviderAdapter::gemini_antigravity_subscription("fixture-cloud-project");
+    assert_eq!(adapter.kind(), ProviderKind::Gemini);
+    assert_eq!(adapter.family(), WireFamily::GeminiCloudCode);
+    assert_eq!(adapter.base_url(), "https://cloudcode-pa.googleapis.com");
+    assert_eq!(adapter.auth_style(), AuthStyle::Bearer);
+    assert_eq!(adapter.route_class(), RouteClass::Experimental);
+    assert!(
+        adapter
+            .experimental_notice()
+            .expect("notice")
+            .contains("experimental")
+    );
+    assert!(
+        adapter
+            .permission_status()
+            .contains("restricted_experimental")
+    );
+    assert!(!adapter.supports_route());
+    assert!(
+        adapter
+            .clone()
+            .with_experimental_opt_in(true)
+            .supports_route()
+    );
+    let (model_id, model_version) = fixture_model_id(ProviderKind::Gemini);
+    assert_eq!(
+        adapter.endpoint(model_id).expect("endpoint").path,
+        "/v1internal:streamGenerateContent?alt=sse"
+    );
+    let mut request = fixture_request(ProviderKind::Gemini, model_id, model_version);
+    request.max_output_tokens = Some(16);
+    let http = adapter
+        .build_http_request(&request, Some(CANARY_KEY))
+        .expect("http");
+    let header = |name: &str| {
+        http.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    };
+    assert_eq!(
+        header("Authorization"),
+        Some(format!("Bearer {CANARY_KEY}").as_str())
+    );
+    assert_eq!(header("User-Agent"), Some("antigravity/cli/1.5.18"));
+    assert_eq!(header("Accept"), Some("text/event-stream"));
+    assert_eq!(header("Content-Type"), Some("application/json"));
+    assert_eq!(header("x-goog-api-client"), None);
+    assert_eq!(header("Client-Metadata"), None);
+    let body: Value = serde_json::from_slice(&http.body).expect("body json");
+    let keys = body
+        .as_object()
+        .expect("object")
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    assert_eq!(keys.len(), 6);
+    for key in [
+        "project",
+        "model",
+        "request",
+        "requestType",
+        "userAgent",
+        "requestId",
+    ] {
+        assert!(body.get(key).is_some(), "missing {key}");
+    }
+    assert_eq!(body["project"], "fixture-cloud-project");
+    assert_eq!(body["model"], model_id);
+    assert_eq!(body["requestType"], "agent");
+    assert_eq!(body["userAgent"], "antigravity");
+    assert_eq!(body["request"]["generationConfig"]["maxOutputTokens"], 16);
+    assert_eq!(body["request"]["contents"][0]["role"], "user");
+    assert!(
+        body["request"]["contents"][0]["parts"][0]["text"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+    );
+    let request_id = body["requestId"].as_str().expect("request id");
+    assert!(!request_id.is_empty() && request_id.len() <= 96);
+    assert!(
+        request_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    );
+    // The request id is deterministic for the same request; another task id
+    // yields another request id.
+    let again = adapter
+        .build_http_request(&request, Some(CANARY_KEY))
+        .expect("http again");
+    let again_body: Value = serde_json::from_slice(&again.body).expect("body json");
+    assert_eq!(again_body["requestId"], body["requestId"]);
+    let mut other = fixture_request(ProviderKind::Gemini, model_id, model_version);
+    other.task_id = "other-task".into();
+    other.max_output_tokens = Some(16);
+    let other_http = adapter
+        .build_http_request(&other, Some(CANARY_KEY))
+        .expect("http other");
+    let other_body: Value = serde_json::from_slice(&other_http.body).expect("body json");
+    assert_ne!(other_body["requestId"], body["requestId"]);
+    // An invalid or absent project id fails closed before any request is built.
+    for bad in ["", "bad project", &"a".repeat(65)] {
+        let invalid = ProviderAdapter::gemini_antigravity_subscription(bad);
+        assert!(matches!(
+            invalid.endpoint(model_id),
+            Err(synapbench_providers::adapters::AdapterError::InvalidProject)
+        ));
+        assert!(matches!(
+            invalid.build_http_request(&request, Some(CANARY_KEY)),
+            Err(synapbench_providers::adapters::AdapterError::InvalidProject)
+        ));
+    }
+
+    let sse = |body: String| HttpResponse {
+        status: 200,
+        headers: vec![("Content-Type".into(), "text/event-stream".into())],
+        body: body.into_bytes(),
+        truncated: false,
+    };
+    let wrapped = sse(
+        [
+            r#"data: {"response":{"responseId":"resp-cloud-1","candidates":[{"content":{"parts":[{"text":"Hel"}]}}]}}"#,
+            "",
+            r#"data: {"response":{"responseId":"resp-cloud-1","candidates":[{"content":{"parts":[{"text":"lo","thought":true},{"text":" answer"}]}}]}}"#,
+            "",
+            r#"data: {"response":{"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":2,"totalTokenCount":14}}}"#,
+            "",
+        ]
+        .join("\n"),
+    );
+    let events = adapter.parse_response(&wrapped);
+    assert_eq!(text_of(&events), "Hel answer");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        NormalizedEvent::ReasoningDelta { text } if text == "lo"
+    )));
+    // Reasoning text is persisted only as a presence marker.
+    let persisted = events
+        .iter()
+        .filter_map(|event| match event {
+            NormalizedEvent::ReasoningDelta { .. } => Some(event.persistable_payload()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0].get("present"), Some(&json!(true)));
+    assert!(persisted[0].to_string().find("text").is_none());
+    let done = done_of(&events).expect("done");
+    assert!(matches!(
+        done,
+        NormalizedEvent::Done { stop_reason, provider_request_id }
+            if stop_reason == "stop"
+                && provider_request_id.as_deref() == Some("resp-cloud-1")
+    ));
+    let usage = usage_of(&events).expect("usage");
+    assert!(matches!(
+        usage,
+        NormalizedEvent::Usage {
+            input_tokens: Some(12),
+            output_tokens: Some(2),
+            total_tokens: Some(14),
+            ..
+        }
+    ));
+
+    // Direct (unwrapped) Gemini chunk is accepted as well.
+    let direct = sse(
+        [
+            r#"data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":1,"totalTokenCount":4}}"#,
+            "",
+        ]
+        .join("\n"),
+    );
+    let direct_events = adapter.parse_response(&direct);
+    assert_eq!(text_of(&direct_events), "ok");
+    assert!(matches!(
+        done_of(&direct_events),
+        Some(NormalizedEvent::Done { stop_reason, .. }) if stop_reason == "length"
+    ));
+
+    // Fail-closed stream paths: malformed JSON, duplicate keys, unexpected
+    // envelope, error frame and a stream without a terminal finish reason.
+    let malformed = sse("data: {not json\n\n".into());
+    let events = adapter.parse_response(&malformed);
+    assert!(matches!(
+        error_of(&events),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::Malformed,
+            ..
+        })
+    ));
+    assert!(done_of(&events).is_none());
+    let duplicate = sse(r#"data: {"response":{"responseId":"a","responseId":"b"}}"#.to_string());
+    assert!(matches!(
+        error_of(&adapter.parse_response(&duplicate)),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::Malformed,
+            ..
+        })
+    ));
+    let unexpected = sse(r#"data: {"traceId":"t-1"}"#.to_string());
+    assert!(matches!(
+        error_of(&adapter.parse_response(&unexpected)),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::Malformed,
+            ..
+        })
+    ));
+    let error_frame = sse(
+        r#"data: {"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"canary echo"}}"#
+            .to_string(),
+    );
+    let events = adapter.parse_response(&error_frame);
+    assert!(matches!(
+        error_of(&events),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::QuotaExhausted,
+            ..
+        })
+    ));
+    assert!(!event_json(&events).contains("canary echo"));
+    let partial = sse(
+        r#"data: {"response":{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}}"#.to_string(),
+    );
+    assert!(matches!(
+        error_of(&adapter.parse_response(&partial)),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::Disconnected,
+            ..
+        })
+    ));
+    // HTTP status classification of the Cloud Code route.
+    let http_error = |status: u16, body: &str| HttpResponse {
+        status,
+        headers: Vec::new(),
+        body: body.as_bytes().to_vec(),
+        truncated: false,
+    };
+    assert!(matches!(
+        error_of(&adapter.parse_response(&http_error(
+            429,
+            r#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}"#
+        ))),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::QuotaExhausted,
+            ..
+        })
+    ));
+    assert!(matches!(
+        error_of(&adapter.parse_response(&http_error(401, r#"{"error":"unauthorized"}"#))),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::AuthExpired,
+            ..
+        })
+    ));
+    assert!(matches!(
+        error_of(&adapter.parse_response(&http_error(403, r#"{"error":"blocked"}"#))),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::AuthRevoked,
+            ..
+        })
+    ));
+    assert!(matches!(
+        error_of(&adapter.parse_response(&http_error(500, r#"{"error":"internal"}"#))),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::ServerError,
+            ..
+        })
+    ));
+    assert!(matches!(
+        error_of(&adapter.parse_response(&http_error(404, r#"{"error":"not found"}"#))),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::InvalidRequest,
+            ..
+        })
+    ));
+    // A bare/other HTTP 429 stays rate_limited on the Cloud Code route.
+    assert!(matches!(
+        error_of(&adapter.parse_response(&http_error(429, "<html>too many requests</html>"))),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::RateLimited,
+            ..
+        })
+    ));
+    // The official Gemini route keeps the shared HTTP classification
+    // unchanged for the same Google error body.
+    let official = ProviderAdapter::gemini();
+    let official_response = HttpResponse {
+        status: 429,
+        headers: Vec::new(),
+        body: br#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}"#.to_vec(),
+        truncated: false,
+    };
+    assert!(matches!(
+        error_of(&official.parse_response(&official_response)),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::RateLimited,
+            ..
+        })
+    ));
+    // finishReason safety class maps to content_filter.
+    let filtered = sse(
+        r#"data: {"response":{"candidates":[{"content":{"parts":[]},"finishReason":"SAFETY"}]}}"#
+            .to_string(),
+    );
+    assert!(matches!(
+        done_of(&adapter.parse_response(&filtered)),
+        Some(NormalizedEvent::Done { stop_reason, .. }) if stop_reason == "content_filter"
+    ));
+    // In-stream Google error status/code names map to the documented kinds.
+    for (frame, expected) in [
+        (
+            r#"data: {"error":{"code":401,"status":"UNAUTHENTICATED"}}"#,
+            ErrorKind::AuthExpired,
+        ),
+        (
+            r#"data: {"error":{"code":403,"status":"PERMISSION_DENIED"}}"#,
+            ErrorKind::AuthRevoked,
+        ),
+        (
+            r#"data: {"error":{"code":404,"status":"NOT_FOUND"}}"#,
+            ErrorKind::InvalidRequest,
+        ),
+        (r#"data: {"error":{"code":429}}"#, ErrorKind::QuotaExhausted),
+    ] {
+        let events = adapter.parse_response(&sse(format!("{frame}\n\n")));
+        assert!(
+            matches!(error_of(&events), Some(NormalizedEvent::Error { kind, .. }) if *kind == expected),
+            "frame {frame}"
+        );
+    }
+
+    // The experimental route requires both adapter and runtime-gate opt-in.
+    let temp = tempfile::tempdir().unwrap();
+    let registry = open_registry(&temp);
+    let capabilities = ModelCapabilities::fixture_for(ProviderKind::Gemini);
+    registry
+        .apply_refresh(
+            ProviderKind::Gemini,
+            "acct-1",
+            "fixture",
+            Ok(vec![ModelDescriptor {
+                provider: ProviderKind::Gemini,
+                account_id: "acct-1".into(),
+                model_id: model_id.into(),
+                model_version: model_version.into(),
+                capabilities: capabilities.clone(),
+            }]),
+        )
+        .expect("refresh");
+    registry
+        .decide_consent(
+            ProviderKind::Gemini,
+            "acct-1",
+            model_id,
+            model_version,
+            ConsentDecision::Enabled,
+        )
+        .expect("consent");
+    registry
+        .register_account_route(
+            ProviderKind::Gemini,
+            "acct-1",
+            RouteClass::Experimental,
+            false,
+            "restricted_experimental",
+        )
+        .expect("route");
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(
+            [
+                r#"data: {"response":{"responseId":"resp-cloud-1","candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":1,"totalTokenCount":4}}}"#,
+                "",
+            ]
+            .join("\n"),
+        ),
+        FixtureResponse::sse(
+            [
+                r#"data: {"response":{"responseId":"resp-cloud-2","candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":1,"totalTokenCount":4}}}"#,
+                "",
+            ]
+            .join("\n"),
+        ),
+    ]);
+    let ctx = CallContext::fixture("project-a", "acct-1");
+    let plain = ProviderAdapter::gemini_antigravity_subscription("fixture-cloud-project")
+        .with_base_url(server.base_url());
+    let client = client_for(
+        plain.clone(),
+        Arc::new(FixtureHttpTransport::default()),
+        Arc::new(StaticCredentialSource::new(CANARY_KEY)),
+        registry.clone(),
+        capabilities.clone(),
+    );
+    assert!(matches!(
+        client.call(&ctx, &request),
+        Err(ProviderError::ExperimentalOptInRequired)
+    ));
+    assert_eq!(server.request_count(), 0);
+    let opted = adapter
+        .clone()
+        .with_base_url(server.base_url())
+        .with_experimental_opt_in(true);
+    let client = client_for(
+        opted.clone(),
+        Arc::new(FixtureHttpTransport::default()),
+        Arc::new(StaticCredentialSource::new(CANARY_KEY)),
+        registry.clone(),
+        capabilities.clone(),
+    );
+    assert!(matches!(
+        client.call(&ctx, &request),
+        Err(ProviderError::ExperimentalOptInRequired)
+    ));
+    assert_eq!(server.request_count(), 0);
+    registry
+        .set_experimental_opt_in(
+            ProviderKind::Gemini,
+            "acct-1",
+            RouteClass::Experimental,
+            true,
+        )
+        .expect("opt-in");
+    let client = client_for(
+        opted,
+        Arc::new(FixtureHttpTransport::default()),
+        Arc::new(StaticCredentialSource::new(CANARY_KEY)),
+        registry,
+        capabilities,
+    );
+    let events = client.call(&ctx, &request).expect("call");
+    assert!(done_of(&events).is_some());
+    assert_eq!(server.request_count(), 1);
+    let captured = server.requests();
+    assert_eq!(
+        captured[0].path,
+        "/v1internal:streamGenerateContent?alt=sse"
+    );
+    assert_eq!(
+        captured[0].header("authorization"),
+        Some(format!("Bearer {CANARY_KEY}").as_str())
+    );
+}

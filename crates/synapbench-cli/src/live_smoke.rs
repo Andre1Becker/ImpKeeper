@@ -20,6 +20,9 @@ use synapbench_providers::client::{
 use synapbench_providers::contract::{
     Message, Modality, ProviderKind, ProviderRequest, ResponseFormat, Role,
 };
+use synapbench_providers::gemini_cloudcode::{
+    GEMINI_CLOUDCODE_BASE_URL, load_code_assist_request, parse_load_code_assist_response,
+};
 use synapbench_providers::live_smoke::{
     LiveSmokeLedger, LiveSmokeOutcome, LiveSmokePlan, plan_live_smoke_run, run_live_smoke,
 };
@@ -421,15 +424,19 @@ fn run_live_smoke_with(
 
 /// Subscription adapter for a route; `subscription_base` is an optional loopback
 /// fixture override that roots both the adapter and the OAuth endpoints at a
-/// scripted fixture server.
+/// scripted fixture server. `project_id` is the discovered Cloud Code project
+/// of the Gemini / Antigravity route.
 fn subscription_adapter(
     route: SubscriptionRoute,
     subscription_base: Option<&str>,
+    project_id: Option<&str>,
 ) -> Option<ProviderAdapter> {
     let adapter = match route {
         SubscriptionRoute::OpenAiCodex => ProviderAdapter::openai_subscription(),
         SubscriptionRoute::AnthropicClaudeCode => ProviderAdapter::anthropic_subscription(),
-        SubscriptionRoute::GeminiAntigravity => return None,
+        SubscriptionRoute::GeminiAntigravity => {
+            ProviderAdapter::gemini_antigravity_subscription(project_id?)
+        }
     };
     Some(match subscription_base {
         Some(base) => adapter.with_base_url(base),
@@ -512,12 +519,6 @@ pub(crate) fn run_live_smoke_with_base(
             if args.plan_only {
                 return Ok(plan_json(&plan));
             }
-            if subscription_route == SubscriptionRoute::GeminiAntigravity {
-                // Gemini / Antigravity sign-in, token storage and refresh are
-                // implemented; the Cloud Code inference adapter for the
-                // live-smoke call is carried forward.
-                return Err(fixed_error("subscription_route_unavailable"));
-            }
             let transport = transport_factory()?;
             let now_unix = clock.now_unix_seconds();
             if tokens.needs_refresh(now_unix, TOKEN_REFRESH_SKEW_SECONDS) {
@@ -566,9 +567,31 @@ pub(crate) fn run_live_smoke_with_base(
                     .map_err(|error| fixed_error(error.label()))?;
                 tokens = refreshed;
             }
-            let adapter = subscription_adapter(subscription_route, subscription_base.as_deref())
-                .ok_or_else(|| fixed_error("subscription_route_unavailable"))?
-                .with_experimental_opt_in(true);
+            let project_id = if subscription_route == SubscriptionRoute::GeminiAntigravity {
+                // Cloud Code project discovery runs after token load/refresh
+                // and before the pre-call ledger record; a refusal writes
+                // nothing.
+                let base = subscription_base
+                    .as_deref()
+                    .unwrap_or(GEMINI_CLOUDCODE_BASE_URL);
+                let request = load_code_assist_request(base, &tokens.access_token)
+                    .map_err(|error| fixed_error(error.label()))?;
+                let response = transport
+                    .send(&request)
+                    .map_err(|_| fixed_error("subscription_transport_error"))?;
+                let project = parse_load_code_assist_response(response.status, &response.body)
+                    .map_err(|error| fixed_error(error.label()))?;
+                Some(project)
+            } else {
+                None
+            };
+            let adapter = subscription_adapter(
+                subscription_route,
+                subscription_base.as_deref(),
+                project_id.as_deref(),
+            )
+            .ok_or_else(|| fixed_error("subscription_route_unavailable"))?
+            .with_experimental_opt_in(true);
             let client = build_client(adapter, transport, tokens.access_token, args, None, true);
             run_and_record(&client, args, policy, &mut ledger, &args.ledger, clock)
         }
@@ -1418,5 +1441,424 @@ mod tests {
         let tokens = reloaded.tokens_for("openai", "openai-sub").expect("tokens");
         assert_eq!(tokens.access_token, "fresh-access-token");
         assert_eq!(tokens.refresh_token.as_deref(), Some("old-refresh-token"));
+    }
+
+    fn gemini_subscription_policy() -> LiveCallPolicy {
+        LiveCallPolicy::from_values(
+            true,
+            parse_live_routes(
+                r#"[{"provider":"gemini","account_id":"gemini-sub","mode":"subscription"}]"#,
+            )
+            .expect("routes"),
+        )
+    }
+
+    fn gemini_subscription_args(
+        ledger: &Path,
+        token_store: Option<&Path>,
+        plan_only: bool,
+    ) -> LiveSmokeArgs {
+        LiveSmokeArgs {
+            ledger: ledger.to_path_buf(),
+            provider: "gemini".into(),
+            account_id: "gemini-sub".into(),
+            model: "gemini-2.5-flash".into(),
+            model_version: "live".into(),
+            credential_env: None,
+            token_store: token_store.map(Path::to_path_buf),
+            client_id_env: "SYNAP_CLIENT_ID".into(),
+            experimental_opt_in: true,
+            max_output_tokens: 16,
+            input_price_per_million: None,
+            output_price_per_million: None,
+            price_currency: None,
+            plan_only,
+        }
+    }
+
+    fn seed_gemini_store(path: &Path, access_token: &str) {
+        let mut store = SubscriptionTokenStore::default();
+        store
+            .set(
+                "gemini",
+                "gemini-sub",
+                &synapbench_providers::subscription::SubscriptionTokens {
+                    access_token: access_token.into(),
+                    refresh_token: Some("gemini-refresh-token".into()),
+                    expires_at: Some(NOW + 3600),
+                    account_label: None,
+                },
+                true,
+                NOW - 100,
+            )
+            .expect("set");
+        store.save(path).expect("save store");
+    }
+
+    fn gemini_cloudcode_sse() -> Vec<u8> {
+        [
+            r#"data: {"response":{"responseId":"resp-cloud-1","candidates":[{"content":{"parts":[{"text":"ok"}],"role":"model"}}]}}"#,
+            "",
+            r#"data: {"response":{"responseId":"resp-cloud-1","candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":1,"totalTokenCount":13}}}"#,
+            "",
+        ]
+        .join("\n")
+        .into_bytes()
+    }
+
+    #[test]
+    fn gemini_plan_only_makes_no_discovery_or_provider_call() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ledger = dir.path().join("ledger.json");
+        let store_path = dir.path().join("subscription-tokens.json");
+        seed_gemini_store(&store_path, CANARY);
+        let policy = gemini_subscription_policy();
+        let args = gemini_subscription_args(&ledger, Some(&store_path), true);
+        let transport_called = Cell::new(false);
+        let value = run_live_smoke_with_base(
+            &args,
+            &policy,
+            |_| None,
+            |_| None,
+            || {
+                transport_called.set(true);
+                Err(fixed_error("transport must not be built for --plan-only"))
+            },
+            Some("http://127.0.0.1:1".into()),
+            &FixedClock::new(NOW),
+        )
+        .expect("plan");
+        assert!(!transport_called.get());
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["plan_only"], true);
+        assert_eq!(value["provider"], "gemini");
+        assert_eq!(value["route_mode"], "subscription");
+        assert_eq!(value["route_class"], "experimental");
+        assert_eq!(value["total"], Value::Null);
+        assert!(!ledger.exists());
+        assert!(!value.to_string().contains(CANARY));
+    }
+
+    #[test]
+    fn gemini_subscription_run_discovers_project_and_records_plan_quota_use() {
+        use synapbench_providers::fixture_server::{FixtureResponse, FixtureServer};
+        use synapbench_providers::transport::FixtureHttpTransport;
+
+        let server = FixtureServer::start(vec![
+            FixtureResponse::json(
+                200,
+                &json!({"cloudaicompanionProject": "fixture-cloud-project"}),
+            ),
+            FixtureResponse::sse(gemini_cloudcode_sse()),
+        ]);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ledger_path = dir.path().join("ledger.json");
+        let store_path = dir.path().join("subscription-tokens.json");
+        seed_gemini_store(&store_path, CANARY);
+        let policy = gemini_subscription_policy();
+        let args = gemini_subscription_args(&ledger_path, Some(&store_path), false);
+        let value = run_live_smoke_with_base(
+            &args,
+            &policy,
+            |_| None,
+            |_| None,
+            || Ok(Arc::new(FixtureHttpTransport::new(2_000)) as Arc<dyn Transport>),
+            Some(server.base_url()),
+            &FixedClock::new(NOW),
+        )
+        .expect("gemini run");
+
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["plan_only"], false);
+        assert_eq!(value["provider"], "gemini");
+        assert_eq!(value["route_mode"], "subscription");
+        assert_eq!(value["route_class"], "experimental");
+        assert_eq!(value["experimental"], true);
+        assert_eq!(value["outcome"], "completed");
+        assert_eq!(value["plan_quota_used"], true);
+        assert_eq!(value["cost"], Value::Null);
+        assert_eq!(value["paid_fallback_authorized"], false);
+        assert_eq!(value["run_date"], "2026-01-01");
+        assert_eq!(value["input_tokens"], 12);
+        assert_eq!(value["output_tokens"], 1);
+        assert!(!value.to_string().contains(CANARY));
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].path, "/v1internal:loadCodeAssist");
+        assert_eq!(
+            requests[0].header("authorization"),
+            Some(format!("Bearer {CANARY}").as_str())
+        );
+        assert_eq!(
+            requests[0].header("user-agent"),
+            Some("antigravity/cli/1.5.18")
+        );
+        let discovery: Value = requests[0].body_json().expect("discovery json");
+        assert_eq!(discovery["metadata"]["ideType"], "ANTIGRAVITY");
+        assert_eq!(
+            requests[1].path,
+            "/v1internal:streamGenerateContent?alt=sse"
+        );
+        assert_eq!(
+            requests[1].header("authorization"),
+            Some(format!("Bearer {CANARY}").as_str())
+        );
+        assert_eq!(
+            requests[1].header("user-agent"),
+            Some("antigravity/cli/1.5.18")
+        );
+        assert_eq!(requests[1].header("accept"), Some("text/event-stream"));
+        assert_eq!(requests[1].header("x-goog-api-client"), None);
+        assert_eq!(requests[1].header("client-metadata"), None);
+        let envelope: Value = requests[1].body_json().expect("envelope json");
+        assert_eq!(envelope["project"], "fixture-cloud-project");
+        assert_eq!(envelope["model"], "gemini-2.5-flash");
+        assert_eq!(envelope["requestType"], "agent");
+        assert_eq!(envelope["userAgent"], "antigravity");
+        assert!(
+            envelope["requestId"]
+                .as_str()
+                .is_some_and(|value| !value.is_empty() && value.len() <= 96)
+        );
+        assert_eq!(
+            envelope["request"]["contents"][0]["parts"][0]["text"],
+            LIVE_SMOKE_PROMPT
+        );
+        assert_eq!(
+            envelope["request"]["generationConfig"]["maxOutputTokens"],
+            16
+        );
+
+        let ledger_text = std::fs::read_to_string(&ledger_path).expect("ledger file");
+        assert!(!ledger_text.contains(CANARY));
+        let ledger: Value = serde_json::from_str(&ledger_text).expect("ledger json");
+        assert_eq!(
+            ledger["routes"]["gemini/gemini-sub"]["subscription_run_dates"],
+            json!(["2026-01-01"])
+        );
+        assert_eq!(
+            ledger["routes"]["gemini/gemini-sub"]["currency"],
+            Value::Null
+        );
+        assert_eq!(ledger["records"][0]["route_mode"], "subscription");
+        assert_eq!(ledger["records"][0]["plan_quota_used"], true);
+        assert_eq!(ledger["records"][0]["cost"], Value::Null);
+
+        // The second run on the same UTC day is refused by the daily cap
+        // before any discovery or provider request.
+        let before = server.request_count();
+        let error = run_live_smoke_with_base(
+            &args,
+            &policy,
+            |_| None,
+            |_| None,
+            || Ok(Arc::new(FixtureHttpTransport::new(2_000)) as Arc<dyn Transport>),
+            Some(server.base_url()),
+            &FixedClock::new(NOW),
+        )
+        .expect_err("daily cap");
+        assert_eq!(error.to_string(), "live_subscription_daily_cap");
+        assert_eq!(server.request_count(), before);
+    }
+
+    #[test]
+    fn gemini_discovery_refusals_write_nothing() {
+        use synapbench_providers::fixture_server::{FixtureResponse, FixtureServer};
+        use synapbench_providers::transport::{FixtureHttpTransport, TransportError};
+
+        struct FailingTransport;
+        impl Transport for FailingTransport {
+            fn send(
+                &self,
+                _request: &synapbench_providers::transport::HttpRequest,
+            ) -> Result<synapbench_providers::transport::HttpResponse, TransportError> {
+                Err(TransportError::Io("fixture refused".into()))
+            }
+        }
+
+        let cases: Vec<(Option<(u16, Value)>, &'static str)> = vec![
+            (
+                Some((401, json!({"error": "unauthorized"}))),
+                "subscription_auth_revoked",
+            ),
+            (
+                Some((403, json!({"error": "blocked"}))),
+                "subscription_route_unavailable",
+            ),
+            (
+                Some((404, json!({"error": "not found"}))),
+                "subscription_route_unavailable",
+            ),
+            (
+                Some((429, json!({"error": "resource exhausted"}))),
+                "subscription_route_unavailable",
+            ),
+            (
+                Some((500, json!({"error": "internal"}))),
+                "subscription_route_unavailable",
+            ),
+            (
+                Some((200, json!({"cloudaicompanionProject": ""}))),
+                "subscription_project_unavailable",
+            ),
+            (
+                Some((200, json!({"tier": "free"}))),
+                "subscription_project_unavailable",
+            ),
+            (
+                Some((200, json!({"cloudaicompanionProject": 42}))),
+                "subscription_project_unavailable",
+            ),
+            (None, "subscription_transport_error"),
+        ];
+        for (response, label) in cases {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let ledger_path = dir.path().join("ledger.json");
+            let store_path = dir.path().join("subscription-tokens.json");
+            seed_gemini_store(&store_path, CANARY);
+            let before = std::fs::read(&store_path).expect("store before");
+            let policy = gemini_subscription_policy();
+            let args = gemini_subscription_args(&ledger_path, Some(&store_path), false);
+            let error = match response {
+                Some((status, body)) => {
+                    let server = FixtureServer::start(vec![FixtureResponse::json(status, &body)]);
+                    run_live_smoke_with_base(
+                        &args,
+                        &policy,
+                        |_| None,
+                        |_| None,
+                        || Ok(Arc::new(FixtureHttpTransport::new(2_000)) as Arc<dyn Transport>),
+                        Some(server.base_url()),
+                        &FixedClock::new(NOW),
+                    )
+                    .expect_err("discovery refusal")
+                }
+                None => run_live_smoke_with_base(
+                    &args,
+                    &policy,
+                    |_| None,
+                    |_| None,
+                    || Ok(Arc::new(FailingTransport) as Arc<dyn Transport>),
+                    Some("http://127.0.0.1:1".into()),
+                    &FixedClock::new(NOW),
+                )
+                .expect_err("discovery transport error"),
+            };
+            assert_eq!(error.to_string(), label);
+            assert!(!ledger_path.exists(), "no ledger write on {label}");
+            assert_eq!(std::fs::read(&store_path).expect("store after"), before);
+        }
+
+        // A malformed discovery JSON body is refused as an invalid OAuth-style
+        // response and also writes nothing.
+        let server = FixtureServer::start(vec![FixtureResponse {
+            status: 200,
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            body: b"not json".to_vec(),
+            delay_ms: 0,
+        }]);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ledger_path = dir.path().join("ledger.json");
+        let store_path = dir.path().join("subscription-tokens.json");
+        seed_gemini_store(&store_path, CANARY);
+        let args = gemini_subscription_args(&ledger_path, Some(&store_path), false);
+        let error = run_live_smoke_with_base(
+            &args,
+            &gemini_subscription_policy(),
+            |_| None,
+            |_| None,
+            || Ok(Arc::new(FixtureHttpTransport::new(2_000)) as Arc<dyn Transport>),
+            Some(server.base_url()),
+            &FixedClock::new(NOW),
+        )
+        .expect_err("malformed discovery");
+        assert_eq!(error.to_string(), "subscription_oauth_invalid");
+        assert!(!ledger_path.exists());
+    }
+
+    #[test]
+    fn gemini_refreshes_expiring_token_once_before_discovery() {
+        use synapbench_providers::fixture_server::{FixtureResponse, FixtureServer};
+        use synapbench_providers::transport::FixtureHttpTransport;
+
+        let server = FixtureServer::start(vec![
+            FixtureResponse::json(
+                200,
+                &json!({
+                    "access_token": format!("{CANARY}-new-access"),
+                    "refresh_token": "new-gemini-refresh",
+                    "expires_in": 3600,
+                    "token_type": "Bearer"
+                }),
+            ),
+            FixtureResponse::json(
+                200,
+                &json!({"cloudaicompanionProject": "fixture-cloud-project"}),
+            ),
+            FixtureResponse::sse(gemini_cloudcode_sse()),
+        ]);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ledger_path = dir.path().join("ledger.json");
+        let store_path = dir.path().join("subscription-tokens.json");
+        let mut store = SubscriptionTokenStore::default();
+        store
+            .set(
+                "gemini",
+                "gemini-sub",
+                &synapbench_providers::subscription::SubscriptionTokens {
+                    access_token: "old-gemini-access".into(),
+                    refresh_token: Some("old-gemini-refresh".into()),
+                    expires_at: Some(NOW - 10),
+                    account_label: None,
+                },
+                true,
+                NOW - 100,
+            )
+            .expect("set");
+        store.save(&store_path).expect("save store");
+        let policy = gemini_subscription_policy();
+        let args = gemini_subscription_args(&ledger_path, Some(&store_path), false);
+        let value = run_live_smoke_with_base(
+            &args,
+            &policy,
+            |_| None,
+            |name| (name == "SYNAP_CLIENT_ID").then(|| "client-1".to_string()),
+            || Ok(Arc::new(FixtureHttpTransport::new(2_000)) as Arc<dyn Transport>),
+            Some(server.base_url()),
+            &FixedClock::new(NOW),
+        )
+        .expect("refreshed gemini run");
+
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["plan_quota_used"], true);
+        assert!(!value.to_string().contains(CANARY));
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[0].path, "/token");
+        let form = String::from_utf8_lossy(&requests[0].body).to_string();
+        assert!(form.contains("grant_type=refresh_token"));
+        assert!(form.contains("refresh_token=old-gemini-refresh"));
+        assert!(form.contains("client_id=client-1"));
+        assert_eq!(requests[1].path, "/v1internal:loadCodeAssist");
+        assert_eq!(
+            requests[1].header("authorization"),
+            Some(format!("Bearer {CANARY}-new-access").as_str())
+        );
+        assert_eq!(
+            requests[2].path,
+            "/v1internal:streamGenerateContent?alt=sse"
+        );
+        assert_eq!(
+            requests[2].header("authorization"),
+            Some(format!("Bearer {CANARY}-new-access").as_str())
+        );
+
+        let reloaded = SubscriptionTokenStore::load(&store_path).expect("reload store");
+        let tokens = reloaded.tokens_for("gemini", "gemini-sub").expect("tokens");
+        assert_eq!(tokens.access_token, format!("{CANARY}-new-access"));
+        assert_eq!(tokens.refresh_token.as_deref(), Some("new-gemini-refresh"));
+        assert_eq!(tokens.expires_at, Some(NOW + 3600));
     }
 }

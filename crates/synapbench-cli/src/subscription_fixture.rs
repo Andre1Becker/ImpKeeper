@@ -94,6 +94,17 @@ fn openai_subscription_sse() -> Vec<u8> {
     ])
 }
 
+fn gemini_cloudcode_sse() -> Vec<u8> {
+    [
+        r#"data: {"response":{"responseId":"resp-cloud-1","candidates":[{"content":{"parts":[{"text":"ok"}],"role":"model"}}]}}"#,
+        "",
+        r#"data: {"response":{"responseId":"resp-cloud-1","candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":1,"totalTokenCount":13}}}"#,
+        "",
+    ]
+    .join("\n")
+    .into_bytes()
+}
+
 fn env_lookup(name: &str) -> Option<String> {
     match name {
         "CLAUDE_CODE_OAUTH_TOKEN" => Some(format!("sk-ant-oat01-{CANARY}")),
@@ -533,8 +544,8 @@ pub fn run_subscription_fixture(dir: &Path, reset: bool) -> Result<Value, Box<dy
 
     // 10) Gemini / Antigravity: OAuth client discovery from an installed app
     // source, loopback PKCE login over fixture endpoints, plan-only dry check
-    // and explicit refusal of a live-smoke run (Cloud Code inference adapter
-    // carried forward).
+    // and a live-smoke run through Cloud Code project discovery and the
+    // wrapped SSE stream endpoint.
     let app_root = dir.join("fixture-apps");
     let app_source = app_root.join("app/src/main/java/com/tokenapp/mobile/oauth/OAuthProvider.kt");
     std::fs::create_dir_all(app_source.parent().expect("parent dir"))?;
@@ -724,6 +735,16 @@ pub fn run_subscription_fixture(dir: &Path, reset: bool) -> Result<Value, Box<dy
         "gemini plan labels",
     )?;
 
+    // Gemini / Antigravity Cloud Code inference: project discovery through
+    // `v1internal:loadCodeAssist` followed by the wrapped SSE smoke call over
+    // the same loopback fixture server.
+    let gemini_run_server = FixtureServer::start(vec![
+        FixtureResponse::json(
+            200,
+            &json!({"cloudaicompanionProject": "fixture-cloud-project"}),
+        ),
+        FixtureResponse::sse(gemini_cloudcode_sse()),
+    ]);
     let gemini_run_args = smoke_args(
         &ledger,
         &token_store,
@@ -732,20 +753,81 @@ pub fn run_subscription_fixture(dir: &Path, reset: bool) -> Result<Value, Box<dy
         "gemini-2.5-flash",
         false,
     );
-    let gemini_run_error = run_live_smoke_with_base(
+    let gemini_run = run_live_smoke_with_base(
         &gemini_run_args,
         &policy,
         |_| None,
         env_lookup,
-        || Err("transport must not be built for the carried-forward gemini adapter".into()),
-        None,
+        || Ok(Arc::new(FixtureHttpTransport::new(2_000)) as Arc<dyn Transport>),
+        Some(gemini_run_server.base_url()),
         &clock,
-    )
-    .expect_err("gemini live-smoke run is carried forward");
-    check(
-        gemini_run_error.to_string() == "subscription_route_unavailable",
-        "gemini run carried forward",
     )?;
+    check(
+        gemini_run["ok"] == json!(true)
+            && gemini_run["route_mode"] == json!("subscription")
+            && gemini_run["route_class"] == json!("experimental")
+            && gemini_run["experimental"] == json!(true)
+            && gemini_run["plan_quota_used"] == json!(true)
+            && gemini_run["cost"].is_null()
+            && gemini_run["paid_fallback_authorized"] == json!(false)
+            && gemini_run["run_date"] == json!("2026-01-01")
+            && gemini_run["input_tokens"] == json!(12)
+            && gemini_run["output_tokens"] == json!(1),
+        "gemini run labels and usage",
+    )?;
+    check(
+        !gemini_run.to_string().contains(CANARY),
+        "gemini run output canary absent",
+    )?;
+    let gemini_requests = gemini_run_server.requests();
+    check(
+        gemini_requests.len() == 2
+            && gemini_requests[0].path == "/v1internal:loadCodeAssist"
+            && gemini_requests[1].path == "/v1internal:streamGenerateContent?alt=sse",
+        "gemini discovery and stream paths",
+    )?;
+    let discovery_body = gemini_requests[0].body_json().expect("discovery json");
+    check(
+        gemini_requests[0].header("authorization")
+            == Some("Bearer google-fixture-fixture-access-1")
+            && gemini_requests[0].header("user-agent") == Some("antigravity/cli/1.5.18")
+            && discovery_body["metadata"]["ideType"] == json!("ANTIGRAVITY")
+            && discovery_body["metadata"]["ideName"] == json!("antigravity")
+            && discovery_body["metadata"]["extensionName"] == json!("antigravity")
+            && discovery_body["metadata"]["locale"] == json!("en"),
+        "gemini discovery request shape",
+    )?;
+    let envelope = gemini_requests[1].body_json().expect("envelope json");
+    check(
+        envelope["project"] == json!("fixture-cloud-project")
+            && envelope["model"] == json!("gemini-2.5-flash")
+            && envelope["requestType"] == json!("agent")
+            && envelope["userAgent"] == json!("antigravity")
+            && envelope["requestId"]
+                .as_str()
+                .map(|value| !value.is_empty())
+                == Some(true)
+            && envelope["request"]["contents"][0]["parts"][0]["text"] == json!(LIVE_SMOKE_PROMPT)
+            && envelope["request"]["generationConfig"]["maxOutputTokens"] == json!(16)
+            && gemini_requests[1].header("authorization")
+                == Some("Bearer google-fixture-fixture-access-1")
+            && gemini_requests[1].header("user-agent") == Some("antigravity/cli/1.5.18")
+            && gemini_requests[1].header("accept") == Some("text/event-stream")
+            && gemini_requests[1].header("x-goog-api-client").is_none()
+            && gemini_requests[1].header("client-metadata").is_none(),
+        "gemini Cloud Code envelope and headers",
+    )?;
+    let gemini_ledger: Value = serde_json::from_str(&std::fs::read_to_string(&ledger)?)?;
+    check(
+        gemini_ledger["routes"]["gemini/gemini-sub"]["subscription_run_dates"]
+            == json!(["2026-01-01"])
+            && gemini_ledger["records"].as_array().map(Vec::len) == Some(2)
+            && gemini_ledger["records"][1]["provider"] == json!("gemini")
+            && gemini_ledger["records"][1]["plan_quota_used"] == json!(true)
+            && gemini_ledger["records"][1]["cost"].is_null(),
+        "gemini ledger subscription record",
+    )?;
+    let ledger_text = std::fs::read_to_string(&ledger)?;
 
     let canary_absent = !ledger_text.contains(CANARY)
         && !std::fs::read_to_string(&token_store)
@@ -764,7 +846,7 @@ pub fn run_subscription_fixture(dir: &Path, reset: bool) -> Result<Value, Box<dy
         "ok": true,
         "checks": CHECK_COUNT.load(std::sync::atomic::Ordering::Relaxed),
         "routes": 4,
-        "subscription_runs": 1,
+        "subscription_runs": 2,
         "ledger_version": 1,
         "canary_absent": canary_absent,
     }))
