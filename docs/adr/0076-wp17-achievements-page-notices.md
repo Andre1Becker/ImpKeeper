@@ -1,6 +1,6 @@
 # ADR 0076 — WP17 App-wide achievements page and unlock notices (fixture-backed)
 
-- Status: recorded 2026-12-20; local fixture/build and gate evidence recorded in the [WP17 brief](../packages/WP17-activity-office-achievements.md); remote CI and owner acceptance pending
+- Status: recorded 2026-12-20; local fixture/build and gate evidence recorded in the [WP17 brief](../packages/WP17-activity-office-achievements.md); passing remote CI run [50599273171](https://github.com/Andre1Becker/SynapBench/actions/runs/50599273171) on `ea1853b`; owner accepted 2026-12-20 under the standing owner approval
 - Decision scope: WP17 scope item 4 (app-wide achievements page and unlock notices, fixture-backed), interface contract version 11 (`UI_CONTRACT_VERSION = 11`), pure profile achievement read-model parser and shell owner-interaction builders, topbar profile/account entry with unseen marker, profile menu, Achievements page, non-blocking unlock toast and session-only notice/interaction state; no SQLite schema, migration, backend contract, event-type, reducer, product API or live event stream change
 - Related: [interface contracts](../contracts/interface-contracts.md), [activity achievements contracts](../contracts/activity-achievements-contracts.md), [WP17 brief](../packages/WP17-activity-office-achievements.md), [Round 17](../round-17-decisions.md) Q232–Q236 and Q241–Q242, [ADR 0073](0073-wp17-activity-office-achievements.md), [ADR 0075](0075-wp17-office-controls-worker-inspector.md)
 
