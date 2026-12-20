@@ -1,0 +1,2788 @@
+{
+  "cases": [
+    {
+      "input": {
+        "events": [
+          {
+            "created_at": 1768000060,
+            "payload": {
+              "title": "Read cache lifetime"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 1,
+            "state_version": 1,
+            "task_id": "task-cache-question",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768000120,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 2,
+            "state_version": 2,
+            "task_id": "task-cache-question",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000180,
+            "payload": {
+              "step": "read config"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 3,
+            "state_version": 3,
+            "task_id": "task-cache-question",
+            "type": "checkpoint_saved"
+          },
+          {
+            "created_at": 1768000240,
+            "payload": {
+              "from": "queued",
+              "to": "completed"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 4,
+            "state_version": 4,
+            "task_id": "task-cache-question",
+            "type": "task_status_changed"
+          }
+        ],
+        "project_id": "project-tidepool",
+        "slots": [],
+        "tasks": [
+          {
+            "status": "completed",
+            "task_id": "task-cache-question"
+          }
+        ]
+      },
+      "name": "question",
+      "projection": {
+        "ambient": {
+          "plant_motion": true,
+          "window_motion": true
+        },
+        "deliveries": [],
+        "desks": [
+          {
+            "index": 0,
+            "occupant": null
+          },
+          {
+            "index": 1,
+            "occupant": null
+          },
+          {
+            "index": 2,
+            "occupant": null
+          },
+          {
+            "index": 3,
+            "occupant": null
+          }
+        ],
+        "floor": {
+          "project_id": "project-tidepool"
+        },
+        "shared_desk": {
+          "seats": [
+            {
+              "index": 0,
+              "occupant": null
+            },
+            {
+              "index": 1,
+              "occupant": null
+            }
+          ]
+        },
+        "waiting_count": 0,
+        "whiteboard": {
+          "completed_task_ids": ["task-cache-question"]
+        },
+        "workers": []
+      }
+    },
+    {
+      "input": {
+        "events": [
+          {
+            "created_at": 1768000300,
+            "payload": {
+              "title": "Shorten cache lifetime"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 5,
+            "state_version": 5,
+            "task_id": "task-coding-ttl",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768000360,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 6,
+            "state_version": 6,
+            "task_id": "task-coding-ttl",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000420,
+            "payload": {
+              "step": "prepare patch"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 7,
+            "state_version": 7,
+            "task_id": "task-coding-ttl",
+            "type": "checkpoint_saved"
+          },
+          {
+            "created_at": 1768000480,
+            "payload": {
+              "from": "queued",
+              "to": "waiting_for_approval"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 8,
+            "state_version": 8,
+            "task_id": "task-coding-ttl",
+            "type": "task_status_changed"
+          }
+        ],
+        "project_id": "project-tidepool",
+        "slots": [],
+        "tasks": [
+          {
+            "status": "waiting_for_approval",
+            "task_id": "task-coding-ttl"
+          }
+        ]
+      },
+      "name": "coding",
+      "projection": {
+        "ambient": {
+          "plant_motion": true,
+          "window_motion": true
+        },
+        "deliveries": [],
+        "desks": [
+          {
+            "index": 0,
+            "occupant": {
+              "drink": "coffee",
+              "laptop": true,
+              "role": "lead",
+              "seat": {
+                "index": 0,
+                "pool": "permanent"
+              },
+              "slot": null,
+              "speech_bubble": "waiting",
+              "state": "waiting",
+              "task_id": "task-coding-ttl",
+              "worker_id": "lead:task-coding-ttl"
+            }
+          },
+          {
+            "index": 1,
+            "occupant": null
+          },
+          {
+            "index": 2,
+            "occupant": null
+          },
+          {
+            "index": 3,
+            "occupant": null
+          }
+        ],
+        "floor": {
+          "project_id": "project-tidepool"
+        },
+        "shared_desk": {
+          "seats": [
+            {
+              "index": 0,
+              "occupant": null
+            },
+            {
+              "index": 1,
+              "occupant": null
+            }
+          ]
+        },
+        "waiting_count": 0,
+        "whiteboard": {
+          "completed_task_ids": []
+        },
+        "workers": [
+          {
+            "drink": "coffee",
+            "laptop": true,
+            "role": "lead",
+            "seat": {
+              "index": 0,
+              "pool": "permanent"
+            },
+            "slot": null,
+            "speech_bubble": "waiting",
+            "state": "waiting",
+            "task_id": "task-coding-ttl",
+            "worker_id": "lead:task-coding-ttl"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "events": [
+          {
+            "created_at": 1768000540,
+            "payload": {
+              "title": "Prepare patch snapshot"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 9,
+            "state_version": 9,
+            "task_id": "task-goal-build",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768000600,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 10,
+            "state_version": 10,
+            "task_id": "task-goal-build",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000660,
+            "payload": {
+              "step": "patch snapshot ready"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 11,
+            "state_version": 11,
+            "task_id": "task-goal-build",
+            "type": "checkpoint_saved"
+          },
+          {
+            "created_at": 1768000720,
+            "payload": {
+              "from": "queued",
+              "to": "completed"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 12,
+            "state_version": 12,
+            "task_id": "task-goal-build",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000780,
+            "payload": {
+              "title": "Independent verification"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 13,
+            "state_version": 13,
+            "task_id": "task-goal-verify",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768000840,
+            "payload": {
+              "from": "queued",
+              "to": "blocked"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 14,
+            "state_version": 14,
+            "task_id": "task-goal-verify",
+            "type": "task_status_changed"
+          }
+        ],
+        "project_id": "project-tidepool",
+        "slots": [
+          {
+            "finished_at": 1768000720,
+            "receipts": 1,
+            "slot": "slot-check",
+            "started_at": 1768000540,
+            "state": "verified",
+            "task_id": "task-goal-build"
+          },
+          {
+            "finished_at": null,
+            "receipts": 0,
+            "slot": "slot-audit",
+            "started_at": 1768000840,
+            "state": "started",
+            "task_id": "task-goal-verify"
+          }
+        ],
+        "tasks": [
+          {
+            "status": "completed",
+            "task_id": "task-goal-build"
+          },
+          {
+            "status": "blocked",
+            "task_id": "task-goal-verify"
+          }
+        ]
+      },
+      "name": "goal",
+      "projection": {
+        "ambient": {
+          "plant_motion": true,
+          "window_motion": true
+        },
+        "deliveries": [
+          {
+            "from_desk": "shared",
+            "receipts": 1,
+            "slot": "slot-check",
+            "task_id": "task-goal-build",
+            "to_desk": "lead"
+          }
+        ],
+        "desks": [
+          {
+            "index": 0,
+            "occupant": {
+              "drink": "tea",
+              "laptop": true,
+              "role": "lead",
+              "seat": {
+                "index": 0,
+                "pool": "permanent"
+              },
+              "slot": null,
+              "speech_bubble": "blocked",
+              "state": "blocked",
+              "task_id": "task-goal-verify",
+              "worker_id": "lead:task-goal-verify"
+            }
+          },
+          {
+            "index": 1,
+            "occupant": null
+          },
+          {
+            "index": 2,
+            "occupant": null
+          },
+          {
+            "index": 3,
+            "occupant": null
+          }
+        ],
+        "floor": {
+          "project_id": "project-tidepool"
+        },
+        "shared_desk": {
+          "seats": [
+            {
+              "index": 0,
+              "occupant": {
+                "drink": "tea",
+                "laptop": true,
+                "role": "subagent",
+                "seat": {
+                  "index": 0,
+                  "pool": "shared"
+                },
+                "slot": "slot-audit",
+                "speech_bubble": "blocked",
+                "state": "blocked",
+                "task_id": "task-goal-verify",
+                "worker_id": "subagent:task-goal-verify:slot-audit"
+              }
+            },
+            {
+              "index": 1,
+              "occupant": null
+            }
+          ]
+        },
+        "waiting_count": 0,
+        "whiteboard": {
+          "completed_task_ids": ["task-goal-build"]
+        },
+        "workers": [
+          {
+            "drink": "tea",
+            "laptop": true,
+            "role": "lead",
+            "seat": {
+              "index": 0,
+              "pool": "permanent"
+            },
+            "slot": null,
+            "speech_bubble": "blocked",
+            "state": "blocked",
+            "task_id": "task-goal-verify",
+            "worker_id": "lead:task-goal-verify"
+          },
+          {
+            "drink": "tea",
+            "laptop": true,
+            "role": "subagent",
+            "seat": {
+              "index": 0,
+              "pool": "shared"
+            },
+            "slot": "slot-audit",
+            "speech_bubble": "blocked",
+            "state": "blocked",
+            "task_id": "task-goal-verify",
+            "worker_id": "subagent:task-goal-verify:slot-audit"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "events": [
+          {
+            "created_at": 1768001080,
+            "payload": {
+              "title": "Migrate tide archive"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 18,
+            "state_version": 18,
+            "task_id": "task-eta-deadline",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768001140,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 19,
+            "state_version": 19,
+            "task_id": "task-eta-deadline",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768001200,
+            "payload": {
+              "scope": "task",
+              "source": "unknown"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 20,
+            "state_version": 20,
+            "task_id": "task-eta-deadline",
+            "type": "eta_updated"
+          },
+          {
+            "created_at": 1768001260,
+            "payload": {
+              "scope": "attempt",
+              "source": "unknown"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 21,
+            "state_version": 21,
+            "task_id": "task-eta-deadline",
+            "type": "eta_updated"
+          },
+          {
+            "created_at": 1768001320,
+            "payload": {
+              "step": "copy archive part 1"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 22,
+            "state_version": 22,
+            "task_id": "task-eta-deadline",
+            "type": "checkpoint_saved"
+          },
+          {
+            "created_at": 1768001380,
+            "payload": {
+              "scope": "task",
+              "source": "unknown"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 23,
+            "state_version": 23,
+            "task_id": "task-eta-deadline",
+            "type": "eta_updated"
+          },
+          {
+            "created_at": 1768001440,
+            "payload": {
+              "title": "Index archive notes"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 24,
+            "state_version": 24,
+            "task_id": "task-eta-unknown",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768001500,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 25,
+            "state_version": 25,
+            "task_id": "task-eta-unknown",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768001560,
+            "payload": {
+              "title": "Sync tide stations"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 26,
+            "state_version": 26,
+            "task_id": "task-eta-quota",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768001620,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 27,
+            "state_version": 27,
+            "task_id": "task-eta-quota",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768001680,
+            "payload": {
+              "scope": "task",
+              "source": "unknown"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 28,
+            "state_version": 28,
+            "task_id": "task-eta-quota",
+            "type": "eta_updated"
+          },
+          {
+            "created_at": 1768001740,
+            "payload": {
+              "from": "queued",
+              "to": "waiting_for_quota"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 29,
+            "state_version": 29,
+            "task_id": "task-eta-quota",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768001800,
+            "payload": {
+              "scope": "task",
+              "source": "unknown"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 30,
+            "state_version": 30,
+            "task_id": "task-eta-quota",
+            "type": "eta_updated"
+          },
+          {
+            "created_at": 1768001860,
+            "payload": {
+              "title": "Rebuild search index"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 31,
+            "state_version": 31,
+            "task_id": "task-eta-resumed",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768001920,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 32,
+            "state_version": 32,
+            "task_id": "task-eta-resumed",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768001980,
+            "payload": {
+              "scope": "task",
+              "source": "unknown"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 33,
+            "state_version": 33,
+            "task_id": "task-eta-resumed",
+            "type": "eta_updated"
+          },
+          {
+            "created_at": 1768002040,
+            "payload": {
+              "from": "queued",
+              "to": "paused"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 34,
+            "state_version": 34,
+            "task_id": "task-eta-resumed",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768002100,
+            "payload": {
+              "scope": "task",
+              "source": "unknown"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 35,
+            "state_version": 35,
+            "task_id": "task-eta-resumed",
+            "type": "eta_updated"
+          },
+          {
+            "created_at": 1768002160,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 36,
+            "state_version": 36,
+            "task_id": "task-eta-resumed",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768002220,
+            "payload": {
+              "scope": "task",
+              "source": "unknown"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 37,
+            "state_version": 37,
+            "task_id": "task-eta-resumed",
+            "type": "eta_updated"
+          },
+          {
+            "created_at": 1768002280,
+            "payload": {
+              "title": "Archive old logs"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 38,
+            "state_version": 38,
+            "task_id": "task-eta-paused",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768002340,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 39,
+            "state_version": 39,
+            "task_id": "task-eta-paused",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768002400,
+            "payload": {
+              "scope": "task",
+              "source": "unknown"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 40,
+            "state_version": 40,
+            "task_id": "task-eta-paused",
+            "type": "eta_updated"
+          },
+          {
+            "created_at": 1768002460,
+            "payload": {
+              "from": "queued",
+              "to": "paused"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 41,
+            "state_version": 41,
+            "task_id": "task-eta-paused",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768002520,
+            "payload": {
+              "scope": "task",
+              "source": "unknown"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 42,
+            "state_version": 42,
+            "task_id": "task-eta-paused",
+            "type": "eta_updated"
+          }
+        ],
+        "project_id": "project-tidepool",
+        "slots": [],
+        "tasks": [
+          {
+            "status": "running",
+            "task_id": "task-eta-deadline"
+          },
+          {
+            "status": "running",
+            "task_id": "task-eta-unknown"
+          },
+          {
+            "status": "waiting_for_quota",
+            "task_id": "task-eta-quota"
+          },
+          {
+            "status": "running",
+            "task_id": "task-eta-resumed"
+          },
+          {
+            "status": "paused",
+            "task_id": "task-eta-paused"
+          }
+        ]
+      },
+      "name": "eta",
+      "projection": {
+        "ambient": {
+          "plant_motion": true,
+          "window_motion": true
+        },
+        "deliveries": [],
+        "desks": [
+          {
+            "index": 0,
+            "occupant": {
+              "drink": "coffee",
+              "laptop": true,
+              "role": "lead",
+              "seat": {
+                "index": 0,
+                "pool": "permanent"
+              },
+              "slot": null,
+              "speech_bubble": "saving",
+              "state": "working",
+              "task_id": "task-eta-deadline",
+              "worker_id": "lead:task-eta-deadline"
+            }
+          },
+          {
+            "index": 1,
+            "occupant": {
+              "drink": "tea",
+              "laptop": true,
+              "role": "lead",
+              "seat": {
+                "index": 1,
+                "pool": "permanent"
+              },
+              "slot": null,
+              "speech_bubble": "working",
+              "state": "working",
+              "task_id": "task-eta-unknown",
+              "worker_id": "lead:task-eta-unknown"
+            }
+          },
+          {
+            "index": 2,
+            "occupant": {
+              "drink": "water",
+              "laptop": true,
+              "role": "lead",
+              "seat": {
+                "index": 2,
+                "pool": "permanent"
+              },
+              "slot": null,
+              "speech_bubble": "waiting",
+              "state": "waiting",
+              "task_id": "task-eta-quota",
+              "worker_id": "lead:task-eta-quota"
+            }
+          },
+          {
+            "index": 3,
+            "occupant": {
+              "drink": "energy",
+              "laptop": true,
+              "role": "lead",
+              "seat": {
+                "index": 3,
+                "pool": "permanent"
+              },
+              "slot": null,
+              "speech_bubble": "working",
+              "state": "working",
+              "task_id": "task-eta-resumed",
+              "worker_id": "lead:task-eta-resumed"
+            }
+          }
+        ],
+        "floor": {
+          "project_id": "project-tidepool"
+        },
+        "shared_desk": {
+          "seats": [
+            {
+              "index": 0,
+              "occupant": null
+            },
+            {
+              "index": 1,
+              "occupant": null
+            }
+          ]
+        },
+        "waiting_count": 1,
+        "whiteboard": {
+          "completed_task_ids": []
+        },
+        "workers": [
+          {
+            "drink": "coffee",
+            "laptop": true,
+            "role": "lead",
+            "seat": {
+              "index": 0,
+              "pool": "permanent"
+            },
+            "slot": null,
+            "speech_bubble": "saving",
+            "state": "working",
+            "task_id": "task-eta-deadline",
+            "worker_id": "lead:task-eta-deadline"
+          },
+          {
+            "drink": "tea",
+            "laptop": true,
+            "role": "lead",
+            "seat": {
+              "index": 1,
+              "pool": "permanent"
+            },
+            "slot": null,
+            "speech_bubble": "working",
+            "state": "working",
+            "task_id": "task-eta-unknown",
+            "worker_id": "lead:task-eta-unknown"
+          },
+          {
+            "drink": "water",
+            "laptop": true,
+            "role": "lead",
+            "seat": {
+              "index": 2,
+              "pool": "permanent"
+            },
+            "slot": null,
+            "speech_bubble": "waiting",
+            "state": "waiting",
+            "task_id": "task-eta-quota",
+            "worker_id": "lead:task-eta-quota"
+          },
+          {
+            "drink": "energy",
+            "laptop": true,
+            "role": "lead",
+            "seat": {
+              "index": 3,
+              "pool": "permanent"
+            },
+            "slot": null,
+            "speech_bubble": "working",
+            "state": "working",
+            "task_id": "task-eta-resumed",
+            "worker_id": "lead:task-eta-resumed"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "events": [
+          {
+            "created_at": 1768000060,
+            "payload": {
+              "title": "Shared desk"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 1,
+            "state_version": 1,
+            "task_id": "task-lead",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768000120,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 2,
+            "state_version": 2,
+            "task_id": "task-lead",
+            "type": "task_status_changed"
+          }
+        ],
+        "project_id": "project-tidepool",
+        "slots": [
+          {
+            "finished_at": 100,
+            "receipts": 0,
+            "slot": "slot-zero",
+            "started_at": 100,
+            "state": "optional_failed",
+            "task_id": "task-lead"
+          },
+          {
+            "finished_at": null,
+            "receipts": 0,
+            "slot": "slot-a",
+            "started_at": 100,
+            "state": "started",
+            "task_id": "task-lead"
+          },
+          {
+            "finished_at": null,
+            "receipts": 0,
+            "slot": "slot-b",
+            "started_at": 100,
+            "state": "started",
+            "task_id": "task-lead"
+          },
+          {
+            "finished_at": null,
+            "receipts": 0,
+            "slot": "slot-c",
+            "started_at": 100,
+            "state": "started",
+            "task_id": "task-lead"
+          }
+        ],
+        "tasks": [
+          {
+            "status": "running",
+            "task_id": "task-lead"
+          }
+        ]
+      },
+      "name": "shared-waiting",
+      "projection": {
+        "ambient": {
+          "plant_motion": true,
+          "window_motion": true
+        },
+        "deliveries": [],
+        "desks": [
+          {
+            "index": 0,
+            "occupant": {
+              "drink": "coffee",
+              "laptop": true,
+              "role": "lead",
+              "seat": {
+                "index": 0,
+                "pool": "permanent"
+              },
+              "slot": null,
+              "speech_bubble": "working",
+              "state": "working",
+              "task_id": "task-lead",
+              "worker_id": "lead:task-lead"
+            }
+          },
+          {
+            "index": 1,
+            "occupant": null
+          },
+          {
+            "index": 2,
+            "occupant": null
+          },
+          {
+            "index": 3,
+            "occupant": null
+          }
+        ],
+        "floor": {
+          "project_id": "project-tidepool"
+        },
+        "shared_desk": {
+          "seats": [
+            {
+              "index": 0,
+              "occupant": {
+                "drink": "coffee",
+                "laptop": true,
+                "role": "subagent",
+                "seat": {
+                  "index": 0,
+                  "pool": "shared"
+                },
+                "slot": "slot-a",
+                "speech_bubble": "working",
+                "state": "working",
+                "task_id": "task-lead",
+                "worker_id": "subagent:task-lead:slot-a"
+              }
+            },
+            {
+              "index": 1,
+              "occupant": {
+                "drink": "tea",
+                "laptop": true,
+                "role": "subagent",
+                "seat": {
+                  "index": 1,
+                  "pool": "shared"
+                },
+                "slot": "slot-b",
+                "speech_bubble": "working",
+                "state": "working",
+                "task_id": "task-lead",
+                "worker_id": "subagent:task-lead:slot-b"
+              }
+            }
+          ]
+        },
+        "waiting_count": 1,
+        "whiteboard": {
+          "completed_task_ids": []
+        },
+        "workers": [
+          {
+            "drink": "coffee",
+            "laptop": true,
+            "role": "lead",
+            "seat": {
+              "index": 0,
+              "pool": "permanent"
+            },
+            "slot": null,
+            "speech_bubble": "working",
+            "state": "working",
+            "task_id": "task-lead",
+            "worker_id": "lead:task-lead"
+          },
+          {
+            "drink": "coffee",
+            "laptop": true,
+            "role": "subagent",
+            "seat": {
+              "index": 0,
+              "pool": "shared"
+            },
+            "slot": "slot-a",
+            "speech_bubble": "working",
+            "state": "working",
+            "task_id": "task-lead",
+            "worker_id": "subagent:task-lead:slot-a"
+          },
+          {
+            "drink": "tea",
+            "laptop": true,
+            "role": "subagent",
+            "seat": {
+              "index": 1,
+              "pool": "shared"
+            },
+            "slot": "slot-b",
+            "speech_bubble": "working",
+            "state": "working",
+            "task_id": "task-lead",
+            "worker_id": "subagent:task-lead:slot-b"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "events": [
+          {
+            "created_at": 1768000060,
+            "payload": {
+              "title": "Delivery ledger"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 1,
+            "state_version": 1,
+            "task_id": "task-lead",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768000120,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 2,
+            "state_version": 2,
+            "task_id": "task-lead",
+            "type": "task_status_changed"
+          }
+        ],
+        "project_id": "project-tidepool",
+        "slots": [
+          {
+            "finished_at": 150,
+            "receipts": 0,
+            "slot": "slot-noreceipt",
+            "started_at": 100,
+            "state": "verified",
+            "task_id": "task-lead"
+          },
+          {
+            "finished_at": 200,
+            "receipts": 1,
+            "slot": "slot-0",
+            "started_at": 100,
+            "state": "verified",
+            "task_id": "task-lead"
+          },
+          {
+            "finished_at": 201,
+            "receipts": 2,
+            "slot": "slot-1",
+            "started_at": 100,
+            "state": "verified",
+            "task_id": "task-lead"
+          },
+          {
+            "finished_at": 202,
+            "receipts": 3,
+            "slot": "slot-2",
+            "started_at": 100,
+            "state": "verified",
+            "task_id": "task-lead"
+          },
+          {
+            "finished_at": 203,
+            "receipts": 4,
+            "slot": "slot-3",
+            "started_at": 100,
+            "state": "verified",
+            "task_id": "task-lead"
+          },
+          {
+            "finished_at": 204,
+            "receipts": 5,
+            "slot": "slot-4",
+            "started_at": 100,
+            "state": "verified",
+            "task_id": "task-lead"
+          },
+          {
+            "finished_at": 205,
+            "receipts": 6,
+            "slot": "slot-5",
+            "started_at": 100,
+            "state": "verified",
+            "task_id": "task-lead"
+          },
+          {
+            "finished_at": 206,
+            "receipts": 7,
+            "slot": "slot-6",
+            "started_at": 100,
+            "state": "verified",
+            "task_id": "task-lead"
+          },
+          {
+            "finished_at": 207,
+            "receipts": 8,
+            "slot": "slot-7",
+            "started_at": 100,
+            "state": "verified",
+            "task_id": "task-lead"
+          },
+          {
+            "finished_at": 208,
+            "receipts": 9,
+            "slot": "slot-8",
+            "started_at": 100,
+            "state": "verified",
+            "task_id": "task-lead"
+          },
+          {
+            "finished_at": 209,
+            "receipts": 10,
+            "slot": "slot-9",
+            "started_at": 100,
+            "state": "verified",
+            "task_id": "task-lead"
+          }
+        ],
+        "tasks": [
+          {
+            "status": "running",
+            "task_id": "task-lead"
+          }
+        ]
+      },
+      "name": "delivery-cap",
+      "projection": {
+        "ambient": {
+          "plant_motion": true,
+          "window_motion": true
+        },
+        "deliveries": [
+          {
+            "from_desk": "shared",
+            "receipts": 3,
+            "slot": "slot-2",
+            "task_id": "task-lead",
+            "to_desk": "lead"
+          },
+          {
+            "from_desk": "shared",
+            "receipts": 4,
+            "slot": "slot-3",
+            "task_id": "task-lead",
+            "to_desk": "lead"
+          },
+          {
+            "from_desk": "shared",
+            "receipts": 5,
+            "slot": "slot-4",
+            "task_id": "task-lead",
+            "to_desk": "lead"
+          },
+          {
+            "from_desk": "shared",
+            "receipts": 6,
+            "slot": "slot-5",
+            "task_id": "task-lead",
+            "to_desk": "lead"
+          },
+          {
+            "from_desk": "shared",
+            "receipts": 7,
+            "slot": "slot-6",
+            "task_id": "task-lead",
+            "to_desk": "lead"
+          },
+          {
+            "from_desk": "shared",
+            "receipts": 8,
+            "slot": "slot-7",
+            "task_id": "task-lead",
+            "to_desk": "lead"
+          },
+          {
+            "from_desk": "shared",
+            "receipts": 9,
+            "slot": "slot-8",
+            "task_id": "task-lead",
+            "to_desk": "lead"
+          },
+          {
+            "from_desk": "shared",
+            "receipts": 10,
+            "slot": "slot-9",
+            "task_id": "task-lead",
+            "to_desk": "lead"
+          }
+        ],
+        "desks": [
+          {
+            "index": 0,
+            "occupant": {
+              "drink": "coffee",
+              "laptop": true,
+              "role": "lead",
+              "seat": {
+                "index": 0,
+                "pool": "permanent"
+              },
+              "slot": null,
+              "speech_bubble": "working",
+              "state": "working",
+              "task_id": "task-lead",
+              "worker_id": "lead:task-lead"
+            }
+          },
+          {
+            "index": 1,
+            "occupant": null
+          },
+          {
+            "index": 2,
+            "occupant": null
+          },
+          {
+            "index": 3,
+            "occupant": null
+          }
+        ],
+        "floor": {
+          "project_id": "project-tidepool"
+        },
+        "shared_desk": {
+          "seats": [
+            {
+              "index": 0,
+              "occupant": null
+            },
+            {
+              "index": 1,
+              "occupant": null
+            }
+          ]
+        },
+        "waiting_count": 0,
+        "whiteboard": {
+          "completed_task_ids": []
+        },
+        "workers": [
+          {
+            "drink": "coffee",
+            "laptop": true,
+            "role": "lead",
+            "seat": {
+              "index": 0,
+              "pool": "permanent"
+            },
+            "slot": null,
+            "speech_bubble": "working",
+            "state": "working",
+            "task_id": "task-lead",
+            "worker_id": "lead:task-lead"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "events": [
+          {
+            "created_at": 1768000060,
+            "payload": {
+              "title": "Paused"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 1,
+            "state_version": 1,
+            "task_id": "task-paused",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768000120,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 2,
+            "state_version": 2,
+            "task_id": "task-paused",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000180,
+            "payload": {
+              "from": "queued",
+              "to": "paused"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 3,
+            "state_version": 3,
+            "task_id": "task-paused",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000240,
+            "payload": {
+              "title": "Stopped"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 4,
+            "state_version": 4,
+            "task_id": "task-stopped",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768000300,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 5,
+            "state_version": 5,
+            "task_id": "task-stopped",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000360,
+            "payload": {
+              "from": "queued",
+              "to": "stopped"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 6,
+            "state_version": 6,
+            "task_id": "task-stopped",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000420,
+            "payload": {
+              "title": "Retrying"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 7,
+            "state_version": 7,
+            "task_id": "task-retrying",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768000480,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 8,
+            "state_version": 8,
+            "task_id": "task-retrying",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000540,
+            "payload": {
+              "from": "queued",
+              "to": "retrying"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 9,
+            "state_version": 9,
+            "task_id": "task-retrying",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000600,
+            "payload": {
+              "title": "Verifying"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 10,
+            "state_version": 10,
+            "task_id": "task-verifying",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768000660,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 11,
+            "state_version": 11,
+            "task_id": "task-verifying",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000720,
+            "payload": {
+              "from": "queued",
+              "to": "verifying"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 12,
+            "state_version": 12,
+            "task_id": "task-verifying",
+            "type": "task_status_changed"
+          }
+        ],
+        "project_id": "project-tidepool",
+        "slots": [],
+        "tasks": [
+          {
+            "status": "paused",
+            "task_id": "task-paused"
+          },
+          {
+            "status": "stopped",
+            "task_id": "task-stopped"
+          },
+          {
+            "status": "retrying",
+            "task_id": "task-retrying"
+          },
+          {
+            "status": "verifying",
+            "task_id": "task-verifying"
+          }
+        ]
+      },
+      "name": "motion-verbs",
+      "projection": {
+        "ambient": {
+          "plant_motion": true,
+          "window_motion": true
+        },
+        "deliveries": [],
+        "desks": [
+          {
+            "index": 0,
+            "occupant": {
+              "drink": "coffee",
+              "laptop": true,
+              "role": "lead",
+              "seat": {
+                "index": 0,
+                "pool": "permanent"
+              },
+              "slot": null,
+              "speech_bubble": "paused",
+              "state": "blocked",
+              "task_id": "task-paused",
+              "worker_id": "lead:task-paused"
+            }
+          },
+          {
+            "index": 1,
+            "occupant": {
+              "drink": "tea",
+              "laptop": true,
+              "role": "lead",
+              "seat": {
+                "index": 1,
+                "pool": "permanent"
+              },
+              "slot": null,
+              "speech_bubble": "stopped",
+              "state": "blocked",
+              "task_id": "task-stopped",
+              "worker_id": "lead:task-stopped"
+            }
+          },
+          {
+            "index": 2,
+            "occupant": {
+              "drink": "water",
+              "laptop": true,
+              "role": "lead",
+              "seat": {
+                "index": 2,
+                "pool": "permanent"
+              },
+              "slot": null,
+              "speech_bubble": "retrying",
+              "state": "working",
+              "task_id": "task-retrying",
+              "worker_id": "lead:task-retrying"
+            }
+          },
+          {
+            "index": 3,
+            "occupant": {
+              "drink": "energy",
+              "laptop": true,
+              "role": "lead",
+              "seat": {
+                "index": 3,
+                "pool": "permanent"
+              },
+              "slot": null,
+              "speech_bubble": "verifying",
+              "state": "working",
+              "task_id": "task-verifying",
+              "worker_id": "lead:task-verifying"
+            }
+          }
+        ],
+        "floor": {
+          "project_id": "project-tidepool"
+        },
+        "shared_desk": {
+          "seats": [
+            {
+              "index": 0,
+              "occupant": null
+            },
+            {
+              "index": 1,
+              "occupant": null
+            }
+          ]
+        },
+        "waiting_count": 0,
+        "whiteboard": {
+          "completed_task_ids": []
+        },
+        "workers": [
+          {
+            "drink": "coffee",
+            "laptop": true,
+            "role": "lead",
+            "seat": {
+              "index": 0,
+              "pool": "permanent"
+            },
+            "slot": null,
+            "speech_bubble": "paused",
+            "state": "blocked",
+            "task_id": "task-paused",
+            "worker_id": "lead:task-paused"
+          },
+          {
+            "drink": "tea",
+            "laptop": true,
+            "role": "lead",
+            "seat": {
+              "index": 1,
+              "pool": "permanent"
+            },
+            "slot": null,
+            "speech_bubble": "stopped",
+            "state": "blocked",
+            "task_id": "task-stopped",
+            "worker_id": "lead:task-stopped"
+          },
+          {
+            "drink": "water",
+            "laptop": true,
+            "role": "lead",
+            "seat": {
+              "index": 2,
+              "pool": "permanent"
+            },
+            "slot": null,
+            "speech_bubble": "retrying",
+            "state": "working",
+            "task_id": "task-retrying",
+            "worker_id": "lead:task-retrying"
+          },
+          {
+            "drink": "energy",
+            "laptop": true,
+            "role": "lead",
+            "seat": {
+              "index": 3,
+              "pool": "permanent"
+            },
+            "slot": null,
+            "speech_bubble": "verifying",
+            "state": "working",
+            "task_id": "task-verifying",
+            "worker_id": "lead:task-verifying"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "events": [
+          {
+            "created_at": 1768000060,
+            "payload": {
+              "title": "Confirmed"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 1,
+            "state_version": 1,
+            "task_id": "task-confirmed",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768000120,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 2,
+            "state_version": 2,
+            "task_id": "task-confirmed",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000180,
+            "payload": {},
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 3,
+            "state_version": 3,
+            "task_id": "task-confirmed",
+            "type": "effect_confirmed"
+          },
+          {
+            "created_at": 1768000240,
+            "payload": {
+              "title": "Reconciled"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 4,
+            "state_version": 4,
+            "task_id": "task-reconciled",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768000300,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 5,
+            "state_version": 5,
+            "task_id": "task-reconciled",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000360,
+            "payload": {},
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 6,
+            "state_version": 6,
+            "task_id": "task-reconciled",
+            "type": "effect_reconciled"
+          },
+          {
+            "created_at": 1768000420,
+            "payload": {
+              "title": "Compensated"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 7,
+            "state_version": 7,
+            "task_id": "task-compensated",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768000480,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 8,
+            "state_version": 8,
+            "task_id": "task-compensated",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000540,
+            "payload": {},
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 9,
+            "state_version": 9,
+            "task_id": "task-compensated",
+            "type": "effect_compensated"
+          },
+          {
+            "created_at": 1768000600,
+            "payload": {
+              "title": "Prepared"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 10,
+            "state_version": 10,
+            "task_id": "task-prepared",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768000660,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 11,
+            "state_version": 11,
+            "task_id": "task-prepared",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000720,
+            "payload": {},
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 12,
+            "state_version": 12,
+            "task_id": "task-prepared",
+            "type": "effect_prepared"
+          }
+        ],
+        "project_id": "project-tidepool",
+        "slots": [],
+        "tasks": [
+          {
+            "status": "running",
+            "task_id": "task-confirmed"
+          },
+          {
+            "status": "running",
+            "task_id": "task-reconciled"
+          },
+          {
+            "status": "running",
+            "task_id": "task-compensated"
+          },
+          {
+            "status": "running",
+            "task_id": "task-prepared"
+          }
+        ]
+      },
+      "name": "effect-verbs",
+      "projection": {
+        "ambient": {
+          "plant_motion": true,
+          "window_motion": true
+        },
+        "deliveries": [],
+        "desks": [
+          {
+            "index": 0,
+            "occupant": {
+              "drink": "coffee",
+              "laptop": true,
+              "role": "lead",
+              "seat": {
+                "index": 0,
+                "pool": "permanent"
+              },
+              "slot": null,
+              "speech_bubble": "recording",
+              "state": "working",
+              "task_id": "task-confirmed",
+              "worker_id": "lead:task-confirmed"
+            }
+          },
+          {
+            "index": 1,
+            "occupant": {
+              "drink": "tea",
+              "laptop": true,
+              "role": "lead",
+              "seat": {
+                "index": 1,
+                "pool": "permanent"
+              },
+              "slot": null,
+              "speech_bubble": "confirming",
+              "state": "working",
+              "task_id": "task-reconciled",
+              "worker_id": "lead:task-reconciled"
+            }
+          },
+          {
+            "index": 2,
+            "occupant": {
+              "drink": "water",
+              "laptop": true,
+              "role": "lead",
+              "seat": {
+                "index": 2,
+                "pool": "permanent"
+              },
+              "slot": null,
+              "speech_bubble": "adjusting",
+              "state": "working",
+              "task_id": "task-compensated",
+              "worker_id": "lead:task-compensated"
+            }
+          },
+          {
+            "index": 3,
+            "occupant": {
+              "drink": "energy",
+              "laptop": true,
+              "role": "lead",
+              "seat": {
+                "index": 3,
+                "pool": "permanent"
+              },
+              "slot": null,
+              "speech_bubble": "preparing",
+              "state": "working",
+              "task_id": "task-prepared",
+              "worker_id": "lead:task-prepared"
+            }
+          }
+        ],
+        "floor": {
+          "project_id": "project-tidepool"
+        },
+        "shared_desk": {
+          "seats": [
+            {
+              "index": 0,
+              "occupant": null
+            },
+            {
+              "index": 1,
+              "occupant": null
+            }
+          ]
+        },
+        "waiting_count": 0,
+        "whiteboard": {
+          "completed_task_ids": []
+        },
+        "workers": [
+          {
+            "drink": "coffee",
+            "laptop": true,
+            "role": "lead",
+            "seat": {
+              "index": 0,
+              "pool": "permanent"
+            },
+            "slot": null,
+            "speech_bubble": "recording",
+            "state": "working",
+            "task_id": "task-confirmed",
+            "worker_id": "lead:task-confirmed"
+          },
+          {
+            "drink": "tea",
+            "laptop": true,
+            "role": "lead",
+            "seat": {
+              "index": 1,
+              "pool": "permanent"
+            },
+            "slot": null,
+            "speech_bubble": "confirming",
+            "state": "working",
+            "task_id": "task-reconciled",
+            "worker_id": "lead:task-reconciled"
+          },
+          {
+            "drink": "water",
+            "laptop": true,
+            "role": "lead",
+            "seat": {
+              "index": 2,
+              "pool": "permanent"
+            },
+            "slot": null,
+            "speech_bubble": "adjusting",
+            "state": "working",
+            "task_id": "task-compensated",
+            "worker_id": "lead:task-compensated"
+          },
+          {
+            "drink": "energy",
+            "laptop": true,
+            "role": "lead",
+            "seat": {
+              "index": 3,
+              "pool": "permanent"
+            },
+            "slot": null,
+            "speech_bubble": "preparing",
+            "state": "working",
+            "task_id": "task-prepared",
+            "worker_id": "lead:task-prepared"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "events": [
+          {
+            "created_at": 1768000060,
+            "payload": {
+              "title": "Calling"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 1,
+            "state_version": 1,
+            "task_id": "task-calling",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768000120,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 2,
+            "state_version": 2,
+            "task_id": "task-calling",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000180,
+            "payload": {},
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 3,
+            "state_version": 3,
+            "task_id": "task-calling",
+            "type": "effect_prepared"
+          },
+          {
+            "created_at": 1768000240,
+            "payload": {},
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 4,
+            "state_version": 4,
+            "task_id": "task-calling",
+            "type": "effect_dispatched"
+          }
+        ],
+        "project_id": "project-tidepool",
+        "slots": [],
+        "tasks": [
+          {
+            "status": "running",
+            "task_id": "task-calling"
+          }
+        ]
+      },
+      "name": "calling-verb",
+      "projection": {
+        "ambient": {
+          "plant_motion": true,
+          "window_motion": true
+        },
+        "deliveries": [],
+        "desks": [
+          {
+            "index": 0,
+            "occupant": {
+              "drink": "coffee",
+              "laptop": true,
+              "role": "lead",
+              "seat": {
+                "index": 0,
+                "pool": "permanent"
+              },
+              "slot": null,
+              "speech_bubble": "calling",
+              "state": "working",
+              "task_id": "task-calling",
+              "worker_id": "lead:task-calling"
+            }
+          },
+          {
+            "index": 1,
+            "occupant": null
+          },
+          {
+            "index": 2,
+            "occupant": null
+          },
+          {
+            "index": 3,
+            "occupant": null
+          }
+        ],
+        "floor": {
+          "project_id": "project-tidepool"
+        },
+        "shared_desk": {
+          "seats": [
+            {
+              "index": 0,
+              "occupant": null
+            },
+            {
+              "index": 1,
+              "occupant": null
+            }
+          ]
+        },
+        "waiting_count": 0,
+        "whiteboard": {
+          "completed_task_ids": []
+        },
+        "workers": [
+          {
+            "drink": "coffee",
+            "laptop": true,
+            "role": "lead",
+            "seat": {
+              "index": 0,
+              "pool": "permanent"
+            },
+            "slot": null,
+            "speech_bubble": "calling",
+            "state": "working",
+            "task_id": "task-calling",
+            "worker_id": "lead:task-calling"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "events": [
+          {
+            "created_at": 1768000060,
+            "payload": {
+              "title": "Done"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 1,
+            "state_version": 1,
+            "task_id": "task-done",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768000120,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 2,
+            "state_version": 2,
+            "task_id": "task-done",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000180,
+            "payload": {
+              "from": "queued",
+              "to": "completed"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 3,
+            "state_version": 3,
+            "task_id": "task-done",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000240,
+            "payload": {
+              "title": "Reconciling"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 4,
+            "state_version": 4,
+            "task_id": "task-reconciling",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768000300,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 5,
+            "state_version": 5,
+            "task_id": "task-reconciling",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000360,
+            "payload": {
+              "from": "queued",
+              "to": "reconciling"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 6,
+            "state_version": 6,
+            "task_id": "task-reconciling",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000420,
+            "payload": {
+              "title": "Queued"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 7,
+            "state_version": 7,
+            "task_id": "task-queued",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768000480,
+            "payload": {
+              "title": "Packed"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 8,
+            "state_version": 8,
+            "task_id": "task-packed",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768000540,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 9,
+            "state_version": 9,
+            "task_id": "task-packed",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000600,
+            "payload": {
+              "rotated": true
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 10,
+            "state_version": 10,
+            "task_id": "task-packed",
+            "type": "context_rotated"
+          },
+          {
+            "created_at": 1768000660,
+            "payload": {
+              "title": "Uncertain"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 11,
+            "state_version": 11,
+            "task_id": "task-uncertain",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768000720,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 12,
+            "state_version": 12,
+            "task_id": "task-uncertain",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000780,
+            "payload": {},
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 13,
+            "state_version": 13,
+            "task_id": "task-uncertain",
+            "type": "effect_uncertain"
+          }
+        ],
+        "project_id": "project-tidepool",
+        "slots": [
+          {
+            "finished_at": null,
+            "receipts": 0,
+            "slot": "slot-ended",
+            "started_at": 170,
+            "state": "started",
+            "task_id": "task-done"
+          },
+          {
+            "finished_at": 60,
+            "receipts": 0,
+            "slot": "slot-zero",
+            "started_at": 50,
+            "state": "verified",
+            "task_id": "task-done"
+          },
+          {
+            "finished_at": null,
+            "receipts": 0,
+            "slot": "slot-b",
+            "started_at": 100,
+            "state": "started",
+            "task_id": "task-queued"
+          },
+          {
+            "finished_at": null,
+            "receipts": 0,
+            "slot": "slot-a",
+            "started_at": 110,
+            "state": "started",
+            "task_id": "task-packed"
+          },
+          {
+            "finished_at": null,
+            "receipts": 0,
+            "slot": "slot-c",
+            "started_at": 120,
+            "state": "started",
+            "task_id": "task-uncertain"
+          }
+        ],
+        "tasks": [
+          {
+            "status": "completed",
+            "task_id": "task-done"
+          },
+          {
+            "status": "reconciling",
+            "task_id": "task-reconciling"
+          },
+          {
+            "status": "queued",
+            "task_id": "task-queued"
+          },
+          {
+            "status": "running",
+            "task_id": "task-packed"
+          },
+          {
+            "status": "running",
+            "task_id": "task-uncertain"
+          }
+        ]
+      },
+      "name": "reconciling-slots",
+      "projection": {
+        "ambient": {
+          "plant_motion": true,
+          "window_motion": true
+        },
+        "deliveries": [],
+        "desks": [
+          {
+            "index": 0,
+            "occupant": {
+              "drink": "tea",
+              "laptop": true,
+              "role": "lead",
+              "seat": {
+                "index": 0,
+                "pool": "permanent"
+              },
+              "slot": null,
+              "speech_bubble": "checking",
+              "state": "reconciling",
+              "task_id": "task-reconciling",
+              "worker_id": "lead:task-reconciling"
+            }
+          },
+          {
+            "index": 1,
+            "occupant": {
+              "drink": "tea",
+              "laptop": true,
+              "role": "lead",
+              "seat": {
+                "index": 1,
+                "pool": "permanent"
+              },
+              "slot": null,
+              "speech_bubble": "starting",
+              "state": "waiting",
+              "task_id": "task-queued",
+              "worker_id": "lead:task-queued"
+            }
+          },
+          {
+            "index": 2,
+            "occupant": {
+              "drink": "water",
+              "laptop": true,
+              "role": "lead",
+              "seat": {
+                "index": 2,
+                "pool": "permanent"
+              },
+              "slot": null,
+              "speech_bubble": "packing",
+              "state": "working",
+              "task_id": "task-packed",
+              "worker_id": "lead:task-packed"
+            }
+          },
+          {
+            "index": 3,
+            "occupant": {
+              "drink": "energy",
+              "laptop": true,
+              "role": "lead",
+              "seat": {
+                "index": 3,
+                "pool": "permanent"
+              },
+              "slot": null,
+              "speech_bubble": "checking",
+              "state": "working",
+              "task_id": "task-uncertain",
+              "worker_id": "lead:task-uncertain"
+            }
+          }
+        ],
+        "floor": {
+          "project_id": "project-tidepool"
+        },
+        "shared_desk": {
+          "seats": [
+            {
+              "index": 0,
+              "occupant": {
+                "drink": "tea",
+                "laptop": true,
+                "role": "subagent",
+                "seat": {
+                  "index": 0,
+                  "pool": "shared"
+                },
+                "slot": "slot-b",
+                "speech_bubble": "starting",
+                "state": "waiting",
+                "task_id": "task-queued",
+                "worker_id": "subagent:task-queued:slot-b"
+              }
+            },
+            {
+              "index": 1,
+              "occupant": {
+                "drink": "tea",
+                "laptop": true,
+                "role": "subagent",
+                "seat": {
+                  "index": 1,
+                  "pool": "shared"
+                },
+                "slot": "slot-a",
+                "speech_bubble": "packing",
+                "state": "working",
+                "task_id": "task-packed",
+                "worker_id": "subagent:task-packed:slot-a"
+              }
+            }
+          ]
+        },
+        "waiting_count": 1,
+        "whiteboard": {
+          "completed_task_ids": ["task-done"]
+        },
+        "workers": [
+          {
+            "drink": "tea",
+            "laptop": true,
+            "role": "lead",
+            "seat": {
+              "index": 0,
+              "pool": "permanent"
+            },
+            "slot": null,
+            "speech_bubble": "checking",
+            "state": "reconciling",
+            "task_id": "task-reconciling",
+            "worker_id": "lead:task-reconciling"
+          },
+          {
+            "drink": "tea",
+            "laptop": true,
+            "role": "lead",
+            "seat": {
+              "index": 1,
+              "pool": "permanent"
+            },
+            "slot": null,
+            "speech_bubble": "starting",
+            "state": "waiting",
+            "task_id": "task-queued",
+            "worker_id": "lead:task-queued"
+          },
+          {
+            "drink": "water",
+            "laptop": true,
+            "role": "lead",
+            "seat": {
+              "index": 2,
+              "pool": "permanent"
+            },
+            "slot": null,
+            "speech_bubble": "packing",
+            "state": "working",
+            "task_id": "task-packed",
+            "worker_id": "lead:task-packed"
+          },
+          {
+            "drink": "energy",
+            "laptop": true,
+            "role": "lead",
+            "seat": {
+              "index": 3,
+              "pool": "permanent"
+            },
+            "slot": null,
+            "speech_bubble": "checking",
+            "state": "working",
+            "task_id": "task-uncertain",
+            "worker_id": "lead:task-uncertain"
+          },
+          {
+            "drink": "tea",
+            "laptop": true,
+            "role": "subagent",
+            "seat": {
+              "index": 0,
+              "pool": "shared"
+            },
+            "slot": "slot-b",
+            "speech_bubble": "starting",
+            "state": "waiting",
+            "task_id": "task-queued",
+            "worker_id": "subagent:task-queued:slot-b"
+          },
+          {
+            "drink": "tea",
+            "laptop": true,
+            "role": "subagent",
+            "seat": {
+              "index": 1,
+              "pool": "shared"
+            },
+            "slot": "slot-a",
+            "speech_bubble": "packing",
+            "state": "working",
+            "task_id": "task-packed",
+            "worker_id": "subagent:task-packed:slot-a"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "events": [
+          {
+            "created_at": 1768000060,
+            "payload": {
+              "title": "Handover"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 1,
+            "state_version": 1,
+            "task_id": "task-handover",
+            "type": "task_created"
+          },
+          {
+            "created_at": 1768000120,
+            "payload": {
+              "from": "queued",
+              "to": "running"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 2,
+            "state_version": 2,
+            "task_id": "task-handover",
+            "type": "task_status_changed"
+          },
+          {
+            "created_at": 1768000180,
+            "payload": {
+              "kind": "session_rotation"
+            },
+            "project_id": "project-tidepool",
+            "schema_version": 1,
+            "seq": 3,
+            "state_version": 3,
+            "task_id": "task-handover",
+            "type": "task_handover_recorded"
+          }
+        ],
+        "project_id": "project-tidepool",
+        "slots": [],
+        "tasks": [
+          {
+            "status": "running",
+            "task_id": "task-handover"
+          }
+        ]
+      },
+      "name": "handover-verb",
+      "projection": {
+        "ambient": {
+          "plant_motion": true,
+          "window_motion": true
+        },
+        "deliveries": [],
+        "desks": [
+          {
+            "index": 0,
+            "occupant": {
+              "drink": "coffee",
+              "laptop": true,
+              "role": "lead",
+              "seat": {
+                "index": 0,
+                "pool": "permanent"
+              },
+              "slot": null,
+              "speech_bubble": "handing over",
+              "state": "working",
+              "task_id": "task-handover",
+              "worker_id": "lead:task-handover"
+            }
+          },
+          {
+            "index": 1,
+            "occupant": null
+          },
+          {
+            "index": 2,
+            "occupant": null
+          },
+          {
+            "index": 3,
+            "occupant": null
+          }
+        ],
+        "floor": {
+          "project_id": "project-tidepool"
+        },
+        "shared_desk": {
+          "seats": [
+            {
+              "index": 0,
+              "occupant": null
+            },
+            {
+              "index": 1,
+              "occupant": null
+            }
+          ]
+        },
+        "waiting_count": 0,
+        "whiteboard": {
+          "completed_task_ids": []
+        },
+        "workers": [
+          {
+            "drink": "coffee",
+            "laptop": true,
+            "role": "lead",
+            "seat": {
+              "index": 0,
+              "pool": "permanent"
+            },
+            "slot": null,
+            "speech_bubble": "handing over",
+            "state": "working",
+            "task_id": "task-handover",
+            "worker_id": "lead:task-handover"
+          }
+        ]
+      }
+    }
+  ],
+  "contract": "docs/contracts/activity-achievements-contracts.md",
+  "generated_by": "cargo test -p synapbench-core --test office_ui_golden (UPDATE_OFFICE_GOLDEN=1)"
+}

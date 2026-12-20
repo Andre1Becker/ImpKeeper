@@ -7,6 +7,12 @@
 import { ETA_MAX_DISPLAY_SECONDS, parseEtaEvent } from './eta';
 import { parseEventEnvelope, type EventEnvelope, type ParseResult } from './events';
 import { parseKnowledgeReadModel, type KnowledgeReadModel } from './knowledge';
+import {
+  isOfficeToken,
+  OFFICE_MAX_RECEIPTS,
+  OFFICE_SLOT_STATES,
+  type OfficeSlotState,
+} from './office';
 
 export const FIXTURE_INVALID = 'interface_fixture_invalid';
 export const FIXTURE_EVENT_INVALID = 'interface_fixture_event';
@@ -66,6 +72,30 @@ export const FIXTURE_AGENT_NAME_MAX = 120;
 export const FIXTURE_AGENT_TASK_IDS_MAX = 64;
 export const FIXTURE_AGENTS_MAX = 32;
 
+/**
+ * Recorded fixture delegation-slot fact for the read-only Office view. It is
+ * simulation data only and grants no authority.
+ */
+export interface FixtureOfficeSlot {
+  taskId: string;
+  slot: string;
+  state: OfficeSlotState;
+  startedAt: number;
+  finishedAt: number | null;
+  receipts: number;
+}
+
+export const FIXTURE_OFFICE_SLOTS_MAX = 64;
+
+const FIXTURE_OFFICE_SLOT_KEYS = [
+  'taskId',
+  'slot',
+  'state',
+  'startedAt',
+  'finishedAt',
+  'receipts',
+] as const;
+
 export interface FixtureScenario {
   id: string;
   kicker: string;
@@ -76,6 +106,8 @@ export interface FixtureScenario {
   dependencies: FixtureDependency[];
   /** Optional recorded agent assignments; normalized to an empty list when absent. */
   agents: FixtureAgent[];
+  /** Optional recorded delegation-slot facts; normalized to an empty list when absent. */
+  officeSlots: FixtureOfficeSlot[];
 }
 
 export interface FixtureRetentionProbe {
@@ -354,6 +386,70 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
         agents.push({ id: rawAgent.id, name: rawAgent.name, taskIds: agentTaskIds });
       }
     }
+    const officeSlots: FixtureOfficeSlot[] = [];
+    const rawOfficeSlots = rawScenario.officeSlots;
+    if (rawOfficeSlots !== undefined) {
+      if (!Array.isArray(rawOfficeSlots) || rawOfficeSlots.length > FIXTURE_OFFICE_SLOTS_MAX) {
+        return { ok: false, label: FIXTURE_INVALID };
+      }
+      const seenSlots = new Set<string>();
+      for (const rawSlot of rawOfficeSlots) {
+        if (!isRecord(rawSlot)) {
+          return { ok: false, label: FIXTURE_INVALID };
+        }
+        const slotKeys = Object.keys(rawSlot);
+        if (
+          slotKeys.length !== FIXTURE_OFFICE_SLOT_KEYS.length ||
+          !FIXTURE_OFFICE_SLOT_KEYS.every((key) => slotKeys.includes(key))
+        ) {
+          return { ok: false, label: FIXTURE_INVALID };
+        }
+        if (
+          !isOfficeToken(rawSlot.taskId) ||
+          !taskIds.has(rawSlot.taskId) ||
+          !isOfficeToken(rawSlot.slot) ||
+          typeof rawSlot.state !== 'string' ||
+          !(OFFICE_SLOT_STATES as readonly string[]).includes(rawSlot.state) ||
+          typeof rawSlot.startedAt !== 'number' ||
+          !Number.isSafeInteger(rawSlot.startedAt) ||
+          rawSlot.startedAt < 0 ||
+          typeof rawSlot.receipts !== 'number' ||
+          !Number.isSafeInteger(rawSlot.receipts) ||
+          rawSlot.receipts < 0 ||
+          rawSlot.receipts > OFFICE_MAX_RECEIPTS
+        ) {
+          return { ok: false, label: FIXTURE_INVALID };
+        }
+        const slotKey = `${rawSlot.taskId}\u0000${rawSlot.slot}`;
+        if (seenSlots.has(slotKey)) {
+          return { ok: false, label: FIXTURE_INVALID };
+        }
+        seenSlots.add(slotKey);
+        let finishedAt: number | null = null;
+        if (rawSlot.state === 'started') {
+          if (rawSlot.finishedAt !== null) {
+            return { ok: false, label: FIXTURE_INVALID };
+          }
+        } else {
+          if (
+            typeof rawSlot.finishedAt !== 'number' ||
+            !Number.isSafeInteger(rawSlot.finishedAt) ||
+            rawSlot.finishedAt < rawSlot.startedAt
+          ) {
+            return { ok: false, label: FIXTURE_INVALID };
+          }
+          finishedAt = rawSlot.finishedAt;
+        }
+        officeSlots.push({
+          taskId: rawSlot.taskId,
+          slot: rawSlot.slot,
+          state: rawSlot.state as OfficeSlotState,
+          startedAt: rawSlot.startedAt,
+          finishedAt,
+          receipts: rawSlot.receipts,
+        });
+      }
+    }
     scenarios.push({
       id: rawScenario.id,
       kicker: rawScenario.kicker,
@@ -363,6 +459,7 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
       changedFiles,
       dependencies,
       agents,
+      officeSlots,
     });
   }
   const rawProbe = input.retentionProbe;

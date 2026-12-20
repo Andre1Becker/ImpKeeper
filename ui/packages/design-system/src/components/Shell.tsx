@@ -59,6 +59,7 @@ import { ActivityPanel } from './ActivityPanel';
 import { CommandPalette, type PaletteCommand } from './CommandPalette';
 import { EtaDetailSection } from './Eta';
 import { KnowledgeView } from './KnowledgeView';
+import { OfficeView } from './OfficeView';
 import { AgentsTaskView, GoalsTaskView, GraphTaskView } from './OrchestratorViews';
 import { Resizer } from './Resizer';
 import { StatusPill } from './StatusPill';
@@ -844,6 +845,17 @@ export function Shell({ fixture, timeZone }: ShellProps) {
               />
             ) : taskView === 'knowledge' ? (
               <KnowledgeView model={fixture.knowledge} />
+            ) : taskView === 'office' ? (
+              scenario ? (
+                <OfficeView
+                  scenario={scenario}
+                  projectId={fixture.projectId}
+                  projectName={fixture.projectName}
+                  events={activityStream.events}
+                  selectedTaskId={selectedTask?.id ?? null}
+                  onSelectTask={selectTask}
+                />
+              ) : null
             ) : scenario ? (
               taskView === 'graph' ? (
                 <GraphTaskView

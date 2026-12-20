@@ -82,6 +82,7 @@ function scenario(
     changedFiles: [],
     dependencies,
     agents,
+    officeSlots: [],
   } satisfies FixtureScenario;
 }
 
@@ -96,6 +97,7 @@ describe('shared task view model', () => {
       'agents',
       'goals',
       'knowledge',
+      'office',
     ]);
     expect(DEFAULT_TASK_VIEW).toBe('conversation');
     expect(TASK_VIEW_LABELS.list).toBe('List');
@@ -105,6 +107,7 @@ describe('shared task view model', () => {
     expect(TASK_VIEW_LABELS.agents).toBe('Agents');
     expect(TASK_VIEW_LABELS.goals).toBe('Goals');
     expect(TASK_VIEW_LABELS.knowledge).toBe('Knowledge');
+    expect(TASK_VIEW_LABELS.office).toBe('Office');
     expect([...GOAL_STATE_IDS]).toEqual(['failed', 'blocked', 'completed', 'in_progress']);
     expect(GOAL_STATE_LABELS).toEqual({
       failed: 'Failed',

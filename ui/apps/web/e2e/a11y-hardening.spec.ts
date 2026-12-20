@@ -497,6 +497,20 @@ const ORCHESTRATOR_CONTRAST_SELECTORS = {
   ],
 } as const;
 
+const OFFICE_CONTRAST_SELECTORS = [
+  '.sb-office-floor',
+  '.sb-office-worker-id',
+  '.sb-office-state',
+  '.sb-office-bubble',
+  '.sb-office-drink',
+  '.sb-office-laptop',
+  '.sb-office-ambient',
+  '.sb-office-waiting-count',
+  '.sb-office-desk-label',
+  '.sb-office-task code',
+  '.sb-office-panel > h4',
+] as const;
+
 async function auditRenderedContrast(
   page: import('playwright/test').Page,
   theme: string,
@@ -838,6 +852,20 @@ test('computed text and control-boundary contrast passes in both appearances acr
         expect(
           knowledgeAudit.sampled[selector] ?? 0,
           `${theme} knowledge sampled ${selector}`,
+        ).toBeGreaterThan(0);
+      }
+      await page.getByTestId('scenario-eta').click();
+      await page.getByTestId('view-office').click();
+      await settle(page);
+      const officeAudit = await auditRenderedContrast(page, `${theme} office view`, {
+        text: [...OFFICE_CONTRAST_SELECTORS],
+        boundary: ['.sb-office-worker'],
+      });
+      failures.push(...officeAudit.failures);
+      for (const selector of [...OFFICE_CONTRAST_SELECTORS, '.sb-office-worker']) {
+        expect(
+          officeAudit.sampled[selector] ?? 0,
+          `${theme} office sampled ${selector}`,
         ).toBeGreaterThan(0);
       }
       await page.getByTestId('view-conversation').click();

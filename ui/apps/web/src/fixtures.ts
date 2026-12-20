@@ -353,13 +353,20 @@ export const fixture: ShellFixture = {
               'task_status_changed',
               {
                 status: 'running',
+                to: 'running',
                 reasoning: hiddenReasoningMarker,
                 reasoning_content: hiddenReasoningMarker,
               },
               2,
             ),
             event(3, 'task-cache-question', 'checkpoint_saved', { step: 'read config' }, 3),
-            event(4, 'task-cache-question', 'task_status_changed', { status: 'completed' }, 4),
+            event(
+              4,
+              'task-cache-question',
+              'task_status_changed',
+              { status: 'completed', to: 'completed' },
+              4,
+            ),
           ],
         },
       ],
@@ -367,6 +374,7 @@ export const fixture: ShellFixture = {
       changedFiles: [],
       dependencies: [],
       agents: [],
+      officeSlots: [],
     },
     {
       id: 'coding',
@@ -396,7 +404,7 @@ export const fixture: ShellFixture = {
               6,
               'task-coding-ttl',
               'task_status_changed',
-              { status: 'running', reasoning: hiddenReasoningMarker },
+              { status: 'running', to: 'running', reasoning: hiddenReasoningMarker },
               2,
             ),
             event(7, 'task-coding-ttl', 'checkpoint_saved', { step: 'prepare patch' }, 3),
@@ -404,7 +412,11 @@ export const fixture: ShellFixture = {
               8,
               'task-coding-ttl',
               'task_status_changed',
-              { status: 'waiting_for_approval', wait_reason: 'approval' },
+              {
+                status: 'waiting_for_approval',
+                to: 'waiting_for_approval',
+                wait_reason: 'approval',
+              },
               4,
             ),
           ],
@@ -422,6 +434,7 @@ export const fixture: ShellFixture = {
       ],
       dependencies: [],
       agents: [],
+      officeSlots: [],
     },
     {
       id: 'goal',
@@ -447,9 +460,21 @@ export const fixture: ShellFixture = {
           ],
           events: [
             event(9, 'task-goal-build', 'task_created', { title: 'Prepare patch snapshot' }, 1),
-            event(10, 'task-goal-build', 'task_status_changed', { status: 'running' }, 2),
+            event(
+              10,
+              'task-goal-build',
+              'task_status_changed',
+              { status: 'running', to: 'running' },
+              2,
+            ),
             event(11, 'task-goal-build', 'checkpoint_saved', { step: 'patch snapshot ready' }, 3),
-            event(12, 'task-goal-build', 'task_status_changed', { status: 'completed' }, 4),
+            event(
+              12,
+              'task-goal-build',
+              'task_status_changed',
+              { status: 'completed', to: 'completed' },
+              4,
+            ),
           ],
         },
         {
@@ -475,7 +500,7 @@ export const fixture: ShellFixture = {
               14,
               'task-goal-verify',
               'task_status_changed',
-              { status: 'blocked', wait_reason: 'dependency' },
+              { status: 'blocked', to: 'blocked', wait_reason: 'dependency' },
               2,
             ),
           ],
@@ -489,6 +514,24 @@ export const fixture: ShellFixture = {
       agents: [
         { id: 'agent-builder', name: 'Builder', taskIds: ['task-goal-build'] },
         { id: 'agent-verifier', name: 'Verifier', taskIds: ['task-goal-verify'] },
+      ],
+      officeSlots: [
+        {
+          taskId: 'task-goal-build',
+          slot: 'slot-check',
+          state: 'verified',
+          startedAt: BASE_TIME + 9 * 60,
+          finishedAt: BASE_TIME + 12 * 60,
+          receipts: 1,
+        },
+        {
+          taskId: 'task-goal-verify',
+          slot: 'slot-audit',
+          state: 'started',
+          startedAt: BASE_TIME + 14 * 60,
+          finishedAt: null,
+          receipts: 0,
+        },
       ],
     },
     {
@@ -515,7 +558,13 @@ export const fixture: ShellFixture = {
           ],
           events: [
             event(18, 'task-eta-deadline', 'task_created', { title: 'Migrate tide archive' }, 1),
-            event(19, 'task-eta-deadline', 'task_status_changed', { status: 'running' }, 2),
+            event(
+              19,
+              'task-eta-deadline',
+              'task_status_changed',
+              { status: 'running', to: 'running' },
+              2,
+            ),
             etaDeadline(
               20,
               'task-eta-deadline',
@@ -585,7 +634,7 @@ export const fixture: ShellFixture = {
               25,
               'task-eta-unknown',
               'task_status_changed',
-              { status: 'running', reasoning: hiddenReasoningMarker },
+              { status: 'running', to: 'running', reasoning: hiddenReasoningMarker },
               2,
             ),
           ],
@@ -606,7 +655,13 @@ export const fixture: ShellFixture = {
           ],
           events: [
             event(26, 'task-eta-quota', 'task_created', { title: 'Sync tide stations' }, 1),
-            event(27, 'task-eta-quota', 'task_status_changed', { status: 'running' }, 2),
+            event(
+              27,
+              'task-eta-quota',
+              'task_status_changed',
+              { status: 'running', to: 'running' },
+              2,
+            ),
             etaDeadline(
               28,
               'task-eta-quota',
@@ -622,7 +677,7 @@ export const fixture: ShellFixture = {
               29,
               'task-eta-quota',
               'task_status_changed',
-              { status: 'waiting_for_quota', wait_reason: 'quota' },
+              { status: 'waiting_for_quota', to: 'waiting_for_quota', wait_reason: 'quota' },
               3,
             ),
             etaUnknown(30, 'task-eta-quota', 3),
@@ -644,7 +699,13 @@ export const fixture: ShellFixture = {
           ],
           events: [
             event(31, 'task-eta-resumed', 'task_created', { title: 'Rebuild search index' }, 1),
-            event(32, 'task-eta-resumed', 'task_status_changed', { status: 'running' }, 2),
+            event(
+              32,
+              'task-eta-resumed',
+              'task_status_changed',
+              { status: 'running', to: 'running' },
+              2,
+            ),
             etaDeadline(
               33,
               'task-eta-resumed',
@@ -656,9 +717,21 @@ export const fixture: ShellFixture = {
               },
               2,
             ),
-            event(34, 'task-eta-resumed', 'task_status_changed', { status: 'paused' }, 3),
+            event(
+              34,
+              'task-eta-resumed',
+              'task_status_changed',
+              { status: 'paused', to: 'paused' },
+              3,
+            ),
             etaUnknown(35, 'task-eta-resumed', 3),
-            event(36, 'task-eta-resumed', 'task_status_changed', { status: 'running' }, 4),
+            event(
+              36,
+              'task-eta-resumed',
+              'task_status_changed',
+              { status: 'running', to: 'running' },
+              4,
+            ),
             etaDeadline(
               37,
               'task-eta-resumed',
@@ -688,7 +761,13 @@ export const fixture: ShellFixture = {
           ],
           events: [
             event(38, 'task-eta-paused', 'task_created', { title: 'Archive old logs' }, 1),
-            event(39, 'task-eta-paused', 'task_status_changed', { status: 'running' }, 2),
+            event(
+              39,
+              'task-eta-paused',
+              'task_status_changed',
+              { status: 'running', to: 'running' },
+              2,
+            ),
             etaDeadline(
               40,
               'task-eta-paused',
@@ -700,7 +779,13 @@ export const fixture: ShellFixture = {
               },
               2,
             ),
-            event(41, 'task-eta-paused', 'task_status_changed', { status: 'paused' }, 3),
+            event(
+              41,
+              'task-eta-paused',
+              'task_status_changed',
+              { status: 'paused', to: 'paused' },
+              3,
+            ),
             etaUnknown(42, 'task-eta-paused', 3),
           ],
         },
@@ -709,6 +794,7 @@ export const fixture: ShellFixture = {
       changedFiles: [],
       dependencies: [],
       agents: [],
+      officeSlots: [],
     },
   ],
 };

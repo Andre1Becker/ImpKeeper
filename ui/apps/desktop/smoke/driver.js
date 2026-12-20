@@ -189,7 +189,8 @@
   }
 
   function countNoAuthorityButtons() {
-    var pattern = /^(approve|deny|pause|stop|cancel|steer|retry|reorder|reassign|inspect|follow)/i;
+    var pattern =
+      /^(approve|deny|pause|stop|cancel|resume|steer|retry|reorder|reassign|inspect|follow|replay)/i;
     return allBySelector('button').filter(function (button) {
       var label = (button.getAttribute('aria-label') || textOf(button) || '').trim();
       return pattern.test(label);
@@ -658,6 +659,54 @@
         !!byTestId('thread') &&
           byTestId('view-conversation').getAttribute('aria-pressed') === 'true',
       );
+
+      // --- Read-only activity office view (WP17) ---
+      check(
+        'office.switcherPresent',
+        !!byTestId('view-office') &&
+          byTestId('view-office').getAttribute('aria-pressed') === 'false',
+      );
+      byTestId('scenario-goal').click();
+      await nextFrame();
+      byTestId('view-office').click();
+      await nextFrame();
+      check(
+        'office.goalFloor',
+        !!byTestId('task-view-office') &&
+          textOf(byTestId('office-floor')).indexOf('project-tidepool') >= 0 &&
+          textOf(byTestId('office-worker-lead:task-goal-verify')).indexOf('Blocked') >= 0 &&
+          textOf(byTestId('office-worker-subagent:task-goal-verify:slot-audit')).indexOf(
+            'Subagent',
+          ) >= 0 &&
+          textOf(byTestId('office-whiteboard')).indexOf('task-goal-build') >= 0 &&
+          textOf(byTestId('office-deliveries')).indexOf('slot-check') >= 0,
+      );
+      byTestId('office-worker-subagent:task-goal-verify:slot-audit').click();
+      await nextFrame();
+      check(
+        'office.workerSelection',
+        textOf(byTestId('task-detail')).indexOf('Independent verification') >= 0 &&
+          byTestId('office-worker-subagent:task-goal-verify:slot-audit').getAttribute(
+            'aria-current',
+          ) === 'true',
+      );
+      byTestId('scenario-eta').click();
+      await nextFrame();
+      check(
+        'office.multiDeskAndWaiting',
+        !byTestId('office-worker-lead:task-eta-paused') &&
+          textOf(byTestId('office-waiting-count')) === 'Waiting off-screen: 1' &&
+          textOf(byTestId('office-worker-lead:task-eta-deadline')).indexOf('Coffee') >= 0 &&
+          textOf(byTestId('office-worker-lead:task-eta-unknown')).indexOf('Tea') >= 0 &&
+          textOf(byTestId('office-ambient')).indexOf('Plant motion') >= 0 &&
+          textOf(byTestId('office-ambient')).indexOf('Window motion') >= 0 &&
+          byTestId('office-ambient').getAttribute('data-plant-motion') === 'true' &&
+          byTestId('office-ambient').getAttribute('data-window-motion') === 'true' &&
+          textOf(byTestId('office-whiteboard')).indexOf('No completed tasks.') >= 0,
+      );
+      check('office.noAuthorityButtons', countNoAuthorityButtons() === 0);
+      byTestId('view-conversation').click();
+      await nextFrame();
 
       // --- Estimated completion (ETA) over the recorded eta scenario ---
       byTestId('scenario-eta').click();

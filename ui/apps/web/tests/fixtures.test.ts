@@ -299,4 +299,130 @@ describe('shared fixture validation', () => {
     boundary.scenarios[2]!.agents[0]!.name = 'n'.repeat(120);
     expect(validateShellFixture(boundary).ok).toBe(true);
   });
+
+  it('validates optional recorded office slots fail-closed', () => {
+    const parsed = validateShellFixture(fixture);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.scenarios.map((scenario) => scenario.officeSlots.length)).toEqual([
+        0, 0, 2, 0,
+      ]);
+      expect(parsed.value.scenarios[2]!.officeSlots).toEqual([
+        {
+          taskId: 'task-goal-build',
+          slot: 'slot-check',
+          state: 'verified',
+          startedAt: 1_768_000_540,
+          finishedAt: 1_768_000_720,
+          receipts: 1,
+        },
+        {
+          taskId: 'task-goal-verify',
+          slot: 'slot-audit',
+          state: 'started',
+          startedAt: 1_768_000_840,
+          finishedAt: null,
+          receipts: 0,
+        },
+      ]);
+    }
+    const absent = structuredClone(fixture) as unknown as {
+      scenarios: Record<string, unknown>[];
+    };
+    delete absent.scenarios[2]!.officeSlots;
+    const parsedAbsent = validateShellFixture(absent);
+    expect(parsedAbsent.ok).toBe(true);
+    if (parsedAbsent.ok) {
+      expect(parsedAbsent.value.scenarios[2]!.officeSlots).toEqual([]);
+    }
+
+    const invalid = (mutate: (slots: Record<string, unknown>[]) => void) => {
+      const clone = structuredClone(fixture);
+      const slots = clone.scenarios[2]!.officeSlots as unknown as Record<string, unknown>[];
+      mutate(slots);
+      expect(validateShellFixture(clone)).toEqual({ ok: false, label: FIXTURE_INVALID });
+    };
+
+    const nonArray = structuredClone(fixture) as unknown as {
+      scenarios: Record<string, unknown>[];
+    };
+    nonArray.scenarios[2]!.officeSlots = 'slot-check';
+    expect(validateShellFixture(nonArray)).toEqual({ ok: false, label: FIXTURE_INVALID });
+    const nullSlots = structuredClone(fixture) as unknown as {
+      scenarios: Record<string, unknown>[];
+    };
+    nullSlots.scenarios[2]!.officeSlots = null;
+    expect(validateShellFixture(nullSlots)).toEqual({ ok: false, label: FIXTURE_INVALID });
+
+    invalid((slots) => {
+      slots[0]!.extra = true;
+    });
+    invalid((slots) => {
+      delete slots[0]!.receipts;
+    });
+    invalid((slots) => {
+      slots[0]!.taskId = 'task-missing';
+    });
+    invalid((slots) => {
+      slots[0]!.taskId = '';
+    });
+    invalid((slots) => {
+      slots[0]!.taskId = 'bad task';
+    });
+    invalid((slots) => {
+      slots[0]!.taskId = 't'.repeat(65);
+    });
+    invalid((slots) => {
+      slots[1]!.slot = 'bad slot';
+    });
+    invalid((slots) => {
+      slots[1]!.slot = slots[0]!.slot;
+      slots[1]!.taskId = slots[0]!.taskId;
+    });
+    invalid((slots) => {
+      slots[0]!.state = 'invented';
+    });
+    invalid((slots) => {
+      slots[0]!.startedAt = -1;
+    });
+    invalid((slots) => {
+      slots[0]!.startedAt = 1.5;
+    });
+    invalid((slots) => {
+      slots[0]!.startedAt = '100';
+    });
+    invalid((slots) => {
+      slots[0]!.receipts = 17;
+    });
+    invalid((slots) => {
+      slots[0]!.receipts = -1;
+    });
+    invalid((slots) => {
+      slots[0]!.receipts = 1.5;
+    });
+    invalid((slots) => {
+      slots[1]!.finishedAt = 1_768_000_900;
+    });
+    invalid((slots) => {
+      slots[0]!.finishedAt = null;
+    });
+    invalid((slots) => {
+      slots[0]!.finishedAt = 1_768_000_500;
+    });
+    invalid((slots) => {
+      for (let index = 0; index < 65; index += 1) {
+        slots.push({
+          taskId: 'task-goal-build',
+          slot: `slot-${index}`,
+          state: 'started',
+          startedAt: 100,
+          finishedAt: null,
+          receipts: 0,
+        });
+      }
+    });
+    const boundary = structuredClone(fixture);
+    boundary.scenarios[2]!.officeSlots[0]!.receipts = 16;
+    expect(validateShellFixture(boundary).ok).toBe(true);
+  });
 });

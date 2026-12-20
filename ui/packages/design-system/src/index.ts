@@ -11,6 +11,7 @@ export * from './fixtures';
 export * from './views';
 export * from './eta';
 export * from './knowledge';
+export * from './office';
 export { StatusPill, type StatusPillProps } from './components/StatusPill';
 export { ActivityPanel, type ActivityPanelProps } from './components/ActivityPanel';
 export {
@@ -22,6 +23,7 @@ export { Resizer, type ResizerProps } from './components/Resizer';
 export { Shell, type ShellProps } from './components/Shell';
 export { EtaCountdown, EtaDetailSection, EtaLine } from './components/Eta';
 export { KnowledgeView } from './components/KnowledgeView';
+export { OfficeView, type OfficeViewProps } from './components/OfficeView';
 export {
   AgentsTaskView,
   GoalsTaskView,

@@ -1460,6 +1460,169 @@ pre {
   background: color-mix(in srgb, var(--success) 10%, var(--panel));
 }
 
+/* ---------- activity office view (WP17) ---------- */
+.sb-office {
+  gap: 10px;
+}
+.sb-office-floor {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.sb-office-ambient {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 12px;
+  color: var(--text);
+}
+.sb-office-plant,
+.sb-office-window {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.sb-office-plant .ph {
+  display: inline-block;
+  animation: sb-office-sway calc(var(--dur-slow) * 7) var(--ease-out) infinite alternate;
+}
+.sb-office-window .ph {
+  display: inline-block;
+  animation: sb-office-glow calc(var(--dur-slow) * 10) var(--ease-out) infinite alternate;
+}
+[data-motion='calm'] .sb-office-plant .ph,
+[data-motion='calm'] .sb-office-window .ph {
+  animation: none;
+}
+@keyframes sb-office-sway {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(-2px);
+  }
+}
+@keyframes sb-office-glow {
+  from {
+    opacity: 0.65;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(1px);
+  }
+}
+.sb-office-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  background: var(--panel);
+  box-shadow: var(--inset);
+}
+.sb-office-panel > h4 {
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  font-weight: 650;
+}
+.sb-office-desks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sb-office-desks > li {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.sb-office-desk {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  height: 100%;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: var(--panel-2);
+}
+.sb-office-desk-label {
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+  font-weight: 650;
+}
+.sb-office-desk-empty {
+  padding: 4px 0;
+}
+.sb-office-worker {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--control);
+  border-radius: var(--r-ctl);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.sb-office-worker[aria-current='true'] {
+  border-color: var(--accent);
+}
+.sb-office-worker-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.sb-office-worker-id {
+  font-size: 11.5px;
+}
+.sb-office-role {
+  font-size: 11px;
+  color: var(--muted);
+}
+.sb-office-state,
+.sb-office-bubble,
+.sb-office-laptop,
+.sb-office-drink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text);
+}
+.sb-office-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.sb-office-id-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.sb-office-receipts {
+  color: var(--muted);
+}
+
 /* ---------- responsive / 200% zoom ---------- */
 @media (max-width: 1100px) {
   .sb-topbar {

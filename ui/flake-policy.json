@@ -33,7 +33,11 @@
     "orchestrator views render graph layers, agent assignments and the derived goal state read-only",
     "orchestrator views support keyboard switching, zoom and status not colour alone",
     "orchestrator views pass automated accessibility in every palette and appearance",
-    "orchestrator views stay read-only and preserved across layout presets and scenario changes"
+    "orchestrator views stay read-only and preserved across layout presets and scenario changes",
+    "activity office view renders desks, shared seat, waiting count and whiteboard read-only",
+    "activity office view supports keyboard switching, zoom and status not colour alone",
+    "activity office view passes automated accessibility in every palette and appearance",
+    "activity office view stays read-only and preserved across layout presets and scenario changes"
   ],
   "quarantined": []
 }
