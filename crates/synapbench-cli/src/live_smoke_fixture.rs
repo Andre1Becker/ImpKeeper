@@ -128,10 +128,20 @@ fn priced_capabilities(kind: ProviderKind) -> ModelCapabilities {
 
 /// Reproducible WP03 live-smoke policy/harness fixture. Loopback fixtures and
 /// a synthetic canary credential only; no live provider, network or spend.
-pub fn run_live_smoke_fixture(dir: &Path) -> Result<Value, Box<dyn std::error::Error>> {
+pub fn run_live_smoke_fixture(
+    dir: &Path,
+    reset: bool,
+) -> Result<Value, Box<dyn std::error::Error>> {
     std::fs::create_dir_all(dir)?;
     let ledger_path = dir.join("live-smoke-ledger.json");
     if ledger_path.exists() {
+        if !reset {
+            return Err(format!(
+                "live-smoke ledger already exists at {}; pass --reset to overwrite it",
+                ledger_path.display()
+            )
+            .into());
+        }
         std::fs::remove_file(&ledger_path)?;
     }
     CHECK_COUNT.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -568,7 +578,11 @@ pub fn run_live_smoke_fixture(dir: &Path) -> Result<Value, Box<dyn std::error::E
     let reloaded = LiveSmokeLedger::load(&ledger_path)?;
     check(reloaded == ledger, "ledger_round_trip")?;
     let ledger_text = std::fs::read_to_string(&ledger_path)?;
-    let canary_absent = !ledger_text.contains(CANARY) && !ledger_text.contains("Fixture prompt");
+    let prompt_absent = request
+        .messages
+        .iter()
+        .all(|message| message.content.is_empty() || !ledger_text.contains(&message.content));
+    let canary_absent = !ledger_text.contains(CANARY) && prompt_absent;
     let canary_probe = json!({"canary_absent": canary_absent});
     check(
         !serde_json::to_string(&canary_probe)?.contains(CANARY) && canary_absent,

@@ -32,6 +32,6 @@
 
 ## Fixture and evidence boundary
 
-- `synapbench live-smoke-fixture --dir <dir>` runs the deterministic loopback scenario (fixed clock 2026-01-01/02 UTC, synthetic canary credential `CANARY_LIVE_SMOKE_KEY_WP03_9C4F`, scripted usage bodies) and prints `{ok, checks, routes, api_key_runs, total_spent_usd, subscription_runs, canary_absent, ledger_version}`.
+- `synapbench live-smoke-fixture --dir <dir> [--reset]` runs the deterministic loopback scenario (fixed clock 2026-01-01/02 UTC, synthetic canary credential `CANARY_LIVE_SMOKE_KEY_WP03_9C4F`, scripted usage bodies) and prints `{ok, checks, routes, api_key_runs, total_spent_usd, subscription_runs, canary_absent, ledger_version}`. An existing `live-smoke-ledger.json` in the target directory is refused unless `--reset` is passed, so a real ledger is never silently deleted.
 - Mid-stream stopping at the 80 % threshold inside one streaming response requires the live transport and stays carried forward; this fixture harness enforces the total ceiling, the per-run headroom and the total 80 % threshold at preflight, marks runs at the per-run/total 80 % thresholds and latches `over_limit` when a measured run exceeds a ceiling.
 - All evidence of this contract is fixture-only: no live provider call, account, credential, TLS transport, OAuth refresh, paid spend, telemetry or schedule. Live smoke runs, the MVP demonstration and Gate B/C/D closures remain separate evidence-gated steps; the harness has no live transport yet.

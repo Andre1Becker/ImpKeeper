@@ -72,6 +72,9 @@ enum Command {
     LiveSmokeFixture {
         #[arg(long)]
         dir: PathBuf,
+        /// Overwrite an existing live-smoke ledger in the fixture directory.
+        #[arg(long)]
+        reset: bool,
     },
     /// Run the offline WP04 read-only runtime fixture.
     RuntimeFixture {
@@ -207,8 +210,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let result = provider_fixture::run_provider_fixture(&dir, &audit_db)?;
             println!("{}", serde_json::to_string(&result)?);
         }
-        Command::LiveSmokeFixture { dir } => {
-            let result = live_smoke_fixture::run_live_smoke_fixture(&dir)?;
+        Command::LiveSmokeFixture { dir, reset } => {
+            let result = live_smoke_fixture::run_live_smoke_fixture(&dir, reset)?;
             println!("{}", serde_json::to_string(&result)?);
         }
         Command::RuntimeFixture { scenario } => {

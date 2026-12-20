@@ -201,6 +201,16 @@ fn default_environment_rejects_live_provider_calls() {
     assert!(out.status.success(), "invalid rules must stay denied");
     assert!(String::from_utf8_lossy(&out.stdout).contains("live_route_invalid"));
 
+    // Valid routes without the opt-in flag authorize nothing.
+    let out = cli()
+        .arg("assert-live-calls-disabled")
+        .env_remove("SYNAPBENCH_ALLOW_LIVE_CALLS")
+        .env("SYNAPBENCH_LIVE_ROUTES", routes)
+        .output()
+        .expect("run guard");
+    assert!(out.status.success(), "opt-in flag is required");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("live_not_allowed"));
+
     // A fully authorized environment is rejected by the default-CI guard.
     let out = cli()
         .arg("assert-live-calls-disabled")
@@ -230,6 +240,22 @@ fn live_smoke_fixture_roundtrip_and_canary_gate() {
         std::fs::read_to_string(fixture_dir.join("live-smoke-ledger.json")).expect("ledger file");
     assert!(ledger.contains("2026-01-01"));
     assert!(!ledger.contains("CANARY_LIVE_SMOKE_KEY_WP03_9C4F"));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("CANARY_LIVE_SMOKE_KEY_WP03_9C4F"));
+
+    // An existing ledger is not overwritten without --reset.
+    let again = cli()
+        .args(["live-smoke-fixture", "--dir", fixture_dir.to_str().unwrap()])
+        .output()
+        .expect("run fixture again");
+    assert!(!again.status.success());
+    let reset = run(&[
+        "live-smoke-fixture",
+        "--dir",
+        fixture_dir.to_str().unwrap(),
+        "--reset",
+    ]);
+    let value = json_stdout(&reset);
+    assert_eq!(value["ok"], true);
 }
 
 #[test]

@@ -995,4 +995,18 @@ mod tests {
         assert!(policy.is_any_authorized());
         assert_eq!(policy.route_count(), MAX_LIVE_ROUTES);
     }
+
+    #[test]
+    fn opt_in_flag_is_required_even_with_valid_routes() {
+        let rule = LiveRouteRule {
+            key: LiveRouteKey::new("openai", "sub"),
+            mode: RouteBillingMode::Subscription,
+        };
+        let policy = LiveCallPolicy::from_values(false, vec![rule.clone()]);
+        assert!(!policy.is_any_authorized());
+        assert_eq!(policy.authorize(&rule.key), Err(LiveCallDenied::NotAllowed));
+        assert_eq!(policy.disabled_label(), Some("live_not_allowed"));
+        let allowed = LiveCallPolicy::from_values(true, vec![rule]);
+        assert_eq!(allowed.disabled_label(), None);
+    }
 }

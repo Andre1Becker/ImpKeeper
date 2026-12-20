@@ -342,7 +342,11 @@ pub fn plan_live_smoke_run(
             if runs.len() >= MAX_SUBSCRIPTION_DATES {
                 return Err(LiveSmokeError::LedgerInvalid);
             }
-            if runs.iter().any(|date| date == &run_date) {
+            let runs_today = runs
+                .iter()
+                .filter(|date| date.as_str() == run_date.as_str())
+                .count();
+            if runs_today >= SUBSCRIPTION_MAX_RUNS_PER_DAY as usize {
                 return Err(LiveSmokeError::Denied(
                     LiveCallDenied::SubscriptionDailyCapReached,
                 ));
