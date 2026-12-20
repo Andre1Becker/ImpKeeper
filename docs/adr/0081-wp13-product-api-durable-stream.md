@@ -1,6 +1,6 @@
 # ADR 0081 — WP13 product API contract and durable task/event stream binding
 
-- Status: recorded 2026-12-20; local fixture and gate evidence recorded in the [WP13 brief](../packages/WP13-live-ui-dashboards.md); remote CI and owner review pending
+- Status: recorded 2026-12-20; local fixture and gate evidence recorded in the [WP13 brief](../packages/WP13-live-ui-dashboards.md); passing remote CI run [50631331091](https://github.com/Andre1Becker/SynapBench/actions/runs/50631331091) on `f05b92d`; owner accepted 2026-12-20 under the standing owner approval
 - Decision scope: WP13 first slice (versioned product API contract and durable task/event stream binding); product API contract version 1 (`PRODUCT_API_CONTRACT_VERSION = 1`); durable `ProductDataSource` trait and `StorageProductData` adapter over `Database::list_tasks`, `Database::get_task` and `Database::replay`; `start_server_with_product_data` entry point; read-only task list/detail routes and the stored-event SSE stream with signed per-event cursors, explicit resync and fail-closed redaction; SQLite schema 31 unchanged, no migration, no new dependency, no UI change
 - Related: [product API contracts](../contracts/product-api-contracts.md), [security contracts](../contracts/security-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [WP13 brief](../packages/WP13-live-ui-dashboards.md), [Round 2](../round-2-decisions.md) Q17, [Round 9](../round-9-decisions.md) Q144/Q163, [Round 14](../round-14-decisions.md) Q219, [Round 15](../round-15-decisions.md) Q225
 
