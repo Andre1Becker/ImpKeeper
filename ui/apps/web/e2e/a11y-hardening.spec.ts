@@ -509,6 +509,10 @@ const OFFICE_CONTRAST_SELECTORS = [
   '.sb-office-desk-label',
   '.sb-office-task code',
   '.sb-office-panel > h4',
+  '.sb-office-motion-state',
+  '.sb-office-replay-status',
+  '.sb-worker-facts dt',
+  '.sb-worker-facts dd',
 ] as const;
 
 async function auditRenderedContrast(
@@ -856,13 +860,19 @@ test('computed text and control-boundary contrast passes in both appearances acr
       }
       await page.getByTestId('scenario-eta').click();
       await page.getByTestId('view-office').click();
+      await page.getByTestId('office-worker-lead:task-eta-deadline').click();
       await settle(page);
       const officeAudit = await auditRenderedContrast(page, `${theme} office view`, {
         text: [...OFFICE_CONTRAST_SELECTORS],
-        boundary: ['.sb-office-worker'],
+        boundary: ['.sb-office-worker', '.sb-office-motion-toggle', '.sb-office-replay-select'],
       });
       failures.push(...officeAudit.failures);
-      for (const selector of [...OFFICE_CONTRAST_SELECTORS, '.sb-office-worker']) {
+      for (const selector of [
+        ...OFFICE_CONTRAST_SELECTORS,
+        '.sb-office-worker',
+        '.sb-office-motion-toggle',
+        '.sb-office-replay-select',
+      ]) {
         expect(
           officeAudit.sampled[selector] ?? 0,
           `${theme} office sampled ${selector}`,

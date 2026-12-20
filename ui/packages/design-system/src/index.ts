@@ -23,7 +23,14 @@ export { Resizer, type ResizerProps } from './components/Resizer';
 export { Shell, type ShellProps } from './components/Shell';
 export { EtaCountdown, EtaDetailSection, EtaLine } from './components/Eta';
 export { KnowledgeView } from './components/KnowledgeView';
-export { OfficeView, type OfficeViewProps } from './components/OfficeView';
+export {
+  OfficeView,
+  OfficeWorkerSection,
+  type OfficeMotionControlState,
+  type OfficeReplayControlState,
+  type OfficeViewProps,
+  type OfficeWorkerSectionProps,
+} from './components/OfficeView';
 export {
   AgentsTaskView,
   GoalsTaskView,

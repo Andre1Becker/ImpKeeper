@@ -1,70 +1,71 @@
-import type { EventEnvelope } from '../events';
-import type { FixtureScenario } from '../fixtures';
+import { eventTypeLabel } from '../activity';
+import type { ParseResult } from '../events';
 import {
+  OFFICE_DRINK_LABELS,
   OFFICE_PAYLOAD_INVALID,
-  projectOffice,
-  type OfficeDrink,
+  OFFICE_ROLE_LABELS,
+  OFFICE_TOOL_NOT_RECORDED,
+  OFFICE_WORKER_STATE_ICONS,
+  OFFICE_WORKER_STATE_LABELS,
+  type OfficeMotionState,
   type OfficeProjection,
-  type OfficeSlotFact,
-  type OfficeTaskFact,
+  type OfficeReplayPoint,
   type OfficeWorker,
-  type OfficeWorkerState,
 } from '../office';
 
-export interface OfficeViewProps {
-  scenario: FixtureScenario;
-  projectId: string;
-  projectName: string;
-  /** Replay-validated recorded project event stream of the active scenario. */
-  events: EventEnvelope[];
-  selectedTaskId: string | null;
-  onSelectTask: (taskId: string) => void;
+export interface OfficeReplayControlState {
+  /** Earlier recorded points of the active project's validated event stream. */
+  points: OfficeReplayPoint[];
+  /** Selected earlier recorded point; `null` is live (latest recorded). */
+  activeSeq: number | null;
+  onSelect: (seq: number | null) => void;
 }
 
-const WORKER_STATE_PRESENTATION: Record<OfficeWorkerState, { label: string; icon: string }> = {
-  working: { label: 'Working', icon: 'ph-play' },
-  waiting: { label: 'Waiting', icon: 'ph-hourglass' },
-  blocked: { label: 'Blocked', icon: 'ph-warning-circle' },
-  reconciling: { label: 'Reconciling', icon: 'ph-arrows-clockwise' },
-};
+export interface OfficeMotionControlState {
+  paused: boolean;
+  reducedMotion: boolean;
+  onToggle: () => void;
+}
 
-const DRINK_LABELS: Record<OfficeDrink, string> = {
-  coffee: 'Coffee',
-  tea: 'Tea',
-  water: 'Water',
-  energy: 'Energy',
-};
-
-const ROLE_LABELS: Record<OfficeWorker['role'], string> = {
-  lead: 'Lead',
-  subagent: 'Subagent',
-};
+export interface OfficeViewProps {
+  projection: ParseResult<OfficeProjection>;
+  projectName: string;
+  replay: OfficeReplayControlState;
+  motion: OfficeMotionControlState;
+  selectedTaskId: string | null;
+  selectedWorkerId: string | null;
+  onSelectWorker: (worker: OfficeWorker) => void;
+}
 
 function OfficeWorkerCard({
   worker,
   selectedTaskId,
-  onSelectTask,
+  selectedWorkerId,
+  onSelectWorker,
 }: {
   worker: OfficeWorker;
   selectedTaskId: string | null;
-  onSelectTask: (taskId: string) => void;
+  selectedWorkerId: string | null;
+  onSelectWorker: (worker: OfficeWorker) => void;
 }) {
-  const state = WORKER_STATE_PRESENTATION[worker.state];
+  const current =
+    worker.task_id === selectedTaskId &&
+    (selectedWorkerId === null || worker.worker_id === selectedWorkerId);
   return (
     <button
       type="button"
       className="sb-office-worker"
       data-testid={`office-worker-${worker.worker_id}`}
-      aria-current={worker.task_id === selectedTaskId ? 'true' : undefined}
-      onClick={() => onSelectTask(worker.task_id)}
+      aria-current={current ? 'true' : undefined}
+      onClick={() => onSelectWorker(worker)}
     >
       <span className="sb-office-worker-head">
         <code className="sb-office-worker-id">{worker.worker_id}</code>
-        <span className="sb-office-role">{ROLE_LABELS[worker.role]}</span>
+        <span className="sb-office-role">{OFFICE_ROLE_LABELS[worker.role]}</span>
       </span>
       <span className="sb-office-state" data-state={worker.state}>
-        <span className={`ph ${state.icon}`} aria-hidden="true" />
-        {state.label}
+        <span className={`ph ${OFFICE_WORKER_STATE_ICONS[worker.state]}`} aria-hidden="true" />
+        {OFFICE_WORKER_STATE_LABELS[worker.state]}
       </span>
       <span className="sb-office-bubble" data-testid={`office-bubble-${worker.worker_id}`}>
         <span className="ph ph-chat-circle" aria-hidden="true" />
@@ -77,7 +78,7 @@ function OfficeWorkerCard({
         </span>
         <span className="sb-office-drink" data-drink={worker.drink}>
           <span className="ph ph-coffee" aria-hidden="true" />
-          {DRINK_LABELS[worker.drink]}
+          {OFFICE_DRINK_LABELS[worker.drink]}
         </span>
       </span>
       <span className="sb-office-task">
@@ -92,13 +93,15 @@ function OfficeSeat({
   testId,
   occupant,
   selectedTaskId,
-  onSelectTask,
+  selectedWorkerId,
+  onSelectWorker,
 }: {
   label: string;
   testId: string;
   occupant: OfficeWorker | null;
   selectedTaskId: string | null;
-  onSelectTask: (taskId: string) => void;
+  selectedWorkerId: string | null;
+  onSelectWorker: (worker: OfficeWorker) => void;
 }) {
   return (
     <div className="sb-office-desk" data-testid={testId}>
@@ -107,7 +110,8 @@ function OfficeSeat({
         <OfficeWorkerCard
           worker={occupant}
           selectedTaskId={selectedTaskId}
-          onSelectTask={onSelectTask}
+          selectedWorkerId={selectedWorkerId}
+          onSelectWorker={onSelectWorker}
         />
       ) : (
         <p className="sb-empty sb-office-desk-empty">Empty desk</p>
@@ -116,16 +120,104 @@ function OfficeSeat({
   );
 }
 
+function OfficeControls({
+  replay,
+  motion,
+}: {
+  replay: OfficeReplayControlState;
+  motion: OfficeMotionControlState;
+}) {
+  const motionState: OfficeMotionState = motion.paused ? 'paused' : 'running';
+  return (
+    <div
+      className="sb-office-controls"
+      role="group"
+      aria-label="Office view controls"
+      data-testid="office-controls"
+    >
+      <div className="sb-office-control-row">
+        <button
+          type="button"
+          className="sb-ghost-btn sb-office-motion-toggle"
+          data-testid="office-motion-toggle"
+          data-office-control="motion"
+          disabled={motion.reducedMotion}
+          onClick={motion.onToggle}
+        >
+          <span className={`ph ${motion.paused ? 'ph-play' : 'ph-pause'}`} aria-hidden="true" />
+          {motion.paused ? 'Resume motion' : 'Pause motion'}
+        </button>
+        <p
+          className="sb-muted-note sb-office-motion-state"
+          data-testid="office-motion-state"
+          data-office-motion={motionState}
+        >
+          {motion.reducedMotion
+            ? 'Office motion: paused · reduced motion active'
+            : motion.paused
+              ? 'Office motion: paused'
+              : 'Office motion: running'}
+        </p>
+      </div>
+      <div className="sb-office-control-row">
+        <label className="sb-field-label" htmlFor="office-replay-point">
+          Recorded point
+        </label>
+        <select
+          id="office-replay-point"
+          className="sb-input sb-office-replay-select"
+          data-testid="office-replay-point"
+          data-office-control="replay"
+          value={replay.activeSeq === null ? 'live' : String(replay.activeSeq)}
+          disabled={replay.points.length === 0}
+          onChange={(event) => {
+            const value = event.target.value;
+            replay.onSelect(value === 'live' ? null : Number(value));
+          }}
+        >
+          <option value="live">Live · latest recorded</option>
+          {replay.points.map((point) => (
+            <option key={point.seq} value={String(point.seq)}>
+              {`seq ${point.seq} · ${eventTypeLabel(point.type)} · ${point.task_id}`}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="sb-ghost-btn sb-office-jump-live"
+          data-testid="office-jump-live"
+          data-office-control="jump-live"
+          disabled={replay.activeSeq === null}
+          onClick={() => replay.onSelect(null)}
+        >
+          <span className="ph ph-broadcast" aria-hidden="true" />
+          Jump to live
+        </button>
+      </div>
+      <p className="sb-muted-note sb-office-replay-status" data-testid="office-replay-status">
+        {replay.activeSeq === null
+          ? 'Live · latest recorded point'
+          : `Replaying recorded point seq ${replay.activeSeq} · read-only view`}
+      </p>
+      <p className="sb-muted-note">
+        View-only controls · no task is paused, stopped, steered or changed.
+      </p>
+    </div>
+  );
+}
+
 function OfficeFloorView({
   projection,
   projectName,
   selectedTaskId,
-  onSelectTask,
+  selectedWorkerId,
+  onSelectWorker,
 }: {
   projection: OfficeProjection;
   projectName: string;
   selectedTaskId: string | null;
-  onSelectTask: (taskId: string) => void;
+  selectedWorkerId: string | null;
+  onSelectWorker: (worker: OfficeWorker) => void;
 }) {
   const completedIds = projection.whiteboard.completed_task_ids;
   return (
@@ -161,7 +253,8 @@ function OfficeFloorView({
                 testId={`office-desk-${desk.index}`}
                 occupant={desk.occupant}
                 selectedTaskId={selectedTaskId}
-                onSelectTask={onSelectTask}
+                selectedWorkerId={selectedWorkerId}
+                onSelectWorker={onSelectWorker}
               />
             </li>
           ))}
@@ -181,7 +274,8 @@ function OfficeFloorView({
                 testId={`office-shared-seat-${seat.index}`}
                 occupant={seat.occupant}
                 selectedTaskId={selectedTaskId}
-                onSelectTask={onSelectTask}
+                selectedWorkerId={selectedWorkerId}
+                onSelectWorker={onSelectWorker}
               />
             </li>
           ))}
@@ -232,63 +326,122 @@ function OfficeFloorView({
 }
 
 /**
- * Read-only project-scoped Activity office view (WP17, Round 17 Q237–Q240).
- * The view renders only the deterministic projection of the active scenario's
- * recorded WP01 events, recorded task facts and recorded delegation-slot
- * facts; it owns no achievement UI, no task control and no simulation path.
+ * Read-only project-scoped Activity office view (WP17, Round 17 Q231–Q243).
+ * Renders the deterministic projection of the active scenario's recorded
+ * facts, view-only motion and recorded-point replay controls, and worker
+ * selection into the shared inspector. It owns no task control, achievement
+ * UI or simulation path: office controls only change presentation state.
  */
 export function OfficeView({
-  scenario,
-  projectId,
+  projection,
   projectName,
-  events,
+  replay,
+  motion,
   selectedTaskId,
-  onSelectTask,
+  selectedWorkerId,
+  onSelectWorker,
 }: OfficeViewProps) {
-  const tasks: OfficeTaskFact[] = scenario.tasks.map((task) => ({
-    task_id: task.id,
-    status: task.status,
-  }));
-  const slots: OfficeSlotFact[] = scenario.officeSlots.map((slot) => ({
-    task_id: slot.taskId,
-    slot: slot.slot,
-    state: slot.state,
-    started_at: slot.startedAt,
-    finished_at: slot.finishedAt,
-    receipts: slot.receipts,
-  }));
-  // The replay client yields one validated page per task; merge them in
-  // ascending recorded `seq` order so an interleaved project stream is not
-  // rejected by the strictly-ascending projector (duplicates still fail).
-  const orderedEvents = [...events].sort((left, right) => left.seq - right.seq);
-  const projected = projectOffice({
-    project_id: projectId,
-    events: orderedEvents,
-    tasks,
-    slots,
-  });
   return (
     <section
       className="sb-view-panel sb-office"
       aria-label="Activity office view"
       data-testid="task-view-office"
+      data-office-motion={motion.paused ? 'paused' : 'running'}
     >
       <div className="sb-section-head">
         <h3>Activity office</h3>
         <span className="sb-muted-note">Recorded events only · Read-only</span>
       </div>
-      {!projected.ok ? (
+      {!projection.ok ? (
         <div className="sb-card sb-card--resync" role="alert" data-testid="office-projection-error">
           <strong>{OFFICE_PAYLOAD_INVALID}</strong>
           <p>Recorded office facts failed validation; no office state is rendered.</p>
         </div>
       ) : (
-        <OfficeFloorView
-          projection={projected.value}
-          projectName={projectName}
-          selectedTaskId={selectedTaskId}
-          onSelectTask={onSelectTask}
-        />
+        <>
+          <OfficeControls replay={replay} motion={motion} />
+          <OfficeFloorView
+            projection={projection.value}
+            projectName={projectName}
+            selectedTaskId={selectedTaskId}
+            selectedWorkerId={selectedWorkerId}
+            onSelectWorker={onSelectWorker}
+          />
+        </>
+      )}
+    </section>
+  );
+}
+
+export interface OfficeWorkerSectionProps {
+  worker: OfficeWorker | null;
+  workerSelected: boolean;
+  projectionOk: boolean;
+}
+
+/**
+ * Shared-inspector detail for the selected office worker: role, status,
+ * activity and an explicit `Not recorded` tool state (the accepted projection
+ * contract carries no tool name). View-only; no task control.
+ */
+export function OfficeWorkerSection({
+  worker,
+  workerSelected,
+  projectionOk,
+}: OfficeWorkerSectionProps) {
+  return (
+    <section
+      className="sb-inspector-section"
+      aria-label="Office worker"
+      data-testid="office-worker-detail"
+    >
+      <h3>Office worker</h3>
+      {!projectionOk ? (
+        <p className="sb-empty">Office projection unavailable.</p>
+      ) : worker ? (
+        <>
+          <dl className="sb-worker-facts">
+            <dt>Worker</dt>
+            <dd className="sb-worker-fact">
+              <code>{worker.worker_id}</code>
+            </dd>
+            <dt>Role</dt>
+            <dd className="sb-worker-fact">{OFFICE_ROLE_LABELS[worker.role]}</dd>
+            <dt>Status</dt>
+            <dd className="sb-worker-fact">
+              <span className="sb-office-state" data-state={worker.state}>
+                <span
+                  className={`ph ${OFFICE_WORKER_STATE_ICONS[worker.state]}`}
+                  aria-hidden="true"
+                />
+                {OFFICE_WORKER_STATE_LABELS[worker.state]}
+              </span>
+            </dd>
+            <dt>Activity</dt>
+            <dd className="sb-worker-fact" data-testid="office-worker-detail-activity">
+              {worker.speech_bubble}
+            </dd>
+            <dt>Tool</dt>
+            <dd className="sb-worker-fact" data-testid="office-worker-detail-tool">
+              {OFFICE_TOOL_NOT_RECORDED}
+            </dd>
+            <dt>Seat</dt>
+            <dd className="sb-worker-fact">
+              {worker.seat.pool === 'shared'
+                ? `Shared seat ${worker.seat.index + 1}`
+                : `Desk ${worker.seat.index + 1}`}
+            </dd>
+          </dl>
+          <p className="sb-muted-note">
+            View-only office detail · the recorded projection carries no tool name.
+          </p>
+        </>
+      ) : workerSelected ? (
+        <p className="sb-empty">Selected worker is not present at this recorded point.</p>
+      ) : (
+        <p className="sb-empty">
+          Select a seated worker in the Office view to inspect role, status, activity and tool.
+        </p>
       )}
     </section>
   );

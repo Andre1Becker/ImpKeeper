@@ -37,7 +37,9 @@
     "activity office view renders desks, shared seat, waiting count and whiteboard read-only",
     "activity office view supports keyboard switching, zoom and status not colour alone",
     "activity office view passes automated accessibility in every palette and appearance",
-    "activity office view stays read-only and preserved across layout presets and scenario changes"
+    "activity office view stays read-only and preserved across layout presets and scenario changes",
+    "activity office view pauses motion and replays earlier recorded points read-only",
+    "activity office worker selection shows role, status, activity and tool in the inspector read-only"
   ],
   "quarantined": []
 }

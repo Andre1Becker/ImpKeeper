@@ -188,12 +188,64 @@
     return !!ok;
   }
 
+  var OFFICE_VIEW_ONLY_CONTROLS = {
+    motion: { testId: 'office-motion-toggle', labels: ['Pause motion', 'Resume motion'] },
+    'jump-live': { testId: 'office-jump-live', labels: ['Jump to live'] },
+  };
+
+  function accessibleName(element) {
+    function normalise(value) {
+      return (value || '').replace(/\s+/g, ' ').trim();
+    }
+    var labelledBy = element.getAttribute('aria-labelledby');
+    if (labelledBy && normalise(labelledBy).length > 0) {
+      var text = normalise(
+        labelledBy
+          .split(/\s+/)
+          .map(function (id) {
+            var node = document.getElementById(id);
+            return node ? node.textContent || '' : '';
+          })
+          .join(' '),
+      );
+      if (text.length > 0) {
+        return text;
+      }
+    }
+    var ariaLabel = normalise(element.getAttribute('aria-label'));
+    if (ariaLabel.length > 0) {
+      return ariaLabel;
+    }
+    var content = normalise(
+      element.tagName === 'INPUT' ? element.getAttribute('value') : element.textContent,
+    );
+    if (content.length > 0) {
+      return content;
+    }
+    return normalise(element.getAttribute('title'));
+  }
+
   function countNoAuthorityButtons() {
     var pattern =
-      /^(approve|deny|pause|stop|cancel|resume|steer|retry|reorder|reassign|inspect|follow|replay)/i;
-    return allBySelector('button').filter(function (button) {
-      var label = (button.getAttribute('aria-label') || textOf(button) || '').trim();
-      return pattern.test(label);
+      /^(approve|deny|pause|stop|cancel|resume|steer|retry|reorder|reassign|inspect|follow|replay)\b/i;
+    return allBySelector(
+      'button, [role="button"], input[type="button"], input[type="submit"], input[type="reset"]',
+    ).filter(function (button) {
+      var label = accessibleName(button);
+      if (!pattern.test(label)) {
+        return false;
+      }
+      var control = button.getAttribute('data-office-control');
+      if (control && Object.prototype.hasOwnProperty.call(OFFICE_VIEW_ONLY_CONTROLS, control)) {
+        var allowed = OFFICE_VIEW_ONLY_CONTROLS[control];
+        if (
+          button.getAttribute('data-testid') === allowed.testId &&
+          allowed.labels.indexOf(label) >= 0
+        ) {
+          return false;
+        }
+      }
+      return true;
     }).length;
   }
 
@@ -690,6 +742,13 @@
             'aria-current',
           ) === 'true',
       );
+      check(
+        'office.workerDetail',
+        textOf(byTestId('office-worker-detail')).indexOf('Subagent') >= 0 &&
+          textOf(byTestId('office-worker-detail')).indexOf('Blocked') >= 0 &&
+          textOf(byTestId('office-worker-detail-activity')) === 'blocked' &&
+          textOf(byTestId('office-worker-detail-tool')) === 'Not recorded',
+      );
       byTestId('scenario-eta').click();
       await nextFrame();
       check(
@@ -703,6 +762,76 @@
           byTestId('office-ambient').getAttribute('data-plant-motion') === 'true' &&
           byTestId('office-ambient').getAttribute('data-window-motion') === 'true' &&
           textOf(byTestId('office-whiteboard')).indexOf('No completed tasks.') >= 0,
+      );
+      var motionToggle = byTestId('office-motion-toggle');
+      var motionRunning =
+        !!motionToggle &&
+        textOf(motionToggle).indexOf('Pause motion') >= 0 &&
+        motionToggle.getAttribute('data-office-control') === 'motion' &&
+        byTestId('task-view-office').getAttribute('data-office-motion') === 'running' &&
+        byTestId('office-motion-state').getAttribute('data-office-motion') === 'running';
+      if (motionToggle) {
+        motionToggle.click();
+        await nextFrame();
+      }
+      var motionPaused =
+        byTestId('task-view-office').getAttribute('data-office-motion') === 'paused' &&
+        textOf(byTestId('office-motion-toggle')).indexOf('Resume motion') >= 0 &&
+        byTestId('office-motion-state').getAttribute('data-office-motion') === 'paused';
+      byTestId('office-motion-toggle').click();
+      await nextFrame();
+      check(
+        'office.motionControls',
+        motionRunning &&
+          motionPaused &&
+          byTestId('task-view-office').getAttribute('data-office-motion') === 'running',
+      );
+      byTestId('scenario-question').click();
+      await nextFrame();
+      var replaySelect = byTestId('office-replay-point');
+      var optionValues = replaySelect
+        ? allBySelector('option')
+            .filter(function (option) {
+              return option.parentElement === replaySelect;
+            })
+            .map(function (option) {
+              return option.value;
+            })
+        : [];
+      var jumpLive = byTestId('office-jump-live');
+      var liveReady =
+        !!replaySelect &&
+        replaySelect.getAttribute('data-office-control') === 'replay' &&
+        optionValues.join(',') === 'live,1,2,3' &&
+        !!jumpLive &&
+        jumpLive.disabled === true &&
+        textOf(byTestId('office-whiteboard')).indexOf('task-cache-question') >= 0 &&
+        textOf(byTestId('office-replay-status')).indexOf('Live') >= 0;
+      if (replaySelect) {
+        replaySelect.value = '3';
+        replaySelect.dispatchEvent(new Event('change', { bubbles: true }));
+        await nextFrame();
+      }
+      var replayed =
+        textOf(byTestId('office-replay-status')).indexOf('Replaying recorded point seq 3') >= 0 &&
+        textOf(byTestId('office-whiteboard')).indexOf('No completed tasks.') >= 0 &&
+        textOf(byTestId('office-worker-lead:task-cache-question')).indexOf('Working') >= 0 &&
+        byTestId('office-jump-live').disabled === false;
+      byTestId('office-jump-live').click();
+      await nextFrame();
+      check(
+        'office.replayEarlierPoint',
+        liveReady &&
+          replayed &&
+          textOf(byTestId('office-replay-status')).indexOf('Live') >= 0 &&
+          textOf(byTestId('office-whiteboard')).indexOf('task-cache-question') >= 0 &&
+          byTestId('office-jump-live').disabled === true,
+      );
+      check(
+        'office.noSpeedControl',
+        allBySelector('button').filter(function (button) {
+          return /(2x|speed|fast-forward)/i.test(textOf(button));
+        }).length === 0,
       );
       check('office.noAuthorityButtons', countNoAuthorityButtons() === 0);
       byTestId('view-conversation').click();

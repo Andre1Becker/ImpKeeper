@@ -30,6 +30,42 @@ export const OFFICE_MAX_DELIVERIES = 8;
 export const OFFICE_MAX_RECEIPTS = 16;
 export const OFFICE_TOKEN_MAX = 64;
 
+/** Fixed labels shared by the Office view and the shared inspector. */
+export const OFFICE_ROLE_LABELS: Record<OfficeWorkerRole, string> = {
+  lead: 'Lead',
+  subagent: 'Subagent',
+};
+
+export const OFFICE_WORKER_STATE_LABELS: Record<OfficeWorkerState, string> = {
+  working: 'Working',
+  waiting: 'Waiting',
+  blocked: 'Blocked',
+  reconciling: 'Reconciling',
+};
+
+export const OFFICE_WORKER_STATE_ICONS: Record<OfficeWorkerState, string> = {
+  working: 'ph-play',
+  waiting: 'ph-hourglass',
+  blocked: 'ph-warning-circle',
+  reconciling: 'ph-arrows-clockwise',
+};
+
+export const OFFICE_DRINK_LABELS: Record<OfficeDrink, string> = {
+  coffee: 'Coffee',
+  tea: 'Tea',
+  water: 'Water',
+  energy: 'Energy',
+};
+
+/**
+ * Explicit absent state for the inspector tool row: the accepted WP17
+ * projection contract v1 carries no tool name, so the view never invents one.
+ */
+export const OFFICE_TOOL_NOT_RECORDED = 'Not recorded';
+
+export const OFFICE_MOTION_STATES = ['running', 'paused'] as const;
+export type OfficeMotionState = (typeof OFFICE_MOTION_STATES)[number];
+
 export const OFFICE_SLOT_STATES = [
   'started',
   'verified',
@@ -720,4 +756,180 @@ export function projectOffice(input: OfficeProjectionInput): ParseResult<OfficeP
       ambient: { plant_motion: true, window_motion: true },
     },
   };
+}
+
+/** Earlier recorded point of the active project's recorded event stream. */
+export interface OfficeReplayPoint {
+  seq: number;
+  task_id: string;
+  type: EventType;
+}
+
+/**
+ * Internal slice derivation shared by `officeReplayPoints` and
+ * `officeReplayInput`. Assumes the full input was already validated. Returns
+ * `null` when the derived input would be inconsistent or rejected by the
+ * accepted projector, including a recorded window event whose recorded
+ * timestamp is later than the cut event's recorded instant.
+ */
+function deriveReplayInput(
+  input: OfficeProjectionInput,
+  cutIndex: number,
+): OfficeProjectionInput | null {
+  const cutEvent = input.events[cutIndex] as EventEnvelope;
+  const cutAt = cutEvent.created_at;
+  const windowEvents = input.events.slice(0, cutIndex + 1);
+  for (const event of windowEvents) {
+    if (event.created_at > cutAt) {
+      return null;
+    }
+  }
+  const taskCreated = new Set<string>();
+  const lastStatus = new Map<string, TaskStatus>();
+  for (const event of windowEvents) {
+    if (event.type === 'task_created') {
+      if (!taskCreated.has(event.task_id)) {
+        taskCreated.add(event.task_id);
+      }
+      lastStatus.set(event.task_id, 'queued');
+    } else if (event.type === 'task_status_changed') {
+      const status = parseStatusEvent(event);
+      if (status === null) {
+        return null;
+      }
+      lastStatus.set(event.task_id, status);
+    }
+  }
+  const tasks: OfficeTaskFact[] = [];
+  const taskIds = new Set<string>();
+  for (const task of input.tasks) {
+    if (!taskCreated.has(task.task_id)) {
+      continue;
+    }
+    const status = lastStatus.get(task.task_id);
+    if (status === undefined) {
+      return null;
+    }
+    tasks.push({ task_id: task.task_id, status });
+    taskIds.add(task.task_id);
+  }
+  const slots: OfficeSlotFact[] = [];
+  for (const slot of input.slots) {
+    if (slot.started_at > cutAt) {
+      continue;
+    }
+    if (!taskIds.has(slot.task_id)) {
+      return null;
+    }
+    if (slot.finished_at !== null && slot.finished_at <= cutAt) {
+      slots.push({
+        task_id: slot.task_id,
+        slot: slot.slot,
+        state: slot.state,
+        started_at: slot.started_at,
+        finished_at: slot.finished_at,
+        receipts: slot.receipts,
+      });
+    } else {
+      slots.push({
+        task_id: slot.task_id,
+        slot: slot.slot,
+        state: 'started',
+        started_at: slot.started_at,
+        finished_at: null,
+        receipts: 0,
+      });
+    }
+  }
+  const derived: OfficeProjectionInput = {
+    project_id: input.project_id,
+    events: windowEvents,
+    tasks,
+    slots,
+  };
+  if (!projectOffice(derived).ok) {
+    return null;
+  }
+  return derived;
+}
+
+/**
+ * Recorded replay points strictly earlier than the latest recorded project
+ * event whose derived recorded input the accepted projector accepts:
+ * sequence number, task id and event type only, never payload text. Fails
+ * closed with `interface_office_payload` on malformed recorded facts.
+ */
+export function officeReplayPoints(input: OfficeProjectionInput): ParseResult<OfficeReplayPoint[]> {
+  const fail = (): ParseResult<OfficeReplayPoint[]> => ({
+    ok: false,
+    label: OFFICE_PAYLOAD_INVALID,
+  });
+  if (!projectOffice(input).ok || input.events.length === 0) {
+    return fail();
+  }
+  const points: OfficeReplayPoint[] = [];
+  for (let index = 0; index < input.events.length - 1; index += 1) {
+    if (deriveReplayInput(input, index) === null) {
+      continue;
+    }
+    const event = input.events[index] as EventEnvelope;
+    points.push({ seq: event.seq, task_id: event.task_id, type: event.type });
+  }
+  return { ok: true, value: points };
+}
+
+/**
+ * Derives the recorded projection input as of an earlier recorded point
+ * (`seq` must name a recorded event strictly before the latest recorded
+ * event): events up to and including `seq`, tasks created in that window with
+ * their recorded status at that point, and delegation slots that had started
+ * by the recorded instant of the cut event (`started_at <= cut created_at`);
+ * a slot already settled at or before that instant keeps its recorded
+ * settled state, `finished_at` and receipts, otherwise it is a `started`
+ * slot with `finished_at = null` and zero receipts. A non-integer, unknown or
+ * non-earlier cut point, a window event recorded later than the cut instant,
+ * a visible slot of a task not yet created, malformed facts or a derived
+ * input the accepted projector rejects fail closed with the fixed
+ * `interface_office_payload` label. Reads no clock, random source, network or
+ * payload free text.
+ */
+export function officeReplayInput(
+  input: OfficeProjectionInput,
+  seq: number,
+): ParseResult<OfficeProjectionInput> {
+  const fail = (): ParseResult<OfficeProjectionInput> => ({
+    ok: false,
+    label: OFFICE_PAYLOAD_INVALID,
+  });
+  if (!projectOffice(input).ok || !isSafeInteger(seq)) {
+    return fail();
+  }
+  const cutIndex = input.events.findIndex((event) => event.seq === seq);
+  if (cutIndex < 0 || cutIndex >= input.events.length - 1) {
+    return fail();
+  }
+  const derived = deriveReplayInput(input, cutIndex);
+  if (derived === null) {
+    return fail();
+  }
+  return { ok: true, value: derived };
+}
+
+/**
+ * Projects the recorded office live (`seq === null`) or as of an earlier
+ * recorded point. Both paths read only the recorded facts and the accepted
+ * deterministic projector; equal facts and cut point yield equal output.
+ */
+export function officeReplayProjection(
+  input: OfficeProjectionInput,
+  seq: number | null,
+): ParseResult<OfficeProjection> {
+  if (seq === null) {
+    return projectOffice(input);
+  }
+  const sliced = officeReplayInput(input, seq);
+  if (!sliced.ok) {
+    return { ok: false, label: OFFICE_PAYLOAD_INVALID };
+  }
+  return projectOffice(sliced.value);
 }

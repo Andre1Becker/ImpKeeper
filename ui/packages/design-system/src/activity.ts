@@ -50,6 +50,11 @@ const EVENT_PRESENTATION: Record<EventType, { label: string; icon: string }> = {
   achievement_unlocked: { label: 'Achievement unlocked', icon: 'ph-trophy' },
 };
 
+/** Fixed label for an event type; never reads payload text. */
+export function eventTypeLabel(type: EventType): string {
+  return EVENT_PRESENTATION[type].label;
+}
+
 function detailFor(event: EventEnvelope): string | null {
   switch (event.type) {
     case 'task_status_changed': {

@@ -48,6 +48,64 @@ async function tabToTestId(page: import('playwright/test').Page, testid: string)
   return false;
 }
 
+const AUTHORITY_BUTTON_NAME =
+  /^(approve|deny|pause|stop|cancel|resume|steer|retry|reorder|reassign|inspect|follow|replay)\b/i;
+const OFFICE_VIEW_ONLY_CONTROLS: Record<string, { testId: string; labels: string[] }> = {
+  motion: { testId: 'office-motion-toggle', labels: ['Pause motion', 'Resume motion'] },
+  'jump-live': { testId: 'office-jump-live', labels: ['Jump to live'] },
+};
+
+/**
+ * Task-authority buttons: the closed authority-verb regex over the accessible
+ * name, excluding only the fixed view-only office controls (known
+ * `data-office-control` value, exact `data-testid` and exact label).
+ */
+async function countAuthorityButtons(page: import('playwright/test').Page): Promise<number> {
+  const candidates = page.getByRole('button', { name: AUTHORITY_BUTTON_NAME });
+  const count = await candidates.count();
+  let exempt = 0;
+  for (let index = 0; index < count; index += 1) {
+    const exempted = await candidates.nth(index).evaluate((element, controls) => {
+      const control = element.getAttribute('data-office-control');
+      if (control === null || !Object.prototype.hasOwnProperty.call(controls, control)) {
+        return false;
+      }
+      const allowed = controls[control]!;
+      const normalise = (value: string | null): string => (value ?? '').replace(/\s+/g, ' ').trim();
+      let name = '';
+      const labelledBy = element.getAttribute('aria-labelledby');
+      if (labelledBy !== null && normalise(labelledBy).length > 0) {
+        name = normalise(
+          labelledBy
+            .split(/\s+/)
+            .map((id) => document.getElementById(id)?.textContent ?? '')
+            .join(' '),
+        );
+      }
+      if (name.length === 0) {
+        name = normalise(element.getAttribute('aria-label'));
+      }
+      if (name.length === 0) {
+        name = normalise(
+          element.tagName === 'INPUT' ? element.getAttribute('value') : element.textContent,
+        );
+      }
+      if (name.length === 0) {
+        name = normalise(element.getAttribute('title'));
+      }
+      return (
+        name.length > 0 &&
+        element.getAttribute('data-testid') === allowed.testId &&
+        allowed.labels.includes(name)
+      );
+    }, OFFICE_VIEW_ONLY_CONTROLS);
+    if (exempted) {
+      exempt += 1;
+    }
+  }
+  return count - exempt;
+}
+
 async function settle(page: import('playwright/test').Page): Promise<void> {
   await page.evaluate(async () => {
     const animations = document.getAnimations?.() ?? [];
@@ -134,11 +192,19 @@ test('activity office view renders desks, shared seat, waiting count and whitebo
   expect(await page.content()).not.toContain(HIDDEN_MARKER);
   await expect(page.getByTestId('task-view-office')).not.toContainText('Achievement');
 
-  await expect(
-    page.getByRole('button', {
-      name: /^(approve|deny|pause|stop|cancel|resume|steer|retry|reorder|reassign|inspect|follow|replay)\b/i,
-    }),
-  ).toHaveCount(0);
+  await expect(page.getByTestId('office-motion-toggle')).toHaveAttribute(
+    'data-office-control',
+    'motion',
+  );
+  await expect(page.getByTestId('office-replay-point')).toHaveAttribute(
+    'data-office-control',
+    'replay',
+  );
+  await expect(page.getByTestId('office-jump-live')).toHaveAttribute(
+    'data-office-control',
+    'jump-live',
+  );
+  expect(await countAuthorityButtons(page)).toBe(0);
 
   await page.getByText('Reset scenario').click();
   await expect(page.getByTestId('view-conversation')).toHaveAttribute('aria-pressed', 'true');
@@ -173,6 +239,9 @@ test('activity office view supports keyboard switching, zoom and status not colo
     'true',
   );
   await expect(page.getByTestId('task-detail')).toContainText('Sync tide stations');
+  await expect(page.getByTestId('office-worker-detail')).toContainText('Lead');
+  await expect(page.getByTestId('office-worker-detail-activity')).toHaveText('waiting');
+  await expect(page.getByTestId('office-worker-detail-tool')).toHaveText('Not recorded');
 
   const states = page.locator('.sb-office-state');
   const stateCount = await states.count();
@@ -277,4 +346,116 @@ test('activity office view stays read-only and preserved across layout presets a
   await page.getByText('Reset scenario').click();
   await expect(page.getByTestId('view-conversation')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('thread')).toBeVisible();
+});
+
+test('activity office view pauses motion and replays earlier recorded points read-only', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await page.getByTestId('scenario-question').click();
+  await page.getByTestId('view-office').click();
+  await expect(page.getByTestId('office-controls')).toBeVisible();
+  const office = page.getByTestId('task-view-office');
+  await expect(office).toHaveAttribute('data-office-motion', 'running');
+  await expect(page.getByTestId('office-motion-state')).toHaveText('Office motion: running');
+  await expect(page.getByTestId('office-motion-toggle')).toHaveText(/Pause motion/);
+  const plant = page.locator('.sb-office-plant .ph');
+  const windowIcon = page.locator('.sb-office-window .ph');
+  expect(await plant.evaluate((node) => getComputedStyle(node).animationPlayState)).toBe('running');
+  // Keyboard-only operation with visible focus pauses and resumes motion.
+  expect(await tabToTestId(page, 'office-motion-toggle')).toBe(true);
+  const motionOutline = await page.evaluate(() => {
+    const style = getComputedStyle(document.activeElement!);
+    return { style: style.outlineStyle, width: Number.parseFloat(style.outlineWidth) };
+  });
+  expect(motionOutline.style).toBe('solid');
+  expect(motionOutline.width).toBeGreaterThanOrEqual(2);
+  await page.keyboard.press('Enter');
+  await expect(office).toHaveAttribute('data-office-motion', 'paused');
+  await page.keyboard.press('Enter');
+  await expect(office).toHaveAttribute('data-office-motion', 'running');
+  await page.getByTestId('office-motion-toggle').click();
+  await expect(office).toHaveAttribute('data-office-motion', 'paused');
+  await expect(page.getByTestId('office-motion-toggle')).toHaveText(/Resume motion/);
+  expect(await plant.evaluate((node) => getComputedStyle(node).animationPlayState)).toBe('paused');
+  expect(await windowIcon.evaluate((node) => getComputedStyle(node).animationPlayState)).toBe(
+    'paused',
+  );
+  await page.getByTestId('office-motion-toggle').click();
+  await expect(office).toHaveAttribute('data-office-motion', 'running');
+  expect(await plant.evaluate((node) => getComputedStyle(node).animationPlayState)).toBe('running');
+
+  await page.getByTestId('reduce-motion-sim').click();
+  await expect(page.getByTestId('shell-root')).toHaveAttribute('data-reduce-motion', 'true');
+  await expect(office).toHaveAttribute('data-office-motion', 'paused');
+  await expect(page.getByTestId('office-motion-toggle')).toBeDisabled();
+  await expect(page.getByTestId('office-motion-state')).toContainText('reduced motion active');
+  await page.getByTestId('reduce-motion-sim').click();
+  await expect(office).toHaveAttribute('data-office-motion', 'running');
+
+  const select = page.getByTestId('office-replay-point');
+  expect(
+    await select
+      .locator('option')
+      .evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value)),
+  ).toEqual(['live', '1', '2', '3']);
+  await expect(page.getByTestId('office-jump-live')).toBeDisabled();
+  await expect(page.getByTestId('office-replay-status')).toHaveText('Live · latest recorded point');
+  await expect(page.getByTestId('office-whiteboard')).toContainText('task-cache-question');
+  await select.selectOption('3');
+  await expect(page.getByTestId('office-replay-status')).toHaveText(
+    'Replaying recorded point seq 3 · read-only view',
+  );
+  await expect(page.getByTestId('office-whiteboard')).toContainText('No completed tasks.');
+  await expect(page.getByTestId('office-worker-lead:task-cache-question')).toContainText('Working');
+  await expect(page.getByTestId('office-bubble-lead:task-cache-question')).toContainText('saving');
+  await expect(page.getByTestId('office-jump-live')).toBeEnabled();
+  await expect(page.getByTestId('task-detail')).toContainText('Read cache lifetime');
+  // Tabbing from the recorded-point selector reaches Jump to live with visible focus.
+  await select.focus();
+  await page.keyboard.press('Tab');
+  expect(await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))).toBe(
+    'office-jump-live',
+  );
+  const jumpOutline = await page.evaluate(() => {
+    const style = getComputedStyle(document.activeElement!);
+    return { style: style.outlineStyle, width: Number.parseFloat(style.outlineWidth) };
+  });
+  expect(jumpOutline.style).toBe('solid');
+  expect(jumpOutline.width).toBeGreaterThanOrEqual(2);
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('office-replay-status')).toHaveText('Live · latest recorded point');
+  await expect(page.getByTestId('office-whiteboard')).toContainText('task-cache-question');
+  await expect(page.getByTestId('office-jump-live')).toBeDisabled();
+  await expect(page.getByRole('button', { name: /2x|speed|fast|forward/i })).toHaveCount(0);
+  await expect(page.getByLabel(/speed/i)).toHaveCount(0);
+  expect(await countAuthorityButtons(page)).toBe(0);
+});
+
+test('activity office worker selection shows role, status, activity and tool in the inspector read-only', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await page.getByTestId('scenario-goal').click();
+  await page.getByTestId('view-office').click();
+  await expect(page.getByTestId('office-worker-detail')).toContainText(
+    'Select a seated worker in the Office view',
+  );
+  const worker = page.getByTestId('office-worker-subagent:task-goal-verify:slot-audit');
+  await worker.click();
+  await expect(worker).toHaveAttribute('aria-current', 'true');
+  const detail = page.getByTestId('office-worker-detail');
+  await expect(detail).toContainText('subagent:task-goal-verify:slot-audit');
+  await expect(detail).toContainText('Subagent');
+  await expect(detail).toContainText('Blocked');
+  await expect(page.getByTestId('office-worker-detail-activity')).toHaveText('blocked');
+  await expect(page.getByTestId('office-worker-detail-tool')).toHaveText('Not recorded');
+  await expect(detail.locator('.sb-office-state .ph')).toHaveAttribute('aria-hidden', 'true');
+  await expect(page.getByTestId('task-detail')).toContainText('Independent verification');
+  expect(await countAuthorityButtons(page)).toBe(0);
+  expect(await page.evaluate(() => document.body.innerText)).not.toContain(HIDDEN_MARKER);
+  await page.getByTestId('task-task-goal-build').click();
+  await expect(page.getByTestId('office-worker-detail')).toContainText(
+    'Select a seated worker in the Office view',
+  );
 });

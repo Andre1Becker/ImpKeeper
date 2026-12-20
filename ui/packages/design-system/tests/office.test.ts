@@ -6,17 +6,26 @@ import {
   EVENT_SCHEMA_VERSION,
   OFFICE_BUBBLE_VERBS,
   OFFICE_DRINKS,
+  OFFICE_DRINK_LABELS,
   OFFICE_MAX_DELIVERIES,
   OFFICE_MAX_RECEIPTS,
+  OFFICE_MOTION_STATES,
   OFFICE_PAYLOAD_INVALID,
   OFFICE_PERMANENT_DESKS,
   OFFICE_PROJECTION_CONTRACT_VERSION,
+  OFFICE_ROLE_LABELS,
   OFFICE_SHARED_SEATS,
   OFFICE_SLOT_STATES,
   OFFICE_TOKEN_MAX,
+  OFFICE_TOOL_NOT_RECORDED,
+  OFFICE_WORKER_STATE_ICONS,
+  OFFICE_WORKER_STATE_LABELS,
   OFFICE_WORKER_STATES,
   TASK_STATUSES,
   isOfficeToken,
+  officeReplayInput,
+  officeReplayPoints,
+  officeReplayProjection,
   parseEventEnvelope,
   projectOffice,
   type EventEnvelope,
@@ -857,5 +866,296 @@ describe('Rust-generated golden office projections', () => {
       ].sort(),
     );
     expect(TASK_STATUSES).toContain('waiting_for_quota');
+  });
+});
+
+describe('WP17 office recorded-point replay slicing', () => {
+  const BASE_REPLAY = 1_000_000;
+
+  function replayInput(): OfficeProjectionInput {
+    return input(
+      [
+        { task_id: 'task-a', status: 'completed' },
+        { task_id: 'task-b', status: 'running' },
+      ],
+      [
+        created(1, 'task-a', BASE_REPLAY),
+        status(2, 'task-a', 'running', BASE_REPLAY + 60),
+        created(3, 'task-b', BASE_REPLAY + 120),
+        status(4, 'task-b', 'running', BASE_REPLAY + 180),
+        status(5, 'task-a', 'completed', BASE_REPLAY + 240),
+      ],
+      [
+        slot('task-a', 'slot-early', 'verified', BASE_REPLAY + 30, BASE_REPLAY + 90, 2),
+        slot('task-b', 'slot-later', 'started', BASE_REPLAY + 120, null, 0),
+        slot('task-b', 'slot-after', 'verified', BASE_REPLAY + 300, BASE_REPLAY + 360, 1),
+      ],
+    );
+  }
+
+  function sliced(cutSeq: number): OfficeProjectionInput {
+    const result = officeReplayInput(replayInput(), cutSeq);
+    if (!result.ok) {
+      throw new Error(`replay slice failed: ${result.label}`);
+    }
+    return result.value;
+  }
+
+  function replayOk(cutSeq: number | null) {
+    const result = officeReplayProjection(replayInput(), cutSeq);
+    if (!result.ok) {
+      throw new Error(`replay projection failed: ${result.label}`);
+    }
+    return result.value;
+  }
+
+  it('binds the inspector and motion presentation constants', () => {
+    expect(OFFICE_TOOL_NOT_RECORDED).toBe('Not recorded');
+    expect(OFFICE_ROLE_LABELS).toEqual({ lead: 'Lead', subagent: 'Subagent' });
+    expect(OFFICE_WORKER_STATE_LABELS).toEqual({
+      working: 'Working',
+      waiting: 'Waiting',
+      blocked: 'Blocked',
+      reconciling: 'Reconciling',
+    });
+    for (const state of OFFICE_WORKER_STATES) {
+      expect(OFFICE_WORKER_STATE_ICONS[state]).toMatch(/^ph-/);
+    }
+    expect(OFFICE_DRINK_LABELS).toEqual({
+      coffee: 'Coffee',
+      tea: 'Tea',
+      water: 'Water',
+      energy: 'Energy',
+    });
+    expect(OFFICE_MOTION_STATES).toEqual(['running', 'paused']);
+  });
+
+  it('lists only earlier recorded points with sequence, task id and type', () => {
+    const result = officeReplayPoints(replayInput());
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value).toEqual([
+        { seq: 1, task_id: 'task-a', type: 'task_created' },
+        { seq: 2, task_id: 'task-a', type: 'task_status_changed' },
+        { seq: 3, task_id: 'task-b', type: 'task_created' },
+        { seq: 4, task_id: 'task-b', type: 'task_status_changed' },
+      ]);
+    }
+    // A single recorded event has no earlier point.
+    const single = input(
+      [{ task_id: 'task-a', status: 'queued' }],
+      [event(1, 'task-a', 'task_created', { title: 'Recorded task' }, BASE_REPLAY)],
+    );
+    expect(officeReplayPoints(single)).toEqual({ ok: true, value: [] });
+    // Malformed or empty streams fail closed.
+    expect(officeReplayPoints({ ...replayInput(), events: [] })).toEqual({
+      ok: false,
+      label: OFFICE_PAYLOAD_INVALID,
+    });
+    expect(
+      officeReplayPoints({ ...replayInput(), events: [status(1, 'task-a', 'running')] }),
+    ).toEqual({ ok: false, label: OFFICE_PAYLOAD_INVALID });
+    expect(
+      officeReplayPoints({
+        ...replayInput(),
+        events: [created(2, 'task-a', BASE_REPLAY), created(1, 'task-b', BASE_REPLAY + 60)],
+      }),
+    ).toEqual({ ok: false, label: OFFICE_PAYLOAD_INVALID });
+    expect(officeReplayPoints({ ...replayInput(), events: null as never })).toEqual({
+      ok: false,
+      label: OFFICE_PAYLOAD_INVALID,
+    });
+  });
+
+  it('rejects cut points that are not earlier recorded events and malformed facts', () => {
+    const facts = replayInput();
+    for (const cut of [0, 5, 6, 999, -1, 2.5, Number.NaN]) {
+      expect(officeReplayInput(facts, cut)).toEqual({
+        ok: false,
+        label: OFFICE_PAYLOAD_INVALID,
+      });
+      expect(officeReplayProjection(facts, cut)).toEqual({
+        ok: false,
+        label: OFFICE_PAYLOAD_INVALID,
+      });
+    }
+    expect(officeReplayInput({ ...facts, tasks: [] }, 3)).toEqual({
+      ok: false,
+      label: OFFICE_PAYLOAD_INVALID,
+    });
+    expect(
+      officeReplayInput(
+        {
+          ...facts,
+          events: facts.events.map((event, index) => (index === 0 ? { ...event, seq: 0 } : event)),
+        },
+        3,
+      ),
+    ).toEqual({ ok: false, label: OFFICE_PAYLOAD_INVALID });
+    // A slot visible at the cut whose task has not been created fails closed.
+    const orphanSlot = input(
+      [
+        { task_id: 'task-a', status: 'running' },
+        { task_id: 'task-b', status: 'running' },
+      ],
+      [
+        created(1, 'task-a', BASE_REPLAY),
+        created(2, 'task-b', BASE_REPLAY + 120),
+        status(3, 'task-a', 'running', BASE_REPLAY + 180),
+        status(4, 'task-b', 'running', BASE_REPLAY + 240),
+      ],
+      [slot('task-b', 'slot-x', 'started', BASE_REPLAY, null, 0)],
+    );
+    expect(projectOffice(orphanSlot).ok).toBe(true);
+    expect(officeReplayInput(orphanSlot, 1)).toEqual({
+      ok: false,
+      label: OFFICE_PAYLOAD_INVALID,
+    });
+  });
+
+  it('derives recorded events, task statuses and slot lifecycles as of the cut instant', () => {
+    const atSeq3 = sliced(3);
+    expect(atSeq3.events.map((entry) => entry.seq)).toEqual([1, 2, 3]);
+    expect(atSeq3.tasks).toEqual([
+      { task_id: 'task-a', status: 'running' },
+      { task_id: 'task-b', status: 'queued' },
+    ]);
+    expect(atSeq3.slots).toEqual([
+      {
+        task_id: 'task-a',
+        slot: 'slot-early',
+        state: 'verified',
+        started_at: BASE_REPLAY + 30,
+        finished_at: BASE_REPLAY + 90,
+        receipts: 2,
+      },
+      {
+        task_id: 'task-b',
+        slot: 'slot-later',
+        state: 'started',
+        started_at: BASE_REPLAY + 120,
+        finished_at: null,
+        receipts: 0,
+      },
+    ]);
+    const projection = replayOk(3);
+    expect(projection.whiteboard.completed_task_ids).toEqual([]);
+    expect(projection.workers.map((worker) => [worker.worker_id, worker.state])).toEqual([
+      ['lead:task-a', 'working'],
+      ['lead:task-b', 'waiting'],
+      ['subagent:task-b:slot-later', 'waiting'],
+    ]);
+    expect(projection.deliveries).toEqual([
+      {
+        task_id: 'task-a',
+        slot: 'slot-early',
+        from_desk: 'shared',
+        to_desk: 'lead',
+        receipts: 2,
+      },
+    ]);
+
+    // An unsettled slot at the cut is started with no receipts, never a
+    // verified delivery or a settled state from later recorded facts.
+    const atSeq2 = sliced(2);
+    expect(atSeq2.slots).toEqual([
+      {
+        task_id: 'task-a',
+        slot: 'slot-early',
+        state: 'started',
+        started_at: BASE_REPLAY + 30,
+        finished_at: null,
+        receipts: 0,
+      },
+    ]);
+    const early = replayOk(2);
+    expect(early.deliveries).toEqual([]);
+    expect(early.workers.map((worker) => [worker.worker_id, worker.state])).toEqual([
+      ['lead:task-a', 'working'],
+      ['subagent:task-a:slot-early', 'working'],
+    ]);
+
+    // A task created after the cut does not exist yet at that point.
+    const atSeq1 = sliced(1);
+    expect(atSeq1.tasks).toEqual([{ task_id: 'task-a', status: 'queued' }]);
+    expect(atSeq1.slots).toEqual([]);
+  });
+
+  it('is deterministic, equal to the live projection at live and immutable', () => {
+    const facts = replayInput();
+    const before = JSON.stringify(facts);
+    const first = officeReplayProjection(facts, 3);
+    const second = officeReplayProjection(facts, 3);
+    expect(first).toEqual(second);
+    const live = projectOffice(facts);
+    expect(officeReplayProjection(facts, null)).toEqual(live);
+    expect(JSON.stringify(facts)).toBe(before);
+    // Cut to an earlier point and jump back to live reproduces the live office.
+    const earlier = officeReplayProjection(facts, 2);
+    expect(earlier.ok).toBe(true);
+    expect(officeReplayProjection(facts, null)).toEqual(live);
+    if (live.ok) {
+      expect(replayOk(null)).toEqual(live.value);
+      expect(replayOk(4).whiteboard.completed_task_ids).toEqual([]);
+      expect(replayOk(null).whiteboard.completed_task_ids).toEqual(['task-a']);
+    }
+    // Hidden reasoning or payload free text never reaches a replayed office.
+    expect(JSON.stringify(first)).not.toContain(MARKER);
+  });
+
+  it('lists only earlier points whose derived slice the projector accepts', () => {
+    const facts = input(
+      [
+        { task_id: 'task-a', status: 'running' },
+        { task_id: 'task-b', status: 'queued' },
+      ],
+      [
+        created(1, 'task-a', BASE_REPLAY),
+        event(
+          2,
+          'task-b',
+          'task_status_changed',
+          { from: 'queued', to: 'running' },
+          BASE_REPLAY + 60,
+        ),
+        created(3, 'task-b', BASE_REPLAY + 120),
+        status(4, 'task-a', 'running', BASE_REPLAY + 180),
+      ],
+    );
+    expect(projectOffice(facts).ok).toBe(true);
+    const points = officeReplayPoints(facts);
+    expect(points.ok).toBe(true);
+    if (points.ok) {
+      // seq 2 records a status event of a task whose task_created lies after
+      // the cut, so that slice cannot project and the point is not offered.
+      expect(points.value.map((point) => point.seq)).toEqual([1, 3]);
+    }
+    expect(officeReplayInput(facts, 2)).toEqual({
+      ok: false,
+      label: OFFICE_PAYLOAD_INVALID,
+    });
+    expect(officeReplayProjection(facts, 2)).toEqual({
+      ok: false,
+      label: OFFICE_PAYLOAD_INVALID,
+    });
+  });
+
+  it('fails closed on non-monotonic recorded timestamps at the cut', () => {
+    const facts = input(
+      [{ task_id: 'task-a', status: 'running' }],
+      [created(1, 'task-a', BASE_REPLAY + 600), status(2, 'task-a', 'running', BASE_REPLAY)],
+    );
+    // The full input projects, but the cut at seq 2 sees an earlier event
+    // recorded after the cut event's instant, so the slice fails closed.
+    expect(projectOffice(facts).ok).toBe(true);
+    expect(officeReplayInput(facts, 2)).toEqual({
+      ok: false,
+      label: OFFICE_PAYLOAD_INVALID,
+    });
+    const points = officeReplayPoints(facts);
+    expect(points.ok).toBe(true);
+    if (points.ok) {
+      expect(points.value.map((point) => point.seq)).toEqual([1]);
+    }
   });
 });

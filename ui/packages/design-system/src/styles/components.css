@@ -1622,6 +1622,53 @@ pre {
 .sb-office-receipts {
   color: var(--muted);
 }
+.sb-office-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  background: var(--panel);
+  box-shadow: var(--inset);
+}
+.sb-office-control-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.sb-office-control-row select.sb-office-replay-select {
+  flex: 1 1 220px;
+  min-width: 0;
+  max-width: 100%;
+  font: inherit;
+  color: var(--text);
+}
+.sb-office-motion-state,
+.sb-office-replay-status {
+  margin: 0;
+}
+.sb-office[data-office-motion='paused'] .sb-office-plant .ph,
+.sb-office[data-office-motion='paused'] .sb-office-window .ph {
+  animation-play-state: paused;
+}
+.sb-worker-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 10px;
+  margin: 0;
+  font-size: 12px;
+}
+.sb-worker-facts dt {
+  color: var(--muted);
+  font-weight: 600;
+}
+.sb-worker-facts dd {
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
 
 /* ---------- responsive / 200% zoom ---------- */
 @media (max-width: 1100px) {

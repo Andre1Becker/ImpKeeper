@@ -39,6 +39,12 @@ import {
 } from '../layout';
 import { resolveMotion } from '../motion';
 import {
+  officeReplayPoints,
+  officeReplayProjection,
+  type OfficeProjectionInput,
+  type OfficeWorker,
+} from '../office';
+import {
   DEFAULT_SHORTCUTS,
   matchShortcut,
   SHORTCUT_ACTION_LABELS,
@@ -59,7 +65,7 @@ import { ActivityPanel } from './ActivityPanel';
 import { CommandPalette, type PaletteCommand } from './CommandPalette';
 import { EtaDetailSection } from './Eta';
 import { KnowledgeView } from './KnowledgeView';
-import { OfficeView } from './OfficeView';
+import { OfficeView, OfficeWorkerSection } from './OfficeView';
 import { AgentsTaskView, GoalsTaskView, GraphTaskView } from './OrchestratorViews';
 import { Resizer } from './Resizer';
 import { StatusPill } from './StatusPill';
@@ -162,6 +168,9 @@ export function Shell({ fixture, timeZone }: ShellProps) {
   const [taskView, setTaskView] = useState<TaskViewId>(DEFAULT_TASK_VIEW);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [replayState, setReplayState] = useState<ShellReplayState | null>(null);
+  const [officeReplaySeq, setOfficeReplaySeq] = useState<number | null>(null);
+  const [officeMotionUserPaused, setOfficeMotionUserPaused] = useState(false);
+  const [selectedOfficeWorkerId, setSelectedOfficeWorkerId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [accentInput, setAccentInput] = useState<string>(
     () => layoutResult.state.customAccent ?? '#78B5FF',
@@ -183,6 +192,7 @@ export function Shell({ fixture, timeZone }: ShellProps) {
   const resolution = resolveTheme(layout.family, resolvedAppearance, layout.customAccent);
   const theme = themeStyle(resolution);
   const motion = resolveMotion(layout.motion, systemReducedMotion, layout.simulateReducedMotion);
+  const officeMotionPaused = motion.reducedMotion || officeMotionUserPaused;
 
   const rootStyle = {
     ...theme.variables,
@@ -293,6 +303,43 @@ export function Shell({ fixture, timeZone }: ShellProps) {
     return { events, failures };
   }, [fixture, scenario]);
   const groups = useMemo(() => groupActivity(activityStream.events), [activityStream]);
+  // Office facts: the same replay-validated recorded project stream, task
+  // facts and recorded delegation slots the Office projector consumes.
+  const officeFacts = useMemo<OfficeProjectionInput | null>(() => {
+    if (!scenario) {
+      return null;
+    }
+    // The replay client yields one validated page per task; merge them in
+    // ascending recorded `seq` order so an interleaved project stream is not
+    // rejected by the strictly-ascending projector (duplicates still fail).
+    const orderedEvents = [...activityStream.events].sort((left, right) => left.seq - right.seq);
+    return {
+      project_id: fixture.projectId,
+      events: orderedEvents,
+      tasks: scenario.tasks.map((task) => ({ task_id: task.id, status: task.status })),
+      slots: scenario.officeSlots.map((slot) => ({
+        task_id: slot.taskId,
+        slot: slot.slot,
+        state: slot.state,
+        started_at: slot.startedAt,
+        finished_at: slot.finishedAt,
+        receipts: slot.receipts,
+      })),
+    };
+  }, [fixture.projectId, scenario, activityStream.events]);
+  const officeReplayPointsResult = useMemo(
+    () => (officeFacts ? officeReplayPoints(officeFacts) : null),
+    [officeFacts],
+  );
+  const officeReplayPointList = officeReplayPointsResult?.ok ? officeReplayPointsResult.value : [];
+  const officeReplayActive =
+    officeReplaySeq !== null && officeReplayPointList.some((point) => point.seq === officeReplaySeq)
+      ? officeReplaySeq
+      : null;
+  const officeProjectionResult = useMemo(
+    () => (officeFacts ? officeReplayProjection(officeFacts, officeReplayActive) : null),
+    [officeFacts, officeReplayActive],
+  );
   // Fixture-backed countdown reference: the latest recorded event time of the
   // shown scenario plus elapsed client time. The start instant lives in state,
   // so a re-render never resets the countdown. No server event per second (Q254).
@@ -315,10 +362,38 @@ export function Shell({ fixture, timeZone }: ShellProps) {
     () => (scenario && selectedTask ? buildTaskRow(scenario, selectedTask) : null),
     [scenario, selectedTask],
   );
+  const selectedOfficeWorker = useMemo<OfficeWorker | null>(() => {
+    if (!officeProjectionResult?.ok || selectedOfficeWorkerId === null) {
+      return null;
+    }
+    return (
+      officeProjectionResult.value.workers.find(
+        (worker) => worker.worker_id === selectedOfficeWorkerId,
+      ) ?? null
+    );
+  }, [officeProjectionResult, selectedOfficeWorkerId]);
   const selectTask = (taskId: string) => {
+    setSelectedOfficeWorkerId(null);
     if (taskId !== selectedTask?.id) {
       setSelectedTaskId(taskId);
       setReplayState(null);
+    }
+  };
+  const selectOfficeWorker = (worker: OfficeWorker) => {
+    if (worker.task_id !== selectedTask?.id) {
+      setSelectedTaskId(worker.task_id);
+      setReplayState(null);
+    }
+    setSelectedOfficeWorkerId(worker.worker_id);
+  };
+  const selectOfficeReplayPoint = (seq: number | null) => {
+    if (seq === null || officeReplayPointList.some((point) => point.seq === seq)) {
+      setOfficeReplaySeq(seq);
+    }
+  };
+  const toggleOfficeMotion = () => {
+    if (!motion.reducedMotion) {
+      setOfficeMotionUserPaused((current) => !current);
     }
   };
 
@@ -372,12 +447,15 @@ export function Shell({ fixture, timeZone }: ShellProps) {
     setScenarioId(next.id);
     setSelectedTaskId(next.tasks[0]?.id ?? null);
     setReplayState(null);
+    setOfficeReplaySeq(null);
+    setSelectedOfficeWorkerId(null);
     setSearchQuery('');
   };
 
   const resetScenario = () => {
     if (firstScenario) {
       setTaskView(DEFAULT_TASK_VIEW);
+      setOfficeMotionUserPaused(false);
       selectScenario(firstScenario.id);
     }
   };
@@ -846,14 +924,23 @@ export function Shell({ fixture, timeZone }: ShellProps) {
             ) : taskView === 'knowledge' ? (
               <KnowledgeView model={fixture.knowledge} />
             ) : taskView === 'office' ? (
-              scenario ? (
+              scenario && officeProjectionResult ? (
                 <OfficeView
-                  scenario={scenario}
-                  projectId={fixture.projectId}
+                  projection={officeProjectionResult}
                   projectName={fixture.projectName}
-                  events={activityStream.events}
+                  replay={{
+                    points: officeReplayPointList,
+                    activeSeq: officeReplayActive,
+                    onSelect: selectOfficeReplayPoint,
+                  }}
+                  motion={{
+                    paused: officeMotionPaused,
+                    reducedMotion: motion.reducedMotion,
+                    onToggle: toggleOfficeMotion,
+                  }}
                   selectedTaskId={selectedTask?.id ?? null}
-                  onSelectTask={selectTask}
+                  selectedWorkerId={selectedOfficeWorkerId}
+                  onSelectWorker={selectOfficeWorker}
                 />
               ) : null
             ) : scenario ? (
@@ -906,6 +993,13 @@ export function Shell({ fixture, timeZone }: ShellProps) {
               context={etaContext}
               resync={activityStream.failures.length > 0 || visibleResyncReason !== null}
             />
+            {taskView === 'office' && scenario && officeProjectionResult ? (
+              <OfficeWorkerSection
+                worker={selectedOfficeWorker}
+                workerSelected={selectedOfficeWorkerId !== null}
+                projectionOk={officeProjectionResult.ok}
+              />
+            ) : null}
 
             <section className="sb-inspector-section" aria-label="Pending approval">
               <h3>Pending approval</h3>
