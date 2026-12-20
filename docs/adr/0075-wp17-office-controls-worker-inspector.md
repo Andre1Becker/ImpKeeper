@@ -1,6 +1,6 @@
 # ADR 0075 — WP17 Office controls and worker inspector (fixture-backed)
 
-- Status: recorded 2026-12-20; local fixture/build and gate evidence recorded in the [WP17 brief](../packages/WP17-activity-office-achievements.md); remote CI and owner acceptance pending
+- Status: recorded 2026-12-20; local fixture/build and gate evidence recorded in the [WP17 brief](../packages/WP17-activity-office-achievements.md); passing remote CI run [50589024855](https://github.com/Andre1Becker/SynapBench/actions/runs/50589024855) on `e000d85`; owner accepted 2026-12-20 under the standing owner approval
 - Decision scope: WP17 scope item 3 (office controls and worker inspector, fixture-backed), interface contract version 10 (`UI_CONTRACT_VERSION = 10`), pure recorded-point replay slicing helpers, view-only office controls, shared-inspector worker detail and a scoped no-authority check; no SQLite schema, migration, backend contract, event-type, projection-contract, product API or live event stream change
 - Related: [interface contracts](../contracts/interface-contracts.md), [activity achievements contracts](../contracts/activity-achievements-contracts.md), [WP17 brief](../packages/WP17-activity-office-achievements.md), [Round 17](../round-17-decisions.md) Q231 and Q243, [ADR 0073](0073-wp17-activity-office-achievements.md), [ADR 0074](0074-wp17-workbench-office-view.md)
 
