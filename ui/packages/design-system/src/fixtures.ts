@@ -51,7 +51,13 @@ export interface FixtureChangedFile {
   path: string;
   additions: number;
   deletions: number;
+  /** Recorded removed line of the proposed fixture diff (simulation text only). */
+  removedLine: string;
+  /** Recorded added line of the proposed fixture diff (simulation text only). */
+  addedLine: string;
 }
+
+export const FIXTURE_DIFF_LINE_MAX = 240;
 
 export interface FixtureDependency {
   fromTaskId: string;
@@ -308,10 +314,18 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
       ) {
         return { ok: false, label: FIXTURE_INVALID };
       }
+      if (
+        !isBoundedAgentText(rawFile.removedLine, FIXTURE_DIFF_LINE_MAX) ||
+        !isBoundedAgentText(rawFile.addedLine, FIXTURE_DIFF_LINE_MAX)
+      ) {
+        return { ok: false, label: FIXTURE_INVALID };
+      }
       changedFiles.push({
         path: rawFile.path,
         additions: rawFile.additions,
         deletions: rawFile.deletions,
+        removedLine: rawFile.removedLine,
+        addedLine: rawFile.addedLine,
       });
     }
     const dependencies: FixtureDependency[] = [];

@@ -80,6 +80,26 @@ import {
   type Appearance,
   type PaletteFamily,
 } from '../tokens';
+import {
+  chunkIntervalMs,
+  CODING_APPROVED_STATUS_LABEL,
+  CODING_DENIED_STATUS_LABEL,
+  codingOutcomeLabel,
+  GOAL_COMPLETE_STATUS_LABEL,
+  GOAL_PREREQUISITE_STATUS_LABEL,
+  goalGateLabel,
+  goalVerificationEnabled,
+  initialScenarioSimState,
+  nextCodingSimState,
+  nextGoalSimState,
+  QUESTION_STREAM_COMPLETE_LABEL,
+  QUESTION_STREAM_STARTED_LABEL,
+  resetScenarioSimState,
+  scenarioAnswerChunks,
+  scenarioSimToken,
+  type GoalSimAction,
+  type ScenarioSimState,
+} from '../scenario';
 import { ActivityPanel } from './ActivityPanel';
 import { AchievementToast, AchievementsPage, ProfileEntry, ProfileMenu } from './Achievements';
 import { CommandPalette, type PaletteCommand } from './CommandPalette';
@@ -207,6 +227,11 @@ export function Shell({ fixture, timeZone }: ShellProps) {
   const [noticesSeen, setNoticesSeen] = useState(false);
   const [ownerInteractions, setOwnerInteractions] = useState<OwnerInteractionRecord[]>([]);
   const [approvalDetailsOpen, setApprovalDetailsOpen] = useState(false);
+  const [simState, setSimState] = useState<ScenarioSimState>(() => initialScenarioSimState());
+  const [streamedChunkCount, setStreamedChunkCount] = useState(0);
+  const [simStatus, setSimStatus] = useState('');
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewFileIndex, setReviewFileIndex] = useState(0);
 
   const paletteTriggerRef = useRef<HTMLButtonElement | null>(null);
   const profileEntryRef = useRef<HTMLButtonElement | null>(null);
@@ -221,6 +246,9 @@ export function Shell({ fixture, timeZone }: ShellProps) {
     easing: string;
   } | null>(null);
   const morphAnimationRef = useRef<{ cancel: () => void } | null>(null);
+  const reviewTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const reviewDialogRef = useRef<HTMLDivElement | null>(null);
+  const pendingApprovalCardRef = useRef<HTMLDivElement | null>(null);
 
   const systemDark = useMediaQuery('(prefers-color-scheme: dark)');
   const systemReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
@@ -437,6 +465,11 @@ export function Shell({ fixture, timeZone }: ShellProps) {
     previousFocusRef.current?.focus();
   }, []);
 
+  const closeReview = useCallback(() => {
+    setReviewOpen(false);
+    reviewTriggerRef.current?.focus();
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const action = matchShortcut(
@@ -456,7 +489,13 @@ export function Shell({ fixture, timeZone }: ShellProps) {
         if (paletteOpen) {
           event.preventDefault();
           closePalette();
+        } else if (reviewOpen) {
+          event.preventDefault();
+          closeReview();
         }
+        return;
+      }
+      if (reviewOpen) {
         return;
       }
       event.preventDefault();
@@ -478,11 +517,26 @@ export function Shell({ fixture, timeZone }: ShellProps) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [closePalette, layout, openPalette, paletteOpen, resetViewMorph, updateLayout]);
+  }, [
+    closePalette,
+    closeReview,
+    layout,
+    openPalette,
+    paletteOpen,
+    resetViewMorph,
+    reviewOpen,
+    updateLayout,
+  ]);
 
   useEffect(() => {
     setShortcutDrafts(layout.shortcuts);
   }, [layout.shortcuts]);
+
+  useEffect(() => {
+    if (reviewOpen) {
+      reviewDialogRef.current?.focus();
+    }
+  }, [reviewOpen]);
 
   const activityStream = useMemo(() => {
     const events: EventEnvelope[] = [];
@@ -508,6 +562,43 @@ export function Shell({ fixture, timeZone }: ShellProps) {
     return { events, failures };
   }, [fixture, scenario]);
   const groups = useMemo(() => groupActivity(activityStream.events), [activityStream]);
+  const questionAnswerChunks = useMemo(() => {
+    if (scenario?.id !== 'question' || !selectedTask) {
+      return null;
+    }
+    const answer = selectedTask.messages.find((message) => message.role === 'assistant');
+    return scenarioAnswerChunks(answer?.text ?? null);
+  }, [scenario, selectedTask]);
+
+  useEffect(() => {
+    if (simState.question !== 'streaming' || questionAnswerChunks === null) {
+      return;
+    }
+    if (streamedChunkCount >= questionAnswerChunks.length) {
+      return;
+    }
+    if (motion.reducedMotion) {
+      // Toggling reduced motion mid-stream reveals the remaining chunks
+      // immediately without scheduling another timer.
+      setStreamedChunkCount(questionAnswerChunks.length);
+      setSimState((previous) =>
+        previous.question === 'streaming' ? { ...previous, question: 'answered' } : previous,
+      );
+      setSimStatus(QUESTION_STREAM_COMPLETE_LABEL);
+      return;
+    }
+    const timer = setTimeout(() => {
+      const next = streamedChunkCount + 1;
+      setStreamedChunkCount(next);
+      if (next >= questionAnswerChunks.length) {
+        setSimState((previous) =>
+          previous.question === 'streaming' ? { ...previous, question: 'answered' } : previous,
+        );
+        setSimStatus(QUESTION_STREAM_COMPLETE_LABEL);
+      }
+    }, chunkIntervalMs(motion.reducedMotion));
+    return () => clearTimeout(timer);
+  }, [simState.question, streamedChunkCount, questionAnswerChunks, motion.reducedMotion]);
   // Office facts: the same replay-validated recorded project stream, task
   // facts and recorded delegation slots the Office projector consumes.
   const officeFacts = useMemo<OfficeProjectionInput | null>(() => {
@@ -663,6 +754,14 @@ export function Shell({ fixture, timeZone }: ShellProps) {
       )
     : null;
 
+  const resetSimulationForScenario = useCallback((id: string) => {
+    setSimState((previous) => resetScenarioSimState(previous, id) ?? initialScenarioSimState());
+    setStreamedChunkCount(0);
+    setSimStatus('');
+    setReviewOpen(false);
+    setReviewFileIndex(0);
+  }, []);
+
   const selectScenario = (nextId: string) => {
     const next = fixture.scenarios.find((candidate) => candidate.id === nextId);
     if (!next) {
@@ -677,6 +776,7 @@ export function Shell({ fixture, timeZone }: ShellProps) {
     setSearchQuery('');
     setProfileMenuOpen(false);
     setApprovalDetailsOpen(false);
+    resetSimulationForScenario(next.id);
   };
 
   const resetScenario = () => {
@@ -686,6 +786,7 @@ export function Shell({ fixture, timeZone }: ShellProps) {
       setProfileMenuOpen(false);
       setAchievementsOpen(false);
       setApprovalDetailsOpen(false);
+      setSimState(initialScenarioSimState());
       selectScenario(firstScenario.id);
     }
   };
@@ -696,6 +797,49 @@ export function Shell({ fixture, timeZone }: ShellProps) {
     if (next && scenario?.pendingApproval) {
       recordOwnerInteraction(openApprovalDetails(scenario.pendingApproval.id));
     }
+  };
+
+  const startQuestionStream = () => {
+    if (simState.question === 'streaming' || questionAnswerChunks === null) {
+      return;
+    }
+    if (motion.reducedMotion) {
+      setStreamedChunkCount(questionAnswerChunks.length);
+      setSimState((previous) => ({ ...previous, question: 'answered' }));
+      setSimStatus(QUESTION_STREAM_COMPLETE_LABEL);
+      return;
+    }
+    setStreamedChunkCount(0);
+    setSimState((previous) => ({ ...previous, question: 'streaming' }));
+    setSimStatus(QUESTION_STREAM_STARTED_LABEL);
+  };
+
+  const openReview = () => {
+    if (!scenario?.pendingApproval || simState.coding !== 'pending') {
+      return;
+    }
+    setReviewFileIndex(0);
+    setReviewOpen(true);
+  };
+
+  const decideCoding = (action: 'deny' | 'approve') => {
+    const next = nextCodingSimState(simState.coding, action);
+    if (next === null) {
+      return;
+    }
+    setSimState((previous) => ({ ...previous, coding: next }));
+    setReviewOpen(false);
+    setSimStatus(next === 'denied' ? CODING_DENIED_STATUS_LABEL : CODING_APPROVED_STATUS_LABEL);
+    pendingApprovalCardRef.current?.focus();
+  };
+
+  const advanceGoal = (action: GoalSimAction) => {
+    const next = nextGoalSimState(simState.goal, action);
+    if (next === null) {
+      return;
+    }
+    setSimState((previous) => ({ ...previous, goal: next }));
+    setSimStatus(next === 'complete' ? GOAL_COMPLETE_STATUS_LABEL : GOAL_PREREQUISITE_STATUS_LABEL);
   };
 
   const commitShortcut = (action: ShortcutAction) => {
@@ -711,6 +855,7 @@ export function Shell({ fixture, timeZone }: ShellProps) {
   };
 
   const filteredTasks = filterTasksByQuery(scenario?.tasks ?? [], searchQuery);
+  const reviewFile = reviewOpen ? (scenario?.changedFiles[reviewFileIndex] ?? null) : null;
 
   const commands = useMemo<PaletteCommand[]>(() => {
     const list: PaletteCommand[] = [];
@@ -799,6 +944,9 @@ export function Shell({ fixture, timeZone }: ShellProps) {
       data-testid="shell-root"
       data-view-morph={viewMorph.status}
       data-view-morph-reason={viewMorph.reason ?? undefined}
+      data-scenario-sim={
+        scenario ? (scenarioSimToken(simState, scenario.id) ?? undefined) : undefined
+      }
       {...{
         [THEME_ATTRIBUTES.family]: theme.family,
         [THEME_ATTRIBUTES.appearance]: theme.appearance,
@@ -1135,6 +1283,15 @@ export function Shell({ fixture, timeZone }: ShellProps) {
               <div className="sb-view-bar">
                 <TaskViewSwitcher view={taskView} onChange={switchTaskView} />
               </div>
+              <p
+                className="sb-simulation-status"
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+                data-testid="simulation-status"
+              >
+                {simStatus}
+              </p>
               <div
                 className="sb-conv-scroll"
                 role="region"
@@ -1169,6 +1326,116 @@ export function Shell({ fixture, timeZone }: ShellProps) {
                         </article>
                       ))}
                     </div>
+                    {scenario?.id === 'question' ? (
+                      <section
+                        className="sb-card sb-endstate"
+                        aria-label="Fixture answer stream"
+                        data-testid="question-end-state"
+                      >
+                        <div className="sb-section-head">
+                          <h3>Fixture answer stream</h3>
+                          <span className="sb-muted-note">Local simulation · no model call</span>
+                        </div>
+                        <p className="sb-muted-note">
+                          Replays the recorded fixture answer in three chunks; nothing is generated.
+                        </p>
+                        <button
+                          type="button"
+                          className="sb-primary-btn"
+                          data-simulation-control="true"
+                          data-testid="ask-sample-question"
+                          disabled={
+                            simState.question === 'streaming' || questionAnswerChunks === null
+                          }
+                          onClick={startQuestionStream}
+                        >
+                          {simState.question === 'answered'
+                            ? 'Replay answer'
+                            : 'Ask sample question'}
+                        </button>
+                        <div
+                          className="sb-streamed-answer"
+                          data-testid="simulated-answer"
+                          data-stream-state={simState.question}
+                          aria-label="Simulated streamed answer"
+                        >
+                          {streamedChunkCount === 0 ? (
+                            <p className="sb-empty">No simulated answer yet.</p>
+                          ) : (
+                            (questionAnswerChunks ?? [])
+                              .slice(0, streamedChunkCount)
+                              .map((chunk, index) => (
+                                <span key={index} className="sb-stream-chunk">
+                                  <span data-testid={`answer-chunk-${index}`}>{chunk}</span>
+                                  {index < streamedChunkCount - 1 ? ' ' : null}
+                                </span>
+                              ))
+                          )}
+                        </div>
+                      </section>
+                    ) : null}
+                    {scenario?.id === 'goal' ? (
+                      <section
+                        className="sb-card sb-endstate"
+                        aria-label="Goal end state"
+                        data-testid="goal-end-state"
+                      >
+                        <div className="sb-section-head">
+                          <h3>Dependency gate</h3>
+                          <span className="sb-muted-note">Local simulation</span>
+                        </div>
+                        <p data-testid="goal-gate" data-gate-state={simState.goal}>
+                          {goalGateLabel(simState.goal) ?? 'Unknown'}
+                        </p>
+                        <ul className="sb-dep-list">
+                          {scenario.dependencies.map((dependency) => {
+                            const satisfied = simState.goal !== 'blocked';
+                            return (
+                              <li key={`${dependency.fromTaskId}-${dependency.toTaskId}`}>
+                                <code>{dependency.fromTaskId}</code>
+                                <span aria-hidden="true">→</span>
+                                <code>{dependency.toTaskId}</code>
+                                <span
+                                  className="sb-dep-state"
+                                  data-satisfied={satisfied}
+                                  data-testid={`goal-gate-${dependency.fromTaskId}-${dependency.toTaskId}`}
+                                >
+                                  <span
+                                    className={`ph ${
+                                      satisfied ? 'ph-check-circle' : 'ph-warning-circle'
+                                    }`}
+                                    aria-hidden="true"
+                                  />
+                                  {satisfied ? 'Satisfied (simulation)' : 'Blocked by prerequisite'}
+                                </span>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                        <div className="sb-endstate-actions">
+                          <button
+                            type="button"
+                            className="sb-ghost-btn"
+                            data-simulation-control="true"
+                            data-testid="complete-prerequisite"
+                            disabled={simState.goal !== 'blocked'}
+                            onClick={() => advanceGoal('complete-prerequisite')}
+                          >
+                            Complete prerequisite (simulation)
+                          </button>
+                          <button
+                            type="button"
+                            className="sb-ghost-btn"
+                            data-simulation-control="true"
+                            data-testid="run-verification"
+                            disabled={!goalVerificationEnabled(simState.goal)}
+                            onClick={() => advanceGoal('verify')}
+                          >
+                            Run verification (simulation)
+                          </button>
+                        </div>
+                      </section>
+                    ) : null}
                     <ActivityPanel groups={groups} />
                   </>
                 ) : taskView === 'list' ? (
@@ -1277,7 +1544,12 @@ export function Shell({ fixture, timeZone }: ShellProps) {
             <section className="sb-inspector-section" aria-label="Pending approval">
               <h3>Pending approval</h3>
               {scenario?.pendingApproval ? (
-                <div className="sb-card" data-testid="pending-approval">
+                <div
+                  className="sb-card"
+                  data-testid="pending-approval"
+                  ref={pendingApprovalCardRef}
+                  tabIndex={-1}
+                >
                   <div className="sb-card-head">
                     <span className="ph ph-hand-palm" aria-hidden="true" />
                     <strong>Pending approval</strong>
@@ -1285,6 +1557,25 @@ export function Shell({ fixture, timeZone }: ShellProps) {
                   <p>{scenario.pendingApproval.summary}</p>
                   <code className="sb-task-id">{scenario.pendingApproval.id}</code>
                   <p className="sb-muted-note">Reading a request never approves it.</p>
+                  <p
+                    className="sb-muted-note"
+                    data-testid="coding-simulation-state"
+                    data-coding-state={simState.coding}
+                  >
+                    {codingOutcomeLabel(simState.coding) ?? 'Unknown simulation state'}
+                  </p>
+                  {simState.coding === 'pending' ? (
+                    <button
+                      ref={reviewTriggerRef}
+                      type="button"
+                      className="sb-primary-btn"
+                      data-simulation-control="true"
+                      data-testid="review-request-open"
+                      onClick={openReview}
+                    >
+                      Review request
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className="sb-ghost-btn"
@@ -1624,6 +1915,112 @@ export function Shell({ fixture, timeZone }: ShellProps) {
           unseenCount={unseenCount}
           onMarkSeen={markNoticesSeen}
         />
+      ) : null}
+
+      {reviewOpen && scenario?.pendingApproval && simState.coding === 'pending' ? (
+        <div className="sb-palette-backdrop" onMouseDown={closeReview}>
+          <div
+            className="sb-review-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="approval-review-title"
+            aria-describedby="approval-review-summary"
+            data-testid="approval-review-dialog"
+            ref={reviewDialogRef}
+            tabIndex={-1}
+            onMouseDown={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                closeReview();
+                return;
+              }
+              if (event.key !== 'Tab' || !reviewDialogRef.current) {
+                return;
+              }
+              const focusables = Array.from(
+                reviewDialogRef.current.querySelectorAll<HTMLElement>(
+                  'button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+                ),
+              );
+              if (focusables.length === 0) {
+                return;
+              }
+              const first = focusables[0];
+              const last = focusables[focusables.length - 1];
+              const active = document.activeElement;
+              if (event.shiftKey) {
+                if (active === first || active === reviewDialogRef.current) {
+                  event.preventDefault();
+                  last?.focus();
+                }
+              } else if (active === last) {
+                event.preventDefault();
+                first?.focus();
+              }
+            }}
+          >
+            <h2 id="approval-review-title">Review fixture request (simulation)</h2>
+            <p id="approval-review-summary">{scenario.pendingApproval.summary}</p>
+            <div className="sb-seg" role="group" aria-label="Proposed fixture diffs">
+              {scenario.changedFiles.map((file, index) => (
+                <button
+                  key={file.path}
+                  type="button"
+                  data-testid={`review-file-${index}`}
+                  aria-pressed={reviewFileIndex === index}
+                  onClick={() => setReviewFileIndex(index)}
+                >
+                  {file.path}
+                </button>
+              ))}
+            </div>
+            {reviewFile ? (
+              <pre className="sb-review-diff" data-testid="review-diff" data-file={reviewFile.path}>
+                <span className="sb-del" data-testid="review-removed">
+                  {`- ${reviewFile.removedLine}`}
+                </span>
+                {'\n'}
+                <span className="sb-add" data-testid="review-added">
+                  {`+ ${reviewFile.addedLine}`}
+                </span>
+              </pre>
+            ) : null}
+            <p className="sb-muted-note">
+              Simulation only: no file is written and no real approval exists. Reading or dismissing
+              never approves.
+            </p>
+            <div className="sb-review-actions">
+              <button
+                type="button"
+                className="sb-ghost-btn"
+                data-testid="review-dismiss"
+                onClick={closeReview}
+              >
+                Dismiss
+              </button>
+              <button
+                type="button"
+                className="sb-ghost-btn"
+                data-simulation-control="true"
+                data-testid="review-deny"
+                onClick={() => decideCoding('deny')}
+              >
+                Deny
+              </button>
+              <button
+                type="button"
+                className="sb-primary-btn"
+                data-simulation-control="true"
+                data-testid="review-approve"
+                onClick={() => decideCoding('approve')}
+              >
+                Approve once
+              </button>
+            </div>
+          </div>
+        </div>
       ) : null}
 
       <CommandPalette open={paletteOpen} commands={commands} onClose={closePalette} />

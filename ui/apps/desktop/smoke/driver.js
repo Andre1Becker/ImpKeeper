@@ -193,6 +193,15 @@
     'jump-live': { testId: 'office-jump-live', labels: ['Jump to live'] },
   };
 
+  var SCENARIO_SIM_CONTROLS = {
+    'review-approve': { testId: 'review-approve', labels: ['Approve once'] },
+    'review-deny': { testId: 'review-deny', labels: ['Deny'] },
+    'ask-sample-question': {
+      testId: 'ask-sample-question',
+      labels: ['Ask sample question', 'Replay answer'],
+    },
+  };
+
   function accessibleName(element) {
     function normalise(value) {
       return (value || '').replace(/\s+/g, ' ').trim();
@@ -243,6 +252,15 @@
           allowed.labels.indexOf(label) >= 0
         ) {
           return false;
+        }
+      }
+      if (button.getAttribute('data-simulation-control') === 'true') {
+        var simId = button.getAttribute('data-testid');
+        if (simId && Object.prototype.hasOwnProperty.call(SCENARIO_SIM_CONTROLS, simId)) {
+          var simAllowed = SCENARIO_SIM_CONTROLS[simId];
+          if (simAllowed.testId === simId && simAllowed.labels.indexOf(label) >= 0) {
+            return false;
+          }
         }
       }
       return true;
@@ -1293,6 +1311,191 @@
       byTestId('reduce-motion-sim').click();
       await nextFrame();
       check('motion.restored', root.getAttribute('data-reduce-motion') === 'false');
+
+      // --- Scenario end states (fixture simulation) ---
+      byTestId('scenario-question').click();
+      await nextFrame();
+      check(
+        'endstates.questionReady',
+        root.getAttribute('data-scenario-sim') === 'question-ready' &&
+          textOf(byTestId('ask-sample-question')) === 'Ask sample question' &&
+          textOf(byTestId('simulated-answer')).indexOf('No simulated answer yet.') >= 0,
+      );
+      byTestId('ask-sample-question').click();
+      await nextFrame();
+      check(
+        'endstates.questionStreaming',
+        root.getAttribute('data-scenario-sim') === 'question-streaming' &&
+          byTestId('ask-sample-question').disabled === true &&
+          textOf(byTestId('simulation-status')) === 'Answer started (simulation)',
+      );
+      await waitFor(
+        function () {
+          return byTestId('answer-chunk-2');
+        },
+        5000,
+        'question-chunk-2',
+      );
+      await nextFrame();
+      var answerChunks = allBySelector('[data-testid^="answer-chunk-"]');
+      var answerText = answerChunks
+        .map(function (chunk) {
+          return textOf(chunk);
+        })
+        .join(' ');
+      check(
+        'endstates.questionAnswered',
+        root.getAttribute('data-scenario-sim') === 'question-answered' &&
+          answerChunks.length === 3 &&
+          answerText ===
+            'The fixture configuration sets a 60-second cache lifetime in src/config.js. This answer is recorded fixture text, not a live model response.' &&
+          textOf(byTestId('simulation-status')) === 'Answer complete (simulation)' &&
+          textOf(byTestId('ask-sample-question')) === 'Replay answer' &&
+          allBySelector('section[aria-label="Grouped activity"]').length === 1 &&
+          textOf(byTestId('project-nav')).indexOf('Tidepool') >= 0,
+        JSON.stringify({ chunks: answerChunks.length, text: answerText.slice(0, 80) }),
+      );
+      check('endstates.questionNoAuthorityButtons', countNoAuthorityButtons() === 0);
+      byTestId('reduce-motion-sim').click();
+      await nextFrame();
+      byTestId('ask-sample-question').click();
+      await nextFrame();
+      check(
+        'endstates.questionReducedMotionInstant',
+        root.getAttribute('data-scenario-sim') === 'question-answered' &&
+          allBySelector('[data-testid^="answer-chunk-"]').length === 3 &&
+          textOf(byTestId('simulation-status')) === 'Answer complete (simulation)',
+      );
+      byTestId('reduce-motion-sim').click();
+      await nextFrame();
+
+      byTestId('scenario-coding').click();
+      await nextFrame();
+      var codingPendingBefore = textOf(byTestId('pending-approval'));
+      var codingFilesBefore = textOf(byTestId('changed-files'));
+      check(
+        'endstates.codingPending',
+        root.getAttribute('data-scenario-sim') === 'coding-pending' &&
+          codingPendingBefore.indexOf('Waiting for your decision. No edits yet.') >= 0 &&
+          !!byTestId('review-request-open'),
+      );
+      byTestId('review-request-open').click();
+      await nextFrame();
+      var reviewDialog = byTestId('approval-review-dialog');
+      check(
+        'endstates.reviewDialogOpen',
+        !!reviewDialog &&
+          reviewDialog.getAttribute('role') === 'dialog' &&
+          reviewDialog.getAttribute('aria-modal') === 'true' &&
+          document.activeElement === reviewDialog &&
+          textOf(byTestId('review-diff')).indexOf('TTL = 60') >= 0 &&
+          textOf(byTestId('review-removed')) === '- export const TTL = 60;' &&
+          textOf(byTestId('review-added')) === '+ export const TTL = 30;' &&
+          countNoAuthorityButtons() === 0,
+        JSON.stringify({ open: !!reviewDialog }),
+      );
+      byTestId('review-file-1').click();
+      await nextFrame();
+      check(
+        'endstates.reviewSwitchesDiff',
+        byTestId('review-diff').getAttribute('data-file') === 'test/cache.js' &&
+          textOf(byTestId('review-removed')) === '- expect(TTL).toBe(60);' &&
+          textOf(byTestId('review-added')) === '+ expect(TTL).toBe(30);' &&
+          byTestId('review-file-1').getAttribute('aria-pressed') === 'true',
+      );
+      var reviewEsc = fireKey(reviewDialog, 'Escape');
+      await nextFrame();
+      check(
+        'endstates.reviewEscapeKeepsPending',
+        reviewEsc.defaultPrevented &&
+          !byTestId('approval-review-dialog') &&
+          root.getAttribute('data-scenario-sim') === 'coding-pending' &&
+          textOf(byTestId('pending-approval')) === codingPendingBefore &&
+          document.activeElement === byTestId('review-request-open'),
+      );
+      byTestId('review-request-open').click();
+      await nextFrame();
+      byTestId('review-dismiss').click();
+      await nextFrame();
+      check(
+        'endstates.reviewDismissKeepsPending',
+        !byTestId('approval-review-dialog') &&
+          root.getAttribute('data-scenario-sim') === 'coding-pending' &&
+          textOf(byTestId('pending-approval')) === codingPendingBefore,
+      );
+      byTestId('review-request-open').click();
+      await nextFrame();
+      byTestId('review-deny').click();
+      await nextFrame();
+      check(
+        'endstates.codingDenied',
+        root.getAttribute('data-scenario-sim') === 'coding-denied' &&
+          textOf(byTestId('coding-simulation-state')) ===
+            'Request denied. Both files are unchanged.' &&
+          textOf(byTestId('changed-files')) === codingFilesBefore &&
+          !byTestId('review-request-open'),
+      );
+      byTestId('scenario-coding').click();
+      await nextFrame();
+      check(
+        'endstates.codingResetsOnScenarioChange',
+        root.getAttribute('data-scenario-sim') === 'coding-pending' &&
+          !!byTestId('review-request-open'),
+      );
+      byTestId('review-request-open').click();
+      await nextFrame();
+      byTestId('review-approve').click();
+      await nextFrame();
+      check(
+        'endstates.codingApproved',
+        root.getAttribute('data-scenario-sim') === 'coding-approved' &&
+          textOf(byTestId('coding-simulation-state')) ===
+            'Approved once. Both changes applied in the simulation.' &&
+          textOf(byTestId('simulation-status')) === 'Simulated edit applied: no files written' &&
+          !byTestId('review-request-open'),
+      );
+
+      byTestId('scenario-goal').click();
+      await nextFrame();
+      check(
+        'endstates.goalBlocked',
+        root.getAttribute('data-scenario-sim') === 'goal-blocked' &&
+          textOf(byTestId('goal-gate')) === 'Blocked by prerequisite' &&
+          byTestId('goal-gate').getAttribute('data-gate-state') === 'blocked' &&
+          byTestId('complete-prerequisite').disabled === false &&
+          byTestId('run-verification').disabled === true,
+      );
+      byTestId('complete-prerequisite').click();
+      await nextFrame();
+      check(
+        'endstates.goalPrerequisiteSatisfied',
+        root.getAttribute('data-scenario-sim') === 'goal-ready-to-verify' &&
+          textOf(byTestId('goal-gate')) === 'Ready to verify' &&
+          textOf(byTestId('goal-gate-task-goal-build-task-goal-verify')).indexOf(
+            'Satisfied (simulation)',
+          ) >= 0 &&
+          byTestId('complete-prerequisite').disabled === true &&
+          byTestId('run-verification').disabled === false &&
+          textOf(byTestId('dependencies')).indexOf('Blocked') >= 0,
+      );
+      byTestId('run-verification').click();
+      await nextFrame();
+      check(
+        'endstates.goalComplete',
+        root.getAttribute('data-scenario-sim') === 'goal-complete' &&
+          textOf(byTestId('goal-gate')) === 'Goal complete' &&
+          byTestId('complete-prerequisite').disabled === true &&
+          byTestId('run-verification').disabled === true &&
+          textOf(byTestId('simulation-status')) === 'Goal complete (simulation)',
+      );
+      check('endstates.goalNoAuthorityButtons', countNoAuthorityButtons() === 0);
+      byTestId('scenario-question').click();
+      await nextFrame();
+      check(
+        'endstates.scenarioSwitchResetsSimulation',
+        root.getAttribute('data-scenario-sim') === 'question-ready' &&
+          textOf(byTestId('simulation-status')) === '',
+      );
 
       // --- Automated accessibility across every palette and appearance ---
       for (var familyIndex = 0; familyIndex < FAMILIES.length; familyIndex += 1) {

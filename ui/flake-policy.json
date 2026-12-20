@@ -47,7 +47,10 @@
     "achievements stay profile-wide across layout presets, scenarios and palette choices",
     "shared-element morphing runs between anchored views under catalogue B",
     "shared-element morphing stays off under the calm catalogue and reduced motion",
-    "shared-element morphing skips unanchored views, resets to idle and passes accessibility"
+    "shared-element morphing skips unanchored views, resets to idle and passes accessibility",
+    "scenario end states stream the recorded answer and show grouped activity",
+    "scenario end states keep the request pending and advance only on simulated approval",
+    "scenario end states keep the goal blocked until the prerequisite and pass accessibility"
   ],
   "quarantined": []
 }

@@ -610,8 +610,20 @@ export const fixture: ShellFixture = {
         state: 'pending',
       },
       changedFiles: [
-        { path: 'src/config.js', additions: 1, deletions: 1 },
-        { path: 'test/cache.js', additions: 1, deletions: 1 },
+        {
+          path: 'src/config.js',
+          additions: 1,
+          deletions: 1,
+          removedLine: 'export const TTL = 60;',
+          addedLine: 'export const TTL = 30;',
+        },
+        {
+          path: 'test/cache.js',
+          additions: 1,
+          deletions: 1,
+          removedLine: 'expect(TTL).toBe(60);',
+          addedLine: 'expect(TTL).toBe(30);',
+        },
       ],
       dependencies: [],
       agents: [],

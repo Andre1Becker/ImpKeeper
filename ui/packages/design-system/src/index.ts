@@ -8,6 +8,7 @@ export * from './events';
 export * from './replay';
 export * from './activity';
 export * from './fixtures';
+export * from './scenario';
 export * from './views';
 export * from './eta';
 export * from './knowledge';
