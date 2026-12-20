@@ -1,6 +1,6 @@
 # ADR 0074 — WP17 Workbench Office view (fixture-backed)
 
-- Status: recorded 2026-12-20; local fixture/build and gate evidence recorded in the [WP17 brief](../packages/WP17-activity-office-achievements.md); remote CI and owner acceptance pending under the standing owner approval
+- Status: recorded 2026-12-20; local fixture/build and gate evidence recorded in the [WP17 brief](../packages/WP17-activity-office-achievements.md); passing remote CI run [50583782551](https://github.com/Andre1Becker/SynapBench/actions/runs/50583782551) on `0adef82`; owner accepted 2026-12-20 under the standing owner approval
 - Decision scope: WP17 scope item 2 (Workbench Office view, fixture-backed), interface contract version 9 (`UI_CONTRACT_VERSION = 9`), optional fixture delegation-slot facts and a pure TypeScript projector mirroring the accepted WP17 projection contract v1; no SQLite schema, migration, backend contract, event-type change, product API or live event stream
 - Related: [interface contracts](../contracts/interface-contracts.md), [activity achievements contracts](../contracts/activity-achievements-contracts.md), [WP17 brief](../packages/WP17-activity-office-achievements.md), [Round 17](../round-17-decisions.md) Q237–Q240 and Q244, [ADR 0073](0073-wp17-activity-office-achievements.md), [ADR 0072](0072-wp12-orchestrator-graph-agents-goals-views.md)
 
