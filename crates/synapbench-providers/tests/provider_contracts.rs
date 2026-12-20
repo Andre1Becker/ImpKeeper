@@ -1788,3 +1788,234 @@ fn normalized_event_metadata_fields_are_stable() {
     assert!(request.metadata.contains_key("trace"));
     assert_eq!(synapbench_providers::PROVIDER_CONTRACT_VERSION, 1);
 }
+
+fn b64url_no_pad(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        let chunk = &bytes[index..(index + 3).min(bytes.len())];
+        let mut buffer = [0u8; 3];
+        buffer[..chunk.len()].copy_from_slice(chunk);
+        let value =
+            (u32::from(buffer[0]) << 16) | (u32::from(buffer[1]) << 8) | u32::from(buffer[2]);
+        let chars = match chunk.len() {
+            3 => 4,
+            2 => 3,
+            _ => 2,
+        };
+        for position in 0..chars {
+            let shift = 18 - 6 * position;
+            out.push(TABLE[((value >> shift) & 0x3f) as usize] as char);
+        }
+        index += 3;
+    }
+    out
+}
+
+#[test]
+fn experimental_subscription_adapters_carry_identity_and_require_opt_in() {
+    use synapbench_providers::adapters::{AuthStyle, WireFamily};
+
+    let payload = br#"{"exp":1767229200,"https://api.openai.com/auth":{"chatgpt_account_id":"acct-1","chatgpt_data_residency":"de"}}"#;
+    let jwt = format!("eyJhbGciOiJub25lIn0.{}.sig", b64url_no_pad(payload));
+
+    let openai = ProviderAdapter::openai_subscription();
+    assert_eq!(openai.kind(), ProviderKind::OpenAi);
+    assert_eq!(openai.family(), WireFamily::OpenAiResponses);
+    assert_eq!(openai.base_url(), "https://chatgpt.com/backend-api/codex");
+    assert_eq!(openai.auth_style(), AuthStyle::Bearer);
+    assert_eq!(openai.route_class(), RouteClass::Experimental);
+    assert!(
+        openai
+            .experimental_notice()
+            .expect("notice")
+            .contains("experimental")
+    );
+    assert!(
+        openai
+            .permission_status()
+            .contains("restricted_experimental")
+    );
+    assert!(!openai.supports_route());
+    assert!(!openai.experimental_opt_in());
+    assert!(
+        openai
+            .clone()
+            .with_experimental_opt_in(true)
+            .supports_route()
+    );
+    let (model_id, model_version) = fixture_model_id(ProviderKind::OpenAi);
+    assert_eq!(
+        openai.endpoint(model_id).expect("endpoint").path,
+        "/backend-api/codex/responses"
+    );
+    let request = fixture_request(ProviderKind::OpenAi, model_id, model_version);
+    let http = openai
+        .build_http_request(&request, Some(&jwt))
+        .expect("http");
+    let header = |name: &str| {
+        http.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    };
+    assert_eq!(
+        header("Authorization"),
+        Some(format!("Bearer {jwt}").as_str())
+    );
+    assert_eq!(header("originator"), Some("synapbench"));
+    assert_eq!(header("User-Agent"), Some("SynapBench/0.1"));
+    assert_eq!(header("ChatGPT-Account-ID"), Some("acct-1"));
+    assert_eq!(header("x-openai-internal-codex-residency"), Some("de"));
+    let opaque = openai
+        .build_http_request(&request, Some("opaque-token"))
+        .expect("http");
+    assert!(
+        opaque
+            .headers
+            .iter()
+            .all(|(name, _)| !name.eq_ignore_ascii_case("ChatGPT-Account-ID"))
+    );
+
+    let anthropic = ProviderAdapter::anthropic_subscription();
+    assert_eq!(anthropic.kind(), ProviderKind::Anthropic);
+    assert_eq!(anthropic.family(), WireFamily::AnthropicMessages);
+    assert_eq!(anthropic.base_url(), "https://api.anthropic.com");
+    assert_eq!(anthropic.auth_style(), AuthStyle::Bearer);
+    assert_eq!(anthropic.route_class(), RouteClass::Experimental);
+    assert!(
+        anthropic
+            .permission_status()
+            .contains("restricted_experimental")
+    );
+    let (a_model, a_version) = fixture_model_id(ProviderKind::Anthropic);
+    assert_eq!(
+        anthropic.endpoint(a_model).expect("endpoint").path,
+        "/v1/messages"
+    );
+    let a_request = fixture_request(ProviderKind::Anthropic, a_model, a_version);
+    let a_http = anthropic
+        .build_http_request(&a_request, Some("sk-ant-oat01-token"))
+        .expect("http");
+    let a_header = |name: &str| {
+        a_http
+            .headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    };
+    assert_eq!(a_header("Authorization"), Some("Bearer sk-ant-oat01-token"));
+    assert_eq!(a_header("x-api-key"), None);
+    assert_eq!(a_header("anthropic-version"), Some("2023-06-01"));
+    assert_eq!(
+        a_header("anthropic-beta"),
+        Some("claude-code-20250219,oauth-2025-04-20")
+    );
+    assert_eq!(
+        a_header("user-agent"),
+        Some("claude-code/2.0.0 (external, cli)")
+    );
+    assert_eq!(a_header("x-app"), Some("cli"));
+
+    // Provider client: experimental opt-in is required from both the adapter
+    // and the per-account runtime gate before any transport call.
+    let temp = tempfile::tempdir().unwrap();
+    let registry = open_registry(&temp);
+    registry
+        .apply_refresh(
+            ProviderKind::OpenAi,
+            "acct-1",
+            "fixture",
+            Ok(vec![ModelDescriptor {
+                provider: ProviderKind::OpenAi,
+                account_id: "acct-1".into(),
+                model_id: model_id.into(),
+                model_version: model_version.into(),
+                capabilities: ModelCapabilities::fixture_for(ProviderKind::OpenAi),
+            }]),
+        )
+        .unwrap();
+    registry
+        .decide_consent(
+            ProviderKind::OpenAi,
+            "acct-1",
+            model_id,
+            model_version,
+            ConsentDecision::Enabled,
+        )
+        .unwrap();
+    registry
+        .register_account_route(
+            ProviderKind::OpenAi,
+            "acct-1",
+            RouteClass::Experimental,
+            false,
+            "restricted_experimental",
+        )
+        .unwrap();
+
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(openai_responses_text_body()),
+        FixtureResponse::sse(openai_responses_text_body()),
+    ]);
+    let capabilities = ModelCapabilities::fixture_for(ProviderKind::OpenAi);
+    let ctx = CallContext::fixture("project-a", "acct-1");
+
+    let plain = ProviderAdapter::openai_subscription().with_base_url(server.base_url());
+    let client = client_for(
+        plain,
+        Arc::new(FixtureHttpTransport::default()),
+        Arc::new(StaticCredentialSource::new(CANARY_KEY)),
+        registry.clone(),
+        capabilities.clone(),
+    );
+    assert!(matches!(
+        client.call(&ctx, &request),
+        Err(ProviderError::ExperimentalOptInRequired)
+    ));
+    assert_eq!(server.request_count(), 0);
+
+    let opted_adapter = ProviderAdapter::openai_subscription()
+        .with_base_url(server.base_url())
+        .with_experimental_opt_in(true);
+    let client = client_for(
+        opted_adapter.clone(),
+        Arc::new(FixtureHttpTransport::default()),
+        Arc::new(StaticCredentialSource::new(CANARY_KEY)),
+        registry.clone(),
+        capabilities.clone(),
+    );
+    assert!(matches!(
+        client.call(&ctx, &request),
+        Err(ProviderError::ExperimentalOptInRequired)
+    ));
+    assert_eq!(server.request_count(), 0);
+
+    registry
+        .set_experimental_opt_in(
+            ProviderKind::OpenAi,
+            "acct-1",
+            RouteClass::Experimental,
+            true,
+        )
+        .unwrap();
+    let client = client_for(
+        opted_adapter,
+        Arc::new(FixtureHttpTransport::default()),
+        Arc::new(StaticCredentialSource::new(CANARY_KEY)),
+        registry,
+        capabilities,
+    );
+    let events = client.call(&ctx, &request).expect("call");
+    assert!(done_of(&events).is_some());
+    assert_eq!(server.request_count(), 1);
+    let captured = server.requests();
+    assert_eq!(captured[0].path, "/responses");
+    assert_eq!(
+        captured[0].header("authorization"),
+        Some(format!("Bearer {CANARY_KEY}").as_str())
+    );
+    assert_eq!(captured[0].header("originator"), Some("synapbench"));
+    assert_eq!(captured[0].header("x-app"), None);
+}

@@ -259,6 +259,61 @@ fn live_smoke_fixture_roundtrip_and_canary_gate() {
 }
 
 #[test]
+fn subscription_fixture_roundtrip_and_reset_guard() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture_dir = dir.path().join("wp03-subscription");
+    let out = run(&[
+        "subscription-fixture",
+        "--dir",
+        fixture_dir.to_str().unwrap(),
+    ]);
+    let value = json_stdout(&out);
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["canary_absent"], true);
+    assert_eq!(value["routes"], 3);
+    assert_eq!(value["subscription_runs"], 1);
+    assert_eq!(value["ledger_version"], 1);
+    assert!(value["checks"].as_u64().expect("checks") >= 40);
+    let ledger =
+        std::fs::read_to_string(fixture_dir.join("live-smoke-ledger.json")).expect("ledger file");
+    assert!(ledger.contains("2026-01-01"));
+    assert!(!ledger.contains("CANARY_SUBSCRIPTION_FIXTURE_WP03_5B9C"));
+    let store = std::fs::read_to_string(fixture_dir.join("subscription-tokens.json"))
+        .expect("token store file");
+    assert!(store.contains("openai/openai-sub"));
+    assert!(store.contains("anthropic/anthropic-sub"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(fixture_dir.join("subscription-tokens.json"))
+            .expect("meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // An existing token store is not overwritten without --reset.
+    let again = cli()
+        .args([
+            "subscription-fixture",
+            "--dir",
+            fixture_dir.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run fixture again");
+    assert!(!again.status.success());
+    let reset = run(&[
+        "subscription-fixture",
+        "--dir",
+        fixture_dir.to_str().unwrap(),
+        "--reset",
+    ]);
+    let value = json_stdout(&reset);
+    assert_eq!(value["ok"], true);
+}
+
+#[test]
 fn provider_fixture_roundtrip_and_canary_gate() {
     let dir = tempfile::tempdir().expect("tempdir");
     let fixture_dir = dir.path().join("wp03");
@@ -459,16 +514,85 @@ fn live_smoke_command_refuses_and_plans_without_live_call() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("live_credential_invalid"));
 
-    // Subscription routes stay refused until their OAuth route exists.
+    // Subscription routes require the explicit experimental opt-in, a token store and a token entry.
     let out = cli()
-        .args(base_args("openai", "openai-sub", "gpt-5", true))
+        .args(base_args("openai", "openai-sub", "gpt-5-codex", true))
         .env("SYNAPBENCH_ALLOW_LIVE_CALLS", "1")
         .env("SYNAPBENCH_LIVE_ROUTES", ROUTES)
         .env("SYNAPBENCH_LIVE_SMOKE_TEST_KEY", CANARY)
         .output()
         .expect("run live-smoke");
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("live_subscription_route_unavailable"));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("live_experimental_opt_in_required"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let store_path = dir.path().join("subscription-tokens.json");
+    let store_arg = store_path.to_str().expect("store path");
+    let subscription_plan_args = |store: &str| -> Vec<String> {
+        [
+            "live-smoke",
+            "--ledger",
+            ledger_arg,
+            "--provider",
+            "openai",
+            "--account-id",
+            "openai-sub",
+            "--model",
+            "gpt-5-codex",
+            "--token-store",
+            store,
+            "--experimental-opt-in",
+            "--plan-only",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+    };
+    let out = cli()
+        .args(subscription_plan_args(store_arg))
+        .env("SYNAPBENCH_ALLOW_LIVE_CALLS", "1")
+        .env("SYNAPBENCH_LIVE_ROUTES", ROUTES)
+        .output()
+        .expect("run live-smoke");
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("subscription_auth_missing"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    std::fs::write(
+        &store_path,
+        r#"{"version":1,"routes":{"openai/openai-sub":{"access_token":"opaque-access-token","refresh_token":null,"expires_at":null,"account_label":null,"experimental_opt_in":true,"recorded_at":1767225600}}}"#,
+    )
+    .expect("write store");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&store_path, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod store");
+    }
+    let out = cli()
+        .args(subscription_plan_args(store_arg))
+        .env("SYNAPBENCH_ALLOW_LIVE_CALLS", "1")
+        .env("SYNAPBENCH_LIVE_ROUTES", ROUTES)
+        .output()
+        .expect("run live-smoke plan");
+    let value = json_stdout(&out);
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["plan_only"], true);
+    assert_eq!(value["provider"], "openai");
+    assert_eq!(value["route_mode"], "subscription");
+    assert_eq!(value["route_class"], "experimental");
+    assert_eq!(value["experimental"], true);
+    assert_eq!(value["total"], Value::Null);
+    assert_eq!(value["per_run"], Value::Null);
+    assert_eq!(value["abort_thresholds"], Value::Null);
+    assert!(!ledger.exists(), "--plan-only must not write a ledger");
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("opaque-access-token"));
 
     // Missing, malformed and mismatched price snapshots.
     let out = cli()

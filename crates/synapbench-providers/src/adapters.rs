@@ -168,6 +168,75 @@ impl ProviderAdapter {
         }
     }
 
+    /// Experimental OpenAI Codex subscription OAuth route (ADR 0009, Round 20
+    /// Q265): Responses wire family against the Codex backend with a bearer
+    /// OAuth token and harness-emulation identity headers.
+    pub fn openai_subscription() -> Self {
+        Self {
+            kind: ProviderKind::OpenAi,
+            family: WireFamily::OpenAiResponses,
+            base_url: "https://chatgpt.com/backend-api/codex".into(),
+            auth_style: AuthStyle::Bearer,
+            extra_headers: vec![
+                (
+                    "User-Agent".into(),
+                    crate::subscription::SYNAPBENCH_USER_AGENT.into(),
+                ),
+                (
+                    "originator".into(),
+                    crate::subscription::SYNAPBENCH_ORIGINATOR.into(),
+                ),
+            ],
+            route_class: RouteClass::Experimental,
+            experimental_notice: Some(
+                crate::subscription::SubscriptionRoute::OpenAiCodex
+                    .experimental_notice()
+                    .into(),
+            ),
+            permission_status: crate::subscription::SubscriptionRoute::OpenAiCodex
+                .permission_status()
+                .into(),
+            experimental_opt_in: false,
+        }
+    }
+
+    /// Experimental Anthropic Claude Code subscription OAuth route (ADR 0009,
+    /// Round 20 Q265): Messages wire family with a bearer OAuth token and the
+    /// Claude Code identity headers.
+    pub fn anthropic_subscription() -> Self {
+        Self {
+            kind: ProviderKind::Anthropic,
+            family: WireFamily::AnthropicMessages,
+            base_url: "https://api.anthropic.com".into(),
+            auth_style: AuthStyle::Bearer,
+            extra_headers: vec![
+                (
+                    "anthropic-version".into(),
+                    crate::subscription::ANTHROPIC_VERSION.into(),
+                ),
+                (
+                    "anthropic-beta".into(),
+                    crate::subscription::ANTHROPIC_OAUTH_BETA.into(),
+                ),
+                (
+                    "user-agent".into(),
+                    crate::subscription::CLAUDE_CODE_USER_AGENT.into(),
+                ),
+                ("x-app".into(), "cli".into()),
+            ],
+            route_class: RouteClass::Experimental,
+            experimental_notice: Some(
+                crate::subscription::SubscriptionRoute::AnthropicClaudeCode
+                    .experimental_notice()
+                    .into(),
+            ),
+            permission_status: crate::subscription::SubscriptionRoute::AnthropicClaudeCode
+                .permission_status()
+                .into(),
+            experimental_opt_in: false,
+        }
+    }
+
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into();
         self
@@ -227,7 +296,14 @@ impl ProviderAdapter {
         let (scheme, host, port, prefix) =
             split_base_url(&self.base_url).map_err(|_| AdapterError::InvalidBaseUrl)?;
         let raw_path = match self.family {
-            WireFamily::OpenAiResponses => "/v1/responses".to_string(),
+            WireFamily::OpenAiResponses => {
+                if self.route_class == RouteClass::Experimental {
+                    // Codex subscription backend: /backend-api/codex/responses
+                    "/responses".to_string()
+                } else {
+                    "/v1/responses".to_string()
+                }
+            }
             WireFamily::OpenAiChat => {
                 if self.kind == ProviderKind::DeepSeek {
                     "/chat/completions".to_string()
@@ -282,6 +358,12 @@ impl ProviderAdapter {
                 let secret = secret.ok_or(AdapterError::MissingCredential)?;
                 http.headers
                     .push(("x-goog-api-key".into(), secret.to_string()));
+            }
+        }
+        if self.kind == ProviderKind::OpenAi && self.route_class == RouteClass::Experimental {
+            let secret = secret.ok_or(AdapterError::MissingCredential)?;
+            for (name, value) in crate::subscription::openai_codex_account_headers(secret) {
+                http.headers.push((name, value));
             }
         }
         Ok(http)

@@ -1,0 +1,551 @@
+use std::error::Error;
+use std::path::Path;
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use synapbench_core::clock::FixedClock;
+use synapbench_core::live::{LiveCallPolicy, parse_live_routes};
+use synapbench_providers::fixture_server::{FixtureResponse, FixtureServer, sse_named_body};
+use synapbench_providers::subscription::{
+    DeviceCode, SubscriptionEndpoints, SubscriptionRoute, SubscriptionTokenStore,
+    SubscriptionTokens,
+};
+use synapbench_providers::transport::{FixtureHttpTransport, Transport};
+
+use crate::live_smoke::{LIVE_SMOKE_PROMPT, LiveSmokeArgs, run_live_smoke_with_base};
+use crate::subscription_auth::{SubscriptionAuthArgs, run_subscription_auth_with};
+
+const NOW: i64 = 1_767_225_600;
+const CANARY: &str = "CANARY_SUBSCRIPTION_FIXTURE_WP03_5B9C";
+
+const ROUTES: &str = r#"[
+    {"provider":"openai","account_id":"openai-sub","mode":"subscription"},
+    {"provider":"openai","account_id":"openai-revoked","mode":"subscription"},
+    {"provider":"anthropic","account_id":"anthropic-sub","mode":"subscription"}
+]"#;
+
+static CHECK_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn check(condition: bool, name: &str) -> Result<(), Box<dyn Error>> {
+    CHECK_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if condition {
+        Ok(())
+    } else {
+        Err(format!("subscription fixture check failed: {name}").into())
+    }
+}
+
+fn auth_args(provider: &str, account_id: &str, token_store: &Path) -> SubscriptionAuthArgs {
+    SubscriptionAuthArgs {
+        provider: provider.into(),
+        account_id: account_id.into(),
+        token_store: token_store.to_path_buf(),
+        client_id_env: "SYNAP_CLIENT_ID".into(),
+        token_env: Some("CLAUDE_CODE_OAUTH_TOKEN".into()),
+        poll_attempts: 5,
+        poll_interval_secs: None,
+    }
+}
+
+fn smoke_args(
+    ledger: &Path,
+    token_store: &Path,
+    provider: &str,
+    account_id: &str,
+    model: &str,
+    plan_only: bool,
+) -> LiveSmokeArgs {
+    LiveSmokeArgs {
+        ledger: ledger.to_path_buf(),
+        provider: provider.into(),
+        account_id: account_id.into(),
+        model: model.into(),
+        model_version: "live".into(),
+        credential_env: None,
+        token_store: Some(token_store.to_path_buf()),
+        client_id_env: "SYNAP_CLIENT_ID".into(),
+        experimental_opt_in: true,
+        max_output_tokens: 16,
+        input_price_per_million: None,
+        output_price_per_million: None,
+        price_currency: None,
+        plan_only,
+    }
+}
+
+fn openai_subscription_sse() -> Vec<u8> {
+    sse_named_body(&[
+        (
+            "response.created",
+            r#"{"type":"response.created","response":{"id":"resp_sub","status":"in_progress"}}"#,
+        ),
+        (
+            "response.output_text.delta",
+            r#"{"type":"response.output_text.delta","output_index":0,"delta":"ok"}"#,
+        ),
+        (
+            "response.completed",
+            r#"{"type":"response.completed","response":{"id":"resp_sub","status":"completed","usage":{"input_tokens":12,"output_tokens":1,"total_tokens":13}}}"#,
+        ),
+    ])
+}
+
+fn env_lookup(name: &str) -> Option<String> {
+    match name {
+        "SYNAP_CLIENT_ID" => Some("client-1".into()),
+        "CLAUDE_CODE_OAUTH_TOKEN" => Some(format!("sk-ant-oat01-{CANARY}")),
+        _ => None,
+    }
+}
+
+/// Deterministic loopback fixture of the experimental subscription OAuth
+/// routes: device-code login, setup-token import, token store permissions,
+/// refresh, revocation, subscription live-smoke run, daily cap and canary
+/// absence. No live provider call, credential or paid spend.
+pub fn run_subscription_fixture(dir: &Path, reset: bool) -> Result<Value, Box<dyn Error>> {
+    let token_store = dir.join("subscription-tokens.json");
+    let ledger = dir.join("live-smoke-ledger.json");
+    if token_store.exists() && !reset {
+        return Err(
+            "refusing to overwrite an existing subscription token store; pass --reset to recreate the fixture store"
+                .into(),
+        );
+    }
+    if reset {
+        let _ = std::fs::remove_file(&token_store);
+        let _ = std::fs::remove_file(&ledger);
+    }
+    if !dir.exists() {
+        std::fs::create_dir_all(dir)?;
+    }
+
+    let policy = LiveCallPolicy::from_values(true, parse_live_routes(ROUTES)?);
+    let clock = FixedClock::new(NOW);
+
+    // 1) OpenAI Codex device-code login over a loopback fixture server.
+    let login_server = FixtureServer::start(vec![
+        FixtureResponse::json(
+            200,
+            &json!({"user_code": "ABCD-1234", "device_auth_id": "dev-1", "interval": 3}),
+        ),
+        FixtureResponse::json(403, &json!({"error": "pending"})),
+        FixtureResponse::json(404, &json!({"error": "pending"})),
+        FixtureResponse::json(
+            200,
+            &json!({"authorization_code": "ac-1", "code_verifier": "cv-1"}),
+        ),
+        FixtureResponse::json(
+            200,
+            &json!({
+                "access_token": "sub-access-token-1",
+                "refresh_token": "sub-refresh-token-1",
+                "expires_in": 60,
+                "token_type": "Bearer"
+            }),
+        ),
+    ]);
+    let route = SubscriptionRoute::OpenAiCodex;
+    let endpoints = route.endpoints_at(&login_server.base_url());
+    let login_args = auth_args("openai", "openai-sub", &token_store);
+    let transport: Arc<dyn Transport> = Arc::new(FixtureHttpTransport::new(2_000));
+    let mut sleeps = Vec::new();
+    let mut sleep = |seconds: u64| sleeps.push(seconds);
+    let mut shown: Vec<String> = Vec::new();
+    let mut on_device = |device: &DeviceCode, _endpoints: &SubscriptionEndpoints| {
+        shown.push(device.user_code.clone());
+    };
+    let login = run_subscription_auth_with(
+        &login_args,
+        route,
+        Some(endpoints),
+        &env_lookup,
+        Arc::clone(&transport),
+        &mut sleep,
+        NOW,
+        &mut on_device,
+    )?;
+    check(login["ok"] == json!(true), "device login ok")?;
+    check(
+        login["provider"] == json!("openai"),
+        "device login provider",
+    )?;
+    check(
+        login["route_class"] == json!("experimental") && login["experimental"] == json!(true),
+        "device login experimental label",
+    )?;
+    check(
+        login["refresh_token_present"] == json!(true),
+        "device login refresh token",
+    )?;
+    check(
+        login["expires_at"] == json!(NOW + 60),
+        "device login expiry",
+    )?;
+    check(
+        !login.to_string().contains(CANARY),
+        "device login output canary absent",
+    )?;
+    check(
+        login_server.request_count() == 5,
+        "device login request count",
+    )?;
+    check(
+        login_server.requests()[0].path == "/api/accounts/deviceauth/usercode"
+            && login_server.requests()[4].path == "/oauth/token",
+        "device login request paths",
+    )?;
+    let last_form = String::from_utf8_lossy(&login_server.requests()[4].body).to_string();
+    check(
+        last_form.contains("grant_type=authorization_code")
+            && last_form.contains("code=ac-1")
+            && last_form.contains("code_verifier=cv-1"),
+        "device login exchange form",
+    )?;
+    check(
+        login_server.requests()[1].path == "/api/accounts/deviceauth/token",
+        "device poll path",
+    )?;
+    check(sleeps == vec![3, 3, 3], "device poll intervals")?;
+    check(
+        shown == vec!["ABCD-1234".to_string()],
+        "device code shown once",
+    )?;
+
+    // 2) Store written with mode 0600, tokens and explicit opt-in recorded.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&token_store)?.permissions().mode() & 0o777;
+        check(mode == 0o600, "token store mode 0600")?;
+    }
+    let store = SubscriptionTokenStore::load(&token_store)?;
+    let tokens = store.tokens_for("openai", "openai-sub")?;
+    check(
+        tokens.access_token == "sub-access-token-1",
+        "device login access token stored",
+    )?;
+    check(
+        tokens.refresh_token.as_deref() == Some("sub-refresh-token-1"),
+        "device login refresh token stored",
+    )?;
+    check(
+        tokens.expires_at == Some(NOW + 60),
+        "device login expiry stored",
+    )?;
+    check(
+        store.routes["openai/openai-sub"].experimental_opt_in,
+        "device login opt-in recorded",
+    )?;
+
+    // 3) Anthropic Claude Code setup-token import and API-key refusal.
+    let import_args = auth_args("anthropic", "anthropic-sub", &token_store);
+    let mut no_sleep = |_seconds: u64| {};
+    let mut no_show = |_device: &DeviceCode, _endpoints: &SubscriptionEndpoints| {};
+    let anthropic = SubscriptionRoute::AnthropicClaudeCode;
+    let import = run_subscription_auth_with(
+        &import_args,
+        anthropic,
+        None,
+        &env_lookup,
+        Arc::clone(&transport),
+        &mut no_sleep,
+        NOW,
+        &mut no_show,
+    )?;
+    check(import["ok"] == json!(true), "anthropic import ok")?;
+    check(
+        import["route_class"] == json!("experimental"),
+        "anthropic import label",
+    )?;
+    check(
+        import["refresh_token_present"] == json!(false),
+        "anthropic import no refresh token",
+    )?;
+    check(
+        !import.to_string().contains(CANARY),
+        "anthropic import output canary absent",
+    )?;
+    let api_key_error = run_subscription_auth_with(
+        &import_args,
+        anthropic,
+        None,
+        &|name| (name == "CLAUDE_CODE_OAUTH_TOKEN").then(|| "sk-ant-api03-paid-key".to_string()),
+        Arc::clone(&transport),
+        &mut no_sleep,
+        NOW,
+        &mut no_show,
+    )
+    .expect_err("api key must be refused on the oauth route");
+    check(
+        api_key_error.to_string() == "subscription_token_invalid",
+        "anthropic api key refused",
+    )?;
+    let store = SubscriptionTokenStore::load(&token_store)?;
+    check(store.routes.len() == 2, "store holds two routes")?;
+
+    // 4) Insecure permissions fail closed and are restored.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&token_store, std::fs::Permissions::from_mode(0o644))?;
+        let insecure = SubscriptionTokenStore::load(&token_store)
+            .err()
+            .map(|error| error.label());
+        std::fs::set_permissions(&token_store, std::fs::Permissions::from_mode(0o600))?;
+        check(
+            insecure == Some("subscription_token_store_insecure"),
+            "insecure store refused",
+        )?;
+    }
+
+    // 5) Subscription live-smoke run refreshes the expiring token, then records
+    // one plan-quota-only run for the UTC day.
+    let run_server = FixtureServer::start(vec![
+        FixtureResponse::json(
+            200,
+            &json!({
+                "access_token": "sub-access-token-2",
+                "refresh_token": "sub-refresh-token-2",
+                "expires_in": 3600,
+                "token_type": "Bearer"
+            }),
+        ),
+        FixtureResponse::sse(openai_subscription_sse()),
+    ]);
+    let run_base = Some(run_server.base_url());
+    let args = smoke_args(
+        &ledger,
+        &token_store,
+        "openai",
+        "openai-sub",
+        "gpt-5-codex",
+        false,
+    );
+    let value = run_live_smoke_with_base(
+        &args,
+        &policy,
+        |_| None,
+        env_lookup,
+        || Ok(Arc::new(FixtureHttpTransport::new(2_000)) as Arc<dyn Transport>),
+        run_base.clone(),
+        &clock,
+    )?;
+    check(value["ok"] == json!(true), "subscription run ok")?;
+    check(
+        value["route_mode"] == json!("subscription")
+            && value["route_class"] == json!("experimental")
+            && value["experimental"] == json!(true),
+        "subscription run labels",
+    )?;
+    check(
+        value["plan_quota_used"] == json!(true),
+        "subscription run plan quota used",
+    )?;
+    check(
+        value["cost"].is_null(),
+        "subscription run has no monetary cost",
+    )?;
+    check(
+        value["paid_fallback_authorized"] == json!(false),
+        "subscription run never authorizes paid fallback",
+    )?;
+    check(
+        value["run_date"] == json!("2026-01-01"),
+        "subscription run UTC date",
+    )?;
+    check(
+        !value.to_string().contains(CANARY),
+        "subscription run output canary absent",
+    )?;
+    let requests = run_server.requests();
+    check(requests.len() == 2, "subscription run requests")?;
+    check(
+        requests[0].path == "/oauth/token",
+        "subscription refresh path",
+    )?;
+    let refresh_form = String::from_utf8_lossy(&requests[0].body).to_string();
+    check(
+        refresh_form.contains("grant_type=refresh_token")
+            && refresh_form.contains("refresh_token=sub-refresh-token-1")
+            && refresh_form.contains("client_id=client-1"),
+        "subscription refresh form",
+    )?;
+    check(
+        requests[1].path == "/responses"
+            && requests[1].header("authorization") == Some("Bearer sub-access-token-2")
+            && requests[1].header("originator") == Some("synapbench"),
+        "subscription request endpoint and headers",
+    )?;
+    check(
+        String::from_utf8_lossy(&requests[1].body).contains(LIVE_SMOKE_PROMPT),
+        "subscription request carries the fixed prompt",
+    )?;
+    let rotated = SubscriptionTokenStore::load(&token_store)?;
+    let rotated_tokens = rotated.tokens_for("openai", "openai-sub")?;
+    check(
+        rotated_tokens.access_token == "sub-access-token-2"
+            && rotated_tokens.refresh_token.as_deref() == Some("sub-refresh-token-2")
+            && rotated_tokens.expires_at == Some(NOW + 3600),
+        "rotated tokens persisted",
+    )?;
+    let ledger_text = std::fs::read_to_string(&ledger)?;
+    check(!ledger_text.contains(CANARY), "ledger canary absent")?;
+    let ledger_value: Value = serde_json::from_str(&ledger_text)?;
+    check(
+        ledger_value["routes"]["openai/openai-sub"]["subscription_run_dates"]
+            == json!(["2026-01-01"]),
+        "ledger records the UTC run date",
+    )?;
+    check(
+        ledger_value["records"].as_array().map(Vec::len) == Some(1)
+            && ledger_value["records"][0]["route_mode"] == json!("subscription")
+            && ledger_value["records"][0]["plan_quota_used"] == json!(true)
+            && ledger_value["records"][0]["cost"].is_null(),
+        "ledger subscription record shape",
+    )?;
+
+    // 6) Second run on the same UTC day is denied and performs no request.
+    let before_requests = run_server.request_count();
+    let cap_error = run_live_smoke_with_base(
+        &args,
+        &policy,
+        |_| None,
+        env_lookup,
+        || Ok(Arc::new(FixtureHttpTransport::new(2_000)) as Arc<dyn Transport>),
+        run_base.clone(),
+        &clock,
+    )
+    .expect_err("second run on the same UTC day must be denied");
+    check(
+        cap_error.to_string() == "live_subscription_daily_cap",
+        "subscription daily cap",
+    )?;
+    check(
+        run_server.request_count() == before_requests,
+        "daily cap denial performs no request",
+    )?;
+
+    // 7) Plan-only subscription for the Anthropic route: no transport, no write.
+    let anthropic_args = smoke_args(
+        &ledger,
+        &token_store,
+        "anthropic",
+        "anthropic-sub",
+        "claude-sonnet-4-5",
+        true,
+    );
+    let plan = run_live_smoke_with_base(
+        &anthropic_args,
+        &policy,
+        |_| None,
+        env_lookup,
+        || Err("transport must not be built for --plan-only".into()),
+        None,
+        &clock,
+    )?;
+    check(
+        plan["ok"] == json!(true)
+            && plan["plan_only"] == json!(true)
+            && plan["route_class"] == json!("experimental")
+            && plan["experimental"] == json!(true),
+        "anthropic plan labels",
+    )?;
+    check(
+        plan["total"].is_null() && plan["per_run"].is_null() && plan["abort_thresholds"].is_null(),
+        "anthropic plan has no monetary ceilings",
+    )?;
+
+    // 8) Missing explicit opt-in is refused before any token read or request.
+    let mut no_opt_in = smoke_args(
+        &ledger,
+        &token_store,
+        "anthropic",
+        "anthropic-sub",
+        "claude-sonnet-4-5",
+        true,
+    );
+    no_opt_in.experimental_opt_in = false;
+    let opt_in_error = run_live_smoke_with_base(
+        &no_opt_in,
+        &policy,
+        |_| None,
+        env_lookup,
+        || Err("transport must not be built without opt-in".into()),
+        None,
+        &clock,
+    )
+    .expect_err("opt-in must be required");
+    check(
+        opt_in_error.to_string() == "live_experimental_opt_in_required",
+        "subscription opt-in required",
+    )?;
+
+    // 9) Rejected refresh is revoked and writes nothing.
+    let revoked_server = FixtureServer::start(vec![FixtureResponse::json(
+        400,
+        &json!({"error": "invalid_grant"}),
+    )]);
+    let mut store = SubscriptionTokenStore::load(&token_store)?;
+    store.set(
+        "openai",
+        "openai-revoked",
+        &SubscriptionTokens {
+            access_token: "revoked-access".into(),
+            refresh_token: Some("revoked-refresh".into()),
+            expires_at: Some(NOW - 10),
+            account_label: None,
+        },
+        true,
+        NOW - 100,
+    )?;
+    store.save(&token_store)?;
+    let ledger_before = std::fs::read(&ledger)?;
+    let revoked_args = smoke_args(
+        &ledger,
+        &token_store,
+        "openai",
+        "openai-revoked",
+        "gpt-5-codex",
+        false,
+    );
+    let revoked_error = run_live_smoke_with_base(
+        &revoked_args,
+        &policy,
+        |_| None,
+        env_lookup,
+        || Ok(Arc::new(FixtureHttpTransport::new(2_000)) as Arc<dyn Transport>),
+        Some(revoked_server.base_url()),
+        &clock,
+    )
+    .expect_err("rejected refresh must be revoked");
+    check(
+        revoked_error.to_string() == "subscription_auth_revoked",
+        "revoked refresh label",
+    )?;
+    check(
+        std::fs::read(&ledger)? == ledger_before,
+        "revoked refresh writes no ledger record",
+    )?;
+
+    let canary_absent = !ledger_text.contains(CANARY)
+        && !std::fs::read_to_string(&token_store)
+            .map(|text| text.contains("CANARY_SUBSCRIPTION_FIXTURE_PAYLOAD"))
+            .unwrap_or(false)
+        && !run_server
+            .requests()
+            .iter()
+            .any(|request| String::from_utf8_lossy(&request.body).contains(CANARY));
+    check(
+        canary_absent,
+        "fixture canary absent from ledger and provider requests",
+    )?;
+
+    Ok(json!({
+        "ok": true,
+        "checks": CHECK_COUNT.load(std::sync::atomic::Ordering::Relaxed),
+        "routes": 3,
+        "subscription_runs": 1,
+        "ledger_version": 1,
+        "canary_absent": canary_absent,
+    }))
+}

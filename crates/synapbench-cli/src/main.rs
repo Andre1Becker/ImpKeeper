@@ -22,6 +22,8 @@ mod provider_fixture;
 mod runtime_fixture;
 mod security_fixture;
 mod shell_fixture;
+mod subscription_auth;
+mod subscription_fixture;
 
 #[derive(Debug, Parser)]
 #[command(name = "synapbench", version, about = "SynapBench foundation CLI")]
@@ -79,6 +81,16 @@ enum Command {
     },
     /// Run one explicit live provider smoke through the HTTPS transport.
     LiveSmoke(live_smoke::LiveSmokeArgs),
+    /// Log in to an experimental subscription OAuth route (OpenAI device flow) or import an Anthropic setup token into the local token store.
+    SubscriptionAuth(subscription_auth::SubscriptionAuthArgs),
+    /// Run the reproducible WP03 subscription OAuth route fixture.
+    SubscriptionFixture {
+        #[arg(long)]
+        dir: PathBuf,
+        /// Overwrite an existing fixture token store and ledger in the directory.
+        #[arg(long)]
+        reset: bool,
+    },
     /// Run the offline WP04 read-only runtime fixture.
     RuntimeFixture {
         #[arg(long, value_enum, default_value = "citation")]
@@ -219,6 +231,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::LiveSmoke(args) => {
             let result = live_smoke::run_live_smoke_command(&args)?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
+        Command::SubscriptionAuth(args) => {
+            let result = subscription_auth::run_subscription_auth_command(&args)?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
+        Command::SubscriptionFixture { dir, reset } => {
+            let result = subscription_fixture::run_subscription_fixture(&dir, reset)?;
             println!("{}", serde_json::to_string(&result)?);
         }
         Command::RuntimeFixture { scenario } => {

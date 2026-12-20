@@ -15,6 +15,7 @@ pub mod fixture_server;
 pub mod live_smoke;
 pub mod live_transport;
 pub mod quota_failover;
+pub mod subscription;
 pub mod transport;
 
 /// Version of the provider adapter and stream event contract.

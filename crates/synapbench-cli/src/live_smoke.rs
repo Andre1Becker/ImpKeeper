@@ -7,8 +7,8 @@ use serde_json::{Map, Value, json};
 
 use synapbench_core::clock::{Clock, SystemClock};
 use synapbench_core::live::{
-    LiveCallPolicy, LiveRouteKey, RouteBillingMode, valid_billing_currency, valid_live_model_id,
-    valid_route_id,
+    BillingAmount, LiveCallPolicy, LiveRouteKey, RouteBillingMode, valid_billing_currency,
+    valid_live_model_id, valid_route_id,
 };
 use synapbench_providers::adapters::ProviderAdapter;
 use synapbench_providers::capability::{
@@ -24,6 +24,10 @@ use synapbench_providers::live_smoke::{
     LiveSmokeLedger, LiveSmokeOutcome, LiveSmokePlan, plan_live_smoke_run, run_live_smoke,
 };
 use synapbench_providers::live_transport::LiveHttpsTransport;
+use synapbench_providers::subscription::{
+    SubscriptionEndpoints, SubscriptionRoute, SubscriptionTokenStore, TOKEN_REFRESH_SKEW_SECONDS,
+    parse_token_response, refresh_request,
+};
 use synapbench_providers::transport::Transport;
 
 /// Fixed smoke prompt: the live smoke command never accepts a free-text prompt.
@@ -54,8 +58,18 @@ pub struct LiveSmokeArgs {
     #[arg(long, default_value = "live")]
     pub model_version: String,
     /// Name of the environment variable holding the credential (never its value).
+    /// Required for API-key routes; ignored for subscription routes.
     #[arg(long)]
-    pub credential_env: String,
+    pub credential_env: Option<String>,
+    /// Local token store outside the tracked tree (required for subscription routes).
+    #[arg(long)]
+    pub token_store: Option<PathBuf>,
+    /// Name of the environment variable holding the OAuth client id (subscription refresh).
+    #[arg(long, default_value = "SYNAPBENCH_SUBSCRIPTION_CLIENT_ID")]
+    pub client_id_env: String,
+    /// Explicit per-provider/per-account opt-in for the experimental subscription route.
+    #[arg(long)]
+    pub experimental_opt_in: bool,
     /// Maximum output tokens for the single smoke request.
     #[arg(long, default_value_t = 16, value_parser = clap::value_parser!(u32).range(1..=64))]
     pub max_output_tokens: u32,
@@ -96,7 +110,7 @@ fn adapter_for(provider: &str) -> Option<ProviderAdapter> {
     }
 }
 
-fn valid_credential_env_name(name: &str) -> bool {
+pub(crate) fn valid_credential_env_name(name: &str) -> bool {
     let mut bytes = name.bytes();
     match bytes.next() {
         Some(b) if b.is_ascii_uppercase() => {}
@@ -135,11 +149,8 @@ fn valid_model_version(version: &str) -> bool {
 
 fn resolve_pricing(
     args: &LiveSmokeArgs,
-    mode: &RouteBillingMode,
+    total: &BillingAmount,
 ) -> Result<PricingSnapshot, &'static str> {
-    let RouteBillingMode::ApiKey { total, .. } = mode else {
-        return Err("live_subscription_route_unavailable");
-    };
     let (Some(input), Some(output), Some(currency)) = (
         args.input_price_per_million,
         args.output_price_per_million,
@@ -167,33 +178,52 @@ fn money_json(currency: &str, amount: f64) -> Value {
     json!({ "amount": amount, "currency": currency })
 }
 
+/// Route class label reported in plan/outcome JSON: the subscription routes are
+/// experimental harness-emulation routes (ADR 0009).
+fn route_class_for(route_mode: &str) -> (&'static str, bool) {
+    if route_mode == "subscription" {
+        ("experimental", true)
+    } else {
+        ("official", false)
+    }
+}
+
 fn plan_json(plan: &LiveSmokePlan) -> Value {
-    let RouteBillingMode::ApiKey { total, per_run } = &plan.mode else {
-        return json!({ "ok": false, "error": "live_subscription_route_unavailable" });
-    };
     let mut out = Map::new();
     out.insert("ok".into(), json!(true));
     out.insert("plan_only".into(), json!(true));
     out.insert("provider".into(), json!(plan.route.provider));
     out.insert("account_id".into(), json!(plan.route.account_id));
     out.insert("route_mode".into(), json!(plan.mode.as_str()));
+    let (route_class, experimental) = route_class_for(plan.mode.as_str());
+    out.insert("route_class".into(), json!(route_class));
+    out.insert("experimental".into(), json!(experimental));
     out.insert("model_id".into(), json!(plan.model_id));
     out.insert("run_date".into(), json!(plan.run_date));
-    out.insert("total".into(), money_json(&total.currency, total.amount));
-    out.insert(
-        "per_run".into(),
-        money_json(&per_run.currency, per_run.amount),
-    );
-    if let Some(thresholds) = &plan.abort_thresholds {
-        out.insert(
-            "abort_thresholds".into(),
-            json!({
-                "total": money_json(&thresholds.total.currency, thresholds.total.amount),
-                "per_run": money_json(&thresholds.per_run.currency, thresholds.per_run.amount),
-            }),
-        );
-    } else {
-        out.insert("abort_thresholds".into(), Value::Null);
+    match &plan.mode {
+        RouteBillingMode::ApiKey { total, per_run } => {
+            out.insert("total".into(), money_json(&total.currency, total.amount));
+            out.insert(
+                "per_run".into(),
+                money_json(&per_run.currency, per_run.amount),
+            );
+            if let Some(thresholds) = &plan.abort_thresholds {
+                out.insert(
+                    "abort_thresholds".into(),
+                    json!({
+                        "total": money_json(&thresholds.total.currency, thresholds.total.amount),
+                        "per_run": money_json(&thresholds.per_run.currency, thresholds.per_run.amount),
+                    }),
+                );
+            } else {
+                out.insert("abort_thresholds".into(), Value::Null);
+            }
+        }
+        RouteBillingMode::Subscription => {
+            out.insert("total".into(), Value::Null);
+            out.insert("per_run".into(), Value::Null);
+            out.insert("abort_thresholds".into(), Value::Null);
+        }
     }
     Value::Object(out)
 }
@@ -206,6 +236,9 @@ fn outcome_json(outcome: &LiveSmokeOutcome) -> Value {
     out.insert("provider".into(), json!(record.provider));
     out.insert("account_id".into(), json!(record.account_id));
     out.insert("route_mode".into(), json!(record.route_mode));
+    let (route_class, experimental) = route_class_for(&record.route_mode);
+    out.insert("route_class".into(), json!(route_class));
+    out.insert("experimental".into(), json!(experimental));
     out.insert("model_id".into(), json!(record.model_id));
     out.insert("run_date".into(), json!(record.run_date));
     out.insert("outcome".into(), json!(record.outcome));
@@ -240,6 +273,7 @@ struct InvocationGate {
     account_id: String,
     model_id: String,
     model_version: String,
+    experimental_opt_in: bool,
 }
 
 impl ProviderRuntimeGate for InvocationGate {
@@ -256,8 +290,8 @@ impl ProviderRuntimeGate for InvocationGate {
             && model_version == self.model_version
     }
 
-    fn experimental_opt_in(&self, _provider: ProviderKind, _account_id: &str) -> bool {
-        false
+    fn experimental_opt_in(&self, provider: ProviderKind, account_id: &str) -> bool {
+        self.experimental_opt_in && provider == self.provider && account_id == self.account_id
     }
 
     fn project_constraints(&self, _project_id: &str) -> Option<ProjectConstraints> {
@@ -290,18 +324,24 @@ fn build_client(
     transport: Arc<dyn Transport>,
     secret: String,
     args: &LiveSmokeArgs,
-    pricing: &PricingSnapshot,
+    pricing: Option<&PricingSnapshot>,
+    experimental_opt_in: bool,
 ) -> ProviderClient {
     let kind = adapter.kind();
     let mut capabilities = ModelCapabilities::fixture_for(kind);
-    capabilities.input_price_per_million = Some(pricing.input_price_per_million);
-    capabilities.output_price_per_million = Some(pricing.output_price_per_million);
-    capabilities.price_currency = Some(pricing.currency.clone());
+    if let Some(pricing) = pricing {
+        capabilities.input_price_per_million = Some(pricing.input_price_per_million);
+        capabilities.output_price_per_million = Some(pricing.output_price_per_million);
+        capabilities.price_currency = Some(pricing.currency.clone());
+    } else {
+        capabilities.experimental = true;
+    }
     let gate = InvocationGate {
         provider: kind,
         account_id: args.account_id.clone(),
         model_id: args.model.clone(),
         model_version: args.model_version.clone(),
+        experimental_opt_in,
     };
     ProviderClient::new(
         adapter,
@@ -365,8 +405,55 @@ fn run_live_smoke_with(
     args: &LiveSmokeArgs,
     policy: &LiveCallPolicy,
     adapter_factory: impl FnOnce(&str) -> Option<ProviderAdapter>,
-    credential_lookup: impl FnOnce(&str) -> Option<String>,
+    env_lookup: impl FnOnce(&str) -> Option<String>,
     transport_factory: impl FnOnce() -> Result<Arc<dyn Transport>, Box<dyn std::error::Error>>,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    run_live_smoke_with_base(
+        args,
+        policy,
+        adapter_factory,
+        env_lookup,
+        transport_factory,
+        None,
+        &SystemClock,
+    )
+}
+
+/// Subscription adapter for a route; `subscription_base` is an optional loopback
+/// fixture override that roots both the adapter and the OAuth endpoints at a
+/// scripted fixture server.
+fn subscription_adapter(
+    route: SubscriptionRoute,
+    subscription_base: Option<&str>,
+) -> ProviderAdapter {
+    let adapter = match route {
+        SubscriptionRoute::OpenAiCodex => ProviderAdapter::openai_subscription(),
+        SubscriptionRoute::AnthropicClaudeCode => ProviderAdapter::anthropic_subscription(),
+    };
+    match subscription_base {
+        Some(base) => adapter.with_base_url(base),
+        None => adapter,
+    }
+}
+
+fn subscription_endpoints(
+    route: SubscriptionRoute,
+    subscription_base: Option<&str>,
+) -> SubscriptionEndpoints {
+    match subscription_base {
+        Some(base) => route.endpoints_at(base),
+        None => route.endpoints(),
+    }
+}
+
+pub(crate) fn run_live_smoke_with_base(
+    args: &LiveSmokeArgs,
+    policy: &LiveCallPolicy,
+    adapter_factory: impl FnOnce(&str) -> Option<ProviderAdapter>,
+    env_lookup: impl FnOnce(&str) -> Option<String>,
+    transport_factory: impl FnOnce() -> Result<Arc<dyn Transport>, Box<dyn std::error::Error>>,
+    subscription_base: Option<String>,
+    clock: &dyn Clock,
 ) -> Result<Value, Box<dyn std::error::Error>> {
     let provider_kind = match args.provider.as_str() {
         "openai" => ProviderKind::OpenAi,
@@ -377,8 +464,6 @@ fn run_live_smoke_with(
         "deepseek" => ProviderKind::DeepSeek,
         _ => return Err(fixed_error("live_provider_unsupported")),
     };
-    let secret =
-        read_credential_with(&args.credential_env, credential_lookup).map_err(fixed_error)?;
     if !valid_live_model_id(&args.model) || !valid_model_version(&args.model_version) {
         return Err(fixed_error("live_model_invalid"));
     }
@@ -387,19 +472,90 @@ fn run_live_smoke_with(
     }
     let mut ledger =
         LiveSmokeLedger::load(&args.ledger).map_err(|error| fixed_error(error.label()))?;
-    let clock = SystemClock;
     let route = LiveRouteKey::new(provider_kind.as_str(), args.account_id.as_str());
-    let plan = plan_live_smoke_run(policy, &ledger, &route, &args.model, &clock)
+    let plan = plan_live_smoke_run(policy, &ledger, &route, &args.model, clock)
         .map_err(|error| fixed_error(error.label()))?;
-    let pricing = resolve_pricing(args, &plan.mode).map_err(fixed_error)?;
-    if args.plan_only {
-        return Ok(plan_json(&plan));
+    let env_lookup = env_lookup;
+    match &plan.mode {
+        RouteBillingMode::ApiKey { total, .. } => {
+            let credential_env = args
+                .credential_env
+                .as_deref()
+                .ok_or_else(|| fixed_error("live_credential_invalid"))?;
+            let secret = read_credential_with(credential_env, env_lookup).map_err(fixed_error)?;
+            let pricing = resolve_pricing(args, total).map_err(fixed_error)?;
+            if args.plan_only {
+                return Ok(plan_json(&plan));
+            }
+            let adapter = adapter_factory(&args.provider)
+                .ok_or_else(|| fixed_error("live_provider_unsupported"))?;
+            let transport = transport_factory()?;
+            let client = build_client(adapter, transport, secret, args, Some(&pricing), false);
+            run_and_record(&client, args, policy, &mut ledger, &args.ledger, clock)
+        }
+        RouteBillingMode::Subscription => {
+            let subscription_route = SubscriptionRoute::for_provider(&args.provider)
+                .ok_or_else(|| fixed_error("live_subscription_route_unavailable"))?;
+            if !args.experimental_opt_in {
+                return Err(fixed_error("live_experimental_opt_in_required"));
+            }
+            let token_store_path = args
+                .token_store
+                .as_deref()
+                .ok_or_else(|| fixed_error("subscription_auth_missing"))?;
+            let mut store = SubscriptionTokenStore::load(token_store_path)
+                .map_err(|error| fixed_error(error.label()))?;
+            let mut tokens = store
+                .tokens_for(&args.provider, &args.account_id)
+                .map_err(|error| fixed_error(error.label()))?;
+            if args.plan_only {
+                return Ok(plan_json(&plan));
+            }
+            let transport = transport_factory()?;
+            let now_unix = clock.now_unix_seconds();
+            if tokens.needs_refresh(now_unix, TOKEN_REFRESH_SKEW_SECONDS) {
+                let refresh_token = tokens
+                    .refresh_token
+                    .clone()
+                    .ok_or_else(|| fixed_error("subscription_refresh_unavailable"))?;
+                if !valid_credential_env_name(&args.client_id_env) {
+                    return Err(fixed_error("subscription_client_id_invalid"));
+                }
+                let client_id = env_lookup(&args.client_id_env)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| fixed_error("subscription_client_id_invalid"))?;
+                let endpoints =
+                    subscription_endpoints(subscription_route, subscription_base.as_deref());
+                let request = refresh_request(&endpoints, &client_id, &refresh_token)
+                    .map_err(|error| fixed_error(error.label()))?;
+                let response = transport
+                    .send(&request)
+                    .map_err(|_| fixed_error("subscription_transport_error"))?;
+                let mut refreshed = parse_token_response(
+                    subscription_route,
+                    response.status,
+                    &response.body,
+                    now_unix,
+                )
+                .map_err(|error| fixed_error(error.label()))?;
+                if refreshed.refresh_token.is_none() {
+                    refreshed.refresh_token = Some(refresh_token);
+                }
+                refreshed.account_label = tokens.account_label.clone();
+                store
+                    .set(&args.provider, &args.account_id, &refreshed, true, now_unix)
+                    .map_err(|error| fixed_error(error.label()))?;
+                store
+                    .save(token_store_path)
+                    .map_err(|error| fixed_error(error.label()))?;
+                tokens = refreshed;
+            }
+            let adapter = subscription_adapter(subscription_route, subscription_base.as_deref())
+                .with_experimental_opt_in(true);
+            let client = build_client(adapter, transport, tokens.access_token, args, None, true);
+            run_and_record(&client, args, policy, &mut ledger, &args.ledger, clock)
+        }
     }
-    let adapter =
-        adapter_factory(&args.provider).ok_or_else(|| fixed_error("live_provider_unsupported"))?;
-    let transport = transport_factory()?;
-    let client = build_client(adapter, transport, secret, args, &pricing);
-    run_and_record(&client, args, policy, &mut ledger, &args.ledger, &clock)
 }
 
 #[cfg(test)]
@@ -425,7 +581,10 @@ mod tests {
             account_id: "deepseek-api".into(),
             model: "deepseek-chat".into(),
             model_version: "live".into(),
-            credential_env: "SYNAPBENCH_TEST_KEY".into(),
+            credential_env: Some("SYNAPBENCH_TEST_KEY".into()),
+            token_store: None,
+            client_id_env: "SYNAPBENCH_SUBSCRIPTION_CLIENT_ID".into(),
+            experimental_opt_in: false,
             max_output_tokens: 16,
             input_price_per_million: Some(1.0),
             output_price_per_million: Some(2.0),
@@ -601,22 +760,11 @@ mod tests {
     }
 
     #[test]
-    fn pricing_resolution_rejects_subscription_and_bad_prices() {
+    fn pricing_resolution_rejects_bad_prices() {
         let mut args = args_for(Path::new("ledger.json"), true);
-        let subscription = RouteBillingMode::Subscription;
-        assert_eq!(
-            resolve_pricing(&args, &subscription).err(),
-            Some("live_subscription_route_unavailable")
-        );
-        let api_key = RouteBillingMode::ApiKey {
-            total: synapbench_core::live::BillingAmount {
-                currency: "USD".into(),
-                amount: 10.0,
-            },
-            per_run: synapbench_core::live::BillingAmount {
-                currency: "USD".into(),
-                amount: 2.0,
-            },
+        let api_key = synapbench_core::live::BillingAmount {
+            currency: "USD".into(),
+            amount: 10.0,
         };
         let pricing = resolve_pricing(&args, &api_key).expect("pricing");
         assert_eq!(pricing.input_price_per_million, 1.0);
@@ -652,6 +800,7 @@ mod tests {
             account_id: "account-a".into(),
             model_id: "model-a".into(),
             model_version: "version-a".into(),
+            experimental_opt_in: false,
         };
         assert!(gate.is_model_enabled(ProviderKind::DeepSeek, "account-a", "model-a", "version-a"));
         assert!(!gate.is_model_enabled(ProviderKind::OpenAi, "account-a", "model-a", "version-a"));
@@ -675,6 +824,16 @@ mod tests {
         ));
         assert!(!gate.experimental_opt_in(ProviderKind::DeepSeek, "account-a"));
         assert!(gate.project_constraints("project-a").is_none());
+        let opted_in = InvocationGate {
+            provider: ProviderKind::OpenAi,
+            account_id: "openai-sub".into(),
+            model_id: "model-a".into(),
+            model_version: "version-a".into(),
+            experimental_opt_in: true,
+        };
+        assert!(opted_in.experimental_opt_in(ProviderKind::OpenAi, "openai-sub"));
+        assert!(!opted_in.experimental_opt_in(ProviderKind::OpenAi, "other-account"));
+        assert!(!opted_in.experimental_opt_in(ProviderKind::Anthropic, "openai-sub"));
 
         let request = live_request("deepseek-chat", "live", 16);
         assert_eq!(request.project_id, "live-smoke");
@@ -765,6 +924,7 @@ mod tests {
                 "aborted_at_threshold",
                 "account_id",
                 "cost",
+                "experimental",
                 "input_tokens",
                 "model_id",
                 "ok",
@@ -774,6 +934,7 @@ mod tests {
                 "plan_only",
                 "plan_quota_used",
                 "provider",
+                "route_class",
                 "route_mode",
                 "run_date",
                 "total_spent",
@@ -883,5 +1044,357 @@ mod tests {
         let value = plan_json(&plan);
         assert_eq!(value["run_date"], "2026-01-01");
         assert_eq!(value["route_mode"], "api_key");
+        assert_eq!(value["route_class"], "official");
+        assert_eq!(value["experimental"], false);
+    }
+
+    fn subscription_policy() -> LiveCallPolicy {
+        LiveCallPolicy::from_values(
+            true,
+            parse_live_routes(
+                r#"[{"provider":"openai","account_id":"openai-sub","mode":"subscription"},{"provider":"anthropic","account_id":"anthropic-sub","mode":"subscription"}]"#,
+            )
+            .expect("routes"),
+        )
+    }
+
+    fn subscription_args(
+        ledger: &Path,
+        token_store: Option<&Path>,
+        plan_only: bool,
+    ) -> LiveSmokeArgs {
+        LiveSmokeArgs {
+            ledger: ledger.to_path_buf(),
+            provider: "openai".into(),
+            account_id: "openai-sub".into(),
+            model: "gpt-5-codex".into(),
+            model_version: "live".into(),
+            credential_env: None,
+            token_store: token_store.map(Path::to_path_buf),
+            client_id_env: "SYNAP_CLIENT_ID".into(),
+            experimental_opt_in: true,
+            max_output_tokens: 16,
+            input_price_per_million: None,
+            output_price_per_million: None,
+            price_currency: None,
+            plan_only,
+        }
+    }
+
+    fn seed_subscription_store(path: &Path, expires_at: Option<i64>, refresh_token: Option<&str>) {
+        let mut store = SubscriptionTokenStore::default();
+        store
+            .set(
+                "openai",
+                "openai-sub",
+                &synapbench_providers::subscription::SubscriptionTokens {
+                    access_token: "old-access-token".into(),
+                    refresh_token: refresh_token.map(str::to_string),
+                    expires_at,
+                    account_label: None,
+                },
+                true,
+                NOW - 100,
+            )
+            .expect("set");
+        store.save(path).expect("save store");
+    }
+
+    fn openai_subscription_sse() -> Vec<u8> {
+        synapbench_providers::fixture_server::sse_named_body(&[
+            (
+                "response.created",
+                r#"{"type":"response.created","response":{"id":"resp_sub","status":"in_progress"}}"#,
+            ),
+            (
+                "response.output_text.delta",
+                r#"{"type":"response.output_text.delta","output_index":0,"delta":"ok"}"#,
+            ),
+            (
+                "response.completed",
+                r#"{"type":"response.completed","response":{"id":"resp_sub","status":"completed","usage":{"input_tokens":12,"output_tokens":1,"total_tokens":13}}}"#,
+            ),
+        ])
+    }
+
+    #[test]
+    fn subscription_plan_requires_opt_in_store_and_token_and_writes_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ledger = dir.path().join("ledger.json");
+        let store_path = dir.path().join("subscription-tokens.json");
+        let policy = subscription_policy();
+
+        let mut args = subscription_args(&ledger, Some(&store_path), true);
+        args.experimental_opt_in = false;
+        let error = run_live_smoke_with_base(
+            &args,
+            &policy,
+            |_| None,
+            |_| None,
+            || Err(fixed_error("transport must not be built")),
+            None,
+            &FixedClock::new(NOW),
+        )
+        .expect_err("opt-in required");
+        assert_eq!(error.to_string(), "live_experimental_opt_in_required");
+
+        let mut args = subscription_args(&ledger, None, true);
+        let error = run_live_smoke_with_base(
+            &args,
+            &policy,
+            |_| None,
+            |_| None,
+            || Err(fixed_error("transport must not be built")),
+            None,
+            &FixedClock::new(NOW),
+        )
+        .expect_err("store path required");
+        assert_eq!(error.to_string(), "subscription_auth_missing");
+
+        args.token_store = Some(store_path.clone());
+        let error = run_live_smoke_with_base(
+            &args,
+            &policy,
+            |_| None,
+            |_| None,
+            || Err(fixed_error("transport must not be built")),
+            None,
+            &FixedClock::new(NOW),
+        )
+        .expect_err("missing token entry");
+        assert_eq!(error.to_string(), "subscription_auth_missing");
+
+        let mut store = SubscriptionTokenStore::default();
+        store
+            .set(
+                "openai",
+                "openai-sub",
+                &synapbench_providers::subscription::SubscriptionTokens {
+                    access_token: CANARY.into(),
+                    refresh_token: None,
+                    expires_at: None,
+                    account_label: None,
+                },
+                true,
+                NOW,
+            )
+            .expect("set");
+        store.save(&store_path).expect("save");
+        let transport_called = Cell::new(false);
+        let value = run_live_smoke_with_base(
+            &args,
+            &policy,
+            |_| None,
+            |_| None,
+            || {
+                transport_called.set(true);
+                Err(fixed_error("transport must not be built for --plan-only"))
+            },
+            None,
+            &FixedClock::new(NOW),
+        )
+        .expect("plan");
+        assert!(!transport_called.get());
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["plan_only"], true);
+        assert_eq!(value["route_mode"], "subscription");
+        assert_eq!(value["route_class"], "experimental");
+        assert_eq!(value["experimental"], true);
+        assert_eq!(value["total"], Value::Null);
+        assert_eq!(value["per_run"], Value::Null);
+        assert_eq!(value["abort_thresholds"], Value::Null);
+        assert!(!ledger.exists());
+        assert!(!value.to_string().contains(CANARY));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&store_path, std::fs::Permissions::from_mode(0o644))
+                .expect("chmod");
+            let error = run_live_smoke_with_base(
+                &args,
+                &policy,
+                |_| None,
+                |_| None,
+                || Err(fixed_error("transport must not be built")),
+                None,
+                &FixedClock::new(NOW),
+            )
+            .expect_err("insecure store refused");
+            assert_eq!(error.to_string(), "subscription_token_store_insecure");
+        }
+    }
+
+    #[test]
+    fn subscription_run_refreshes_expiring_token_and_records_plan_quota_use() {
+        use synapbench_providers::fixture_server::{FixtureResponse, FixtureServer};
+        use synapbench_providers::transport::FixtureHttpTransport;
+
+        let server = FixtureServer::start(vec![
+            FixtureResponse::json(
+                200,
+                &json!({
+                    "access_token": format!("{CANARY}-new-access"),
+                    "refresh_token": "new-refresh-token",
+                    "expires_in": 3600,
+                    "token_type": "Bearer"
+                }),
+            ),
+            FixtureResponse::sse(openai_subscription_sse()),
+        ]);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ledger_path = dir.path().join("ledger.json");
+        let store_path = dir.path().join("subscription-tokens.json");
+        seed_subscription_store(&store_path, Some(NOW - 10), Some("old-refresh-token"));
+        let policy = subscription_policy();
+        let args = subscription_args(&ledger_path, Some(&store_path), false);
+        let base = format!("http://127.0.0.1:{}", server.port());
+        let value = run_live_smoke_with_base(
+            &args,
+            &policy,
+            |_| None,
+            |name| (name == "SYNAP_CLIENT_ID").then(|| "client-1".to_string()),
+            || Ok(Arc::new(FixtureHttpTransport::new(2_000)) as Arc<dyn Transport>),
+            Some(base),
+            &FixedClock::new(NOW),
+        )
+        .expect("subscription run");
+
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["plan_only"], false);
+        assert_eq!(value["provider"], "openai");
+        assert_eq!(value["route_mode"], "subscription");
+        assert_eq!(value["route_class"], "experimental");
+        assert_eq!(value["experimental"], true);
+        assert_eq!(value["outcome"], "completed");
+        assert_eq!(value["plan_quota_used"], true);
+        assert_eq!(value["cost"], Value::Null);
+        assert_eq!(value["paid_fallback_authorized"], false);
+        assert_eq!(value["run_date"], "2026-01-01");
+        assert_eq!(value["input_tokens"], 12);
+        assert_eq!(value["output_tokens"], 1);
+        assert!(!value.to_string().contains(CANARY));
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].path, "/oauth/token");
+        let refresh_form = String::from_utf8_lossy(&requests[0].body).to_string();
+        assert!(refresh_form.contains("grant_type=refresh_token"));
+        assert!(refresh_form.contains("refresh_token=old-refresh-token"));
+        assert!(refresh_form.contains("client_id=client-1"));
+        assert_eq!(requests[1].path, "/responses");
+        assert_eq!(
+            requests[1].header("authorization"),
+            Some(format!("Bearer {CANARY}-new-access").as_str())
+        );
+        assert_eq!(requests[1].header("originator"), Some("synapbench"));
+        assert!(String::from_utf8_lossy(&requests[1].body).contains(LIVE_SMOKE_PROMPT));
+
+        let ledger_text = std::fs::read_to_string(&ledger_path).expect("ledger file");
+        assert!(!ledger_text.contains(CANARY));
+        let ledger: Value = serde_json::from_str(&ledger_text).expect("ledger json");
+        assert_eq!(
+            ledger["routes"]["openai/openai-sub"]["subscription_run_dates"],
+            json!(["2026-01-01"])
+        );
+        assert_eq!(
+            ledger["routes"]["openai/openai-sub"]["currency"],
+            Value::Null
+        );
+        assert_eq!(ledger["routes"]["openai/openai-sub"]["total_spent"], 0.0);
+        assert_eq!(ledger["records"][0]["route_mode"], "subscription");
+        assert_eq!(ledger["records"][0]["plan_quota_used"], true);
+        assert_eq!(ledger["records"][0]["cost"], Value::Null);
+
+        let reloaded = SubscriptionTokenStore::load(&store_path).expect("reload store");
+        let tokens = reloaded.tokens_for("openai", "openai-sub").expect("tokens");
+        assert_eq!(tokens.access_token, format!("{CANARY}-new-access"));
+        assert_eq!(tokens.refresh_token.as_deref(), Some("new-refresh-token"));
+        assert_eq!(tokens.expires_at, Some(NOW + 3600));
+        let entry = reloaded.routes.get("openai/openai-sub").expect("entry");
+        assert!(entry.experimental_opt_in);
+        assert_eq!(entry.recorded_at, NOW);
+
+        // The second run on the same UTC day is refused by the daily cap and
+        // performs no further request or write.
+        let server_requests = server.request_count();
+        let error = run_live_smoke_with_base(
+            &args,
+            &policy,
+            |_| None,
+            |name| (name == "SYNAP_CLIENT_ID").then(|| "client-1".to_string()),
+            || Ok(Arc::new(FixtureHttpTransport::new(2_000)) as Arc<dyn Transport>),
+            Some(format!("http://127.0.0.1:{}", server.port())),
+            &FixedClock::new(NOW),
+        )
+        .expect_err("daily cap");
+        assert_eq!(error.to_string(), "live_subscription_daily_cap");
+        assert_eq!(server.request_count(), server_requests);
+    }
+
+    #[test]
+    fn subscription_refresh_rejection_is_revoked_and_writes_nothing() {
+        use synapbench_providers::fixture_server::{FixtureResponse, FixtureServer};
+        use synapbench_providers::transport::FixtureHttpTransport;
+
+        let server = FixtureServer::start(vec![FixtureResponse::json(
+            400,
+            &json!({"error": "invalid_grant"}),
+        )]);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ledger_path = dir.path().join("ledger.json");
+        let store_path = dir.path().join("subscription-tokens.json");
+        seed_subscription_store(&store_path, Some(NOW - 10), Some("old-refresh-token"));
+        let before = std::fs::read(&store_path).expect("store before");
+        let policy = subscription_policy();
+        let args = subscription_args(&ledger_path, Some(&store_path), false);
+        let error = run_live_smoke_with_base(
+            &args,
+            &policy,
+            |_| None,
+            |name| (name == "SYNAP_CLIENT_ID").then(|| "client-1".to_string()),
+            || Ok(Arc::new(FixtureHttpTransport::new(2_000)) as Arc<dyn Transport>),
+            Some(format!("http://127.0.0.1:{}", server.port())),
+            &FixedClock::new(NOW),
+        )
+        .expect_err("refresh rejected");
+        assert_eq!(error.to_string(), "subscription_auth_revoked");
+        assert!(!ledger_path.exists());
+        assert_eq!(std::fs::read(&store_path).expect("store after"), before);
+    }
+
+    #[test]
+    fn subscription_refresh_without_rotation_keeps_refresh_token() {
+        use synapbench_providers::fixture_server::{FixtureResponse, FixtureServer};
+        use synapbench_providers::transport::FixtureHttpTransport;
+
+        let server = FixtureServer::start(vec![
+            FixtureResponse::json(
+                200,
+                &json!({"access_token": "fresh-access-token", "expires_in": 3600}),
+            ),
+            FixtureResponse::sse(openai_subscription_sse()),
+        ]);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ledger_path = dir.path().join("ledger.json");
+        let store_path = dir.path().join("subscription-tokens.json");
+        seed_subscription_store(&store_path, Some(NOW - 10), Some("old-refresh-token"));
+        let policy = subscription_policy();
+        let args = subscription_args(&ledger_path, Some(&store_path), false);
+        let value = run_live_smoke_with_base(
+            &args,
+            &policy,
+            |_| None,
+            |name| (name == "SYNAP_CLIENT_ID").then(|| "client-1".to_string()),
+            || Ok(Arc::new(FixtureHttpTransport::new(2_000)) as Arc<dyn Transport>),
+            Some(format!("http://127.0.0.1:{}", server.port())),
+            &FixedClock::new(NOW),
+        )
+        .expect("refreshed run");
+        assert_eq!(value["ok"], true);
+        let reloaded = SubscriptionTokenStore::load(&store_path).expect("reload store");
+        let tokens = reloaded.tokens_for("openai", "openai-sub").expect("tokens");
+        assert_eq!(tokens.access_token, "fresh-access-token");
+        assert_eq!(tokens.refresh_token.as_deref(), Some("old-refresh-token"));
     }
 }

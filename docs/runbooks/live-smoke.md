@@ -1,15 +1,29 @@
 # Live smoke runbook (WP03 / Round 20)
 
-This runbook is for the owner-operated Round 20 live smoke runs. Nothing in default CI or in an agent session executes a live provider call. The transport and command are fixture-tested; every real run is a separate, explicit, owner-executed live-evidence step with the recorded ceilings in [Round 20](../round-20-decisions.md).
+This runbook is for the owner-operated Round 20 live smoke runs. Nothing in default CI or in an agent session executes a live provider call. The transport, command and experimental subscription routes are fixture-tested; every real run is a separate, explicit, owner-executed live-evidence step with the recorded ceilings in [Round 20](../round-20-decisions.md).
 
 ## Scope and ceilings
 
-- Authorized routes ([Round 20](../round-20-decisions.md) Q264): the OpenAI subscription, the Anthropic subscription and a DeepSeek API key. This command supports the official API-key adapters only (`openai`, `anthropic`, `gemini`, `mistral`, `kimi`, `deepseek`). Subscription/OAuth routes are refused with `live_subscription_route_unavailable` until the ADR 0009 experimental harness-emulation OAuth route exists in the adapters.
+- Authorized routes ([Round 20](../round-20-decisions.md) Q264): the OpenAI subscription, the Anthropic subscription and a DeepSeek API key. The command supports the official API-key adapters (`openai`, `anthropic`, `gemini`, `mistral`, `kimi`, `deepseek`) for API-key routes and the two experimental subscription routes (`openai`, `anthropic`) introduced under [ADR 0009](../adr/0009-experimental-harness-oauth.md) and [ADR 0082](../adr/0082-wp03-subscription-oauth-routes.md) (live-smoke contract version 3).
 - API-key routes (Q262–Q263, Q269): **10 billing-currency units total, 2 per run, abort at 80 %** (so 8 total and 1.6 per run). The currency is the route's billing currency; no euro ceiling was ever set and there is no currency conversion.
-- Subscription/OAuth routes: plan quota only, at most one run per UTC day, no separate spend cap and no paid fallback.
+- Subscription/OAuth routes: plan quota only, at most one run per UTC day, no separate spend cap and no paid fallback. They are experimental harness-emulation routes: visible experimental label, explicit per-provider/per-account opt-in on every invocation (`--experimental-opt-in`), recorded restricted/experimental permission status, and no fallback to an API-key or paid route if the provider blocks the route (`subscription_route_unavailable`).
 - One smoke request per run: the fixed prompt `Reply with the single word: ok`, text output, `stream = true`, at most 16 output tokens by default (bounded 1–64).
 
-## Before the first run
+## Local data outside the repository
+
+Keep all live-test data outside the tracked tree, for example under the Hermes profile directory:
+
+```sh
+mkdir -p /home/andre/.hermes/profiles/synapbench/live-smoke
+LEDGER=/home/andre/.hermes/profiles/synapbench/live-smoke/live-smoke-ledger.json
+TOKEN_STORE=/home/andre/.hermes/profiles/synapbench/live-smoke/subscription-tokens.json
+```
+
+- Never commit the ledger or the token store and never edit them by hand; the commands validate both fail-closed and write atomically.
+- The token store is created with mode `0600`; a file readable by group/others is refused with `subscription_token_store_insecure` (fix with `chmod 600 "$TOKEN_STORE"`).
+- The token store holds only the OAuth token entries (`access_token`, `refresh_token`, expiry, opt-in, timestamp); the ledger holds only route spend/dates and run records. Neither contains the prompt or response text.
+
+## Before the first API-key run
 
 1. Build the CLI locally: `cargo build --locked -p synapbench-cli`.
 2. Choose the ledger path **outside the tracked tree**, for example `target/live-smoke/live-smoke-ledger.json` (`/target/` is git-ignored). Never commit the ledger or edit it by hand; the command validates it fail-closed and writes it atomically.
@@ -29,7 +43,8 @@ This runbook is for the owner-operated Round 20 live smoke runs. Nothing in defa
    export SYNAPBENCH_LIVE_ROUTES='[{"provider":"deepseek","account_id":"deepseek-api","mode":"api_key","total":{"amount":10,"currency":"USD"},"per_run":{"amount":2,"currency":"USD"}}]'
    ```
 
-   The subscription rule shape (documented for later routes; the command refuses it today) is `{"provider":"openai","account_id":"openai-sub","mode":"subscription"}`. Any invalid or duplicate rule fails the whole configuration closed and authorizes nothing.
+   The subscription rule shapes (implemented, experimental) are `{"provider":"openai","account_id":"openai-sub","mode":"subscription"}` and `{"provider":"anthropic","account_id":"anthropic-sub","mode":"subscription"}`. Any invalid or duplicate rule fails the whole configuration closed and authorizes nothing.
+
 5. Load the credential into an environment variable without echoing it and without shell history. Type the value only at the silent prompt; never paste it into chat, a commit, a log or a shell argument:
 
    ```sh
@@ -63,21 +78,68 @@ Remove `--plan-only` from the same command and run it once. It prints one JSON l
 - token counts, `cost: {amount, currency}` from measured tokens × the supplied price snapshot, `aborted_at_threshold` (true when the cost reached the per-run or total 80 % threshold), `total_spent` for the route and `paid_fallback_authorized: false`;
 - exit status 0 when a run record was written (completed or failed); a provider failure is recorded as `outcome: "failed"` (no spend for an API-key run without measured cost; the `cost_unknown` latch then denies further runs until the ledger is reviewed).
 
+## Experimental subscription routes (OpenAI Codex / Anthropic Claude Code)
+
+The subscription routes use a local token store outside the tracked tree (`$TOKEN_STORE`, mode 0600) instead of a credential environment variable, and require an explicit per-invocation opt-in. The OAuth client id is never committed: put the public client id of the Codex OAuth harness route into an environment variable at run time.
+
+```sh
+read -rsp "Codex OAuth client id: " SYNAPBENCH_SUBSCRIPTION_CLIENT_ID; echo
+export SYNAPBENCH_SUBSCRIPTION_CLIENT_ID
+export SYNAPBENCH_ALLOW_LIVE_CALLS=1
+export SYNAPBENCH_LIVE_ROUTES='[{"provider":"openai","account_id":"openai-sub","mode":"subscription"},{"provider":"anthropic","account_id":"anthropic-sub","mode":"subscription"}]'
+```
+
+1. OpenAI Codex device-code login (prints the verification URL `https://auth.openai.com/codex/device` and a user code on stderr; complete the sign-in in the browser):
+
+   ```sh
+   cargo run --locked -p synapbench-cli -- subscription-auth \
+     --provider openai --account-id openai-sub \
+     --token-store "$TOKEN_STORE" \
+     --client-id-env SYNAPBENCH_SUBSCRIPTION_CLIENT_ID
+   ```
+
+2. Anthropic Claude Code setup-token import (obtain a setup token with the Claude Code CLI in your own shell; enter it only at the silent prompt):
+
+   ```sh
+   read -rsp "Claude Code setup token: " CLAUDE_CODE_OAUTH_TOKEN; echo
+   export CLAUDE_CODE_OAUTH_TOKEN
+   cargo run --locked -p synapbench-cli -- subscription-auth \
+     --provider anthropic --account-id anthropic-sub \
+     --token-store "$TOKEN_STORE" \
+     --token-env CLAUDE_CODE_OAUTH_TOKEN
+   ```
+
+   Console API keys (`sk-ant-api*` etc.) are refused with `subscription_token_invalid` on this route; use the API-key route for those.
+
+3. Dry check (no call, no refresh, no ledger or store write):
+
+   ```sh
+   cargo run --locked -p synapbench-cli -- live-smoke \
+     --ledger "$LEDGER" --provider openai --account-id openai-sub \
+     --model gpt-5-codex \
+     --token-store "$TOKEN_STORE" --experimental-opt-in \
+     --plan-only
+   ```
+
+   The plan prints `route_mode: "subscription"`, `route_class: "experimental"`, `experimental: true` and `null` monetary ceilings. The same command with `--provider anthropic --account-id anthropic-sub --model <claude-model>` checks the Anthropic route.
+
+4. The single live run: the same command without `--plan-only`. When the stored token is at or inside the 120-second expiry window the command refreshes once before the smoke call (client id from `--client-id-env`, default `SYNAPBENCH_SUBSCRIPTION_CLIENT_ID`) and persists the rotated tokens in the token store before recording the run. Outcome fields: `route_mode: "subscription"`, `route_class: "experimental"`, `experimental: true`, `plan_quota_used: true`, `cost: null`, `paid_fallback_authorized: false`, `aborted_at_threshold: false`. A second run on the same UTC day is refused with `live_subscription_daily_cap`; a revoked/rejected refresh returns `subscription_auth_revoked` and writes nothing (re-authenticate with `subscription-auth` before retrying).
+
 ## Stop and abort rules
 
 - Stop immediately at the 80 % thresholds (8 total, 1.6 per run) or when the command reports `live_total_abort_threshold`, `live_ceiling_reached`, `live_cost_unknown` or `over_limit`. Do not raise or edit ceilings, do not delete the ledger to continue, and do not pursue paid fallback.
 - One run per UTC day per subscription route; never run in default CI, tests or an automated agent turn.
-- If a credential was exposed (terminal scrollback, log, chat), rotate it at the provider first.
+- If a credential or token was exposed (terminal scrollback, log, chat), rotate it at the provider first and re-run `subscription-auth`.
 
 ## After the run
 
-1. Keep the ledger under `target/live-smoke/` (never commit it).
-2. Record in the WP03 brief result: the date/time (UTC), provider, account id, model, route mode, the JSON output, the price snapshot with its source/date, and the ledger `total_spent` after the run. Label it as **live evidence**, separate from the fixture-only transport evidence.
-3. `unset SYNAPBENCH_LIVE_SMOKE_KEY` and close the shell when finished.
+1. Keep the ledger and token store under the local data directory outside the repository (never commit them).
+2. Record in the WP03 brief result: the date/time (UTC), provider, account id, model, route mode, the JSON output, the price snapshot with its source/date (API-key routes), the plan-quota use (subscription routes) and the ledger `total_spent` after the run. Label it as **live evidence**, separate from the fixture-only transport evidence.
+3. `unset SYNAPBENCH_LIVE_SMOKE_KEY SYNAPBENCH_SUBSCRIPTION_CLIENT_ID CLAUDE_CODE_OAUTH_TOKEN` and close the shell when finished.
 4. The MVP second-device demonstration, the fresh independent agent review, the owner manual accessibility checks and Gate B/C/D closures stay separate evidence-gated steps; a live smoke run alone closes no package or gate.
 
 ## Current limitations (carried forward)
 
-- Subscription/OAuth routes (OpenAI/Anthropic subscription, Q265/ADR 0009 experimental harness-emulation OAuth) are refused with `live_subscription_route_unavailable` until implemented in the adapters.
+- The subscription routes (OpenAI Codex device-code login, Anthropic Claude Code setup-token import) are experimental harness-emulation routes (ADR 0009, Round 20 Q265); their live provider acceptance, token refresh/revocation at the provider and provider-block behavior are unverified until the owner-executed runs. No browser-PKCE login flow is implemented; Anthropic uses the external `claude setup-token`/credentials token imported from a named environment variable. A provider block returns `subscription_route_unavailable`; there is no paid fallback.
 - Non-streaming response parsing and mid-stream abort inside one streaming response stay carried forward.
 - No custom base URL or proxy; the command uses the adapter's official HTTPS endpoint only.

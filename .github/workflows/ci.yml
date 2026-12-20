@@ -127,6 +127,8 @@ jobs:
           cargo run --locked -p synapbench-cli -- audit-verify --db target/ci-wp03/audit.db
       - name: Reproduce WP03 live-smoke policy fixture
         run: cargo run --locked -p synapbench-cli -- live-smoke-fixture --dir target/ci-wp03-live
+      - name: Reproduce WP03 subscription OAuth fixture
+        run: cargo run --locked -p synapbench-cli -- subscription-fixture --dir target/ci-wp03-subscription
       - name: Reproduce WP04 runtime fixtures
         run: |
           cargo build --locked -p synapbench-cli --bins
