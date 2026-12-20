@@ -440,7 +440,25 @@ fn scan_json_string_decoded(bytes: &[u8], index: &mut usize) -> Option<Vec<u8>> 
                     b't' => decoded.push(b'\t'),
                     b'u' => {
                         let code = decode_hex4(bytes, index)?;
-                        let ch = char::from_u32(u32::from(code))?;
+                        let scalar = if (0xD800..=0xDBFF).contains(&code) {
+                            // High surrogate: a low surrogate escape must follow.
+                            if bytes.get(*index) != Some(&b'\\')
+                                || bytes.get(*index + 1) != Some(&b'u')
+                            {
+                                return None;
+                            }
+                            *index += 2;
+                            let low = decode_hex4(bytes, index)?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return None;
+                            }
+                            0x10000 + ((u32::from(code) - 0xD800) << 10) + (u32::from(low) - 0xDC00)
+                        } else if (0xDC00..=0xDFFF).contains(&code) {
+                            return None;
+                        } else {
+                            u32::from(code)
+                        };
+                        let ch = char::from_u32(scalar)?;
                         let mut buffer = [0u8; 4];
                         decoded.extend_from_slice(ch.encode_utf8(&mut buffer).as_bytes());
                     }
@@ -931,6 +949,13 @@ mod tests {
         assert!(strict_json_without_duplicate_keys(valid));
         assert!(!strict_json_without_duplicate_keys(r#"{"p":1,"\u0070":2}"#));
         assert!(!strict_json_without_duplicate_keys(r#"{"a":"\q"}"#));
+        // Escaped surrogate pairs are valid JSON strings; lone surrogates fail.
+        assert!(strict_json_without_duplicate_keys(
+            r#"{"a":"\uD83D\uDE00"}"#
+        ));
+        assert!(!strict_json_without_duplicate_keys(r#"{"a":"\uD83D"}"#));
+        assert!(!strict_json_without_duplicate_keys(r#"{"a":"\uDE00"}"#));
+        assert!(!strict_json_without_duplicate_keys(r#"{"a":"\uD83Dx"}"#));
     }
 
     #[test]

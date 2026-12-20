@@ -28,7 +28,7 @@ use synapbench_providers::decision::{
 use synapbench_providers::fixture_server::{
     FixtureResponse, FixtureServer, ndjson_body, sse_data_body, sse_named_body,
 };
-use synapbench_providers::transport::{FixtureHttpTransport, Transport};
+use synapbench_providers::transport::{FixtureHttpTransport, HttpResponse, Transport};
 use synapbench_security::approvals::ApprovalStore;
 use synapbench_security::audit::AuditLog;
 use synapbench_security::broker::{Broker, Grant, TargetRule};
@@ -1786,7 +1786,7 @@ fn normalized_event_metadata_fields_are_stable() {
         metadata: BTreeMap::from([("trace".into(), "value".into())]),
     };
     assert!(request.metadata.contains_key("trace"));
-    assert_eq!(synapbench_providers::PROVIDER_CONTRACT_VERSION, 1);
+    assert_eq!(synapbench_providers::PROVIDER_CONTRACT_VERSION, 2);
 }
 
 fn b64url_no_pad(bytes: &[u8]) -> String {
@@ -2467,4 +2467,792 @@ fn gemini_antigravity_cloudcode_envelope_wrapped_stream_and_opt_in_gate() {
         captured[0].header("authorization"),
         Some(format!("Bearer {CANARY_KEY}").as_str())
     );
+}
+
+fn non_streaming_request(
+    kind: ProviderKind,
+    adapter: &ProviderAdapter,
+) -> (ProviderRequest, String) {
+    let (model_id, model_version) = fixture_model_id(kind);
+    let mut request = fixture_request(kind, model_id, model_version);
+    request.stream = false;
+    let _ = adapter;
+    (request, model_id.to_string())
+}
+
+fn json_response(status: u16, body: &str) -> HttpResponse {
+    HttpResponse {
+        status,
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        body: body.as_bytes().to_vec(),
+        truncated: false,
+    }
+}
+
+fn header_of(request: &synapbench_providers::transport::HttpRequest, name: &str) -> Option<String> {
+    request
+        .headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.clone())
+}
+
+#[test]
+fn non_streaming_requests_build_stream_false_bodies_and_generate_endpoints() {
+    // OpenAI Responses keeps its endpoint and sends stream=false.
+    let openai = ProviderAdapter::openai();
+    let (request, model_id) = non_streaming_request(ProviderKind::OpenAi, &openai);
+    let http = openai
+        .build_http_request(&request, Some(CANARY_KEY))
+        .expect("openai http");
+    assert_eq!(http.path, "/v1/responses");
+    let body: Value = serde_json::from_slice(&http.body).expect("body");
+    assert_eq!(body["stream"], json!(false));
+    assert_eq!(body["model"], json!(model_id));
+    assert_eq!(
+        openai.endpoint_for(&model_id, false).unwrap().path,
+        "/v1/responses"
+    );
+
+    // OpenAI Chat drops stream_options and carries stream=false.
+    let deepseek = ProviderAdapter::deepseek();
+    let (request, model_id) = non_streaming_request(ProviderKind::DeepSeek, &deepseek);
+    let http = deepseek
+        .build_http_request(&request, Some(CANARY_KEY))
+        .expect("deepseek http");
+    assert_eq!(http.path, "/chat/completions");
+    let body: Value = serde_json::from_slice(&http.body).expect("body");
+    assert_eq!(body["stream"], json!(false));
+    assert!(body.get("stream_options").is_none());
+    assert_eq!(
+        deepseek.endpoint_for(&model_id, false).unwrap().path,
+        "/chat/completions"
+    );
+    let mut streaming = request.clone();
+    streaming.stream = true;
+    let streaming_body: Value = serde_json::from_slice(
+        &deepseek
+            .build_http_request(&streaming, Some(CANARY_KEY))
+            .expect("streaming http")
+            .body,
+    )
+    .expect("body");
+    assert_eq!(streaming_body["stream"], json!(true));
+    assert_eq!(
+        streaming_body["stream_options"]["include_usage"],
+        json!(true)
+    );
+
+    // Anthropic Messages sends stream=false on the same endpoint.
+    let anthropic = ProviderAdapter::anthropic();
+    let (request, _) = non_streaming_request(ProviderKind::Anthropic, &anthropic);
+    let http = anthropic
+        .build_http_request(&request, Some(CANARY_KEY))
+        .expect("anthropic http");
+    assert_eq!(http.path, "/v1/messages");
+    let body: Value = serde_json::from_slice(&http.body).expect("body");
+    assert_eq!(body["stream"], json!(false));
+
+    // Official Gemini switches from streamGenerateContent?alt=sse to generateContent.
+    let gemini = ProviderAdapter::gemini();
+    let (request, model_id) = non_streaming_request(ProviderKind::Gemini, &gemini);
+    let http = gemini
+        .build_http_request(&request, Some(CANARY_KEY))
+        .expect("gemini http");
+    assert_eq!(
+        http.path,
+        format!("/v1beta/models/{model_id}:generateContent")
+    );
+    assert_eq!(
+        gemini.endpoint_for(&model_id, true).unwrap().path,
+        format!("/v1beta/models/{model_id}:streamGenerateContent?alt=sse")
+    );
+    let body: Value = serde_json::from_slice(&http.body).expect("body");
+    assert!(body.get("stream").is_none());
+
+    // Cloud Code switches to /v1internal:generateContent with a JSON Accept header.
+    let cloudcode = ProviderAdapter::gemini_antigravity_subscription("fixture-cloud-project");
+    let (request, model_id) = non_streaming_request(ProviderKind::Gemini, &cloudcode);
+    let http = cloudcode
+        .build_http_request(&request, Some(CANARY_KEY))
+        .expect("cloudcode http");
+    assert_eq!(http.path, "/v1internal:generateContent");
+    assert_eq!(
+        header_of(&http, "Accept").as_deref(),
+        Some("application/json")
+    );
+    assert_eq!(
+        cloudcode.endpoint_for(&model_id, true).unwrap().path,
+        "/v1internal:streamGenerateContent?alt=sse"
+    );
+    let mut streaming = request.clone();
+    streaming.stream = true;
+    let streaming = cloudcode
+        .build_http_request(&streaming, Some(CANARY_KEY))
+        .expect("cloudcode streaming http");
+    assert_eq!(
+        header_of(&streaming, "Accept").as_deref(),
+        Some("text/event-stream")
+    );
+
+    // Local Ollama sends stream=false.
+    let ollama = ProviderAdapter::ollama_local();
+    let (request, _) = non_streaming_request(ProviderKind::OllamaLocal, &ollama);
+    let http = ollama
+        .build_http_request(&request, None)
+        .expect("ollama http");
+    assert_eq!(http.path, "/api/chat");
+    let body: Value = serde_json::from_slice(&http.body).expect("body");
+    assert_eq!(body["stream"], json!(false));
+}
+
+#[test]
+fn non_streaming_responses_normalize_like_streams() {
+    // OpenAI Chat: text, reasoning marker, tool call and reported usage.
+    let chat = ProviderAdapter::deepseek();
+    let (request, _) = non_streaming_request(ProviderKind::DeepSeek, &chat);
+    let response = json_response(
+        200,
+        r#"{"id":"chatcmpl-1","choices":[{"message":{"role":"assistant","content":"hello","reasoning_content":"think","tool_calls":[{"id":"call_1","type":"function","function":{"name":"report","arguments":"{\"path\":\"a.txt\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":4,"total_tokens":14}}"#,
+    );
+    let events = chat.parse_response_for_request(&request, &response);
+    assert_eq!(text_of(&events), "hello");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        NormalizedEvent::ReasoningDelta { text } if text == "think"
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        NormalizedEvent::ToolCall { id, name, arguments_json }
+            if id == "call_1" && name == "report" && arguments_json == &json!({"path":"a.txt"})
+    )));
+    assert!(matches!(
+        done_of(&events),
+        Some(NormalizedEvent::Done { stop_reason, provider_request_id })
+            if stop_reason == "tool_use" && provider_request_id.as_deref() == Some("chatcmpl-1")
+    ));
+    assert!(matches!(
+        usage_of(&events),
+        Some(NormalizedEvent::Usage {
+            input_tokens: Some(10),
+            output_tokens: Some(4),
+            total_tokens: Some(14),
+            source: UsageSource::Reported,
+            ..
+        })
+    ));
+    assert_eq!(events.iter().filter(|event| event.is_terminal()).count(), 1);
+
+    // OpenAI Responses: message text, function call, reasoning summary.
+    let openai = ProviderAdapter::openai();
+    let (request, _) = non_streaming_request(ProviderKind::OpenAi, &openai);
+    let response = json_response(
+        200,
+        r#"{"id":"resp-1","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]},{"type":"function_call","call_id":"fc_1","name":"lookup","arguments":"{\"q\":1}"},{"type":"reasoning","summary":[{"type":"summary_text","text":"hmm"}]}],"usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8}}"#,
+    );
+    let events = openai.parse_response_for_request(&request, &response);
+    assert_eq!(text_of(&events), "answer");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        NormalizedEvent::ToolCall { id, name, arguments_json }
+            if id == "fc_1" && name == "lookup" && arguments_json == &json!({"q":1})
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        NormalizedEvent::ReasoningDelta { text } if text == "hmm"
+    )));
+    assert!(matches!(
+        done_of(&events),
+        Some(NormalizedEvent::Done { stop_reason, provider_request_id })
+            if stop_reason == "tool_use" && provider_request_id.as_deref() == Some("resp-1")
+    ));
+    assert!(matches!(
+        usage_of(&events),
+        Some(NormalizedEvent::Usage {
+            input_tokens: Some(5),
+            output_tokens: Some(3),
+            total_tokens: Some(8),
+            ..
+        })
+    ));
+
+    // Anthropic: text, thinking and tool_use blocks with calculated total.
+    let anthropic = ProviderAdapter::anthropic();
+    let (request, _) = non_streaming_request(ProviderKind::Anthropic, &anthropic);
+    let response = json_response(
+        200,
+        r#"{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"text","text":"hi"},{"type":"thinking","thinking":"deep"},{"type":"tool_use","id":"toolu_1","name":"search","input":{"q":"x"}}],"stop_reason":"tool_use","usage":{"input_tokens":7,"output_tokens":2}}"#,
+    );
+    let events = anthropic.parse_response_for_request(&request, &response);
+    assert_eq!(text_of(&events), "hi");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        NormalizedEvent::ReasoningDelta { text } if text == "deep"
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        NormalizedEvent::ToolCall { id, name, arguments_json }
+            if id == "toolu_1" && name == "search" && arguments_json == &json!({"q":"x"})
+    )));
+    assert!(matches!(
+        done_of(&events),
+        Some(NormalizedEvent::Done { stop_reason, provider_request_id })
+            if stop_reason == "tool_use" && provider_request_id.as_deref() == Some("msg_1")
+    ));
+    assert!(matches!(
+        usage_of(&events),
+        Some(NormalizedEvent::Usage {
+            input_tokens: Some(7),
+            output_tokens: Some(2),
+            total_tokens: Some(9),
+            source: UsageSource::Calculated,
+            ..
+        })
+    ));
+
+    // Gemini official: text, thought part, functionCall and reported usage.
+    let gemini = ProviderAdapter::gemini();
+    let (request, _) = non_streaming_request(ProviderKind::Gemini, &gemini);
+    let response = json_response(
+        200,
+        r#"{"responseId":"g-1","candidates":[{"content":{"parts":[{"text":"gem"},{"text":"think","thought":true},{"functionCall":{"name":"fn","args":{"k":2}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2,"totalTokenCount":6}}"#,
+    );
+    let events = gemini.parse_response_for_request(&request, &response);
+    assert_eq!(text_of(&events), "gem");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        NormalizedEvent::ReasoningDelta { text } if text == "think"
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        NormalizedEvent::ToolCall { id, name, arguments_json }
+            if id == "gemini-tool-1" && name == "fn" && arguments_json == &json!({"k":2})
+    )));
+    assert!(matches!(
+        done_of(&events),
+        Some(NormalizedEvent::Done { stop_reason, provider_request_id })
+            if stop_reason == "tool_use" && provider_request_id.as_deref() == Some("g-1")
+    ));
+    assert!(matches!(
+        usage_of(&events),
+        Some(NormalizedEvent::Usage {
+            input_tokens: Some(4),
+            output_tokens: Some(2),
+            total_tokens: Some(6),
+            ..
+        })
+    ));
+
+    // Cloud Code wrapped non-streaming body.
+    let cloudcode = ProviderAdapter::gemini_antigravity_subscription("fixture-cloud-project");
+    let (request, _) = non_streaming_request(ProviderKind::Gemini, &cloudcode);
+    let response = json_response(
+        200,
+        r#"{"response":{"responseId":"g-2","candidates":[{"content":{"parts":[{"text":"wrapped"}]},"finishReason":"MAX_TOKENS"}]}}"#,
+    );
+    let events = cloudcode.parse_response_for_request(&request, &response);
+    assert_eq!(text_of(&events), "wrapped");
+    assert!(matches!(
+        done_of(&events),
+        Some(NormalizedEvent::Done { stop_reason, provider_request_id })
+            if stop_reason == "length" && provider_request_id.as_deref() == Some("g-2")
+    ));
+
+    // Ollama full response with tool call and calculated usage total.
+    let ollama = ProviderAdapter::ollama_local();
+    let (request, _) = non_streaming_request(ProviderKind::OllamaLocal, &ollama);
+    let response = json_response(
+        200,
+        r#"{"model":"m","message":{"role":"assistant","content":"local","thinking":"t","tool_calls":[{"function":{"name":"read","arguments":{"p":"x"}}}]},"done":true,"done_reason":"stop","prompt_eval_count":6,"eval_count":2}"#,
+    );
+    let events = ollama.parse_response_for_request(&request, &response);
+    assert_eq!(text_of(&events), "local");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        NormalizedEvent::ReasoningDelta { text } if text == "t"
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        NormalizedEvent::ToolCall { id, name, arguments_json }
+            if id == "ollama-tool-1" && name == "read" && arguments_json == &json!({"p":"x"})
+    )));
+    assert!(matches!(
+        done_of(&events),
+        Some(NormalizedEvent::Done { stop_reason, .. }) if stop_reason == "tool_use"
+    ));
+    assert!(matches!(
+        usage_of(&events),
+        Some(NormalizedEvent::Usage {
+            input_tokens: Some(6),
+            output_tokens: Some(2),
+            total_tokens: Some(8),
+            source: UsageSource::Calculated,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn non_streaming_malformed_and_partial_bodies_fail_closed() {
+    let cases: Vec<(&str, ProviderAdapter, ProviderKind)> = vec![
+        (
+            "openai-chat",
+            ProviderAdapter::deepseek(),
+            ProviderKind::DeepSeek,
+        ),
+        (
+            "openai-responses",
+            ProviderAdapter::openai(),
+            ProviderKind::OpenAi,
+        ),
+        (
+            "anthropic",
+            ProviderAdapter::anthropic(),
+            ProviderKind::Anthropic,
+        ),
+        ("gemini", ProviderAdapter::gemini(), ProviderKind::Gemini),
+        (
+            "cloudcode",
+            ProviderAdapter::gemini_antigravity_subscription("fixture-cloud-project"),
+            ProviderKind::Gemini,
+        ),
+        (
+            "ollama",
+            ProviderAdapter::ollama_local(),
+            ProviderKind::OllamaLocal,
+        ),
+    ];
+    for (label, adapter, kind) in &cases {
+        let (request, _) = non_streaming_request(*kind, adapter);
+        for body in ["", "{", "[]", r#"{"id":"a","id":"b"}"#] {
+            let response = json_response(200, body);
+            let events = adapter.parse_response_for_request(&request, &response);
+            assert_eq!(
+                events.len(),
+                1,
+                "{label} body {body:?} should fail closed with one event"
+            );
+            assert!(
+                matches!(
+                    error_of(&events),
+                    Some(NormalizedEvent::Error {
+                        kind: ErrorKind::Malformed,
+                        ..
+                    })
+                ),
+                "{label} body {body:?}"
+            );
+            assert!(done_of(&events).is_none(), "{label} body {body:?}");
+        }
+    }
+
+    // Missing terminal state per family.
+    let missing: Vec<(&str, ProviderAdapter, ProviderKind, &str)> = vec![
+        (
+            "openai-chat",
+            ProviderAdapter::deepseek(),
+            ProviderKind::DeepSeek,
+            r#"{"choices":[]}"#,
+        ),
+        (
+            "openai-chat-no-finish",
+            ProviderAdapter::deepseek(),
+            ProviderKind::DeepSeek,
+            r#"{"choices":[{"message":{"content":"x"}}]}"#,
+        ),
+        (
+            "openai-responses-no-status",
+            ProviderAdapter::openai(),
+            ProviderKind::OpenAi,
+            r#"{"output":[]}"#,
+        ),
+        (
+            "openai-responses-no-output",
+            ProviderAdapter::openai(),
+            ProviderKind::OpenAi,
+            r#"{"status":"completed"}"#,
+        ),
+        (
+            "anthropic-no-stop",
+            ProviderAdapter::anthropic(),
+            ProviderKind::Anthropic,
+            r#"{"type":"message","content":[]}"#,
+        ),
+        (
+            "anthropic-no-content",
+            ProviderAdapter::anthropic(),
+            ProviderKind::Anthropic,
+            r#"{"type":"message","stop_reason":"end_turn"}"#,
+        ),
+        (
+            "gemini-no-finish",
+            ProviderAdapter::gemini(),
+            ProviderKind::Gemini,
+            r#"{"candidates":[{"content":{"parts":[{"text":"x"}]}}]}"#,
+        ),
+        (
+            "cloudcode-no-finish",
+            ProviderAdapter::gemini_antigravity_subscription("fixture-cloud-project"),
+            ProviderKind::Gemini,
+            r#"{"response":{"candidates":[{"content":{"parts":[{"text":"x"}]}}]}}"#,
+        ),
+        (
+            "cloudcode-unexpected-envelope",
+            ProviderAdapter::gemini_antigravity_subscription("fixture-cloud-project"),
+            ProviderKind::Gemini,
+            r#"{"traceId":"t-1"}"#,
+        ),
+        (
+            "ollama-not-done",
+            ProviderAdapter::ollama_local(),
+            ProviderKind::OllamaLocal,
+            r#"{"message":{"content":"x"},"done":false}"#,
+        ),
+    ];
+    for (label, adapter, kind, body) in &missing {
+        let (request, _) = non_streaming_request(*kind, adapter);
+        let events = adapter.parse_response_for_request(&request, &json_response(200, body));
+        assert!(
+            matches!(
+                error_of(&events),
+                Some(NormalizedEvent::Error {
+                    kind: ErrorKind::Malformed,
+                    ..
+                })
+            ),
+            "{label}"
+        );
+        assert!(done_of(&events).is_none(), "{label}");
+        assert_eq!(
+            events.iter().filter(|event| event.is_terminal()).count(),
+            1,
+            "{label}"
+        );
+        assert!(
+            events
+                .last()
+                .is_some_and(synapbench_providers::contract::NormalizedEvent::is_terminal),
+            "{label}"
+        );
+    }
+
+    // Invalid tool-call arguments never become a tool call or done.
+    let chat = ProviderAdapter::deepseek();
+    let (request, _) = non_streaming_request(ProviderKind::DeepSeek, &chat);
+    let response = json_response(
+        200,
+        r#"{"choices":[{"message":{"content":"","tool_calls":[{"id":"call_1","function":{"name":"report","arguments":"not json"}}]},"finish_reason":"tool_calls"}]}"#,
+    );
+    let events = chat.parse_response_for_request(&request, &response);
+    assert!(matches!(
+        error_of(&events),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::Malformed,
+            ..
+        })
+    ));
+    assert!(done_of(&events).is_none());
+
+    // HTTP status classification is shared with the streaming path.
+    let (request, _) = non_streaming_request(ProviderKind::DeepSeek, &chat);
+    let rate_limited =
+        chat.parse_response_for_request(&request, &json_response(429, r#"{"error":"slow down"}"#));
+    assert!(matches!(
+        error_of(&rate_limited),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::RateLimited,
+            ..
+        })
+    ));
+    let revoked = chat
+        .parse_response_for_request(&request, &json_response(401, r#"{"error":"unauthorized"}"#));
+    assert!(matches!(
+        error_of(&revoked),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::AuthExpired,
+            ..
+        })
+    ));
+    let cloudcode = ProviderAdapter::gemini_antigravity_subscription("fixture-cloud-project");
+    let (request, _) = non_streaming_request(ProviderKind::Gemini, &cloudcode);
+    let exhausted = cloudcode.parse_response_for_request(
+        &request,
+        &json_response(
+            429,
+            r#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}"#,
+        ),
+    );
+    assert!(matches!(
+        error_of(&exhausted),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::QuotaExhausted,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn non_streaming_capability_and_client_path_work_together() {
+    // Capability validation gates only streaming requests.
+    let mut caps = ModelCapabilities::fixture_for(ProviderKind::OpenAi);
+    caps.streaming = false;
+    let (mut request, _) = non_streaming_request(ProviderKind::OpenAi, &ProviderAdapter::openai());
+    assert!(caps.validate_request(&request).is_ok());
+    request.stream = true;
+    assert!(matches!(
+        caps.validate_request(&request),
+        Err(synapbench_providers::contract::RequestValidationError::UnsupportedFeature(feature))
+            if feature == "streaming"
+    ));
+
+    // ProviderClient passes the non-streaming mode to endpoint, body and parser.
+    let server = FixtureServer::start(vec![FixtureResponse::json(
+        200,
+        &json!({
+            "id": "resp-client-1",
+            "status": "completed",
+            "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}],
+            "usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4}
+        }),
+    )]);
+    let temp = tempfile::tempdir().unwrap();
+    let (registry, model_id, model_version) = fixture_gate(&temp, ProviderKind::OpenAi, None);
+    let capabilities = ModelCapabilities::fixture_for(ProviderKind::OpenAi);
+    let adapter = ProviderAdapter::openai().with_base_url(server.base_url());
+    let client = client_for(
+        adapter,
+        Arc::new(FixtureHttpTransport::default()),
+        Arc::new(StaticCredentialSource::new(CANARY_KEY)),
+        registry,
+        capabilities,
+    );
+    let mut request = fixture_request(ProviderKind::OpenAi, &model_id, &model_version);
+    request.stream = false;
+    let ctx = CallContext::fixture("project-a", "acct-1");
+    let events = client.call(&ctx, &request).expect("non-streaming call");
+    assert_eq!(text_of(&events), "ok");
+    assert!(matches!(
+        done_of(&events),
+        Some(NormalizedEvent::Done { stop_reason, provider_request_id })
+            if stop_reason == "stop" && provider_request_id.as_deref() == Some("resp-client-1")
+    ));
+    assert_eq!(server.request_count(), 1);
+    let captured = server.requests();
+    assert_eq!(captured[0].path, "/v1/responses");
+    let body: Value = serde_json::from_slice(&captured[0].body).expect("captured body");
+    assert_eq!(body["stream"], json!(false));
+}
+
+#[test]
+fn non_streaming_review_regressions_fail_closed_and_keep_streaming_semantics() {
+    // A failure inside a multi-part body never leaves non-terminal events after
+    // the terminal error (Gemini and Ollama share the collector helpers).
+    let gemini = ProviderAdapter::gemini();
+    let (request, _) = non_streaming_request(ProviderKind::Gemini, &gemini);
+    let response = json_response(
+        200,
+        r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"","args":{}}},{"text":"x"}]},"finishReason":"STOP"}]}"#,
+    );
+    let events = gemini.parse_response_for_request(&request, &response);
+    assert!(matches!(
+        events.last(),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::Malformed,
+            ..
+        })
+    ));
+    assert_eq!(events.iter().filter(|event| event.is_terminal()).count(), 1);
+
+    let ollama = ProviderAdapter::ollama_local();
+    let (request, _) = non_streaming_request(ProviderKind::OllamaLocal, &ollama);
+    let response = json_response(
+        200,
+        r#"{"message":{"content":"hi","tool_calls":[{"function":{"name":"","arguments":{}}},{"function":{"name":"ok","arguments":{}}}]},"done":true}"#,
+    );
+    let events = ollama.parse_response_for_request(&request, &response);
+    assert!(matches!(
+        events.last(),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::Malformed,
+            ..
+        })
+    ));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, NormalizedEvent::ToolCall { .. }))
+    );
+
+    // Oversized non-streaming text and tool arguments fail closed.
+    let chat = ProviderAdapter::deepseek();
+    let (request, _) = non_streaming_request(ProviderKind::DeepSeek, &chat);
+    let oversized_tool = json!({
+        "choices": [{
+            "finish_reason": "tool_calls",
+            "message": {
+                "content": null,
+                "tool_calls": [{
+                    "id": "call_1",
+                    "function": {
+                        "name": "report",
+                        "arguments": "a".repeat(
+                            synapbench_providers::contract::MAX_TOOL_ARGUMENTS_BYTES + 1
+                        )
+                    }
+                }]
+            }
+        }]
+    })
+    .to_string();
+    let events = chat.parse_response_for_request(&request, &json_response(200, &oversized_tool));
+    assert!(matches!(
+        events.last(),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::Malformed,
+            ..
+        })
+    ));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, NormalizedEvent::ToolCall { .. }))
+    );
+    assert!(done_of(&events).is_none());
+
+    let oversized_text = json!({
+        "choices": [{
+            "finish_reason": "stop",
+            "message": {"content": "a".repeat(synapbench_providers::contract::MAX_TEXT_BYTES + 1)}
+        }]
+    })
+    .to_string();
+    let events = chat.parse_response_for_request(&request, &json_response(200, &oversized_text));
+    assert!(matches!(
+        events.last(),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::Malformed,
+            ..
+        })
+    ));
+    assert!(done_of(&events).is_none());
+
+    // Null optional fields from real providers are accepted.
+    let response = json_response(
+        200,
+        r#"{"id":"chat-null","error":null,"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"ok","tool_calls":null}}]}"#,
+    );
+    let events = chat.parse_response_for_request(&request, &response);
+    assert_eq!(text_of(&events), "ok");
+    assert!(matches!(
+        done_of(&events),
+        Some(NormalizedEvent::Done { stop_reason, provider_request_id })
+            if stop_reason == "stop" && provider_request_id.as_deref() == Some("chat-null")
+    ));
+
+    // Escaped surrogate pairs in provider JSON are valid.
+    let response = json_response(
+        200,
+        r#"{"id":"emoji","choices":[{"finish_reason":"stop","message":{"content":"\uD83D\uDE00"}}]}"#,
+    );
+    let events = chat.parse_response_for_request(&request, &response);
+    assert_eq!(text_of(&events), "😀");
+    assert!(done_of(&events).is_some());
+
+    // OpenAI Responses incomplete maps to length; failed without error maps
+    // to server_error like the streaming path.
+    let openai = ProviderAdapter::openai();
+    let (request, _) = non_streaming_request(ProviderKind::OpenAi, &openai);
+    let incomplete = json_response(
+        200,
+        r#"{"id":"resp-2","status":"incomplete","output":[{"type":"message","content":[{"type":"output_text","text":"part"}]}]}"#,
+    );
+    let events = openai.parse_response_for_request(&request, &incomplete);
+    assert_eq!(text_of(&events), "part");
+    assert!(matches!(
+        done_of(&events),
+        Some(NormalizedEvent::Done { stop_reason, .. }) if stop_reason == "length"
+    ));
+    let failed = json_response(200, r#"{"id":"resp-3","status":"failed","output":[]}"#);
+    let events = openai.parse_response_for_request(&request, &failed);
+    assert!(matches!(
+        error_of(&events),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::ServerError,
+            ..
+        })
+    ));
+    assert!(done_of(&events).is_none());
+
+    // Invalid tool arguments fail closed for Responses and Ollama too.
+    let bad_args = json_response(
+        200,
+        r#"{"id":"resp-bad","status":"completed","output":[{"type":"function_call","call_id":"fc","name":"f","arguments":"{"}]}"#,
+    );
+    let events = openai.parse_response_for_request(&request, &bad_args);
+    assert!(matches!(
+        error_of(&events),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::Malformed,
+            ..
+        })
+    ));
+    let (request, _) = non_streaming_request(ProviderKind::OllamaLocal, &ollama);
+    let bad_ollama = json_response(
+        200,
+        r#"{"message":{"content":"","tool_calls":[{"function":{"name":"f","arguments":"{"}}]},"done":true}"#,
+    );
+    let events = ollama.parse_response_for_request(&request, &bad_ollama);
+    assert!(matches!(
+        error_of(&events),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::Malformed,
+            ..
+        })
+    ));
+
+    // Cloud Code direct (unwrapped) non-streaming chunk is accepted.
+    let cloudcode = ProviderAdapter::gemini_antigravity_subscription("fixture-cloud-project");
+    let (request, _) = non_streaming_request(ProviderKind::Gemini, &cloudcode);
+    let direct = json_response(
+        200,
+        r#"{"responseId":"g-direct","candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}"#,
+    );
+    let events = cloudcode.parse_response_for_request(&request, &direct);
+    assert_eq!(text_of(&events), "ok");
+    assert!(done_of(&events).is_some());
+
+    // Anthropic interleaved blocks emit tools after text like the SSE path.
+    let anthropic = ProviderAdapter::anthropic();
+    let (request, _) = non_streaming_request(ProviderKind::Anthropic, &anthropic);
+    let interleaved = json_response(
+        200,
+        r#"{"type":"message","id":"msg-2","content":[{"type":"tool_use","id":"toolu_2","name":"search","input":{"q":"x"}},{"type":"text","text":"tail"}],"stop_reason":"tool_use"}"#,
+    );
+    let events = anthropic.parse_response_for_request(&request, &interleaved);
+    let text_index = events
+        .iter()
+        .position(|event| matches!(event, NormalizedEvent::TextDelta { text } if text == "tail"))
+        .expect("text");
+    let tool_index = events
+        .iter()
+        .position(|event| matches!(event, NormalizedEvent::ToolCall { id, .. } if id == "toolu_2"))
+        .expect("tool");
+    assert!(text_index < tool_index);
+
+    // HTTP status classification covers 403, 404 and 5xx as on the stream path.
+    let (request, _) = non_streaming_request(ProviderKind::DeepSeek, &chat);
+    for (status, expected) in [
+        (403, ErrorKind::AuthRevoked),
+        (404, ErrorKind::InvalidRequest),
+        (500, ErrorKind::ServerError),
+    ] {
+        let events = chat.parse_response_for_request(
+            &request,
+            &json_response(status, r#"{"error":"provider failure"}"#),
+        );
+        assert!(
+            matches!(error_of(&events), Some(NormalizedEvent::Error { kind, .. }) if *kind == expected),
+            "status {status}"
+        );
+    }
 }

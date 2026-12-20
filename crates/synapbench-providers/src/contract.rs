@@ -340,8 +340,6 @@ pub enum RequestValidationError {
     TooManyTools,
     #[error("tool schema or name exceeds size bound")]
     ToolInvalid,
-    #[error("streaming must be enabled for this adapter contract")]
-    StreamingRequired,
     #[error("unsupported effort level")]
     UnsupportedEffort,
     #[error("unsupported feature: {0}")]
@@ -384,9 +382,6 @@ impl ProviderRequest {
         {
             return Err(RequestValidationError::InvalidResponseFormat);
         }
-        if !self.stream {
-            return Err(RequestValidationError::StreamingRequired);
-        }
         Ok(())
     }
 }
@@ -426,20 +421,17 @@ mod tests {
             Err(RequestValidationError::NoMessages)
         );
 
-        let mut missing_stream = ProviderRequest {
+        let mut non_streaming = ProviderRequest {
             messages: vec![Message {
                 role: Role::User,
                 content: "hi".into(),
             }],
             ..request
         };
-        missing_stream.stream = false;
-        assert_eq!(
-            missing_stream.validate_bounds(),
-            Err(RequestValidationError::StreamingRequired)
-        );
-        missing_stream.stream = true;
-        assert!(missing_stream.validate_bounds().is_ok());
+        non_streaming.stream = false;
+        assert!(non_streaming.validate_bounds().is_ok());
+        non_streaming.stream = true;
+        assert!(non_streaming.validate_bounds().is_ok());
     }
 
     #[test]

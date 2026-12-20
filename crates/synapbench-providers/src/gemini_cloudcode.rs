@@ -19,6 +19,9 @@ pub const GEMINI_CLOUDCODE_BASE_URL: &str = "https://cloudcode-pa.googleapis.com
 pub const GEMINI_CLOUDCODE_LOAD_CODE_ASSIST_PATH: &str = "/v1internal:loadCodeAssist";
 /// Streaming inference path of the Cloud Code Assist data plane.
 pub const GEMINI_CLOUDCODE_STREAM_PATH: &str = "/v1internal:streamGenerateContent?alt=sse";
+
+/// Non-streaming Cloud Code generate endpoint on the same base URL.
+pub const GEMINI_CLOUDCODE_GENERATE_PATH: &str = "/v1internal:generateContent";
 /// Harness-emulation User-Agent of the Antigravity / Cloud Code client (never a
 /// credential; the same UA is used by the owner's local TokenApp client).
 pub const GEMINI_CLOUDCODE_USER_AGENT: &str = "antigravity/cli/1.5.18";

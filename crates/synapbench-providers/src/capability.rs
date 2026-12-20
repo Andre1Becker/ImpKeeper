@@ -323,7 +323,7 @@ impl ModelCapabilities {
         &self,
         request: &ProviderRequest,
     ) -> Result<(), RequestValidationError> {
-        if !self.streaming {
+        if request.stream && !self.streaming {
             return Err(RequestValidationError::UnsupportedFeature(
                 "streaming".into(),
             ));

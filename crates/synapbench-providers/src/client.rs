@@ -369,7 +369,7 @@ impl ProviderClient {
 
         let endpoint = self
             .adapter
-            .endpoint(&request.model_id)
+            .endpoint_for(&request.model_id, request.stream)
             .map_err(ProviderError::Adapter)?;
 
         let response = if self.adapter.requires_credential() {
@@ -431,7 +431,9 @@ impl ProviderClient {
             }
         };
 
-        Ok(self.adapter.parse_response_cancellable(&response, cancel))
+        Ok(self
+            .adapter
+            .parse_response_for_request_cancellable(request, &response, cancel))
     }
 }
 
