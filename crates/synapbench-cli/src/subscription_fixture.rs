@@ -6,14 +6,17 @@ use serde_json::{Value, json};
 use synapbench_core::clock::FixedClock;
 use synapbench_core::live::{LiveCallPolicy, parse_live_routes};
 use synapbench_providers::fixture_server::{FixtureResponse, FixtureServer, sse_named_body};
+use synapbench_providers::oauth_client_discovery::resolve_client;
 use synapbench_providers::subscription::{
     DeviceCode, SubscriptionEndpoints, SubscriptionRoute, SubscriptionTokenStore,
-    SubscriptionTokens,
+    SubscriptionTokens, base64url_encode, pkce_code_challenge,
 };
 use synapbench_providers::transport::{FixtureHttpTransport, Transport};
 
 use crate::live_smoke::{LIVE_SMOKE_PROMPT, LiveSmokeArgs, run_live_smoke_with_base};
-use crate::subscription_auth::{SubscriptionAuthArgs, run_subscription_auth_with};
+use crate::subscription_auth::{
+    AuthFlow, SubscriptionAuthArgs, run_subscription_auth_flow, run_subscription_auth_with,
+};
 
 const NOW: i64 = 1_767_225_600;
 const CANARY: &str = "CANARY_SUBSCRIPTION_FIXTURE_WP03_5B9C";
@@ -21,7 +24,8 @@ const CANARY: &str = "CANARY_SUBSCRIPTION_FIXTURE_WP03_5B9C";
 const ROUTES: &str = r#"[
     {"provider":"openai","account_id":"openai-sub","mode":"subscription"},
     {"provider":"openai","account_id":"openai-revoked","mode":"subscription"},
-    {"provider":"anthropic","account_id":"anthropic-sub","mode":"subscription"}
+    {"provider":"anthropic","account_id":"anthropic-sub","mode":"subscription"},
+    {"provider":"gemini","account_id":"gemini-sub","mode":"subscription"}
 ]"#;
 
 static CHECK_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -92,7 +96,6 @@ fn openai_subscription_sse() -> Vec<u8> {
 
 fn env_lookup(name: &str) -> Option<String> {
     match name {
-        "SYNAP_CLIENT_ID" => Some("client-1".into()),
         "CLAUDE_CODE_OAUTH_TOKEN" => Some(format!("sk-ant-oat01-{CANARY}")),
         _ => None,
     }
@@ -198,7 +201,8 @@ pub fn run_subscription_fixture(dir: &Path, reset: bool) -> Result<Value, Box<dy
     check(
         last_form.contains("grant_type=authorization_code")
             && last_form.contains("code=ac-1")
-            && last_form.contains("code_verifier=cv-1"),
+            && last_form.contains("code_verifier=cv-1")
+            && last_form.contains("client_id=app_EMoamEEZ73f0CkXaXp7hrann"),
         "device login exchange form",
     )?;
     check(
@@ -367,7 +371,7 @@ pub fn run_subscription_fixture(dir: &Path, reset: bool) -> Result<Value, Box<dy
     check(
         refresh_form.contains("grant_type=refresh_token")
             && refresh_form.contains("refresh_token=sub-refresh-token-1")
-            && refresh_form.contains("client_id=client-1"),
+            && refresh_form.contains("client_id=app_EMoamEEZ73f0CkXaXp7hrann"),
         "subscription refresh form",
     )?;
     check(
@@ -527,6 +531,222 @@ pub fn run_subscription_fixture(dir: &Path, reset: bool) -> Result<Value, Box<dy
         "revoked refresh writes no ledger record",
     )?;
 
+    // 10) Gemini / Antigravity: OAuth client discovery from an installed app
+    // source, loopback PKCE login over fixture endpoints, plan-only dry check
+    // and explicit refusal of a live-smoke run (Cloud Code inference adapter
+    // carried forward).
+    let app_root = dir.join("fixture-apps");
+    let app_source = app_root.join("app/src/main/java/com/tokenapp/mobile/oauth/OAuthProvider.kt");
+    std::fs::create_dir_all(app_source.parent().expect("parent dir"))?;
+    let fixture_secret = format!("{}{}", "GOCS", "PX-fixturesecret0123456789AB");
+    let gemini_client_id = format!(
+        "{}{}{}",
+        "1071006060591-", "fixtureclient1234567890", ".apps.googleusercontent.com"
+    );
+    std::fs::write(
+        &app_source,
+        format!(
+            "val GEMINI = OAuthProviderConfig(\n  clientId = \"{gemini_client_id}\",\n  clientSecret = String(Base64.getDecoder().decode(\"{}\"), Charsets.UTF_8),\n)\n",
+            base64url_encode(fixture_secret.as_bytes())
+        ),
+    )?;
+    let empty_home = dir.join("empty-home");
+    let discovered = resolve_client(
+        SubscriptionRoute::GeminiAntigravity,
+        "SYNAP_CLIENT_ID",
+        |_| None,
+        None,
+        std::slice::from_ref(&app_root),
+        &empty_home,
+    )
+    .map_err(|label| label.to_string())?;
+    check(
+        discovered.client_id == gemini_client_id,
+        "gemini discovery client id",
+    )?;
+    check(
+        discovered.client_secret.as_deref() == Some(fixture_secret.as_str()),
+        "gemini discovery public client secret",
+    )?;
+    check(
+        discovered.source.starts_with("local:"),
+        "gemini discovery local source",
+    )?;
+    // The owner's local client config file (outside the repository, mode 0600)
+    // resolves the Google client configuration without any app source scan.
+    let local_config = dir.join("oauth-clients.json");
+    std::fs::write(
+        &local_config,
+        format!(
+            "{{\"version\":1,\"clients\":{{\"gemini\":{{\"client_id\":\"{gemini_client_id}\",\"client_secret\":\"{fixture_secret}\"}}}}}}"
+        ),
+    )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&local_config, std::fs::Permissions::from_mode(0o600))?;
+    }
+    let configured = resolve_client(
+        SubscriptionRoute::GeminiAntigravity,
+        "SYNAP_CLIENT_ID",
+        |_| None,
+        Some(&local_config),
+        &[],
+        &empty_home,
+    )
+    .map_err(|label| label.to_string())?;
+    check(
+        configured.client_id == gemini_client_id
+            && configured.client_secret.as_deref() == Some(fixture_secret.as_str())
+            && configured
+                .source
+                .starts_with(&format!("local-config:{}", local_config.display())),
+        "gemini local client config",
+    )?;
+    check(
+        resolve_client(
+            SubscriptionRoute::GeminiAntigravity,
+            "SYNAP_CLIENT_ID",
+            |_| None,
+            None,
+            &[],
+            &empty_home,
+        ) == Err("subscription_client_id_unavailable"),
+        "gemini unconfigured route fails closed",
+    )?;
+
+    let gemini_server = FixtureServer::start(vec![FixtureResponse::json(
+        200,
+        &json!({
+            "access_token": "google-fixture-fixture-access-1",
+            "refresh_token": "1//fixture-refresh-1",
+            "expires_in": 3600,
+            "token_type": "Bearer"
+        }),
+    )]);
+    let gemini = SubscriptionRoute::GeminiAntigravity;
+    let gemini_endpoints = gemini.endpoints_at(&gemini_server.base_url());
+    let gemini_args = auth_args("gemini", "gemini-sub", &token_store);
+    let verifier = "verifier-fixture-1";
+    let mut shown_url = String::new();
+    let mut authorize = |url: &str| -> Result<String, String> {
+        shown_url = url.to_string();
+        Ok("google-code-1".to_string())
+    };
+    let mut no_sleep = |_seconds: u64| {};
+    let mut no_show = |_device: &DeviceCode, _endpoints: &SubscriptionEndpoints| {};
+    let gemini_login = run_subscription_auth_flow(
+        &gemini_args,
+        &mut AuthFlow {
+            route: gemini,
+            endpoints_override: Some(gemini_endpoints),
+            resolved_override: Some(discovered.clone()),
+            env_lookup: &|_| None,
+            transport: Arc::clone(&transport),
+            sleep: &mut no_sleep,
+            now: NOW,
+            on_device_code: &mut no_show,
+            authorize: &mut authorize,
+            pkce_verifier: verifier,
+            pkce_state: "state-fixture-1",
+        },
+    )?;
+    check(
+        gemini_login["ok"] == json!(true) && gemini_login["provider"] == json!("gemini"),
+        "gemini login ok",
+    )?;
+    check(
+        gemini_login["refresh_token_present"] == json!(true)
+            && gemini_login["expires_at"] == json!(NOW + 3600),
+        "gemini login refresh and expiry",
+    )?;
+    check(
+        !gemini_login.to_string().contains(CANARY),
+        "gemini login output canary absent",
+    )?;
+    let expected_challenge = pkce_code_challenge(verifier);
+    check(
+        shown_url.contains("/o/oauth2/v2/auth?")
+            && shown_url.contains("response_type=code")
+            && shown_url.contains("code_challenge_method=S256")
+            && shown_url.contains(&format!("code_challenge={expected_challenge}"))
+            && shown_url.contains("access_type=offline")
+            && shown_url.contains("prompt=consent")
+            && shown_url.contains("state=state-fixture-1")
+            && shown_url.contains("scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform")
+            && shown_url.contains(&format!("client_id={gemini_client_id}")),
+        "gemini authorize url shape",
+    )?;
+    let gemini_requests = gemini_server.requests();
+    check(
+        gemini_requests.len() == 1 && gemini_requests[0].path == "/token",
+        "gemini exchange path",
+    )?;
+    let gemini_form = String::from_utf8_lossy(&gemini_requests[0].body).to_string();
+    check(
+        gemini_form.contains("grant_type=authorization_code")
+            && gemini_form.contains("code=google-code-1")
+            && gemini_form.contains("code_verifier=verifier-fixture-1")
+            && gemini_form.contains(&format!("client_secret={fixture_secret}"))
+            && gemini_form.contains(&format!("client_id={gemini_client_id}")),
+        "gemini exchange form",
+    )?;
+    let gemini_store = SubscriptionTokenStore::load(&token_store)?;
+    let gemini_tokens = gemini_store.tokens_for("gemini", "gemini-sub")?;
+    check(
+        gemini_tokens.access_token == "google-fixture-fixture-access-1"
+            && gemini_tokens.refresh_token.as_deref() == Some("1//fixture-refresh-1"),
+        "gemini tokens stored",
+    )?;
+
+    let gemini_plan_args = smoke_args(
+        &ledger,
+        &token_store,
+        "gemini",
+        "gemini-sub",
+        "gemini-2.5-flash",
+        true,
+    );
+    let gemini_plan = run_live_smoke_with_base(
+        &gemini_plan_args,
+        &policy,
+        |_| None,
+        env_lookup,
+        || Err("transport must not be built for --plan-only".into()),
+        None,
+        &clock,
+    )?;
+    check(
+        gemini_plan["ok"] == json!(true)
+            && gemini_plan["plan_only"] == json!(true)
+            && gemini_plan["route_class"] == json!("experimental")
+            && gemini_plan["total"].is_null(),
+        "gemini plan labels",
+    )?;
+
+    let gemini_run_args = smoke_args(
+        &ledger,
+        &token_store,
+        "gemini",
+        "gemini-sub",
+        "gemini-2.5-flash",
+        false,
+    );
+    let gemini_run_error = run_live_smoke_with_base(
+        &gemini_run_args,
+        &policy,
+        |_| None,
+        env_lookup,
+        || Err("transport must not be built for the carried-forward gemini adapter".into()),
+        None,
+        &clock,
+    )
+    .expect_err("gemini live-smoke run is carried forward");
+    check(
+        gemini_run_error.to_string() == "subscription_route_unavailable",
+        "gemini run carried forward",
+    )?;
+
     let canary_absent = !ledger_text.contains(CANARY)
         && !std::fs::read_to_string(&token_store)
             .map(|text| text.contains("CANARY_SUBSCRIPTION_FIXTURE_PAYLOAD"))
@@ -543,7 +763,7 @@ pub fn run_subscription_fixture(dir: &Path, reset: bool) -> Result<Value, Box<dy
     Ok(json!({
         "ok": true,
         "checks": CHECK_COUNT.load(std::sync::atomic::Ordering::Relaxed),
-        "routes": 3,
+        "routes": 4,
         "subscription_runs": 1,
         "ledger_version": 1,
         "canary_absent": canary_absent,

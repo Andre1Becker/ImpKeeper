@@ -48,15 +48,72 @@ pub const SYNAPBENCH_USER_AGENT: &str = "SynapBench/0.1";
 pub enum SubscriptionRoute {
     OpenAiCodex,
     AnthropicClaudeCode,
+    GeminiAntigravity,
 }
 
+/// Public OAuth client identifier of the OpenAI Codex harness-emulation route
+/// (Round 20 Q265 "so wie Hermes das umsetzt"; same public identifier is used
+/// by Hermes and the owner's TokenApp). Not a secret and not a credential; it
+/// can be overridden at runtime through a named environment variable.
+pub const OPENAI_CODEX_OAUTH_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+/// Public OAuth client identifier of the Anthropic Claude Code route. Not a
+/// secret and not a credential; it can be overridden at runtime through a
+/// named environment variable.
+pub const ANTHROPIC_CLAUDE_CODE_OAUTH_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
+/// Scopes of the experimental Gemini / Antigravity OAuth route.
+pub const GEMINI_ANTIGRAVITY_SCOPES: [&str; 5] = [
+    "https://www.googleapis.com/auth/cloud-platform",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/userinfo.profile",
+    "https://www.googleapis.com/auth/cclog",
+    "https://www.googleapis.com/auth/experimentsandconfigs",
+];
+/// Fixed loopback redirect URI of the Google desktop OAuth client.
+pub const GEMINI_ANTIGRAVITY_REDIRECT_URI: &str = "http://localhost:51121/oauth-callback";
+/// Fixed loopback port of the Google desktop OAuth redirect.
+pub const GEMINI_ANTIGRAVITY_REDIRECT_PORT: u16 = 51121;
+
 impl SubscriptionRoute {
+    /// Embedded public OAuth client identifier used when no runtime override or
+    /// local client configuration is available. These are public client ids,
+    /// never secrets or credentials. The Gemini / Antigravity route has no
+    /// embedded default: its public client configuration lives outside the
+    /// repository in the owner's local client config file (or is discovered
+    /// from a local TokenApp checkout); without one it fails with
+    /// `subscription_client_id_unavailable`.
+    pub fn default_client_id(self) -> Option<&'static str> {
+        match self {
+            Self::OpenAiCodex => Some(OPENAI_CODEX_OAUTH_CLIENT_ID),
+            Self::AnthropicClaudeCode => Some(ANTHROPIC_CLAUDE_CODE_OAUTH_CLIENT_ID),
+            Self::GeminiAntigravity => None,
+        }
+    }
+
+    /// No route embeds a client secret: the Google desktop client's public
+    /// installed-app client secret is resolved at runtime from the owner's
+    /// local client config file outside the repository or from a local TokenApp
+    /// checkout (never committed, logged or printed).
+    pub fn default_client_secret(self) -> Option<String> {
+        match self {
+            Self::OpenAiCodex | Self::AnthropicClaudeCode | Self::GeminiAntigravity => None,
+        }
+    }
+
+    /// OAuth scopes sent in the authorize URL (empty for device-code routes).
+    pub fn scopes(self) -> &'static [&'static str] {
+        match self {
+            Self::GeminiAntigravity => &GEMINI_ANTIGRAVITY_SCOPES,
+            Self::OpenAiCodex | Self::AnthropicClaudeCode => &[],
+        }
+    }
+
     /// Resolve the route by the provider id used in route keys (`openai`,
-    /// `anthropic`). Any other provider has no subscription route.
+    /// `anthropic`, `gemini`). Any other provider has no subscription route.
     pub fn for_provider(provider: &str) -> Option<Self> {
         match provider {
             "openai" => Some(Self::OpenAiCodex),
             "anthropic" => Some(Self::AnthropicClaudeCode),
+            "gemini" => Some(Self::GeminiAntigravity),
             _ => None,
         }
     }
@@ -65,6 +122,7 @@ impl SubscriptionRoute {
         match self {
             Self::OpenAiCodex => "openai",
             Self::AnthropicClaudeCode => "anthropic",
+            Self::GeminiAntigravity => "gemini",
         }
     }
 
@@ -72,6 +130,7 @@ impl SubscriptionRoute {
         match self {
             Self::OpenAiCodex => ProviderKind::OpenAi,
             Self::AnthropicClaudeCode => ProviderKind::Anthropic,
+            Self::GeminiAntigravity => ProviderKind::Gemini,
         }
     }
 
@@ -82,6 +141,9 @@ impl SubscriptionRoute {
             }
             Self::AnthropicClaudeCode => {
                 "experimental Anthropic Claude Code subscription OAuth route with Claude Code identity: per-account opt-in; provider terms restrict third-party subscription use and may block the route (ADR 0009, Round 20 Q265)"
+            }
+            Self::GeminiAntigravity => {
+                "experimental Gemini / Antigravity subscription OAuth route using the public Antigravity/Cloud Code desktop OAuth client: per-account opt-in; provider terms restrict third-party subscription use and may block the route (ADR 0009, Round 20 Q265)"
             }
         }
     }
@@ -97,6 +159,10 @@ impl SubscriptionRoute {
             Self::AnthropicClaudeCode => {
                 SubscriptionEndpoints::anthropic_claude_code("https://platform.claude.com")
             }
+            Self::GeminiAntigravity => SubscriptionEndpoints::google(
+                "https://accounts.google.com",
+                "https://oauth2.googleapis.com",
+            ),
         }
     }
 
@@ -107,6 +173,7 @@ impl SubscriptionRoute {
         match self {
             Self::OpenAiCodex => SubscriptionEndpoints::openai_codex(&base),
             Self::AnthropicClaudeCode => SubscriptionEndpoints::anthropic_claude_code(&base),
+            Self::GeminiAntigravity => SubscriptionEndpoints::google(&base, &base),
         }
     }
 }
@@ -120,6 +187,8 @@ pub struct SubscriptionEndpoints {
     pub device_token_url: Option<String>,
     pub token_url: String,
     pub device_redirect_uri: Option<String>,
+    pub authorize_url: Option<String>,
+    pub redirect_uri: Option<String>,
 }
 
 impl SubscriptionEndpoints {
@@ -131,6 +200,8 @@ impl SubscriptionEndpoints {
             device_token_url: Some(format!("{issuer}/api/accounts/deviceauth/token")),
             token_url: format!("{issuer}/oauth/token"),
             device_redirect_uri: Some(format!("{issuer}/deviceauth/callback")),
+            authorize_url: None,
+            redirect_uri: None,
         }
     }
 
@@ -142,6 +213,22 @@ impl SubscriptionEndpoints {
             device_token_url: None,
             token_url: format!("{issuer}/v1/oauth/token"),
             device_redirect_uri: None,
+            authorize_url: None,
+            redirect_uri: None,
+        }
+    }
+
+    pub fn google(authorize_base: &str, token_base: &str) -> Self {
+        let authorize_base = authorize_base.trim_end_matches('/');
+        let token_base = token_base.trim_end_matches('/');
+        Self {
+            issuer: token_base.to_string(),
+            device_usercode_url: None,
+            device_token_url: None,
+            token_url: format!("{token_base}/token"),
+            device_redirect_uri: None,
+            authorize_url: Some(format!("{authorize_base}/o/oauth2/v2/auth")),
+            redirect_uri: Some(GEMINI_ANTIGRAVITY_REDIRECT_URI.to_string()),
         }
     }
 }
@@ -486,14 +573,133 @@ pub fn refresh_request(
     client_id: &str,
     refresh_token: &str,
 ) -> Result<HttpRequest, SubscriptionError> {
+    refresh_request_with_client_secret(endpoints, client_id, None, refresh_token)
+}
+
+/// Refresh grant request with an optional public installed-app client secret
+/// (Google desktop OAuth clients require their client secret at the token
+/// endpoint).
+pub fn refresh_request_with_client_secret(
+    endpoints: &SubscriptionEndpoints,
+    client_id: &str,
+    client_secret: Option<&str>,
+    refresh_token: &str,
+) -> Result<HttpRequest, SubscriptionError> {
     check_client_id(client_id)?;
     if !valid_token_text(refresh_token) {
         return Err(SubscriptionError::TokenInvalid);
     }
-    let body = format!(
+    let mut body = format!(
         "grant_type=refresh_token&refresh_token={}&client_id={}",
         percent_encode_form(refresh_token),
         percent_encode_form(client_id),
+    );
+    if let Some(secret) = client_secret {
+        if !valid_token_text(secret) {
+            return Err(SubscriptionError::TokenInvalid);
+        }
+        body.push_str(&format!("&client_secret={}", percent_encode_form(secret)));
+    }
+    post_request(
+        &endpoints.token_url,
+        "application/x-www-form-urlencoded",
+        body.into_bytes(),
+    )
+}
+
+/// Base64url (no padding) encoding used for PKCE verifier/challenge values.
+pub fn base64url_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        let chunk = &bytes[index..(index + 3).min(bytes.len())];
+        let mut buffer = [0u8; 3];
+        buffer[..chunk.len()].copy_from_slice(chunk);
+        let value =
+            (u32::from(buffer[0]) << 16) | (u32::from(buffer[1]) << 8) | u32::from(buffer[2]);
+        let chars = match chunk.len() {
+            3 => 4,
+            2 => 3,
+            _ => 2,
+        };
+        for position in 0..chars {
+            let shift = 18 - 6 * position;
+            out.push(TABLE[((value >> shift) & 0x3f) as usize] as char);
+        }
+        index += 3;
+    }
+    out
+}
+
+/// PKCE S256 code challenge for a verifier (`base64url(sha256(verifier))`).
+pub fn pkce_code_challenge(verifier: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(verifier.as_bytes());
+    base64url_encode(&digest)
+}
+
+/// Authorize URL of an authorization-code + PKCE route (Google/Antigravity):
+/// `response_type=code`, `code_challenge_method=S256`, offline access and
+/// consent prompt. Deterministic parameter order for fixtures.
+pub fn authorize_url(
+    route: SubscriptionRoute,
+    endpoints: &SubscriptionEndpoints,
+    client_id: &str,
+    redirect_uri: &str,
+    code_challenge: &str,
+    state: &str,
+) -> Result<String, SubscriptionError> {
+    check_client_id(client_id)?;
+    let Some(base) = endpoints.authorize_url.as_deref() else {
+        return Err(SubscriptionError::RouteUnavailable);
+    };
+    let scopes = route.scopes();
+    if scopes.is_empty() {
+        return Err(SubscriptionError::RouteUnavailable);
+    }
+    if code_challenge.is_empty() || state.is_empty() {
+        return Err(SubscriptionError::OAuthInvalid);
+    }
+    let scope = scopes
+        .iter()
+        .map(|value| percent_encode_form(value))
+        .collect::<Vec<_>>()
+        .join("%20");
+    Ok(format!(
+        "{base}?response_type=code&client_id={}&redirect_uri={}&scope={scope}&state={}&code_challenge={}&code_challenge_method=S256&access_type=offline&prompt=consent",
+        percent_encode_form(client_id),
+        percent_encode_form(redirect_uri),
+        percent_encode_form(state),
+        percent_encode_form(code_challenge),
+    ))
+}
+
+/// Authorization-code exchange request of a Google desktop OAuth route
+/// (form-encoded, carrying the public installed-app client secret).
+pub fn google_token_exchange_request(
+    endpoints: &SubscriptionEndpoints,
+    client_id: &str,
+    client_secret: &str,
+    authorization_code: &str,
+    code_verifier: &str,
+    redirect_uri: &str,
+) -> Result<HttpRequest, SubscriptionError> {
+    check_client_id(client_id)?;
+    if !valid_token_text(client_secret)
+        || authorization_code.is_empty()
+        || code_verifier.is_empty()
+        || redirect_uri.is_empty()
+    {
+        return Err(SubscriptionError::OAuthInvalid);
+    }
+    let body = format!(
+        "grant_type=authorization_code&code={}&client_id={}&client_secret={}&redirect_uri={}&code_verifier={}",
+        percent_encode_form(authorization_code),
+        percent_encode_form(client_id),
+        percent_encode_form(client_secret),
+        percent_encode_form(redirect_uri),
+        percent_encode_form(code_verifier),
     );
     post_request(
         &endpoints.token_url,
@@ -937,6 +1143,39 @@ mod tests {
     }
 
     #[test]
+    fn route_default_client_ids_are_public_identifiers() {
+        assert_eq!(
+            SubscriptionRoute::OpenAiCodex.default_client_id(),
+            Some("app_EMoamEEZ73f0CkXaXp7hrann")
+        );
+        assert_eq!(
+            SubscriptionRoute::AnthropicClaudeCode.default_client_id(),
+            Some("9d1c250a-e61b-44d9-88ed-5944d1962f5e")
+        );
+        assert_eq!(
+            SubscriptionRoute::GeminiAntigravity.default_client_id(),
+            None
+        );
+        assert!(valid_client_id(
+            SubscriptionRoute::OpenAiCodex
+                .default_client_id()
+                .expect("openai default")
+        ));
+        assert!(valid_client_id(
+            SubscriptionRoute::AnthropicClaudeCode
+                .default_client_id()
+                .expect("anthropic default")
+        ));
+        for route in [
+            SubscriptionRoute::OpenAiCodex,
+            SubscriptionRoute::AnthropicClaudeCode,
+            SubscriptionRoute::GeminiAntigravity,
+        ] {
+            assert_eq!(route.default_client_secret(), None);
+        }
+    }
+
+    #[test]
     fn debug_output_redacts_tokens() {
         let tokens = openai_tokens();
         let debug = format!("{tokens:?}");
@@ -1279,8 +1518,21 @@ mod tests {
             Err(SubscriptionError::StoreInvalid)
         );
         assert_eq!(
-            store.set("gemini", "a", &openai_tokens(), true, now()),
+            store.set("mistral", "a", &openai_tokens(), true, now()),
             Err(SubscriptionError::RouteUnavailable)
+        );
+        let google = SubscriptionTokens {
+            access_token: "google-fixture-fixture-access-token".into(),
+            refresh_token: Some("1//fixture-refresh-token".into()),
+            expires_at: Some(now() + 3600),
+            account_label: None,
+        };
+        store
+            .set("gemini", "gemini-sub", &google, true, now())
+            .expect("gemini entry accepted");
+        assert_eq!(
+            store.tokens_for("gemini", "gemini-sub").expect("tokens"),
+            google
         );
         let bad = SubscriptionTokens {
             access_token: "has space".into(),
@@ -1291,6 +1543,103 @@ mod tests {
         assert_eq!(
             store.set("openai", "a", &bad, true, now()),
             Err(SubscriptionError::TokenInvalid)
+        );
+    }
+
+    #[test]
+    fn gemini_routes_use_pkce_authorize_url_and_public_client_secret() {
+        let route = SubscriptionRoute::GeminiAntigravity;
+        let endpoints = route.endpoints();
+        assert_eq!(endpoints.token_url, "https://oauth2.googleapis.com/token");
+        assert_eq!(
+            endpoints.authorize_url.as_deref(),
+            Some("https://accounts.google.com/o/oauth2/v2/auth")
+        );
+        assert_eq!(
+            endpoints.redirect_uri.as_deref(),
+            Some("http://localhost:51121/oauth-callback")
+        );
+        // No Google client configuration is embedded in the repository: the
+        // route resolves it from the owner's local client config file.
+        assert_eq!(route.default_client_id(), None);
+        assert_eq!(route.default_client_secret(), None);
+        // RFC 7636 appendix B test vector.
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        assert_eq!(
+            pkce_code_challenge(verifier),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+        let client_id = format!(
+            "{}{}{}",
+            "1071006060591-", "fixtureclient1234567890", ".apps.googleusercontent.com"
+        );
+        let secret = format!("{}{}", "GOCS", "PX-fixture-secret-0123456789ABCDEF");
+        let url = authorize_url(
+            route,
+            &endpoints,
+            &client_id,
+            "http://localhost:51121/oauth-callback",
+            &pkce_code_challenge(verifier),
+            "state-1",
+        )
+        .expect("authorize url");
+        assert!(url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"));
+        assert!(url.contains("response_type=code"));
+        assert!(url.contains(&format!("client_id={client_id}")));
+        assert!(url.contains("code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"));
+        assert!(url.contains("code_challenge_method=S256"));
+        assert!(url.contains("access_type=offline"));
+        assert!(url.contains("prompt=consent"));
+        assert!(url.contains("scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform"));
+        assert!(url.contains("state=state-1"));
+
+        let exchange = google_token_exchange_request(
+            &endpoints,
+            &client_id,
+            &secret,
+            "code-1",
+            verifier,
+            "http://localhost:51121/oauth-callback",
+        )
+        .expect("exchange");
+        assert_eq!(exchange.path, "/token");
+        let form = String::from_utf8(exchange.body.clone()).expect("utf8");
+        assert!(form.contains("grant_type=authorization_code"));
+        assert!(form.contains(&format!("client_secret={secret}")));
+        assert!(form.contains("code_verifier=dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"));
+
+        let refresh = refresh_request_with_client_secret(
+            &endpoints,
+            &client_id,
+            Some(&secret),
+            "1//refresh-token",
+        )
+        .expect("refresh");
+        assert_eq!(refresh.path, "/token");
+        let form = String::from_utf8(refresh.body.clone()).expect("utf8");
+        assert!(form.contains("grant_type=refresh_token"));
+        assert!(form.contains(&format!("client_secret={secret}")));
+        assert!(
+            refresh_request(&endpoints, &client_id, "1//refresh-token")
+                .expect("plain refresh")
+                .header_value("Content-Type")
+                .is_some()
+        );
+
+        let tokens = parse_token_response(
+            route,
+            200,
+            br#"{"access_token":"google-fixture-fixture","refresh_token":"1//fixture","expires_in":3600,"token_type":"Bearer"}"#,
+            now(),
+        )
+        .expect("google tokens");
+        assert_eq!(tokens.access_token, "google-fixture-fixture");
+        assert_eq!(tokens.refresh_token.as_deref(), Some("1//fixture"));
+
+        // Device-code requests stay unavailable for the Google route.
+        assert_eq!(
+            device_code_request(&endpoints, "client-1").err(),
+            Some(SubscriptionError::RouteUnavailable)
         );
     }
 

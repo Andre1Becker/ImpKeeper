@@ -14,6 +14,7 @@ pub mod decision;
 pub mod fixture_server;
 pub mod live_smoke;
 pub mod live_transport;
+pub mod oauth_client_discovery;
 pub mod quota_failover;
 pub mod subscription;
 pub mod transport;

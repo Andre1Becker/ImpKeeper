@@ -270,7 +270,7 @@ fn subscription_fixture_roundtrip_and_reset_guard() {
     let value = json_stdout(&out);
     assert_eq!(value["ok"], true);
     assert_eq!(value["canary_absent"], true);
-    assert_eq!(value["routes"], 3);
+    assert_eq!(value["routes"], 4);
     assert_eq!(value["subscription_runs"], 1);
     assert_eq!(value["ledger_version"], 1);
     assert!(value["checks"].as_u64().expect("checks") >= 40);
@@ -282,6 +282,7 @@ fn subscription_fixture_roundtrip_and_reset_guard() {
         .expect("token store file");
     assert!(store.contains("openai/openai-sub"));
     assert!(store.contains("anthropic/anthropic-sub"));
+    assert!(store.contains("gemini/gemini-sub"));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -311,6 +312,126 @@ fn subscription_fixture_roundtrip_and_reset_guard() {
     ]);
     let value = json_stdout(&reset);
     assert_eq!(value["ok"], true);
+}
+
+#[test]
+fn subscription_client_id_resolves_defaults_and_local_config_without_secret() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path().join("home");
+    let profile_dir = home
+        .join(".hermes")
+        .join("profiles")
+        .join("synapbench")
+        .join("live-smoke");
+    std::fs::create_dir_all(&profile_dir).expect("profile dir");
+
+    let isolated = |args: &[&str]| {
+        cli()
+            .args(args)
+            .env("HOME", &home)
+            .env_remove("SYNAPBENCH_SUBSCRIPTION_CLIENT_ID")
+            .env_remove("SYNAPBENCH_OAUTH_CLIENT_CONFIG")
+            .env_remove("SYNAPBENCH_OAUTH_DISCOVERY_ROOTS")
+            .output()
+            .expect("run cli")
+    };
+
+    // Without any local configuration the Gemini route fails closed: no Google
+    // client configuration is embedded in the repository.
+    let unconfigured = isolated(&["subscription-client-id", "--provider", "gemini"]);
+    assert!(!unconfigured.status.success());
+    assert!(
+        String::from_utf8_lossy(&unconfigured.stderr)
+            .contains("subscription_client_id_unavailable"),
+        "{}",
+        String::from_utf8_lossy(&unconfigured.stderr)
+    );
+
+    let out = isolated(&["subscription-client-id", "--provider", "openai"]);
+    let value = json_stdout(&out);
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["provider"], "openai");
+    assert_eq!(value["route_class"], "experimental");
+    assert_eq!(value["client_id"], "app_EMoamEEZ73f0CkXaXp7hrann");
+    assert_eq!(value["client_secret_present"], false);
+    assert_eq!(value["client_id_source"], "builtin");
+
+    let out = isolated(&["subscription-client-id", "--provider", "anthropic"]);
+    let value = json_stdout(&out);
+    assert_eq!(value["client_id"], "9d1c250a-e61b-44d9-88ed-5944d1962f5e");
+    assert_eq!(value["client_secret_present"], false);
+    assert_eq!(value["client_id_source"], "builtin");
+
+    // A local client config file in the Hermes profile directory (mode 0600,
+    // outside the repository) resolves the Gemini route and keeps the secret
+    // out of the output.
+    let google_id = format!(
+        "{}{}{}",
+        "1071006060591-", "fixtureconfig1234567890", ".apps.googleusercontent.com"
+    );
+    let google_secret = format!("{}{}", "GOCS", "PX-fixture-config-secret-0123456789");
+    let config_path = profile_dir.join("oauth-clients.json");
+    std::fs::write(
+        &config_path,
+        format!(
+            "{{\"version\":1,\"clients\":{{\"gemini\":{{\"client_id\":\"{google_id}\",\"client_secret\":\"{google_secret}\"}}}}}}"
+        ),
+    )
+    .expect("write config");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod");
+    }
+    let out = isolated(&["subscription-client-id", "--provider", "gemini"]);
+    let value = json_stdout(&out);
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["provider"], "gemini");
+    assert_eq!(value["client_id"], google_id);
+    assert_eq!(value["client_secret_present"], true);
+    assert_eq!(
+        value["client_id_source"],
+        format!("local-config:{}", config_path.display())
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains(&google_secret));
+
+    // An explicitly empty override is refused instead of falling back.
+    let refused = cli()
+        .args(["subscription-client-id", "--provider", "gemini"])
+        .env("HOME", &home)
+        .env("SYNAPBENCH_SUBSCRIPTION_CLIENT_ID", "")
+        .output()
+        .expect("run cli");
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("subscription_client_id_invalid"),
+        "empty override refused: {}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+
+    // An explicit override is reported as the env source (secret still from
+    // the local config).
+    let overridden = cli()
+        .args(["subscription-client-id", "--provider", "gemini"])
+        .env("HOME", &home)
+        .env(
+            "SYNAPBENCH_SUBSCRIPTION_CLIENT_ID",
+            "1071006060591-override.apps.googleusercontent.com",
+        )
+        .output()
+        .expect("run cli");
+    let value = json_stdout(&overridden);
+    assert_eq!(
+        value["client_id"],
+        "1071006060591-override.apps.googleusercontent.com"
+    );
+    assert_eq!(value["client_secret_present"], true);
+    assert_eq!(
+        value["client_id_source"],
+        "env:SYNAPBENCH_SUBSCRIPTION_CLIENT_ID"
+    );
 }
 
 #[test]

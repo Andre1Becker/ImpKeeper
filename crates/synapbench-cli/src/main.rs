@@ -81,8 +81,14 @@ enum Command {
     },
     /// Run one explicit live provider smoke through the HTTPS transport.
     LiveSmoke(live_smoke::LiveSmokeArgs),
-    /// Log in to an experimental subscription OAuth route (OpenAI device flow) or import an Anthropic setup token into the local token store.
+    /// Log in to an experimental subscription OAuth route (OpenAI device flow, Anthropic setup-token import, Gemini/Antigravity loopback PKCE) into the local token store.
     SubscriptionAuth(subscription_auth::SubscriptionAuthArgs),
+    /// Show the resolved public OAuth client configuration (env override → local app source → built-in default) of a subscription route.
+    SubscriptionClientId {
+        /// Subscription provider id (`openai`, `anthropic` or `gemini`).
+        #[arg(long)]
+        provider: String,
+    },
     /// Run the reproducible WP03 subscription OAuth route fixture.
     SubscriptionFixture {
         #[arg(long)]
@@ -235,6 +241,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::SubscriptionAuth(args) => {
             let result = subscription_auth::run_subscription_auth_command(&args)?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
+        Command::SubscriptionClientId { provider } => {
+            let result = subscription_auth::run_subscription_client_id_command(&provider)?;
             println!("{}", serde_json::to_string(&result)?);
         }
         Command::SubscriptionFixture { dir, reset } => {

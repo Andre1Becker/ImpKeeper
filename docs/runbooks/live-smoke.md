@@ -4,7 +4,7 @@ This runbook is for the owner-operated Round 20 live smoke runs. Nothing in defa
 
 ## Scope and ceilings
 
-- Authorized routes ([Round 20](../round-20-decisions.md) Q264): the OpenAI subscription, the Anthropic subscription and a DeepSeek API key. The command supports the official API-key adapters (`openai`, `anthropic`, `gemini`, `mistral`, `kimi`, `deepseek`) for API-key routes and the two experimental subscription routes (`openai`, `anthropic`) introduced under [ADR 0009](../adr/0009-experimental-harness-oauth.md) and [ADR 0082](../adr/0082-wp03-subscription-oauth-routes.md) (live-smoke contract version 3).
+- Authorized routes ([Round 20](../round-20-decisions.md) Q264): the OpenAI subscription, the Anthropic subscription and a DeepSeek API key. The command supports the official API-key adapters (`openai`, `anthropic`, `gemini`, `mistral`, `kimi`, `deepseek`) for API-key routes and the experimental subscription routes (`openai`, `anthropic`, `gemini`) introduced under [ADR 0009](../adr/0009-experimental-harness-oauth.md) and [ADR 0082](../adr/0082-wp03-subscription-oauth-routes.md) (live-smoke contract version 3). The Gemini / Antigravity subscription route implements sign-in, token store and refresh; its Cloud Code inference adapter is carried forward (plan-only only today).
 - API-key routes (Q262–Q263, Q269): **10 billing-currency units total, 2 per run, abort at 80 %** (so 8 total and 1.6 per run). The currency is the route's billing currency; no euro ceiling was ever set and there is no currency conversion.
 - Subscription/OAuth routes: plan quota only, at most one run per UTC day, no separate spend cap and no paid fallback. They are experimental harness-emulation routes: visible experimental label, explicit per-provider/per-account opt-in on every invocation (`--experimental-opt-in`), recorded restricted/experimental permission status, and no fallback to an API-key or paid route if the provider blocks the route (`subscription_route_unavailable`).
 - One smoke request per run: the fixed prompt `Reply with the single word: ok`, text output, `stream = true`, at most 16 output tokens by default (bounded 1–64).
@@ -43,7 +43,7 @@ TOKEN_STORE=/home/andre/.hermes/profiles/synapbench/live-smoke/subscription-toke
    export SYNAPBENCH_LIVE_ROUTES='[{"provider":"deepseek","account_id":"deepseek-api","mode":"api_key","total":{"amount":10,"currency":"USD"},"per_run":{"amount":2,"currency":"USD"}}]'
    ```
 
-   The subscription rule shapes (implemented, experimental) are `{"provider":"openai","account_id":"openai-sub","mode":"subscription"}` and `{"provider":"anthropic","account_id":"anthropic-sub","mode":"subscription"}`. Any invalid or duplicate rule fails the whole configuration closed and authorizes nothing.
+   The subscription rule shapes (implemented, experimental) are `{"provider":"openai","account_id":"openai-sub","mode":"subscription"}`, `{"provider":"anthropic","account_id":"anthropic-sub","mode":"subscription"}` and `{"provider":"gemini","account_id":"gemini-sub","mode":"subscription"}`. Any invalid or duplicate rule fails the whole configuration closed and authorizes nothing.
 
 5. Load the credential into an environment variable without echoing it and without shell history. Type the value only at the silent prompt; never paste it into chat, a commit, a log or a shell argument:
 
@@ -78,15 +78,25 @@ Remove `--plan-only` from the same command and run it once. It prints one JSON l
 - token counts, `cost: {amount, currency}` from measured tokens × the supplied price snapshot, `aborted_at_threshold` (true when the cost reached the per-run or total 80 % threshold), `total_spent` for the route and `paid_fallback_authorized: false`;
 - exit status 0 when a run record was written (completed or failed); a provider failure is recorded as `outcome: "failed"` (no spend for an API-key run without measured cost; the `cost_unknown` latch then denies further runs until the ledger is reviewed).
 
-## Experimental subscription routes (OpenAI Codex / Anthropic Claude Code)
+## Experimental subscription routes (OpenAI Codex / Anthropic Claude Code / Gemini Antigravity)
 
-The subscription routes use a local token store outside the tracked tree (`$TOKEN_STORE`, mode 0600) instead of a credential environment variable, and require an explicit per-invocation opt-in. The OAuth client id is never committed: put the public client id of the Codex OAuth harness route into an environment variable at run time.
+The subscription routes use a local token store outside the tracked tree (`$TOKEN_STORE`, mode 0600) instead of a credential environment variable, and require an explicit per-invocation opt-in. The public OAuth client configuration is resolved the same way the harness apps obtain it, in a fixed chain: first a non-empty named environment variable override (`SYNAPBENCH_SUBSCRIPTION_CLIENT_ID`, or any name passed to `--client-id-env`), else the owner's local client config file outside the repository (`SYNAPBENCH_OAUTH_CLIENT_CONFIG`, default `~/.config/synapbench/oauth-clients.json` or `~/.hermes/profiles/synapbench/live-smoke/oauth-clients.json`, mode 0600), else the public client configuration discovered in the locally installed application sources (`~/.hermes/hermes-agent/hermes_cli/auth_constants.py`, `~/.hermes/hermes-agent/agent/anthropic_credentials.py`, and `OAuthProvider.kt` of a TokenApp checkout when `SYNAPBENCH_OAUTH_DISCOVERY_ROOTS` lists it), else the embedded public default. OpenAI Codex (`app_EMoamEEZ73f0CkXaXp7hrann`) and Anthropic Claude Code (`9d1c250a-e61b-44d9-88ed-5944d1962f5e`) have embedded public defaults. The Gemini / Antigravity route has no embedded client configuration: the public Google Antigravity client id and its public installed-app client secret stay out of the repository and are read from the local client config file (or a locally configured TokenApp checkout / override); without one the route fails closed with `subscription_client_id_unavailable`. Local client config file template (create it outside the repository, mode 0600; fill `client_id` and `client_secret` from the local Antigravity/TokenApp app configuration):
+
+```json
+{"version":1,"clients":{"gemini":{"client_id":"<public Antigravity client id>","client_secret":"<public installed-app client secret>"}}}
+```
+
+Inspect which value and source would be used (prints no secret material):
 
 ```sh
-read -rsp "Codex OAuth client id: " SYNAPBENCH_SUBSCRIPTION_CLIENT_ID; echo
-export SYNAPBENCH_SUBSCRIPTION_CLIENT_ID
+cargo run --locked -p synapbench-cli -- subscription-client-id --provider gemini
+SYNAPBENCH_OAUTH_DISCOVERY_ROOTS=/path/to/TokenAppMobile \
+  cargo run --locked -p synapbench-cli -- subscription-client-id --provider gemini
+```
+
+```sh
 export SYNAPBENCH_ALLOW_LIVE_CALLS=1
-export SYNAPBENCH_LIVE_ROUTES='[{"provider":"openai","account_id":"openai-sub","mode":"subscription"},{"provider":"anthropic","account_id":"anthropic-sub","mode":"subscription"}]'
+export SYNAPBENCH_LIVE_ROUTES='[{"provider":"openai","account_id":"openai-sub","mode":"subscription"},{"provider":"anthropic","account_id":"anthropic-sub","mode":"subscription"},{"provider":"gemini","account_id":"gemini-sub","mode":"subscription"}]'
 ```
 
 1. OpenAI Codex device-code login (prints the verification URL `https://auth.openai.com/codex/device` and a user code on stderr; complete the sign-in in the browser):
@@ -94,8 +104,7 @@ export SYNAPBENCH_LIVE_ROUTES='[{"provider":"openai","account_id":"openai-sub","
    ```sh
    cargo run --locked -p synapbench-cli -- subscription-auth \
      --provider openai --account-id openai-sub \
-     --token-store "$TOKEN_STORE" \
-     --client-id-env SYNAPBENCH_SUBSCRIPTION_CLIENT_ID
+     --token-store "$TOKEN_STORE"
    ```
 
 2. Anthropic Claude Code setup-token import (obtain a setup token with the Claude Code CLI in your own shell; enter it only at the silent prompt):
@@ -111,7 +120,15 @@ export SYNAPBENCH_LIVE_ROUTES='[{"provider":"openai","account_id":"openai-sub","
 
    Console API keys (`sk-ant-api*` etc.) are refused with `subscription_token_invalid` on this route; use the API-key route for those.
 
-3. Dry check (no call, no refresh, no ledger or store write):
+3. Gemini / Antigravity loopback PKCE login (binds `127.0.0.1:51121`, prints the Google authorize URL on stderr; open it in a browser on the same machine and approve — the command receives the redirect, validates `state`, exchanges the code with the public installed-app client secret from the resolved client configuration and stores the tokens):
+
+   ```sh
+   cargo run --locked -p synapbench-cli -- subscription-auth \
+     --provider gemini --account-id gemini-sub \
+     --token-store "$TOKEN_STORE"
+   ```
+
+4. Dry check (no call, no refresh, no ledger or store write):
 
    ```sh
    cargo run --locked -p synapbench-cli -- live-smoke \
@@ -123,7 +140,7 @@ export SYNAPBENCH_LIVE_ROUTES='[{"provider":"openai","account_id":"openai-sub","
 
    The plan prints `route_mode: "subscription"`, `route_class: "experimental"`, `experimental: true` and `null` monetary ceilings. The same command with `--provider anthropic --account-id anthropic-sub --model <claude-model>` checks the Anthropic route.
 
-4. The single live run: the same command without `--plan-only`. When the stored token is at or inside the 120-second expiry window the command refreshes once before the smoke call (client id from `--client-id-env`, default `SYNAPBENCH_SUBSCRIPTION_CLIENT_ID`) and persists the rotated tokens in the token store before recording the run. Outcome fields: `route_mode: "subscription"`, `route_class: "experimental"`, `experimental: true`, `plan_quota_used: true`, `cost: null`, `paid_fallback_authorized: false`, `aborted_at_threshold: false`. A second run on the same UTC day is refused with `live_subscription_daily_cap`; a revoked/rejected refresh returns `subscription_auth_revoked` and writes nothing (re-authenticate with `subscription-auth` before retrying).
+5. The single live run: the same command without `--plan-only`. When the stored token is at or inside the 120-second expiry window the command refreshes once before the smoke call (using the resolved public client id, or the optional `--client-id-env` override when set) and persists the rotated tokens in the token store before recording the run. Outcome fields: `route_mode: "subscription"`, `route_class: "experimental"`, `experimental: true`, `plan_quota_used: true`, `cost: null`, `paid_fallback_authorized: false`, `aborted_at_threshold: false`. A second run on the same UTC day is refused with `live_subscription_daily_cap`; a revoked/rejected refresh returns `subscription_auth_revoked` and writes nothing (re-authenticate with `subscription-auth` before retrying). The Gemini / Antigravity route supports the sign-in and the dry check only; a non-plan run is refused with `subscription_route_unavailable` until the Cloud Code inference adapter is implemented.
 
 ## Stop and abort rules
 
@@ -140,6 +157,6 @@ export SYNAPBENCH_LIVE_ROUTES='[{"provider":"openai","account_id":"openai-sub","
 
 ## Current limitations (carried forward)
 
-- The subscription routes (OpenAI Codex device-code login, Anthropic Claude Code setup-token import) are experimental harness-emulation routes (ADR 0009, Round 20 Q265); their live provider acceptance, token refresh/revocation at the provider and provider-block behavior are unverified until the owner-executed runs. No browser-PKCE login flow is implemented; Anthropic uses the external `claude setup-token`/credentials token imported from a named environment variable. A provider block returns `subscription_route_unavailable`; there is no paid fallback.
+- The subscription routes (OpenAI Codex device-code login, Anthropic Claude Code setup-token import, Gemini / Antigravity loopback PKCE login) are experimental harness-emulation routes (ADR 0009, Round 20 Q265); the Google client configuration is not stored in the repository and comes from the local client config file outside the tracked tree; their live provider acceptance, token refresh/revocation at the provider and provider-block behavior are unverified until the owner-executed runs. Anthropic still uses the external `claude setup-token`/credentials token imported from a named environment variable. The Gemini / Antigravity Cloud Code inference adapter for a live-smoke run is carried forward. A provider block returns `subscription_route_unavailable`; there is no paid fallback.
 - Non-streaming response parsing and mid-stream abort inside one streaming response stay carried forward.
 - No custom base URL or proxy; the command uses the adapter's official HTTPS endpoint only.

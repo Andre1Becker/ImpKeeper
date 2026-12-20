@@ -26,7 +26,7 @@ use synapbench_providers::live_smoke::{
 use synapbench_providers::live_transport::LiveHttpsTransport;
 use synapbench_providers::subscription::{
     SubscriptionEndpoints, SubscriptionRoute, SubscriptionTokenStore, TOKEN_REFRESH_SKEW_SECONDS,
-    parse_token_response, refresh_request,
+    parse_token_response, refresh_request_with_client_secret,
 };
 use synapbench_providers::transport::Transport;
 
@@ -64,7 +64,7 @@ pub struct LiveSmokeArgs {
     /// Local token store outside the tracked tree (required for subscription routes).
     #[arg(long)]
     pub token_store: Option<PathBuf>,
-    /// Name of the environment variable holding the OAuth client id (subscription refresh).
+    /// Optional environment variable overriding the embedded public OAuth client id (subscription refresh).
     #[arg(long, default_value = "SYNAPBENCH_SUBSCRIPTION_CLIENT_ID")]
     pub client_id_env: String,
     /// Explicit per-provider/per-account opt-in for the experimental subscription route.
@@ -425,15 +425,16 @@ fn run_live_smoke_with(
 fn subscription_adapter(
     route: SubscriptionRoute,
     subscription_base: Option<&str>,
-) -> ProviderAdapter {
+) -> Option<ProviderAdapter> {
     let adapter = match route {
         SubscriptionRoute::OpenAiCodex => ProviderAdapter::openai_subscription(),
         SubscriptionRoute::AnthropicClaudeCode => ProviderAdapter::anthropic_subscription(),
+        SubscriptionRoute::GeminiAntigravity => return None,
     };
-    match subscription_base {
+    Some(match subscription_base {
         Some(base) => adapter.with_base_url(base),
         None => adapter,
-    }
+    })
 }
 
 fn subscription_endpoints(
@@ -511,6 +512,12 @@ pub(crate) fn run_live_smoke_with_base(
             if args.plan_only {
                 return Ok(plan_json(&plan));
             }
+            if subscription_route == SubscriptionRoute::GeminiAntigravity {
+                // Gemini / Antigravity sign-in, token storage and refresh are
+                // implemented; the Cloud Code inference adapter for the
+                // live-smoke call is carried forward.
+                return Err(fixed_error("subscription_route_unavailable"));
+            }
             let transport = transport_factory()?;
             let now_unix = clock.now_unix_seconds();
             if tokens.needs_refresh(now_unix, TOKEN_REFRESH_SKEW_SECONDS) {
@@ -521,13 +528,22 @@ pub(crate) fn run_live_smoke_with_base(
                 if !valid_credential_env_name(&args.client_id_env) {
                     return Err(fixed_error("subscription_client_id_invalid"));
                 }
-                let client_id = env_lookup(&args.client_id_env)
-                    .filter(|value| !value.is_empty())
-                    .ok_or_else(|| fixed_error("subscription_client_id_invalid"))?;
+                let client_id = crate::subscription_auth::resolve_client_id(
+                    subscription_route,
+                    &args.client_id_env,
+                    env_lookup,
+                )
+                .map_err(fixed_error)?;
                 let endpoints =
                     subscription_endpoints(subscription_route, subscription_base.as_deref());
-                let request = refresh_request(&endpoints, &client_id, &refresh_token)
-                    .map_err(|error| fixed_error(error.label()))?;
+                let client_secret = subscription_route.default_client_secret();
+                let request = refresh_request_with_client_secret(
+                    &endpoints,
+                    &client_id,
+                    client_secret.as_deref(),
+                    &refresh_token,
+                )
+                .map_err(|error| fixed_error(error.label()))?;
                 let response = transport
                     .send(&request)
                     .map_err(|_| fixed_error("subscription_transport_error"))?;
@@ -551,6 +567,7 @@ pub(crate) fn run_live_smoke_with_base(
                 tokens = refreshed;
             }
             let adapter = subscription_adapter(subscription_route, subscription_base.as_deref())
+                .ok_or_else(|| fixed_error("subscription_route_unavailable"))?
                 .with_experimental_opt_in(true);
             let client = build_client(adapter, transport, tokens.access_token, args, None, true);
             run_and_record(&client, args, policy, &mut ledger, &args.ledger, clock)
@@ -1385,13 +1402,18 @@ mod tests {
             &args,
             &policy,
             |_| None,
-            |name| (name == "SYNAP_CLIENT_ID").then(|| "client-1".to_string()),
+            |_| None,
             || Ok(Arc::new(FixtureHttpTransport::new(2_000)) as Arc<dyn Transport>),
             Some(format!("http://127.0.0.1:{}", server.port())),
             &FixedClock::new(NOW),
         )
         .expect("refreshed run");
         assert_eq!(value["ok"], true);
+        let refresh_form = String::from_utf8_lossy(&server.requests()[0].body).to_string();
+        assert!(
+            refresh_form.contains("client_id=app_EMoamEEZ73f0CkXaXp7hrann"),
+            "refresh uses the embedded public Codex client id when no override is set: {refresh_form}"
+        );
         let reloaded = SubscriptionTokenStore::load(&store_path).expect("reload store");
         let tokens = reloaded.tokens_for("openai", "openai-sub").expect("tokens");
         assert_eq!(tokens.access_token, "fresh-access-token");
