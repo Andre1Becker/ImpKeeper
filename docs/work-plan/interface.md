@@ -2,7 +2,7 @@
 
 Part of the [SynapBench work plan](../work-plan.md).
 
-Apply [Round 9](../round-9-decisions.md). These are planned checks; the three UI concepts have been produced and the owner selected Workbench. The [shared-element morphing slice](../packages/WP12-interface.md#next-slice--shared-element-morphing-between-views-fixture-backed) is proposed 2026-12-20 under the standing owner approval; full scenario end states, manual assistive-technology, OS-keyboard and native-zoom checks, packaged installers, and the WP13 rows remain planned or carried forward.
+Apply [Round 9](../round-9-decisions.md). These are planned checks; the three UI concepts have been produced and the owner selected Workbench. The [shared-element morphing slice](../packages/WP12-interface.md#current-slice--shared-element-morphing-between-views-fixture-backed) is owner-approved 2026-12-20 under the standing owner approval and implementation is in progress; full scenario end states, manual assistive-technology, OS-keyboard and native-zoom checks, packaged installers, and the WP13 rows remain planned or carried forward.
 
 - WP12: Present three distinct interactive concepts using one representative scenario set (a simple question, a multi-file coding task with an approval, and a multi-agent goal). Obtain the owner's choice before building the product shell. Verify one shared design system, desktop and web parity and layout presets that do not alter permissions.
 - WP12/WP13: Test keyboard-only operation, focus visibility, screen-reader announcements during streaming without per-token chatter, zoom, contrast in both themes and reduced motion. Confirm Esc never cancels a task and that hidden reasoning is never rendered.
