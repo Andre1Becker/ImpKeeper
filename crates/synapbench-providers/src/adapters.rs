@@ -1741,6 +1741,7 @@ pub fn classify_transport_error(error: &TransportError) -> Option<NormalizedEven
     match error {
         TransportError::Timeout => Some(NormalizedEvent::error(ErrorKind::Timeout, None, None)),
         TransportError::Io(_) => Some(NormalizedEvent::error(ErrorKind::Disconnected, None, None)),
+        TransportError::Tls(_) => Some(NormalizedEvent::error(ErrorKind::Disconnected, None, None)),
         TransportError::ResponseTooLarge => {
             Some(NormalizedEvent::error(ErrorKind::Malformed, None, None))
         }

@@ -13,6 +13,7 @@ use synapbench_storage::{Database, ReplayOutcome};
 mod browser_fixture;
 mod dry_run;
 mod handoff_fixture;
+mod live_smoke;
 mod live_smoke_fixture;
 mod mcp_fixture;
 mod orchestrator_fixture;
@@ -76,6 +77,8 @@ enum Command {
         #[arg(long)]
         reset: bool,
     },
+    /// Run one explicit live provider smoke through the HTTPS transport.
+    LiveSmoke(live_smoke::LiveSmokeArgs),
     /// Run the offline WP04 read-only runtime fixture.
     RuntimeFixture {
         #[arg(long, value_enum, default_value = "citation")]
@@ -212,6 +215,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::LiveSmokeFixture { dir, reset } => {
             let result = live_smoke_fixture::run_live_smoke_fixture(&dir, reset)?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
+        Command::LiveSmoke(args) => {
+            let result = live_smoke::run_live_smoke_command(&args)?;
             println!("{}", serde_json::to_string(&result)?);
         }
         Command::RuntimeFixture { scenario } => {

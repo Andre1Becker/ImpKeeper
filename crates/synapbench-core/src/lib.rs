@@ -40,7 +40,7 @@ pub const QUOTA_FAILOVER_CONTRACT_VERSION: u32 = 6;
 /// Version of the WP17 activity office projection and app-wide achievements contract.
 pub const ACTIVITY_ACHIEVEMENTS_CONTRACT_VERSION: u32 = 1;
 /// Version of the live-smoke policy, ledger and record contract.
-pub const LIVE_SMOKE_CONTRACT_VERSION: u32 = 1;
+pub const LIVE_SMOKE_CONTRACT_VERSION: u32 = 2;
 
 /// Maximum number of criterion positions in a verified delegation receipt set.
 pub const MAX_DELEGATION_RECEIPTS: usize = 16;

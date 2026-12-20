@@ -88,6 +88,8 @@ pub enum TransportError {
     Timeout,
     #[error("provider response exceeded size bound")]
     ResponseTooLarge,
+    #[error("TLS transport error: {0}")]
+    Tls(String),
     #[error("transport I/O error: {0}")]
     Io(String),
 }
@@ -129,6 +131,7 @@ fn is_loopback(host: &str) -> bool {
 
 impl Transport for FixtureHttpTransport {
     fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
+        validate_request_target(request)?;
         if request.scheme != "http" || !is_loopback(&request.host) {
             return Err(TransportError::LiveCallsDisabled(format!(
                 "{}://{}",
@@ -136,7 +139,7 @@ impl Transport for FixtureHttpTransport {
             )));
         }
         let address = format!("{}:{}", request.host, request.port);
-        let mut stream =
+        let stream =
             TcpStream::connect(&address).map_err(|err| TransportError::Io(err.to_string()))?;
         let timeout = if request.timeout_ms == 0 {
             self.default_timeout_ms
@@ -150,125 +153,206 @@ impl Transport for FixtureHttpTransport {
         stream
             .set_write_timeout(Some(duration))
             .map_err(|err| TransportError::Io(err.to_string()))?;
-
-        let host_header = if request.port == 80 {
-            request.host.clone()
-        } else {
-            format!("{}:{}", request.host, request.port)
-        };
-        let mut head = format!(
-            "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n",
-            "POST",
-            if request.path.is_empty() {
-                "/"
-            } else {
-                &request.path
-            },
-            host_header,
-            request.body.len()
-        );
-        for (name, value) in &request.headers {
-            if name.eq_ignore_ascii_case("host")
-                || name.eq_ignore_ascii_case("content-length")
-                || name.eq_ignore_ascii_case("connection")
-            {
-                continue;
-            }
-            head.push_str(&format!("{name}: {value}\r\n"));
-        }
-        head.push_str("\r\n");
-        stream
-            .write_all(head.as_bytes())
-            .and_then(|()| stream.write_all(&request.body))
-            .and_then(|()| stream.flush())
-            .map_err(|err| map_io_error(err, true))?;
-
         let max_bytes = request.max_response_bytes.min(self.max_response_bytes);
-        let mut reader = BufReader::new(stream);
-        let mut status_line = String::new();
-        reader
-            .read_line(&mut status_line)
-            .map_err(|err| map_io_error(err, false))?;
-        if status_line.trim().is_empty() {
-            return Err(TransportError::Io("empty HTTP response".into()));
-        }
-        let status = status_line
-            .split_whitespace()
-            .nth(1)
-            .and_then(|code| code.parse::<u16>().ok())
-            .ok_or_else(|| TransportError::Io("malformed HTTP status line".into()))?;
-
-        let mut headers = Vec::new();
-        loop {
-            let mut line = String::new();
-            let read = reader
-                .read_line(&mut line)
-                .map_err(|err| map_io_error(err, false))?;
-            if read == 0 || line == "\r\n" || line == "\n" {
-                break;
-            }
-            if let Some((name, value)) = line.split_once(':') {
-                headers.push((name.trim().to_string(), value.trim().to_string()));
-            }
-        }
-        let content_length = headers
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case("content-length"))
-            .and_then(|(_, value)| value.parse::<usize>().ok());
-        let chunked = headers.iter().any(|(key, value)| {
-            key.eq_ignore_ascii_case("transfer-encoding")
-                && value.to_ascii_lowercase().contains("chunked")
-        });
-
-        let (body, truncated) = if chunked {
-            let body = read_chunked(&mut reader, max_bytes)?;
-            (body, false)
-        } else if let Some(length) = content_length {
-            if length > max_bytes {
-                return Err(TransportError::ResponseTooLarge);
-            }
-            let mut body = vec![0u8; length];
-            let mut filled = 0usize;
-            let mut truncated = false;
-            while filled < length {
-                match reader.read(&mut body[filled..]) {
-                    Ok(0) => {
-                        truncated = true;
-                        break;
-                    }
-                    Ok(n) => filled += n,
-                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(err) => return Err(map_io_error(err, false)),
-                }
-            }
-            body.truncate(filled);
-            (body, truncated)
-        } else {
-            let mut body = Vec::new();
-            let mut buffer = [0u8; 8192];
-            loop {
-                match reader.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        if body.len() + n > max_bytes {
-                            return Err(TransportError::ResponseTooLarge);
-                        }
-                        body.extend_from_slice(&buffer[..n]);
-                    }
-                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(err) => return Err(map_io_error(err, false)),
-                }
-            }
-            (body, false)
-        };
-
-        Ok(HttpResponse {
-            status,
-            headers,
-            body,
-            truncated,
-        })
+        exchange_http(stream, request, max_bytes)
     }
+}
+
+fn is_token(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
+fn valid_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    if let Some(rest) = host.strip_prefix('[') {
+        let Some(inner) = rest.strip_suffix(']') else {
+            return false;
+        };
+        return inner.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    if host.starts_with('.') || host.ends_with('.') || host.contains("..") {
+        return false;
+    }
+    if !host
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+    {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty() && !label.starts_with('-') && !label.ends_with('-') && label.len() <= 63
+    })
+}
+
+/// Validate a request target before any socket is opened: scheme, host, port,
+/// path and header names/values must be free of injection characters and
+/// bounded in size. Shared by the fixture and the live HTTPS transports.
+pub fn validate_request_target(request: &HttpRequest) -> Result<(), TransportError> {
+    if request.scheme != "http" && request.scheme != "https" {
+        return Err(TransportError::InvalidBaseUrl);
+    }
+    if !valid_host(&request.host) || request.port == 0 {
+        return Err(TransportError::InvalidBaseUrl);
+    }
+    if !request.path.starts_with('/')
+        || request.path.len() > 2048
+        || request.path.bytes().any(|b| b < 0x21 || b == 0x7f)
+    {
+        return Err(TransportError::InvalidBaseUrl);
+    }
+    if request.headers.len() > 64 {
+        return Err(TransportError::InvalidBaseUrl);
+    }
+    for (name, value) in &request.headers {
+        if !is_token(name) || value.len() > 4096 || value.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err(TransportError::InvalidBaseUrl);
+        }
+    }
+    Ok(())
+}
+
+/// Shared HTTP/1.1 request write and response parse over any byte stream.
+/// Redirects are never followed and the response body is size-bounded.
+pub(crate) fn exchange_http<S: Read + Write>(
+    mut stream: S,
+    request: &HttpRequest,
+    max_bytes: usize,
+) -> Result<HttpResponse, TransportError> {
+    let default_port = if request.scheme == "https" { 443 } else { 80 };
+    let host_header = if request.port == default_port {
+        request.host.clone()
+    } else {
+        format!("{}:{}", request.host, request.port)
+    };
+    let mut head = format!(
+        "POST {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        request.path,
+        host_header,
+        request.body.len()
+    );
+    for (name, value) in &request.headers {
+        if name.eq_ignore_ascii_case("host")
+            || name.eq_ignore_ascii_case("content-length")
+            || name.eq_ignore_ascii_case("connection")
+        {
+            continue;
+        }
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    stream
+        .write_all(head.as_bytes())
+        .and_then(|()| stream.write_all(&request.body))
+        .and_then(|()| stream.flush())
+        .map_err(|err| map_io_error(err, true))?;
+
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    reader
+        .read_line(&mut status_line)
+        .map_err(|err| map_io_error(err, false))?;
+    if status_line.trim().is_empty() {
+        return Err(TransportError::Io("empty HTTP response".into()));
+    }
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| TransportError::Io("malformed HTTP status line".into()))?;
+
+    let mut headers = Vec::new();
+    loop {
+        let mut line = String::new();
+        let read = reader
+            .read_line(&mut line)
+            .map_err(|err| map_io_error(err, false))?;
+        if read == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            headers.push((name.trim().to_string(), value.trim().to_string()));
+        }
+    }
+    let content_length = headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.parse::<usize>().ok());
+    let chunked = headers.iter().any(|(key, value)| {
+        key.eq_ignore_ascii_case("transfer-encoding")
+            && value.to_ascii_lowercase().contains("chunked")
+    });
+
+    let (body, truncated) = if chunked {
+        let body = read_chunked(&mut reader, max_bytes)?;
+        (body, false)
+    } else if let Some(length) = content_length {
+        if length > max_bytes {
+            return Err(TransportError::ResponseTooLarge);
+        }
+        let mut body = vec![0u8; length];
+        let mut filled = 0usize;
+        let mut truncated = false;
+        while filled < length {
+            match reader.read(&mut body[filled..]) {
+                Ok(0) => {
+                    truncated = true;
+                    break;
+                }
+                Ok(n) => filled += n,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(map_io_error(err, false)),
+            }
+        }
+        body.truncate(filled);
+        (body, truncated)
+    } else {
+        let mut body = Vec::new();
+        let mut buffer = [0u8; 8192];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if body.len() + n > max_bytes {
+                        return Err(TransportError::ResponseTooLarge);
+                    }
+                    body.extend_from_slice(&buffer[..n]);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(map_io_error(err, false)),
+            }
+        }
+        (body, false)
+    };
+
+    Ok(HttpResponse {
+        status,
+        headers,
+        body,
+        truncated,
+    })
 }
 
 fn map_io_error(err: std::io::Error, write_side: bool) -> TransportError {
@@ -283,10 +367,7 @@ fn map_io_error(err: std::io::Error, write_side: bool) -> TransportError {
     }
 }
 
-fn read_chunked(
-    reader: &mut BufReader<TcpStream>,
-    max_bytes: usize,
-) -> Result<Vec<u8>, TransportError> {
+fn read_chunked<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<Vec<u8>, TransportError> {
     let mut body = Vec::new();
     loop {
         let mut size_line = String::new();
@@ -312,7 +393,7 @@ fn read_chunked(
             }
             break;
         }
-        if body.len() + size > max_bytes {
+        if size > max_bytes.saturating_sub(body.len()) {
             return Err(TransportError::ResponseTooLarge);
         }
         let start = body.len();
@@ -411,5 +492,114 @@ mod tests {
             transport.send(&tls),
             Err(TransportError::LiveCallsDisabled(_))
         ));
+    }
+
+    fn valid_target() -> HttpRequest {
+        let mut request = HttpRequest::post("example.test", 443, "/v1/chat", b"{}".to_vec());
+        request.scheme = "https".into();
+        request
+    }
+
+    #[test]
+    fn request_target_validation_enforces_bounds() {
+        assert_eq!(validate_request_target(&valid_target()), Ok(()));
+
+        let mut scheme = valid_target();
+        scheme.scheme = "ftp".into();
+        assert_eq!(
+            validate_request_target(&scheme),
+            Err(TransportError::InvalidBaseUrl)
+        );
+
+        let mut port = valid_target();
+        port.port = 0;
+        assert_eq!(
+            validate_request_target(&port),
+            Err(TransportError::InvalidBaseUrl)
+        );
+
+        let mut host_long = valid_target();
+        host_long.host = "a".repeat(254);
+        assert_eq!(
+            validate_request_target(&host_long),
+            Err(TransportError::InvalidBaseUrl)
+        );
+        let mut host_253 = valid_target();
+        host_253.host = format!(
+            "{}.{}.{}.{}",
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(61)
+        );
+        assert_eq!(host_253.host.len(), 253);
+        assert_eq!(validate_request_target(&host_253), Ok(()));
+
+        let mut hyphen = valid_target();
+        hyphen.host = "exa-.test".into();
+        assert_eq!(
+            validate_request_target(&hyphen),
+            Err(TransportError::InvalidBaseUrl)
+        );
+        let mut trailing_dot = valid_target();
+        trailing_dot.host = "example.test.".into();
+        assert_eq!(
+            validate_request_target(&trailing_dot),
+            Err(TransportError::InvalidBaseUrl)
+        );
+
+        let mut fake_ipv6 = valid_target();
+        fake_ipv6.host = "[abcd]".into();
+        assert_eq!(
+            validate_request_target(&fake_ipv6),
+            Err(TransportError::InvalidBaseUrl)
+        );
+        let mut valid_ipv6 = valid_target();
+        valid_ipv6.host = "[::1]".into();
+        assert_eq!(validate_request_target(&valid_ipv6), Ok(()));
+
+        let mut path_ok = valid_target();
+        path_ok.path = format!("/{}", "a".repeat(2047));
+        assert_eq!(validate_request_target(&path_ok), Ok(()));
+        let mut path_long = valid_target();
+        path_long.path = format!("/{}", "a".repeat(2048));
+        assert_eq!(
+            validate_request_target(&path_long),
+            Err(TransportError::InvalidBaseUrl)
+        );
+
+        let mut headers_ok = valid_target();
+        headers_ok.headers = (0..64)
+            .map(|index| (format!("X-H{index}"), "value".to_string()))
+            .collect();
+        assert_eq!(validate_request_target(&headers_ok), Ok(()));
+        let mut headers_long = valid_target();
+        headers_long.headers = (0..65)
+            .map(|index| (format!("X-H{index}"), "value".to_string()))
+            .collect();
+        assert_eq!(
+            validate_request_target(&headers_long),
+            Err(TransportError::InvalidBaseUrl)
+        );
+
+        let mut name_ok = valid_target();
+        name_ok.headers = vec![("A".repeat(64), "value".into())];
+        assert_eq!(validate_request_target(&name_ok), Ok(()));
+        let mut name_long = valid_target();
+        name_long.headers = vec![("A".repeat(65), "value".into())];
+        assert_eq!(
+            validate_request_target(&name_long),
+            Err(TransportError::InvalidBaseUrl)
+        );
+
+        let mut value_ok = valid_target();
+        value_ok.headers = vec![("X-Test".into(), "v".repeat(4096))];
+        assert_eq!(validate_request_target(&value_ok), Ok(()));
+        let mut value_long = valid_target();
+        value_long.headers = vec![("X-Test".into(), "v".repeat(4097))];
+        assert_eq!(
+            validate_request_target(&value_long),
+            Err(TransportError::InvalidBaseUrl)
+        );
     }
 }

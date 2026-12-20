@@ -1,0 +1,417 @@
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::Arc;
+use std::time::Duration;
+
+use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+
+use crate::contract::MAX_RESPONSE_BYTES;
+use crate::transport::{
+    HttpRequest, HttpResponse, Transport, TransportError, exchange_http, validate_request_target,
+};
+
+/// Live HTTPS transport for explicit live-smoke runs only. Accepts only
+/// `https` requests, refuses malformed request targets before any socket is
+/// opened, verifies the peer certificate and hostname with rustls against the
+/// configured root store, follows no redirects and uses no proxy.
+#[derive(Clone)]
+pub struct LiveHttpsTransport {
+    config: Arc<ClientConfig>,
+    default_timeout_ms: u64,
+    max_response_bytes: usize,
+}
+
+impl LiveHttpsTransport {
+    /// Build the transport from the platform native root store; fails closed
+    /// when no trust anchor can be loaded.
+    pub fn from_native_roots(default_timeout_ms: u64) -> Result<Self, TransportError> {
+        let loaded = rustls_native_certs::load_native_certs();
+        Self::with_root_certificates(loaded.certs, default_timeout_ms, MAX_RESPONSE_BYTES)
+    }
+
+    /// Build the transport from an explicit root set (loopback TLS fixtures
+    /// and tests); fails closed when no valid trust anchor is present.
+    pub fn with_root_certificates(
+        certificates: Vec<CertificateDer<'static>>,
+        default_timeout_ms: u64,
+        max_response_bytes: usize,
+    ) -> Result<Self, TransportError> {
+        let mut roots = RootCertStore::empty();
+        let (added, _ignored) = roots.add_parsable_certificates(certificates);
+        if added == 0 {
+            return Err(TransportError::Tls("no trusted root certificates".into()));
+        }
+        // The ring provider keeps the build dependency-light; the only
+        // available provider feature in this workspace is ring.
+        #[allow(deprecated)]
+        let builder = ClientConfig::builder();
+        let config = builder.with_root_certificates(roots).with_no_client_auth();
+        Ok(Self {
+            config: Arc::new(config),
+            default_timeout_ms,
+            max_response_bytes,
+        })
+    }
+}
+
+impl Transport for LiveHttpsTransport {
+    fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
+        validate_request_target(request)?;
+        if request.scheme != "https" {
+            return Err(TransportError::InvalidBaseUrl);
+        }
+        let server_name_text = request
+            .host
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .unwrap_or(&request.host)
+            .to_string();
+        let server_name =
+            ServerName::try_from(server_name_text).map_err(|_| TransportError::InvalidBaseUrl)?;
+        let connection = ClientConnection::new(Arc::clone(&self.config), server_name)
+            .map_err(|_| TransportError::Tls("TLS client setup failed".into()))?;
+        let timeout_ms = if request.timeout_ms == 0 {
+            self.default_timeout_ms
+        } else {
+            request.timeout_ms
+        };
+        let duration = Duration::from_millis(timeout_ms);
+        let address = format!("{}:{}", request.host, request.port);
+        let candidates = address
+            .to_socket_addrs()
+            .map_err(|err| TransportError::Io(err.to_string()))?;
+        let mut stream = None;
+        let mut last_error = None;
+        for candidate in candidates {
+            match TcpStream::connect_timeout(&candidate, duration) {
+                Ok(connected) => {
+                    stream = Some(connected);
+                    break;
+                }
+                Err(err) => last_error = Some(err),
+            }
+        }
+        let stream = match stream {
+            Some(stream) => stream,
+            None => {
+                return Err(match last_error {
+                    Some(err)
+                        if matches!(
+                            err.kind(),
+                            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                        ) =>
+                    {
+                        TransportError::Timeout
+                    }
+                    Some(err) => TransportError::Io(err.to_string()),
+                    None => TransportError::Io("could not resolve host".into()),
+                });
+            }
+        };
+        stream
+            .set_read_timeout(Some(duration))
+            .map_err(|err| TransportError::Io(err.to_string()))?;
+        stream
+            .set_write_timeout(Some(duration))
+            .map_err(|err| TransportError::Io(err.to_string()))?;
+
+        let mut tls = StreamOwned::new(connection, stream);
+        {
+            let StreamOwned { conn, sock } = &mut tls;
+            while conn.is_handshaking() {
+                conn.complete_io(sock).map_err(map_handshake_error)?;
+            }
+        }
+        let max_bytes = request.max_response_bytes.min(self.max_response_bytes);
+        exchange_http(tls, request, max_bytes)
+    }
+}
+
+fn map_handshake_error(err: std::io::Error) -> TransportError {
+    match err.kind() {
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => TransportError::Timeout,
+        _ => TransportError::Tls(format!("handshake failed: {err}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpListener};
+    use std::thread::{self, JoinHandle};
+    use std::time::Duration;
+
+    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+    use rustls::{ServerConfig, ServerConnection, StreamOwned as ServerStream};
+
+    struct CertMaterial {
+        cert_chain: Vec<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
+    }
+
+    fn self_signed(names: &[&str]) -> CertMaterial {
+        let certified = rcgen::generate_simple_self_signed(
+            names
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>(),
+        )
+        .expect("generate certificate");
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            certified.signing_key.serialize_der(),
+        ));
+        CertMaterial {
+            cert_chain: vec![certified.cert.der().clone()],
+            key,
+        }
+    }
+
+    enum Reply {
+        Fixed(Vec<u8>),
+        DelayThenFixed(Duration, Vec<u8>),
+    }
+
+    fn spawn_tls_server(cert: &CertMaterial, reply: Reply) -> (SocketAddr, JoinHandle<()>) {
+        #[allow(deprecated)]
+        let server_builder = ServerConfig::builder();
+        let config = Arc::new(
+            server_builder
+                .with_no_client_auth()
+                .with_single_cert(cert.cert_chain.clone(), cert.key.clone_key())
+                .expect("server config"),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let handle = thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let connection = ServerConnection::new(config).expect("server connection");
+            let mut tls = ServerStream::new(connection, stream);
+            let _ = read_request(&mut tls);
+            let bytes = match reply {
+                Reply::Fixed(bytes) => bytes,
+                Reply::DelayThenFixed(delay, bytes) => {
+                    thread::sleep(delay);
+                    bytes
+                }
+            };
+            let _ = tls.write_all(&bytes);
+            let _ = tls.flush();
+        });
+        (addr, handle)
+    }
+
+    fn read_request<S: Read>(stream: &mut S) -> std::io::Result<Vec<u8>> {
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let mut header_end = None;
+        let mut content_length = 0usize;
+        loop {
+            let read = stream.read(&mut chunk)?;
+            if read == 0 {
+                break;
+            }
+            buffer.extend_from_slice(&chunk[..read]);
+            if header_end.is_none()
+                && let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n")
+            {
+                header_end = Some(position + 4);
+                let head = String::from_utf8_lossy(&buffer[..position]);
+                for line in head.split("\r\n") {
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        content_length = value.trim().parse::<usize>().unwrap_or(0);
+                    }
+                }
+            }
+            if let Some(end) = header_end
+                && buffer.len() >= end + content_length
+            {
+                break;
+            }
+        }
+        Ok(buffer)
+    }
+
+    fn https_transport(cert: &CertMaterial, timeout_ms: u64) -> LiveHttpsTransport {
+        LiveHttpsTransport::with_root_certificates(
+            cert.cert_chain.clone(),
+            timeout_ms,
+            MAX_RESPONSE_BYTES,
+        )
+        .expect("transport")
+    }
+
+    fn https_request(addr: SocketAddr, path: &str, body: &[u8]) -> HttpRequest {
+        let mut request = HttpRequest::post("localhost", addr.port(), path, body.to_vec());
+        request.scheme = "https".into();
+        request
+    }
+
+    const OK_RESPONSE: &[u8] =
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}";
+
+    #[test]
+    fn live_https_roundtrip_and_chunked_response() {
+        let cert = self_signed(&["localhost"]);
+        let (addr, handle) = spawn_tls_server(&cert, Reply::Fixed(OK_RESPONSE.to_vec()));
+        let transport = https_transport(&cert, 2_000);
+        let response = transport
+            .send(&https_request(
+                addr,
+                "/v1/chat/completions",
+                b"{\"prompt\":\"ok\"}",
+            ))
+            .expect("https roundtrip");
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"{\"ok\":true}".to_vec());
+        assert_eq!(response.header("content-type"), Some("application/json"));
+        handle.join().expect("server joined");
+
+        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n".to_vec();
+        let (addr, handle) = spawn_tls_server(&cert, Reply::Fixed(chunked));
+        let response = transport
+            .send(&https_request(addr, "/v1/messages", b"{}"))
+            .expect("chunked roundtrip");
+        assert_eq!(response.body, b"hello world".to_vec());
+        handle.join().expect("server joined");
+    }
+
+    #[test]
+    fn live_https_rejects_untrusted_certificate_and_plaintext_peer() {
+        let server_cert = self_signed(&["localhost"]);
+        let other_cert = self_signed(&["localhost"]);
+        let (addr, handle) = spawn_tls_server(&server_cert, Reply::Fixed(OK_RESPONSE.to_vec()));
+        let transport = https_transport(&other_cert, 2_000);
+        let error = transport
+            .send(&https_request(addr, "/v1/chat/completions", b"{}"))
+            .expect_err("untrusted certificate must fail");
+        assert!(matches!(error, TransportError::Tls(_)), "got {error:?}");
+        drop(handle);
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n\r\nplaintext");
+            }
+        });
+        let transport = https_transport(&server_cert, 2_000);
+        let error = transport
+            .send(&https_request(addr, "/v1/chat/completions", b"{}"))
+            .expect_err("plaintext peer must fail");
+        assert!(matches!(error, TransportError::Tls(_)), "got {error:?}");
+        drop(handle);
+    }
+
+    #[test]
+    fn live_https_enforces_response_bound_and_timeout() {
+        let cert = self_signed(&["localhost"]);
+        let large = b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n".to_vec();
+        let (addr, handle) = spawn_tls_server(&cert, Reply::Fixed(large));
+        let transport =
+            LiveHttpsTransport::with_root_certificates(cert.cert_chain.clone(), 2_000, 128)
+                .expect("transport");
+        let error = transport
+            .send(&https_request(addr, "/v1/chat/completions", b"{}"))
+            .expect_err("oversized response must fail");
+        assert_eq!(error, TransportError::ResponseTooLarge);
+        drop(handle);
+
+        let overflow_chunk =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nA\r\nffffffffffffffff\r\n"
+                .to_vec();
+        let (addr, handle) = spawn_tls_server(&cert, Reply::Fixed(overflow_chunk));
+        let error = transport
+            .send(&https_request(addr, "/v1/chat/completions", b"{}"))
+            .expect_err("overflowing chunk size must fail");
+        assert_eq!(error, TransportError::ResponseTooLarge);
+        drop(handle);
+
+        let (addr, handle) = spawn_tls_server(
+            &cert,
+            Reply::DelayThenFixed(Duration::from_millis(600), OK_RESPONSE.to_vec()),
+        );
+        let transport = https_transport(&cert, 150);
+        let error = transport
+            .send(&https_request(addr, "/v1/chat/completions", b"{}"))
+            .expect_err("slow response must time out");
+        assert_eq!(error, TransportError::Timeout);
+        drop(handle);
+    }
+
+    #[test]
+    fn live_https_refuses_non_https_and_injection_targets() {
+        let cert = self_signed(&["localhost"]);
+        let transport = https_transport(&cert, 1_000);
+        let mut http = HttpRequest::post("localhost", 80, "/", b"{}".to_vec());
+        http.scheme = "http".into();
+        assert_eq!(transport.send(&http), Err(TransportError::InvalidBaseUrl));
+
+        let mut bad_host = https_request("127.0.0.1:1".parse::<SocketAddr>().unwrap(), "/", b"{}");
+        bad_host.host = "evil.test\r\nX-Injected: 1".into();
+        assert_eq!(
+            transport.send(&bad_host),
+            Err(TransportError::InvalidBaseUrl)
+        );
+
+        let mut bad_userinfo =
+            https_request("127.0.0.1:1".parse::<SocketAddr>().unwrap(), "/", b"{}");
+        bad_userinfo.host = "user@evil.test".into();
+        assert_eq!(
+            transport.send(&bad_userinfo),
+            Err(TransportError::InvalidBaseUrl)
+        );
+
+        let mut bad_path = https_request("127.0.0.1:1".parse::<SocketAddr>().unwrap(), "/", b"{}");
+        bad_path.path = "/ok\r\nX-Injected: 1".into();
+        assert_eq!(
+            transport.send(&bad_path),
+            Err(TransportError::InvalidBaseUrl)
+        );
+
+        let mut bad_header_name =
+            https_request("127.0.0.1:1".parse::<SocketAddr>().unwrap(), "/", b"{}");
+        bad_header_name.headers = vec![("Bad Name".into(), "value".into())];
+        assert_eq!(
+            transport.send(&bad_header_name),
+            Err(TransportError::InvalidBaseUrl)
+        );
+
+        let mut bad_header_value =
+            https_request("127.0.0.1:1".parse::<SocketAddr>().unwrap(), "/", b"{}");
+        bad_header_value.headers = vec![("X-Test".into(), "a\r\nb".into())];
+        assert_eq!(
+            transport.send(&bad_header_value),
+            Err(TransportError::InvalidBaseUrl)
+        );
+    }
+
+    #[test]
+    fn live_https_rejects_hostname_mismatch_with_trusted_certificate() {
+        let wrong_name = self_signed(&["wrong.test"]);
+        let (addr, handle) = spawn_tls_server(&wrong_name, Reply::Fixed(OK_RESPONSE.to_vec()));
+        let transport = https_transport(&wrong_name, 2_000);
+        let error = transport
+            .send(&https_request(addr, "/v1/chat/completions", b"{}"))
+            .expect_err("hostname mismatch must fail");
+        assert!(matches!(error, TransportError::Tls(_)), "got {error:?}");
+        drop(handle);
+    }
+
+    #[test]
+    fn live_https_construction_fails_closed_without_roots() {
+        assert!(matches!(
+            LiveHttpsTransport::with_root_certificates(Vec::new(), 1_000, 128),
+            Err(TransportError::Tls(_))
+        ));
+        let invalid = CertificateDer::from(vec![0u8, 1, 2, 3]);
+        assert!(matches!(
+            LiveHttpsTransport::with_root_certificates(vec![invalid], 1_000, 128),
+            Err(TransportError::Tls(_))
+        ));
+    }
+}

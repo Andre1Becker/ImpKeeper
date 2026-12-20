@@ -364,3 +364,198 @@ fn security_fixture_audit_verify_and_canary_gate_roundtrip() {
     assert!(!out.status.success(), "canary scan gate must fail closed");
     assert!(String::from_utf8_lossy(&out.stdout).contains("leak.log"));
 }
+
+#[test]
+fn live_smoke_command_refuses_and_plans_without_live_call() {
+    const CANARY: &str = "CANARY_LIVE_COMMAND_CLI_WP03_4D7E";
+    const ROUTES: &str = r#"[{"provider":"deepseek","account_id":"deepseek-api","mode":"api_key","total":{"amount":10,"currency":"USD"},"per_run":{"amount":2,"currency":"USD"}},{"provider":"openai","account_id":"openai-sub","mode":"subscription"}]"#;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ledger = dir.path().join("live-smoke-ledger.json");
+    let ledger_arg = ledger.to_str().expect("ledger path");
+
+    let base_args = |provider: &str, account: &str, model: &str, plan_only: bool| -> Vec<String> {
+        let mut args: Vec<String> = [
+            "live-smoke",
+            "--ledger",
+            ledger_arg,
+            "--provider",
+            provider,
+            "--account-id",
+            account,
+            "--model",
+            model,
+            "--credential-env",
+            "SYNAPBENCH_LIVE_SMOKE_TEST_KEY",
+            "--input-price-per-million",
+            "1",
+            "--output-price-per-million",
+            "2",
+            "--price-currency",
+            "USD",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        if plan_only {
+            args.push("--plan-only".into());
+        }
+        args
+    };
+
+    // Default environment denies before any provider or ledger work.
+    let out = cli()
+        .args(base_args("deepseek", "deepseek-api", "deepseek-chat", true))
+        .env_remove("SYNAPBENCH_ALLOW_LIVE_CALLS")
+        .env_remove("SYNAPBENCH_LIVE_ROUTES")
+        .env("SYNAPBENCH_LIVE_SMOKE_TEST_KEY", CANARY)
+        .output()
+        .expect("run live-smoke");
+    assert!(!out.status.success(), "default environment must deny");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("live_not_allowed"), "stderr: {stderr}");
+    assert!(!ledger.exists(), "denial must not write a ledger");
+    assert!(!stderr.contains(CANARY));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains(CANARY));
+
+    // Authorized API-key route: --plan-only validates and prints the plan.
+    let out = cli()
+        .args(base_args("deepseek", "deepseek-api", "deepseek-chat", true))
+        .env("SYNAPBENCH_ALLOW_LIVE_CALLS", "1")
+        .env("SYNAPBENCH_LIVE_ROUTES", ROUTES)
+        .env("SYNAPBENCH_LIVE_SMOKE_TEST_KEY", CANARY)
+        .output()
+        .expect("run live-smoke plan");
+    let value = json_stdout(&out);
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["plan_only"], true);
+    assert_eq!(value["provider"], "deepseek");
+    assert_eq!(value["route_mode"], "api_key");
+    assert_eq!(value["total"]["amount"], 10.0);
+    assert_eq!(value["per_run"]["amount"], 2.0);
+    assert_eq!(value["abort_thresholds"]["total"]["amount"], 8.0);
+    assert_eq!(value["abort_thresholds"]["per_run"]["amount"], 1.6);
+    assert!(!ledger.exists(), "--plan-only must not write a ledger");
+    assert!(!String::from_utf8_lossy(&out.stdout).contains(CANARY));
+
+    // Unsupported provider adapter.
+    let out = cli()
+        .args(base_args("ollama_local", "local-1", "llama", true))
+        .env("SYNAPBENCH_ALLOW_LIVE_CALLS", "1")
+        .env("SYNAPBENCH_LIVE_ROUTES", ROUTES)
+        .env("SYNAPBENCH_LIVE_SMOKE_TEST_KEY", CANARY)
+        .output()
+        .expect("run live-smoke");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("live_provider_unsupported"));
+
+    // Missing credential environment variable.
+    let out = cli()
+        .args(base_args("deepseek", "deepseek-api", "deepseek-chat", true))
+        .env("SYNAPBENCH_ALLOW_LIVE_CALLS", "1")
+        .env("SYNAPBENCH_LIVE_ROUTES", ROUTES)
+        .env_remove("SYNAPBENCH_LIVE_SMOKE_TEST_KEY")
+        .output()
+        .expect("run live-smoke");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("live_credential_invalid"));
+
+    // Subscription routes stay refused until their OAuth route exists.
+    let out = cli()
+        .args(base_args("openai", "openai-sub", "gpt-5", true))
+        .env("SYNAPBENCH_ALLOW_LIVE_CALLS", "1")
+        .env("SYNAPBENCH_LIVE_ROUTES", ROUTES)
+        .env("SYNAPBENCH_LIVE_SMOKE_TEST_KEY", CANARY)
+        .output()
+        .expect("run live-smoke");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("live_subscription_route_unavailable"));
+
+    // Missing, malformed and mismatched price snapshots.
+    let out = cli()
+        .args([
+            "live-smoke",
+            "--ledger",
+            ledger_arg,
+            "--provider",
+            "deepseek",
+            "--account-id",
+            "deepseek-api",
+            "--model",
+            "deepseek-chat",
+            "--credential-env",
+            "SYNAPBENCH_LIVE_SMOKE_TEST_KEY",
+            "--plan-only",
+        ])
+        .env("SYNAPBENCH_ALLOW_LIVE_CALLS", "1")
+        .env("SYNAPBENCH_LIVE_ROUTES", ROUTES)
+        .env("SYNAPBENCH_LIVE_SMOKE_TEST_KEY", CANARY)
+        .output()
+        .expect("run live-smoke");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("live_pricing_missing"));
+
+    let mut args = base_args("deepseek", "deepseek-api", "deepseek-chat", true);
+    let currency_index = args
+        .iter()
+        .position(|arg| *arg == "USD")
+        .expect("currency arg");
+    args[currency_index] = "usd".into();
+    let out = cli()
+        .args(&args)
+        .env("SYNAPBENCH_ALLOW_LIVE_CALLS", "1")
+        .env("SYNAPBENCH_LIVE_ROUTES", ROUTES)
+        .env("SYNAPBENCH_LIVE_SMOKE_TEST_KEY", CANARY)
+        .output()
+        .expect("run live-smoke");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("live_pricing_invalid"));
+
+    let mut args = base_args("deepseek", "deepseek-api", "deepseek-chat", true);
+    let currency_index = args
+        .iter()
+        .position(|arg| *arg == "USD")
+        .expect("currency arg");
+    args[currency_index] = "EUR".into();
+    let out = cli()
+        .args(&args)
+        .env("SYNAPBENCH_ALLOW_LIVE_CALLS", "1")
+        .env("SYNAPBENCH_LIVE_ROUTES", ROUTES)
+        .env("SYNAPBENCH_LIVE_SMOKE_TEST_KEY", CANARY)
+        .output()
+        .expect("run live-smoke");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("live_currency_mismatch"));
+
+    // Invalid model id.
+    let out = cli()
+        .args(base_args("deepseek", "deepseek-api", "bad model", true))
+        .env("SYNAPBENCH_ALLOW_LIVE_CALLS", "1")
+        .env("SYNAPBENCH_LIVE_ROUTES", ROUTES)
+        .env("SYNAPBENCH_LIVE_SMOKE_TEST_KEY", CANARY)
+        .output()
+        .expect("run live-smoke");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("live_model_invalid"));
+
+    // A persisted ledger at the total abort threshold denies the next plan.
+    std::fs::write(
+        &ledger,
+        r#"{"version":1,"routes":{"deepseek/deepseek-api":{"currency":"USD","total_spent":8.0,"cost_unknown":false,"over_limit":false,"subscription_run_dates":[]}},"records":[]}"#,
+    )
+    .expect("seed ledger");
+    let out = cli()
+        .args(base_args("deepseek", "deepseek-api", "deepseek-chat", true))
+        .env("SYNAPBENCH_ALLOW_LIVE_CALLS", "1")
+        .env("SYNAPBENCH_LIVE_ROUTES", ROUTES)
+        .env("SYNAPBENCH_LIVE_SMOKE_TEST_KEY", CANARY)
+        .output()
+        .expect("run live-smoke");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("live_total_abort_threshold"),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains(CANARY));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains(CANARY));
+}
