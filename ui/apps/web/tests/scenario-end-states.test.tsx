@@ -154,6 +154,19 @@ describe('question scenario end state', () => {
     );
     expect(screen.queryByTestId('simulated-answer')).toBeNull();
   });
+
+  it('cancels the stream timer on unmount without delayed state updates', () => {
+    vi.useFakeTimers();
+    const { unmount } = renderShell();
+    fireEvent.click(screen.getByTestId('ask-sample-question'));
+    expect(screen.getByTestId('shell-root').getAttribute('data-scenario-sim')).toBe(
+      'question-streaming',
+    );
+    expect(vi.getTimerCount()).toBe(1);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(() => advance(2000)).not.toThrow();
+  });
 });
 
 describe('coding scenario end state', () => {
@@ -177,7 +190,7 @@ describe('coding scenario end state', () => {
     expect(screen.getByTestId('review-added').textContent).toBe('+ export const TTL = 30;');
     expect(screen.getByTestId('review-file-0').getAttribute('aria-pressed')).toBe('true');
 
-    // Keyboard and pointer both switch the recorded diff.
+    // Clicking switches the recorded diff; keyboard switching is covered in Playwright.
     fireEvent.click(screen.getByTestId('review-file-1'));
     expect(screen.getByTestId('review-diff').getAttribute('data-file')).toBe('test/cache.js');
     expect(screen.getByTestId('review-removed').textContent).toBe('- expect(TTL).toBe(60);');
@@ -233,9 +246,7 @@ describe('coding scenario end state', () => {
     );
     expect(screen.getByTestId('changed-files').textContent).toBe(filesBefore);
     expect(screen.queryByTestId('review-request-open')).toBeNull();
-    expect(screen.getByTestId('pending-approval').getAttribute('data-testid')).toBe(
-      'pending-approval',
-    );
+    expect(document.activeElement).toBe(screen.getByTestId('pending-approval'));
     expect(container.textContent).not.toContain(hiddenReasoningMarker);
 
     // Separate runs: reset returns to the initial pending request.
@@ -267,7 +278,7 @@ describe('coding scenario end state', () => {
     expect(screen.getByTestId('simulation-status').textContent).toBe(
       'Simulated edit applied: no files written',
     );
-    expect(screen.getByTestId('pending-approval').getAttribute('tabindex')).toBe('-1');
+    expect(document.activeElement).toBe(screen.getByTestId('pending-approval'));
     expect(screen.queryByTestId('review-request-open')).toBeNull();
     expect(screen.getByTestId('changed-files').textContent).toContain('src/config.js');
   });
@@ -327,6 +338,9 @@ describe('goal scenario end state', () => {
 
     fireEvent.click(complete);
     expect(root.getAttribute('data-scenario-sim')).toBe('goal-ready-to-verify');
+    expect(screen.getByTestId('simulation-status').textContent).toBe(
+      'Prerequisite satisfied (simulation)',
+    );
     expect(screen.getByTestId('goal-gate').getAttribute('data-gate-state')).toBe('ready-to-verify');
     expect(screen.getByTestId('goal-gate').textContent).toBe('Ready to verify');
     expect(

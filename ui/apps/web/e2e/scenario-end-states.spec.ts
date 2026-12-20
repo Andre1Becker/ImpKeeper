@@ -125,10 +125,18 @@ test('scenario end states keep the request pending and advance only on simulated
   await expect(page.getByTestId('review-diff')).toHaveAttribute('data-file', 'src/config.js');
   await expect(page.getByTestId('review-removed')).toHaveText('- export const TTL = 60;');
   await expect(page.getByTestId('review-added')).toHaveText('+ export const TTL = 30;');
-  await page.getByTestId('review-file-1').click();
+  // Keyboard switches the recorded diff: Tab moves into the dialog controls.
+  await page.keyboard.press('Tab');
+  await expect(page.getByTestId('review-file-0')).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(page.getByTestId('review-file-1')).toBeFocused();
+  await page.keyboard.press('Enter');
   await expect(page.getByTestId('review-diff')).toHaveAttribute('data-file', 'test/cache.js');
   await expect(page.getByTestId('review-removed')).toHaveText('- expect(TTL).toBe(60);');
   await expect(page.getByTestId('review-added')).toHaveText('+ expect(TTL).toBe(30);');
+  // Pointer switches it back.
+  await page.getByTestId('review-file-0').click();
+  await expect(page.getByTestId('review-diff')).toHaveAttribute('data-file', 'src/config.js');
 
   // Esc closes the dialog without deciding and restores focus.
   await page.keyboard.press('Escape');

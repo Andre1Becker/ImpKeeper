@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   FIXTURE_ACHIEVEMENTS_INVALID,
+  FIXTURE_DIFF_LINE_MAX,
   FIXTURE_ETA_INVALID,
   FIXTURE_EVENT_INVALID,
   FIXTURE_INVALID,
@@ -155,6 +156,23 @@ describe('shared fixture validation', () => {
       ok: false,
       label: FIXTURE_INVALID,
     });
+    const missingDiffLine = structuredClone(fixture) as unknown as {
+      scenarios: { changedFiles: Record<string, unknown>[] }[];
+    };
+    delete missingDiffLine.scenarios[1]!.changedFiles[0]!.removedLine;
+    expect(validateShellFixture(missingDiffLine)).toEqual({
+      ok: false,
+      label: FIXTURE_INVALID,
+    });
+    const emptyDiffLine = structuredClone(fixture);
+    emptyDiffLine.scenarios[1]!.changedFiles[0]!.addedLine = '';
+    expect(validateShellFixture(emptyDiffLine)).toEqual({ ok: false, label: FIXTURE_INVALID });
+    const controlDiffLine = structuredClone(fixture);
+    controlDiffLine.scenarios[1]!.changedFiles[1]!.removedLine = 'expect(TTL)\n.toBe(60);';
+    expect(validateShellFixture(controlDiffLine)).toEqual({ ok: false, label: FIXTURE_INVALID });
+    const longDiffLine = structuredClone(fixture);
+    longDiffLine.scenarios[1]!.changedFiles[0]!.addedLine = 'x'.repeat(FIXTURE_DIFF_LINE_MAX + 1);
+    expect(validateShellFixture(longDiffLine)).toEqual({ ok: false, label: FIXTURE_INVALID });
   });
 
   it('validates the replay cursor key, retention probe and ordered task streams', () => {

@@ -1934,7 +1934,8 @@ pre {
   color: var(--muted);
 }
 .sb-simulation-status:empty {
-  display: none;
+  margin: 0;
+  padding: 0;
 }
 .sb-endstate {
   margin-top: 10px;
