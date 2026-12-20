@@ -34,7 +34,10 @@ This runbook is for the owner-operated Round 20 live smoke runs. Nothing in defa
 
    ```sh
    read -rsp "DeepSeek API key: " SYNAPBENCH_LIVE_SMOKE_KEY; echo
+   export SYNAPBENCH_LIVE_SMOKE_KEY
    ```
+
+   `read` only sets a shell variable; `export` is required so the `cargo run` child process sees it in its environment (otherwise the command fails with `live_credential_invalid`).
 
 ## Dry check (no call, no ledger write)
 
