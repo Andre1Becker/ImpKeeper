@@ -1,6 +1,6 @@
 # ADR 0078 — WP12 Full scenario end states (fixture-backed)
 
-- Status: recorded 2026-12-20; local fixture/build and gate evidence recorded in the [WP12 brief](../packages/WP12-interface.md); remote CI and owner acceptance pending
+- Status: recorded 2026-12-20; local fixture/build and gate evidence recorded in the [WP12 brief](../packages/WP12-interface.md); passing remote CI run [50611054990](https://github.com/Andre1Becker/SynapBench/actions/runs/50611054990) on `fa60465`; owner accepted 2026-12-20 under the standing owner approval
 - Decision scope: WP12 full scenario end states (fixture-backed), interface contract version 13 (`UI_CONTRACT_VERSION = 13`), pure scenario-simulation state tokens and transitions (three-chunk recorded answer replay, coding dismiss/deny/approve, goal prerequisite and verification), recorded fixture diff lines (`removedLine`/`addedLine`) with fail-closed validation, shell simulation controls, review dialog and dependency-gate card, in-memory presentation state boundary; no schema, migration, Rust crate, recorded scenario task/event/dependency change, view-id, view-switcher-order or layout-persistence change
 - Related: [interface contracts](../contracts/interface-contracts.md), [WP12 brief](../packages/WP12-interface.md), [Round 9](../round-9-decisions.md) Q142, Q144, Q154, Q160, Q162, [ADR 0059](0059-wp12-design-system-shell.md), [ADR 0062](0062-wp12-accessibility-ci-hardening.md), [ADR 0074](0074-wp17-workbench-office-view.md)
 
