@@ -1,6 +1,6 @@
 # ADR 0079 — Route-aware, currency-neutral live-call policy and live-smoke harness (WP03)
 
-- Status: recorded 2026-12-20; local fixture and gate evidence recorded in the [WP03 brief](../packages/WP03-provider-adapters.md); remote CI run and owner acceptance pending
+- Status: recorded 2026-12-20; local fixture and gate evidence recorded in the [WP03 brief](../packages/WP03-provider-adapters.md); passing remote CI run [50618322461](https://github.com/Andre1Becker/SynapBench/actions/runs/50618322461) on `0f054ac`; owner accepted 2026-12-20 under the standing owner approval
 - Decision scope: WP03 live-smoke follow-up slice; live-smoke contract version 1 (`LIVE_SMOKE_CONTRACT_VERSION = 1`); route-aware currency-neutral `LiveCallPolicy`, `SYNAPBENCH_LIVE_ROUTES` JSON rules, `SYNAPBENCH_ALLOW_LIVE_CALLS` opt-in, removal of `SYNAPBENCH_COST_CEILING_EUR`, persistent JSON live-smoke ledger v1 with atomic write, preflight/run harness over the existing `ProviderClient` boundary and the `live-smoke-fixture` CLI command; no schema or migration change, no new dependency, no live provider call
 - Related: [live-smoke contracts](../contracts/live-smoke-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [provider contracts](../contracts/provider-contracts.md), [WP03 brief](../packages/WP03-provider-adapters.md), [Round 20](../round-20-decisions.md) Q262–Q264, Q269
 
