@@ -49,6 +49,6 @@ The original gates describe **full package completion**. The proposed MVP uses o
 
 ## Decisions to resolve
 
-- Live-test accounts and ceilings are recorded in [Round 20](round-20-decisions.md) (2026-12-20): mixed API-key/subscription ceilings, OpenAI/Anthropic subscription routes under ADR 0009 and a DeepSeek API key; the live smoke runs themselves remain unexecuted. Before optimization: agree on benchmark tasks, quality thresholds and baseline measurements.
+- Live-test accounts and ceilings are recorded in [Round 20](round-20-decisions.md) (2026-12-20): mixed, currency-neutral API-key/subscription ceilings, OpenAI/Anthropic subscription routes under ADR 0009 and a DeepSeek API key; the live smoke runs themselves remain unexecuted. Before optimization: agree on benchmark tasks, quality thresholds and baseline measurements.
 
 For each package, record scope, dependencies, permitted tools and files, budget, acceptance checks, actual results, unresolved risks and reviewer. Compare quality, duration, tokens and cost per successful task against the baseline. Do not claim savings from fewer calls alone.
