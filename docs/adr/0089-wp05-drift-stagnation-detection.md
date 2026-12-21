@@ -1,6 +1,6 @@
 # ADR 0089 — Detect checkpoint drift and stagnation against a versioned goal contract
 
-- Status: recorded; local fixture implementation, remote CI pending
+- Status: accepted with local fixture evidence and remote CI run [50820696615](https://github.com/Andre1Becker/SynapBench/actions/runs/50820696615) on `140a0ae` under the standing owner approval
 - Decision scope: WP05, orchestrator contract 37, SQLite schema 32 (migration `0032_drift_stagnation.sql`), one new event type `task_goal_recorded`; checkpoint payload schema remains 1
 
 ## Context
