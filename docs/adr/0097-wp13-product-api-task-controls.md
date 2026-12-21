@@ -1,6 +1,6 @@
 # ADR 0097 — WP13 product API task submission and task control routes
 
-- Status: implemented, independently reviewed and locally verified under the standing owner approval; implementation CI pending
+- Status: accepted under the standing owner approval after implementation CI [50918620533](https://github.com/Andre1Becker/SynapBench/actions/runs/50918620533) passed on `c78df09`; independently reviewed and locally verified
 - Decision scope: the WP02 remote boundary product API write routes (`POST /api/v1/projects/{project}/tasks`, `POST /api/v1/projects/{project}/tasks/{task}/control`), `synapbench_security::product_api` control types (`ProductControlSource`, `ProductControlAction`, `ProductControlError`, `StorageProductControl`) and the new `start_server_with_product_api` entry point; [product API contract](../contracts/product-api-contracts.md) version 2 (`PRODUCT_API_CONTRACT_VERSION = 2`); `API_SCHEMA_VERSION = 1`, schema 32, runner contract 7 and cursor version 1 unchanged
 
 ## Context
