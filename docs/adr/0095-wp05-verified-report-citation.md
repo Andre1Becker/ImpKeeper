@@ -1,6 +1,6 @@
 # ADR 0095 — Real fixture project and verified source-line citation for the report tool
 
-- Status: recorded with local fixture and gate evidence; independently reviewed; remote CI pending
+- Status: accepted under the standing owner approval; independently reviewed, locally verified and CI [50906893165](https://github.com/Andre1Becker/SynapBench/actions/runs/50906893165) passed on `6534d44`
 - Decision scope: the sandboxed report worker (`crates/synapbench-cli/src/bin/report_worker.rs`), the pure declaration check `citation_declared_in` and bound `MAX_SOURCE_BYTES` in `crates/synapbench-runtime/src/lib.rs`, the data-only MVP fixture projects under `fixtures/mvp/` and the real-worker CLI tests; [runner contract](../contracts/runner-contracts.md) version 6 (`RUNNER_CONTRACT_VERSION = 6`); orchestrator contract 37, product API wire version 1, provider contract 3 and schema 32 unchanged
 
 ## Context
