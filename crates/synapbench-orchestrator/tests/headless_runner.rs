@@ -8,10 +8,10 @@ use synapbench_core::clock::{Clock, FixedClock};
 use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::redaction::Redactor;
 use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
-use synapbench_orchestrator::Orchestrator;
 use synapbench_orchestrator::runner::{
     RUNNER_CONTRACT_VERSION, RunnerError, RunnerOutcome, RunnerRequest, RunnerRoute, run_next_task,
 };
+use synapbench_orchestrator::{CheckpointDraft, Orchestrator};
 use synapbench_providers::fixture_server::{FixtureResponse, FixtureServer};
 use synapbench_runtime::{MAX_REPORT_BYTES, ToolContext, ToolJob};
 use synapbench_storage::{JournalState, NewEffect, ReplayOutcome};
@@ -160,10 +160,10 @@ fn completes_claimed_task_with_confirmed_journal_checkpoints_and_evidence() {
             reason: None,
             wait_reason: None,
             answer: Some(ANSWER.into()),
-            task_version: Some(5),
+            task_version: Some(6),
             lease_epoch: Some(1),
-            checkpoints: 2,
-            checkpoint_version: Some(2),
+            checkpoints: 3,
+            checkpoint_version: Some(3),
             journal_state: Some("confirmed"),
             provider_turns: 2,
             tool_dispatched: true,
@@ -178,13 +178,24 @@ fn completes_claimed_task_with_confirmed_journal_checkpoints_and_evidence() {
 
     let task = orch.database().get_task(PROJECT, TASK).expect("task");
     assert_eq!(task.status, TaskStatus::Completed);
-    assert_eq!(task.version, 5);
+    assert_eq!(task.version, 6);
 
     let idem_key = format!("{PROJECT}:{TASK}:attempt1:read_test_report");
     let journal = orch.database().get_journal(&idem_key).expect("journal");
     assert_eq!(journal.state, JournalState::Confirmed);
     let receipt = journal.receipt.expect("receipt");
-    assert_eq!(receipt["verified_answer"], json!(ANSWER));
+    assert_eq!(
+        receipt,
+        json!({"report": {"test": "rejects_empty_name", "file": "src/validation.rs", "line": 27}})
+    );
+    let steps: Vec<i64> = orch
+        .database()
+        .list_checkpoint_history(PROJECT, TASK)
+        .expect("history")
+        .into_iter()
+        .map(|checkpoint| checkpoint.step)
+        .collect();
+    assert_eq!(steps, vec![1, 2, 3]);
 
     let events = replay_events(&orch, TASK);
     let types: Vec<&str> = events.iter().map(|(kind, _)| kind.as_str()).collect();
@@ -205,7 +216,7 @@ fn completes_claimed_task_with_confirmed_journal_checkpoints_and_evidence() {
             .iter()
             .filter(|kind| **kind == "checkpoint_saved")
             .count(),
-        2
+        3
     );
     let completed = events
         .iter()
@@ -222,7 +233,7 @@ fn completes_claimed_task_with_confirmed_journal_checkpoints_and_evidence() {
     .expect("second run succeeds");
     assert_eq!(second.outcome, "no_eligible_task");
     assert_eq!(second.status.as_deref(), Some("completed"));
-    assert_eq!(second.task_version, Some(5));
+    assert_eq!(second.task_version, Some(6));
     assert_eq!(second.provider_turns, 0);
     assert!(!second.tool_dispatched);
     assert_eq!(server.request_count(), 2);
@@ -325,7 +336,7 @@ fn cross_project_target_is_denied_without_journal_read_or_canary() {
 }
 
 #[test]
-fn citation_mismatch_marks_dispatched_effect_uncertain_and_never_completes() {
+fn citation_mismatch_after_confirmed_read_finishes_failed_with_confirmed_effect() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("runner.sqlite");
     let root = project_root(dir.path(), Some(REPORT));
@@ -349,24 +360,22 @@ fn citation_mismatch_marks_dispatched_effect_uncertain_and_never_completes() {
 
     assert_eq!(outcome.outcome, "failed");
     assert_eq!(outcome.reason.as_deref(), Some("citation_mismatch"));
-    assert_eq!(outcome.status.as_deref(), Some("reconciling"));
-    assert_eq!(
-        outcome.wait_reason.as_deref(),
-        Some("reconciliation_required")
-    );
-    assert_eq!(outcome.journal_state, Some("uncertain"));
+    assert_eq!(outcome.status.as_deref(), Some("failed"));
+    assert_eq!(outcome.wait_reason, None);
+    assert_eq!(outcome.journal_state, Some("confirmed"));
     assert!(outcome.tool_dispatched);
     assert_eq!(outcome.provider_turns, 2);
-    assert_eq!(outcome.checkpoints, 1);
+    assert_eq!(outcome.checkpoints, 2);
+    assert_eq!(outcome.checkpoint_version, Some(2));
     assert!(outcome.answer.is_none());
 
     let idem_key = format!("{PROJECT}:{TASK}:attempt1:read_test_report");
     let journal = orch.database().get_journal(&idem_key).expect("journal");
-    assert_eq!(journal.state, JournalState::Uncertain);
+    assert_eq!(journal.state, JournalState::Confirmed);
     let events = replay_events(&orch, TASK);
     assert!(
-        !events.iter().any(|(kind, _)| kind == "effect_confirmed"),
-        "unexpected confirmation event"
+        events.iter().any(|(kind, _)| kind == "effect_confirmed"),
+        "missing confirmation event"
     );
     assert!(
         !events.iter().any(
@@ -374,8 +383,7 @@ fn citation_mismatch_marks_dispatched_effect_uncertain_and_never_completes() {
         )
     );
     let task = orch.database().get_task(PROJECT, TASK).expect("task");
-    assert_eq!(task.status, TaskStatus::Reconciling);
-    assert_eq!(task.wait_reason.as_deref(), Some("reconciliation_required"));
+    assert_eq!(task.status, TaskStatus::Failed);
 }
 
 struct SteppingClock(AtomicI64);
@@ -464,7 +472,7 @@ fn claimed_head_that_differs_from_requested_task_fails_closed() {
 }
 
 #[test]
-fn non_claiming_journal_dispatch_fails_with_journal_conflict_and_no_tool_io() {
+fn dispatched_journal_without_confirmation_is_marked_uncertain_without_second_read() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("runner.sqlite");
     let root = project_root(dir.path(), Some(REPORT));
@@ -508,7 +516,7 @@ fn non_claiming_journal_dispatch_fails_with_journal_conflict_and_no_tool_io() {
     .expect("run succeeds");
 
     assert_eq!(outcome.outcome, "failed");
-    assert_eq!(outcome.reason.as_deref(), Some("journal_conflict"));
+    assert_eq!(outcome.reason.as_deref(), Some("reconciliation_required"));
     assert_eq!(outcome.status.as_deref(), Some("reconciling"));
     assert_eq!(outcome.journal_state, Some("uncertain"));
     assert_eq!(
@@ -516,10 +524,20 @@ fn non_claiming_journal_dispatch_fails_with_journal_conflict_and_no_tool_io() {
         Some("reconciliation_required")
     );
     assert!(!outcome.tool_dispatched);
-    assert_eq!(outcome.provider_turns, 1);
+    assert_eq!(outcome.provider_turns, 0);
+    assert_eq!(outcome.checkpoints, 0);
+    assert_eq!(outcome.lease_epoch, Some(1));
+    assert_eq!(outcome.task_version, Some(3));
     assert!(!read.load(Ordering::SeqCst), "duplicate dispatch happened");
+    assert_eq!(server.request_count(), 0);
     let task = orch.database().get_task(PROJECT, TASK).expect("task");
     assert_eq!(task.status, TaskStatus::Reconciling);
+    let journal = orch.database().get_journal(&idem_key).expect("journal");
+    assert_eq!(journal.state, JournalState::Uncertain);
+    let events = replay_events(&orch, TASK);
+    assert!(events.iter().any(|(kind, payload)| {
+        kind == "effect_uncertain" && payload["reason"] == "read_back_unavailable"
+    }));
 }
 
 #[test]
@@ -562,7 +580,7 @@ fn rate_limit_fixture_waits_with_quota_reason_and_next_eligible_time() {
 }
 
 #[test]
-fn provider_wait_after_dispatch_marks_effect_uncertain_instead_of_waiting() {
+fn provider_wait_in_continuation_keeps_confirmed_effect_and_waits() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("runner.sqlite");
     let root = project_root(dir.path(), Some(REPORT));
@@ -588,21 +606,21 @@ fn provider_wait_after_dispatch_marks_effect_uncertain_instead_of_waiting() {
     )
     .expect("run succeeds");
 
-    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(outcome.outcome, "waiting");
     assert_eq!(outcome.reason.as_deref(), Some("rate_limited"));
-    assert_eq!(outcome.status.as_deref(), Some("reconciling"));
-    assert_eq!(
-        outcome.wait_reason.as_deref(),
-        Some("reconciliation_required")
-    );
-    assert_eq!(outcome.journal_state, Some("uncertain"));
+    assert_eq!(outcome.status.as_deref(), Some("waiting"));
+    assert_eq!(outcome.wait_reason.as_deref(), Some("quota"));
+    assert_eq!(outcome.journal_state, Some("confirmed"));
     assert!(outcome.tool_dispatched);
     assert_eq!(outcome.provider_turns, 2);
+    assert_eq!(outcome.checkpoints, 2);
     let idem_key = format!("{PROJECT}:{TASK}:attempt1:read_test_report");
     let journal = orch.database().get_journal(&idem_key).expect("journal");
-    assert_eq!(journal.state, JournalState::Uncertain);
+    assert_eq!(journal.state, JournalState::Confirmed);
     let task = orch.database().get_task(PROJECT, TASK).expect("task");
-    assert_eq!(task.status, TaskStatus::Reconciling);
+    assert_eq!(task.status, TaskStatus::Waiting);
+    assert_eq!(task.wait_reason.as_deref(), Some("quota"));
+    assert_eq!(task.next_eligible_at, Some(1_012));
 }
 
 #[test]
@@ -651,7 +669,7 @@ fn registered_canary_in_goal_fails_closed_before_any_write() {
 }
 
 #[test]
-fn registered_canary_in_verified_answer_fails_closed_before_confirmation() {
+fn registered_canary_in_read_result_fails_closed_before_confirmation() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("runner.sqlite");
     let canary = "RUNNER_ANSWER_CANARY_283";
@@ -695,12 +713,24 @@ fn registered_canary_in_verified_answer_fails_closed_before_confirmation() {
 
     assert_eq!(outcome.outcome, "failed");
     assert_eq!(outcome.reason.as_deref(), Some("redaction_failed"));
-    assert_eq!(outcome.status.as_deref(), Some("reconciling"));
-    assert_eq!(outcome.journal_state, Some("uncertain"));
+    assert_eq!(outcome.status.as_deref(), Some("running"));
+    assert_eq!(outcome.journal_state, Some("dispatched"));
+    assert!(outcome.tool_dispatched);
+    assert_eq!(outcome.provider_turns, 1);
+    assert_eq!(outcome.checkpoints, 1);
     assert!(outcome.answer.is_none());
     let idem_key = format!("{PROJECT}:{TASK}:attempt1:read_test_report");
     let journal = orch.database().get_journal(&idem_key).expect("journal");
-    assert_eq!(journal.state, JournalState::Uncertain);
+    assert_eq!(journal.state, JournalState::Dispatched);
+    let events = replay_events(&orch, TASK);
+    assert!(!events.iter().any(|(kind, _)| kind == "effect_confirmed"));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|(kind, _)| kind == "checkpoint_saved")
+            .count(),
+        1
+    );
     let serialized = serde_json::to_string(&outcome).expect("outcome json");
     assert!(!serialized.contains(canary));
     assert_no_canary_in_db(&db_path, canary);
@@ -873,11 +903,11 @@ fn lease_expiring_during_tool_blocks_confirm_and_completion_checkpoint() {
         run_next_task(&mut orch, &req, job, clock.clone(), &redactor).expect("run succeeds");
 
     assert_eq!(outcome.outcome, "failed");
-    assert_eq!(outcome.reason.as_deref(), Some("lease_expired"));
+    assert_eq!(outcome.reason.as_deref(), Some("lease_lost"));
     assert_eq!(outcome.status.as_deref(), Some("running"));
     assert_eq!(outcome.journal_state, Some("dispatched"));
     assert!(outcome.tool_dispatched);
-    assert_eq!(outcome.provider_turns, 2);
+    assert_eq!(outcome.provider_turns, 1);
     assert_eq!(outcome.checkpoints, 1);
     assert_eq!(outcome.checkpoint_version, Some(1));
     assert!(outcome.answer.is_none());
@@ -966,4 +996,672 @@ fn waiting_task_is_not_queued_and_requires_explicit_resume() {
         other => panic!("expected TaskNotQueued, got {other:?}"),
     }
     assert_eq!(idle.request_count(), 0);
+}
+
+/// Drives one fresh runner invocation into a continuation quota wait, then
+/// resumes and claims the task with another worker's lease, so the durable
+/// state equals a worker killed after the confirmed report read: task
+/// `running`, lease active until the clock advances, journal confirmed with
+/// the report receipt and the step-2 checkpoint retained.
+fn crashed_after_confirmed_read(
+    orch: &mut Orchestrator,
+    root: &Path,
+    switch: &Arc<SwitchClock>,
+    redactor: &Redactor,
+) {
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::json(
+            429,
+            &json!({"error": {"code": "rate_limit_exceeded", "message": "slow down"}}),
+        )
+        .with_header("Retry-After", "12"),
+    ]);
+    let base_url = server.base_url();
+    let clock: Arc<dyn Clock> = switch.clone();
+    let req = request(root, TASK, &base_url, true);
+    let outcome = run_next_task(orch, &req, file_job(root, None), clock.clone(), redactor)
+        .expect("phase a run");
+    assert_eq!(outcome.outcome, "waiting");
+    assert_eq!(outcome.journal_state, Some("confirmed"));
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    orch.resume(PROJECT, TASK, task.version, switch.as_ref(), redactor)
+        .expect("resume");
+    let claimed = orch
+        .claim_next(PROJECT, "crashed-worker", 60, switch.as_ref(), redactor)
+        .expect("claim")
+        .expect("claimed");
+    assert_eq!(claimed.task.status, TaskStatus::Running);
+}
+
+fn checkpoint_steps(orch: &Orchestrator) -> Vec<i64> {
+    orch.database()
+        .list_checkpoint_history(PROJECT, TASK)
+        .expect("history")
+        .into_iter()
+        .map(|checkpoint| checkpoint.step)
+        .collect()
+}
+
+#[test]
+fn continuation_quota_wait_resumes_from_confirmed_citation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let (_fixed, clock) = fixed_clock(1_000);
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::json(
+            429,
+            &json!({"error": {"code": "rate_limit_exceeded", "message": "slow down"}}),
+        )
+        .with_header("Retry-After", "12"),
+    ]);
+    let base_url = server.base_url();
+    let req = request(&root, TASK, &base_url, true);
+    let outcome = run_next_task(
+        &mut orch,
+        &req,
+        file_job(&root, None),
+        clock.clone(),
+        &redactor,
+    )
+    .expect("phase a run");
+    assert_eq!(outcome.outcome, "waiting");
+    assert_eq!(outcome.wait_reason.as_deref(), Some("quota"));
+    assert_eq!(outcome.journal_state, Some("confirmed"));
+    assert_eq!(outcome.checkpoints, 2);
+
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    orch.resume(PROJECT, TASK, task.version, clock.as_ref(), &redactor)
+        .expect("resume");
+    fs::remove_file(root.join(REPORT_NAME)).expect("remove report");
+    let server = FixtureServer::start(vec![FixtureResponse::sse(CITATION_TURN.to_vec())]);
+    let base_url = server.base_url();
+    let read = Arc::new(AtomicBool::new(false));
+    let req = request(&root, TASK, &base_url, false);
+    let outcome = run_next_task(
+        &mut orch,
+        &req,
+        file_job(&root, Some(read.clone())),
+        clock.clone(),
+        &redactor,
+    )
+    .expect("resumed run");
+    assert_eq!(outcome.outcome, "completed");
+    assert_eq!(outcome.answer.as_deref(), Some(ANSWER));
+    assert_eq!(outcome.provider_turns, 1);
+    assert!(!outcome.tool_dispatched);
+    assert_eq!(outcome.checkpoints, 1);
+    assert_eq!(outcome.checkpoint_version, Some(3));
+    assert_eq!(outcome.journal_state, Some("confirmed"));
+    assert!(!read.load(Ordering::SeqCst), "report was read again");
+    assert_eq!(server.request_count(), 1);
+    assert_eq!(checkpoint_steps(&orch), vec![1, 2, 3]);
+}
+
+#[test]
+fn killed_after_confirmed_read_resumes_continuation_without_a_second_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let switch = Arc::new(SwitchClock(AtomicI64::new(1_000)));
+    let clock: Arc<dyn Clock> = switch.clone();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    crashed_after_confirmed_read(&mut orch, &root, &switch, &redactor);
+    switch.set(1_100);
+    fs::remove_file(root.join(REPORT_NAME)).expect("remove report");
+
+    let server = FixtureServer::start(vec![FixtureResponse::sse(CITATION_TURN.to_vec())]);
+    let base_url = server.base_url();
+    let read = Arc::new(AtomicBool::new(false));
+    let req = request(&root, TASK, &base_url, false);
+    let outcome = run_next_task(
+        &mut orch,
+        &req,
+        file_job(&root, Some(read.clone())),
+        clock.clone(),
+        &redactor,
+    )
+    .expect("resumed run");
+
+    assert_eq!(outcome.outcome, "completed");
+    assert_eq!(outcome.status.as_deref(), Some("completed"));
+    assert_eq!(outcome.answer.as_deref(), Some(ANSWER));
+    assert_eq!(outcome.provider_turns, 1);
+    assert!(!outcome.tool_dispatched);
+    assert_eq!(outcome.checkpoints, 1);
+    assert_eq!(outcome.checkpoint_version, Some(3));
+    assert_eq!(outcome.journal_state, Some("confirmed"));
+    assert_eq!(outcome.lease_epoch, Some(3));
+    assert!(!read.load(Ordering::SeqCst), "report was read again");
+    assert_eq!(server.request_count(), 1);
+
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert_eq!(outcome.task_version, Some(task.version));
+    let steps = checkpoint_steps(&orch);
+    assert_eq!(steps, vec![1, 2, 3]);
+    let events = replay_events(&orch, TASK);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|(kind, _)| kind == "effect_prepared")
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|(kind, _)| kind == "effect_confirmed")
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|(kind, _)| kind == "checkpoint_saved")
+            .count(),
+        3
+    );
+    let idem_key = format!("{PROJECT}:{TASK}:attempt1:read_test_report");
+    let journal = orch.database().get_journal(&idem_key).expect("journal");
+    assert_eq!(journal.state, JournalState::Confirmed);
+    assert!(
+        orch.database()
+            .get_journal(&format!("{PROJECT}:{TASK}:attempt2:read_test_report"))
+            .is_err(),
+        "resume must stay on the same attempt effect key"
+    );
+}
+
+#[test]
+fn killed_after_completion_checkpoint_finishes_without_a_provider_turn() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let switch = Arc::new(SwitchClock(AtomicI64::new(1_000)));
+    let clock: Arc<dyn Clock> = switch.clone();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    crashed_after_confirmed_read(&mut orch, &root, &switch, &redactor);
+    switch.set(1_100);
+    orch.database_mut()
+        .reclaim_stale_lease(PROJECT, TASK, clock.as_ref(), &redactor)
+        .expect("reclaim");
+    let claimed = orch
+        .claim_next(PROJECT, "second-crashed", 60, clock.as_ref(), &redactor)
+        .expect("claim")
+        .expect("claimed");
+    assert_eq!(claimed.task.status, TaskStatus::Running);
+    let mut completion = CheckpointDraft::minimal(3, GOAL, "complete");
+    completion.progress = vec!["report_read".into(), "citation_verified".into()];
+    completion.verification = vec!["citation_verified".into()];
+    completion.external_effects = vec!["read_test_report".into()];
+    orch.checkpoint(PROJECT, TASK, &completion, clock.as_ref(), &redactor)
+        .expect("completion checkpoint");
+    switch.set(1_200);
+
+    let server = FixtureServer::start(Vec::new());
+    let base_url = server.base_url();
+    let read = Arc::new(AtomicBool::new(false));
+    let req = request(&root, TASK, &base_url, false);
+    let outcome = run_next_task(
+        &mut orch,
+        &req,
+        file_job(&root, Some(read.clone())),
+        clock.clone(),
+        &redactor,
+    )
+    .expect("finalize run");
+
+    assert_eq!(outcome.outcome, "completed");
+    assert_eq!(outcome.answer.as_deref(), Some(ANSWER));
+    assert_eq!(outcome.provider_turns, 0);
+    assert!(!outcome.tool_dispatched);
+    assert_eq!(outcome.checkpoints, 0);
+    assert_eq!(outcome.checkpoint_version, Some(3));
+    assert_eq!(outcome.journal_state, Some("confirmed"));
+    assert_eq!(server.request_count(), 0);
+    assert!(!read.load(Ordering::SeqCst));
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert_eq!(checkpoint_steps(&orch), vec![1, 2, 3]);
+    let events = replay_events(&orch, TASK);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|(kind, _)| kind == "effect_confirmed")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn active_lease_fails_closed_without_claim_or_provider_call() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let switch = Arc::new(SwitchClock(AtomicI64::new(1_000)));
+    let clock: Arc<dyn Clock> = switch.clone();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    crashed_after_confirmed_read(&mut orch, &root, &switch, &redactor);
+    let before = orch.database().get_task(PROJECT, TASK).expect("task");
+
+    let server = FixtureServer::start(Vec::new());
+    let base_url = server.base_url();
+    let req = request(&root, TASK, &base_url, true);
+    let outcome = run_next_task(
+        &mut orch,
+        &req,
+        file_job(&root, None),
+        clock.clone(),
+        &redactor,
+    )
+    .expect("run outcome");
+
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(outcome.reason.as_deref(), Some("lease_active"));
+    assert_eq!(outcome.status.as_deref(), Some("running"));
+    assert_eq!(outcome.task_version, Some(before.version));
+    assert_eq!(outcome.provider_turns, 0);
+    assert!(!outcome.tool_dispatched);
+    assert_eq!(outcome.journal_state, Some("confirmed"));
+    assert_eq!(outcome.checkpoints, 0);
+    assert_eq!(server.request_count(), 0);
+    let after = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(after.version, before.version);
+    assert_eq!(after.status, TaskStatus::Running);
+}
+
+#[test]
+fn resume_with_mismatched_goal_fails_closed_before_claim() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let switch = Arc::new(SwitchClock(AtomicI64::new(1_000)));
+    let clock: Arc<dyn Clock> = switch.clone();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    crashed_after_confirmed_read(&mut orch, &root, &switch, &redactor);
+    switch.set(1_100);
+
+    let server = FixtureServer::start(Vec::new());
+    let base_url = server.base_url();
+    let other_goal = "Read a different report and return its citation.";
+    let req = RunnerRequest {
+        project_id: PROJECT,
+        task_id: TASK,
+        goal: other_goal,
+        project_root: &root,
+        report: REPORT_NAME,
+        owner: "runner-test",
+        lease_seconds: 60,
+        tool_deadline_seconds: None,
+        approve_read: true,
+        route: RunnerRoute {
+            base_url: &base_url,
+            model_id: "fixture-model",
+            model_version: "1",
+            max_output_tokens: Some(256),
+        },
+    };
+    let read = Arc::new(AtomicBool::new(false));
+    let error = run_next_task(
+        &mut orch,
+        &req,
+        file_job(&root, Some(read.clone())),
+        clock.clone(),
+        &redactor,
+    )
+    .expect_err("goal mismatch must fail closed");
+
+    assert_eq!(error.label(), "resume_goal_mismatch");
+    assert_eq!(server.request_count(), 0);
+    assert!(!read.load(Ordering::SeqCst));
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Queued);
+    assert!(
+        orch.database()
+            .get_lease(PROJECT, TASK)
+            .expect("lease")
+            .is_none(),
+        "no claim may follow a refused resume"
+    );
+    let events = replay_events(&orch, TASK);
+    assert!(
+        !events
+            .iter()
+            .any(|(kind, payload)| kind == "checkpoint_saved" && payload["step"] == 3),
+        "no completion checkpoint may be written"
+    );
+}
+
+#[test]
+fn resume_with_mismatched_report_binding_fails_closed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let switch = Arc::new(SwitchClock(AtomicI64::new(1_000)));
+    let clock: Arc<dyn Clock> = switch.clone();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    crashed_after_confirmed_read(&mut orch, &root, &switch, &redactor);
+    switch.set(1_100);
+
+    let server = FixtureServer::start(Vec::new());
+    let base_url = server.base_url();
+    let req = RunnerRequest {
+        project_id: PROJECT,
+        task_id: TASK,
+        goal: GOAL,
+        project_root: &root,
+        report: "other-report.json",
+        owner: "runner-test",
+        lease_seconds: 60,
+        tool_deadline_seconds: None,
+        approve_read: true,
+        route: RunnerRoute {
+            base_url: &base_url,
+            model_id: "fixture-model",
+            model_version: "1",
+            max_output_tokens: Some(256),
+        },
+    };
+    let error = run_next_task(
+        &mut orch,
+        &req,
+        file_job(&root, None),
+        clock.clone(),
+        &redactor,
+    )
+    .expect_err("report binding mismatch must fail closed");
+
+    assert_eq!(error.label(), "resume_binding_mismatch");
+    assert_eq!(server.request_count(), 0);
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Queued);
+    assert!(
+        orch.database()
+            .get_lease(PROJECT, TASK)
+            .expect("lease")
+            .is_none(),
+        "no claim may follow a refused resume"
+    );
+}
+
+#[test]
+fn resume_without_retained_checkpoint_fails_closed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let (_fixed, clock) = fixed_clock(1_000);
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    orch.database_mut()
+        .create_task(PROJECT, TASK, clock.as_ref(), &redactor)
+        .expect("task");
+    let idem_key = format!("{PROJECT}:{TASK}:attempt1:read_test_report");
+    let payload = json!({"project": PROJECT, "report": REPORT_NAME});
+    orch.database_mut()
+        .prepare_effect(
+            &NewEffect {
+                project_id: PROJECT,
+                task_id: TASK,
+                idem_key: &idem_key,
+                effect_id: &idem_key,
+                payload: &payload,
+            },
+            clock.as_ref(),
+            &redactor,
+        )
+        .expect("prepare");
+    orch.database_mut()
+        .mark_dispatched(&idem_key, clock.as_ref(), &redactor)
+        .expect("mark dispatched");
+    let receipt =
+        json!({"report": {"test": "rejects_empty_name", "file": "src/validation.rs", "line": 27}});
+    orch.database_mut()
+        .confirm_effect(&idem_key, &receipt, clock.as_ref(), &redactor)
+        .expect("confirm");
+
+    let server = FixtureServer::start(Vec::new());
+    let base_url = server.base_url();
+    let req = request(&root, TASK, &base_url, false);
+    let error = run_next_task(
+        &mut orch,
+        &req,
+        file_job(&root, None),
+        clock.clone(),
+        &redactor,
+    )
+    .expect_err("missing checkpoint must fail closed");
+
+    assert_eq!(error.label(), "resume_checkpoint_missing");
+    assert_eq!(server.request_count(), 0);
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Queued);
+    assert_eq!(task.version, 1);
+    assert!(
+        orch.database()
+            .get_lease(PROJECT, TASK)
+            .expect("lease")
+            .is_none(),
+        "no claim may follow a refused resume"
+    );
+}
+
+#[test]
+fn registered_canary_in_formatted_answer_fails_closed_after_confirmed_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let (_fixed, clock) = fixed_clock(1_000);
+    let canary = "failed at";
+    let redactor = Redactor::new([canary]).expect("redactor");
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let base_url = server.base_url();
+    let req = request(&root, TASK, &base_url, true);
+    let outcome = run_next_task(
+        &mut orch,
+        &req,
+        file_job(&root, None),
+        clock.clone(),
+        &redactor,
+    )
+    .expect("run succeeds");
+
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(outcome.reason.as_deref(), Some("redaction_failed"));
+    assert_eq!(outcome.status.as_deref(), Some("failed"));
+    assert_eq!(outcome.journal_state, Some("confirmed"));
+    assert!(outcome.answer.is_none());
+    let serialized = serde_json::to_string(&outcome).expect("outcome json");
+    assert!(!serialized.contains(canary));
+    assert_no_canary_in_db(&db_path, canary);
+}
+
+#[test]
+fn prepared_journal_with_mismatched_binding_fails_closed_before_claim() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let (_fixed, clock) = fixed_clock(1_000);
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    orch.database_mut()
+        .create_task(PROJECT, TASK, clock.as_ref(), &redactor)
+        .expect("task");
+    let idem_key = format!("{PROJECT}:{TASK}:attempt1:read_test_report");
+    let payload = json!({"project": PROJECT, "report": REPORT_NAME});
+    orch.database_mut()
+        .prepare_effect(
+            &NewEffect {
+                project_id: PROJECT,
+                task_id: TASK,
+                idem_key: &idem_key,
+                effect_id: &idem_key,
+                payload: &payload,
+            },
+            clock.as_ref(),
+            &redactor,
+        )
+        .expect("prepare");
+
+    let server = FixtureServer::start(Vec::new());
+    let base_url = server.base_url();
+    let req = RunnerRequest {
+        project_id: PROJECT,
+        task_id: TASK,
+        goal: GOAL,
+        project_root: &root,
+        report: "other-report.json",
+        owner: "runner-test",
+        lease_seconds: 60,
+        tool_deadline_seconds: None,
+        approve_read: true,
+        route: RunnerRoute {
+            base_url: &base_url,
+            model_id: "fixture-model",
+            model_version: "1",
+            max_output_tokens: Some(256),
+        },
+    };
+    let read = Arc::new(AtomicBool::new(false));
+    let error = run_next_task(
+        &mut orch,
+        &req,
+        file_job(&root, Some(read.clone())),
+        clock.clone(),
+        &redactor,
+    )
+    .expect_err("prepared binding mismatch must fail closed");
+
+    assert_eq!(error.label(), "resume_binding_mismatch");
+    assert_eq!(server.request_count(), 0);
+    assert!(!read.load(Ordering::SeqCst));
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Queued);
+    assert_eq!(task.version, 1);
+    assert!(
+        orch.database()
+            .get_lease(PROJECT, TASK)
+            .expect("lease")
+            .is_none(),
+        "no claim may follow a refused prepared binding"
+    );
+    let journal = orch.database().get_journal(&idem_key).expect("journal");
+    assert_eq!(journal.state, JournalState::Prepared);
+}
+
+#[test]
+fn prepared_journal_with_matching_binding_runs_fresh_with_one_prepared_event() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let (_fixed, clock) = fixed_clock(1_000);
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    orch.database_mut()
+        .create_task(PROJECT, TASK, clock.as_ref(), &redactor)
+        .expect("task");
+    let idem_key = format!("{PROJECT}:{TASK}:attempt1:read_test_report");
+    let payload = json!({"project": PROJECT, "report": REPORT_NAME});
+    orch.database_mut()
+        .prepare_effect(
+            &NewEffect {
+                project_id: PROJECT,
+                task_id: TASK,
+                idem_key: &idem_key,
+                effect_id: &idem_key,
+                payload: &payload,
+            },
+            clock.as_ref(),
+            &redactor,
+        )
+        .expect("prepare");
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let base_url = server.base_url();
+    let req = request(&root, TASK, &base_url, true);
+    let outcome = run_next_task(
+        &mut orch,
+        &req,
+        file_job(&root, None),
+        clock.clone(),
+        &redactor,
+    )
+    .expect("run succeeds");
+
+    assert_eq!(outcome.outcome, "completed");
+    assert_eq!(outcome.answer.as_deref(), Some(ANSWER));
+    assert_eq!(outcome.checkpoints, 3);
+    assert_eq!(outcome.journal_state, Some("confirmed"));
+    assert_eq!(server.request_count(), 2);
+    let events = replay_events(&orch, TASK);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|(kind, _)| kind == "effect_prepared")
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|(kind, _)| kind == "effect_confirmed")
+            .count(),
+        1
+    );
+    let journal = orch.database().get_journal(&idem_key).expect("journal");
+    assert_eq!(journal.state, JournalState::Confirmed);
+}
+
+#[test]
+fn journal_payload_redaction_change_fails_closed_before_prepare() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let (_fixed, clock) = fixed_clock(1_000);
+    let redactor = Redactor::new(["report.json"]).expect("redactor");
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let server = FixtureServer::start(vec![FixtureResponse::sse(TOOL_TURN.to_vec())]);
+    let base_url = server.base_url();
+    let read = Arc::new(AtomicBool::new(false));
+    let req = request(&root, TASK, &base_url, true);
+    let outcome = run_next_task(
+        &mut orch,
+        &req,
+        file_job(&root, Some(read.clone())),
+        clock.clone(),
+        &redactor,
+    )
+    .expect("run succeeds");
+
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(outcome.reason.as_deref(), Some("redaction_failed"));
+    assert_eq!(outcome.status.as_deref(), Some("failed"));
+    assert_eq!(outcome.journal_state, None);
+    assert!(!outcome.tool_dispatched);
+    assert_eq!(outcome.provider_turns, 1);
+    assert_eq!(outcome.checkpoints, 1);
+    assert_eq!(server.request_count(), 1);
+    assert!(
+        !read.load(Ordering::SeqCst),
+        "report I/O after redaction refusal"
+    );
+    let idem_key = format!("{PROJECT}:{TASK}:attempt1:read_test_report");
+    assert!(orch.database().get_journal(&idem_key).is_err());
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Failed);
 }

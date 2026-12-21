@@ -162,7 +162,7 @@ fn cli_run_completes_task_persists_evidence_and_second_run_finds_no_task() {
         out.stdout, out.stderr
     );
     assert_outcome_keys(&out.stdout, &out.json);
-    assert_eq!(out.json["contract_version"], 1);
+    assert_eq!(out.json["contract_version"], 2);
     assert_eq!(out.json["project_id"], PROJECT);
     assert_eq!(out.json["task_id"], TASK);
     assert_eq!(out.json["outcome"], "completed");
@@ -170,10 +170,10 @@ fn cli_run_completes_task_persists_evidence_and_second_run_finds_no_task() {
     assert_eq!(out.json["reason"], Value::Null);
     assert_eq!(out.json["wait_reason"], Value::Null);
     assert_eq!(out.json["answer"], ANSWER);
-    assert_eq!(out.json["task_version"], 5);
+    assert_eq!(out.json["task_version"], 6);
     assert_eq!(out.json["lease_epoch"], 1);
-    assert_eq!(out.json["checkpoints"], 2);
-    assert_eq!(out.json["checkpoint_version"], 2);
+    assert_eq!(out.json["checkpoints"], 3);
+    assert_eq!(out.json["checkpoint_version"], 3);
     assert_eq!(out.json["journal_state"], "confirmed");
     assert_eq!(out.json["provider_turns"], 2);
     assert_eq!(out.json["tool_dispatched"], true);
@@ -216,8 +216,29 @@ fn cli_run_completes_task_persists_evidence_and_second_run_finds_no_task() {
         .iter()
         .any(|event| event["type"] == "effect_confirmed");
     assert!(confirmed);
+    assert_eq!(
+        types
+            .iter()
+            .filter(|kind| **kind == "checkpoint_saved")
+            .count(),
+        3
+    );
     let replay_text = replay.stdout.clone();
     assert_no_canary("replay", &replay_text);
+    let conn = rusqlite::Connection::open(&db).expect("open db");
+    let receipt: String = conn
+        .query_row(
+            "SELECT receipt_json FROM journal WHERE idem_key = ?1",
+            ["project-a:task-1:attempt1:read_test_report"],
+            |row| row.get(0),
+        )
+        .expect("receipt");
+    let receipt: Value = serde_json::from_str(&receipt).expect("receipt json");
+    assert_eq!(
+        receipt,
+        json!({"report": {"test": "rejects_empty_name", "file": "src/validation.rs", "line": 27}})
+    );
+    drop(conn);
 
     let second = run_cli(&args);
     assert!(second.success, "second run failed: {}", second.stderr);
@@ -312,7 +333,7 @@ fn cli_run_denies_cross_project_target_without_reading_or_disclosure() {
 }
 
 #[test]
-fn cli_run_citation_mismatch_leaves_effect_uncertain_for_reconciliation() {
+fn cli_run_citation_mismatch_finishes_failed_with_confirmed_effect() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("cli.sqlite");
     let root = dir.path().join(PROJECT);
@@ -330,11 +351,13 @@ fn cli_run_citation_mismatch_leaves_effect_uncertain_for_reconciliation() {
     assert_outcome_keys(&out.stdout, &out.json);
     assert_eq!(out.json["outcome"], "failed");
     assert_eq!(out.json["reason"], "citation_mismatch");
-    assert_eq!(out.json["status"], "reconciling");
-    assert_eq!(out.json["wait_reason"], "reconciliation_required");
-    assert_eq!(out.json["journal_state"], "uncertain");
+    assert_eq!(out.json["status"], "failed");
+    assert_eq!(out.json["wait_reason"], Value::Null);
+    assert_eq!(out.json["journal_state"], "confirmed");
     assert_eq!(out.json["tool_dispatched"], true);
     assert_eq!(out.json["provider_turns"], 2);
+    assert_eq!(out.json["checkpoints"], 2);
+    assert_eq!(out.json["checkpoint_version"], 2);
     assert_eq!(out.json["answer"], Value::Null);
     assert_eq!(server.request_count(), 2);
     let conn = rusqlite::Connection::open(&db).expect("open db");
@@ -345,7 +368,15 @@ fn cli_run_citation_mismatch_leaves_effect_uncertain_for_reconciliation() {
             |row| row.get(0),
         )
         .expect("journal state");
-    assert_eq!(state, "uncertain");
+    assert_eq!(state, "confirmed");
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM tasks WHERE task_id = ?1",
+            [TASK],
+            |row| row.get(0),
+        )
+        .expect("task status");
+    assert_eq!(status, "failed");
 }
 
 #[test]
@@ -461,4 +492,133 @@ fn cli_run_resolves_relative_db_and_project_root_paths() {
     assert_eq!(json["answer"], ANSWER);
     assert!(dir.path().join("relative.sqlite").is_file());
     assert_eq!(server.request_count(), 2);
+}
+
+fn checkpoint_steps(db: &Path) -> Vec<i64> {
+    let conn = rusqlite::Connection::open(db).expect("open db");
+    let mut stmt = conn
+        .prepare("SELECT step FROM checkpoint_history ORDER BY version ASC")
+        .expect("prepare history");
+    let rows = stmt
+        .query_map([], |row| row.get::<_, i64>(0))
+        .expect("query history");
+    rows.map(|row| row.expect("step")).collect()
+}
+
+#[test]
+fn cli_run_restart_after_kill_resumes_without_a_second_report_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("cli.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("project root");
+    fs::write(root.join("report.json"), REPORT).expect("report");
+
+    // Server 1 answers provider turn 1 and holds provider turn 2 open long
+    // enough for the test to kill the runner after the durable verified read.
+    let server1 = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()).with_delay_ms(2_000),
+    ]);
+    let base_url = server1.base_url();
+    let mut args = run_args(&db, &root, &base_url, true);
+    args.push("--lease-seconds".into());
+    args.push("3".into());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_synapbench"))
+        .args(&args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn runner");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while server1.request_count() < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "provider turn 2 request never arrived"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.kill().expect("kill runner");
+    let status = child.wait().expect("reap runner");
+    assert!(!status.success(), "killed runner reported success");
+
+    {
+        let conn = rusqlite::Connection::open(&db).expect("open db");
+        let status: String = conn
+            .query_row(
+                "SELECT status FROM tasks WHERE task_id = ?1",
+                [TASK],
+                |row| row.get(0),
+            )
+            .expect("task status");
+        assert_eq!(status, "running");
+        let journal_state: String = conn
+            .query_row(
+                "SELECT state FROM journal WHERE idem_key = ?1",
+                ["project-a:task-1:attempt1:read_test_report"],
+                |row| row.get(0),
+            )
+            .expect("journal state");
+        assert_eq!(journal_state, "confirmed");
+        let checkpoint_rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM checkpoint_history", [], |row| {
+                row.get(0)
+            })
+            .expect("checkpoints");
+        assert_eq!(checkpoint_rows, 2);
+    }
+    assert_eq!(checkpoint_steps(&db), vec![1, 2]);
+
+    // Any repeated read would now fail: the report file is gone.
+    fs::remove_file(root.join("report.json")).expect("remove report");
+    // Wait past the 3 s lease so the restarted runner reclaims it.
+    std::thread::sleep(std::time::Duration::from_millis(3_300));
+
+    let server2 = FixtureServer::start(vec![FixtureResponse::sse(CITATION_TURN.to_vec())]);
+    let second_base = server2.base_url();
+    let mut restart_args = run_args(&db, &root, &second_base, false);
+    restart_args.push("--lease-seconds".into());
+    restart_args.push("3".into());
+    let out = run_cli(&restart_args);
+    assert!(
+        out.success,
+        "restart failed: stdout={} stderr={}",
+        out.stdout, out.stderr
+    );
+    assert_outcome_keys(&out.stdout, &out.json);
+    assert_eq!(out.json["contract_version"], 2);
+    assert_eq!(out.json["outcome"], "completed");
+    assert_eq!(out.json["status"], "completed");
+    assert_eq!(out.json["reason"], Value::Null);
+    assert_eq!(out.json["answer"], ANSWER);
+    assert_eq!(out.json["provider_turns"], 1);
+    assert_eq!(out.json["tool_dispatched"], false);
+    assert_eq!(out.json["checkpoints"], 1);
+    assert_eq!(out.json["checkpoint_version"], 3);
+    assert_eq!(out.json["journal_state"], "confirmed");
+    assert_eq!(out.json["lease_epoch"], 2);
+    assert_eq!(out.json["task_version"], 8);
+    assert_eq!(server2.request_count(), 1);
+    let body = String::from_utf8_lossy(&server2.requests()[0].body).into_owned();
+    assert!(
+        body.contains("rejects_empty_name"),
+        "continuation request lost the retained citation"
+    );
+    assert_no_canary("stdout", &out.stdout);
+    assert_no_canary("stderr", &out.stderr);
+    assert_no_canary("continuation input", &body);
+    assert_db_clean(&db);
+    assert_eq!(checkpoint_steps(&db), vec![1, 2, 3]);
+    let conn = rusqlite::Connection::open(&db).expect("open db");
+    let journal_rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM journal", [], |row| row.get(0))
+        .expect("journal count");
+    assert_eq!(journal_rows, 1, "resume must not create a second effect");
+    let confirmed: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE type = 'effect_confirmed'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("confirmed events");
+    assert_eq!(confirmed, 1);
 }

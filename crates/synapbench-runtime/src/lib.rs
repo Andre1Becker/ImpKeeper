@@ -46,6 +46,8 @@ pub enum Outcome {
     Waiting,
     ProviderFailed,
     ToolTimeout,
+    /// The report was read but the optional post-read hook failed closed.
+    HookFailed,
 }
 
 #[derive(Debug, Serialize)]
@@ -110,6 +112,10 @@ pub enum CredentialGate {
     WaitingLocked,
 }
 
+/// Optional fail-closed hook invoked once after the report is read and parsed
+/// as a citation and before the continuation provider turn.
+pub type ReportReadHook<'a> = Box<dyn FnMut(&Citation) -> Result<(), &'static str> + 'a>;
+
 /// Dispatch-time controls. Isolation flags are fixture capabilities here; this
 /// slice proves fail-closed policy wiring, not a filesystem sandbox.
 #[derive(Default)]
@@ -122,6 +128,11 @@ pub struct DispatchControls<'a> {
     /// checks and immediately before the single tool dispatch. Returning
     /// `Err(label)` denies dispatch with that fixed label and no tool I/O.
     pub dispatch_gate: Option<Box<dyn FnMut() -> Result<(), &'static str> + 'a>>,
+    /// Optional hook invoked once after the report is read and parsed as a
+    /// citation and before the continuation provider turn. Returning
+    /// `Err(label)` fails closed with that fixed label, runs no continuation
+    /// turn and writes nothing further.
+    pub report_read: Option<ReportReadHook<'a>>,
     /// Absolute unix-second deadline for the single tool dispatch.
     pub deadline: Option<i64>,
     pub clock: Option<&'a dyn Clock>,
@@ -520,16 +531,17 @@ pub(crate) fn policy_denial_reason(reason: &str) -> &'static str {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Citation {
-    test: String,
-    file: String,
-    line: u32,
+pub struct Citation {
+    pub test: String,
+    pub file: String,
+    pub line: u32,
 }
 
 impl Citation {
-    fn parse(bytes: &[u8]) -> Option<Self> {
+    /// Parses and validates a report citation from its exact JSON bytes.
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
         if bytes.len() > MAX_REPORT_BYTES {
             return None;
         }
@@ -780,23 +792,76 @@ pub fn run_report<I: IntoIterator<Item = NormalizedEvent>>(
         if cancelled() {
             return Err(Outcome::Cancelled.into());
         }
+        if let Some(hook) = controls.report_read.as_mut() {
+            match hook(&report) {
+                Ok(()) => events.push("report_recorded"),
+                Err(label) => {
+                    return Err(Failure::Runtime {
+                        outcome: Outcome::HookFailed,
+                        reason: Some(label),
+                    });
+                }
+            }
+        }
         request.tools.clear();
         request.messages.push(Message {
             role: Role::Tool,
             content: serde_json::to_string(&report).map_err(|_| Outcome::ReportUnavailable)?,
         });
-        events.push("provider_started");
-        let Turn::Text(text) = receive(provider(&request), &cancelled)? else {
-            return Err(Outcome::InvalidStream.into());
-        };
-        if Citation::parse(text.as_bytes()).as_ref() != Some(&report) {
-            return Err(Outcome::CitationMismatch.into());
-        }
-        Ok(format!(
-            "`{}` failed at `{}:{}`.",
-            report.test, report.file, report.line
-        ))
+        continue_after_report(&request, &report, &mut provider, &cancelled, &mut events)
     })();
+    finish_result(work, events, process_lifecycle)
+}
+
+/// Continuation provider turn of the read-only report loop. It resumes from a
+/// retained, already verified report citation without dispatching any tool:
+/// the caller supplies the provider request whose messages already end with
+/// the retained citation as the tool message and `report` is the same
+/// citation. The answer must cite that exact report citation.
+pub fn run_report_continuation<I: IntoIterator<Item = NormalizedEvent>>(
+    request: ProviderRequest,
+    report: &Citation,
+    mut provider: impl FnMut(&ProviderRequest) -> I,
+    cancelled: impl Fn() -> bool,
+) -> RunResult {
+    let mut events = Vec::new();
+    let work = (|| {
+        if cancelled() {
+            return Err(Outcome::Cancelled.into());
+        }
+        request
+            .validate_bounds()
+            .map_err(|_| Outcome::InvalidStream)?;
+        continue_after_report(&request, report, &mut provider, &cancelled, &mut events)
+    })();
+    finish_result(work, events, None)
+}
+
+fn continue_after_report<I: IntoIterator<Item = NormalizedEvent>>(
+    request: &ProviderRequest,
+    report: &Citation,
+    provider: &mut impl FnMut(&ProviderRequest) -> I,
+    cancelled: &impl Fn() -> bool,
+    events: &mut Vec<&'static str>,
+) -> Result<String, Failure> {
+    events.push("provider_started");
+    let Turn::Text(text) = receive(provider(request), cancelled)? else {
+        return Err(Outcome::InvalidStream.into());
+    };
+    if Citation::parse(text.as_bytes()).as_ref() != Some(report) {
+        return Err(Outcome::CitationMismatch.into());
+    }
+    Ok(format!(
+        "`{}` failed at `{}:{}`.",
+        report.test, report.file, report.line
+    ))
+}
+
+fn finish_result(
+    work: Result<String, Failure>,
+    mut events: Vec<&'static str>,
+    process_lifecycle: Option<(bool, bool)>,
+) -> RunResult {
     let (outcome, answer, provider_error, denial_reason, wait_reason, terminal) = match work {
         Ok(answer) => (
             Outcome::Completed,
@@ -814,7 +879,7 @@ pub fn run_report<I: IntoIterator<Item = NormalizedEvent>>(
                 _ => "failed",
             };
             let (denial, wait) = match outcome {
-                Outcome::ToolDenied => (reason, None),
+                Outcome::ToolDenied | Outcome::HookFailed => (reason, None),
                 Outcome::Waiting => (None, reason),
                 _ => (None, None),
             };
