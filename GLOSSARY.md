@@ -148,3 +148,7 @@ Starting alternative approaches to the same step within a separate budget, only 
 
 **Decision inbox**:
 The central view of pending owner decisions across tasks (approvals, clarification questions, fallback and quota decisions, optimization proposals), ordered by blocking impact.
+
+**Installation doctor**:
+The read-only `synapbench doctor` CLI command that checks durable installation state offline (migrations, storage integrity, audit chain, live-call guard, vault and route metadata, extension data, knowledge index, tool registrations, emergency stop, UI version) and reports stable check IDs with severities `ok`, `info`, `warn` or `fail`, non-ok remediation hints, a `--json` report and exit code 1 on failure (or on warnings with `--strict`). It never writes, calls a provider, prints secret values or executes extension-supplied check code.
+
