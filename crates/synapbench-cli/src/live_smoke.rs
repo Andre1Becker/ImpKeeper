@@ -1351,6 +1351,23 @@ mod tests {
         assert_eq!(ledger["records"][0]["plan_quota_used"], true);
         assert_eq!(ledger["records"][0]["cost"], Value::Null);
 
+        // Fill the recorded UTC date up to the daily cap (10 runs): the next
+        // run on the same day is refused before any request or write.
+        let mut capped = ledger.clone();
+        if let Some(dates) =
+            capped["routes"]["openai/openai-sub"]["subscription_run_dates"].as_array_mut()
+        {
+            while dates.len() < synapbench_providers::live_smoke::subscription_daily_cap() as usize
+            {
+                dates.push(json!("2026-01-01"));
+            }
+        }
+        std::fs::write(
+            &ledger_path,
+            serde_json::to_string(&capped).expect("ledger json"),
+        )
+        .expect("write capped ledger");
+
         let reloaded = SubscriptionTokenStore::load(&store_path).expect("reload store");
         let tokens = reloaded.tokens_for("openai", "openai-sub").expect("tokens");
         assert_eq!(tokens.access_token, format!("{CANARY}-new-access"));
@@ -1650,8 +1667,22 @@ mod tests {
         assert_eq!(ledger["records"][0]["plan_quota_used"], true);
         assert_eq!(ledger["records"][0]["cost"], Value::Null);
 
-        // The second run on the same UTC day is refused by the daily cap
-        // before any discovery or provider request.
+        // Fill the recorded UTC date up to the daily cap (10 runs): the next
+        // run on the same day is refused before any discovery or request.
+        let mut capped = ledger.clone();
+        if let Some(dates) =
+            capped["routes"]["gemini/gemini-sub"]["subscription_run_dates"].as_array_mut()
+        {
+            while dates.len() < synapbench_providers::live_smoke::subscription_daily_cap() as usize
+            {
+                dates.push(json!("2026-01-01"));
+            }
+        }
+        std::fs::write(
+            &ledger_path,
+            serde_json::to_string(&capped).expect("ledger json"),
+        )
+        .expect("write capped ledger");
         let before = server.request_count();
         let error = run_live_smoke_with_base(
             &args,

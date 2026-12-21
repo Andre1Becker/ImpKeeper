@@ -419,7 +419,18 @@ pub fn run_subscription_fixture(dir: &Path, reset: bool) -> Result<Value, Box<dy
         "ledger subscription record shape",
     )?;
 
-    // 6) Second run on the same UTC day is denied and performs no request.
+    // 6) At the daily cap (10 runs per UTC date) the next run on the same UTC
+    // day is denied and performs no request. Fill the recorded date up to the
+    // cap first.
+    let mut capped_ledger = ledger_value.clone();
+    if let Some(dates) =
+        capped_ledger["routes"]["openai/openai-sub"]["subscription_run_dates"].as_array_mut()
+    {
+        while dates.len() < synapbench_providers::live_smoke::subscription_daily_cap() as usize {
+            dates.push(json!("2026-01-01"));
+        }
+    }
+    std::fs::write(&ledger, serde_json::to_string_pretty(&capped_ledger)?)?;
     let before_requests = run_server.request_count();
     let cap_error = run_live_smoke_with_base(
         &args,

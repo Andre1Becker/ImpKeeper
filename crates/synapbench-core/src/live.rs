@@ -10,8 +10,10 @@ pub use crate::LIVE_SMOKE_CONTRACT_VERSION;
 pub const MAX_LIVE_ROUTES: usize = 32;
 /// Percentage of the applicable API-key ceiling at which a smoke run aborts.
 pub const API_KEY_ABORT_PERCENT: u8 = 80;
-/// Fixed daily cap for subscription/OAuth live smoke runs (owner decision Q263).
-pub const SUBSCRIPTION_MAX_RUNS_PER_DAY: u32 = 1;
+/// Fixed daily cap for subscription/OAuth live smoke runs (owner decision
+/// Q263, raised from 1 to 10 per UTC day per route by the 2026-12-21 owner
+/// amendment for development).
+pub const SUBSCRIPTION_MAX_RUNS_PER_DAY: u32 = 10;
 /// Maximum characters of a provider or account route identifier.
 pub const MAX_ROUTE_ID_CHARS: usize = 64;
 /// Maximum characters of a live smoke model identifier.

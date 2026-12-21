@@ -401,9 +401,19 @@ pub fn run_live_smoke_fixture(
             && first.record.route_mode == "subscription",
         "subscription_run_plan_quota_only",
     )?;
+    // At the daily cap (10 runs per UTC date) the next run on the same UTC day
+    // is denied without a request.
+    let mut capped = ledger.clone();
+    if let Some(state) = capped.routes.get_mut(&anthropic_route.ledger_key()) {
+        while state.subscription_run_dates.len()
+            < synapbench_providers::live_smoke::subscription_daily_cap() as usize
+        {
+            state.subscription_run_dates.push("2026-01-01".to_string());
+        }
+    }
     let second_same_day = plan_live_smoke_run(
         &policy,
-        &ledger,
+        &capped,
         &anthropic_route,
         &anthropic_req.model_id,
         &day_one,
@@ -447,13 +457,32 @@ pub fn run_live_smoke_fixture(
         failed.record.outcome == "failed"
             && failed.record.plan_quota_used
             && failed.record.cost.is_none()
-            && failed.total_spent.is_none(),
+            && failed.total_spent.is_none()
+            && ledger
+                .routes
+                .get(&openai_route.ledger_key())
+                .is_some_and(|state| {
+                    state
+                        .subscription_run_dates
+                        .iter()
+                        .filter(|date| date.as_str() == "2026-01-01")
+                        .count()
+                        == 1
+                }),
         "failed_subscription_consumes_slot_without_spend",
     )?;
+    let mut capped_failed = ledger.clone();
+    if let Some(state) = capped_failed.routes.get_mut(&openai_route.ledger_key()) {
+        while state.subscription_run_dates.len()
+            < synapbench_providers::live_smoke::subscription_daily_cap() as usize
+        {
+            state.subscription_run_dates.push("2026-01-01".to_string());
+        }
+    }
     check(
         plan_live_smoke_run(
             &policy,
-            &ledger,
+            &capped_failed,
             &openai_route,
             &openai_req.model_id,
             &day_one,

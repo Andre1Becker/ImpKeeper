@@ -69,8 +69,9 @@ pub fn provider_error_failure_kind(error: &ProviderError) -> &'static str {
 pub const LIVE_SMOKE_LEDGER_VERSION: u32 = 1;
 /// Maximum records kept in one ledger; a full ledger fails closed.
 pub const MAX_LEDGER_RECORDS: usize = 256;
-/// Maximum recorded subscription run dates per route.
-pub const MAX_SUBSCRIPTION_DATES: usize = 64;
+/// Maximum recorded subscription run dates per route (64 days at the daily
+/// cap of 10 runs per UTC day).
+pub const MAX_SUBSCRIPTION_DATES: usize = 640;
 
 /// Fail-closed errors of the live-smoke harness. Denials carry a fixed label.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -246,16 +247,22 @@ impl LiveSmokeLedger {
                 return Err(LiveSmokeError::LedgerInvalid);
             }
             let mut previous: Option<jiff::civil::Date> = None;
+            let mut runs_on_previous_day = 0u32;
             for date in &state.subscription_run_dates {
                 if !valid_canonical_utc_date(date) {
                     return Err(LiveSmokeError::LedgerInvalid);
                 }
                 let parsed: jiff::civil::Date =
                     date.parse().map_err(|_| LiveSmokeError::LedgerInvalid)?;
-                if let Some(prev) = previous
-                    && parsed <= prev
-                {
-                    return Err(LiveSmokeError::LedgerInvalid);
+                match previous {
+                    Some(prev) if parsed < prev => return Err(LiveSmokeError::LedgerInvalid),
+                    Some(prev) if parsed == prev => {
+                        runs_on_previous_day += 1;
+                        if runs_on_previous_day > SUBSCRIPTION_MAX_RUNS_PER_DAY {
+                            return Err(LiveSmokeError::LedgerInvalid);
+                        }
+                    }
+                    Some(_) | None => runs_on_previous_day = 1,
                 }
                 previous = Some(parsed);
             }
@@ -946,14 +953,12 @@ mod tests {
         );
         let mut sub_ledger = LiveSmokeLedger::default();
         let mut dates = Vec::new();
-        for day in 1..=28 {
-            dates.push(format!("2026-01-{day:02}"));
-        }
-        for day in 1..=28 {
-            dates.push(format!("2026-02-{day:02}"));
-        }
-        for day in 1..=8 {
-            dates.push(format!("2026-03-{day:02}"));
+        let mut day: jiff::civil::Date = "2026-01-01".parse().expect("date");
+        for _ in 0..64 {
+            for _ in 0..SUBSCRIPTION_MAX_RUNS_PER_DAY {
+                dates.push(day.to_string());
+            }
+            day = day.tomorrow().expect("next day");
         }
         assert_eq!(dates.len(), MAX_SUBSCRIPTION_DATES);
         sub_ledger.routes.insert(
@@ -976,5 +981,85 @@ mod tests {
             ),
             Err(LiveSmokeError::LedgerInvalid)
         );
+    }
+
+    #[test]
+    fn subscription_daily_cap_allows_ten_runs_per_utc_day() {
+        use synapbench_core::clock::Clock;
+        use synapbench_core::live::{LiveCallPolicy, LiveRouteRule};
+
+        struct Fixed(i64);
+        impl Clock for Fixed {
+            fn now_unix_seconds(&self) -> i64 {
+                self.0
+            }
+        }
+
+        let policy = LiveCallPolicy::from_values(
+            true,
+            vec![LiveRouteRule {
+                key: LiveRouteKey::new("openai", "sub"),
+                mode: RouteBillingMode::Subscription,
+            }],
+        );
+        let route = LiveRouteKey::new("openai", "sub");
+        let key = route.ledger_key();
+        let today: jiff::civil::Date = "2026-01-01".parse().expect("date");
+        let clock = Fixed(1_767_225_600);
+
+        // Nine recorded runs on the same UTC date still authorize one more.
+        let mut ledger = LiveSmokeLedger::default();
+        ledger.routes.insert(
+            key.clone(),
+            LiveRouteSpend {
+                currency: None,
+                total_spent: 0.0,
+                cost_unknown: false,
+                over_limit: false,
+                subscription_run_dates: vec![today.to_string(); 9],
+            },
+        );
+        let plan = plan_live_smoke_run(&policy, &ledger, &route, "m", &clock)
+            .expect("below the daily cap");
+        assert_eq!(plan.run_date, today.to_string());
+
+        // The tenth entry reaches the cap and denies the next run.
+        ledger
+            .routes
+            .get_mut(&key)
+            .expect("state")
+            .subscription_run_dates
+            .push(today.to_string());
+        assert_eq!(
+            plan_live_smoke_run(&policy, &ledger, &route, "m", &clock),
+            Err(LiveSmokeError::Denied(
+                LiveCallDenied::SubscriptionDailyCapReached
+            ))
+        );
+
+        // The next UTC day is authorized again.
+        let next_day = Fixed(1_767_225_600 + 24 * 3600);
+        let plan =
+            plan_live_smoke_run(&policy, &ledger, &route, "m", &next_day).expect("next UTC day");
+        assert_eq!(plan.run_date, "2026-01-02");
+
+        // Ledger validation: ten entries on one date are valid, eleven fail,
+        // and unsorted dates still fail.
+        let valid = LiveSmokeLedger {
+            version: LIVE_SMOKE_LEDGER_VERSION,
+            routes: ledger.routes,
+            records: Vec::new(),
+        };
+        valid.validate().expect("ten runs per day are valid");
+
+        let mut too_many = valid.clone();
+        let state = too_many.routes.get_mut(&key).expect("state");
+        state.subscription_run_dates.insert(0, today.to_string());
+        assert_eq!(too_many.validate(), Err(LiveSmokeError::LedgerInvalid));
+
+        let mut unsorted = valid.clone();
+        let state = unsorted.routes.get_mut(&key).expect("state");
+        state.subscription_run_dates = vec!["2026-01-02".to_string(), "2026-01-01".to_string()];
+        assert_eq!(unsorted.validate(), Err(LiveSmokeError::LedgerInvalid));
     }
 }
