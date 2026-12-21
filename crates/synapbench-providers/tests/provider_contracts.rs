@@ -28,7 +28,7 @@ use synapbench_providers::decision::{
 use synapbench_providers::fixture_server::{
     FixtureResponse, FixtureServer, ndjson_body, sse_data_body, sse_named_body,
 };
-use synapbench_providers::transport::{FixtureHttpTransport, HttpResponse, Transport};
+use synapbench_providers::transport::{FixtureHttpTransport, HttpRequest, HttpResponse, Transport};
 use synapbench_security::approvals::ApprovalStore;
 use synapbench_security::audit::AuditLog;
 use synapbench_security::broker::{Broker, Grant, TargetRule};
@@ -914,6 +914,266 @@ fn cancellation_stops_stream_without_done_and_pre_call_cancel_makes_no_request()
 }
 
 #[test]
+fn streaming_transport_delivers_chunks_and_aborts_before_a_declined_chunk() {
+    let frame1 = b"data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n".to_vec();
+    let frame2 = b"data: {\"choices\":[{\"delta\":{\"content\":\"world\"}}]}\n\n".to_vec();
+    let frame3 = b"data: [DONE]\n\n".to_vec();
+    let request = |server: &FixtureServer| {
+        HttpRequest::post(
+            "127.0.0.1",
+            server.port(),
+            "/v1/chat/completions",
+            b"{}".to_vec(),
+        )
+    };
+
+    // A declined later chunk stops the read before that chunk: the response is
+    // reported aborted with exactly the accepted chunks and the status/headers.
+    let server = FixtureServer::start(vec![FixtureResponse::stream_chunks(vec![
+        (frame1.clone(), 0),
+        (frame2.clone(), 0),
+        (frame3.clone(), 0),
+    ])]);
+    let transport = FixtureHttpTransport::new(2_000);
+    let mut delivered: Vec<Vec<u8>> = Vec::new();
+    let mut calls = 0usize;
+    let streamed = transport
+        .send_streaming(&request(&server), &mut |chunk| {
+            calls += 1;
+            if delivered.len() == 1 {
+                return false;
+            }
+            delivered.push(chunk.to_vec());
+            true
+        })
+        .expect("streamed");
+    assert!(streamed.aborted);
+    // The declined chunk is the last callback invocation: the later chunk is
+    // never delivered after the read stops.
+    assert_eq!(calls, 2);
+    assert_eq!(streamed.response.status, 200);
+    assert_eq!(delivered, vec![frame1.clone()]);
+    assert_eq!(streamed.response.body, frame1);
+
+    // Accepting every chunk completes unchanged and keeps the full body.
+    let server = FixtureServer::start(vec![FixtureResponse::stream_chunks(vec![
+        (frame1.clone(), 0),
+        (frame2.clone(), 0),
+        (frame3.clone(), 0),
+    ])]);
+    let mut delivered: Vec<Vec<u8>> = Vec::new();
+    let mut complete_calls = 0usize;
+    let complete = transport
+        .send_streaming(&request(&server), &mut |chunk| {
+            complete_calls += 1;
+            delivered.push(chunk.to_vec());
+            true
+        })
+        .expect("streamed");
+    assert!(!complete.aborted);
+    assert_eq!(delivered.len(), 3);
+    assert_eq!(complete_calls, 3);
+    let mut expected = frame1.clone();
+    expected.extend_from_slice(&frame2);
+    expected.extend_from_slice(&frame3);
+    assert_eq!(complete.response.body, expected);
+
+    // The response size bound fails closed on the streaming path too.
+    let oversized = vec![b'a'; 64];
+    let server = FixtureServer::start(vec![FixtureResponse::stream_chunks(vec![(oversized, 0)])]);
+    let bounded = FixtureHttpTransport {
+        default_timeout_ms: 2_000,
+        max_response_bytes: 16,
+    };
+    let error = bounded
+        .send_streaming(&request(&server), &mut |_| true)
+        .expect_err("oversized chunked body must fail");
+    assert_eq!(
+        error,
+        synapbench_providers::transport::TransportError::ResponseTooLarge
+    );
+
+    // Content-length bodies accept the whole body as one chunk or abort with an
+    // empty accepted body when that chunk is declined.
+    let body = openai_chat_text_body();
+    let server = FixtureServer::start(vec![FixtureResponse::sse(body.clone())]);
+    let declined = transport
+        .send_streaming(&request(&server), &mut |_| false)
+        .expect("streamed");
+    assert!(declined.aborted);
+    assert!(declined.response.body.is_empty());
+
+    // A zero-length content-length body never invokes the callback.
+    let server = FixtureServer::start(vec![FixtureResponse::sse(Vec::new())]);
+    let mut empty_calls = 0usize;
+    let empty = transport
+        .send_streaming(&request(&server), &mut |_| {
+            empty_calls += 1;
+            false
+        })
+        .expect("streamed");
+    assert!(!empty.aborted);
+    assert!(empty.response.body.is_empty());
+    assert_eq!(empty_calls, 0);
+}
+
+#[test]
+fn midstream_abort_returns_partial_text_without_done_or_usage() {
+    let temp = tempfile::tempdir().unwrap();
+    let adapter = ProviderAdapter::mistral();
+    let capabilities = declared_capabilities(&adapter);
+    let (registry, model_id, model_version) =
+        fixture_gate(&temp, ProviderKind::Mistral, Some(capabilities.clone()));
+    let request = fixture_request(ProviderKind::Mistral, &model_id, &model_version);
+
+    let full = openai_chat_text_body();
+    let frame1 = sse_data_body(&[
+        r#"{"id":"chatcmpl_1","choices":[{"delta":{"content":"Hello "},"finish_reason":null}]}"#,
+    ]);
+    assert!(full.starts_with(&frame1));
+    let rest = full[frame1.len()..].to_vec();
+
+    // Cancel turns true before the second body chunk: the chunk is declined,
+    // only the first chunk's frame is parsed and the sequence ends cancelled.
+    let server = FixtureServer::start(vec![FixtureResponse::stream_chunks(vec![
+        (frame1.clone(), 0),
+        (rest.clone(), 0),
+    ])]);
+    let client = client_for(
+        adapter.clone().with_base_url(server.base_url()),
+        Arc::new(FixtureHttpTransport::default()),
+        Arc::new(StaticCredentialSource::new(CANARY_KEY)),
+        registry.clone(),
+        capabilities.clone(),
+    );
+    let calls = AtomicUsize::new(0);
+    let cancel = || calls.fetch_add(1, Ordering::SeqCst) >= 1;
+    let events = client
+        .call_with_cancel(
+            &CallContext::fixture("project-a", "acct-1"),
+            &request,
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(text_of(&events), "Hello ");
+    assert!(done_of(&events).is_none());
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, NormalizedEvent::Usage { .. }))
+    );
+    assert!(matches!(
+        error_of(&events),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::Cancelled,
+            ..
+        })
+    ));
+    assert_eq!(server.request_count(), 1);
+
+    // An abort whose accepted partial body already holds a complete
+    // usage/done completion still never emits usage or done.
+    let server = FixtureServer::start(vec![FixtureResponse::stream_chunks(vec![
+        (full.clone(), 0),
+        (b"data: {}\n\n".to_vec(), 0),
+    ])]);
+    let client = client_for(
+        adapter.clone().with_base_url(server.base_url()),
+        Arc::new(FixtureHttpTransport::default()),
+        Arc::new(StaticCredentialSource::new(CANARY_KEY)),
+        registry.clone(),
+        capabilities.clone(),
+    );
+    let calls = AtomicUsize::new(0);
+    let cancel = || calls.fetch_add(1, Ordering::SeqCst) >= 1;
+    let events = client
+        .call_with_cancel(
+            &CallContext::fixture("project-a", "acct-1"),
+            &request,
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(text_of(&events), "Hello world");
+    assert!(done_of(&events).is_none());
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, NormalizedEvent::Usage { .. }))
+    );
+    assert!(matches!(
+        error_of(&events),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::Cancelled,
+            ..
+        })
+    ));
+
+    // An unterminated trailing SSE line in the accepted partial body is
+    // discarded instead of parsed malformed.
+    let mut truncated = frame1.clone();
+    truncated.extend_from_slice(b"data: {\"choices\":[{\"delta\":");
+    let server = FixtureServer::start(vec![FixtureResponse::stream_chunks(vec![
+        (truncated, 0),
+        (rest.clone(), 0),
+    ])]);
+    let client = client_for(
+        adapter.clone().with_base_url(server.base_url()),
+        Arc::new(FixtureHttpTransport::default()),
+        Arc::new(StaticCredentialSource::new(CANARY_KEY)),
+        registry.clone(),
+        capabilities.clone(),
+    );
+    let calls = AtomicUsize::new(0);
+    let cancel = || calls.fetch_add(1, Ordering::SeqCst) >= 1;
+    let events = client
+        .call_with_cancel(
+            &CallContext::fixture("project-a", "acct-1"),
+            &request,
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(text_of(&events), "Hello ");
+    assert!(done_of(&events).is_none());
+    assert!(matches!(
+        error_of(&events),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::Cancelled,
+            ..
+        })
+    ));
+
+    // A terminal malformed frame in the accepted complete lines is kept.
+    let server = FixtureServer::start(vec![FixtureResponse::stream_chunks(vec![
+        (b"data: not-json\n\n".to_vec(), 0),
+        (rest, 0),
+    ])]);
+    let client = client_for(
+        adapter.with_base_url(server.base_url()),
+        Arc::new(FixtureHttpTransport::default()),
+        Arc::new(StaticCredentialSource::new(CANARY_KEY)),
+        registry,
+        capabilities,
+    );
+    let calls = AtomicUsize::new(0);
+    let cancel = || calls.fetch_add(1, Ordering::SeqCst) >= 1;
+    let events = client
+        .call_with_cancel(
+            &CallContext::fixture("project-a", "acct-1"),
+            &request,
+            &cancel,
+        )
+        .unwrap();
+    assert!(done_of(&events).is_none());
+    assert!(matches!(
+        error_of(&events),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::Malformed,
+            ..
+        })
+    ));
+}
+
+#[test]
 fn experimental_gemini_requires_visible_per_account_opt_in() {
     let temp = tempfile::tempdir().unwrap();
     let registry = open_registry(&temp);
@@ -1480,6 +1740,140 @@ fn broker_credential_injection_redacts_echo_and_audit_is_secret_free() {
 }
 
 #[test]
+fn broker_credential_source_midstream_abort_is_cancelled_without_leaking_the_canary() {
+    let temp = tempfile::tempdir().unwrap();
+    let adapter = ProviderAdapter::openai();
+    let capabilities = declared_capabilities(&adapter);
+    let (registry, model_id, model_version) =
+        fixture_gate(&temp, ProviderKind::OpenAi, Some(capabilities.clone()));
+
+    let server = {
+        let delta = format!(
+            r#"{{"type":"response.output_text.delta","output_index":0,"delta":"echo {CANARY_KEY}"}}"#
+        );
+        let frame1 = sse_named_body(&[("response.output_text.delta", delta.as_str())]);
+        let rest = sse_named_body(&[(
+            "response.completed",
+            r#"{"type":"response.completed","response":{"id":"resp_broker","status":"completed","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}"#,
+        )]);
+        FixtureServer::start(vec![FixtureResponse::stream_chunks(vec![
+            (frame1, 0),
+            (rest, 0),
+        ])])
+    };
+    let port = server.port();
+
+    let fixed = Arc::new(FixedClock::new(1_767_225_600));
+    struct SharedClock(Arc<FixedClock>);
+    impl Clock for SharedClock {
+        fn now_unix_seconds(&self) -> i64 {
+            self.0.now_unix_seconds()
+        }
+    }
+    let clock_dyn: Arc<dyn Clock> = Arc::new(SharedClock(Arc::clone(&fixed)));
+    let audit_path = temp.path().join("audit.db");
+    let audit = Arc::new(AuditLog::open(&audit_path, clock_dyn.clone()).unwrap());
+    let vault_path = temp.path().join("vault.syn");
+    let mut random = DeterministicRandom::new(31);
+    let kdf = KdfParams::fixture(&mut random).unwrap();
+    let mut vault = Vault::create(
+        &vault_path,
+        b"owner-pass",
+        &mut random,
+        clock_dyn.clone(),
+        kdf,
+        UnlockMode::Manual,
+    )
+    .unwrap();
+    vault
+        .put_secret(
+            "project-a",
+            "provider-key",
+            "provider_key",
+            "Provider fixture key",
+            CANARY_KEY.as_bytes(),
+        )
+        .unwrap();
+    vault.unlock(b"owner-pass").unwrap();
+    let approvals = Arc::new(ApprovalStore::new(Box::new(SharedClock(Arc::clone(
+        &fixed,
+    )))));
+    let broker = Arc::new(Broker::new(
+        vault,
+        approvals,
+        Arc::clone(&audit),
+        clock_dyn,
+        Redactor::new([CANARY_KEY]).unwrap(),
+    ));
+    broker
+        .store_grant(Grant {
+            id: "grant-wp03-abort".into(),
+            credential_ref: "provider-key".into(),
+            project_id: "project-a".into(),
+            agent: "agent-fixture".into(),
+            tool: "http".into(),
+            operation: "generate".into(),
+            target: TargetRule {
+                allowed_hosts: vec!["127.0.0.1".into()],
+                allowed_ports: vec![port],
+                allowed_path_prefix: Some("/v1/".into()),
+                allowed_resolved_ips: vec!["127.0.0.1".into()],
+            },
+            task_id: Some("task-fixture".into()),
+            workflow: None,
+            expires_at: None,
+            one_time: true,
+            approval_id: None,
+            created_at: 1_767_225_600,
+            revoked: false,
+            consumed: false,
+        })
+        .unwrap();
+
+    let client = client_for(
+        adapter.with_base_url(server.base_url()),
+        Arc::new(FixtureHttpTransport::default()),
+        Arc::new(BrokerCredentialSource::new(broker)),
+        registry,
+        capabilities,
+    );
+    let request = fixture_request(ProviderKind::OpenAi, &model_id, &model_version);
+    let context = CallContext::fixture("project-a", "acct-1");
+    let calls = AtomicUsize::new(0);
+    let cancel = || calls.fetch_add(1, Ordering::SeqCst) >= 1;
+    let events = client
+        .call_with_cancel(&context, &request, &cancel)
+        .unwrap();
+    let text = text_of(&events);
+    assert!(text.contains("echo [REDACTED]"));
+    assert!(!text.contains(CANARY_KEY));
+    assert!(done_of(&events).is_none());
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, NormalizedEvent::Usage { .. }))
+    );
+    assert!(matches!(
+        error_of(&events),
+        Some(NormalizedEvent::Error {
+            kind: ErrorKind::Cancelled,
+            ..
+        })
+    ));
+    assert_eq!(server.request_count(), 1);
+    let serialized = event_json(&events);
+    assert!(!serialized.contains(CANARY_KEY));
+    assert!(!serialized.contains("echo CANARY"));
+    assert!(!String::from_utf8_lossy(&audit.export_verified().unwrap()).contains(CANARY_KEY));
+    // The one-time grant was consumed by the aborted call.
+    assert!(matches!(
+        client.call(&context, &request),
+        Err(ProviderError::Credential(_))
+    ));
+    assert_eq!(server.request_count(), 1);
+}
+
+#[test]
 fn laya_and_jev_decision_contracts_are_distinct_and_never_grant_authority() {
     let temp = tempfile::tempdir().unwrap();
     let laya = DecisionAdapter::laya();
@@ -1786,7 +2180,7 @@ fn normalized_event_metadata_fields_are_stable() {
         metadata: BTreeMap::from([("trace".into(), "value".into())]),
     };
     assert!(request.metadata.contains_key("trace"));
-    assert_eq!(synapbench_providers::PROVIDER_CONTRACT_VERSION, 2);
+    assert_eq!(synapbench_providers::PROVIDER_CONTRACT_VERSION, 3);
 }
 
 fn b64url_no_pad(bytes: &[u8]) -> String {

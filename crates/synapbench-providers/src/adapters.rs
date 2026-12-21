@@ -722,7 +722,7 @@ impl ProviderAdapter {
         response: &HttpResponse,
         cancel: &dyn Fn() -> bool,
     ) -> Vec<NormalizedEvent> {
-        self.parse_response_for_stream_mode(response, true, cancel)
+        self.parse_response_for_stream_mode(response, true, cancel, false)
     }
 
     /// Parse a provider response according to the request's stream mode:
@@ -743,7 +743,22 @@ impl ProviderAdapter {
         response: &HttpResponse,
         cancel: &dyn Fn() -> bool,
     ) -> Vec<NormalizedEvent> {
-        self.parse_response_for_stream_mode(response, request.stream, cancel)
+        self.parse_response_for_stream_mode(response, request.stream, cancel, false)
+    }
+
+    /// Parse the partial body of a streaming response whose transport read was
+    /// aborted mid-stream: only complete SSE lines are parsed, parsed partial
+    /// deltas stay, any `usage`/`done` success sequence is discarded and the
+    /// sequence ends with one terminal `cancelled` error (a terminal provider
+    /// or malformed error from the accepted complete lines is kept).
+    pub(crate) fn parse_response_for_request_streamed(
+        &self,
+        request: &ProviderRequest,
+        response: &HttpResponse,
+        cancel: &dyn Fn() -> bool,
+        aborted: bool,
+    ) -> Vec<NormalizedEvent> {
+        self.parse_response_for_stream_mode(response, request.stream, cancel, aborted)
     }
 
     fn parse_response_for_stream_mode(
@@ -751,6 +766,7 @@ impl ProviderAdapter {
         response: &HttpResponse,
         stream: bool,
         cancel: &dyn Fn() -> bool,
+        aborted: bool,
     ) -> Vec<NormalizedEvent> {
         if !(200..300).contains(&response.status) {
             let event = if self.family == WireFamily::GeminiCloudCode {
@@ -760,22 +776,34 @@ impl ProviderAdapter {
             };
             return vec![event];
         }
-        let body = response.body_text_lossy();
+        let raw_body = response.body_text_lossy();
         let mut collector = Collector::default();
         if stream {
+            let no_cancel = || false;
+            let (body, parse_cancel): (&str, &dyn Fn() -> bool) = if aborted {
+                (complete_stream_lines(&raw_body), &no_cancel)
+            } else {
+                (&raw_body, cancel)
+            };
             match self.family {
                 WireFamily::OpenAiResponses => {
-                    parse_openai_responses(&body, &mut collector, cancel)
+                    parse_openai_responses(body, &mut collector, parse_cancel)
                 }
-                WireFamily::OpenAiChat => parse_openai_chat(&body, &mut collector, cancel),
-                WireFamily::AnthropicMessages => parse_anthropic(&body, &mut collector, cancel),
-                WireFamily::GeminiGenerateContent => parse_gemini(&body, &mut collector, cancel),
+                WireFamily::OpenAiChat => parse_openai_chat(body, &mut collector, parse_cancel),
+                WireFamily::AnthropicMessages => {
+                    parse_anthropic(body, &mut collector, parse_cancel)
+                }
+                WireFamily::GeminiGenerateContent => {
+                    parse_gemini(body, &mut collector, parse_cancel)
+                }
                 WireFamily::GeminiCloudCode => {
-                    parse_gemini_cloudcode(&body, &mut collector, cancel)
+                    parse_gemini_cloudcode(body, &mut collector, parse_cancel)
                 }
-                WireFamily::OllamaChat => parse_ollama(&body, &mut collector, cancel),
+                WireFamily::OllamaChat => parse_ollama(body, &mut collector, parse_cancel),
             }
-            if !collector.terminal {
+            if aborted {
+                collector.finish_aborted();
+            } else if !collector.terminal {
                 if cancel() {
                     collector.fail(ErrorKind::Cancelled);
                 } else {
@@ -784,20 +812,31 @@ impl ProviderAdapter {
             }
         } else {
             match self.family {
-                WireFamily::OpenAiResponses => parse_openai_responses_full(&body, &mut collector),
-                WireFamily::OpenAiChat => parse_openai_chat_full(&body, &mut collector),
-                WireFamily::AnthropicMessages => parse_anthropic_full(&body, &mut collector),
-                WireFamily::GeminiGenerateContent => {
-                    parse_gemini_full(&body, &mut collector, false)
+                WireFamily::OpenAiResponses => {
+                    parse_openai_responses_full(&raw_body, &mut collector)
                 }
-                WireFamily::GeminiCloudCode => parse_gemini_full(&body, &mut collector, true),
-                WireFamily::OllamaChat => parse_ollama_full(&body, &mut collector),
+                WireFamily::OpenAiChat => parse_openai_chat_full(&raw_body, &mut collector),
+                WireFamily::AnthropicMessages => parse_anthropic_full(&raw_body, &mut collector),
+                WireFamily::GeminiGenerateContent => {
+                    parse_gemini_full(&raw_body, &mut collector, false)
+                }
+                WireFamily::GeminiCloudCode => parse_gemini_full(&raw_body, &mut collector, true),
+                WireFamily::OllamaChat => parse_ollama_full(&raw_body, &mut collector),
             }
             if !collector.terminal && !collector.failed {
                 collector.fail(ErrorKind::Malformed);
             }
         }
         collector.events
+    }
+}
+
+/// Prefix of a partial streaming body ending at the last complete newline; an
+/// unterminated trailing line is discarded instead of parsed malformed.
+fn complete_stream_lines(body: &str) -> &str {
+    match body.rfind('\n') {
+        Some(index) => &body[..=index],
+        None => "",
     }
 }
 
@@ -1104,6 +1143,44 @@ impl Collector {
             provider_request_id: self.provider_request_id.clone(),
         });
         self.terminal = true;
+    }
+
+    /// Close an aborted partial stream: an aborted response never confirms
+    /// completion, so a trailing `usage`/`done` success sequence is dropped and
+    /// a stream-end disconnect becomes `cancelled`. A terminal provider or
+    /// malformed error parsed from accepted complete lines is kept.
+    fn finish_aborted(&mut self) {
+        match self.events.last() {
+            Some(NormalizedEvent::Done { .. }) => {
+                self.events.pop();
+                if matches!(self.events.last(), Some(NormalizedEvent::Usage { .. })) {
+                    self.events.pop();
+                }
+                self.events
+                    .push(NormalizedEvent::error(ErrorKind::Cancelled, None, None));
+                self.terminal = true;
+                self.failed = true;
+            }
+            Some(NormalizedEvent::Error {
+                kind: ErrorKind::Disconnected,
+                ..
+            }) => {
+                self.events.pop();
+                self.events
+                    .push(NormalizedEvent::error(ErrorKind::Cancelled, None, None));
+                self.terminal = true;
+                self.failed = true;
+            }
+            Some(NormalizedEvent::Error { .. }) => {
+                self.terminal = true;
+                self.failed = true;
+            }
+            _ => {
+                if !self.terminal && !self.failed {
+                    self.fail(ErrorKind::Cancelled);
+                }
+            }
+        }
     }
 }
 
@@ -2589,5 +2666,196 @@ pub fn classify_transport_error(error: &TransportError) -> Option<NormalizedEven
             Some(NormalizedEvent::error(ErrorKind::Malformed, None, None))
         }
         TransportError::LiveCallsDisabled(_) | TransportError::InvalidBaseUrl => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn response(body: &[u8]) -> HttpResponse {
+        HttpResponse {
+            status: 200,
+            headers: vec![("Content-Type".into(), "text/event-stream".into())],
+            body: body.to_vec(),
+            truncated: false,
+        }
+    }
+
+    fn no_cancel() -> impl Fn() -> bool {
+        || false
+    }
+
+    /// Every generation wire family ends an aborted partial stream with one
+    /// `cancelled` terminal and never confirms a trailing `usage`/`done`.
+    #[test]
+    fn aborted_stream_never_confirms_completion_in_every_wire_family() {
+        let openai_responses = sse_named(&[
+            (
+                "response.output_text.delta",
+                r#"{"type":"response.output_text.delta","output_index":0,"delta":"Hello "}"#,
+            ),
+            (
+                "response.completed",
+                r#"{"type":"response.completed","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":12,"output_tokens":3,"total_tokens":15}}}"#,
+            ),
+        ]);
+        let openai_chat = sse_data(&[
+            r#"{"id":"chatcmpl_1","choices":[{"delta":{"content":"Hello "},"finish_reason":null}]}"#,
+            r#"{"id":"chatcmpl_1","choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+            r#"{"id":"chatcmpl_1","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}}"#,
+            "[DONE]",
+        ]);
+        let anthropic = sse_named(&[
+            (
+                "message_start",
+                r#"{"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":12}}}"#,
+            ),
+            (
+                "content_block_delta",
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello "}}"#,
+            ),
+            (
+                "message_delta",
+                r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}"#,
+            ),
+            ("message_stop", r#"{"type":"message_stop"}"#),
+        ]);
+        let gemini = sse_data(&[
+            r#"{"responseId":"gem_1","candidates":[{"content":{"parts":[{"text":"Hello "}]}}]}"#,
+            r#"{"responseId":"gem_1","candidates":[{"content":{"parts":[{"text":""}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":3,"totalTokenCount":15}}"#,
+        ]);
+        let cloudcode = sse_data(&[
+            r#"{"response":{"responseId":"resp-cloud-1","candidates":[{"content":{"parts":[{"text":"Hello "}]}}]}}"#,
+            r#"{"response":{"responseId":"resp-cloud-1","candidates":[{"content":{"parts":[{"text":""}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":1,"totalTokenCount":4}}}"#,
+        ]);
+        let ollama = [
+            r#"{"model":"m","message":{"role":"assistant","content":"Hello "},"done":false}"#,
+            r#"{"model":"m","message":{"role":"assistant","content":""},"done":true,"done_reason":"stop","prompt_eval_count":12,"eval_count":3}"#,
+        ]
+        .join("\n")
+            + "\n";
+
+        let cases: Vec<(&str, ProviderAdapter, Vec<u8>)> = vec![
+            (
+                "openai-responses",
+                ProviderAdapter::openai(),
+                openai_responses,
+            ),
+            ("openai-chat", ProviderAdapter::mistral(), openai_chat),
+            ("anthropic", ProviderAdapter::anthropic(), anthropic),
+            ("gemini", ProviderAdapter::gemini(), gemini),
+            (
+                "gemini-cloudcode",
+                ProviderAdapter::gemini_antigravity_subscription("fixture-cloud-project"),
+                cloudcode,
+            ),
+            (
+                "ollama",
+                ProviderAdapter::ollama_local(),
+                ollama.into_bytes(),
+            ),
+        ];
+        for (label, adapter, body) in cases {
+            let (model_id, model_version) = fixture_model_id(adapter.kind());
+            let request = sample_request(model_id, model_version);
+            let cancel = no_cancel();
+            let events = adapter.parse_response_for_request_streamed(
+                &request,
+                &response(&body),
+                &cancel,
+                true,
+            );
+            assert!(
+                events.iter().any(
+                    |event| matches!(event, NormalizedEvent::TextDelta { text } if text == "Hello ")
+                ),
+                "{label}: partial text should stay"
+            );
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, NormalizedEvent::Usage { .. })),
+                "{label}: aborted stream must not emit usage"
+            );
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, NormalizedEvent::Done { .. })),
+                "{label}: aborted stream must not emit done"
+            );
+            assert!(
+                matches!(
+                    events.last(),
+                    Some(NormalizedEvent::Error {
+                        kind: ErrorKind::Cancelled,
+                        ..
+                    })
+                ),
+                "{label}: aborted stream must end cancelled, got {:?}",
+                events.last()
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| matches!(event, NormalizedEvent::Error { .. }))
+                    .count(),
+                1,
+                "{label}: exactly one terminal error"
+            );
+            // A partial body without a complete terminal frame behaves the same.
+            let mut partial = body.clone();
+            partial.truncate(body.len() / 2);
+            let partial = String::from_utf8_lossy(&partial)
+                .rsplit_once('\n')
+                .map(|(prefix, _)| format!("{prefix}\n").into_bytes())
+                .unwrap_or_default();
+            let events = adapter.parse_response_for_request_streamed(
+                &request,
+                &response(&partial),
+                &cancel,
+                true,
+            );
+            assert!(
+                matches!(
+                    events.last(),
+                    Some(NormalizedEvent::Error {
+                        kind: ErrorKind::Cancelled,
+                        ..
+                    })
+                ),
+                "{label}: partial aborted body must end cancelled"
+            );
+            assert!(done_of_events(&events).is_none());
+        }
+    }
+
+    fn done_of_events(events: &[NormalizedEvent]) -> Option<&NormalizedEvent> {
+        events
+            .iter()
+            .find(|event| matches!(event, NormalizedEvent::Done { .. }))
+    }
+
+    fn sse_data(payloads: &[&str]) -> Vec<u8> {
+        let mut out = String::new();
+        for payload in payloads {
+            out.push_str("data: ");
+            out.push_str(payload);
+            out.push_str("\n\n");
+        }
+        out.into_bytes()
+    }
+
+    fn sse_named(events: &[(&str, &str)]) -> Vec<u8> {
+        let mut out = String::new();
+        for (event, payload) in events {
+            out.push_str("event: ");
+            out.push_str(event);
+            out.push('\n');
+            out.push_str("data: ");
+            out.push_str(payload);
+            out.push_str("\n\n");
+        }
+        out.into_bytes()
     }
 }

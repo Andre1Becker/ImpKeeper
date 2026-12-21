@@ -29,11 +29,22 @@ impl CapturedRequest {
 }
 
 #[derive(Debug, Clone)]
+pub struct FixtureChunk {
+    pub data: Vec<u8>,
+    pub delay_ms: u64,
+}
+
+#[derive(Debug, Clone)]
 pub struct FixtureResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     pub delay_ms: u64,
+    /// When non-empty the server sends a `Transfer-Encoding: chunked` body
+    /// with one flushed HTTP chunk per non-empty entry (ignoring `body`);
+    /// empty entries are skipped because a zero-length chunk would terminate
+    /// the body.
+    pub chunks: Vec<FixtureChunk>,
 }
 
 impl FixtureResponse {
@@ -43,6 +54,7 @@ impl FixtureResponse {
             headers: vec![("Content-Type".into(), "text/event-stream".into())],
             body: body.into(),
             delay_ms: 0,
+            chunks: Vec::new(),
         }
     }
 
@@ -52,6 +64,7 @@ impl FixtureResponse {
             headers: vec![("Content-Type".into(), "application/x-ndjson".into())],
             body: body.into(),
             delay_ms: 0,
+            chunks: Vec::new(),
         }
     }
 
@@ -61,6 +74,23 @@ impl FixtureResponse {
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: value.to_string().into_bytes(),
             delay_ms: 0,
+            chunks: Vec::new(),
+        }
+    }
+
+    /// Scripted chunked streaming response: each non-empty entry becomes one
+    /// flushed `Transfer-Encoding: chunked` chunk, delayed by its `delay_ms`
+    /// first; empty entries are skipped.
+    pub fn stream_chunks(chunks: impl IntoIterator<Item = (Vec<u8>, u64)>) -> Self {
+        Self {
+            status: 200,
+            headers: vec![("Content-Type".into(), "text/event-stream".into())],
+            body: Vec::new(),
+            delay_ms: 0,
+            chunks: chunks
+                .into_iter()
+                .map(|(data, delay_ms)| FixtureChunk { data, delay_ms })
+                .collect(),
         }
     }
 
@@ -214,18 +244,47 @@ fn handle_connection(
         _ => "Status",
     };
     let mut stream = stream;
+    let content_length_line = if response.chunks.is_empty() {
+        format!("Content-Length: {}\r\n", response.body.len())
+    } else {
+        "Transfer-Encoding: chunked\r\n".to_string()
+    };
     let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\n",
-        response.status,
-        reason,
-        response.body.len()
+        "HTTP/1.1 {} {}\r\n{}Connection: close\r\n",
+        response.status, reason, content_length_line
     );
     for (name, value) in &response.headers {
-        head.push_str(&format!("{name}: {value}\r\n"));
+        if response.chunks.is_empty() || !name.eq_ignore_ascii_case("content-length") {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
     }
     head.push_str("\r\n");
     let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(&response.body);
+    if response.chunks.is_empty() {
+        let _ = stream.write_all(&response.body);
+        let _ = stream.flush();
+        return;
+    }
+    for chunk in &response.chunks {
+        // A zero-length HTTP chunk is the body terminator; empty scripted
+        // entries are skipped instead of emitting a premature terminator.
+        if chunk.data.is_empty() {
+            continue;
+        }
+        if chunk.delay_ms > 0 {
+            thread::sleep(Duration::from_millis(chunk.delay_ms));
+        }
+        let size_line = format!("{:x}\r\n", chunk.data.len());
+        if stream.write_all(size_line.as_bytes()).is_err()
+            || stream.write_all(&chunk.data).is_err()
+            || stream.write_all(b"\r\n").is_err()
+            || stream.flush().is_err()
+        {
+            // The client aborted mid-stream and closed the connection.
+            return;
+        }
+    }
+    let _ = stream.write_all(b"0\r\n\r\n");
     let _ = stream.flush();
 }
 

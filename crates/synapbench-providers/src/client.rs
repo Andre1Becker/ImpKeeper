@@ -372,6 +372,27 @@ impl ProviderClient {
             .endpoint_for(&request.model_id, request.stream)
             .map_err(ProviderError::Adapter)?;
 
+        // Streaming requests use the incremental transport path: the cancel
+        // signal is checked before every body chunk after the first, and an
+        // aborted read stops reading without draining the connection.
+        let aborted = std::cell::Cell::new(false);
+        let transport = Arc::clone(&self.transport);
+        let send_request = |http_request: &HttpRequest| -> Result<HttpResponse, TransportError> {
+            if !request.stream {
+                return transport.send(http_request);
+            }
+            let mut first_chunk = true;
+            let streamed = transport.send_streaming(http_request, &mut |_chunk| {
+                if first_chunk {
+                    first_chunk = false;
+                    return true;
+                }
+                !cancel()
+            })?;
+            aborted.set(streamed.aborted);
+            Ok(streamed.response)
+        };
+
         let response = if self.adapter.requires_credential() {
             let credential_ref = context
                 .credential_ref
@@ -393,22 +414,19 @@ impl ProviderClient {
                     resolved_ip: endpoint.host.clone(),
                 },
             };
-            let transport = Arc::clone(&self.transport);
             let adapter = &self.adapter;
             self.credentials.execute(&access, &mut |secret| {
                 let http_request = adapter
                     .build_http_request(request, Some(secret))
                     .map_err(|_| TransportError::InvalidBaseUrl)?;
-                transport.send(&http_request)
+                send_request(&http_request)
             })
         } else {
             let http_request = self
                 .adapter
                 .build_http_request(request, None)
                 .map_err(ProviderError::Adapter)?;
-            self.transport
-                .send(&http_request)
-                .map_err(CredentialError::Transport)
+            send_request(&http_request).map_err(CredentialError::Transport)
         };
 
         let response = match response {
@@ -431,9 +449,12 @@ impl ProviderClient {
             }
         };
 
-        Ok(self
-            .adapter
-            .parse_response_for_request_cancellable(request, &response, cancel))
+        Ok(self.adapter.parse_response_for_request_streamed(
+            request,
+            &response,
+            cancel,
+            aborted.get(),
+        ))
     }
 }
 

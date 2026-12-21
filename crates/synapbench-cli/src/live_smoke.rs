@@ -1793,6 +1793,7 @@ mod tests {
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: b"not json".to_vec(),
             delay_ms: 0,
+            chunks: Vec::new(),
         }]);
         let dir = tempfile::tempdir().expect("tempdir");
         let ledger_path = dir.path().join("ledger.json");

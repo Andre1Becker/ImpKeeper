@@ -7,7 +7,8 @@ use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
 use crate::contract::MAX_RESPONSE_BYTES;
 use crate::transport::{
-    HttpRequest, HttpResponse, Transport, TransportError, exchange_http, validate_request_target,
+    HttpRequest, HttpResponse, StreamedResponse, Transport, TransportError, exchange_http,
+    exchange_http_streaming, validate_request_target,
 };
 
 /// Live HTTPS transport for explicit live-smoke runs only. Accepts only
@@ -56,6 +57,25 @@ impl LiveHttpsTransport {
 
 impl Transport for LiveHttpsTransport {
     fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
+        let (tls, max_bytes) = self.connect(request)?;
+        exchange_http(tls, request, max_bytes)
+    }
+
+    fn send_streaming(
+        &self,
+        request: &HttpRequest,
+        on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<StreamedResponse, TransportError> {
+        let (tls, max_bytes) = self.connect(request)?;
+        exchange_http_streaming(tls, request, max_bytes, on_chunk)
+    }
+}
+
+impl LiveHttpsTransport {
+    fn connect(
+        &self,
+        request: &HttpRequest,
+    ) -> Result<(StreamOwned<ClientConnection, TcpStream>, usize), TransportError> {
         validate_request_target(request)?;
         if request.scheme != "https" {
             return Err(TransportError::InvalidBaseUrl);
@@ -123,7 +143,7 @@ impl Transport for LiveHttpsTransport {
             }
         }
         let max_bytes = request.max_response_bytes.min(self.max_response_bytes);
-        exchange_http(tls, request, max_bytes)
+        Ok((tls, max_bytes))
     }
 }
 
@@ -277,6 +297,40 @@ mod tests {
             .send(&https_request(addr, "/v1/messages", b"{}"))
             .expect("chunked roundtrip");
         assert_eq!(response.body, b"hello world".to_vec());
+        handle.join().expect("server joined");
+    }
+
+    #[test]
+    fn live_https_streaming_delivers_chunks_and_stops_on_abort() {
+        let cert = self_signed(&["localhost"]);
+        let chunk1 = b"data: one\n\n";
+        let chunk2 = b"data: two\n\n";
+        let mut chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        chunked.extend_from_slice(format!("{:x}\r\n", chunk1.len()).as_bytes());
+        chunked.extend_from_slice(chunk1);
+        chunked.extend_from_slice(b"\r\n");
+        chunked.extend_from_slice(format!("{:x}\r\n", chunk2.len()).as_bytes());
+        chunked.extend_from_slice(chunk2);
+        chunked.extend_from_slice(b"\r\n0\r\n\r\n");
+        let (addr, handle) = spawn_tls_server(&cert, Reply::Fixed(chunked));
+        let transport = https_transport(&cert, 2_000);
+        let mut delivered: Vec<Vec<u8>> = Vec::new();
+        let mut calls = 0usize;
+        let streamed = transport
+            .send_streaming(&https_request(addr, "/v1/messages", b"{}"), &mut |chunk| {
+                calls += 1;
+                if delivered.len() == 1 {
+                    return false;
+                }
+                delivered.push(chunk.to_vec());
+                true
+            })
+            .expect("streamed");
+        assert!(streamed.aborted);
+        assert_eq!(calls, 2);
+        assert_eq!(streamed.response.status, 200);
+        assert_eq!(delivered, vec![chunk1.to_vec()]);
+        assert_eq!(streamed.response.body, chunk1.to_vec());
         handle.join().expect("server joined");
     }
 

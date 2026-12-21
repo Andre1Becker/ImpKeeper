@@ -94,8 +94,46 @@ pub enum TransportError {
     Io(String),
 }
 
+/// Outcome of the incremental streaming path: `response.body` holds only the
+/// body bytes accepted from the chunk callback; `aborted` is true when the
+/// callback declined a chunk and the transport stopped reading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamedResponse {
+    pub response: HttpResponse,
+    pub aborted: bool,
+}
+
 pub trait Transport: Send + Sync {
     fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError>;
+
+    /// Send a request and deliver the response body in bounded chunks to
+    /// `on_chunk` as they arrive. Returning `false` from the callback aborts
+    /// the read: the transport stops reading, closes the connection without
+    /// draining and returns the response with `aborted: true` holding exactly
+    /// the body bytes accepted so far. The default implementation is
+    /// non-incremental: it calls `send` and hands over the whole body as one
+    /// chunk.
+    fn send_streaming(
+        &self,
+        request: &HttpRequest,
+        on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<StreamedResponse, TransportError> {
+        let response = self.send(request)?;
+        if response.body.is_empty() || on_chunk(&response.body) {
+            Ok(StreamedResponse {
+                response,
+                aborted: false,
+            })
+        } else {
+            Ok(StreamedResponse {
+                response: HttpResponse {
+                    body: Vec::new(),
+                    ..response
+                },
+                aborted: true,
+            })
+        }
+    }
 }
 
 /// Fixture transport: connects only to loopback HTTP endpoints. Any non-loopback
@@ -123,14 +161,8 @@ impl FixtureHttpTransport {
             ..Self::default()
         }
     }
-}
 
-fn is_loopback(host: &str) -> bool {
-    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
-}
-
-impl Transport for FixtureHttpTransport {
-    fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
+    fn connect(&self, request: &HttpRequest) -> Result<(TcpStream, usize), TransportError> {
         validate_request_target(request)?;
         if request.scheme != "http" || !is_loopback(&request.host) {
             return Err(TransportError::LiveCallsDisabled(format!(
@@ -154,7 +186,27 @@ impl Transport for FixtureHttpTransport {
             .set_write_timeout(Some(duration))
             .map_err(|err| TransportError::Io(err.to_string()))?;
         let max_bytes = request.max_response_bytes.min(self.max_response_bytes);
+        Ok((stream, max_bytes))
+    }
+}
+
+fn is_loopback(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+}
+
+impl Transport for FixtureHttpTransport {
+    fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
+        let (stream, max_bytes) = self.connect(request)?;
         exchange_http(stream, request, max_bytes)
+    }
+
+    fn send_streaming(
+        &self,
+        request: &HttpRequest,
+        on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<StreamedResponse, TransportError> {
+        let (stream, max_bytes) = self.connect(request)?;
+        exchange_http_streaming(stream, request, max_bytes, on_chunk)
     }
 }
 
@@ -237,10 +289,27 @@ pub fn validate_request_target(request: &HttpRequest) -> Result<(), TransportErr
 /// Shared HTTP/1.1 request write and response parse over any byte stream.
 /// Redirects are never followed and the response body is size-bounded.
 pub(crate) fn exchange_http<S: Read + Write>(
-    mut stream: S,
+    stream: S,
     request: &HttpRequest,
     max_bytes: usize,
 ) -> Result<HttpResponse, TransportError> {
+    let streamed = exchange_http_streaming(stream, request, max_bytes, &mut |_| true)?;
+    Ok(streamed.response)
+}
+
+/// Shared HTTP/1.1 request write and incremental response read over any byte
+/// stream. A chunked-encoding body is handed over one HTTP chunk at a time as
+/// it arrives; a content-length or close-delimited body is read to completion
+/// (bounded by `max_bytes`) and handed over as one whole-body chunk. Returning
+/// `false` from `on_chunk` stops reading, closes the connection without
+/// draining and returns the body accepted so far with `aborted: true` (empty
+/// when the single whole-body chunk was declined).
+pub(crate) fn exchange_http_streaming<S: Read + Write>(
+    mut stream: S,
+    request: &HttpRequest,
+    max_bytes: usize,
+    on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+) -> Result<StreamedResponse, TransportError> {
     let default_port = if request.scheme == "https" { 443 } else { 80 };
     let host_header = if request.port == default_port {
         request.host.clone()
@@ -305,53 +374,104 @@ pub(crate) fn exchange_http<S: Read + Write>(
             && value.to_ascii_lowercase().contains("chunked")
     });
 
-    let (body, truncated) = if chunked {
-        let body = read_chunked(&mut reader, max_bytes)?;
-        (body, false)
-    } else if let Some(length) = content_length {
-        if length > max_bytes {
-            return Err(TransportError::ResponseTooLarge);
-        }
-        let mut body = vec![0u8; length];
-        let mut filled = 0usize;
-        let mut truncated = false;
-        while filled < length {
-            match reader.read(&mut body[filled..]) {
-                Ok(0) => {
-                    truncated = true;
-                    break;
-                }
-                Ok(n) => filled += n,
-                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(err) => return Err(map_io_error(err, false)),
-            }
-        }
-        body.truncate(filled);
-        (body, truncated)
-    } else {
-        let mut body = Vec::new();
-        let mut buffer = [0u8; 8192];
+    let mut body = Vec::new();
+    let mut truncated = false;
+    let mut aborted = false;
+    if chunked {
         loop {
-            match reader.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if body.len() + n > max_bytes {
-                        return Err(TransportError::ResponseTooLarge);
+            let mut size_line = String::new();
+            let read = reader
+                .read_line(&mut size_line)
+                .map_err(|err| map_io_error(err, false))?;
+            if read == 0 {
+                break;
+            }
+            let size_text = size_line.trim().split(';').next().unwrap_or("");
+            let size = usize::from_str_radix(size_text, 16)
+                .map_err(|_| TransportError::Io("malformed chunk size".into()))?;
+            if size == 0 {
+                // Consume trailers until the blank line.
+                loop {
+                    let mut trailer = String::new();
+                    let read = reader
+                        .read_line(&mut trailer)
+                        .map_err(|err| map_io_error(err, false))?;
+                    if read == 0 || trailer == "\r\n" || trailer == "\n" {
+                        break;
                     }
-                    body.extend_from_slice(&buffer[..n]);
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(err) => return Err(map_io_error(err, false)),
+                break;
+            }
+            if size > max_bytes.saturating_sub(body.len()) {
+                return Err(TransportError::ResponseTooLarge);
+            }
+            let mut chunk = vec![0u8; size];
+            reader
+                .read_exact(&mut chunk)
+                .map_err(|err| map_io_error(err, false))?;
+            let mut crlf = [0u8; 2];
+            reader
+                .read_exact(&mut crlf)
+                .map_err(|err| map_io_error(err, false))?;
+            if !on_chunk(&chunk) {
+                aborted = true;
+                break;
+            }
+            body.extend_from_slice(&chunk);
+        }
+    } else {
+        // Content-length and close-delimited bodies are read to completion
+        // (bounded by the response size limit) and then handed over as one
+        // whole-body chunk: only chunked encoding defines deterministic
+        // incremental chunk boundaries.
+        if let Some(length) = content_length {
+            if length > max_bytes {
+                return Err(TransportError::ResponseTooLarge);
+            }
+            body = vec![0u8; length];
+            let mut filled = 0usize;
+            while filled < length {
+                match reader.read(&mut body[filled..]) {
+                    Ok(0) => {
+                        truncated = true;
+                        break;
+                    }
+                    Ok(n) => filled += n,
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(err) => return Err(map_io_error(err, false)),
+                }
+            }
+            body.truncate(filled);
+        } else {
+            let mut buffer = [0u8; 8192];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if body.len() + n > max_bytes {
+                            return Err(TransportError::ResponseTooLarge);
+                        }
+                        body.extend_from_slice(&buffer[..n]);
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(err) => return Err(map_io_error(err, false)),
+                }
             }
         }
-        (body, false)
-    };
+        if !body.is_empty() && !on_chunk(&body) {
+            aborted = true;
+            body.clear();
+        }
+    }
 
-    Ok(HttpResponse {
-        status,
-        headers,
-        body,
-        truncated,
+    Ok(StreamedResponse {
+        response: HttpResponse {
+            status,
+            headers,
+            body,
+            truncated,
+        },
+        aborted,
     })
 }
 
@@ -365,48 +485,6 @@ fn map_io_error(err: std::io::Error, write_side: bool) -> TransportError {
         _ if write_side => TransportError::Io(err.to_string()),
         _ => TransportError::Io(err.to_string()),
     }
-}
-
-fn read_chunked<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<Vec<u8>, TransportError> {
-    let mut body = Vec::new();
-    loop {
-        let mut size_line = String::new();
-        let read = reader
-            .read_line(&mut size_line)
-            .map_err(|err| map_io_error(err, false))?;
-        if read == 0 {
-            break;
-        }
-        let size_text = size_line.trim().split(';').next().unwrap_or("");
-        let size = usize::from_str_radix(size_text, 16)
-            .map_err(|_| TransportError::Io("malformed chunk size".into()))?;
-        if size == 0 {
-            // Consume trailers until the blank line.
-            loop {
-                let mut trailer = String::new();
-                let read = reader
-                    .read_line(&mut trailer)
-                    .map_err(|err| map_io_error(err, false))?;
-                if read == 0 || trailer == "\r\n" || trailer == "\n" {
-                    break;
-                }
-            }
-            break;
-        }
-        if size > max_bytes.saturating_sub(body.len()) {
-            return Err(TransportError::ResponseTooLarge);
-        }
-        let start = body.len();
-        body.resize(start + size, 0);
-        reader
-            .read_exact(&mut body[start..])
-            .map_err(|err| map_io_error(err, false))?;
-        let mut crlf = [0u8; 2];
-        reader
-            .read_exact(&mut crlf)
-            .map_err(|err| map_io_error(err, false))?;
-    }
-    Ok(body)
 }
 
 /// Split a base URL into scheme, host, port and optional path prefix.
@@ -476,6 +554,65 @@ mod tests {
             split_base_url("https://user:pass@example.test"),
             Err(TransportError::InvalidBaseUrl)
         );
+    }
+
+    struct WholeBodyTransport;
+
+    impl Transport for WholeBodyTransport {
+        fn send(&self, _request: &HttpRequest) -> Result<HttpResponse, TransportError> {
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: b"abc".to_vec(),
+                truncated: false,
+            })
+        }
+    }
+
+    #[test]
+    fn default_streaming_path_hands_over_the_whole_body_as_one_chunk() {
+        let transport = WholeBodyTransport;
+        let request = HttpRequest::post("127.0.0.1", 80, "/", b"{}".to_vec());
+        let mut chunks = Vec::new();
+        let accepted = transport
+            .send_streaming(&request, &mut |chunk| {
+                chunks.push(chunk.to_vec());
+                true
+            })
+            .expect("accepted");
+        assert!(!accepted.aborted);
+        assert_eq!(chunks, vec![b"abc".to_vec()]);
+        assert_eq!(accepted.response.body, b"abc".to_vec());
+
+        let declined = transport
+            .send_streaming(&request, &mut |_| false)
+            .expect("declined");
+        assert!(declined.aborted);
+        assert_eq!(declined.response.status, 200);
+        assert!(declined.response.body.is_empty());
+
+        // An empty body never invokes the callback and is not reported aborted.
+        struct EmptyBodyTransport;
+        impl Transport for EmptyBodyTransport {
+            fn send(&self, _request: &HttpRequest) -> Result<HttpResponse, TransportError> {
+                Ok(HttpResponse {
+                    status: 204,
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                    truncated: false,
+                })
+            }
+        }
+        let mut empty_calls = 0usize;
+        let empty = EmptyBodyTransport
+            .send_streaming(&request, &mut |_| {
+                empty_calls += 1;
+                false
+            })
+            .expect("empty");
+        assert!(!empty.aborted);
+        assert_eq!(empty.response.status, 204);
+        assert_eq!(empty_calls, 0);
     }
 
     #[test]
