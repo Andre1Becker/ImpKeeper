@@ -130,7 +130,43 @@ rustc --edition=2024 -D warnings scripts/probes/wp09-brand-guidelines-package.rs
 "$probe" "$sample_dir" "$scratch_db"
 ```
 
-The [package probe](../../scripts/probes/wp09-brand-guidelines-package.rs) checks both source digests and the exact file list first, and refuses a non-fresh database. This is a manual adapter path for one published declarative skill, not an automated importer and not a general claim of Claude Code or Agent Skills compatibility. **Next compatibility check:** a published skill whose directory carries scripts or reference files, to verify that they are inventoried but never read for execution, plus the manifest-authoring rules as a recorded adapter contract. Real execution, live MCP, registry and SDK evidence and the independent WP15 review remain separate. Hermes migration (Q135) stays with WP15; WP09 and Gate D remain open.
+The [package probe](../../scripts/probes/wp09-brand-guidelines-package.rs) checks both source digests and the exact file list first, and refuses a non-fresh database. This is a manual adapter path for one published declarative skill, not an automated importer and not a general claim of Claude Code or Agent Skills compatibility. The follow-up check with scripts and reference files, together with the recorded manifest-authoring rules, is [below](#published-directory-package-check-anthropic-mcp-builder). Real execution, live MCP, registry and SDK evidence and the independent WP15 review remain separate. Hermes migration (Q135) stays with WP15; WP09 and Gate D remain open.
+
+### Published-directory package check: Anthropic mcp-builder
+
+Tested the complete pinned upstream directory [`skills/mcp-builder`](https://github.com/anthropics/skills/tree/c82f95bc9d46711013adb11f692bcd915f559ce0/skills/mcp-builder) against the production package, install, WP02 review, activation, catalog and load paths. The test used SynapBench `74ad3de` (extension contract 6, schema 30) and the host-side [published skill adapter rules](../contracts/extension-contracts.md#published-skill-adapter-rules-host-side-manual) recorded with this check. The directory holds 11 files, 159,159 bytes in total:
+
+- `SKILL.md`: 11,129 bytes, SHA-256 `b483b56d6673134497e45489c317f26ae0f1429c194db0297e43073e17e6748c`.
+- Five Markdown files under `reference/`.
+- Four files under `scripts/`: two Python files, an XML example and `requirements.txt`.
+- `LICENSE.txt`: the same Apache License 2.0 text as brand-guidelines.
+
+The probe pins every path and digest. Only these public files were downloaded to a scratch path; they were neither vendored nor executed. The run used a disposable SQLite database, a fixed clock and an in-memory WP02 approval store with owner re-authentication. Budget: one public directory, local offline compilation, no credentials, no network calls from SynapBench and no provider spend.
+
+| Component | Observed result |
+|---|---|
+| Header to manifest mapping | The frontmatter passed the strict subset unchanged. Copying its license sentence returned `extension_text`. The adapter manifest uses the frontmatter `name` and description. Its license is `Apache-2.0`, because `LICENSE.txt` matched the known digest. It uses version `0.0.0`, one `instructions` entry point (`SKILL.md`), no tools, permissions or credentials, and `max_context_tokens` 2,694, the body estimate. `manifest_activation_kind` returned `Skill`, and there is no worker entry point. |
+| Inventory kinds and integrity | Kinds were assigned by first path segment: 5 `reference`, 4 `script`, 1 `other` (`LICENSE.txt`), plus `instructions`. `validate_package` passed with integrity digest `d62353a5a623ef9243d94688c2c8fee157901f7824f0b7d643697ca05231106b`. Controls each returned the expected refusal. One flipped byte in `scripts/evaluation.py` under the original digest returned `extension_integrity_mismatch`. Relabelling that script as `other` changed the digest, and keeping the original digest then returned `extension_integrity_mismatch`. Labelling the script `instructions` returned `extension_file_kind`. |
+| Content never stored | The adapter hashed a staging copy and deleted it before install. Install, review, activation and load therefore had no package files on disk. The probe selected 28 distinctive marker lines from the 10 non-`SKILL.md` files; the 29-byte requirements file counted as one whole-file marker. None appeared in the snapshot JSON. None appeared in the 966,656 bytes of the database and any WAL/SHM files after the run. A body line of `SKILL.md`, used as a positive control, was found there. The pinned source tree was byte-identical afterwards. |
+| Install, review and activation gates | Project install recorded `installed_disabled` with 11 inventory rows whose paths, sizes, digests and kinds matched the pin. Before review, load returned `extension_not_active`, and an activation carrying a valid WP02 activation approval returned `extension_permission_unreviewed`. After a WP02-approved review of the empty permission set, the same activation succeeded. |
+| Lazy load | The active catalog listed one entry. Load returned all 10,773 instruction-body bytes unchanged (2,694 estimated tokens). The instructions were not followed. |
+| Source controls | One appended byte in `scripts/evaluation.py` aborted on the digest check. An extra file aborted on the file-list check. A non-fresh scratch directory was refused. All three exited 101 before creating a database. |
+| Not tested | Running the Python scripts or any MCP server the skill describes, package import from Git or an archive, other upstream skills, model behaviour with the instructions, global installs, updates, lockfiles, licences other than the recognised Apache-2.0 text, and any live registry, MCP or SDK path. |
+
+Reproduce from the repository root with the 11 pinned files in a scratch directory (`sample_dir`), a scratch path that does not yet exist (`scratch_run`), `probe` set to a scratch output path, and the default Cargo target directory:
+
+```sh
+cargo build --offline --locked -p synapbench-orchestrator -p synapbench-security
+d=target/debug
+rustc --edition=2024 -D warnings scripts/probes/wp09-mcp-builder-package.rs -L dependency=$d/deps \
+  --extern synapbench_extensions=$d/libsynapbench_extensions.rlib \
+  --extern synapbench_orchestrator=$d/libsynapbench_orchestrator.rlib \
+  --extern synapbench_security=$d/libsynapbench_security.rlib \
+  --extern synapbench_core=$d/libsynapbench_core.rlib -o "$probe"
+"$probe" "$sample_dir" "$scratch_run"
+```
+
+The [mcp-builder probe](../../scripts/probes/wp09-mcp-builder-package.rs) applies the adapter rules in code local to the probe. This is evidence for one manual adapter path; it does not add an importer to SynapBench. A published skill's scripts stay inert metadata here. Running them would need SynapBench's own WP02-gated shell or worker tools and is outside this check. **Next WP09 closure evidence:** real execution, live MCP, registry and SDK evidence, and the independent WP15 review remain separate. Hermes migration (Q135) stays with WP15; WP09 and Gate D remain open.
 
 ## Current slice — compatibility adapters, provenance, registry staging and telemetry boundary
 
