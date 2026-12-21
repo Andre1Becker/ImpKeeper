@@ -27,6 +27,8 @@ Round 23 (2026-12-21) decides the read-only installation doctor `synapbench doct
 
 ## MVP acceptance scenario — recover a coding task remotely
 
+The current ordered task list toward this gate is the [MVP task list](mvp-task-list.md).
+
 Proposed demonstration: ask the runtime to identify a failing test in a fixture project and cite the relevant line. Allow one read-only tool to inspect a saved test report. This exercises the full recovery path without granting shell access or modifying a real project.
 
 1. Submit the task in project A. Show its ID and progress in the live UI. Deny a request for project B's report and keep its canary out of model input, events and exports.
