@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use clap::ValueEnum;
 use serde_json::{Value, json};
+use std::sync::OnceLock;
 use synapbench_context::{
     AllocationInput, AllocationRequest, COMPRESSION_CANDIDATE_ORDER, CONTEXT_PROFILE_NAMES,
     CONTEXT_SECTION_KINDS, CacheMeasurementInput, CacheReuseInput, CompressionCandidate,
@@ -91,7 +92,18 @@ use synapbench_providers::quota_failover::{
     QuotaState, RouteCandidate, RouteRequirements, evaluate_quota, evaluate_routes,
     next_window_reset, plan_quota_wait, resolve_route_mode,
 };
-use synapbench_security::approvals::{ApprovalScope, ApprovalStatus, ApprovalStore};
+
+use synapbench_orchestrator::approval::{
+    ExtensionApprovalBinding, McpAccessApprovalInput, McpCallApprovalInput,
+    McpRegisterApprovalInput, WorkerRunApprovalInput, activation_approval_binding,
+    lockfile_rollback_approval_binding, lockfile_write_approval_binding, mcp_call_approval_binding,
+    mcp_health_approval_binding, mcp_register_approval_binding, project_deletion_approval_binding,
+    review_approval_binding, worker_run_approval_binding,
+};
+use synapbench_orchestrator::{ExtensionAuthority, extension_approval_scope};
+use synapbench_security::approvals::{
+    ApprovalScope, ApprovalStatus, ApprovalStore, ReauthProof, reject_model_authority,
+};
 use synapbench_security::audit::AuditLog;
 use synapbench_security::broker::{Broker, CredentialState, Grant, TargetRule};
 use synapbench_security::policy::RiskTier;
@@ -232,6 +244,150 @@ fn approve_scope_project(
     let id = store.submit(scope.clone(), expires_at, false)?;
     store.approve(&id, &scope, "owner", None)?;
     Ok(id)
+}
+
+fn extension_approvals() -> &'static ApprovalStore {
+    static STORE: OnceLock<ApprovalStore> = OnceLock::new();
+    STORE.get_or_init(|| ApprovalStore::new(Box::new(SharedClock(Arc::new(FixedClock::new(NOW))))))
+}
+
+fn approved_extension_approval(binding: &ExtensionApprovalBinding) -> String {
+    let store = extension_approvals();
+    let scope = extension_approval_scope(binding);
+    let id = store.submit(scope.clone(), None, false).expect("submit");
+    let principal = reject_model_authority("owner").expect("owner");
+    let proof = ReauthProof::from_authenticated_session(&principal, "fixture-session", NOW);
+    store
+        .approve(&id, &scope, "owner", Some(&proof))
+        .expect("approve");
+    id
+}
+
+fn extension_authority() -> ExtensionAuthority<'static> {
+    ExtensionAuthority::new(extension_approvals())
+}
+
+fn lockfile_write_approval(project_id: &str, text: &str) -> String {
+    match synapbench_orchestrator::parse_lockfile(text) {
+        Ok(lockfile) => approved_extension_approval(&lockfile_write_approval_binding(
+            project_id,
+            &lockfile.revision_digest(),
+        )),
+        Err(_) => "approval-unparsed".to_string(),
+    }
+}
+
+fn lockfile_rollback_approval(project_id: &str, to_revision: u32) -> String {
+    approved_extension_approval(&lockfile_rollback_approval_binding(project_id, to_revision))
+}
+
+fn leaked(id: String) -> &'static str {
+    Box::leak(id.into_boxed_str())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn worker_approval_id(
+    orch: &Orchestrator,
+    project: &str,
+    key: synapbench_orchestrator::ExtensionKey<'_>,
+    inputs: &[synapbench_orchestrator::WorkerInput],
+    env_names: &[String],
+    credential_names: &[String],
+    config_keys: &[String],
+    timeout_seconds: u32,
+) -> String {
+    let install = orch
+        .get_extension_install(project, &key)
+        .expect("worker install");
+    let entry =
+        synapbench_orchestrator::worker_entry_point(&install.manifest).expect("worker entry point");
+    let digest = synapbench_orchestrator::worker_input_digest(inputs);
+    approved_extension_approval(&worker_run_approval_binding(WorkerRunApprovalInput {
+        project_id: project,
+        extension_id: &install.extension_id,
+        version: &install.version,
+        install_scope: install.install_scope.as_str(),
+        scope_kind: "project",
+        scope_id: project,
+        permission_digest: &install.permission_digest,
+        entry_point_kind: entry.kind.as_str(),
+        entry_point_path: &entry.path,
+        input_digest: &digest,
+        env_names,
+        credential_names,
+        config_keys,
+        timeout_seconds,
+    }))
+}
+
+fn mcp_register_approval_id(
+    orch: &Orchestrator,
+    project: &str,
+    key: synapbench_orchestrator::ExtensionKey<'_>,
+    transport_kind: &str,
+    transport_ref: &str,
+    timeout_seconds: u32,
+) -> String {
+    let install = orch
+        .get_extension_install(project, &key)
+        .expect("mcp install");
+    approved_extension_approval(&mcp_register_approval_binding(McpRegisterApprovalInput {
+        project_id: project,
+        extension_id: &install.extension_id,
+        version: &install.version,
+        install_scope: install.install_scope.as_str(),
+        server_id: &install.manifest.id,
+        transport_kind,
+        transport_ref,
+        timeout_seconds,
+    }))
+}
+
+fn mcp_health_approval_id(orch: &Orchestrator, project: &str, server_id: &str) -> String {
+    let server = orch
+        .get_extension_mcp_server(project, server_id)
+        .expect("server query")
+        .expect("server row");
+    approved_extension_approval(&mcp_health_approval_binding(McpAccessApprovalInput {
+        project_id: project,
+        extension_id: &server.extension_id,
+        version: &server.version,
+        install_scope: server.install_scope.as_str(),
+        permission_digest: &server.permission_digest,
+        server_id: &server.server_id,
+        transport_kind: &server.transport_kind,
+        transport_ref: &server.transport_ref,
+        timeout_seconds: server.timeout_seconds,
+    }))
+}
+
+fn mcp_call_approval_id(
+    orch: &Orchestrator,
+    project: &str,
+    server_id: &str,
+    tool_name: &str,
+    arguments_json: &str,
+) -> String {
+    let server = orch
+        .get_extension_mcp_server(project, server_id)
+        .expect("server query")
+        .expect("server row");
+    let parsed: Value = serde_json::from_str(arguments_json).expect("arguments json");
+    let canonical = synapbench_orchestrator::canonical_json(&parsed);
+    let arguments_digest = synapbench_orchestrator::content_sha256(canonical.as_bytes());
+    approved_extension_approval(&mcp_call_approval_binding(McpCallApprovalInput {
+        project_id: project,
+        extension_id: &server.extension_id,
+        version: &server.version,
+        install_scope: server.install_scope.as_str(),
+        permission_digest: &server.permission_digest,
+        server_id: &server.server_id,
+        transport_kind: &server.transport_kind,
+        transport_ref: &server.transport_ref,
+        timeout_seconds: server.timeout_seconds,
+        tool_name,
+        arguments_digest: &arguments_digest,
+    }))
 }
 
 fn submit_pending(
@@ -13569,6 +13725,7 @@ fn extension_registry() -> Result<Value, Box<dyn std::error::Error>> {
             approval_ref: Some("approval-activate-1"),
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     ));
@@ -13580,17 +13737,26 @@ fn extension_registry() -> Result<Value, Box<dyn std::error::Error>> {
             approval_ref: "approval-review-1",
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
+    ));
+    let alpha_review_approval = approved_extension_approval(&review_approval_binding(
+        ALPHA,
+        alpha_key.extension_id,
+        alpha_key.version,
+        alpha_key.scope.as_str(),
+        &digest,
     ));
     orch.review_extension_permissions(
         &ExtensionReviewRequest {
             project_id: ALPHA,
             key: alpha_key,
             permission_digest: &digest,
-            approval_ref: "approval-review-1",
+            approval_ref: &alpha_review_approval,
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     )?;
@@ -13602,32 +13768,51 @@ fn extension_registry() -> Result<Value, Box<dyn std::error::Error>> {
             approval_ref: None,
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     ));
     let tool_digest = orch
         .get_extension_install(ALPHA, &tool_key)?
         .permission_digest;
+    let tool_review_approval = approved_extension_approval(&review_approval_binding(
+        ALPHA,
+        tool_key.extension_id,
+        tool_key.version,
+        tool_key.scope.as_str(),
+        &tool_digest,
+    ));
     orch.review_extension_permissions(
         &ExtensionReviewRequest {
             project_id: ALPHA,
             key: tool_key,
             permission_digest: &tool_digest,
-            approval_ref: "approval-review-2",
+            approval_ref: &tool_review_approval,
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     )?;
+    let tool_activation_approval = approved_extension_approval(&activation_approval_binding(
+        ALPHA,
+        tool_key.extension_id,
+        tool_key.version,
+        tool_key.scope.as_str(),
+        "project",
+        ALPHA,
+        &tool_digest,
+    ));
     let executable_ok = orch
         .activate_extension(
             &ExtensionActivationRequest {
                 project_id: ALPHA,
                 key: tool_key,
                 scope: ScopeRef::project(ALPHA),
-                approval_ref: Some("approval-activate-2"),
+                approval_ref: Some(&tool_activation_approval),
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &empty,
         )
@@ -13672,14 +13857,24 @@ fn extension_registry() -> Result<Value, Box<dyn std::error::Error>> {
             .is_empty();
 
     // Activation, scoped exposure and load.
+    let agent_activation_approval = approved_extension_approval(&activation_approval_binding(
+        ALPHA,
+        alpha_key.extension_id,
+        alpha_key.version,
+        alpha_key.scope.as_str(),
+        "agent",
+        "agent-1",
+        &digest,
+    ));
     orch.activate_extension(
         &ExtensionActivationRequest {
             project_id: ALPHA,
             key: alpha_key,
             scope: ScopeRef::new(ScopeKind::Agent, "agent-1"),
-            approval_ref: Some("approval-activate-1"),
+            approval_ref: Some(&agent_activation_approval),
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     )?;
@@ -13689,14 +13884,24 @@ fn extension_registry() -> Result<Value, Box<dyn std::error::Error>> {
             .extension_exposure(&alpha_ctx, &no_filter)?
             .items
             .is_empty();
+    let project_activation_approval = approved_extension_approval(&activation_approval_binding(
+        ALPHA,
+        alpha_key.extension_id,
+        alpha_key.version,
+        alpha_key.scope.as_str(),
+        "project",
+        ALPHA,
+        &digest,
+    ));
     orch.activate_extension(
         &ExtensionActivationRequest {
             project_id: ALPHA,
             key: alpha_key,
             scope: ScopeRef::project(ALPHA),
-            approval_ref: Some("approval-activate-1"),
+            approval_ref: Some(&project_activation_approval),
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     )?;
@@ -13729,6 +13934,7 @@ fn extension_registry() -> Result<Value, Box<dyn std::error::Error>> {
             approval_ref: Some("approval-activate-1"),
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     ));
@@ -13773,25 +13979,43 @@ fn extension_registry() -> Result<Value, Box<dyn std::error::Error>> {
     let global_digest = orch
         .get_extension_install(BETA, &global_key)?
         .permission_digest;
+    let global_review_approval = approved_extension_approval(&review_approval_binding(
+        BETA,
+        global_key.extension_id,
+        global_key.version,
+        global_key.scope.as_str(),
+        &global_digest,
+    ));
     orch.review_extension_permissions(
         &ExtensionReviewRequest {
             project_id: BETA,
             key: global_key,
             permission_digest: &global_digest,
-            approval_ref: "approval-review-3",
+            approval_ref: &global_review_approval,
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     )?;
+    let global_activation_approval = approved_extension_approval(&activation_approval_binding(
+        BETA,
+        global_key.extension_id,
+        global_key.version,
+        global_key.scope.as_str(),
+        "project",
+        BETA,
+        &global_digest,
+    ));
     orch.activate_extension(
         &ExtensionActivationRequest {
             project_id: BETA,
             key: global_key,
             scope: ScopeRef::project(BETA),
-            approval_ref: Some("approval-activate-3"),
+            approval_ref: Some(&global_activation_approval),
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     )?;
@@ -13833,14 +14057,20 @@ fn extension_registry() -> Result<Value, Box<dyn std::error::Error>> {
             actor: "owner",
             approval_ref: None,
         },
+        &extension_authority(),
+        &clock,
         &empty,
     )) == "extension_delete_authorization_required";
     let deleted = orch.delete_project_extensions(
         &ExtensionProjectDeletion {
             project_id: ALPHA,
             actor: "owner",
-            approval_ref: Some("approval-delete-1"),
+            approval_ref: Some(&approved_extension_approval(
+                &project_deletion_approval_binding(ALPHA),
+            )),
         },
+        &extension_authority(),
+        &clock,
         &empty,
     )?;
     let deletion_ok = deletion_refused
@@ -14018,13 +14248,18 @@ fn extension_lockfile() -> Result<Value, Box<dyn std::error::Error>> {
     };
     let write_lock = |orch: &mut Orchestrator, project: &str, lock: &Lockfile| {
         let text = lock.canonical_json();
+        let approval_ref = approved_extension_approval(&lockfile_write_approval_binding(
+            project,
+            &lock.revision_digest(),
+        ));
         orch.write_extension_lockfile(
             &ExtensionLockfileRequest {
                 project_id: project,
                 lockfile_json: &text,
-                approval_ref: Some("approval-lock-1"),
+                approval_ref: Some(&approval_ref),
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &empty,
         )
@@ -14038,6 +14273,7 @@ fn extension_lockfile() -> Result<Value, Box<dyn std::error::Error>> {
             approval_ref: Some("approval-lock-1"),
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     )) == "extension_lockfile_unknown_key"
@@ -14048,6 +14284,7 @@ fn extension_lockfile() -> Result<Value, Box<dyn std::error::Error>> {
                 approval_ref: Some("approval-lock-1"),
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &empty,
         )) == "extension_lockfile_schema"
@@ -14058,6 +14295,7 @@ fn extension_lockfile() -> Result<Value, Box<dyn std::error::Error>> {
                 approval_ref: Some("approval-lock-1"),
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &empty,
         )) == "extension_lockfile_entries"
@@ -14136,9 +14374,10 @@ fn extension_lockfile() -> Result<Value, Box<dyn std::error::Error>> {
         &ExtensionLockfileRequest {
             project_id: ALPHA,
             lockfile_json: LOCKFILE_ALPHA,
-            approval_ref: Some("approval-lock-1"),
+            approval_ref: Some(&lockfile_write_approval(ALPHA, LOCKFILE_ALPHA)),
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     )?;
@@ -14146,9 +14385,10 @@ fn extension_lockfile() -> Result<Value, Box<dyn std::error::Error>> {
         &ExtensionLockfileRequest {
             project_id: ALPHA,
             lockfile_json: LOCKFILE_ALPHA,
-            approval_ref: Some("approval-lock-1"),
+            approval_ref: Some(&lockfile_write_approval(ALPHA, LOCKFILE_ALPHA)),
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     )?;
@@ -14194,13 +14434,15 @@ fn extension_lockfile() -> Result<Value, Box<dyn std::error::Error>> {
         entries: vec![make_entry(&beta)],
     };
     let beta_text = beta_lock.canonical_json();
+    let beta_approval = lockfile_write_approval(BETA, &beta_text);
     tamper.write_extension_lockfile(
         &ExtensionLockfileRequest {
             project_id: BETA,
             lockfile_json: &beta_text,
-            approval_ref: Some("approval-lock-1"),
+            approval_ref: Some(&beta_approval),
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     )?;
@@ -14348,29 +14590,49 @@ fn extension_lockfile() -> Result<Value, Box<dyn std::error::Error>> {
                 approval_ref: Some("approval-activate-2"),
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &empty,
         )) == "extension_permission_unreviewed"
         && {
+            let next_review_approval = approved_extension_approval(&review_approval_binding(
+                ALPHA,
+                next_key.extension_id,
+                next_key.version,
+                next_key.scope.as_str(),
+                &next_install.permission_digest,
+            ));
             orch.review_extension_permissions(
                 &ExtensionReviewRequest {
                     project_id: ALPHA,
                     key: next_key,
                     permission_digest: &next_install.permission_digest,
-                    approval_ref: "approval-review-2",
+                    approval_ref: &next_review_approval,
                     actor: "owner",
                 },
+                &extension_authority(),
                 &clock,
                 &empty,
             )?;
+            let next_activation_approval =
+                approved_extension_approval(&activation_approval_binding(
+                    ALPHA,
+                    next_key.extension_id,
+                    next_key.version,
+                    next_key.scope.as_str(),
+                    "project",
+                    ALPHA,
+                    &next_install.permission_digest,
+                ));
             orch.activate_extension(
                 &ExtensionActivationRequest {
                     project_id: ALPHA,
                     key: next_key,
                     scope: ScopeRef::new(ScopeKind::Project, ALPHA),
-                    approval_ref: Some("approval-activate-2"),
+                    approval_ref: Some(&next_activation_approval),
                     actor: "owner",
                 },
+                &extension_authority(),
                 &clock,
                 &empty,
             )?;
@@ -14408,6 +14670,7 @@ fn extension_lockfile() -> Result<Value, Box<dyn std::error::Error>> {
             approval_ref: "approval-rollback-1",
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     ));
@@ -14439,9 +14702,10 @@ fn extension_lockfile() -> Result<Value, Box<dyn std::error::Error>> {
         &ExtensionRollbackRequest {
             project_id: BETA,
             to_revision: 1,
-            approval_ref: "approval-rollback-1",
+            approval_ref: &lockfile_rollback_approval(BETA, 1),
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     )?;
@@ -14576,6 +14840,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
 
     #[allow(clippy::too_many_arguments)]
     fn worker_request<'a>(
+        orch: &Orchestrator,
         project: &'a str,
         key: ExtensionKey<'a>,
         entry: &'a str,
@@ -14584,8 +14849,22 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
         credential_names: Vec<String>,
         config_keys: Vec<String>,
         timeout_seconds: u32,
-        approval_ref: &'a str,
+        approval_hint: &'a str,
     ) -> ExtensionWorkerRequest<'a> {
+        let approval_ref: &'a str = if approval_hint.is_empty() || approval_hint.contains(' ') {
+            approval_hint
+        } else {
+            leaked(worker_approval_id(
+                orch,
+                project,
+                key,
+                &inputs,
+                &env_names,
+                &credential_names,
+                &config_keys,
+                timeout_seconds,
+            ))
+        };
         ExtensionWorkerRequest {
             project_id: project,
             key,
@@ -14724,25 +15003,41 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
         && mcp_install.state == InstallState::InstalledDisabled;
 
     // Activation eligibility: worker and MCP entries activate after review.
+    let worker_review_approval = approved_extension_approval(&review_approval_binding(
+        ALPHA,
+        worker_key.extension_id,
+        worker_key.version,
+        worker_key.scope.as_str(),
+        &worker_install.permission_digest,
+    ));
     orch.review_extension_permissions(
         &ExtensionReviewRequest {
             project_id: ALPHA,
             key: worker_key,
             permission_digest: &worker_install.permission_digest,
-            approval_ref: "approval-review-worker",
+            approval_ref: &worker_review_approval,
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     )?;
+    let mcp_review_approval = approved_extension_approval(&review_approval_binding(
+        ALPHA,
+        mcp_key.extension_id,
+        mcp_key.version,
+        mcp_key.scope.as_str(),
+        &mcp_install.permission_digest,
+    ));
     orch.review_extension_permissions(
         &ExtensionReviewRequest {
             project_id: ALPHA,
             key: mcp_key,
             permission_digest: &mcp_install.permission_digest,
-            approval_ref: "approval-review-mcp",
+            approval_ref: &mcp_review_approval,
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     )?;
@@ -14751,6 +15046,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
     let config = vec!["mode".to_string()];
     let not_active = error_label(orch.run_extension_worker(
         &worker_request(
+            &orch,
             ALPHA,
             worker_key,
             "bin/run",
@@ -14761,6 +15057,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             10,
             "approval-worker-1",
         ),
+        &extension_authority(),
         &project_root,
         &worker_binary,
         Some(&broker),
@@ -14768,25 +15065,45 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
         &clock,
         &empty,
     ));
+    let worker_activation_approval = approved_extension_approval(&activation_approval_binding(
+        ALPHA,
+        worker_key.extension_id,
+        worker_key.version,
+        worker_key.scope.as_str(),
+        "project",
+        ALPHA,
+        &worker_install.permission_digest,
+    ));
     orch.activate_extension(
         &ExtensionActivationRequest {
             project_id: ALPHA,
             key: worker_key,
             scope: ScopeRef::project(ALPHA),
-            approval_ref: Some("approval-activate-worker"),
+            approval_ref: Some(&worker_activation_approval),
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     )?;
+    let mcp_activation_approval = approved_extension_approval(&activation_approval_binding(
+        ALPHA,
+        mcp_key.extension_id,
+        mcp_key.version,
+        mcp_key.scope.as_str(),
+        "project",
+        ALPHA,
+        &mcp_install.permission_digest,
+    ));
     orch.activate_extension(
         &ExtensionActivationRequest {
             project_id: ALPHA,
             key: mcp_key,
             scope: ScopeRef::project(ALPHA),
-            approval_ref: Some("approval-activate-mcp"),
+            approval_ref: Some(&mcp_activation_approval),
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     )?;
@@ -14800,6 +15117,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
     // Strict request validation and refusal labels.
     let strict_ok = error_label(orch.run_extension_worker(
         &worker_request(
+            &orch,
             ALPHA,
             worker_key,
             "bin/other",
@@ -14810,6 +15128,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             10,
             "approval-worker-1",
         ),
+        &extension_authority(),
         &project_root,
         &worker_binary,
         Some(&broker),
@@ -14819,6 +15138,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
     )) == "extension_worker_entry"
         && error_label(orch.run_extension_worker(
             &worker_request(
+                &orch,
                 ALPHA,
                 worker_key,
                 "bin/run",
@@ -14829,6 +15149,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
                 10,
                 "approval-worker-1",
             ),
+            &extension_authority(),
             &project_root,
             &worker_binary,
             Some(&broker),
@@ -14838,6 +15159,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
         )) == "extension_worker_env"
         && error_label(orch.run_extension_worker(
             &worker_request(
+                &orch,
                 ALPHA,
                 worker_key,
                 "bin/run",
@@ -14848,6 +15170,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
                 10,
                 "approval-worker-1",
             ),
+            &extension_authority(),
             &project_root,
             &worker_binary,
             Some(&broker),
@@ -14857,6 +15180,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
         )) == "extension_worker_credential"
         && error_label(orch.run_extension_worker(
             &worker_request(
+                &orch,
                 ALPHA,
                 worker_key,
                 "bin/run",
@@ -14867,6 +15191,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
                 10,
                 "approval-worker-1",
             ),
+            &extension_authority(),
             &project_root,
             &worker_binary,
             Some(&broker),
@@ -14876,6 +15201,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
         )) == "extension_worker_config"
         && error_label(orch.run_extension_worker(
             &worker_request(
+                &orch,
                 ALPHA,
                 worker_key,
                 "bin/run",
@@ -14886,6 +15212,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
                 61,
                 "approval-worker-1",
             ),
+            &extension_authority(),
             &project_root,
             &worker_binary,
             Some(&broker),
@@ -14895,6 +15222,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
         )) == "extension_worker_timeout"
         && error_label(orch.run_extension_worker(
             &worker_request(
+                &orch,
                 ALPHA,
                 worker_key,
                 "bin/run",
@@ -14905,6 +15233,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
                 10,
                 "",
             ),
+            &extension_authority(),
             &project_root,
             &worker_binary,
             Some(&broker),
@@ -14921,6 +15250,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
     ];
     let success = orch.run_extension_worker(
         &worker_request(
+            &orch,
             ALPHA,
             worker_key,
             "bin/run",
@@ -14931,6 +15261,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             10,
             "approval-worker-1",
         ),
+        &extension_authority(),
         &project_root,
         &worker_binary,
         Some(&broker),
@@ -14951,6 +15282,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
     broker.lock_vault();
     let waiting = orch.run_extension_worker(
         &worker_request(
+            &orch,
             ALPHA,
             worker_key,
             "bin/run",
@@ -14961,6 +15293,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             10,
             "approval-worker-1",
         ),
+        &extension_authority(),
         &project_root,
         &worker_binary,
         Some(&broker),
@@ -14972,6 +15305,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
     broker.revoke_grant(&grant_id)?;
     let revoked = orch.run_extension_worker(
         &worker_request(
+            &orch,
             ALPHA,
             worker_key,
             "bin/run",
@@ -14982,6 +15316,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             10,
             "approval-worker-1",
         ),
+        &extension_authority(),
         &project_root,
         &worker_binary,
         Some(&broker),
@@ -14992,6 +15327,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
     broker.store_grant(worker_grant("grant-alpha-worker-2"))?;
     let denied = orch.run_extension_worker(
         &worker_request(
+            &orch,
             ALPHA,
             worker_key,
             "bin/run",
@@ -15002,6 +15338,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             10,
             "approval-worker-1",
         ),
+        &extension_authority(),
         &project_root,
         &worker_binary,
         None,
@@ -15024,6 +15361,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
     // Sandbox sentinel probe: outside write is denied, sentinel file untouched.
     let sentinel_run = orch.run_extension_worker(
         &worker_request(
+            &orch,
             ALPHA,
             worker_key,
             "bin/run",
@@ -15038,6 +15376,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             10,
             "approval-worker-1",
         ),
+        &extension_authority(),
         &project_root,
         &worker_binary,
         Some(&broker),
@@ -15054,6 +15393,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
     };
     let timeout_run = orch.run_extension_worker(
         &worker_request(
+            &orch,
             ALPHA,
             worker_key,
             "bin/run",
@@ -15064,6 +15404,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             10,
             "approval-worker-1",
         ),
+        &extension_authority(),
         &project_root,
         &worker_binary,
         Some(&broker),
@@ -15080,6 +15421,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
     let cancel = || cancel_calls.fetch_add(1, Ordering::SeqCst) >= 200;
     let cancelled_run = orch.run_extension_worker(
         &worker_request(
+            &orch,
             ALPHA,
             worker_key,
             "bin/run",
@@ -15090,6 +15432,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             10,
             "approval-worker-1",
         ),
+        &extension_authority(),
         &project_root,
         &worker_binary,
         Some(&broker),
@@ -15103,6 +15446,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
     // Worker failure modes produce fixed labels and no partial rows.
     let fail_run = orch.run_extension_worker(
         &worker_request(
+            &orch,
             ALPHA,
             worker_key,
             "bin/run",
@@ -15113,6 +15457,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             10,
             "approval-worker-1",
         ),
+        &extension_authority(),
         &project_root,
         &worker_binary,
         Some(&broker),
@@ -15122,6 +15467,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
     )?;
     let bad_handshake = orch.run_extension_worker(
         &worker_request(
+            &orch,
             ALPHA,
             worker_key,
             "bin/run",
@@ -15132,6 +15478,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             10,
             "approval-worker-1",
         ),
+        &extension_authority(),
         &project_root,
         &worker_binary,
         Some(&broker),
@@ -15141,6 +15488,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
     )?;
     let invalid_output = orch.run_extension_worker(
         &worker_request(
+            &orch,
             ALPHA,
             worker_key,
             "bin/run",
@@ -15151,6 +15499,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             10,
             "approval-worker-1",
         ),
+        &extension_authority(),
         &project_root,
         &worker_binary,
         Some(&broker),
@@ -15160,6 +15509,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
     )?;
     let oversize_run = orch.run_extension_worker(
         &worker_request(
+            &orch,
             ALPHA,
             worker_key,
             "bin/run",
@@ -15170,6 +15520,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             10,
             "approval-worker-1",
         ),
+        &extension_authority(),
         &project_root,
         &worker_binary,
         Some(&broker),
@@ -15179,6 +15530,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
     )?;
     let missing_run = orch.run_extension_worker(
         &worker_request(
+            &orch,
             ALPHA,
             worker_key,
             "bin/run",
@@ -15189,6 +15541,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             10,
             "approval-worker-1",
         ),
+        &extension_authority(),
         &project_root,
         &missing_binary,
         Some(&broker),
@@ -15224,22 +15577,40 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             transport_ref: "synapbench-mcp-fixture-server",
             timeout_seconds: 10,
         },
+        &extension_authority(),
         &clock,
         &empty,
     ));
+    let register_approval = mcp_register_approval_id(
+        &orch,
+        ALPHA,
+        mcp_key,
+        "stdio",
+        "synapbench-mcp-fixture-server",
+        10,
+    );
     let server = orch.register_extension_mcp_server(
         &ExtensionMcpRegisterRequest {
             project_id: ALPHA,
             key: mcp_key,
             actor: "owner",
-            approval_ref: "approval-mcp-1",
+            approval_ref: &register_approval,
             transport_kind: "stdio",
             transport_ref: "synapbench-mcp-fixture-server",
             timeout_seconds: 10,
         },
+        &extension_authority(),
         &clock,
         &empty,
     )?;
+    let health_approval = mcp_health_approval_id(&orch, ALPHA, "alpha-mcp");
+    let call_approval = mcp_call_approval_id(
+        &orch,
+        ALPHA,
+        "alpha-mcp",
+        "report_lookup",
+        r#"{"project":"alpha"}"#,
+    );
     let lazy_register_ok = mcp_not_active == "extension_not_found"
         && server.server_id == "alpha-mcp"
         && server.state == "registered"
@@ -15261,9 +15632,10 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             project_id: ALPHA,
             actor: "owner",
             server_id: "alpha-mcp",
-            approval_ref: "approval-mcp-1",
+            approval_ref: &health_approval,
             context: ScopeContext::project(ALPHA),
         },
+        &extension_authority(),
         mcp_transport("normal"),
         None,
         &clock,
@@ -15280,26 +15652,30 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             project_id: ALPHA,
             actor: "owner",
             server_id: "alpha-mcp",
-            approval_ref: "approval-mcp-1",
+            approval_ref: &call_approval,
             context: ScopeContext::project(ALPHA),
             tool_name: "report_lookup",
             arguments_json: r#"{"project":"alpha"}"#,
         },
+        &extension_authority(),
         mcp_transport("normal"),
         None,
         &clock,
         &empty,
     )?;
+    let unknown_tool_approval =
+        mcp_call_approval_id(&orch, ALPHA, "alpha-mcp", "missing_tool", "{}");
     let unknown_tool = orch.call_extension_mcp_tool(
         &ExtensionMcpCallRequest {
             project_id: ALPHA,
             actor: "owner",
             server_id: "alpha-mcp",
-            approval_ref: "approval-mcp-1",
+            approval_ref: &unknown_tool_approval,
             context: ScopeContext::project(ALPHA),
             tool_name: "missing_tool",
             arguments_json: "{}",
         },
+        &extension_authority(),
         mcp_transport("normal"),
         None,
         &clock,
@@ -15316,6 +15692,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             tool_name: "undeclared_tool",
             arguments_json: "{}",
         },
+        &extension_authority(),
         mcp_transport("normal"),
         None,
         &clock,
@@ -15342,9 +15719,10 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             project_id: ALPHA,
             actor: "owner",
             server_id: "alpha-mcp",
-            approval_ref: "approval-mcp-1",
+            approval_ref: &health_approval,
             context: ScopeContext::project(ALPHA),
         },
+        &extension_authority(),
         mcp_transport("hang"),
         None,
         &timeout_clock_mcp,
@@ -15359,9 +15737,10 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             project_id: ALPHA,
             actor: "owner",
             server_id: "alpha-mcp",
-            approval_ref: "approval-mcp-1",
+            approval_ref: &health_approval,
             context: ScopeContext::project(ALPHA),
         },
+        &extension_authority(),
         ExtensionMcpTransport::Stdio {
             program: dir.path().join("wrong-mcp-server"),
             args: Vec::new(),
@@ -15383,21 +15762,31 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             approval_ref: "approval-mcp-1",
             context: ScopeContext::project(ALPHA),
         },
+        &extension_authority(),
         mcp_transport("normal"),
         None,
         &clock,
         &empty,
     ));
+    let reconnect_approval = mcp_register_approval_id(
+        &orch,
+        ALPHA,
+        mcp_key,
+        "stdio",
+        "synapbench-mcp-fixture-server",
+        10,
+    );
     let reconnect = orch.register_extension_mcp_server(
         &ExtensionMcpRegisterRequest {
             project_id: ALPHA,
             key: mcp_key,
             actor: "owner",
-            approval_ref: "approval-mcp-2",
+            approval_ref: &reconnect_approval,
             transport_kind: "stdio",
             transport_ref: "synapbench-mcp-fixture-server",
             timeout_seconds: 10,
         },
+        &extension_authority(),
         &clock,
         &empty,
     )?;
@@ -15406,7 +15795,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
         && disconnected_again.state == "disconnected"
         && refused_after_disconnect == "extension_mcp_disconnected"
         && reconnect.state == "registered"
-        && reconnect.approval_ref == "approval-mcp-2";
+        && reconnect.approval_ref == reconnect_approval;
     // Loops no longer connected: no residual transport or worker child.
     let mcp_calls = orch.list_extension_mcp_calls(ALPHA, "alpha-mcp", 16)?;
     let mcp_healths = orch.list_extension_mcp_health_checks(ALPHA, "alpha-mcp", 16)?;
@@ -15425,6 +15814,7 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
             approval_ref: "approval-mcp-1",
             context: ScopeContext::project(BETA),
         },
+        &extension_authority(),
         mcp_transport("normal"),
         None,
         &clock,
@@ -15484,8 +15874,12 @@ fn extension_worker() -> Result<Value, Box<dyn std::error::Error>> {
         &ExtensionProjectDeletion {
             project_id: ALPHA,
             actor: "owner",
-            approval_ref: Some("approval-delete-ext"),
+            approval_ref: Some(&approved_extension_approval(
+                &project_deletion_approval_binding(ALPHA),
+            )),
         },
+        &extension_authority(),
+        &clock,
         &empty,
     )?;
     let deletion_ok = deleted.removed_worker_runs >= 12
@@ -15605,25 +15999,43 @@ fn extension_workflow() -> Result<Value, Box<dyn std::error::Error>> {
         key: ExtensionKey<'_>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let digest = orch.get_extension_install(project, &key)?.permission_digest;
+        let review_approval = approved_extension_approval(&review_approval_binding(
+            project,
+            key.extension_id,
+            key.version,
+            key.scope.as_str(),
+            &digest,
+        ));
         orch.review_extension_permissions(
             &ExtensionReviewRequest {
                 project_id: project,
                 key,
                 permission_digest: &digest,
-                approval_ref: "approval-review-1",
+                approval_ref: &review_approval,
                 actor: "owner",
             },
+            &extension_authority(),
             clock,
             &Redactor::empty(),
         )?;
+        let activate_approval = approved_extension_approval(&activation_approval_binding(
+            project,
+            key.extension_id,
+            key.version,
+            key.scope.as_str(),
+            "project",
+            project,
+            &digest,
+        ));
         orch.activate_extension(
             &ExtensionActivationRequest {
                 project_id: project,
                 key,
                 scope: ScopeRef::project(project),
-                approval_ref: Some("approval-activate-1"),
+                approval_ref: Some(&activate_approval),
                 actor: "owner",
             },
+            &extension_authority(),
             clock,
             &Redactor::empty(),
         )?;
@@ -15754,6 +16166,7 @@ fn extension_workflow() -> Result<Value, Box<dyn std::error::Error>> {
             approval_ref: Some("approval-activate-early"),
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     );
@@ -16402,8 +16815,12 @@ fn extension_workflow() -> Result<Value, Box<dyn std::error::Error>> {
         &ExtensionProjectDeletion {
             project_id: ALPHA,
             actor: "owner",
-            approval_ref: Some("approval-delete-ext"),
+            approval_ref: Some(&approved_extension_approval(
+                &project_deletion_approval_binding(ALPHA),
+            )),
         },
+        &extension_authority(),
+        &clock,
         &empty,
     )?;
     let foreign_after = extension_lock_foreign_counts(&db_path)?;
@@ -16535,25 +16952,43 @@ fn extension_provenance() -> Result<Value, Box<dyn std::error::Error>> {
     )?;
     let digest = alpha_install.integrity_digest.clone();
     let permission_digest = alpha_install.permission_digest.clone();
+    let alpha_review_approval = approved_extension_approval(&review_approval_binding(
+        ALPHA,
+        alpha_key.extension_id,
+        alpha_key.version,
+        alpha_key.scope.as_str(),
+        &permission_digest,
+    ));
     orch.review_extension_permissions(
         &ExtensionReviewRequest {
             project_id: ALPHA,
             key: alpha_key,
             permission_digest: &permission_digest,
-            approval_ref: "approval-review-1",
+            approval_ref: &alpha_review_approval,
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     )?;
+    let alpha_activation_approval = approved_extension_approval(&activation_approval_binding(
+        ALPHA,
+        alpha_key.extension_id,
+        alpha_key.version,
+        alpha_key.scope.as_str(),
+        "project",
+        ALPHA,
+        &permission_digest,
+    ));
     let activated = orch.activate_extension(
         &ExtensionActivationRequest {
             project_id: ALPHA,
             key: alpha_key,
             scope: ScopeRef::project(ALPHA),
-            approval_ref: Some("approval-activate-1"),
+            approval_ref: Some(&alpha_activation_approval),
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     )?;
@@ -16793,6 +17228,7 @@ fn extension_provenance() -> Result<Value, Box<dyn std::error::Error>> {
             approval_ref: Some("approval-activate-2"),
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     );
@@ -17198,8 +17634,12 @@ fn extension_provenance() -> Result<Value, Box<dyn std::error::Error>> {
         &ExtensionProjectDeletion {
             project_id: ALPHA,
             actor: "owner",
-            approval_ref: Some("approval-delete-ext"),
+            approval_ref: Some(&approved_extension_approval(
+                &project_deletion_approval_binding(ALPHA),
+            )),
         },
+        &extension_authority(),
+        &clock,
         &empty,
     )?;
     let foreign_after = foreign_counts(&db_path)?;

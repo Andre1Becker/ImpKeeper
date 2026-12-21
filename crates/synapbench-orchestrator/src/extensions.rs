@@ -52,6 +52,7 @@ use synapbench_storage::{
     ExtensionTrustRecord,
 };
 
+use crate::extensions_authority::ExtensionAuthority;
 use crate::{Orchestrator, OrchestratorError};
 
 impl Orchestrator {
@@ -93,12 +94,13 @@ impl Orchestrator {
     pub fn review_extension_permissions(
         &mut self,
         request: &ExtensionReviewRequest<'_>,
+        approval: &ExtensionAuthority<'_>,
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<ExtensionReviewRecord, OrchestratorError> {
         Ok(self
             .db
-            .review_extension_permissions(request, clock, redactor)?)
+            .review_extension_permissions(request, approval, clock, redactor)?)
     }
 
     pub fn get_extension_review(
@@ -112,10 +114,13 @@ impl Orchestrator {
     pub fn activate_extension(
         &mut self,
         request: &ExtensionActivationRequest<'_>,
+        approval: &ExtensionAuthority<'_>,
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<ExtensionActivationRecord, OrchestratorError> {
-        Ok(self.db.activate_extension(request, clock, redactor)?)
+        Ok(self
+            .db
+            .activate_extension(request, approval, clock, redactor)?)
     }
 
     pub fn deactivate_extension(
@@ -197,9 +202,13 @@ impl Orchestrator {
     pub fn delete_project_extensions(
         &mut self,
         request: &ExtensionProjectDeletion<'_>,
+        approval: &ExtensionAuthority<'_>,
+        clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<ExtensionDeletionOutcome, OrchestratorError> {
-        Ok(self.db.delete_project_extensions(request, redactor)?)
+        Ok(self
+            .db
+            .delete_project_extensions(request, approval, clock, redactor)?)
     }
 
     pub fn cache_extension_package(
@@ -235,10 +244,13 @@ impl Orchestrator {
     pub fn write_extension_lockfile(
         &mut self,
         request: &ExtensionLockfileRequest<'_>,
+        approval: &ExtensionAuthority<'_>,
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<ExtensionLockWriteOutcome, OrchestratorError> {
-        Ok(self.db.write_extension_lockfile(request, clock, redactor)?)
+        Ok(self
+            .db
+            .write_extension_lockfile(request, approval, clock, redactor)?)
     }
 
     pub fn get_extension_lockfile(
@@ -314,12 +326,13 @@ impl Orchestrator {
     pub fn rollback_extension_lockfile(
         &mut self,
         request: &ExtensionRollbackRequest<'_>,
+        approval: &ExtensionAuthority<'_>,
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<ExtensionRollbackOutcome, OrchestratorError> {
         Ok(self
             .db
-            .rollback_extension_lockfile(request, clock, redactor)?)
+            .rollback_extension_lockfile(request, approval, clock, redactor)?)
     }
 
     pub fn get_extension_worker_run(
@@ -341,12 +354,13 @@ impl Orchestrator {
     pub fn register_extension_mcp_server(
         &mut self,
         request: &ExtensionMcpRegisterRequest<'_>,
+        approval: &ExtensionAuthority<'_>,
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<ExtensionMcpServerRecord, OrchestratorError> {
         Ok(self
             .db
-            .register_extension_mcp_server(request, clock, redactor)?)
+            .register_extension_mcp_server(request, approval, clock, redactor)?)
     }
 
     pub fn get_extension_mcp_server(
@@ -408,6 +422,7 @@ impl Orchestrator {
     pub fn run_extension_worker(
         &mut self,
         request: &ExtensionWorkerRequest<'_>,
+        approval: &ExtensionAuthority<'_>,
         project_root: &Path,
         worker_program: &Path,
         broker: Option<&Broker>,
@@ -417,7 +432,7 @@ impl Orchestrator {
     ) -> Result<ExtensionWorkerRunRecord, OrchestratorError> {
         let plan = self
             .db
-            .prepare_extension_worker_run(request, clock, redactor)?;
+            .prepare_extension_worker_run(request, approval, clock, redactor)?;
         let is_cancelled = || cancelled.is_some_and(|check| check());
         for name in &plan.credential_names {
             let state = broker
@@ -576,6 +591,7 @@ impl Orchestrator {
     pub fn check_extension_mcp_health(
         &mut self,
         request: &ExtensionMcpAccessRequest<'_>,
+        approval: &ExtensionAuthority<'_>,
         transport: ExtensionMcpTransport<'_>,
         cancelled: Option<&dyn Fn() -> bool>,
         clock: &dyn Clock,
@@ -583,7 +599,7 @@ impl Orchestrator {
     ) -> Result<ExtensionMcpHealthRecord, OrchestratorError> {
         let plan = self
             .db
-            .prepare_extension_mcp_health(request, clock, redactor)?;
+            .prepare_extension_mcp_health(request, approval, clock, redactor)?;
         if !transport_matches(&plan, &transport) {
             return Err(StorageError::Extension("extension_mcp_transport").into());
         }
@@ -631,6 +647,7 @@ impl Orchestrator {
     pub fn call_extension_mcp_tool(
         &mut self,
         request: &ExtensionMcpCallRequest<'_>,
+        approval: &ExtensionAuthority<'_>,
         transport: ExtensionMcpTransport<'_>,
         cancelled: Option<&dyn Fn() -> bool>,
         clock: &dyn Clock,
@@ -638,7 +655,7 @@ impl Orchestrator {
     ) -> Result<ExtensionMcpCallRecord, OrchestratorError> {
         let plan = self
             .db
-            .prepare_extension_mcp_call(request, clock, redactor)?;
+            .prepare_extension_mcp_call(request, approval, clock, redactor)?;
         if !transport_matches(&plan, &transport) {
             return Err(StorageError::Extension("extension_mcp_transport").into());
         }

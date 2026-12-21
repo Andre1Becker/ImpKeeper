@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use std::sync::OnceLock;
 use synapbench_core::clock::FixedClock;
 use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::redaction::{PayloadRedactor, RedactionError, Redactor};
@@ -15,6 +16,15 @@ use synapbench_orchestrator::{
     ExtensionMcpRegisterRequest, ExtensionProjectDeletion, ExtensionReviewRequest,
     ExtensionWorkerRequest, InstallTarget, Orchestrator, OrchestratorError, PackageSnapshot,
 };
+
+use synapbench_extensions::approval::{
+    ExtensionApprovalBinding, McpAccessApprovalInput, McpRegisterApprovalInput,
+    WorkerRunApprovalInput, activation_approval_binding, mcp_health_approval_binding,
+    mcp_register_approval_binding, project_deletion_approval_binding, review_approval_binding,
+    worker_run_approval_binding,
+};
+use synapbench_orchestrator::{ExtensionAuthority, extension_approval_scope};
+use synapbench_security::approvals::{ApprovalStore, ReauthProof, reject_model_authority};
 use synapbench_storage::{
     Database, ExtensionAdvisoryRequest, ExtensionAdvisoryScope, ExtensionCompatibilityRequest,
     ExtensionDevSessionRequest, ExtensionDevValidationRequest, ExtensionProvenanceRequest,
@@ -79,6 +89,94 @@ fn open_fresh(dir: &Path, name: &str) -> (Orchestrator, FixedClock, PathBuf) {
         Orchestrator::open(&db_path, &clock, &mut DeterministicRandom::new(9)).expect("open");
     orch.database_mut().migrate(&clock).expect("migrate");
     (orch, clock, db_path)
+}
+
+fn extension_approvals() -> &'static ApprovalStore {
+    static STORE: OnceLock<ApprovalStore> = OnceLock::new();
+    STORE.get_or_init(|| ApprovalStore::new(Box::new(FixedClock::new(NOW))))
+}
+
+fn approved_extension_approval(binding: &ExtensionApprovalBinding) -> String {
+    let store = extension_approvals();
+    let scope = extension_approval_scope(binding);
+    let id = store.submit(scope.clone(), None, false).expect("submit");
+    let principal = reject_model_authority("owner").expect("owner");
+    let proof = ReauthProof::from_authenticated_session(&principal, "test-session", NOW);
+    store
+        .approve(&id, &scope, "owner", Some(&proof))
+        .expect("approve");
+    id
+}
+
+fn extension_authority() -> ExtensionAuthority<'static> {
+    ExtensionAuthority::new(extension_approvals())
+}
+
+fn worker_approval_id(
+    orch: &Orchestrator,
+    extension_id: &'static str,
+    version: &'static str,
+) -> String {
+    let key = key(extension_id, version);
+    let install = orch
+        .get_extension_install(ALPHA, &key)
+        .expect("worker install");
+    let entry =
+        synapbench_extensions::worker_entry_point(&install.manifest).expect("worker entry point");
+    let empty_inputs: Vec<WorkerInput> = Vec::new();
+    let empty_names: Vec<String> = Vec::new();
+    let digest = synapbench_extensions::worker_input_digest(&empty_inputs);
+    approved_extension_approval(&worker_run_approval_binding(WorkerRunApprovalInput {
+        project_id: ALPHA,
+        extension_id: &install.extension_id,
+        version: &install.version,
+        install_scope: install.install_scope.as_str(),
+        scope_kind: "project",
+        scope_id: ALPHA,
+        permission_digest: &install.permission_digest,
+        entry_point_kind: entry.kind.as_str(),
+        entry_point_path: &entry.path,
+        input_digest: &digest,
+        env_names: &empty_names,
+        credential_names: &empty_names,
+        config_keys: &empty_names,
+        timeout_seconds: 5,
+    }))
+}
+
+fn mcp_register_approval_id(orch: &Orchestrator, extension_id: &'static str) -> String {
+    let key = key(extension_id, "0.1.0");
+    let install = orch
+        .get_extension_install(ALPHA, &key)
+        .expect("mcp install");
+    approved_extension_approval(&mcp_register_approval_binding(McpRegisterApprovalInput {
+        project_id: ALPHA,
+        extension_id: &install.extension_id,
+        version: &install.version,
+        install_scope: install.install_scope.as_str(),
+        server_id: &install.manifest.id,
+        transport_kind: "stdio",
+        transport_ref: "synapbench-mcp-fixture-server",
+        timeout_seconds: 10,
+    }))
+}
+
+fn mcp_health_approval_id(orch: &Orchestrator, server_id: &str) -> String {
+    let server = orch
+        .get_extension_mcp_server(ALPHA, server_id)
+        .expect("server query")
+        .expect("server row");
+    approved_extension_approval(&mcp_health_approval_binding(McpAccessApprovalInput {
+        project_id: ALPHA,
+        extension_id: &server.extension_id,
+        version: &server.version,
+        install_scope: server.install_scope.as_str(),
+        permission_digest: &server.permission_digest,
+        server_id: &server.server_id,
+        transport_kind: &server.transport_kind,
+        transport_ref: &server.transport_ref,
+        timeout_seconds: server.timeout_seconds,
+    }))
 }
 
 fn label<T>(result: Result<T, OrchestratorError>) -> &'static str {
@@ -161,26 +259,44 @@ fn review_and_activate(
         .get_extension_install(project, &key)
         .expect("install")
         .permission_digest;
+    let review_approval = approved_extension_approval(&review_approval_binding(
+        project,
+        key.extension_id,
+        key.version,
+        key.scope.as_str(),
+        &digest,
+    ));
     orch.review_extension_permissions(
         &ExtensionReviewRequest {
             project_id: project,
             key,
             permission_digest: &digest,
-            approval_ref: "approval-review-1",
+            approval_ref: &review_approval,
             actor: "owner",
         },
+        &extension_authority(),
         clock,
         &Redactor::empty(),
     )
     .expect("review");
+    let activate_approval = approved_extension_approval(&activation_approval_binding(
+        project,
+        key.extension_id,
+        key.version,
+        key.scope.as_str(),
+        "project",
+        project,
+        &digest,
+    ));
     orch.activate_extension(
         &ExtensionActivationRequest {
             project_id: project,
             key,
             scope: ScopeRef::project(project),
-            approval_ref: Some("approval-activate-1"),
+            approval_ref: Some(&activate_approval),
             actor: "owner",
         },
+        &extension_authority(),
         clock,
         &Redactor::empty(),
     )
@@ -506,6 +622,7 @@ fn compatibility_provenance_advisories_and_quarantine_are_enforced() {
                 approval_ref: Some("approval-activate-2"),
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &empty,
         )),
@@ -527,11 +644,12 @@ fn compatibility_provenance_advisories_and_quarantine_are_enforced() {
     install(&mut orch, &clock, ALPHA, &mcp);
     review_and_activate(&mut orch, &clock, ALPHA, key("alpha-runner", "0.1.0"));
     review_and_activate(&mut orch, &clock, ALPHA, key("alpha-mcp", "0.1.0"));
+    let worker_approval = worker_approval_id(&orch, "alpha-runner", "0.1.0");
     let worker_request = ExtensionWorkerRequest {
         project_id: ALPHA,
         key: key("alpha-runner", "0.1.0"),
         actor: "owner",
-        approval_ref: "approval-worker-1",
+        approval_ref: &worker_approval,
         context: ScopeContext::project(ALPHA),
         entry_point_path: "bin/run",
         inputs: Vec::<WorkerInput>::new(),
@@ -542,35 +660,38 @@ fn compatibility_provenance_advisories_and_quarantine_are_enforced() {
     };
     assert!(
         orch.database_mut()
-            .prepare_extension_worker_run(&worker_request, &clock, &empty)
+            .prepare_extension_worker_run(&worker_request, &extension_authority(), &clock, &empty)
             .is_ok()
     );
     let register_mcp = |orch: &mut Orchestrator, extension_id: &'static str| {
+        let approval_ref = mcp_register_approval_id(orch, extension_id);
         orch.register_extension_mcp_server(
             &ExtensionMcpRegisterRequest {
                 project_id: ALPHA,
                 key: key(extension_id, "0.1.0"),
                 actor: "owner",
-                approval_ref: "approval-mcp-1",
+                approval_ref: &approval_ref,
                 transport_kind: "stdio",
                 transport_ref: "synapbench-mcp-fixture-server",
                 timeout_seconds: 10,
             },
+            &extension_authority(),
             &clock,
             &empty,
         )
     };
     register_mcp(&mut orch, "alpha-mcp").unwrap();
+    let mcp_access_approval = mcp_health_approval_id(&orch, "alpha-mcp");
     let mcp_access = ExtensionMcpAccessRequest {
         project_id: ALPHA,
         actor: "owner",
         server_id: "alpha-mcp",
-        approval_ref: "approval-mcp-2",
+        approval_ref: &mcp_access_approval,
         context: ScopeContext::project(ALPHA),
     };
     assert!(
         orch.database_mut()
-            .prepare_extension_mcp_health(&mcp_access, &clock, &empty)
+            .prepare_extension_mcp_health(&mcp_access, &extension_authority(), &clock, &empty)
             .is_ok()
     );
     for (extension_id, version) in [("alpha-runner", "0.1.0"), ("alpha-mcp", "0.1.0")] {
@@ -599,6 +720,7 @@ fn compatibility_provenance_advisories_and_quarantine_are_enforced() {
     assert_eq!(
         storage_label(orch.database_mut().prepare_extension_worker_run(
             &worker_request,
+            &extension_authority(),
             &clock,
             &empty
         )),
@@ -607,6 +729,7 @@ fn compatibility_provenance_advisories_and_quarantine_are_enforced() {
     assert_eq!(
         storage_label(orch.database_mut().prepare_extension_mcp_health(
             &mcp_access,
+            &extension_authority(),
             &clock,
             &empty
         )),
@@ -1609,13 +1732,16 @@ fn schema_29_fails_closed_upgrades_without_backfill_and_deletion_counts_every_gr
         assert!(error.contains(marker), "{sql}: {error}");
     }
     drop(raw);
+    let delete_approval = approved_extension_approval(&project_deletion_approval_binding(ALPHA));
     let deleted = orch
         .delete_project_extensions(
             &ExtensionProjectDeletion {
                 project_id: ALPHA,
                 actor: "owner",
-                approval_ref: Some("approval-delete-ext"),
+                approval_ref: Some(&delete_approval),
             },
+            &extension_authority(),
+            &clock,
             &empty,
         )
         .unwrap();
@@ -1666,13 +1792,16 @@ fn schema_29_fails_closed_upgrades_without_backfill_and_deletion_counts_every_gr
     let host_audit = orch.list_extension_host_audit(0, 64).unwrap();
     assert!(host_audit.iter().any(|row| row.decision == "registry"));
     assert!(host_audit.iter().any(|row| row.decision == "sdk"));
+    let delete_approval = approved_extension_approval(&project_deletion_approval_binding(ALPHA));
     let again = orch
         .delete_project_extensions(
             &ExtensionProjectDeletion {
                 project_id: ALPHA,
                 actor: "owner",
-                approval_ref: Some("approval-delete-ext"),
+                approval_ref: Some(&delete_approval),
             },
+            &extension_authority(),
+            &clock,
             &empty,
         )
         .unwrap();

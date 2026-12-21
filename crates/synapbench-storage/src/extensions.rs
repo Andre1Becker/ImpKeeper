@@ -24,6 +24,13 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde_json::{Value, json};
 use synapbench_core::clock::Clock;
 use synapbench_core::redaction::PayloadRedactor;
+use synapbench_extensions::approval::{
+    ExtensionApprovalVerifier, McpAccessApprovalInput, McpCallApprovalInput,
+    McpRegisterApprovalInput, WorkerRunApprovalInput, activation_approval_binding,
+    lockfile_rollback_approval_binding, lockfile_write_approval_binding, mcp_call_approval_binding,
+    mcp_health_approval_binding, mcp_register_approval_binding, project_deletion_approval_binding,
+    review_approval_binding, worker_run_approval_binding,
+};
 use synapbench_extensions::{
     ActivationState, Availability, CatalogCandidate, CatalogEntry, CatalogFilter, CatalogMetadata,
     Dependency, ExposureProjection, ExtensionError, ExtensionType, FileEntry, FileKind,
@@ -3015,6 +3022,7 @@ fn prepare_mcp_plan(
     conn: &mut Connection,
     request: &ExtensionMcpAccessRequest<'_>,
     tool: Option<(&str, &str, &str)>,
+    approval: &dyn ExtensionApprovalVerifier,
     clock: &dyn Clock,
     redactor: &dyn PayloadRedactor,
 ) -> Result<ExtensionMcpPlan, StorageError> {
@@ -3121,6 +3129,36 @@ fn prepare_mcp_plan(
         }
         None => (String::new(), String::new(), String::new()),
     };
+    let binding = if tool_name.is_empty() {
+        mcp_health_approval_binding(McpAccessApprovalInput {
+            project_id,
+            extension_id: &server.extension_id,
+            version: &server.version,
+            install_scope: server.install_scope.as_str(),
+            permission_digest: &server.permission_digest,
+            server_id: &server.server_id,
+            transport_kind: &server.transport_kind,
+            transport_ref: &server.transport_ref,
+            timeout_seconds: server.timeout_seconds,
+        })
+    } else {
+        mcp_call_approval_binding(McpCallApprovalInput {
+            project_id,
+            extension_id: &server.extension_id,
+            version: &server.version,
+            install_scope: server.install_scope.as_str(),
+            permission_digest: &server.permission_digest,
+            server_id: &server.server_id,
+            transport_kind: &server.transport_kind,
+            transport_ref: &server.transport_ref,
+            timeout_seconds: server.timeout_seconds,
+            tool_name: &tool_name,
+            arguments_digest: &arguments_digest,
+        })
+    };
+    if let Err(label) = approval.verify_extension_approval(request.approval_ref, &binding, now) {
+        return Err(ext_error(label));
+    }
     Ok(ExtensionMcpPlan {
         project_id: project_id.to_string(),
         server_seq: server.server_seq,
@@ -3414,6 +3452,7 @@ impl Database {
     pub fn review_extension_permissions(
         &mut self,
         request: &ExtensionReviewRequest<'_>,
+        approval: &dyn ExtensionApprovalVerifier,
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<ExtensionReviewRecord, StorageError> {
@@ -3461,6 +3500,17 @@ impl Database {
                 now,
                 "extension_review_mismatch",
             );
+        }
+        let binding = review_approval_binding(
+            request.project_id,
+            &install.record.extension_id,
+            &install.record.version,
+            install.record.install_scope.as_str(),
+            &install.record.permission_digest,
+        );
+        if let Err(label) = approval.verify_extension_approval(request.approval_ref, &binding, now)
+        {
+            return Err(ext_error(label));
         }
         if let Some(existing) = load_review(&tx, request.project_id, &install)? {
             return Ok(existing);
@@ -3518,6 +3568,7 @@ impl Database {
     pub fn activate_extension(
         &mut self,
         request: &ExtensionActivationRequest<'_>,
+        approval: &dyn ExtensionApprovalVerifier,
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<ExtensionActivationRecord, StorageError> {
@@ -3586,6 +3637,18 @@ impl Database {
             &install.record.integrity_digest,
         )? {
             return refusal(tx, "extension_quarantined");
+        }
+        let binding = activation_approval_binding(
+            project_id,
+            &install.record.extension_id,
+            &install.record.version,
+            install.record.install_scope.as_str(),
+            scope.kind.as_str(),
+            &scope.id,
+            &install.record.permission_digest,
+        );
+        if let Err(label) = approval.verify_extension_approval(approval_ref, &binding, now) {
+            return Err(ext_error(label));
         }
         let existing = load_activation(&tx, project_id, &install, scope)?;
         if let Some(existing) = &existing
@@ -4157,6 +4220,7 @@ impl Database {
     pub fn write_extension_lockfile(
         &mut self,
         request: &ExtensionLockfileRequest<'_>,
+        approval: &dyn ExtensionApprovalVerifier,
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<ExtensionLockWriteOutcome, StorageError> {
@@ -4201,6 +4265,12 @@ impl Database {
             .is_some()
             {
                 return Err(ext_error("extension_version_blocked"));
+            }
+        }
+        if let Some(approval_ref) = request.approval_ref {
+            let binding = lockfile_write_approval_binding(project_id, &revision_digest);
+            if let Err(label) = approval.verify_extension_approval(approval_ref, &binding, now) {
+                return Err(ext_error(label));
             }
         }
         if let Some(latest) = load_latest_lock_row(&tx, project_id)?
@@ -4940,6 +5010,7 @@ impl Database {
     pub fn rollback_extension_lockfile(
         &mut self,
         request: &ExtensionRollbackRequest<'_>,
+        approval: &dyn ExtensionApprovalVerifier,
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<ExtensionRollbackOutcome, StorageError> {
@@ -5011,6 +5082,11 @@ impl Database {
             }),
             "extension_redaction",
         )?;
+        let binding = lockfile_rollback_approval_binding(project_id, request.to_revision);
+        if let Err(label) = approval.verify_extension_approval(request.approval_ref, &binding, now)
+        {
+            return Err(ext_error(label));
+        }
         let next_revision = match load_latest_lock_row(&tx, project_id)? {
             Some(latest) => latest.revision.checked_add(1).ok_or_else(payload_error)?,
             None => 1,
@@ -5056,6 +5132,7 @@ impl Database {
     pub fn prepare_extension_worker_run(
         &mut self,
         request: &ExtensionWorkerRequest<'_>,
+        approval: &dyn ExtensionApprovalVerifier,
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<ExtensionWorkerPlan, StorageError> {
@@ -5192,6 +5269,26 @@ impl Database {
             &json!({ "worker_payload": payload_value }),
             "extension_redaction",
         )?;
+        let binding = worker_run_approval_binding(WorkerRunApprovalInput {
+            project_id,
+            extension_id: &install.record.extension_id,
+            version: &install.record.version,
+            install_scope: install.record.install_scope.as_str(),
+            scope_kind: "project",
+            scope_id: project_id,
+            permission_digest: &install.record.permission_digest,
+            entry_point_kind: entry.kind.as_str(),
+            entry_point_path: &entry.path,
+            input_digest: &input_digest,
+            env_names: &request.env_names,
+            credential_names: &request.credential_names,
+            config_keys: &request.config_keys,
+            timeout_seconds: request.timeout_seconds,
+        });
+        if let Err(label) = approval.verify_extension_approval(request.approval_ref, &binding, now)
+        {
+            return Err(ext_error(label));
+        }
         Ok(ExtensionWorkerPlan {
             project_id: project_id.to_string(),
             install_seq: install.install_seq,
@@ -5409,6 +5506,7 @@ impl Database {
     pub fn register_extension_mcp_server(
         &mut self,
         request: &ExtensionMcpRegisterRequest<'_>,
+        approval: &dyn ExtensionApprovalVerifier,
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<ExtensionMcpServerRecord, StorageError> {
@@ -5480,6 +5578,20 @@ impl Database {
             return refusal(tx, error.label());
         }
         let server_id = manifest.id.clone();
+        let binding = mcp_register_approval_binding(McpRegisterApprovalInput {
+            project_id,
+            extension_id: &install.record.extension_id,
+            version: &install.record.version,
+            install_scope: install.record.install_scope.as_str(),
+            server_id: &server_id,
+            transport_kind: request.transport_kind,
+            transport_ref: request.transport_ref,
+            timeout_seconds: request.timeout_seconds,
+        });
+        if let Err(label) = approval.verify_extension_approval(request.approval_ref, &binding, now)
+        {
+            return Err(ext_error(label));
+        }
         let existing = load_mcp_server(&tx, project_id, &server_id)?;
         if let Some(row) = &existing
             && row.install_seq == install.install_seq
@@ -5595,10 +5707,11 @@ impl Database {
     pub fn prepare_extension_mcp_health(
         &mut self,
         request: &ExtensionMcpAccessRequest<'_>,
+        approval: &dyn ExtensionApprovalVerifier,
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<ExtensionMcpPlan, StorageError> {
-        prepare_mcp_plan(&mut self.conn, request, None, clock, redactor)
+        prepare_mcp_plan(&mut self.conn, request, None, approval, clock, redactor)
     }
 
     /// Validates a lazy MCP tool call against the project's registered server,
@@ -5607,6 +5720,7 @@ impl Database {
     pub fn prepare_extension_mcp_call(
         &mut self,
         request: &ExtensionMcpCallRequest<'_>,
+        approval: &dyn ExtensionApprovalVerifier,
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<ExtensionMcpPlan, StorageError> {
@@ -5627,6 +5741,7 @@ impl Database {
             &mut self.conn,
             &access,
             Some((request.tool_name, &canonical, &digest)),
+            approval,
             clock,
             redactor,
         )
@@ -5957,6 +6072,8 @@ impl Database {
     pub fn delete_project_extensions(
         &mut self,
         request: &ExtensionProjectDeletion<'_>,
+        approval: &dyn ExtensionApprovalVerifier,
+        clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<ExtensionDeletionOutcome, StorageError> {
         require_extension_schema(&self.conn)?;
@@ -5976,6 +6093,12 @@ impl Database {
         };
         validate_approval_ref(approval_ref)
             .map_err(|_| ext_error("extension_delete_authorization_required"))?;
+        let binding = project_deletion_approval_binding(request.project_id);
+        if let Err(label) =
+            approval.verify_extension_approval(approval_ref, &binding, clock.now_unix_seconds())
+        {
+            return Err(ext_error(label));
+        }
         let project_id = request.project_id;
         let tx = self
             .conn

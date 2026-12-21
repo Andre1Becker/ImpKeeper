@@ -370,7 +370,7 @@ fn paused_task(path: &Path, clock: &FixedClock) -> (Orchestrator, u32) {
 
 #[test]
 fn failover_build_commits_canonical_context_handover_and_continuation() {
-    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 35);
+    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 36);
     assert_eq!(synapbench_core::CONTEXT_ENGINE_CONTRACT_VERSION, 6);
     assert_eq!(synapbench_core::QUOTA_FAILOVER_CONTRACT_VERSION, 6);
     assert_eq!(synapbench_core::SESSION_HANDOVER_CONTRACT_VERSION, 1);

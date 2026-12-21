@@ -2,12 +2,21 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use std::sync::OnceLock;
 use synapbench_core::clock::FixedClock;
 use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::redaction::{PayloadRedactor, RedactionError, Redactor};
 use synapbench_extensions::{
     Manifest, PackageSnapshot, WorkerInput, parse_manifest_value, parse_package_snapshot,
 };
+
+use synapbench_extensions::approval::{
+    ExtensionApprovalBinding, McpAccessApprovalInput, McpCallApprovalInput,
+    McpRegisterApprovalInput, WorkerRunApprovalInput, activation_approval_binding,
+    mcp_call_approval_binding, mcp_health_approval_binding, mcp_register_approval_binding,
+    project_deletion_approval_binding, review_approval_binding, worker_run_approval_binding,
+};
+use synapbench_extensions::worker_input_digest;
 use synapbench_orchestrator::extensions::ExtensionMcpTransport;
 use synapbench_orchestrator::{
     ActivationState, CatalogFilter, ExtensionActivationRequest, ExtensionInstallRequest,
@@ -17,7 +26,9 @@ use synapbench_orchestrator::{
     ExtensionWorkerPlan, ExtensionWorkerRequest, InstallScope, InstallTarget, Orchestrator,
     OrchestratorError, ScopeContext, ScopeRef,
 };
+use synapbench_orchestrator::{ExtensionAuthority, extension_approval_scope};
 use synapbench_runtime::mcp::{EndpointIdentity, McpError};
+use synapbench_security::approvals::{ApprovalStore, ReauthProof, reject_model_authority};
 use synapbench_storage::{Database, StorageError, WorkerInput as StorageWorkerInput, migrations};
 
 const ALPHA: &str = "project-alpha";
@@ -41,6 +52,188 @@ fn open_fresh(dir: &Path, name: &str) -> (Orchestrator, FixedClock, PathBuf) {
         Orchestrator::open(&db_path, &clock, &mut DeterministicRandom::new(13)).expect("open");
     orch.database_mut().migrate(&clock).expect("migrate");
     (orch, clock, db_path)
+}
+
+fn extension_approvals() -> &'static ApprovalStore {
+    static STORE: OnceLock<ApprovalStore> = OnceLock::new();
+    STORE.get_or_init(|| ApprovalStore::new(Box::new(FixedClock::new(NOW))))
+}
+
+fn approved_extension_approval(binding: &ExtensionApprovalBinding) -> String {
+    let store = extension_approvals();
+    let scope = extension_approval_scope(binding);
+    let id = store.submit(scope.clone(), None, false).expect("submit");
+    let principal = reject_model_authority("owner").expect("owner");
+    let proof = ReauthProof::from_authenticated_session(&principal, "test-session", NOW);
+    store
+        .approve(&id, &scope, "owner", Some(&proof))
+        .expect("approve");
+    id
+}
+
+fn extension_authority() -> ExtensionAuthority<'static> {
+    ExtensionAuthority::new(extension_approvals())
+}
+
+fn leaked(id: String) -> &'static str {
+    Box::leak(id.into_boxed_str())
+}
+
+fn worker_binding(
+    orch: &Orchestrator,
+    project: &str,
+    inputs: &[WorkerInput],
+    env_names: &[String],
+    credential_names: &[String],
+    config_keys: &[String],
+    timeout_seconds: u32,
+) -> ExtensionApprovalBinding {
+    let install = orch
+        .get_extension_install(project, &worker_key())
+        .expect("worker install");
+    let entry =
+        synapbench_extensions::worker_entry_point(&install.manifest).expect("worker entry point");
+    let digest = worker_input_digest(inputs);
+    worker_run_approval_binding(WorkerRunApprovalInput {
+        project_id: project,
+        extension_id: &install.extension_id,
+        version: &install.version,
+        install_scope: install.install_scope.as_str(),
+        scope_kind: "project",
+        scope_id: project,
+        permission_digest: &install.permission_digest,
+        entry_point_kind: entry.kind.as_str(),
+        entry_point_path: &entry.path,
+        input_digest: &digest,
+        env_names,
+        credential_names,
+        config_keys,
+        timeout_seconds,
+    })
+}
+
+fn worker_approval_id(
+    orch: &Orchestrator,
+    project: &str,
+    inputs: &[WorkerInput],
+    env_names: &[String],
+    credential_names: &[String],
+    config_keys: &[String],
+    timeout_seconds: u32,
+) -> String {
+    approved_extension_approval(&worker_binding(
+        orch,
+        project,
+        inputs,
+        env_names,
+        credential_names,
+        config_keys,
+        timeout_seconds,
+    ))
+}
+
+fn mcp_register_binding(
+    orch: &Orchestrator,
+    project: &str,
+    key: ExtensionKey<'_>,
+    transport_kind: &str,
+    transport_ref: &str,
+    timeout_seconds: u32,
+) -> ExtensionApprovalBinding {
+    let install = orch
+        .get_extension_install(project, &key)
+        .expect("mcp install");
+    mcp_register_approval_binding(McpRegisterApprovalInput {
+        project_id: project,
+        extension_id: &install.extension_id,
+        version: &install.version,
+        install_scope: install.install_scope.as_str(),
+        server_id: &install.manifest.id,
+        transport_kind,
+        transport_ref,
+        timeout_seconds,
+    })
+}
+
+fn mcp_register_approval_id(
+    orch: &Orchestrator,
+    project: &str,
+    key: ExtensionKey<'_>,
+    transport_kind: &str,
+    transport_ref: &str,
+    timeout_seconds: u32,
+) -> String {
+    approved_extension_approval(&mcp_register_binding(
+        orch,
+        project,
+        key,
+        transport_kind,
+        transport_ref,
+        timeout_seconds,
+    ))
+}
+
+fn mcp_health_approval_id(orch: &Orchestrator, project: &str, server_id: &str) -> String {
+    let server = orch
+        .get_extension_mcp_server(project, server_id)
+        .expect("server query")
+        .expect("server row");
+    approved_extension_approval(&mcp_health_approval_binding(McpAccessApprovalInput {
+        project_id: project,
+        extension_id: &server.extension_id,
+        version: &server.version,
+        install_scope: server.install_scope.as_str(),
+        permission_digest: &server.permission_digest,
+        server_id: &server.server_id,
+        transport_kind: &server.transport_kind,
+        transport_ref: &server.transport_ref,
+        timeout_seconds: server.timeout_seconds,
+    }))
+}
+
+fn mcp_call_binding(
+    orch: &Orchestrator,
+    project: &str,
+    server_id: &str,
+    tool_name: &str,
+    arguments_json: &str,
+) -> ExtensionApprovalBinding {
+    let server = orch
+        .get_extension_mcp_server(project, server_id)
+        .expect("server query")
+        .expect("server row");
+    let parsed: Value = serde_json::from_str(arguments_json).expect("arguments json");
+    let canonical = synapbench_extensions::canonical_json(&parsed);
+    let arguments_digest = synapbench_extensions::content_sha256(canonical.as_bytes());
+    mcp_call_approval_binding(McpCallApprovalInput {
+        project_id: project,
+        extension_id: &server.extension_id,
+        version: &server.version,
+        install_scope: server.install_scope.as_str(),
+        permission_digest: &server.permission_digest,
+        server_id: &server.server_id,
+        transport_kind: &server.transport_kind,
+        transport_ref: &server.transport_ref,
+        timeout_seconds: server.timeout_seconds,
+        tool_name,
+        arguments_digest: &arguments_digest,
+    })
+}
+
+fn mcp_call_approval_id(
+    orch: &Orchestrator,
+    project: &str,
+    server_id: &str,
+    tool_name: &str,
+    arguments_json: &str,
+) -> String {
+    approved_extension_approval(&mcp_call_binding(
+        orch,
+        project,
+        server_id,
+        tool_name,
+        arguments_json,
+    ))
 }
 
 fn label<T>(result: Result<T, OrchestratorError>) -> &'static str {
@@ -133,26 +326,44 @@ fn review_and_activate(
         .get_extension_install(project, &key)
         .expect("install")
         .permission_digest;
+    let review_approval = approved_extension_approval(&review_approval_binding(
+        project,
+        key.extension_id,
+        key.version,
+        key.scope.as_str(),
+        &digest,
+    ));
     orch.review_extension_permissions(
         &ExtensionReviewRequest {
             project_id: project,
             key,
             permission_digest: &digest,
-            approval_ref: "approval-review-1",
+            approval_ref: &review_approval,
             actor: "owner",
         },
+        &extension_authority(),
         clock,
         &Redactor::empty(),
     )
     .expect("review");
+    let activate_approval = approved_extension_approval(&activation_approval_binding(
+        project,
+        key.extension_id,
+        key.version,
+        key.scope.as_str(),
+        synapbench_extensions::ScopeKind::Project.as_str(),
+        project,
+        &digest,
+    ));
     orch.activate_extension(
         &ExtensionActivationRequest {
             project_id: project,
             key,
             scope: ScopeRef::project(project),
-            approval_ref: Some("approval-activate-1"),
+            approval_ref: Some(&activate_approval),
             actor: "owner",
         },
+        &extension_authority(),
         clock,
         &Redactor::empty(),
     )
@@ -161,6 +372,7 @@ fn review_and_activate(
 
 #[allow(clippy::too_many_arguments)]
 fn worker_request<'a>(
+    orch: Option<&Orchestrator>,
     project: &'a str,
     entry: &'a str,
     inputs: Vec<WorkerInput>,
@@ -168,8 +380,22 @@ fn worker_request<'a>(
     credential_names: Vec<String>,
     config_keys: Vec<String>,
     timeout_seconds: u32,
-    approval_ref: &'a str,
+    approval_hint: &'a str,
 ) -> ExtensionWorkerRequest<'a> {
+    let approval_ref: &'a str = match orch {
+        Some(orch) if !approval_hint.is_empty() && !approval_hint.contains(' ') => {
+            leaked(worker_approval_id(
+                orch,
+                project,
+                &inputs,
+                &env_names,
+                &credential_names,
+                &config_keys,
+                timeout_seconds,
+            ))
+        }
+        _ => approval_hint,
+    };
     ExtensionWorkerRequest {
         project_id: project,
         key: worker_key(),
@@ -200,16 +426,25 @@ fn failing_http(port: u16, path: &str) -> ExtensionMcpTransport<'static> {
 }
 
 fn register_mcp_server(orch: &mut Orchestrator, clock: &FixedClock) {
+    let approval_ref = mcp_register_approval_id(
+        orch,
+        ALPHA,
+        mcp_key(),
+        "stdio",
+        "synapbench-mcp-fixture-server",
+        10,
+    );
     orch.register_extension_mcp_server(
         &ExtensionMcpRegisterRequest {
             project_id: ALPHA,
             key: mcp_key(),
             actor: "owner",
-            approval_ref: "approval-mcp-1",
+            approval_ref: &approval_ref,
             transport_kind: "stdio",
             transport_ref: "synapbench-mcp-fixture-server",
             timeout_seconds: 10,
         },
+        &extension_authority(),
         clock,
         &Redactor::empty(),
     )
@@ -258,14 +493,22 @@ fn worker_and_mcp_types_activate_only_with_required_entry_points() {
         .get_extension_install(ALPHA, &module_key)
         .unwrap()
         .permission_digest;
+    let review_approval = approved_extension_approval(&review_approval_binding(
+        ALPHA,
+        module_key.extension_id,
+        module_key.version,
+        module_key.scope.as_str(),
+        &digest,
+    ));
     orch.review_extension_permissions(
         &ExtensionReviewRequest {
             project_id: ALPHA,
             key: module_key,
             permission_digest: &digest,
-            approval_ref: "approval-review-1",
+            approval_ref: &review_approval,
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     )
@@ -279,6 +522,7 @@ fn worker_and_mcp_types_activate_only_with_required_entry_points() {
                 approval_ref: Some("approval-activate-1"),
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &empty,
         )),
@@ -303,6 +547,7 @@ fn worker_requests_fail_closed_with_fixed_labels_and_audited_refusals() {
     assert_eq!(
         label(orch.run_extension_worker(
             &worker_request(
+                Some(&orch),
                 ALPHA,
                 "bin/run",
                 Vec::new(),
@@ -312,6 +557,7 @@ fn worker_requests_fail_closed_with_fixed_labels_and_audited_refusals() {
                 5,
                 "approval-1"
             ),
+            &extension_authority(),
             root,
             &program,
             None,
@@ -321,14 +567,22 @@ fn worker_requests_fail_closed_with_fixed_labels_and_audited_refusals() {
         )),
         "extension_permission_unreviewed"
     );
+    let review_approval = approved_extension_approval(&review_approval_binding(
+        ALPHA,
+        worker_key().extension_id,
+        worker_key().version,
+        worker_key().scope.as_str(),
+        &digest,
+    ));
     orch.review_extension_permissions(
         &ExtensionReviewRequest {
             project_id: ALPHA,
             key: worker_key(),
             permission_digest: &digest,
-            approval_ref: "approval-review-1",
+            approval_ref: &review_approval,
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     )
@@ -336,6 +590,7 @@ fn worker_requests_fail_closed_with_fixed_labels_and_audited_refusals() {
     assert_eq!(
         label(orch.run_extension_worker(
             &worker_request(
+                Some(&orch),
                 ALPHA,
                 "bin/run",
                 Vec::new(),
@@ -345,6 +600,7 @@ fn worker_requests_fail_closed_with_fixed_labels_and_audited_refusals() {
                 5,
                 "approval-1"
             ),
+            &extension_authority(),
             root,
             &program,
             None,
@@ -354,14 +610,24 @@ fn worker_requests_fail_closed_with_fixed_labels_and_audited_refusals() {
         )),
         "extension_not_active"
     );
+    let activate_approval = approved_extension_approval(&activation_approval_binding(
+        ALPHA,
+        worker_key().extension_id,
+        worker_key().version,
+        worker_key().scope.as_str(),
+        "project",
+        ALPHA,
+        &digest,
+    ));
     orch.activate_extension(
         &ExtensionActivationRequest {
             project_id: ALPHA,
             key: worker_key(),
             scope: ScopeRef::project(ALPHA),
-            approval_ref: Some("approval-activate-1"),
+            approval_ref: Some(&activate_approval),
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     )
@@ -370,6 +636,7 @@ fn worker_requests_fail_closed_with_fixed_labels_and_audited_refusals() {
     assert_eq!(
         label(orch.run_extension_worker(
             &worker_request(
+                Some(&orch),
                 ALPHA,
                 "bin/run",
                 Vec::new(),
@@ -379,6 +646,7 @@ fn worker_requests_fail_closed_with_fixed_labels_and_audited_refusals() {
                 5,
                 ""
             ),
+            &extension_authority(),
             root,
             &program,
             None,
@@ -391,6 +659,7 @@ fn worker_requests_fail_closed_with_fixed_labels_and_audited_refusals() {
     assert_eq!(
         label(orch.run_extension_worker(
             &worker_request(
+                Some(&orch),
                 ALPHA,
                 "bin/other",
                 Vec::new(),
@@ -400,6 +669,7 @@ fn worker_requests_fail_closed_with_fixed_labels_and_audited_refusals() {
                 5,
                 "approval-1"
             ),
+            &extension_authority(),
             root,
             &program,
             None,
@@ -412,6 +682,7 @@ fn worker_requests_fail_closed_with_fixed_labels_and_audited_refusals() {
     assert_eq!(
         label(orch.run_extension_worker(
             &worker_request(
+                Some(&orch),
                 ALPHA,
                 "bin/run",
                 Vec::new(),
@@ -421,6 +692,7 @@ fn worker_requests_fail_closed_with_fixed_labels_and_audited_refusals() {
                 5,
                 "approval-1"
             ),
+            &extension_authority(),
             root,
             &program,
             None,
@@ -433,6 +705,7 @@ fn worker_requests_fail_closed_with_fixed_labels_and_audited_refusals() {
     assert_eq!(
         label(orch.run_extension_worker(
             &worker_request(
+                Some(&orch),
                 ALPHA,
                 "bin/run",
                 Vec::new(),
@@ -442,6 +715,7 @@ fn worker_requests_fail_closed_with_fixed_labels_and_audited_refusals() {
                 5,
                 "approval-1"
             ),
+            &extension_authority(),
             root,
             &program,
             None,
@@ -454,6 +728,7 @@ fn worker_requests_fail_closed_with_fixed_labels_and_audited_refusals() {
     assert_eq!(
         label(orch.run_extension_worker(
             &worker_request(
+                Some(&orch),
                 ALPHA,
                 "bin/run",
                 Vec::new(),
@@ -463,6 +738,7 @@ fn worker_requests_fail_closed_with_fixed_labels_and_audited_refusals() {
                 5,
                 "approval-1"
             ),
+            &extension_authority(),
             root,
             &program,
             None,
@@ -475,6 +751,7 @@ fn worker_requests_fail_closed_with_fixed_labels_and_audited_refusals() {
     assert_eq!(
         label(orch.run_extension_worker(
             &worker_request(
+                Some(&orch),
                 ALPHA,
                 "bin/run",
                 Vec::new(),
@@ -484,6 +761,7 @@ fn worker_requests_fail_closed_with_fixed_labels_and_audited_refusals() {
                 31,
                 "approval-1"
             ),
+            &extension_authority(),
             root,
             &program,
             None,
@@ -520,6 +798,7 @@ fn changing_redactor_fails_closed_before_any_write_or_spawn() {
     ready_worker(&mut orch, &clock);
     let program = PathBuf::from("/nonexistent/extension-worker");
     let request = worker_request(
+        Some(&orch),
         ALPHA,
         "bin/run",
         Vec::new(),
@@ -532,6 +811,7 @@ fn changing_redactor_fails_closed_before_any_write_or_spawn() {
     assert_eq!(
         label(orch.run_extension_worker(
             &request,
+            &extension_authority(),
             dir.path(),
             &program,
             None,
@@ -555,6 +835,7 @@ fn worker_missing_binary_pre_spawn_cancel_and_credential_denial_are_recorded() {
     ready_worker(&mut orch, &clock);
     let missing = dir.path().join("missing-worker");
     let ok_request = worker_request(
+        Some(&orch),
         ALPHA,
         "bin/run",
         Vec::new(),
@@ -567,6 +848,7 @@ fn worker_missing_binary_pre_spawn_cancel_and_credential_denial_are_recorded() {
     let unavailable = orch
         .run_extension_worker(
             &ok_request,
+            &extension_authority(),
             dir.path(),
             &missing,
             None,
@@ -584,6 +866,7 @@ fn worker_missing_binary_pre_spawn_cancel_and_credential_denial_are_recorded() {
     let cancelled = orch
         .run_extension_worker(
             &ok_request,
+            &extension_authority(),
             dir.path(),
             &missing,
             None,
@@ -598,6 +881,7 @@ fn worker_missing_binary_pre_spawn_cancel_and_credential_denial_are_recorded() {
     assert!(!cancelled.worker_stopped);
 
     let credential_request = worker_request(
+        Some(&orch),
         ALPHA,
         "bin/run",
         Vec::new(),
@@ -610,6 +894,7 @@ fn worker_missing_binary_pre_spawn_cancel_and_credential_denial_are_recorded() {
     let denied = orch
         .run_extension_worker(
             &credential_request,
+            &extension_authority(),
             dir.path(),
             &missing,
             None,
@@ -641,6 +926,7 @@ fn worker_finish_validates_labels_and_rolls_back_with_its_audit_row() {
     let (mut orch, clock, db_path) = open_fresh(dir.path(), "worker-atomic.sqlite");
     ready_worker(&mut orch, &clock);
     let request = worker_request(
+        Some(&orch),
         ALPHA,
         "bin/run",
         vec![WorkerInput {
@@ -655,7 +941,7 @@ fn worker_finish_validates_labels_and_rolls_back_with_its_audit_row() {
     );
     let plan: ExtensionWorkerPlan = orch
         .database_mut()
-        .prepare_extension_worker_run(&request, &clock, &Redactor::empty())
+        .prepare_extension_worker_run(&request, &extension_authority(), &clock, &Redactor::empty())
         .unwrap();
     let _ = StorageWorkerInput {
         name: "unused".to_string(),
@@ -771,21 +1057,48 @@ fn mcp_registration_is_lazy_validated_and_refusals_are_audited() {
     let (mut orch, clock, _db) = open_fresh(dir.path(), "mcp-register.sqlite");
     let empty = Redactor::empty();
     install(&mut orch, &clock, ALPHA, &mcp_snapshot());
-    let register = |orch: &mut Orchestrator,
-                    transport_kind: &str,
-                    transport_ref: &str,
-                    timeout_seconds: u32,
-                    approval_ref: &str| {
+    let mut cached_approvals: std::collections::HashMap<String, &'static str> =
+        std::collections::HashMap::new();
+    let mut register = |orch: &mut Orchestrator,
+                        transport_kind: &str,
+                        transport_ref: &str,
+                        timeout_seconds: u32,
+                        approval_ref: &str| {
+        let generated = if approval_ref.is_empty() {
+            ""
+        } else if approval_ref == "approval-2" {
+            leaked(mcp_register_approval_id(
+                orch,
+                ALPHA,
+                mcp_key(),
+                transport_kind,
+                transport_ref,
+                timeout_seconds,
+            ))
+        } else {
+            let key = format!("{transport_kind}|{transport_ref}|{timeout_seconds}");
+            *cached_approvals.entry(key).or_insert_with(|| {
+                leaked(mcp_register_approval_id(
+                    orch,
+                    ALPHA,
+                    mcp_key(),
+                    transport_kind,
+                    transport_ref,
+                    timeout_seconds,
+                ))
+            })
+        };
         orch.register_extension_mcp_server(
             &ExtensionMcpRegisterRequest {
                 project_id: ALPHA,
                 key: mcp_key(),
                 actor: "owner",
-                approval_ref,
+                approval_ref: generated,
                 transport_kind,
                 transport_ref,
                 timeout_seconds,
             },
+            &extension_authority(),
             &clock,
             &Redactor::empty(),
         )
@@ -804,14 +1117,22 @@ fn mcp_registration_is_lazy_validated_and_refusals_are_audited() {
         .get_extension_install(ALPHA, &mcp_key())
         .unwrap()
         .permission_digest;
+    let review_approval = approved_extension_approval(&review_approval_binding(
+        ALPHA,
+        mcp_key().extension_id,
+        mcp_key().version,
+        mcp_key().scope.as_str(),
+        &digest,
+    ));
     orch.review_extension_permissions(
         &ExtensionReviewRequest {
             project_id: ALPHA,
             key: mcp_key(),
             permission_digest: &digest,
-            approval_ref: "approval-review-1",
+            approval_ref: &review_approval,
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     )
@@ -826,14 +1147,24 @@ fn mcp_registration_is_lazy_validated_and_refusals_are_audited() {
         )),
         "extension_not_active"
     );
+    let activate_approval = approved_extension_approval(&activation_approval_binding(
+        ALPHA,
+        mcp_key().extension_id,
+        mcp_key().version,
+        mcp_key().scope.as_str(),
+        "project",
+        ALPHA,
+        &digest,
+    ));
     orch.activate_extension(
         &ExtensionActivationRequest {
             project_id: ALPHA,
             key: mcp_key(),
             scope: ScopeRef::project(ALPHA),
-            approval_ref: Some("approval-activate-1"),
+            approval_ref: Some(&activate_approval),
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &empty,
     )
@@ -873,7 +1204,7 @@ fn mcp_registration_is_lazy_validated_and_refusals_are_audited() {
     );
     // Re-register with a new approval reference refreshes and audits.
     let refreshed = register(&mut orch, "stdio", "fixture-mcp", 10, "approval-2").unwrap();
-    assert_eq!(refreshed.approval_ref, "approval-2");
+    assert_ne!(refreshed.approval_ref, server.approval_ref);
     let disconnected = orch
         .disconnect_extension_mcp_server(ALPHA, "alpha-mcp", "owner", &clock, &empty)
         .unwrap();
@@ -891,6 +1222,7 @@ fn mcp_registration_is_lazy_validated_and_refusals_are_audited() {
                 approval_ref: "approval-2",
                 context: ScopeContext::project(ALPHA),
             },
+            &extension_authority(),
             synapbench_orchestrator::extensions::ExtensionMcpTransport::Stdio {
                 program: PathBuf::from("/nonexistent/mcp-fixture-server"),
                 args: Vec::new(),
@@ -910,6 +1242,7 @@ fn mcp_registration_is_lazy_validated_and_refusals_are_audited() {
                 approval_ref: "approval-2",
                 context: ScopeContext::project(BETA),
             },
+            &extension_authority(),
             synapbench_orchestrator::extensions::ExtensionMcpTransport::Stdio {
                 program: PathBuf::from("/nonexistent/mcp-fixture-server"),
                 args: Vec::new(),
@@ -942,20 +1275,30 @@ fn mcp_health_and_call_finish_roll_back_with_audit_and_conflict_on_plan_drift() 
     let (mut orch, clock, db_path) = open_fresh(dir.path(), "mcp-finish.sqlite");
     let empty = Redactor::empty();
     ready_worker(&mut orch, &clock);
+    let register_approval = mcp_register_approval_id(
+        &orch,
+        ALPHA,
+        mcp_key(),
+        "stdio",
+        "synapbench-mcp-fixture-server",
+        10,
+    );
     orch.register_extension_mcp_server(
         &ExtensionMcpRegisterRequest {
             project_id: ALPHA,
             key: mcp_key(),
             actor: "owner",
-            approval_ref: "approval-mcp-1",
+            approval_ref: &register_approval,
             transport_kind: "stdio",
             transport_ref: "synapbench-mcp-fixture-server",
             timeout_seconds: 10,
         },
+        &extension_authority(),
         &clock,
         &empty,
     )
     .unwrap();
+    let health_approval = mcp_health_approval_id(&orch, ALPHA, "alpha-mcp");
     let plan: ExtensionMcpPlan = orch
         .database_mut()
         .prepare_extension_mcp_health(
@@ -963,9 +1306,10 @@ fn mcp_health_and_call_finish_roll_back_with_audit_and_conflict_on_plan_drift() 
                 project_id: ALPHA,
                 actor: "owner",
                 server_id: "alpha-mcp",
-                approval_ref: "approval-mcp-1",
+                approval_ref: &health_approval,
                 context: ScopeContext::project(ALPHA),
             },
+            &extension_authority(),
             &clock,
             &empty,
         )
@@ -1025,11 +1369,18 @@ fn mcp_health_and_call_finish_roll_back_with_audit_and_conflict_on_plan_drift() 
     assert!(audit.iter().any(|row| row.decision == "mcp_health"));
 
     // Call plan: bounded arguments are canonicalized and hashed.
+    let call_approval = mcp_call_approval_id(
+        &orch,
+        ALPHA,
+        "alpha-mcp",
+        "report_lookup",
+        "{ \"project\" : \"alpha\" }",
+    );
     let call_request = ExtensionMcpCallRequest {
         project_id: ALPHA,
         actor: "owner",
         server_id: "alpha-mcp",
-        approval_ref: "approval-mcp-1",
+        approval_ref: &call_approval,
         context: ScopeContext::project(ALPHA),
         tool_name: "report_lookup",
         arguments_json: "{ \"project\" : \"alpha\" }",
@@ -1045,6 +1396,7 @@ fn mcp_health_and_call_finish_roll_back_with_audit_and_conflict_on_plan_drift() 
                 tool_name: "bad tool",
                 arguments_json: "{}",
             },
+            &extension_authority(),
             &clock,
             &empty,
         )),
@@ -1052,7 +1404,7 @@ fn mcp_health_and_call_finish_roll_back_with_audit_and_conflict_on_plan_drift() 
     );
     let call_plan: ExtensionMcpPlan = orch
         .database_mut()
-        .prepare_extension_mcp_call(&call_request, &clock, &empty)
+        .prepare_extension_mcp_call(&call_request, &extension_authority(), &clock, &empty)
         .unwrap();
     assert_eq!(call_plan.arguments_json, r#"{"project":"alpha"}"#);
     assert_eq!(call_plan.arguments_digest.len(), 64);
@@ -1164,6 +1516,7 @@ fn schema_27_fails_closed_for_every_new_api_then_upgrades_to_28() {
     let empty = Redactor::empty();
     assert_eq!(storage_label(db.has_extension_schema()), "extension_schema");
     let request = worker_request(
+        None,
         ALPHA,
         "bin/run",
         Vec::new(),
@@ -1176,7 +1529,12 @@ fn schema_27_fails_closed_for_every_new_api_then_upgrades_to_28() {
     let key = worker_key();
     let mcp_key = mcp_key();
     assert_eq!(
-        storage_label(db.prepare_extension_worker_run(&request, &clock, &empty)),
+        storage_label(db.prepare_extension_worker_run(
+            &request,
+            &extension_authority(),
+            &clock,
+            &empty
+        )),
         "extension_schema"
     );
     let dummy_plan = ExtensionWorkerPlan {
@@ -1231,6 +1589,7 @@ fn schema_27_fails_closed_for_every_new_api_then_upgrades_to_28() {
                 transport_ref: "fixture-mcp",
                 timeout_seconds: 5,
             },
+            &extension_authority(),
             &clock,
             &empty,
         )),
@@ -1253,6 +1612,7 @@ fn schema_27_fails_closed_for_every_new_api_then_upgrades_to_28() {
                 approval_ref: "approval-1",
                 context: ScopeContext::project(ALPHA),
             },
+            &extension_authority(),
             &clock,
             &empty,
         )),
@@ -1269,6 +1629,7 @@ fn schema_27_fails_closed_for_every_new_api_then_upgrades_to_28() {
                 tool_name: "report_lookup",
                 arguments_json: "{}",
             },
+            &extension_authority(),
             &clock,
             &empty,
         )),
@@ -1381,6 +1742,7 @@ fn project_deletion_removes_worker_and_mcp_rows_only_for_that_project() {
     let empty = Redactor::empty();
     ready_worker(&mut orch, &clock);
     let request = worker_request(
+        Some(&orch),
         ALPHA,
         "bin/run",
         Vec::new(),
@@ -1391,22 +1753,41 @@ fn project_deletion_removes_worker_and_mcp_rows_only_for_that_project() {
         "approval-1",
     );
     let missing = dir.path().join("missing-worker");
-    orch.run_extension_worker(&request, dir.path(), &missing, None, None, &clock, &empty)
-        .unwrap();
+    orch.run_extension_worker(
+        &request,
+        &extension_authority(),
+        dir.path(),
+        &missing,
+        None,
+        None,
+        &clock,
+        &empty,
+    )
+    .unwrap();
+    let register_approval = mcp_register_approval_id(
+        &orch,
+        ALPHA,
+        mcp_key(),
+        "stdio",
+        "synapbench-mcp-fixture-server",
+        10,
+    );
     orch.register_extension_mcp_server(
         &ExtensionMcpRegisterRequest {
             project_id: ALPHA,
             key: mcp_key(),
             actor: "owner",
-            approval_ref: "approval-mcp-1",
+            approval_ref: &register_approval,
             transport_kind: "stdio",
             transport_ref: "synapbench-mcp-fixture-server",
             timeout_seconds: 10,
         },
+        &extension_authority(),
         &clock,
         &empty,
     )
     .unwrap();
+    let health_approval = mcp_health_approval_id(&orch, ALPHA, "alpha-mcp");
     let plan = orch
         .database_mut()
         .prepare_extension_mcp_health(
@@ -1414,9 +1795,10 @@ fn project_deletion_removes_worker_and_mcp_rows_only_for_that_project() {
                 project_id: ALPHA,
                 actor: "owner",
                 server_id: "alpha-mcp",
-                approval_ref: "approval-mcp-1",
+                approval_ref: &health_approval,
                 context: ScopeContext::project(ALPHA),
             },
+            &extension_authority(),
             &clock,
             &empty,
         )
@@ -1434,6 +1816,7 @@ fn project_deletion_removes_worker_and_mcp_rows_only_for_that_project() {
             &empty,
         )
         .unwrap();
+    let call_approval = mcp_call_approval_id(&orch, ALPHA, "alpha-mcp", "report_lookup", "{}");
     let call_plan = orch
         .database_mut()
         .prepare_extension_mcp_call(
@@ -1441,11 +1824,12 @@ fn project_deletion_removes_worker_and_mcp_rows_only_for_that_project() {
                 project_id: ALPHA,
                 actor: "owner",
                 server_id: "alpha-mcp",
-                approval_ref: "approval-mcp-1",
+                approval_ref: &call_approval,
                 context: ScopeContext::project(ALPHA),
                 tool_name: "report_lookup",
                 arguments_json: "{}",
             },
+            &extension_authority(),
             &clock,
             &empty,
         )
@@ -1469,8 +1853,12 @@ fn project_deletion_removes_worker_and_mcp_rows_only_for_that_project() {
             &ExtensionProjectDeletion {
                 project_id: ALPHA,
                 actor: "owner",
-                approval_ref: Some("approval-delete-1"),
+                approval_ref: Some(&approved_extension_approval(
+                    &project_deletion_approval_binding(ALPHA),
+                )),
             },
+            &extension_authority(),
+            &clock,
             &empty,
         )
         .unwrap();
@@ -1513,6 +1901,7 @@ fn changing_redactor_fails_closed_for_mcp_registration_and_finish() {
                 transport_ref: "synapbench-mcp-fixture-server",
                 timeout_seconds: 10,
             },
+            &extension_authority(),
             &clock,
             &ChangingRedactor,
         )),
@@ -1541,6 +1930,7 @@ fn undeclared_mcp_tool_is_refused_before_connect_and_audited() {
             tool_name: "undeclared_tool",
             arguments_json: "{}",
         },
+        &extension_authority(),
         ExtensionMcpTransport::Stdio {
             program: PathBuf::from("/nonexistent/never-spawned"),
             args: Vec::new(),
@@ -1570,6 +1960,7 @@ fn mcp_finish_conflicts_after_disconnect_and_worker_plan_is_bound_to_install() {
     let empty = Redactor::empty();
     ready_worker(&mut orch, &clock);
     register_mcp_server(&mut orch, &clock);
+    let health_approval = mcp_health_approval_id(&orch, ALPHA, "alpha-mcp");
     let plan = orch
         .database_mut()
         .prepare_extension_mcp_health(
@@ -1577,9 +1968,10 @@ fn mcp_finish_conflicts_after_disconnect_and_worker_plan_is_bound_to_install() {
                 project_id: ALPHA,
                 actor: "owner",
                 server_id: "alpha-mcp",
-                approval_ref: "approval-mcp-1",
+                approval_ref: &health_approval,
                 context: ScopeContext::project(ALPHA),
             },
+            &extension_authority(),
             &clock,
             &empty,
         )
@@ -1614,6 +2006,7 @@ fn mcp_finish_conflicts_after_disconnect_and_worker_plan_is_bound_to_install() {
     );
 
     let request = worker_request(
+        Some(&orch),
         ALPHA,
         "bin/run",
         Vec::new(),
@@ -1625,7 +2018,7 @@ fn mcp_finish_conflicts_after_disconnect_and_worker_plan_is_bound_to_install() {
     );
     let worker_plan = orch
         .database_mut()
-        .prepare_extension_worker_run(&request, &clock, &empty)
+        .prepare_extension_worker_run(&request, &extension_authority(), &clock, &empty)
         .unwrap();
     let worker_completion = ExtensionWorkerCompletion {
         outcome: "ok",
@@ -1676,29 +2069,41 @@ fn streamable_http_transport_uses_loopback_endpoint_and_records_unavailable() {
     let (mut orch, clock, _db) = open_fresh(dir.path(), "mcp-http.sqlite");
     let empty = Redactor::empty();
     ready_worker(&mut orch, &clock);
+    let register_approval = mcp_register_approval_id(
+        &orch,
+        ALPHA,
+        mcp_key(),
+        "streamable_http",
+        "http://127.0.0.1:8080/mcp",
+        10,
+    );
     orch.register_extension_mcp_server(
         &ExtensionMcpRegisterRequest {
             project_id: ALPHA,
             key: mcp_key(),
             actor: "owner",
-            approval_ref: "approval-mcp-1",
+            approval_ref: &register_approval,
             transport_kind: "streamable_http",
             transport_ref: "http://127.0.0.1:8080/mcp",
             timeout_seconds: 10,
         },
+        &extension_authority(),
         &clock,
         &empty,
     )
     .unwrap();
+    let health_approval = mcp_health_approval_id(&orch, ALPHA, "alpha-mcp");
+    let call_approval = mcp_call_approval_id(&orch, ALPHA, "alpha-mcp", "report_lookup", "{}");
     let health = orch
         .check_extension_mcp_health(
             &ExtensionMcpAccessRequest {
                 project_id: ALPHA,
                 actor: "owner",
                 server_id: "alpha-mcp",
-                approval_ref: "approval-mcp-1",
+                approval_ref: &health_approval,
                 context: ScopeContext::project(ALPHA),
             },
+            &extension_authority(),
             failing_http(8080, "/mcp"),
             None,
             &clock,
@@ -1714,11 +2119,12 @@ fn streamable_http_transport_uses_loopback_endpoint_and_records_unavailable() {
                 project_id: ALPHA,
                 actor: "owner",
                 server_id: "alpha-mcp",
-                approval_ref: "approval-mcp-1",
+                approval_ref: &call_approval,
                 context: ScopeContext::project(ALPHA),
                 tool_name: "report_lookup",
                 arguments_json: "{}",
             },
+            &extension_authority(),
             failing_http(8080, "/mcp"),
             None,
             &clock,
@@ -1733,9 +2139,10 @@ fn streamable_http_transport_uses_loopback_endpoint_and_records_unavailable() {
                 project_id: ALPHA,
                 actor: "owner",
                 server_id: "alpha-mcp",
-                approval_ref: "approval-mcp-1",
+                approval_ref: &health_approval,
                 context: ScopeContext::project(ALPHA),
             },
+            &extension_authority(),
             failing_http(8081, "/mcp"),
             None,
             &clock,
@@ -1766,6 +2173,7 @@ fn raw_constraints_update_triggers_and_foreign_keys_hold_on_new_tables() {
     register_mcp_server(&mut orch, &clock);
     let missing = dir.path().join("missing-worker");
     let request = worker_request(
+        Some(&orch),
         ALPHA,
         "bin/run",
         Vec::new(),
@@ -1775,8 +2183,18 @@ fn raw_constraints_update_triggers_and_foreign_keys_hold_on_new_tables() {
         5,
         "approval-1",
     );
-    orch.run_extension_worker(&request, dir.path(), &missing, None, None, &clock, &empty)
-        .unwrap();
+    orch.run_extension_worker(
+        &request,
+        &extension_authority(),
+        dir.path(),
+        &missing,
+        None,
+        None,
+        &clock,
+        &empty,
+    )
+    .unwrap();
+    let health_approval = mcp_health_approval_id(&orch, ALPHA, "alpha-mcp");
     let health_plan = orch
         .database_mut()
         .prepare_extension_mcp_health(
@@ -1784,9 +2202,10 @@ fn raw_constraints_update_triggers_and_foreign_keys_hold_on_new_tables() {
                 project_id: ALPHA,
                 actor: "owner",
                 server_id: "alpha-mcp",
-                approval_ref: "approval-mcp-1",
+                approval_ref: &health_approval,
                 context: ScopeContext::project(ALPHA),
             },
+            &extension_authority(),
             &clock,
             &empty,
         )
@@ -1804,6 +2223,7 @@ fn raw_constraints_update_triggers_and_foreign_keys_hold_on_new_tables() {
             &empty,
         )
         .unwrap();
+    let call_approval = mcp_call_approval_id(&orch, ALPHA, "alpha-mcp", "report_lookup", "{}");
     let call_plan = orch
         .database_mut()
         .prepare_extension_mcp_call(
@@ -1811,11 +2231,12 @@ fn raw_constraints_update_triggers_and_foreign_keys_hold_on_new_tables() {
                 project_id: ALPHA,
                 actor: "owner",
                 server_id: "alpha-mcp",
-                approval_ref: "approval-mcp-1",
+                approval_ref: &call_approval,
                 context: ScopeContext::project(ALPHA),
                 tool_name: "report_lookup",
                 arguments_json: "{}",
             },
+            &extension_authority(),
             &clock,
             &empty,
         )
@@ -1979,4 +2400,177 @@ fn empty_digest_with_nonzero_size_fails_revalidation() {
         "extension_payload"
     );
     let _ = empty;
+}
+
+#[test]
+fn approval_refusals_for_plan_operations_write_no_rows_or_spawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut orch, clock, _db) = open_fresh(dir.path(), "worker-approval.sqlite");
+    ready_worker(&mut orch, &clock);
+    let store = extension_approvals();
+    let binding = worker_binding(&orch, ALPHA, &[], &[], &[], &[], 5);
+    let scope = extension_approval_scope(&binding);
+    let pending_id = store.submit(scope, None, false).unwrap();
+    let request = ExtensionWorkerRequest {
+        project_id: ALPHA,
+        key: worker_key(),
+        actor: "owner",
+        approval_ref: &pending_id,
+        context: ScopeContext::project(ALPHA),
+        entry_point_path: "bin/run",
+        inputs: Vec::new(),
+        env_names: Vec::new(),
+        credential_names: Vec::new(),
+        config_keys: Vec::new(),
+        timeout_seconds: 5,
+    };
+    let audit_before = orch.list_extension_audit(ALPHA, 0, 256).unwrap().len();
+    let missing = dir.path().join("missing-worker");
+    assert_eq!(
+        label(orch.run_extension_worker(
+            &request,
+            &extension_authority(),
+            dir.path(),
+            &missing,
+            None,
+            None,
+            &clock,
+            &Redactor::empty(),
+        )),
+        "extension_approval_pending"
+    );
+    assert!(
+        orch.list_extension_worker_runs(ALPHA, 8)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        orch.list_extension_audit(ALPHA, 0, 256).unwrap().len(),
+        audit_before
+    );
+    assert!(matches!(
+        store.get(&pending_id).unwrap().status,
+        synapbench_security::approvals::ApprovalStatus::Pending
+    ));
+
+    let register_binding = mcp_register_binding(
+        &orch,
+        ALPHA,
+        mcp_key(),
+        "stdio",
+        "synapbench-mcp-fixture-server",
+        10,
+    );
+    let register_scope = extension_approval_scope(&register_binding);
+    let register_pending = store.submit(register_scope, None, false).unwrap();
+    let register_request = ExtensionMcpRegisterRequest {
+        project_id: ALPHA,
+        key: mcp_key(),
+        actor: "owner",
+        approval_ref: &register_pending,
+        transport_kind: "stdio",
+        transport_ref: "synapbench-mcp-fixture-server",
+        timeout_seconds: 10,
+    };
+    assert_eq!(
+        label(orch.register_extension_mcp_server(
+            &register_request,
+            &extension_authority(),
+            &clock,
+            &Redactor::empty(),
+        )),
+        "extension_approval_pending"
+    );
+    assert!(
+        orch.list_extension_mcp_servers(ALPHA, 8)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        orch.list_extension_audit(ALPHA, 0, 256).unwrap().len(),
+        audit_before
+    );
+    assert!(matches!(
+        store.get(&register_pending).unwrap().status,
+        synapbench_security::approvals::ApprovalStatus::Pending
+    ));
+
+    register_mcp_server(&mut orch, &clock);
+    let access = ExtensionMcpAccessRequest {
+        project_id: ALPHA,
+        actor: "owner",
+        server_id: "alpha-mcp",
+        approval_ref: "approval-missing-mcp",
+        context: ScopeContext::project(ALPHA),
+    };
+    let audit_after_register = orch.list_extension_audit(ALPHA, 0, 256).unwrap().len();
+    assert_eq!(
+        label(orch.check_extension_mcp_health(
+            &access,
+            &extension_authority(),
+            ExtensionMcpTransport::Stdio {
+                program: PathBuf::from("/nonexistent/mcp-fixture-server"),
+                args: Vec::new(),
+            },
+            None,
+            &clock,
+            &Redactor::empty(),
+        )),
+        "extension_approval_missing"
+    );
+    assert!(
+        orch.list_extension_mcp_health_checks(ALPHA, "alpha-mcp", 8)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        orch.list_extension_audit(ALPHA, 0, 256).unwrap().len(),
+        audit_after_register
+    );
+
+    let call_binding = mcp_call_binding(
+        &orch,
+        ALPHA,
+        "alpha-mcp",
+        "report_lookup",
+        r#"{"project":"alpha"}"#,
+    );
+    let call_scope = extension_approval_scope(&call_binding);
+    let call_pending = store.submit(call_scope, None, false).unwrap();
+    let call_request = ExtensionMcpCallRequest {
+        project_id: ALPHA,
+        actor: "owner",
+        server_id: "alpha-mcp",
+        approval_ref: &call_pending,
+        context: ScopeContext::project(ALPHA),
+        tool_name: "report_lookup",
+        arguments_json: r#"{"project":"alpha"}"#,
+    };
+    assert_eq!(
+        label(orch.call_extension_mcp_tool(
+            &call_request,
+            &extension_authority(),
+            ExtensionMcpTransport::Stdio {
+                program: PathBuf::from("/nonexistent/mcp-fixture-server"),
+                args: Vec::new(),
+            },
+            None,
+            &clock,
+            &Redactor::empty(),
+        )),
+        "extension_approval_pending"
+    );
+    assert!(
+        orch.list_extension_mcp_calls(ALPHA, "alpha-mcp", 8)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        orch.list_extension_audit(ALPHA, 0, 256).unwrap().len(),
+        audit_after_register
+    );
+    assert!(matches!(
+        store.get(&call_pending).unwrap().status,
+        synapbench_security::approvals::ApprovalStatus::Pending
+    ));
 }

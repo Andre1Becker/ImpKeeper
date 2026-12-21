@@ -29,6 +29,7 @@ pub mod delegation;
 pub mod emergency_stop;
 pub mod eta;
 pub mod extensions;
+pub mod extensions_authority;
 pub mod failover;
 pub mod handover;
 pub mod health;
@@ -39,6 +40,7 @@ pub mod route_policy;
 pub mod telemetry;
 pub mod triggers;
 
+pub use extensions_authority::{ExtensionAuthority, extension_approval_scope};
 pub use failover::{
     FailoverHandoverBuildFields, FailoverHandoverFields, FailoverResolution, ProviderFailureDraft,
     ProviderFailureInput, ProviderRequestAdmission, ProviderRequestDraft, QuotaResumeDraft,
@@ -63,6 +65,7 @@ pub use synapbench_core::{
     CONTEXT_ENGINE_CONTRACT_VERSION, ETA_CONTRACT_VERSION, KNOWLEDGE_CONTRACT_VERSION,
     QUOTA_FAILOVER_CONTRACT_VERSION, SESSION_HANDOVER_CONTRACT_VERSION,
 };
+pub use synapbench_extensions::approval;
 pub use synapbench_extensions::{
     ActivationState, Availability, CatalogCandidate, CatalogEntry, CatalogFilter, CatalogMetadata,
     EXTENSION_TYPE_ORDER, ExposureItem, ExposureProjection, ExtensionError,
@@ -70,11 +73,12 @@ pub use synapbench_extensions::{
     FileEntry, FileKind, InstallScope, InstallState, LOCKFILE_SCHEMA_VERSION, LockDependency,
     LockEntry, Lockfile, Manifest, OriginKind, PackageSnapshot, PermissionDiff, PermissionKind,
     PermissionRequest, ScopeContext, ScopeKind, ScopeRef, ScopeRule, SemVer, TOKEN_ESTIMATE_BASIS,
-    ValidatedPackage, check_dependencies, compute_integrity_digest, compute_permission_digest,
-    content_sha256, dependency_diff, is_update_candidate, parse_advisory,
-    parse_compatibility_assessment, parse_lockfile, parse_manifest, parse_package_snapshot,
-    parse_provenance, parse_registry_entry, parse_sdk_descriptor, permission_diff,
-    platform_compatible, validate_package,
+    ValidatedPackage, canonical_json, check_dependencies, compute_integrity_digest,
+    compute_permission_digest, content_sha256, dependency_diff, is_update_candidate,
+    parse_advisory, parse_compatibility_assessment, parse_lockfile, parse_manifest,
+    parse_package_snapshot, parse_provenance, parse_registry_entry, parse_sdk_descriptor,
+    permission_diff, platform_compatible, validate_package, worker_entry_point,
+    worker_input_digest,
 };
 pub use synapbench_knowledge::{
     AggregateCounts, ExportDecision, FixtureSemanticScorer, IndexBuild, IndexEntry, IndexEntryKind,

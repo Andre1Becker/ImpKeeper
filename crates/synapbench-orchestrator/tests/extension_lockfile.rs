@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use std::sync::OnceLock;
 use synapbench_core::clock::FixedClock;
 use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::redaction::{PayloadRedactor, RedactionError, Redactor};
@@ -9,6 +10,14 @@ use synapbench_extensions::{
     LockDependency, LockEntry, Lockfile, PackageSnapshot, ScopeKind, SemVer,
     compute_permission_digest, parse_manifest_value, parse_package_snapshot,
 };
+
+use synapbench_extensions::approval::{
+    ExtensionApprovalBinding, activation_approval_binding, lockfile_rollback_approval_binding,
+    lockfile_write_approval_binding, project_deletion_approval_binding, review_approval_binding,
+};
+use synapbench_orchestrator::{ExtensionAuthority, extension_approval_scope};
+use synapbench_security::approvals::{ApprovalStore, ReauthProof, reject_model_authority};
+
 use synapbench_orchestrator::{
     ActivationState, CatalogFilter, ExtensionActivationRequest, ExtensionBlockRequest,
     ExtensionInstallRequest, ExtensionKey, ExtensionLockfileRequest, ExtensionProjectDeletion,
@@ -50,6 +59,41 @@ fn open_fresh(dir: &Path, name: &str) -> (Orchestrator, FixedClock, PathBuf) {
         Orchestrator::open(&db_path, &clock, &mut DeterministicRandom::new(11)).expect("open");
     orch.database_mut().migrate(&clock).expect("migrate");
     (orch, clock, db_path)
+}
+
+fn extension_approvals() -> &'static ApprovalStore {
+    static STORE: OnceLock<ApprovalStore> = OnceLock::new();
+    STORE.get_or_init(|| ApprovalStore::new(Box::new(FixedClock::new(NOW))))
+}
+
+fn approved_extension_approval(binding: &ExtensionApprovalBinding) -> String {
+    let store = extension_approvals();
+    let scope = extension_approval_scope(binding);
+    let id = store.submit(scope.clone(), None, false).expect("submit");
+    let principal = reject_model_authority("owner").expect("owner");
+    let proof = ReauthProof::from_authenticated_session(&principal, "test-session", NOW);
+    store
+        .approve(&id, &scope, "owner", Some(&proof))
+        .expect("approve");
+    id
+}
+
+fn extension_authority() -> ExtensionAuthority<'static> {
+    ExtensionAuthority::new(extension_approvals())
+}
+
+fn lockfile_write_approval(project_id: &str, text: &str) -> String {
+    match synapbench_extensions::parse_lockfile(text) {
+        Ok(lockfile) => approved_extension_approval(&lockfile_write_approval_binding(
+            project_id,
+            &lockfile.revision_digest(),
+        )),
+        Err(_) => "approval-unparsed".to_string(),
+    }
+}
+
+fn lockfile_rollback_approval(project_id: &str, to_revision: u32) -> String {
+    approved_extension_approval(&lockfile_rollback_approval_binding(project_id, to_revision))
 }
 
 fn label<T>(result: Result<T, OrchestratorError>) -> &'static str {
@@ -161,13 +205,18 @@ fn write_lock(
     lockfile: &Lockfile,
 ) -> Result<synapbench_orchestrator::ExtensionLockWriteOutcome, OrchestratorError> {
     let text = lockfile.canonical_json();
+    let approval_ref = approved_extension_approval(&lockfile_write_approval_binding(
+        project_id,
+        &lockfile.revision_digest(),
+    ));
     orch.write_extension_lockfile(
         &ExtensionLockfileRequest {
             project_id,
             lockfile_json: &text,
-            approval_ref: Some("approval-lock-1"),
+            approval_ref: Some(&approval_ref),
             actor: "owner",
         },
+        &extension_authority(),
         clock,
         &Redactor::empty(),
     )
@@ -208,26 +257,44 @@ fn review_and_activate(
     key: ExtensionKey<'_>,
 ) {
     let install = orch.get_extension_install(project_id, &key).unwrap();
+    let review_approval = approved_extension_approval(&review_approval_binding(
+        project_id,
+        key.extension_id,
+        key.version,
+        key.scope.as_str(),
+        &install.permission_digest,
+    ));
     orch.review_extension_permissions(
         &ExtensionReviewRequest {
             project_id,
             key,
             permission_digest: &install.permission_digest,
-            approval_ref: "approval-review-1",
+            approval_ref: &review_approval,
             actor: "owner",
         },
+        &extension_authority(),
         clock,
         &Redactor::empty(),
     )
     .unwrap();
+    let activate_approval = approved_extension_approval(&activation_approval_binding(
+        project_id,
+        key.extension_id,
+        key.version,
+        key.scope.as_str(),
+        ScopeKind::Project.as_str(),
+        project_id,
+        &install.permission_digest,
+    ));
     orch.activate_extension(
         &ExtensionActivationRequest {
             project_id,
             key,
             scope: ScopeRef::new(ScopeKind::Project, project_id),
-            approval_ref: Some("approval-activate-1"),
+            approval_ref: Some(&activate_approval),
             actor: "owner",
         },
+        &extension_authority(),
         clock,
         &Redactor::empty(),
     )
@@ -376,9 +443,10 @@ fn lockfile_shape_pins_and_offline_reproduction() {
             &ExtensionLockfileRequest {
                 project_id: ALPHA,
                 lockfile_json: &text,
-                approval_ref: Some("approval-lock-1"),
+                approval_ref: Some(&lockfile_write_approval(ALPHA, &text)),
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &redactor,
         );
@@ -392,9 +460,10 @@ fn lockfile_shape_pins_and_offline_reproduction() {
             &ExtensionLockfileRequest {
                 project_id: ALPHA,
                 lockfile_json: LOCKFILE_ALPHA,
-                approval_ref: Some("approval-lock-1"),
+                approval_ref: Some(&lockfile_write_approval(ALPHA, LOCKFILE_ALPHA)),
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &redactor,
         )
@@ -414,9 +483,10 @@ fn lockfile_shape_pins_and_offline_reproduction() {
             &ExtensionLockfileRequest {
                 project_id: ALPHA,
                 lockfile_json: LOCKFILE_ALPHA,
-                approval_ref: Some("approval-lock-1"),
+                approval_ref: Some(&lockfile_write_approval(ALPHA, LOCKFILE_ALPHA)),
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &redactor,
         )
@@ -782,9 +852,16 @@ fn dependencies_blocks_and_coexistence_refusals() {
                 project_id: ALPHA,
                 key: v2,
                 permission_digest: &install_v2.permission_digest,
-                approval_ref: "approval-review-2",
+                approval_ref: &approved_extension_approval(&review_approval_binding(
+                    ALPHA,
+                    v2.extension_id,
+                    v2.version,
+                    v2.scope.as_str(),
+                    &install_v2.permission_digest,
+                )),
                 actor: "owner",
             },
+            &extension_authority(),
             &clock3,
             &redactor,
         )
@@ -795,9 +872,18 @@ fn dependencies_blocks_and_coexistence_refusals() {
                 project_id: ALPHA,
                 key: v2,
                 scope: ScopeRef::new(ScopeKind::Project, ALPHA),
-                approval_ref: Some("approval-activate-2"),
+                approval_ref: Some(&approved_extension_approval(&activation_approval_binding(
+                    ALPHA,
+                    v2.extension_id,
+                    v2.version,
+                    v2.scope.as_str(),
+                    ScopeKind::Project.as_str(),
+                    ALPHA,
+                    &install_v2.permission_digest,
+                ))),
                 actor: "owner",
             },
+            &extension_authority(),
             &clock3,
             &redactor,
         )),
@@ -822,9 +908,18 @@ fn dependencies_blocks_and_coexistence_refusals() {
                 project_id: ALPHA,
                 key: v2,
                 scope: ScopeRef::new(ScopeKind::Project, ALPHA),
-                approval_ref: Some("approval-activate-2"),
+                approval_ref: Some(&approved_extension_approval(&activation_approval_binding(
+                    ALPHA,
+                    v2.extension_id,
+                    v2.version,
+                    v2.scope.as_str(),
+                    ScopeKind::Project.as_str(),
+                    ALPHA,
+                    &install_v2.permission_digest,
+                ))),
                 actor: "owner",
             },
+            &extension_authority(),
             &clock3,
             &redactor,
         )
@@ -856,8 +951,12 @@ fn dependencies_blocks_and_coexistence_refusals() {
             &ExtensionProjectDeletion {
                 project_id: ALPHA,
                 actor: "owner",
-                approval_ref: Some("approval-delete-1"),
+                approval_ref: Some(&approved_extension_approval(
+                    &project_deletion_approval_binding(ALPHA),
+                )),
             },
+            &extension_authority(),
+            &clock3,
             &redactor,
         )
         .unwrap();
@@ -1111,6 +1210,7 @@ fn upgrade_preview_permission_increase_and_notifications() {
                 approval_ref: Some("approval-activate-2"),
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &redactor,
         )),
@@ -1127,6 +1227,7 @@ fn upgrade_preview_permission_increase_and_notifications() {
                 approval_ref: Some("approval-activate-2"),
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &redactor,
         )),
@@ -1139,9 +1240,16 @@ fn upgrade_preview_permission_increase_and_notifications() {
             project_id: ALPHA,
             key: next_key,
             permission_digest: &next_install.permission_digest,
-            approval_ref: "approval-review-2",
+            approval_ref: &approved_extension_approval(&review_approval_binding(
+                ALPHA,
+                next_key.extension_id,
+                next_key.version,
+                next_key.scope.as_str(),
+                &next_install.permission_digest,
+            )),
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &redactor,
     )
@@ -1196,8 +1304,12 @@ fn upgrade_preview_permission_increase_and_notifications() {
             &ExtensionProjectDeletion {
                 project_id: ALPHA,
                 actor: "owner",
-                approval_ref: Some("approval-delete-1"),
+                approval_ref: Some(&approved_extension_approval(
+                    &project_deletion_approval_binding(ALPHA),
+                )),
             },
+            &extension_authority(),
+            &clock,
             &redactor,
         )
         .unwrap();
@@ -1275,6 +1387,7 @@ fn rollback_cannot_restore_revoked_access_and_atomicity() {
                 approval_ref: "approval-rollback-1",
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &redactor,
         )),
@@ -1320,9 +1433,10 @@ fn rollback_cannot_restore_revoked_access_and_atomicity() {
             &ExtensionRollbackRequest {
                 project_id: BETA,
                 to_revision: 1,
-                approval_ref: "approval-rollback-1",
+                approval_ref: &lockfile_rollback_approval(BETA, 1),
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &redactor,
         )
@@ -1358,6 +1472,7 @@ fn rollback_cannot_restore_revoked_access_and_atomicity() {
                 approval_ref: "approval-rollback-1",
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &redactor,
         )),
@@ -1371,6 +1486,7 @@ fn rollback_cannot_restore_revoked_access_and_atomicity() {
                 approval_ref: "bad approval!",
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &redactor,
         )),
@@ -1403,6 +1519,7 @@ fn rollback_cannot_restore_revoked_access_and_atomicity() {
                 approval_ref: "approval-rollback-1",
                 actor: "owner",
             },
+            &extension_authority(),
             &clock_g,
             &redactor,
         )),
@@ -1438,9 +1555,10 @@ fn rollback_cannot_restore_revoked_access_and_atomicity() {
         &ExtensionRollbackRequest {
             project_id: BETA,
             to_revision: 2,
-            approval_ref: "approval-rollback-2",
+            approval_ref: &lockfile_rollback_approval(BETA, 2),
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &redactor,
     );
@@ -1469,9 +1587,10 @@ fn rollback_cannot_restore_revoked_access_and_atomicity() {
             &ExtensionRollbackRequest {
                 project_id: BETA,
                 to_revision: 2,
-                approval_ref: "approval-rollback-2",
+                approval_ref: &lockfile_rollback_approval(BETA, 2),
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &redactor,
         )
@@ -1511,6 +1630,7 @@ fn redaction_identity_and_bounded_listings_fail_closed() {
                     approval_ref: Some("approval-lock-1"),
                     actor: "owner",
                 },
+                &extension_authority(),
                 &clock,
                 bad,
             )),
@@ -1550,6 +1670,7 @@ fn redaction_identity_and_bounded_listings_fail_closed() {
                     approval_ref: "approval-rollback-1",
                     actor: "owner",
                 },
+                &extension_authority(),
                 &clock,
                 bad,
             )),
@@ -1592,6 +1713,7 @@ fn redaction_identity_and_bounded_listings_fail_closed() {
                 approval_ref: None,
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &Redactor::empty(),
         )),
@@ -1605,6 +1727,7 @@ fn redaction_identity_and_bounded_listings_fail_closed() {
                 approval_ref: Some("bad approval!"),
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &Redactor::empty(),
         )),
@@ -2046,8 +2169,12 @@ fn cross_project_lockfile_isolation_and_canary_boundary() {
         &ExtensionProjectDeletion {
             project_id: ALPHA,
             actor: "owner",
-            approval_ref: Some("approval-delete-1"),
+            approval_ref: Some(&approved_extension_approval(
+                &project_deletion_approval_binding(ALPHA),
+            )),
         },
+        &extension_authority(),
+        &clock,
         &redactor,
     )
     .unwrap();
@@ -2154,13 +2281,15 @@ fn write_lock_text(
     text: &str,
     redactor: &dyn PayloadRedactor,
 ) -> Result<synapbench_orchestrator::ExtensionLockWriteOutcome, OrchestratorError> {
+    let approval_ref = lockfile_write_approval(project_id, text);
     orch.write_extension_lockfile(
         &ExtensionLockfileRequest {
             project_id,
             lockfile_json: text,
-            approval_ref: Some("approval-lock-1"),
+            approval_ref: Some(&approval_ref),
             actor: "owner",
         },
+        &extension_authority(),
         clock,
         redactor,
     )
@@ -2335,6 +2464,7 @@ fn lockfile_parser_order_and_field_level_redaction() {
                 approval_ref: "approval-rollback-1",
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &token_redactor("rev-alpha-1"),
         )),
@@ -2853,6 +2983,7 @@ fn preview_guards_global_fallback_and_rollback_refusals() {
                 approval_ref: "approval-rollback-1",
                 actor: "owner",
             },
+            &extension_authority(),
             &clock_b,
             &redactor,
         )),
@@ -2913,6 +3044,7 @@ fn preview_guards_global_fallback_and_rollback_refusals() {
                 approval_ref: "approval-rollback-1",
                 actor: "owner",
             },
+            &extension_authority(),
             &clock_d,
             &redactor,
         )),
@@ -2923,4 +3055,155 @@ fn preview_guards_global_fallback_and_rollback_refusals() {
         1
     );
     let _ = db_path;
+}
+
+#[test]
+fn lockfile_write_and_rollback_approvals_are_bound_and_not_consumed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut orch, clock, db_path) = open_fresh(dir.path(), "lock-approval.sqlite");
+    let (_alpha, next) = cache_alpha_and_next(&mut orch, &clock);
+    let store = extension_approvals();
+    let lock1 = synapbench_extensions::parse_lockfile(LOCKFILE_ALPHA).unwrap();
+    let write_binding = lockfile_write_approval_binding(ALPHA, &lock1.revision_digest());
+    let write_scope = extension_approval_scope(&write_binding);
+    let approve =
+        |scope: &synapbench_security::approvals::ApprovalScope, one_time: bool| -> String {
+            let id = store.submit(scope.clone(), None, one_time).unwrap();
+            let principal = reject_model_authority("owner").unwrap();
+            let proof = ReauthProof::from_authenticated_session(&principal, "test-session", NOW);
+            store.approve(&id, scope, "owner", Some(&proof)).unwrap();
+            id
+        };
+    let revisions = || count_query(&db_path, "SELECT COUNT(*) FROM extension_lock_revisions");
+    let audits = || count_query(&db_path, "SELECT COUNT(*) FROM extension_audit");
+    let write_with = |orch: &mut Orchestrator, text: &str, approval_ref: &str| {
+        label(orch.write_extension_lockfile(
+            &ExtensionLockfileRequest {
+                project_id: ALPHA,
+                lockfile_json: text,
+                approval_ref: Some(approval_ref),
+                actor: "owner",
+            },
+            &extension_authority(),
+            &clock,
+            &Redactor::empty(),
+        ))
+    };
+    let audit_baseline = audits();
+    let pending_id = store.submit(write_scope.clone(), None, false).unwrap();
+    assert_eq!(
+        write_with(&mut orch, LOCKFILE_ALPHA, &pending_id),
+        "extension_approval_pending"
+    );
+    assert_eq!(revisions(), 0);
+    assert_eq!(audits(), audit_baseline);
+    assert_eq!(
+        write_with(
+            &mut orch,
+            LOCKFILE_ALPHA,
+            &approved_extension_approval(&lockfile_write_approval_binding(ALPHA, &"0".repeat(64),))
+        ),
+        "extension_approval_mismatch"
+    );
+    assert_eq!(revisions(), 0);
+    assert_eq!(audits(), audit_baseline);
+    assert!(matches!(
+        store.get(&pending_id).unwrap().status,
+        synapbench_security::approvals::ApprovalStatus::Pending
+    ));
+
+    let first_id = approve(&write_scope, true);
+    let first = orch
+        .write_extension_lockfile(
+            &ExtensionLockfileRequest {
+                project_id: ALPHA,
+                lockfile_json: LOCKFILE_ALPHA,
+                approval_ref: Some(&first_id),
+                actor: "owner",
+            },
+            &extension_authority(),
+            &clock,
+            &Redactor::empty(),
+        )
+        .unwrap();
+    assert_eq!(first.record.revision, 1);
+    assert!(matches!(
+        store.get(&first_id).unwrap().status,
+        synapbench_security::approvals::ApprovalStatus::Approved { .. }
+    ));
+    let lock2 = lock_for(vec![lock_entry(&next, Some("rev-alpha-2"), true)]);
+    let lock2_text = lock2.canonical_json();
+    let second_id = approved_extension_approval(&lockfile_write_approval_binding(
+        ALPHA,
+        &lock2.revision_digest(),
+    ));
+    let second = orch
+        .write_extension_lockfile(
+            &ExtensionLockfileRequest {
+                project_id: ALPHA,
+                lockfile_json: &lock2_text,
+                approval_ref: Some(&second_id),
+                actor: "owner",
+            },
+            &extension_authority(),
+            &clock,
+            &Redactor::empty(),
+        )
+        .unwrap();
+    assert_eq!(second.record.revision, 2);
+    assert_eq!(revisions(), 2);
+    let audit_before = audits();
+
+    let rollback_binding = lockfile_rollback_approval_binding(ALPHA, 1);
+    let rollback_scope = extension_approval_scope(&rollback_binding);
+    let pending_rollback = store.submit(rollback_scope.clone(), None, false).unwrap();
+    let rollback_with = |orch: &mut Orchestrator, approval_ref: &str| {
+        label(orch.rollback_extension_lockfile(
+            &ExtensionRollbackRequest {
+                project_id: ALPHA,
+                to_revision: 1,
+                approval_ref,
+                actor: "owner",
+            },
+            &extension_authority(),
+            &clock,
+            &Redactor::empty(),
+        ))
+    };
+    assert_eq!(
+        rollback_with(&mut orch, &pending_rollback),
+        "extension_approval_pending"
+    );
+    assert_eq!(
+        rollback_with(
+            &mut orch,
+            &approved_extension_approval(&lockfile_rollback_approval_binding(ALPHA, 2))
+        ),
+        "extension_approval_mismatch"
+    );
+    assert_eq!(revisions(), 2);
+    assert_eq!(audits(), audit_before);
+    assert!(matches!(
+        store.get(&pending_rollback).unwrap().status,
+        synapbench_security::approvals::ApprovalStatus::Pending
+    ));
+
+    let rollback_id = approve(&rollback_scope, true);
+    orch.rollback_extension_lockfile(
+        &ExtensionRollbackRequest {
+            project_id: ALPHA,
+            to_revision: 1,
+            approval_ref: &rollback_id,
+            actor: "owner",
+        },
+        &extension_authority(),
+        &clock,
+        &Redactor::empty(),
+    )
+    .unwrap();
+    assert_eq!(revisions(), 3);
+    assert!(matches!(
+        store.get(&rollback_id).unwrap().status,
+        synapbench_security::approvals::ApprovalStatus::Approved { .. }
+    ));
 }

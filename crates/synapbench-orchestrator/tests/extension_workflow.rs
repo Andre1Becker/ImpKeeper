@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use std::sync::OnceLock;
 use synapbench_core::clock::{Clock, FixedClock};
 use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::redaction::{PayloadRedactor, RedactionError, Redactor};
@@ -17,7 +18,14 @@ use synapbench_orchestrator::{
     ExtensionProjectDeletion, ExtensionReviewRequest, InstallScope, InstallTarget, Orchestrator,
     OrchestratorError, RecoveryAuthority, ScopeRef, TaskAuthorityRefs,
 };
-use synapbench_security::approvals::{ApprovalScope, ApprovalStore};
+
+use synapbench_extensions::approval::{
+    ExtensionApprovalBinding, activation_approval_binding, review_approval_binding,
+};
+use synapbench_orchestrator::{ExtensionAuthority, extension_approval_scope};
+use synapbench_security::approvals::{
+    ApprovalScope, ApprovalStore, ReauthProof, reject_model_authority,
+};
 use synapbench_security::audit::AuditLog;
 use synapbench_security::broker::Broker;
 use synapbench_security::policy::RiskTier;
@@ -90,6 +98,27 @@ fn open_fresh(dir: &Path, name: &str) -> (Orchestrator, FixedClock, PathBuf) {
         Orchestrator::open(&db_path, &clock, &mut DeterministicRandom::new(13)).expect("open");
     orch.database_mut().migrate(&clock).expect("migrate");
     (orch, clock, db_path)
+}
+
+fn extension_approvals() -> &'static ApprovalStore {
+    static STORE: OnceLock<ApprovalStore> = OnceLock::new();
+    STORE.get_or_init(|| ApprovalStore::new(Box::new(FixedClock::new(NOW))))
+}
+
+fn approved_extension_approval(binding: &ExtensionApprovalBinding) -> String {
+    let store = extension_approvals();
+    let scope = extension_approval_scope(binding);
+    let id = store.submit(scope.clone(), None, false).expect("submit");
+    let principal = reject_model_authority("owner").expect("owner");
+    let proof = ReauthProof::from_authenticated_session(&principal, "test-session", NOW);
+    store
+        .approve(&id, &scope, "owner", Some(&proof))
+        .expect("approve");
+    id
+}
+
+fn extension_authority() -> ExtensionAuthority<'static> {
+    ExtensionAuthority::new(extension_approvals())
 }
 
 fn label<T>(result: Result<T, OrchestratorError>) -> &'static str {
@@ -175,26 +204,44 @@ fn review_and_activate(
         .get_extension_install(project, &key)
         .expect("install")
         .permission_digest;
+    let review_approval = approved_extension_approval(&review_approval_binding(
+        project,
+        key.extension_id,
+        key.version,
+        key.scope.as_str(),
+        &digest,
+    ));
     orch.review_extension_permissions(
         &ExtensionReviewRequest {
             project_id: project,
             key,
             permission_digest: &digest,
-            approval_ref: "approval-review-1",
+            approval_ref: &review_approval,
             actor: "owner",
         },
+        &extension_authority(),
         clock,
         &Redactor::empty(),
     )
     .expect("review");
+    let activate_approval = approved_extension_approval(&activation_approval_binding(
+        project,
+        key.extension_id,
+        key.version,
+        key.scope.as_str(),
+        "project",
+        project,
+        &digest,
+    ));
     orch.activate_extension(
         &ExtensionActivationRequest {
             project_id: project,
             key,
             scope: ScopeRef::project(project),
-            approval_ref: Some("approval-activate-1"),
+            approval_ref: Some(&activate_approval),
             actor: "owner",
         },
+        &extension_authority(),
         clock,
         &Redactor::empty(),
     )
@@ -2504,13 +2551,18 @@ fn workflow_schema_gate_upgrade_and_project_deletion_boundary() {
         label(orch.get_extension_hook(ALPHA, "beta-tool-guard")),
         "extension_not_found"
     );
+    let delete_approval = approved_extension_approval(
+        &synapbench_extensions::approval::project_deletion_approval_binding(ALPHA),
+    );
     let deletion = orch
         .delete_project_extensions(
             &ExtensionProjectDeletion {
                 project_id: ALPHA,
                 actor: "owner",
-                approval_ref: Some("approval-delete-1"),
+                approval_ref: Some(&delete_approval),
             },
+            &extension_authority(),
+            &clock,
             &empty,
         )
         .unwrap();

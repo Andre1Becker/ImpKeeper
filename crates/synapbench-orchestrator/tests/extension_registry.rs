@@ -2,12 +2,21 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use std::sync::OnceLock;
 use synapbench_core::clock::FixedClock;
 use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::redaction::{PayloadRedactor, RedactionError, Redactor};
 use synapbench_extensions::{
     EXTENSION_TYPE_ORDER, FileKind, PackageSnapshot, parse_manifest_value, parse_package_snapshot,
 };
+
+use synapbench_extensions::approval::{
+    ExtensionApprovalBinding, activation_approval_binding, project_deletion_approval_binding,
+    review_approval_binding,
+};
+use synapbench_orchestrator::{ExtensionAuthority, extension_approval_scope};
+use synapbench_security::approvals::{ApprovalStore, ReauthProof, reject_model_authority};
+
 use synapbench_orchestrator::{
     ActivationState, Availability, CatalogFilter, CheckpointDraft, EXTENSION_SCHEMA_REASON,
     ExtensionActivationRequest, ExtensionBlockRequest, ExtensionInstallRequest, ExtensionKey,
@@ -58,6 +67,27 @@ fn open_fresh(dir: &Path, name: &str) -> (Orchestrator, FixedClock, PathBuf) {
         Orchestrator::open(&db_path, &clock, &mut DeterministicRandom::new(11)).expect("open");
     orch.database_mut().migrate(&clock).expect("migrate");
     (orch, clock, db_path)
+}
+
+fn extension_approvals() -> &'static ApprovalStore {
+    static STORE: OnceLock<ApprovalStore> = OnceLock::new();
+    STORE.get_or_init(|| ApprovalStore::new(Box::new(FixedClock::new(NOW))))
+}
+
+fn approved_extension_approval(binding: &ExtensionApprovalBinding) -> String {
+    let store = extension_approvals();
+    let scope = extension_approval_scope(binding);
+    let id = store.submit(scope.clone(), None, false).expect("submit");
+    let principal = reject_model_authority("owner").expect("owner");
+    let proof = ReauthProof::from_authenticated_session(&principal, "test-session", NOW);
+    store
+        .approve(&id, &scope, "owner", Some(&proof))
+        .expect("approve");
+    id
+}
+
+fn extension_authority() -> ExtensionAuthority<'static> {
+    ExtensionAuthority::new(extension_approvals())
 }
 
 fn label<T>(result: Result<T, OrchestratorError>) -> &'static str {
@@ -198,14 +228,22 @@ fn review(
         .get_extension_install(project, &key)
         .expect("install visible")
         .permission_digest;
+    let approval_ref = approved_extension_approval(&review_approval_binding(
+        project,
+        key.extension_id,
+        key.version,
+        key.scope.as_str(),
+        &digest,
+    ));
     orch.review_extension_permissions(
         &ExtensionReviewRequest {
             project_id: project,
             key,
             permission_digest: &digest,
-            approval_ref: "approval-review-1",
+            approval_ref: &approval_ref,
             actor: "owner",
         },
+        &extension_authority(),
         clock,
         &Redactor::empty(),
     )
@@ -219,14 +257,28 @@ fn activate_at(
     key: ExtensionKey<'_>,
     scope: ScopeRef,
 ) -> Result<synapbench_orchestrator::ExtensionActivationRecord, OrchestratorError> {
+    let digest = orch
+        .get_extension_install(project, &key)
+        .map(|record| record.permission_digest)
+        .unwrap_or_default();
+    let approval_ref = approved_extension_approval(&activation_approval_binding(
+        project,
+        key.extension_id,
+        key.version,
+        key.scope.as_str(),
+        scope.kind.as_str(),
+        &scope.id,
+        &digest,
+    ));
     orch.activate_extension(
         &ExtensionActivationRequest {
             project_id: project,
             key,
             scope,
-            approval_ref: Some("approval-activate-1"),
+            approval_ref: Some(&approval_ref),
             actor: "owner",
         },
+        &extension_authority(),
         clock,
         &Redactor::empty(),
     )
@@ -372,6 +424,7 @@ fn source_gate_new_modules_have_no_process_network_or_file_read_surface() {
     sources.push(root.join("synapbench-storage/src/extensions_workflows.rs"));
     sources.push(root.join("synapbench-storage/src/extensions_provenance.rs"));
     sources.push(root.join("synapbench-orchestrator/src/extensions.rs"));
+    sources.push(root.join("synapbench-orchestrator/src/extensions_authority.rs"));
     assert!(sources.len() >= 8);
     let forbidden = [
         "std::process",
@@ -733,6 +786,7 @@ fn review_mismatch_and_activation_gates_fail_closed_with_fixed_labels() {
             approval_ref: None,
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &Redactor::empty(),
     );
@@ -748,6 +802,7 @@ fn review_mismatch_and_activation_gates_fail_closed_with_fixed_labels() {
             approval_ref: "approval-1",
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &Redactor::empty(),
     );
@@ -760,6 +815,7 @@ fn review_mismatch_and_activation_gates_fail_closed_with_fixed_labels() {
             approval_ref: "bad ref with spaces",
             actor: "owner",
         },
+        &extension_authority(),
         &clock,
         &Redactor::empty(),
     );
@@ -779,15 +835,23 @@ fn review_mismatch_and_activation_gates_fail_closed_with_fixed_labels() {
     assert_eq!(recorded.permission_digest, install.permission_digest);
     // Idempotent review keeps the first record and adds no audit row.
     let audit_before = orch.list_extension_audit(ALPHA, 0, 64).unwrap().len();
+    let second_approval = approved_extension_approval(&review_approval_binding(
+        ALPHA,
+        key.extension_id,
+        key.version,
+        key.scope.as_str(),
+        &install.permission_digest,
+    ));
     let second = orch
         .review_extension_permissions(
             &ExtensionReviewRequest {
                 project_id: ALPHA,
                 key,
                 permission_digest: &install.permission_digest,
-                approval_ref: "approval-other",
+                approval_ref: &second_approval,
                 actor: "someone-else",
             },
+            &extension_authority(),
             &clock,
             &Redactor::empty(),
         )
@@ -812,7 +876,12 @@ fn review_mismatch_and_activation_gates_fail_closed_with_fixed_labels() {
     // Activation works and is idempotent.
     let active = activate_at(&mut orch, &clock, ALPHA, key, ScopeRef::project(ALPHA)).unwrap();
     assert_eq!(active.state, ActivationState::Active);
-    assert_eq!(active.approval_ref.as_deref(), Some("approval-activate-1"));
+    assert!(
+        active
+            .approval_ref
+            .as_deref()
+            .is_some_and(|value| value.starts_with("approval-"))
+    );
     let audit_before = orch.list_extension_audit(ALPHA, 0, 64).unwrap().len();
     let again = activate_at(&mut orch, &clock, ALPHA, key, ScopeRef::project(ALPHA)).unwrap();
     assert_eq!(again, active);
@@ -1423,6 +1492,7 @@ fn project_alpha_skill_is_invisible_to_project_beta_everywhere() {
                 approval_ref: "approval-x",
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &Redactor::empty(),
         )),
@@ -1517,6 +1587,8 @@ fn delete_project_extensions_removes_only_that_projects_rows() {
                 actor: "owner",
                 approval_ref: None
             },
+            &extension_authority(),
+            &clock,
             &Redactor::empty()
         )),
         "extension_delete_authorization_required"
@@ -1526,13 +1598,16 @@ fn delete_project_extensions_removes_only_that_projects_rows() {
         3
     );
 
+    let delete_approval = approved_extension_approval(&project_deletion_approval_binding(ALPHA));
     let outcome = orch
         .delete_project_extensions(
             &ExtensionProjectDeletion {
                 project_id: ALPHA,
                 actor: "owner",
-                approval_ref: Some("approval-delete-1"),
+                approval_ref: Some(&delete_approval),
             },
+            &extension_authority(),
+            &clock,
             &Redactor::empty(),
         )
         .unwrap();
@@ -1738,6 +1813,7 @@ fn redaction_is_fail_closed_on_identity_fields_and_redacts_free_text() {
                 approval_ref: "approval-review-1",
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &approval_secret,
         )),
@@ -1766,6 +1842,7 @@ fn redaction_is_fail_closed_on_identity_fields_and_redacts_free_text() {
                     approval_ref: "approval-1",
                     actor: "owner",
                 },
+                &extension_authority(),
                 &clock,
                 redactor,
             )),
@@ -1780,6 +1857,7 @@ fn redaction_is_fail_closed_on_identity_fields_and_redacts_free_text() {
                     approval_ref: Some("approval-1"),
                     actor: "owner",
                 },
+                &extension_authority(),
                 &clock,
                 redactor,
             )),
@@ -1818,6 +1896,8 @@ fn redaction_is_fail_closed_on_identity_fields_and_redacts_free_text() {
                     actor: "owner",
                     approval_ref: Some("approval-delete-1"),
                 },
+                &extension_authority(),
+                &clock,
                 redactor
             )),
             "extension_redaction"
@@ -1969,6 +2049,13 @@ fn late_failure_rolls_back_every_state_changing_api_without_partial_rows() {
         .permission_digest;
 
     // Review row is rolled back when its audit row fails.
+    let trigger_approval = approved_extension_approval(&review_approval_binding(
+        ALPHA,
+        key.extension_id,
+        key.version,
+        key.scope.as_str(),
+        &digest,
+    ));
     add_trigger("INSERT");
     assert!(
         orch.review_extension_permissions(
@@ -1976,9 +2063,10 @@ fn late_failure_rolls_back_every_state_changing_api_without_partial_rows() {
                 project_id: ALPHA,
                 key,
                 permission_digest: &digest,
-                approval_ref: "approval-1",
+                approval_ref: &trigger_approval,
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &Redactor::empty(),
         )
@@ -2054,13 +2142,17 @@ fn late_failure_rolls_back_every_state_changing_api_without_partial_rows() {
     // Project deletion deletes audit rows last: everything earlier rolls back.
     add_trigger("DELETE");
     let before = extension_row_counts(&db_path);
+    let trigger_delete_approval =
+        approved_extension_approval(&project_deletion_approval_binding(ALPHA));
     assert!(
         orch.delete_project_extensions(
             &ExtensionProjectDeletion {
                 project_id: ALPHA,
                 actor: "owner",
-                approval_ref: Some("approval-delete-1"),
+                approval_ref: Some(&trigger_delete_approval),
             },
+            &extension_authority(),
+            &clock,
             &Redactor::empty(),
         )
         .is_err()
@@ -2073,8 +2165,10 @@ fn late_failure_rolls_back_every_state_changing_api_without_partial_rows() {
             &ExtensionProjectDeletion {
                 project_id: ALPHA,
                 actor: "owner",
-                approval_ref: Some("approval-delete-1"),
+                approval_ref: Some(&trigger_delete_approval),
             },
+            &extension_authority(),
+            &clock,
             &Redactor::empty(),
         )
         .unwrap()
@@ -2173,9 +2267,9 @@ fn bounded_listings_and_identity_validation_use_fixed_labels() {
             "extension_identity"
         );
     }
-    assert_eq!(synapbench_core::EXTENSION_CONTRACT_VERSION, 5);
+    assert_eq!(synapbench_core::EXTENSION_CONTRACT_VERSION, 6);
     assert_eq!(synapbench_core::DB_SCHEMA_VERSION, 31);
-    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 35);
+    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 36);
     assert_eq!(
         synapbench_extensions::SUPPORTED_EXTENSION_CONTRACT_VERSION,
         synapbench_core::EXTENSION_CONTRACT_VERSION
@@ -2308,6 +2402,7 @@ fn schema_calls(orch: &mut Orchestrator, clock: &FixedClock) -> Vec<&'static str
                 approval_ref: "approval-1",
                 actor: "owner",
             },
+            &extension_authority(),
             clock,
             &redactor,
         )),
@@ -2345,6 +2440,7 @@ fn schema_calls(orch: &mut Orchestrator, clock: &FixedClock) -> Vec<&'static str
                 approval_ref: Some("approval-1"),
                 actor: "owner",
             },
+            &extension_authority(),
             clock,
             &redactor,
         )),
@@ -2396,6 +2492,7 @@ fn schema_calls(orch: &mut Orchestrator, clock: &FixedClock) -> Vec<&'static str
                 approval_ref: "approval-1",
                 actor: "owner",
             },
+            &extension_authority(),
             clock,
             &redactor,
         )),
@@ -2405,6 +2502,8 @@ fn schema_calls(orch: &mut Orchestrator, clock: &FixedClock) -> Vec<&'static str
                 actor: "owner",
                 approval_ref: Some("approval-delete-1"),
             },
+            &extension_authority(),
+            clock,
             &redactor,
         )),
         label(orch.get_extension_worker_run(ALPHA, 1)),
@@ -2419,6 +2518,7 @@ fn schema_calls(orch: &mut Orchestrator, clock: &FixedClock) -> Vec<&'static str
                 transport_ref: "fixture-mcp",
                 timeout_seconds: 5,
             },
+            &extension_authority(),
             clock,
             &redactor,
         )),
@@ -3020,6 +3120,7 @@ fn reserved_disabled_state_and_tampered_rows_fail_closed() {
                 approval_ref: "approval-1",
                 actor: "owner",
             },
+            &extension_authority(),
             &clock,
             &Redactor::empty(),
         )),
@@ -3064,4 +3165,285 @@ fn reserved_disabled_state_and_tampered_rows_fail_closed() {
         label(orch.list_extension_installs(ALPHA, 8)),
         "extension_payload"
     );
+}
+
+#[test]
+fn approval_store_refusals_write_nothing_and_never_consume_approvals() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut orch, clock, db_path) = open_fresh(dir.path(), "approval-store.sqlite");
+    install_project(&mut orch, &clock, ALPHA, &snap(SKILL_ALPHA));
+    let key = project_key("alpha-review", "1.0.0");
+    let digest = orch
+        .get_extension_install(ALPHA, &key)
+        .unwrap()
+        .permission_digest;
+    let store = extension_approvals();
+    let binding = review_approval_binding(
+        ALPHA,
+        key.extension_id,
+        key.version,
+        key.scope.as_str(),
+        &digest,
+    );
+    let scope = extension_approval_scope(&binding);
+    let before = extension_row_counts(&db_path);
+    let approve_scope = |scope: &synapbench_security::approvals::ApprovalScope,
+                         expires_at: Option<i64>,
+                         one_time: bool|
+     -> String {
+        let id = store.submit(scope.clone(), expires_at, one_time).unwrap();
+        let principal = reject_model_authority("owner").unwrap();
+        let proof = ReauthProof::from_authenticated_session(&principal, "test-session", NOW);
+        store.approve(&id, scope, "owner", Some(&proof)).unwrap();
+        id
+    };
+    let review_with = |orch: &mut Orchestrator,
+                       clock: &dyn synapbench_core::clock::Clock,
+                       approval_ref: &str|
+     -> &'static str {
+        label(orch.review_extension_permissions(
+            &ExtensionReviewRequest {
+                project_id: ALPHA,
+                key,
+                permission_digest: &digest,
+                approval_ref,
+                actor: "owner",
+            },
+            &extension_authority(),
+            clock,
+            &Redactor::empty(),
+        ))
+    };
+
+    assert_eq!(
+        review_with(&mut orch, &clock, "approval-missing-1"),
+        "extension_approval_missing"
+    );
+    let pending_id = store.submit(scope.clone(), None, false).unwrap();
+    assert_eq!(
+        review_with(&mut orch, &clock, &pending_id),
+        "extension_approval_pending"
+    );
+    let foreign_scope = extension_approval_scope(&review_approval_binding(
+        BETA,
+        key.extension_id,
+        key.version,
+        key.scope.as_str(),
+        &digest,
+    ));
+    let foreign_id = approve_scope(&foreign_scope, None, false);
+    assert_eq!(
+        review_with(&mut orch, &clock, &foreign_id),
+        "extension_approval_denied"
+    );
+    let mismatch_scope = extension_approval_scope(&review_approval_binding(
+        ALPHA,
+        key.extension_id,
+        key.version,
+        "global",
+        &digest,
+    ));
+    let mismatch_id = approve_scope(&mismatch_scope, None, false);
+    assert_eq!(
+        review_with(&mut orch, &clock, &mismatch_id),
+        "extension_approval_mismatch"
+    );
+    let expiring_id = approve_scope(&scope, Some(NOW + 10), false);
+    assert_eq!(
+        review_with(&mut orch, &FixedClock::new(NOW + 10), &expiring_id),
+        "extension_approval_expired"
+    );
+    let withdrawn_id = approve_scope(&scope, None, false);
+    store.withdraw(&withdrawn_id).unwrap();
+    assert_eq!(
+        review_with(&mut orch, &clock, &withdrawn_id),
+        "extension_approval_invalidated"
+    );
+    let consumed_id = approve_scope(&scope, None, true);
+    store.revalidate(&consumed_id, &scope).unwrap();
+    assert_eq!(
+        review_with(&mut orch, &clock, &consumed_id),
+        "extension_approval_consumed"
+    );
+    assert_eq!(extension_row_counts(&db_path), before);
+    assert!(matches!(
+        store.get(&pending_id).unwrap().status,
+        synapbench_security::approvals::ApprovalStatus::Pending
+    ));
+
+    // Success is read-only and leaves a one-time approval approved.
+    let success_id = approve_scope(&scope, None, true);
+    let recorded = orch
+        .review_extension_permissions(
+            &ExtensionReviewRequest {
+                project_id: ALPHA,
+                key,
+                permission_digest: &digest,
+                approval_ref: &success_id,
+                actor: "owner",
+            },
+            &extension_authority(),
+            &clock,
+            &Redactor::empty(),
+        )
+        .unwrap();
+    assert_eq!(recorded.approval_ref, success_id);
+    assert!(matches!(
+        store.get(&success_id).unwrap().status,
+        synapbench_security::approvals::ApprovalStatus::Approved { .. }
+    ));
+}
+
+#[test]
+fn activation_approval_is_bound_to_exact_scope_and_never_consumed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut orch, clock, db_path) = open_fresh(dir.path(), "approval-activation.sqlite");
+    install_project(&mut orch, &clock, ALPHA, &snap(SKILL_ALPHA));
+    let key = project_key("alpha-review", "1.0.0");
+    review(&mut orch, &clock, ALPHA, key);
+    let digest = orch
+        .get_extension_install(ALPHA, &key)
+        .unwrap()
+        .permission_digest;
+    let store = extension_approvals();
+    let project_binding = activation_approval_binding(
+        ALPHA,
+        key.extension_id,
+        key.version,
+        key.scope.as_str(),
+        "project",
+        ALPHA,
+        &digest,
+    );
+    let project_scope = extension_approval_scope(&project_binding);
+    let project_id = store.submit(project_scope.clone(), None, true).unwrap();
+    let principal = reject_model_authority("owner").unwrap();
+    let proof = ReauthProof::from_authenticated_session(&principal, "test-session", NOW);
+    store
+        .approve(&project_id, &project_scope, "owner", Some(&proof))
+        .unwrap();
+    let before = extension_row_counts(&db_path);
+    // The approval was issued for the project scope, not the agent scope.
+    let mismatch = orch.activate_extension(
+        &ExtensionActivationRequest {
+            project_id: ALPHA,
+            key,
+            scope: ScopeRef::new(ScopeKind::Agent, "agent-1"),
+            approval_ref: Some(&project_id),
+            actor: "owner",
+        },
+        &extension_authority(),
+        &clock,
+        &Redactor::empty(),
+    );
+    assert_eq!(label(mismatch), "extension_approval_mismatch");
+    assert_eq!(extension_row_counts(&db_path), before);
+    assert!(matches!(
+        store.get(&project_id).unwrap().status,
+        synapbench_security::approvals::ApprovalStatus::Approved { .. }
+    ));
+    // The matching scope succeeds with the same one-time approval and keeps it unconsumed.
+    let active = orch
+        .activate_extension(
+            &ExtensionActivationRequest {
+                project_id: ALPHA,
+                key,
+                scope: ScopeRef::project(ALPHA),
+                approval_ref: Some(&project_id),
+                actor: "owner",
+            },
+            &extension_authority(),
+            &clock,
+            &Redactor::empty(),
+        )
+        .unwrap();
+    assert_eq!(active.approval_ref.as_deref(), Some(project_id.as_str()));
+    assert!(matches!(
+        store.get(&project_id).unwrap().status,
+        synapbench_security::approvals::ApprovalStatus::Approved { .. }
+    ));
+}
+
+#[test]
+fn project_deletion_approval_is_required_bound_and_not_consumed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut orch, clock, db_path) = open_fresh(dir.path(), "approval-deletion.sqlite");
+    install_project(&mut orch, &clock, ALPHA, &snap(SKILL_ALPHA));
+    let key = project_key("alpha-review", "1.0.0");
+    let store = extension_approvals();
+    let binding = project_deletion_approval_binding(ALPHA);
+    let scope = extension_approval_scope(&binding);
+    let before = extension_row_counts(&db_path);
+    let approve =
+        |scope: &synapbench_security::approvals::ApprovalScope, one_time: bool| -> String {
+            let id = store.submit(scope.clone(), None, one_time).unwrap();
+            let principal = reject_model_authority("owner").unwrap();
+            let proof = ReauthProof::from_authenticated_session(&principal, "test-session", NOW);
+            store.approve(&id, scope, "owner", Some(&proof)).unwrap();
+            id
+        };
+    let delete_with = |orch: &mut Orchestrator, approval_ref: &str| {
+        label(orch.delete_project_extensions(
+            &ExtensionProjectDeletion {
+                project_id: ALPHA,
+                actor: "owner",
+                approval_ref: Some(approval_ref),
+            },
+            &extension_authority(),
+            &clock,
+            &Redactor::empty(),
+        ))
+    };
+
+    let pending_id = store.submit(scope.clone(), None, false).unwrap();
+    assert_eq!(
+        delete_with(&mut orch, &pending_id),
+        "extension_approval_pending"
+    );
+    assert_eq!(extension_row_counts(&db_path), before);
+    let foreign_scope = extension_approval_scope(&project_deletion_approval_binding(BETA));
+    let foreign_id = approve(&foreign_scope, false);
+    assert_eq!(
+        delete_with(&mut orch, &foreign_id),
+        "extension_approval_denied"
+    );
+    let mut tampered_scope = scope.clone();
+    tampered_scope.target = "other-project".to_string();
+    let tampered_id = approve(&tampered_scope, false);
+    assert_eq!(
+        delete_with(&mut orch, &tampered_id),
+        "extension_approval_mismatch"
+    );
+    let withdrawn_id = approve(&scope, false);
+    store.withdraw(&withdrawn_id).unwrap();
+    assert_eq!(
+        delete_with(&mut orch, &withdrawn_id),
+        "extension_approval_invalidated"
+    );
+    assert_eq!(extension_row_counts(&db_path), before);
+    assert!(orch.get_extension_install(ALPHA, &key).is_ok());
+    assert!(matches!(
+        store.get(&pending_id).unwrap().status,
+        synapbench_security::approvals::ApprovalStatus::Pending
+    ));
+
+    let success_id = approve(&scope, true);
+    let deleted = orch
+        .delete_project_extensions(
+            &ExtensionProjectDeletion {
+                project_id: ALPHA,
+                actor: "owner",
+                approval_ref: Some(&success_id),
+            },
+            &extension_authority(),
+            &clock,
+            &Redactor::empty(),
+        )
+        .unwrap();
+    assert!(deleted.removed_installs >= 1);
+    assert!(orch.get_extension_install(ALPHA, &key).is_err());
+    assert!(matches!(
+        store.get(&success_id).unwrap().status,
+        synapbench_security::approvals::ApprovalStatus::Approved { .. }
+    ));
 }

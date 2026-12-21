@@ -12,6 +12,7 @@
 
 use thiserror::Error;
 
+pub mod approval;
 pub mod catalog;
 pub mod frontmatter;
 pub mod hook;
@@ -145,7 +146,7 @@ pub use telemetry::{
 
 /// Highest extension contract version this crate can validate manifests for.
 /// The storage crate asserts it equals `synapbench_core::EXTENSION_CONTRACT_VERSION`.
-pub const SUPPORTED_EXTENSION_CONTRACT_VERSION: u32 = 5;
+pub const SUPPORTED_EXTENSION_CONTRACT_VERSION: u32 = 6;
 
 /// Fixed rule-violation labels exported across the extension boundary.
 #[derive(Debug, Error, PartialEq, Eq)]
