@@ -102,7 +102,35 @@ rustc --edition=2024 scripts/probes/wp09-brand-guidelines.rs -L dependency=targe
 "$probe" "$sample"
 ```
 
-The [probe](../../scripts/probes/wp09-brand-guidelines.rs) checks the source digest before testing the parser. **Next compatibility check:** test the boundary between a published skill directory and a SynapBench installable package; do not infer installability from a frontmatter pass. Real execution, live MCP, registry and SDK evidence and the independent WP15 review remain separate. Hermes migration (Q135) stays with WP15; WP09 and Gate D remain open.
+The [probe](../../scripts/probes/wp09-brand-guidelines.rs) checks the source digest before testing the parser. The follow-up package-boundary check is recorded below.
+
+### Published-directory package check: Anthropic brand-guidelines
+
+Tested the complete pinned upstream directory [`skills/brand-guidelines`](https://github.com/anthropics/skills/tree/c82f95bc9d46711013adb11f692bcd915f559ce0/skills/brand-guidelines) against the production package, install, WP02 review, activation, catalog and load paths from SynapBench `1c102af` (extension contract 6, schema 30). The directory holds exactly two files: `SKILL.md` (2,235 bytes, SHA-256 `1120b3769e2985cefb3d25be981b1f914abeba57ae079b83c20c666c164fa9fe`) and `LICENSE.txt` (Apache License 2.0 text, 11,345 bytes, SHA-256 `bc6b3af2f331cbc7fb0da1344efb2cbe5877a31498b4d70dbc7000f3405a1362`). Only these public files were downloaded to a scratch path; they were neither vendored nor executed. The disposable SQLite database lived in scratch, and a fixed clock and an in-memory WP02 approval store with owner re-authentication were used. Budget: two public files, local offline compilation, no credentials, network calls from SynapBench or provider spend.
+
+| Component | Observed result |
+|---|---|
+| Published directory as a package | Not installable as published: the directory has no SynapBench manifest, and an installable package needs one. A host adapter must author the manifest. |
+| Header to manifest mapping | `name` and `description` map unchanged to manifest `id`/`name`/`description`. Copying the frontmatter `license` sentence (`Complete terms in LICENSE.txt`) into the manifest is refused with `extension_text`; the same manifest with `Apache-2.0` passes, so the license field is the cause. The adapter must also assign a version (upstream declares none; `0.0.0` was used) and a context budget (`max_context_tokens` must be 1–100,000; `2000` was used). The license identifier was read from `LICENSE.txt` by the host, not derived by the parser. |
+| Package snapshot and integrity | The unchanged `SKILL.md` and `LICENSE.txt` (inventoried as `other`, never read for execution) passed `validate_package`; integrity digest `69a3caec26c8176989c9efcbb5dc64b411a79f98fc4f45b2df2c74a5a9f0fe1c` for this adapter manifest. Flipping one byte of a copy of `LICENSE.txt` under the original digest returned `extension_integrity_mismatch`. |
+| Install, review and activation gates | Project install recorded `installed_disabled` with two inventory rows. Before review, loading returned `extension_not_active`, an activation carrying a valid WP02 activation approval returned `extension_permission_unreviewed`, and the active catalog was empty. After a WP02-approved review of the (empty) permission set, the same activation succeeded. |
+| Lazy load | The active catalog listed one entry, and loading returned all 1,915 instruction-body bytes unchanged (479 estimated tokens). The instructions were not followed or run. |
+| Not tested | Package import from Git or an archive, other skills in the upstream repository, visual or brand results, model behaviour with the instructions, scripts or assets (this directory has none), global installs, updates, lockfiles and any live registry, MCP or SDK path. |
+
+Reproduce from the repository root with the two pinned files in a scratch directory (`sample_dir`), a fresh scratch directory for the database (`scratch_db`), `probe` set to a scratch output path, and the default Cargo target directory:
+
+```sh
+cargo build --offline --locked -p synapbench-orchestrator -p synapbench-security
+d=target/debug
+rustc --edition=2024 -D warnings scripts/probes/wp09-brand-guidelines-package.rs -L dependency=$d/deps \
+  --extern synapbench_extensions=$d/libsynapbench_extensions.rlib \
+  --extern synapbench_orchestrator=$d/libsynapbench_orchestrator.rlib \
+  --extern synapbench_security=$d/libsynapbench_security.rlib \
+  --extern synapbench_core=$d/libsynapbench_core.rlib -o "$probe"
+"$probe" "$sample_dir" "$scratch_db"
+```
+
+The [package probe](../../scripts/probes/wp09-brand-guidelines-package.rs) checks both source digests and the exact file list first, and refuses a non-fresh database. This is a manual adapter path for one published declarative skill, not an automated importer and not a general claim of Claude Code or Agent Skills compatibility. **Next compatibility check:** a published skill whose directory carries scripts or reference files, to verify that they are inventoried but never read for execution, plus the manifest-authoring rules as a recorded adapter contract. Real execution, live MCP, registry and SDK evidence and the independent WP15 review remain separate. Hermes migration (Q135) stays with WP15; WP09 and Gate D remain open.
 
 ## Current slice — compatibility adapters, provenance, registry staging and telemetry boundary
 
