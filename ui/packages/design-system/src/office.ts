@@ -308,6 +308,7 @@ const BUBBLE_BY_EVENT: Partial<Record<EventType, string | null>> = {
   route_selection_explained: null,
   cost_evidence_recorded: null,
   task_strategy_changed: null,
+  task_goal_recorded: null,
 };
 
 const APP_SCOPED_EVENT_TYPES: readonly EventType[] = [
