@@ -1,20 +1,25 @@
-//! WP13 product API read model, contract version 1.
+//! WP13 product API read model and write/control boundary, contract versions
+//! 1 and 2.
 //!
 //! Durable task listing/detail and stored-event replay behind the WP02 remote
-//! boundary. The trait keeps the HTTP/auth boundary independent from storage;
-//! `StorageProductData` maps the existing `Database::list_tasks`,
-//! `Database::get_task` and `Database::replay` read paths into fixed product
-//! DTOs and fixed error labels without schema changes.
+//! boundary, plus the contract-version-2 task submission and stop/cancel/resume
+//! control source. The traits keep the HTTP/auth boundary independent from
+//! storage; `StorageProductData` maps the existing `Database::list_tasks`,
+//! `Database::get_task` and `Database::replay` read paths and
+//! `StorageProductControl` maps the existing storage task-control APIs into
+//! fixed product DTOs and fixed error labels without schema changes.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
+use synapbench_core::clock::Clock;
 use synapbench_core::cursor::{CursorError, encode_cursor};
+use synapbench_core::redaction::Redactor;
 use synapbench_storage::Database;
 use synapbench_storage::db::{ReplayOutcome, Task};
 use synapbench_storage::error::StorageError;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 1;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 2;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -26,6 +31,19 @@ pub const PRODUCT_ERROR_RESYNC_REQUIRED: &str = "resync_required";
 pub const PRODUCT_ERROR_NOT_FOUND: &str = "not_found";
 pub const PRODUCT_ERROR_INVALID_QUERY: &str = "invalid_query";
 pub const PRODUCT_ERROR_SOURCE_UNAVAILABLE: &str = "source_unavailable";
+pub const PRODUCT_ERROR_INVALID_BODY: &str = "invalid_body";
+pub const PRODUCT_ERROR_TASK_ALREADY_EXISTS: &str = "task_already_exists";
+pub const PRODUCT_ERROR_VERSION_CONFLICT: &str = "version_conflict";
+pub const PRODUCT_ERROR_INVALID_TRANSITION: &str = "invalid_transition";
+pub const PRODUCT_ERROR_MISSING_CHECKPOINT: &str = "missing_checkpoint";
+pub const PRODUCT_ERROR_CONTROL_BLOCKED: &str = "control_blocked";
+pub const PRODUCT_ERROR_FRESH_REAUTH_REQUIRED: &str = "fresh_reauth_required";
+pub const PRODUCT_ERROR_OWNER_REQUIRED: &str = "owner_required";
+
+/// Exact response body keys for the task submission and control routes.
+pub const PRODUCT_WRITE_RESPONSE_KEYS: [&str; 2] = ["contract_version", "task"];
+pub const PRODUCT_TASK_ID_MAX_BYTES: usize = 64;
+pub const PRODUCT_MAX_EXPECTED_VERSION: u32 = 1_000_000;
 
 /// Task summary keys shared by the list and detail resources. The body
 /// wrapper key (`tasks` vs `task`) is added by the route layer.
@@ -257,6 +275,186 @@ impl ProductDataSource for StorageProductData {
             }
             Err(error) => Err(map_storage_error(error)),
         }
+    }
+}
+
+/// Fixed task-control actions exposed by the product API write route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProductControlAction {
+    Stop,
+    Cancel,
+    Resume,
+}
+
+impl ProductControlAction {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "stop" => Some(Self::Stop),
+            "cancel" => Some(Self::Cancel),
+            "resume" => Some(Self::Resume),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stop => "stop",
+            Self::Cancel => "cancel",
+            Self::Resume => "resume",
+        }
+    }
+}
+
+/// Fixed control refusal labels mapped to HTTP statuses by the route layer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProductControlError {
+    NotFound,
+    AlreadyExists,
+    VersionConflict,
+    InvalidTransition,
+    MissingCheckpoint,
+    Blocked,
+    Unavailable,
+}
+
+impl ProductControlError {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::NotFound => PRODUCT_ERROR_NOT_FOUND,
+            Self::AlreadyExists => PRODUCT_ERROR_TASK_ALREADY_EXISTS,
+            Self::VersionConflict => PRODUCT_ERROR_VERSION_CONFLICT,
+            Self::InvalidTransition => PRODUCT_ERROR_INVALID_TRANSITION,
+            Self::MissingCheckpoint => PRODUCT_ERROR_MISSING_CHECKPOINT,
+            Self::Blocked => PRODUCT_ERROR_CONTROL_BLOCKED,
+            Self::Unavailable => PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        }
+    }
+
+    pub fn status(&self) -> u16 {
+        match self {
+            Self::NotFound => 404,
+            Self::AlreadyExists
+            | Self::VersionConflict
+            | Self::InvalidTransition
+            | Self::MissingCheckpoint
+            | Self::Blocked => 409,
+            Self::Unavailable => 503,
+        }
+    }
+}
+
+/// Trusted-host task submission and control boundary. The HTTP layer never
+/// infers the expected task version and never fabricates a checkpoint.
+pub trait ProductControlSource: Send + Sync {
+    fn submit_task(
+        &self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<ProductTask, ProductControlError>;
+    fn control_task(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        action: ProductControlAction,
+        expected_version: u32,
+    ) -> Result<ProductTask, ProductControlError>;
+}
+
+/// Durable SQLite-backed control source over the existing storage task-control
+/// APIs. It uses a second connection to the same WAL database with the injected
+/// clock and redactor; expected-version checks, guard ordering and atomicity
+/// stay with the storage control methods.
+pub struct StorageProductControl {
+    db: Mutex<Database>,
+    clock: Arc<dyn Clock>,
+    redactor: Redactor,
+}
+
+impl StorageProductControl {
+    pub fn new(db: Database, clock: Arc<dyn Clock>, redactor: Redactor) -> Self {
+        Self {
+            db: Mutex::new(db),
+            clock,
+            redactor,
+        }
+    }
+}
+
+fn map_control_error(error: StorageError) -> ProductControlError {
+    match error {
+        StorageError::TaskNotFound { .. } | StorageError::ProjectMismatch { .. } => {
+            ProductControlError::NotFound
+        }
+        StorageError::TaskAlreadyExists { .. } => ProductControlError::AlreadyExists,
+        StorageError::VersionConflict { .. } => ProductControlError::VersionConflict,
+        StorageError::InvalidTaskTransition { .. } => ProductControlError::InvalidTransition,
+        StorageError::MissingCheckpoint { .. } => ProductControlError::MissingCheckpoint,
+        StorageError::Loop(_)
+        | StorageError::Drift(_)
+        | StorageError::Emergency(_)
+        | StorageError::Quota(_) => ProductControlError::Blocked,
+        _ => ProductControlError::Unavailable,
+    }
+}
+
+impl ProductControlSource for StorageProductControl {
+    fn submit_task(
+        &self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<ProductTask, ProductControlError> {
+        let mut db = self
+            .db
+            .lock()
+            .map_err(|_| ProductControlError::Unavailable)?;
+        db.create_task(project_id, task_id, self.clock.as_ref(), &self.redactor)
+            .map_err(map_control_error)?;
+        db.get_task(project_id, task_id)
+            .map(ProductTask::from_storage)
+            .map_err(map_control_error)
+    }
+
+    fn control_task(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        action: ProductControlAction,
+        expected_version: u32,
+    ) -> Result<ProductTask, ProductControlError> {
+        let mut db = self
+            .db
+            .lock()
+            .map_err(|_| ProductControlError::Unavailable)?;
+        // Resolve the task before any control guard so unknown and
+        // foreign-project tasks always answer `not_found` (no existence
+        // oracle from a different guard precedence).
+        db.get_task(project_id, task_id)
+            .map_err(map_control_error)?;
+        let task = match action {
+            ProductControlAction::Stop => db.stop_task(
+                project_id,
+                task_id,
+                expected_version,
+                self.clock.as_ref(),
+                &self.redactor,
+            ),
+            ProductControlAction::Cancel => db.cancel_task(
+                project_id,
+                task_id,
+                expected_version,
+                self.clock.as_ref(),
+                &self.redactor,
+            ),
+            ProductControlAction::Resume => db.resume_task(
+                project_id,
+                task_id,
+                expected_version,
+                self.clock.as_ref(),
+                &self.redactor,
+            ),
+        }
+        .map_err(map_control_error)?;
+        Ok(ProductTask::from_storage(task))
     }
 }
 

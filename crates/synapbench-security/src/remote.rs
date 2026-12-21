@@ -21,10 +21,12 @@ use thiserror::Error;
 use crate::audit::{AuditAction, AuditInput, AuditLog};
 use crate::product_api::{
     PRODUCT_API_CONTRACT_VERSION, PRODUCT_ERROR_CURSOR_BINDING_MISMATCH,
-    PRODUCT_ERROR_INVALID_CURSOR, PRODUCT_ERROR_INVALID_QUERY, PRODUCT_ERROR_NOT_FOUND,
+    PRODUCT_ERROR_FRESH_REAUTH_REQUIRED, PRODUCT_ERROR_INVALID_BODY, PRODUCT_ERROR_INVALID_CURSOR,
+    PRODUCT_ERROR_INVALID_QUERY, PRODUCT_ERROR_NOT_FOUND, PRODUCT_ERROR_OWNER_REQUIRED,
     PRODUCT_ERROR_RESYNC_REQUIRED, PRODUCT_ERROR_SOURCE_UNAVAILABLE, PRODUCT_EVENT_KEYS,
-    PRODUCT_FRAME_KEYS, PRODUCT_TASK_LIST_LIMIT, ProductDataError, ProductDataSource, ProductEvent,
-    ProductReplay, ProductTask, has_exact_keys,
+    PRODUCT_FRAME_KEYS, PRODUCT_MAX_EXPECTED_VERSION, PRODUCT_TASK_ID_MAX_BYTES,
+    PRODUCT_TASK_LIST_LIMIT, ProductControlAction, ProductControlError, ProductControlSource,
+    ProductDataError, ProductDataSource, ProductEvent, ProductReplay, ProductTask, has_exact_keys,
 };
 
 pub const API_VERSION: &str = "v1";
@@ -279,9 +281,13 @@ struct Shared {
     auth_failures: Mutex<HashMap<String, Vec<i64>>>,
     shutdown: AtomicBool,
     next_id: Mutex<u64>,
-    /// Optional durable product data source (WP13 contract version 1). When
+    /// Optional durable product data source (WP13 contract version 2). When
     /// absent, the original in-memory fixture event source is used unchanged.
     product: Option<Arc<dyn ProductDataSource>>,
+    /// Optional durable product control source (WP13 contract version 2). When
+    /// absent, the write routes are unavailable and the fixture control route
+    /// keeps its unchanged behaviour.
+    product_control: Option<Arc<dyn ProductControlSource>>,
 }
 
 impl Shared {
@@ -378,6 +384,7 @@ pub fn start_server(
         owner_reauth_secret,
         enrollment_token,
         None,
+        None,
     )
 }
 
@@ -400,9 +407,36 @@ pub fn start_server_with_product_data(
         owner_reauth_secret,
         enrollment_token,
         Some(product),
+        None,
     )
 }
 
+/// Start the remote boundary with a durable product data source and the
+/// optional durable product control source (contract version 2 write routes).
+#[allow(clippy::too_many_arguments)]
+pub fn start_server_with_product_api(
+    config: RemoteConfig,
+    clock: Arc<dyn Clock>,
+    audit: Arc<AuditLog>,
+    redactor: Redactor,
+    owner_reauth_secret: String,
+    enrollment_token: String,
+    product: Arc<dyn ProductDataSource>,
+    product_control: Option<Arc<dyn ProductControlSource>>,
+) -> Result<RunningServer, RemoteError> {
+    start_server_with_product(
+        config,
+        clock,
+        audit,
+        redactor,
+        owner_reauth_secret,
+        enrollment_token,
+        Some(product),
+        product_control,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn start_server_with_product(
     config: RemoteConfig,
     clock: Arc<dyn Clock>,
@@ -411,6 +445,7 @@ fn start_server_with_product(
     owner_reauth_secret: String,
     enrollment_token: String,
     product: Option<Arc<dyn ProductDataSource>>,
+    product_control: Option<Arc<dyn ProductControlSource>>,
 ) -> Result<RunningServer, RemoteError> {
     let plan = validate_config(&config, clock.now_unix_seconds())?;
     let shared = Arc::new(Shared {
@@ -431,6 +466,7 @@ fn start_server_with_product(
         shutdown: AtomicBool::new(false),
         next_id: Mutex::new(1),
         product,
+        product_control,
     });
     match &plan {
         StartupPlan::UnixSocket(path) => {
@@ -1318,9 +1354,16 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome, _peer: &str
         }
         return handle_product_get_task(shared, auth, project_id, segments[5], path);
     }
+    if durable_product_mode(shared)
+        && request.method == "POST"
+        && segments.len() == 5
+        && segments[4] == "tasks"
+    {
+        return handle_product_submit(shared, request, auth, project_id, path);
+    }
     if segments[4] == "tasks" && segments.len() >= 6 {
         let task_id = segments[5];
-        if task_id == "task-b" && project_id == "project-a" {
+        if !durable_product_mode(shared) && task_id == "task-b" && project_id == "project-a" {
             shared.audit(
                 Some(project_id),
                 &auth.session.device_id,
@@ -1332,6 +1375,9 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome, _peer: &str
             return HttpResponse::json(403, json!({"error": "task not in project"}));
         }
         if segments.len() == 7 && segments[6] == "control" && request.method == "POST" {
+            if durable_product_mode(shared) {
+                return handle_product_control(shared, request, auth, project_id, task_id, path);
+            }
             return handle_control(shared, request, auth, project_id, task_id, path);
         }
     }
@@ -1853,6 +1899,262 @@ fn handle_control(
         json!({"task_id": task_id, "action": body.action}),
     );
     HttpResponse::json(200, json!({"accepted": true}))
+}
+
+fn valid_product_task_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= PRODUCT_TASK_ID_MAX_BYTES
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// A server carrying a durable product data or control source routes the
+/// product write paths to the product handlers (missing control source fails
+/// closed with `source_unavailable`); the in-memory fixture server keeps its
+/// fixture control route.
+fn durable_product_mode(shared: &Shared) -> bool {
+    shared.product.is_some() || shared.product_control.is_some()
+}
+
+fn product_write_authority(
+    shared: &Shared,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+) -> Option<HttpResponse> {
+    if auth.session.role != Role::Owner {
+        shared.audit(
+            Some(project_id),
+            &auth.session.device_id,
+            AuditAction::BlockedAction,
+            path,
+            "denied",
+            json!({"reason": PRODUCT_ERROR_OWNER_REQUIRED}),
+        );
+        return Some(HttpResponse::json(
+            403,
+            json!({"error": PRODUCT_ERROR_OWNER_REQUIRED}),
+        ));
+    }
+    let now = shared.clock.now_unix_seconds();
+    if !auth.session.fresh_reauth(now) {
+        shared.audit(
+            Some(project_id),
+            &auth.session.device_id,
+            AuditAction::BlockedAction,
+            path,
+            "denied",
+            json!({"reason": PRODUCT_ERROR_FRESH_REAUTH_REQUIRED}),
+        );
+        return Some(HttpResponse::json(
+            403,
+            json!({"error": PRODUCT_ERROR_FRESH_REAUTH_REQUIRED}),
+        ));
+    }
+    None
+}
+
+fn product_write_denial(
+    shared: &Shared,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+    status: u16,
+    label: &str,
+) -> HttpResponse {
+    shared.audit(
+        Some(project_id),
+        &auth.session.device_id,
+        AuditAction::BlockedAction,
+        path,
+        "denied",
+        json!({"reason": label}),
+    );
+    HttpResponse::json(status, json!({"error": label}))
+}
+
+fn product_control_error_response(
+    shared: &Shared,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+    error: &ProductControlError,
+) -> HttpResponse {
+    product_write_denial(
+        shared,
+        auth,
+        project_id,
+        path,
+        error.status(),
+        error.label(),
+    )
+}
+
+fn handle_product_submit(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+) -> HttpResponse {
+    if let Some(response) = product_write_authority(shared, auth, project_id, path) {
+        return response;
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SubmitRequest {
+        task_id: String,
+    }
+    let body = request
+        .query
+        .is_empty()
+        .then(|| serde_json::from_slice::<SubmitRequest>(&request.body).ok())
+        .flatten();
+    let Some(body) = body else {
+        return product_write_denial(
+            shared,
+            auth,
+            project_id,
+            path,
+            400,
+            PRODUCT_ERROR_INVALID_BODY,
+        );
+    };
+    if !valid_product_task_id(&body.task_id) {
+        return product_write_denial(
+            shared,
+            auth,
+            project_id,
+            path,
+            400,
+            PRODUCT_ERROR_INVALID_BODY,
+        );
+    }
+    let Some(control) = &shared.product_control else {
+        return product_write_denial(
+            shared,
+            auth,
+            project_id,
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    };
+    match control.submit_task(project_id, &body.task_id) {
+        Ok(task) => {
+            shared.audit(
+                Some(project_id),
+                &auth.session.device_id,
+                AuditAction::RemoteSession,
+                path,
+                "allowed",
+                json!({"task_id": body.task_id, "action": "submit"}),
+            );
+            HttpResponse::json(
+                201,
+                json!({
+                    "contract_version": PRODUCT_API_CONTRACT_VERSION,
+                    "task": task.to_json()
+                }),
+            )
+        }
+        Err(error) => product_control_error_response(shared, auth, project_id, path, &error),
+    }
+}
+
+fn handle_product_control(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    project_id: &str,
+    task_id: &str,
+    path: &str,
+) -> HttpResponse {
+    if let Some(response) = product_write_authority(shared, auth, project_id, path) {
+        return response;
+    }
+    if !valid_product_task_id(task_id) {
+        return product_write_denial(
+            shared,
+            auth,
+            project_id,
+            path,
+            400,
+            PRODUCT_ERROR_INVALID_BODY,
+        );
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ControlRequest {
+        action: String,
+        expected_version: u32,
+    }
+    let body = request
+        .query
+        .is_empty()
+        .then(|| serde_json::from_slice::<ControlRequest>(&request.body).ok())
+        .flatten();
+    let Some(body) = body else {
+        return product_write_denial(
+            shared,
+            auth,
+            project_id,
+            path,
+            400,
+            PRODUCT_ERROR_INVALID_BODY,
+        );
+    };
+    let Some(action) = ProductControlAction::parse(&body.action) else {
+        return product_write_denial(
+            shared,
+            auth,
+            project_id,
+            path,
+            400,
+            PRODUCT_ERROR_INVALID_BODY,
+        );
+    };
+    if body.expected_version == 0 || body.expected_version > PRODUCT_MAX_EXPECTED_VERSION {
+        return product_write_denial(
+            shared,
+            auth,
+            project_id,
+            path,
+            400,
+            PRODUCT_ERROR_INVALID_BODY,
+        );
+    }
+    let Some(control) = &shared.product_control else {
+        return product_write_denial(
+            shared,
+            auth,
+            project_id,
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    };
+    match control.control_task(project_id, task_id, action, body.expected_version) {
+        Ok(task) => {
+            shared.audit(
+                Some(project_id),
+                &auth.session.device_id,
+                AuditAction::RemoteSession,
+                path,
+                "allowed",
+                json!({"task_id": task_id, "action": action.as_str()}),
+            );
+            HttpResponse::json(
+                200,
+                json!({
+                    "contract_version": PRODUCT_API_CONTRACT_VERSION,
+                    "task": task.to_json()
+                }),
+            )
+        }
+        Err(error) => product_control_error_response(shared, auth, project_id, path, &error),
+    }
 }
 
 fn handle_stream(
@@ -2935,7 +3237,8 @@ mod tests {
         use super::*;
         use crate::product_api::{
             PRODUCT_API_CONTRACT_VERSION, PRODUCT_EVENT_KEYS, PRODUCT_FRAME_KEYS,
-            PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT, ProductTask, StorageProductData,
+            PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT, PRODUCT_WRITE_RESPONSE_KEYS, ProductTask,
+            StorageProductControl, StorageProductData,
         };
         use crate::remote::{product_event_frame, product_resync_frame};
         use std::sync::Mutex;
@@ -3099,11 +3402,16 @@ mod tests {
 
             // Read-only surface: every write, admin, reauth, unknown and
             // non-GET route is refused.
-            let denied_routes: [(&str, &str, &str); 10] = [
+            let denied_routes: [(&str, &str, &str); 11] = [
                 (
                     "POST",
                     "/api/v1/projects/project-x/tasks/task-x/control",
                     r#"{"action":"pause","expected_version":1}"#,
+                ),
+                (
+                    "POST",
+                    "/api/v1/projects/project-x/tasks",
+                    r#"{"task_id":"task-new"}"#,
                 ),
                 ("POST", "/api/v1/auth/reauth", r#"{"password":"owner"}"#),
                 ("POST", "/api/v1/admin/device-enrollments", "{}"),
@@ -4117,6 +4425,594 @@ mod tests {
             let resync_json: Value = serde_json::from_str(resync_data).unwrap();
             assert_keys(&resync_json, &["contract_version", "error", "min_seq"]);
             assert_eq!(resync_json["min_seq"], 4);
+        }
+
+        fn dyn_clock(clock: &Arc<FixedClock>) -> Arc<dyn Clock> {
+            struct SharedClock(Arc<FixedClock>);
+            impl Clock for SharedClock {
+                fn now_unix_seconds(&self) -> i64 {
+                    self.0.now_unix_seconds()
+                }
+            }
+            Arc::new(SharedClock(Arc::clone(clock)))
+        }
+
+        fn start_product_control_server(
+            clock: Arc<FixedClock>,
+            db_path: &Path,
+            redactor_secrets: &[&str],
+        ) -> (RunningServer, TempDir, TempDir) {
+            let product_db = open_writer(&clock, db_path, 41);
+            let control_db = open_writer(&clock, db_path, 43);
+            let cert_dir = tempfile::tempdir().unwrap();
+            let audit_dir = tempfile::tempdir().unwrap();
+            let clock_dyn = dyn_clock(&clock);
+            let clock_control = dyn_clock(&clock);
+            let audit = Arc::new(
+                AuditLog::open(&audit_dir.path().join("audit.db"), clock_dyn.clone()).unwrap(),
+            );
+            let tls = gen_cert(cert_dir.path(), false);
+            let config = RemoteConfig {
+                mode: Some(BindMode::Lan),
+                bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+                tls: Some(tls),
+                trusted_proxies: vec![],
+                allowed_hosts: vec!["localhost".into()],
+                allowed_origins: vec!["https://localhost".into()],
+                allowed_projects: vec!["project-a".into(), "project-b".into()],
+                product_read_only: false,
+                socket_path: None,
+                allow_wildcard_with_tls: false,
+            };
+            let secrets: Vec<String> = redactor_secrets.iter().map(|s| (*s).to_string()).collect();
+            let redactor = Redactor::new(secrets).unwrap();
+            let server = start_server_with_product_api(
+                config,
+                clock_dyn,
+                audit,
+                redactor.clone(),
+                OWNER_REAUTH.into(),
+                ENROLL_TOKEN.into(),
+                Arc::new(StorageProductData::new(product_db)),
+                Some(Arc::new(StorageProductControl::new(
+                    control_db,
+                    clock_control,
+                    redactor,
+                ))),
+            )
+            .unwrap();
+            (server, cert_dir, audit_dir)
+        }
+
+        fn reauth(owner: &mut TlsClient) {
+            let (status, _, body) = owner.send_raw(
+                "POST",
+                "/api/v1/auth/reauth",
+                &[],
+                json!({"password": OWNER_REAUTH}).to_string().as_bytes(),
+            );
+            assert_eq!(status, 200, "reauth: {}", String::from_utf8_lossy(&body));
+        }
+
+        #[test]
+        fn product_api_task_submission_requires_fresh_reauth_and_validates_body() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let writer = open_writer(&clock, &db_path, 47);
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+
+            // No fresh reauthentication: refused before any task is written.
+            let (status, _, body) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/tasks",
+                &[],
+                br#"{"task_id":"task-new"}"#,
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "fresh_reauth_required"})
+            );
+            assert!(matches!(
+                writer.get_task("project-a", "task-new"),
+                Err(synapbench_storage::error::StorageError::TaskNotFound { .. })
+            ));
+
+            reauth(&mut owner);
+            // A non-owner session is refused before body parsing or storage.
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions.get_mut(&owner.session_id).expect("session").role = Role::Member;
+            }
+            let (status, _, response) =
+                owner.send_raw("POST", "/api/v1/projects/project-a/tasks", &[], b"not json");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "owner_required"})
+            );
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions.get_mut(&owner.session_id).expect("session").role = Role::Owner;
+            }
+            let (status, _, body) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/tasks",
+                &[],
+                br#"{"task_id":"task-new"}"#,
+            );
+            assert_eq!(status, 201, "{}", String::from_utf8_lossy(&body));
+            let value: Value = serde_json::from_slice(&body).unwrap();
+            assert_keys(&value, &PRODUCT_WRITE_RESPONSE_KEYS);
+            assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_eq!(value["contract_version"], 2);
+            assert_keys(&value["task"], &PRODUCT_TASK_KEYS);
+            assert_eq!(value["task"]["task_id"], "task-new");
+            assert_eq!(value["task"]["status"], "queued");
+            assert_eq!(value["task"]["version"], 1);
+            assert_eq!(value["task"]["step"], 0);
+            let stored = writer.get_task("project-a", "task-new").unwrap();
+            assert_eq!(stored.status, TaskStatus::Queued);
+            assert_eq!(stored.version, 1);
+            let synapbench_storage::ReplayOutcome::Events(page) =
+                writer.replay("project-a", "task-new", None).unwrap()
+            else {
+                panic!("expected replay events");
+            };
+            assert_eq!(page.events.len(), 1);
+            assert_eq!(page.events[0].event_type, EventType::TaskCreated);
+
+            // Duplicate id, malformed/forged bodies and query parameters are refused.
+            for (body_text, status_expected, error_expected) in [
+                (r#"{"task_id":"task-new"}"#, 409, "task_already_exists"),
+                (r#"{"task_id":"bad id"}"#, 400, "invalid_body"),
+                (r#"{"task_id":""}"#, 400, "invalid_body"),
+                (
+                    r#"{"task_id":"task-x","status":"completed"}"#,
+                    400,
+                    "invalid_body",
+                ),
+                (r#"{"task_id":"task-x","version":4}"#, 400, "invalid_body"),
+                (r#"{}"#, 400, "invalid_body"),
+                (r#"{"task_id":123}"#, 400, "invalid_body"),
+                (r#"not json"#, 400, "invalid_body"),
+            ] {
+                let (status, _, response) = owner.send_raw(
+                    "POST",
+                    "/api/v1/projects/project-a/tasks",
+                    &[],
+                    body_text.as_bytes(),
+                );
+                assert_eq!(status, status_expected, "body {body_text}");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response).unwrap(),
+                    json!({"error": error_expected}),
+                    "body {body_text}"
+                );
+            }
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/tasks?force=1",
+                &[],
+                br#"{"task_id":"task-query"}"#,
+            );
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_body"})
+            );
+            assert!(matches!(
+                writer.get_task("project-a", "task-query"),
+                Err(synapbench_storage::error::StorageError::TaskNotFound { .. })
+            ));
+
+            // Unauthorized project keeps the inherited denial.
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-c/tasks",
+                &[],
+                br#"{"task_id":"task-c"}"#,
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "project not allowed"})
+            );
+
+            // A stale reauthentication (outside the 120 s window) is refused
+            // before body parsing.
+            clock.set(NOW + REAUTH_WINDOW_SECONDS + 1);
+            for body in [
+                br#"{"task_id":"task-stale"}"#.as_slice(),
+                b"not json".as_slice(),
+            ] {
+                let (status, _, response) =
+                    owner.send_raw("POST", "/api/v1/projects/project-a/tasks", &[], body);
+                assert_eq!(status, 403);
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response).unwrap(),
+                    json!({"error": "fresh_reauth_required"})
+                );
+            }
+            assert!(matches!(
+                writer.get_task("project-a", "task-stale"),
+                Err(synapbench_storage::error::StorageError::TaskNotFound { .. })
+            ));
+
+            server.shutdown();
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let allowed: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'remote_session' AND outcome = 'allowed' AND detail_json LIKE '%\"action\":\"submit\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(allowed, 1);
+            for reason in [
+                "fresh_reauth_required",
+                "owner_required",
+                "invalid_body",
+                "task_already_exists",
+                "project_not_allowed",
+            ] {
+                let count: i64 = audit
+                    .query_row(
+                        "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action' AND detail_json LIKE ?1",
+                        [format!("%\"reason\":\"{reason}\"%")],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert!(count >= 1, "missing audit reason {reason}");
+            }
+        }
+
+        #[test]
+        fn product_api_task_controls_match_fixed_labels_and_audit() {
+            const CANARY: &str = "CANARY_PRODUCT_CONTROL_WP13_7F21";
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 53);
+            writer
+                .create_task("project-b", "task-b", clock.as_ref(), &Redactor::empty())
+                .unwrap();
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[CANARY]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            reauth(&mut owner);
+
+            let submit = |owner: &mut TlsClient, task: &str| -> Value {
+                let body_text = json!({"task_id": task}).to_string();
+                let (status, _, body) = owner.send_raw(
+                    "POST",
+                    "/api/v1/projects/project-a/tasks",
+                    &[],
+                    body_text.as_bytes(),
+                );
+                assert_eq!(
+                    status,
+                    201,
+                    "submit {task}: {}",
+                    String::from_utf8_lossy(&body)
+                );
+                let value: Value = serde_json::from_slice(&body).unwrap();
+                assert_keys(&value, &PRODUCT_WRITE_RESPONSE_KEYS);
+                value["task"].clone()
+            };
+            let control = |owner: &mut TlsClient,
+                           task: &str,
+                           action: &str,
+                           expected: u32|
+             -> (u16, Value, Vec<u8>) {
+                let body_text = json!({"action": action, "expected_version": expected}).to_string();
+                let (status, _, body) = owner.send_raw(
+                    "POST",
+                    &format!("/api/v1/projects/project-a/tasks/{task}/control"),
+                    &[],
+                    body_text.as_bytes(),
+                );
+                let value: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                (status, value, body)
+            };
+
+            // stop: queued -> stopped, then the same action is an invalid transition.
+            let submitted = submit(&mut owner, "task-stop");
+            assert_eq!(submitted["version"], 1);
+            let (status, value, body) = control(&mut owner, "task-stop", "stop", 1);
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            assert_keys(&value, &PRODUCT_WRITE_RESPONSE_KEYS);
+            assert_keys(&value["task"], &PRODUCT_TASK_KEYS);
+            assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_eq!(value["task"]["status"], "stopped");
+            assert_eq!(value["task"]["version"], 2);
+            assert!(value["task"]["wait_reason"].is_null());
+            assert!(value["task"]["next_eligible_at"].is_null());
+            let stored = writer.get_task("project-a", "task-stop").unwrap();
+            assert_eq!(stored.status, TaskStatus::Stopped);
+            assert_eq!(stored.version, 2);
+            let synapbench_storage::ReplayOutcome::Events(page) =
+                writer.replay("project-a", "task-stop", None).unwrap()
+            else {
+                panic!("expected replay events");
+            };
+            assert_eq!(
+                page.events
+                    .iter()
+                    .filter(|event| event.event_type == EventType::TaskStatusChanged)
+                    .count(),
+                1
+            );
+            let (status, value, _) = control(&mut owner, "task-stop", "stop", 2);
+            assert_eq!(status, 409);
+            assert_eq!(value, json!({"error": "invalid_transition"}));
+
+            // Resuming a stopped task without a retained checkpoint fails closed.
+            let (status, value, _) = control(&mut owner, "task-stop", "resume", 2);
+            assert_eq!(status, 409);
+            assert_eq!(value, json!({"error": "missing_checkpoint"}));
+
+            // cancel: queued -> cancelled; stale version conflicts, terminal retry is invalid.
+            submit(&mut owner, "task-cancel");
+            let (status, value, _) = control(&mut owner, "task-cancel", "cancel", 1);
+            assert_eq!(status, 200);
+            assert_keys(&value, &PRODUCT_WRITE_RESPONSE_KEYS);
+            assert_keys(&value["task"], &PRODUCT_TASK_KEYS);
+            assert_eq!(value["task"]["status"], "cancelled");
+            assert_eq!(value["task"]["version"], 2);
+            let (status, value, _) = control(&mut owner, "task-cancel", "cancel", 1);
+            assert_eq!(status, 409);
+            assert_eq!(value, json!({"error": "version_conflict"}));
+            let (status, value, _) = control(&mut owner, "task-cancel", "cancel", 2);
+            assert_eq!(status, 409);
+            assert_eq!(value, json!({"error": "invalid_transition"}));
+
+            // Resuming a paused task with a retained checkpoint; the stored
+            // checkpoint carries the canary (positive control) and it never
+            // appears in the response or audit log.
+            writer
+                .create_task(
+                    "project-a",
+                    "task-resume",
+                    clock.as_ref(),
+                    &Redactor::empty(),
+                )
+                .unwrap();
+            let (_, paused) = writer
+                .pause_task_with_checkpoint(
+                    "project-a",
+                    "task-resume",
+                    1,
+                    1,
+                    &json!({"goal": "resume fixture", "note": CANARY}),
+                    clock.as_ref(),
+                    &Redactor::empty(),
+                )
+                .unwrap();
+            let (status, value, body) =
+                control(&mut owner, "task-resume", "resume", paused.version);
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            assert_keys(&value, &PRODUCT_WRITE_RESPONSE_KEYS);
+            assert_keys(&value["task"], &PRODUCT_TASK_KEYS);
+            assert_eq!(value["task"]["status"], "queued");
+            assert_eq!(value["task"]["version"], paused.version + 1);
+            assert!(!String::from_utf8_lossy(&body).contains(CANARY));
+            let stored = writer.get_task("project-a", "task-resume").unwrap();
+            assert_eq!(stored.status, TaskStatus::Queued);
+            assert_eq!(stored.version, paused.version + 1);
+
+            // An active emergency stop blocks resume through the fixed label.
+            writer
+                .create_task(
+                    "project-a",
+                    "task-emergency",
+                    clock.as_ref(),
+                    &Redactor::empty(),
+                )
+                .unwrap();
+            let (_, paused_stop) = writer
+                .pause_task_with_checkpoint(
+                    "project-a",
+                    "task-emergency",
+                    1,
+                    1,
+                    &json!({"goal": "emergency fixture"}),
+                    clock.as_ref(),
+                    &Redactor::empty(),
+                )
+                .unwrap();
+            writer
+                .activate_emergency_stop("owner-cli", clock.as_ref())
+                .unwrap();
+            let (status, value, _) =
+                control(&mut owner, "task-emergency", "resume", paused_stop.version);
+            assert_eq!(status, 409);
+            assert_eq!(value, json!({"error": "control_blocked"}));
+            let stored = writer.get_task("project-a", "task-emergency").unwrap();
+            assert_eq!(stored.status, TaskStatus::Paused);
+            assert_eq!(stored.version, paused_stop.version);
+
+            // Unknown and foreign-project tasks are indistinguishable; malformed
+            // bodies and unsupported actions keep the fixed invalid_body label.
+            for target in ["task-missing", "task-b"] {
+                let (status, value, _) = control(&mut owner, target, "stop", 1);
+                assert_eq!(status, 404, "target {target}");
+                assert_eq!(value, json!({"error": "not_found"}));
+            }
+            for (action, expected) in [
+                ("pause", 1u32),
+                ("steer", 1),
+                ("stop", 0),
+                ("stop", 1_000_001),
+            ] {
+                let (status, value, _) = control(&mut owner, "task-cancel", action, expected);
+                assert_eq!(status, 400, "action {action} expected {expected}");
+                assert_eq!(value, json!({"error": "invalid_body"}));
+            }
+            let (status, _, body) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/tasks/task-cancel/control",
+                &[],
+                br#"{"action":"cancel","expected_version":2,"step":9}"#,
+            );
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "invalid_body"})
+            );
+            let (status, _, body) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/tasks/task-cancel/control?x=1",
+                &[],
+                br#"{"action":"cancel","expected_version":2}"#,
+            );
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "invalid_body"})
+            );
+            let oversized = "a".repeat(65);
+            for target in ["bad!id", oversized.as_str()] {
+                let (status, value, _) = control(&mut owner, target, "stop", 1);
+                assert_eq!(status, 400, "path target {target}");
+                assert_eq!(value, json!({"error": "invalid_body"}));
+            }
+
+            // The audit trail records allowed actions and fixed denial reasons
+            // without ever storing the canary value.
+            server.shutdown();
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            for action in ["submit", "stop", "cancel", "resume"] {
+                let count: i64 = audit
+                    .query_row(
+                        "SELECT COUNT(*) FROM audit_log WHERE action = 'remote_session' AND outcome = 'allowed' AND detail_json LIKE ?1",
+                        [format!("%\"action\":\"{action}\"%")],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert!(count >= 1, "missing allowed audit action {action}");
+            }
+            for reason in [
+                "invalid_transition",
+                "missing_checkpoint",
+                "version_conflict",
+                "control_blocked",
+                "not_found",
+                "invalid_body",
+            ] {
+                let count: i64 = audit
+                    .query_row(
+                        "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action' AND detail_json LIKE ?1",
+                        [format!("%\"reason\":\"{reason}\"%")],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert!(count >= 1, "missing denial audit reason {reason}");
+            }
+            let mut stmt = audit.prepare("SELECT detail_json FROM audit_log").unwrap();
+            let details: Vec<String> = stmt
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert!(details.iter().all(|detail| !detail.contains(CANARY)));
+            let submit_detail: String = audit
+                .query_row(
+                    "SELECT detail_json FROM audit_log WHERE action = 'remote_session' AND outcome = 'allowed' AND detail_json LIKE '%\"action\":\"submit\"%' ORDER BY seq ASC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let submit_detail: Value = serde_json::from_str(&submit_detail).unwrap();
+            assert!(
+                submit_detail
+                    .as_object()
+                    .is_some_and(|object| object.len() == 2
+                        && object.contains_key("task_id")
+                        && object.contains_key("action"))
+            );
+            let mut stored_canary = false;
+            for entry in std::fs::read_dir(dir.path()).unwrap() {
+                let path = entry.unwrap().path();
+                if path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("product.sqlite"))
+                {
+                    let bytes = std::fs::read(&path).unwrap_or_default();
+                    if String::from_utf8_lossy(&bytes).contains(CANARY) {
+                        stored_canary = true;
+                    }
+                }
+            }
+            assert!(
+                stored_canary,
+                "positive control: the stored checkpoint carries the canary"
+            );
+            for entry in std::fs::read_dir(audit_dir.path()).unwrap() {
+                let path = entry.unwrap().path();
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                assert!(
+                    !String::from_utf8_lossy(&bytes).contains(CANARY),
+                    "canary found in audit storage {path:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn product_api_write_routes_fail_closed_without_control_source() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let db = open_writer(&clock, &db_path, 59);
+            let (server, cert_dir, audit_dir) = start_product_server_with_scope(
+                Arc::clone(&clock),
+                Arc::new(StorageProductData::new(db)),
+                &[],
+                vec!["project-a".into()],
+                false,
+            );
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            reauth(&mut owner);
+            let (status, _, body) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/tasks",
+                &[],
+                br#"{"task_id":"task-no-source"}"#,
+            );
+            assert_eq!(status, 503, "{}", String::from_utf8_lossy(&body));
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            // The product-data server never falls back to the fixture control.
+            let (status, _, body) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/tasks/task-1/control",
+                &[],
+                br#"{"action":"stop","expected_version":1}"#,
+            );
+            assert_eq!(status, 503, "{}", String::from_utf8_lossy(&body));
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            server.shutdown();
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let count: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action' AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 2);
         }
     }
 }
