@@ -1,6 +1,6 @@
 # ADR 0088 — Verify extension approvals against the WP02 approval store
 
-**Status:** recorded 2026-12-21 under standing owner approval for the WP09 slice "Verify extension approvals against the WP02 approval store"; local fixture and gate evidence are recorded in the [WP09 brief](../packages/WP09-extension-manager.md) and [extension contracts](../contracts/extension-contracts.md), and remote CI is pending. Live evidence remains a separate gate.
+**Status:** accepted 2026-12-21 under standing owner approval for the WP09 slice "Verify extension approvals against the WP02 approval store"; local fixture and gate evidence are recorded in the [WP09 brief](../packages/WP09-extension-manager.md) and [extension contracts](../contracts/extension-contracts.md), with passing remote CI run [50785754040](https://github.com/Andre1Becker/SynapBench/actions/runs/50785754040) on `f4665da`. Live evidence remains a separate gate.
 
 ## Context
 
