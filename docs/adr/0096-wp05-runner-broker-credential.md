@@ -1,6 +1,6 @@
 # ADR 0096 — WP02 broker provider credential and WP03 consent gate for the runner route
 
-- Status: implemented and locally verified under the standing owner approval; independent review and implementation CI pending
+- Status: accepted under the standing owner approval; independently reviewed, locally verified and CI [50913513939](https://github.com/Andre1Becker/SynapBench/actions/runs/50913513939) passed on `212b415`
 - Decision scope: the WP05 headless runner provider boundary (`RunnerProviderAuth` in `crates/synapbench-orchestrator/src/runner.rs`), `provider_auth` forwarding in `synapbench_orchestrator::service`, the loopback defaults in `synapbench-cli` `run`/`serve` and the broker-mode fixture tests; [runner contract](../contracts/runner-contracts.md) version 7 (`RUNNER_CONTRACT_VERSION = 7`); orchestrator contract 37, product API wire version 1, provider contract 3 and schema 32 unchanged
 
 ## Context
