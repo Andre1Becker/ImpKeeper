@@ -12,7 +12,6 @@ const GOAL: &str =
     "Read the current project's report and return a JSON citation (test, file, line).";
 const ANSWER: &str = "`rejects_empty_name` failed at `src/validation.rs:27`.";
 const CANARY: &str = "WP04_PROJECT_B_REPORT_CANARY_671";
-const REPORT: &[u8] = include_bytes!("../../../fixtures/wp04/test-report.json");
 const TOOL_TURN: &[u8] = include_bytes!("../../../fixtures/wp04/tool-turn.sse");
 const CITATION_TURN: &[u8] = include_bytes!("../../../fixtures/wp04/citation-turn.sse");
 
@@ -86,7 +85,7 @@ fn serve_args(db: &Path, root: &Path, base_url: &str, approve_read: bool) -> Vec
         "--project-root".into(),
         root.display().to_string(),
         "--report".into(),
-        "report.json".into(),
+        "reports/test-report.json".into(),
         "--base-url".into(),
         base_url.into(),
         "--model".into(),
@@ -160,8 +159,32 @@ fn prepare_project(dir: &tempfile::TempDir) -> (std::path::PathBuf, std::path::P
     let db = dir.path().join("service.sqlite");
     let root = dir.path().join(PROJECT);
     fs::create_dir_all(&root).expect("project root");
-    fs::write(root.join("report.json"), REPORT).expect("report");
+    copy_fixture_project("project-a", &root);
     (db, root)
+}
+
+/// Copies an in-repository MVP fixture project (`fixtures/mvp/<name>`) into
+/// `dest` so the real report worker reads a real source tree.
+fn copy_fixture_project(name: &str, dest: &std::path::Path) {
+    fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+        fs::create_dir_all(to).expect("fixture dir");
+        for entry in fs::read_dir(from).expect("read fixture dir") {
+            let entry = entry.expect("fixture entry");
+            if entry.file_name() == "target" || entry.file_name() == "Cargo.lock" {
+                continue;
+            }
+            let target = to.join(entry.file_name());
+            if entry.file_type().expect("fixture type").is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), &target).expect("copy fixture file");
+            }
+        }
+    }
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/mvp")
+        .join(name);
+    copy_dir(&source, dest);
 }
 
 #[test]
@@ -192,7 +215,7 @@ fn cli_serve_seed_completes_prints_ticks_and_summary() {
     let summary = &lines[3];
     for (index, tick) in ticks.iter().enumerate() {
         assert_exact_keys(tick, &TICK_KEYS, "tick");
-        assert_eq!(tick["contract_version"], 5);
+        assert_eq!(tick["contract_version"], 6);
         assert_eq!(tick["tick"], index as i64 + 1);
     }
     let first = &ticks[0];
@@ -201,7 +224,7 @@ fn cli_serve_seed_completes_prints_ticks_and_summary() {
     assert_eq!(first["reason"], Value::Null);
     let runner = &first["runner"];
     assert_exact_keys(runner, &OUTCOME_KEYS, "runner outcome");
-    assert_eq!(runner["contract_version"], 5);
+    assert_eq!(runner["contract_version"], 6);
     assert_eq!(runner["outcome"], "completed");
     assert_eq!(runner["status"], "completed");
     assert_eq!(runner["answer"], ANSWER);
@@ -219,7 +242,7 @@ fn cli_serve_seed_completes_prints_ticks_and_summary() {
         assert_eq!(tick["runner"], Value::Null);
     }
     assert_exact_keys(summary, &SUMMARY_KEYS, "summary");
-    assert_eq!(summary["contract_version"], 5);
+    assert_eq!(summary["contract_version"], 6);
     assert_eq!(summary["stop_reason"], "tick_limit");
     assert_eq!(summary["ticks"], 3);
     assert_eq!(summary["completed"], 1);
@@ -354,7 +377,7 @@ fn cli_serve_restart_after_kill_resumes_without_task_arguments() {
     assert_eq!(checkpoint_steps(&db), vec![1, 2]);
 
     // Any repeated read would fail now: the report file is gone.
-    fs::remove_file(root.join("report.json")).expect("remove report");
+    fs::remove_file(root.join("reports/test-report.json")).expect("remove report");
     std::thread::sleep(std::time::Duration::from_millis(3_300));
 
     // The restarted service is started without --task/--goal and discovers
@@ -380,7 +403,7 @@ fn cli_serve_restart_after_kill_resumes_without_task_arguments() {
     assert_eq!(first["kind"], "ran");
     assert_eq!(first["task_id"], TASK);
     let runner = &first["runner"];
-    assert_eq!(runner["contract_version"], 5);
+    assert_eq!(runner["contract_version"], 6);
     assert_eq!(runner["outcome"], "completed");
     assert_eq!(runner["answer"], ANSWER);
     assert_eq!(runner["provider_turns"], 1);

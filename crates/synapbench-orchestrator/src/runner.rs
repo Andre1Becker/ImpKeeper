@@ -45,7 +45,7 @@ use thiserror::Error;
 use crate::{CheckpointDraft, FinishRequest, Orchestrator, OrchestratorError, WaitRequest};
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 5;
+pub const RUNNER_CONTRACT_VERSION: u32 = 6;
 /// Synthetic account id used by the loopback fixture route.
 pub const RUNNER_LOOPBACK_ACCOUNT: &str = "loopback-fixture";
 /// Maximum goal length accepted by the runner and stored in a checkpoint.

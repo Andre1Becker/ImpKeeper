@@ -22,7 +22,9 @@ const ORIGINAL_SOURCE: &str = "pub fn answer() -> u32 {\n    return 0;\n}\n";
 const ORIGINAL_LINE: &str = "    return 0;";
 const FIXED_LINE: &str = "    return 42;";
 const PAGE_HOST: &str = "fixture.example";
-const REPORT: &[u8] = include_bytes!("../../../fixtures/wp04/test-report.json");
+const REPORT: &[u8] = include_bytes!("../../../fixtures/mvp/project-a/reports/test-report.json");
+/// Real cited source of the MVP fixture project A (runner contract 6).
+const SOURCE_A: &[u8] = include_bytes!("../../../fixtures/mvp/project-a/src/validation.rs");
 const SIGNAL_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -1223,6 +1225,7 @@ fn run_multi_tool() -> Result<Value, Box<dyn std::error::Error>> {
     }
     fs::create_dir_all(root_a.join("reports"))?;
     fs::write(root_a.join("reports/test-report.json"), REPORT)?;
+    fs::write(root_a.join("src/validation.rs"), SOURCE_A)?;
     fs::create_dir_all(&root_c)?;
     let page = json!({
         "host": PAGE_HOST,

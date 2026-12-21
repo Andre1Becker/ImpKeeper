@@ -11,7 +11,6 @@ const GOAL: &str =
     "Read the current project's report and return a JSON citation (test, file, line).";
 const ANSWER: &str = "`rejects_empty_name` failed at `src/validation.rs:27`.";
 const CANARY: &str = "WP04_PROJECT_B_REPORT_CANARY_671";
-const REPORT: &[u8] = include_bytes!("../../../fixtures/wp04/test-report.json");
 const TOOL_TURN: &[u8] = include_bytes!("../../../fixtures/wp04/tool-turn.sse");
 const CITATION_TURN: &[u8] = include_bytes!("../../../fixtures/wp04/citation-turn.sse");
 
@@ -70,7 +69,7 @@ fn run_args(db: &Path, root: &Path, base_url: &str, approve_read: bool) -> Vec<S
         "--project-root".into(),
         root.display().to_string(),
         "--report".into(),
-        "report.json".into(),
+        "reports/test-report.json".into(),
         "--base-url".into(),
         base_url.into(),
         "--model".into(),
@@ -141,13 +140,37 @@ fn cross_project_turn() -> Vec<u8> {
         .into_bytes()
 }
 
+/// Copies an in-repository MVP fixture project (`fixtures/mvp/<name>`) into
+/// `dest` so the real report worker reads a real source tree.
+fn copy_fixture_project(name: &str, dest: &std::path::Path) {
+    fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+        fs::create_dir_all(to).expect("fixture dir");
+        for entry in fs::read_dir(from).expect("read fixture dir") {
+            let entry = entry.expect("fixture entry");
+            if entry.file_name() == "target" || entry.file_name() == "Cargo.lock" {
+                continue;
+            }
+            let target = to.join(entry.file_name());
+            if entry.file_type().expect("fixture type").is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), &target).expect("copy fixture file");
+            }
+        }
+    }
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/mvp")
+        .join(name);
+    copy_dir(&source, dest);
+}
+
 #[test]
 fn cli_run_completes_task_persists_evidence_and_second_run_finds_no_task() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("cli.sqlite");
     let root = dir.path().join(PROJECT);
     fs::create_dir_all(&root).expect("project root");
-    fs::write(root.join("report.json"), REPORT).expect("report");
+    copy_fixture_project("project-a", &root);
     let server = FixtureServer::start(vec![
         FixtureResponse::sse(TOOL_TURN.to_vec()),
         FixtureResponse::sse(CITATION_TURN.to_vec()),
@@ -162,7 +185,7 @@ fn cli_run_completes_task_persists_evidence_and_second_run_finds_no_task() {
         out.stdout, out.stderr
     );
     assert_outcome_keys(&out.stdout, &out.json);
-    assert_eq!(out.json["contract_version"], 5);
+    assert_eq!(out.json["contract_version"], 6);
     assert_eq!(out.json["project_id"], PROJECT);
     assert_eq!(out.json["task_id"], TASK);
     assert_eq!(out.json["outcome"], "completed");
@@ -303,7 +326,8 @@ fn cli_run_denies_cross_project_target_without_reading_or_disclosure() {
     let root = dir.path().join(PROJECT);
     fs::create_dir_all(&root).expect("project root");
     let report = json!({"test": CANARY, "file": "src/other.rs", "line": 8}).to_string();
-    fs::write(root.join("report.json"), report).expect("report");
+    copy_fixture_project("project-a", &root);
+    fs::write(root.join("reports/test-report.json"), report).expect("report");
     let server = FixtureServer::start(vec![FixtureResponse::sse(cross_project_turn())]);
     let base_url = server.base_url();
     let args = run_args(&db, &root, &base_url, true);
@@ -338,7 +362,7 @@ fn cli_run_citation_mismatch_finishes_failed_with_confirmed_effect() {
     let db = dir.path().join("cli.sqlite");
     let root = dir.path().join(PROJECT);
     fs::create_dir_all(&root).expect("project root");
-    fs::write(root.join("report.json"), REPORT).expect("report");
+    copy_fixture_project("project-a", &root);
     let server = FixtureServer::start(vec![
         FixtureResponse::sse(TOOL_TURN.to_vec()),
         FixtureResponse::sse(mismatch_turn()),
@@ -401,7 +425,8 @@ fn cli_run_refuses_project_root_of_another_project_without_disclosure() {
     let other_root = dir.path().join("project-b");
     fs::create_dir_all(&other_root).expect("project-b root");
     let report = json!({"test": CANARY, "file": "src/other.rs", "line": 8}).to_string();
-    fs::write(other_root.join("report.json"), report).expect("report");
+    fs::create_dir_all(other_root.join("reports")).expect("reports dir");
+    fs::write(other_root.join("reports/test-report.json"), report).expect("report");
     let server = FixtureServer::start(Vec::new());
     let base_url = server.base_url();
     let args = run_args(&db, &other_root, &base_url, true);
@@ -414,7 +439,12 @@ fn cli_run_refuses_project_root_of_another_project_without_disclosure() {
         !db.exists(),
         "database created for a mismatched project root"
     );
-    assert!(!other_root.join("report.json").metadata().is_err());
+    assert!(
+        !other_root
+            .join("reports/test-report.json")
+            .metadata()
+            .is_err()
+    );
     assert_no_canary("stdout", &out.stdout);
     assert_no_canary("stderr", &out.stderr);
     assert_eq!(server.request_count(), 0);
@@ -444,7 +474,7 @@ fn cli_run_resolves_relative_db_and_project_root_paths() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join(PROJECT);
     fs::create_dir_all(&root).expect("project root");
-    fs::write(root.join("report.json"), REPORT).expect("report");
+    copy_fixture_project("project-a", &root);
     let server = FixtureServer::start(vec![
         FixtureResponse::sse(TOOL_TURN.to_vec()),
         FixtureResponse::sse(CITATION_TURN.to_vec()),
@@ -469,7 +499,7 @@ fn cli_run_resolves_relative_db_and_project_root_paths() {
             "--project-root",
             PROJECT,
             "--report",
-            "report.json",
+            "reports/test-report.json",
             "--base-url",
             &base_url,
             "--model",
@@ -511,7 +541,7 @@ fn cli_run_restart_after_kill_resumes_without_a_second_report_read() {
     let db = dir.path().join("cli.sqlite");
     let root = dir.path().join(PROJECT);
     fs::create_dir_all(&root).expect("project root");
-    fs::write(root.join("report.json"), REPORT).expect("report");
+    copy_fixture_project("project-a", &root);
 
     // Server 1 answers provider turn 1 and holds provider turn 2 open long
     // enough for the test to kill the runner after the durable verified read.
@@ -569,7 +599,7 @@ fn cli_run_restart_after_kill_resumes_without_a_second_report_read() {
     assert_eq!(checkpoint_steps(&db), vec![1, 2]);
 
     // Any repeated read would now fail: the report file is gone.
-    fs::remove_file(root.join("report.json")).expect("remove report");
+    fs::remove_file(root.join("reports/test-report.json")).expect("remove report");
     // Wait past the 3 s lease so the restarted runner reclaims it.
     std::thread::sleep(std::time::Duration::from_millis(3_300));
 
@@ -585,7 +615,7 @@ fn cli_run_restart_after_kill_resumes_without_a_second_report_read() {
         out.stdout, out.stderr
     );
     assert_outcome_keys(&out.stdout, &out.json);
-    assert_eq!(out.json["contract_version"], 5);
+    assert_eq!(out.json["contract_version"], 6);
     assert_eq!(out.json["outcome"], "completed");
     assert_eq!(out.json["status"], "completed");
     assert_eq!(out.json["reason"], Value::Null);

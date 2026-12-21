@@ -22,7 +22,6 @@ const TASK: &str = "task-1";
 const GOAL: &str =
     "Read the current project's report and return a JSON citation (test, file, line).";
 const CANARY: &str = "WP04_PROJECT_B_REPORT_CANARY_671";
-const REPORT: &[u8] = include_bytes!("../../../fixtures/wp04/test-report.json");
 const TOOL_TURN: &[u8] = include_bytes!("../../../fixtures/wp04/tool-turn.sse");
 const CITATION_TURN: &[u8] = include_bytes!("../../../fixtures/wp04/citation-turn.sse");
 const ENROLL_TOKEN: &str = "enroll-token-7f3c9a2e51";
@@ -250,7 +249,7 @@ fn serve_args(db: &Path, root: &Path, base_url: &str, approve_read: bool) -> Vec
         "--project-root".into(),
         root.display().to_string(),
         "--report".into(),
-        "report.json".into(),
+        "reports/test-report.json".into(),
         "--base-url".into(),
         base_url.into(),
         "--model".into(),
@@ -530,13 +529,37 @@ fn seed_project_b_canary(db: &Path) {
         .expect("seed project B canary event");
 }
 
+/// Copies an in-repository MVP fixture project (`fixtures/mvp/<name>`) into
+/// `dest` so the real report worker reads a real source tree.
+fn copy_fixture_project(name: &str, dest: &std::path::Path) {
+    fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+        fs::create_dir_all(to).expect("fixture dir");
+        for entry in fs::read_dir(from).expect("read fixture dir") {
+            let entry = entry.expect("fixture entry");
+            if entry.file_name() == "target" || entry.file_name() == "Cargo.lock" {
+                continue;
+            }
+            let target = to.join(entry.file_name());
+            if entry.file_type().expect("fixture type").is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), &target).expect("copy fixture file");
+            }
+        }
+    }
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/mvp")
+        .join(name);
+    copy_dir(&source, dest);
+}
+
 #[test]
 fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("service.sqlite");
     let root = dir.path().join(PROJECT);
     fs::create_dir_all(&root).expect("project root");
-    fs::write(root.join("report.json"), REPORT).expect("report");
+    copy_fixture_project("project-a", &root);
     let token_file = dir.path().join("enroll.token");
     fs::write(&token_file, format!("{ENROLL_TOKEN}\r\n")).expect("token file");
     let reauth_file = dir.path().join("owner.reauth");
@@ -596,12 +619,12 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
     stdout_lines.push(ready_line.clone());
     assert!(
         ready_line
-            .starts_with("{\"contract_version\":5,\"kind\":\"product_api_ready\",\"address\":\""),
+            .starts_with("{\"contract_version\":6,\"kind\":\"product_api_ready\",\"address\":\""),
         "ready line shape and key order: {ready_line}"
     );
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_exact_keys(&ready, &READY_KEYS, "ready line");
-    assert_eq!(ready["contract_version"], 5);
+    assert_eq!(ready["contract_version"], 6);
     assert_eq!(ready["kind"], "product_api_ready");
     let address: SocketAddr = ready["address"]
         .as_str()
@@ -884,10 +907,10 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
             break value;
         }
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 5);
+        assert_eq!(value["contract_version"], 6);
     };
     assert_exact_keys(&summary, &SUMMARY_KEYS, "summary line");
-    assert_eq!(summary["contract_version"], 5);
+    assert_eq!(summary["contract_version"], 6);
     assert_eq!(summary["stop_reason"], "stop_requested");
     assert_eq!(summary["completed"], 1);
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -997,7 +1020,7 @@ fn cli_serve_refuses_invalid_product_api_inputs_before_opening_the_database() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join(PROJECT);
     fs::create_dir_all(&root).expect("root");
-    fs::write(root.join("report.json"), REPORT).expect("report");
+    copy_fixture_project("project-a", &root);
 
     let empty_token = dir.path().join("empty.token");
     fs::write(&empty_token, b"").unwrap();
@@ -1265,7 +1288,7 @@ fn cli_serve_api_bind_failure_exits_without_ticks_or_task_writes() {
     let db = dir.path().join("bind-failure.sqlite");
     let root = dir.path().join(PROJECT);
     fs::create_dir_all(&root).expect("root");
-    fs::write(root.join("report.json"), REPORT).expect("report");
+    copy_fixture_project("project-a", &root);
     let listener = TcpListener::bind("127.0.0.1:0").expect("occupy port");
     let occupied = listener.local_addr().unwrap();
     let args = valid_api_command(&dir, &db, &root, &occupied.to_string());
@@ -1302,7 +1325,7 @@ fn cli_serve_api_audit_open_failure_happens_before_the_service_database() {
     let db = dir.path().join("audit-failure.sqlite");
     let root = dir.path().join(PROJECT);
     fs::create_dir_all(&root).expect("root");
-    fs::write(root.join("report.json"), REPORT).expect("report");
+    copy_fixture_project("project-a", &root);
     let mut args = valid_api_command(&dir, &db, &root, "127.0.0.1:0");
     let missing_parent = dir.path().join("missing-dir").join("audit.db");
     replace_flag_value(

@@ -31,6 +31,9 @@ use synapbench_security::policy::{Decision, PolicyEngine, PolicyRequest, Profile
 
 const TOOL: &str = "read_test_report";
 pub const MAX_REPORT_BYTES: usize = 4096;
+/// Upper bound on the cited source file the sandboxed report worker reads to
+/// verify a citation (runner contract 6).
+pub const MAX_SOURCE_BYTES: usize = 262_144;
 const MAX_EVENTS_PER_TURN: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -565,6 +568,37 @@ impl Citation {
     }
 }
 
+/// Returns whether `source` declares the cited test on the citation's 1-based
+/// line (runner contract 6): after leading whitespace and optional `pub`,
+/// `pub(crate)` or `async` qualifiers the line starts with `fn <name>(`, where
+/// `<name>` is the last `::` segment of `citation.test`. A line past the end
+/// of the source, an empty name or any other text fails closed.
+pub fn citation_declared_in(source: &str, citation: &Citation) -> bool {
+    let Some(name) = citation.test.rsplit("::").next() else {
+        return false;
+    };
+    if name.is_empty() || citation.line == 0 {
+        return false;
+    }
+    let Some(line) = source.split('\n').nth((citation.line - 1) as usize) else {
+        return false;
+    };
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let mut rest = line.trim_start();
+    loop {
+        let stripped = ["pub(crate) ", "pub ", "async "]
+            .iter()
+            .find_map(|qualifier| rest.strip_prefix(qualifier));
+        match stripped {
+            Some(next) => rest = next.trim_start(),
+            None => break,
+        }
+    }
+    rest.strip_prefix("fn ")
+        .and_then(|after| after.strip_prefix(name))
+        .is_some_and(|after| after.starts_with('('))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Target {
@@ -924,5 +958,67 @@ fn finish_result(
         wait_reason,
         worker_started: process_lifecycle.map(|(started, _)| started),
         worker_stopped: process_lifecycle.map(|(_, stopped)| stopped),
+    }
+}
+
+#[cfg(test)]
+mod citation_source_tests {
+    use super::{Citation, citation_declared_in};
+
+    fn citation(test: &str, line: u32) -> Citation {
+        Citation {
+            test: test.into(),
+            file: "src/validation.rs".into(),
+            line,
+        }
+    }
+
+    const SOURCE: &str = "mod tests {\n    #[test]\n    fn rejects_empty_name() {\n    }\n    pub async fn other_case() {}\r\n    fn rejects_empty_name_too() {}\n}\n";
+
+    #[test]
+    fn accepts_the_declaration_on_the_cited_line() {
+        assert!(citation_declared_in(
+            SOURCE,
+            &citation("rejects_empty_name", 3)
+        ));
+        assert!(citation_declared_in(
+            SOURCE,
+            &citation("validation::tests::rejects_empty_name", 3)
+        ));
+        assert!(citation_declared_in(SOURCE, &citation("other_case", 5)));
+    }
+
+    #[test]
+    fn refuses_neighbouring_lines_prefixes_and_missing_lines() {
+        assert!(!citation_declared_in(
+            SOURCE,
+            &citation("rejects_empty_name", 2)
+        ));
+        assert!(!citation_declared_in(
+            SOURCE,
+            &citation("rejects_empty_name", 4)
+        ));
+        assert!(!citation_declared_in(SOURCE, &citation("rejects_empty", 3)));
+        assert!(!citation_declared_in(
+            SOURCE,
+            &citation("rejects_empty_name", 6)
+        ));
+        assert!(!citation_declared_in(
+            SOURCE,
+            &citation("rejects_empty_name", 99)
+        ));
+        assert!(!citation_declared_in(
+            SOURCE,
+            &citation("rejects_empty_name", 0)
+        ));
+        assert!(!citation_declared_in(SOURCE, &citation("tests::", 3)));
+        assert!(!citation_declared_in(
+            "// fn rejects_empty_name() is the cited test\n",
+            &citation("rejects_empty_name", 1)
+        ));
+        assert!(!citation_declared_in(
+            "",
+            &citation("rejects_empty_name", 1)
+        ));
     }
 }

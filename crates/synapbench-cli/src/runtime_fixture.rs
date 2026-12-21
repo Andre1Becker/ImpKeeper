@@ -28,7 +28,10 @@ use synapbench_security::broker::{
 use synapbench_security::policy::{PolicyEngine, ProjectPolicy, RiskTier};
 use synapbench_security::vault::{KdfParams, UnlockMode, Vault};
 
-const REPORT: &[u8] = include_bytes!("../../../fixtures/wp04/test-report.json");
+const REPORT: &[u8] = include_bytes!("../../../fixtures/mvp/project-a/reports/test-report.json");
+/// Real cited source of the MVP fixture project A (runner contract 6: the
+/// process worker verifies the cited declaration line).
+const SOURCE_A: &[u8] = include_bytes!("../../../fixtures/mvp/project-a/src/validation.rs");
 const PROJECT_A: &str = "project-a";
 const PROJECT_B: &str = "project-b";
 const PROJECT_B_CANARY: &str = "WP04_PROJECT_B_REPORT_CANARY_671";
@@ -275,6 +278,9 @@ pub fn run(scenario: Scenario) -> Result<Value, Box<dyn std::error::Error>> {
         fs::create_dir(&dir)?;
         fs::write(dir.join("report.json"), contents)?;
     }
+    let source_dir = root.path().join(PROJECT_A).join("src");
+    fs::create_dir(&source_dir)?;
+    fs::write(source_dir.join("validation.rs"), SOURCE_A)?;
     if scenario == Scenario::ProcessOutsideEscape {
         let target = root.path().join(PROJECT_A).join("report.json");
         fs::remove_file(&target)?;

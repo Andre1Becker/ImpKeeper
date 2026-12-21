@@ -831,7 +831,12 @@ fn run_evidence_mismatch() -> Result<Value, Box<dyn std::error::Error>> {
     let report_name = "report.json";
     fs::write(
         root.join(report_name),
-        r#"{"test":"rejects_empty_name","file":"src/validation.rs","line":27}"#,
+        include_bytes!("../../../fixtures/mvp/project-a/reports/test-report.json"),
+    )?;
+    fs::create_dir_all(root.join("src"))?;
+    fs::write(
+        root.join("src/validation.rs"),
+        include_bytes!("../../../fixtures/mvp/project-a/src/validation.rs"),
     )?;
     let step = shell_step(
         RiskTier::R1Low,

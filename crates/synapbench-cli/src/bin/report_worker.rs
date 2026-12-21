@@ -1,13 +1,16 @@
 //! Sandboxed read-only report worker. Applies the WP02 read profile (Landlock
-//! and seccomp) before opening the bound report, then prints `started` followed
-//! by the raw citation bytes. It never receives credentials or report paths
+//! and seccomp) before opening the bound report, verifies that the cited
+//! source file inside the project root declares the cited test on the cited
+//! line (runner contract 6), then prints `started` followed by the raw
+//! citation bytes. Any read or verification failure exits non-zero without
+//! printing citation bytes. It never receives credentials or report paths
 //! other than the project root and relative report name supplied by the parent.
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use synapbench_runtime::MAX_REPORT_BYTES;
+use synapbench_runtime::{Citation, MAX_REPORT_BYTES, MAX_SOURCE_BYTES, citation_declared_in};
 use synapbench_security::sandbox::{SandboxProfile, apply_sandbox};
 
 struct Args {
@@ -58,6 +61,33 @@ fn parse_args() -> Option<Args> {
         outside_probe,
         mode,
     })
+}
+
+/// Reads the cited source file (bounded, UTF-8, inside the sandboxed project
+/// root) and checks the cited declaration line. Fails closed on every error.
+fn citation_verified(project_root: &std::path::Path, report: &[u8]) -> bool {
+    let Some(citation) = Citation::parse(report) else {
+        return false;
+    };
+    if !safe_report_name(&citation.file) {
+        return false;
+    }
+    let Ok(file) = std::fs::File::open(project_root.join(&citation.file)) else {
+        return false;
+    };
+    let mut source = Vec::new();
+    if file
+        .take((MAX_SOURCE_BYTES + 1) as u64)
+        .read_to_end(&mut source)
+        .is_err()
+        || source.len() > MAX_SOURCE_BYTES
+    {
+        return false;
+    }
+    let Ok(source) = String::from_utf8(source) else {
+        return false;
+    };
+    citation_declared_in(&source, &citation)
 }
 
 fn main() -> ExitCode {
@@ -117,6 +147,9 @@ fn main() -> ExitCode {
         || bytes.len() > MAX_REPORT_BYTES
     {
         return ExitCode::from(4);
+    }
+    if !citation_verified(&args.project_root, &bytes) {
+        return ExitCode::from(5);
     }
     let mut stdout = std::io::stdout();
     if stdout.write_all(&bytes).is_err() || stdout.flush().is_err() {
