@@ -1,6 +1,6 @@
 # ADR 0090 — Headless single-task runner and durable dispatch gate
 
-- Status: implemented 2026-12-21 under the standing owner approval; local gate evidence and independent review pending
+- Status: accepted with local fixture/gate evidence, independent review fixes and remote CI run [50832498870](https://github.com/Andre1Becker/SynapBench/actions/runs/50832498870) on `d28b9ab` under the standing owner approval
 - Decision scope: WP05 headless runner module (`synapbench_orchestrator::runner`), new `run` CLI command, one optional `dispatch_gate` field on the WP04 `DispatchControls`; orchestrator contract 37, provider contract 3 and SQLite schema 32 unchanged, no migration and no new event type; new [runner contract](../contracts/runner-contracts.md) version 1
 
 ## Context
