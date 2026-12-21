@@ -14,7 +14,7 @@ ETA display track: Round 18 ([decisions](../round-18-decisions.md)) decided a so
 
 Live UI and dashboards track: the [WP13 — Live UI and dashboards](WP13-live-ui-dashboards.md) package brief and its first slice (versioned product API contract and durable task/event stream binding) are accepted 2026-12-20 under the standing owner approval with local fixture/gate evidence recorded in the brief and passing remote CI run 50631331091 on `f05b92d`; later slices remain proposed and unauthorized. The live streaming/replay UI, approvals, steering, task controls, context monitor, management views and dashboards are budgeted separately.
 
-The [WP09 closure readiness review](WP09-extension-manager.md#closure-readiness-review) maps the five accepted fixture slices to their remaining evidence requirements. WP09 is not closed; the next slice (WP02-backed extension approval verification) is proposed for separate scope and budget review, while live evidence and independent WP15 review remain open.
+The [WP09 closure readiness review](WP09-extension-manager.md#closure-readiness-review) maps the five accepted fixture slices to their remaining evidence requirements. WP09 is not closed; the next slice (WP02-backed extension approval verification) is owner-approved 2026-12-21 under the standing owner approval and implementation is in progress, while live evidence and independent WP15 review remain open.
 
 ## Template
 
