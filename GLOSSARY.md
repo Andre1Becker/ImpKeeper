@@ -152,3 +152,6 @@ The central view of pending owner decisions across tasks (approvals, clarificati
 **Installation doctor**:
 The read-only `synapbench doctor` CLI command that checks durable installation state offline (migrations, storage integrity, audit chain, live-call guard, vault and route metadata, extension data, knowledge index, tool registrations, emergency stop, UI version) and reports stable check IDs with severities `ok`, `info`, `warn` or `fail`, non-ok remediation hints, a `--json` report and exit code 1 on failure (or on warnings with `--strict`). It never writes, calls a provider, prints secret values or executes extension-supplied check code.
 
+**Model recommendation**:
+The single per-task suggested model and effort shown in the task composer with its short reason and ranked alternates, derived from the WP11 ranking (Q98 rules, optional System 1 assist under a per-scope opt-out, WP10 registry history), labelled with its basis and Q101 evidence class. It is advisory only and never changes pins, routing modes, project policy, budget or consent.
+
