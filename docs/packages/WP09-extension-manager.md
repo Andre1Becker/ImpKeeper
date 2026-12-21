@@ -82,7 +82,27 @@ Every row is exercised on recorded fixtures unless labelled build or live; fixtu
 
 **Post-integration closure check (`68e5755`):** The approval-reference gaps in the historical matrix above are no longer open. The [approval verification result](#approval-verification-result--2026-12-21-accepted-under-the-standing-owner-approval) records the exact WP02 scope checks and refusal tests. The extension crate tests, the six orchestrator extension targets (including `extension_approval_verification`) and the CLI worker target passed again on this revision. The five CLI scenarios above also passed: 13, 13, 22, 11 and 10 top-level boolean checks respectively, none false. [Acceptance-docs CI](https://github.com/Andre1Becker/SynapBench/actions/runs/50786710233) passed on `68e5755`. This is fixture evidence, not a package closure.
 
-**Next closure prerequisite:** verify compatibility against an identified shipped third-party format and record which components actually work. Real execution, live MCP, registry and SDK evidence and the independent WP15 review remain separate. Hermes migration (Q135) stays with WP15; neither migration nor Gate D is proved by these checks.
+### Published-format check: Anthropic brand-guidelines
+
+Tested the unchanged [upstream SKILL.md](https://raw.githubusercontent.com/anthropics/skills/c82f95bc9d46711013adb11f692bcd915f559ce0/skills/brand-guidelines/SKILL.md) with the production `parse_skill_md` from SynapBench `bd84fee` (extension contract 6). Input: 2,235 UTF-8 bytes, SHA-256 `1120b3769e2985cefb3d25be981b1f914abeba57ae079b83c20c666c164fa9fe`. Only the public document was downloaded; it was neither vendored nor installed. Budget: one public sample, local offline compilation, no credentials or provider spend.
+
+| Component | Observed result |
+|---|---|
+| Header | Name `brand-guidelines`, description and license reference matched; absent version and tags remained absent/empty. The license reference was read as text, not resolved. |
+| Instruction body | All 1,915 bytes after the closing fence were returned unchanged; instructions were not run. |
+| Unsupported metadata (synthetic negative control) | Adding `unsupported: yes` to a copy of the header returned `extension_frontmatter_key`; the original needed no edits. |
+| Installation and runtime | Not tested. Parsing this document does not establish package import, activation, visual results, compatibility with other skills, or general YAML support. |
+
+Reproduce from the repository root with the pinned document downloaded to a scratch path (`sample`), `probe` set to a scratch output path, and the default Cargo target directory:
+
+```sh
+cargo build --offline --locked -p synapbench-extensions
+rustc --edition=2024 scripts/probes/wp09-brand-guidelines.rs -L dependency=target/debug/deps \
+  --extern synapbench_extensions=target/debug/libsynapbench_extensions.rlib -o "$probe"
+"$probe" "$sample"
+```
+
+The [probe](../../scripts/probes/wp09-brand-guidelines.rs) checks the source digest before testing the parser. **Next compatibility check:** test the boundary between a published skill directory and a SynapBench installable package; do not infer installability from a frontmatter pass. Real execution, live MCP, registry and SDK evidence and the independent WP15 review remain separate. Hermes migration (Q135) stays with WP15; WP09 and Gate D remain open.
 
 ## Current slice — compatibility adapters, provenance, registry staging and telemetry boundary
 
