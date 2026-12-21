@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::Args;
@@ -61,7 +61,7 @@ pub struct RunArgs {
     pub worker: Option<PathBuf>,
 }
 
-fn report_worker_binary(
+pub(crate) fn report_worker_binary(
     override_path: Option<&PathBuf>,
 ) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let raw = if let Some(path) = override_path {
@@ -83,6 +83,23 @@ fn report_worker_binary(
     }
     let worker = std::fs::canonicalize(&raw)?;
     Ok(worker)
+}
+
+/// Builds the process-isolated read-only report worker job for one project
+/// root and relative report name.
+pub(crate) fn report_job(worker: &Path, project_root: &Path, report: &str) -> ToolJob {
+    ToolJob::Process(ProcessSpec {
+        program: worker.to_path_buf(),
+        args: vec![
+            "--project-root".into(),
+            project_root.as_os_str().to_os_string(),
+            "--report".into(),
+            OsString::from(report),
+        ],
+        current_dir: Some(project_root.to_path_buf()),
+        on_spawned: None,
+        on_started: None,
+    })
 }
 
 pub fn run_command(args: &RunArgs) -> Result<RunnerOutcome, Box<dyn std::error::Error>> {
@@ -112,18 +129,7 @@ pub fn run_command(args: &RunArgs) -> Result<RunnerOutcome, Box<dyn std::error::
     };
     // Reject invalid inputs and unbound project roots before creating or migrating the database.
     synapbench_orchestrator::runner::validate_request(&request)?;
-    let job = ToolJob::Process(ProcessSpec {
-        program: worker,
-        args: vec![
-            "--project-root".into(),
-            project_root.clone().into_os_string(),
-            "--report".into(),
-            OsString::from(args.report.clone()),
-        ],
-        current_dir: Some(project_root.clone()),
-        on_spawned: None,
-        on_started: None,
-    });
+    let job = report_job(&worker, &project_root, &args.report);
     let mut random = SystemRandom;
     let mut orch = Orchestrator::open(&args.db, clock.as_ref(), &mut random)?;
     let outcome = run_next_task(&mut orch, &request, job, clock, &redactor)?;

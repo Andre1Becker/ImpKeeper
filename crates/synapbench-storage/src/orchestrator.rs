@@ -292,10 +292,108 @@ pub(crate) fn load_attempt_tx(
     })
 }
 
+/// Shared claim-head selection: the guard SQL and queue order used by both
+/// `claim_next_task` and the read-only `peek_claimable_task`. Returns the
+/// earliest claimable task id (queued, or due retrying) of the project.
+fn claimable_task_id(
+    conn: &rusqlite::Connection,
+    project_id: &str,
+    now: i64,
+) -> Result<Option<String>, StorageError> {
+    let delegation_guard = if table_exists(conn, "task_delegations")? {
+        let root_only = if column_exists(conn, "task_delegations", "parent_slot")? {
+            "AND task_delegations.parent_slot IS NULL"
+        } else {
+            ""
+        };
+        format!(
+            "AND NOT EXISTS (
+             SELECT 1 FROM task_delegations
+             WHERE task_delegations.project_id = tasks.project_id
+               AND task_delegations.task_id = tasks.task_id
+               AND task_delegations.required = 1
+               AND task_delegations.state IN ('started', 'required_failed')
+               {root_only}
+         )"
+        )
+    } else {
+        String::new()
+    };
+    let conflict_guard = if table_exists(conn, "write_conflicts")? {
+        "AND NOT EXISTS (
+            SELECT 1 FROM write_conflicts
+            WHERE write_conflicts.project_id = tasks.project_id
+              AND write_conflicts.task_id = tasks.task_id
+              AND write_conflicts.state = 'open'
+         )"
+        .to_string()
+    } else {
+        String::new()
+    };
+    let emergency_guard = if table_exists(conn, "emergency_stop_state")? {
+        "AND NOT EXISTS (
+            SELECT 1 FROM emergency_stop_halted_tasks
+            WHERE emergency_stop_halted_tasks.stop_epoch =
+                    (SELECT stop_epoch FROM emergency_stop_state WHERE id = 1)
+              AND emergency_stop_halted_tasks.project_id = tasks.project_id
+              AND emergency_stop_halted_tasks.task_id = tasks.task_id
+              AND NOT EXISTS (
+                  SELECT 1 FROM emergency_stop_release_selections
+                  WHERE emergency_stop_release_selections.stop_epoch =
+                        emergency_stop_halted_tasks.stop_epoch
+                    AND emergency_stop_release_selections.project_id = tasks.project_id
+                    AND emergency_stop_release_selections.task_id = tasks.task_id
+              )
+        )"
+        .to_string()
+    } else {
+        String::new()
+    };
+    let stagnation_guard = crate::drift::stagnation_claim_guard(conn)?;
+    let query = format!(
+        "SELECT task_id FROM tasks
+         WHERE project_id = ?1
+           AND (status = 'queued'
+                OR (status = 'retrying'
+                    AND (next_eligible_at IS NULL OR next_eligible_at <= ?2)))
+           AND NOT EXISTS (
+                SELECT 1 FROM task_leases WHERE task_leases.task_id = tasks.task_id
+           )
+           AND NOT EXISTS (
+                SELECT 1 FROM journal
+                WHERE journal.task_id = tasks.task_id AND journal.state = 'uncertain'
+           )
+           {delegation_guard}
+           {conflict_guard}
+           {emergency_guard}
+           {stagnation_guard}
+         ORDER BY rowid ASC LIMIT 1"
+    );
+    Ok(conn
+        .query_row(&query, params![project_id, now], |row| row.get(0))
+        .optional()?)
+}
+
 impl Database {
     // ------------------------------------------------------------------
     // Durable queue and leases
     // ------------------------------------------------------------------
+
+    /// Read-only peek of the task `claim_next_task` would select for
+    /// `project_id` at `now`: the same guard SQL, queue order and emergency
+    /// stop refusal, without claiming, leasing or writing anything.
+    pub fn peek_claimable_task(
+        &self,
+        project_id: &str,
+        now: i64,
+    ) -> Result<Option<Task>, StorageError> {
+        validate_token("project_id", project_id)?;
+        crate::emergency_stop::require_emergency_not_active(&self.conn)?;
+        let Some(task_id) = claimable_task_id(&self.conn, project_id, now)? else {
+            return Ok(None);
+        };
+        load_task(&self.conn, project_id, &task_id).map(Some)
+    }
 
     /// Claims the oldest eligible task of one project for `owner` with a
     /// bounded lease. Only `queued` tasks and due `retrying` tasks without an
@@ -319,79 +417,7 @@ impl Database {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         crate::emergency_stop::require_emergency_not_active(&tx)?;
         let now = clock.now_unix_seconds();
-        let delegation_guard = if table_exists(&tx, "task_delegations")? {
-            let root_only = if column_exists(&tx, "task_delegations", "parent_slot")? {
-                "AND task_delegations.parent_slot IS NULL"
-            } else {
-                ""
-            };
-            format!(
-                "AND NOT EXISTS (
-                 SELECT 1 FROM task_delegations
-                 WHERE task_delegations.project_id = tasks.project_id
-                   AND task_delegations.task_id = tasks.task_id
-                   AND task_delegations.required = 1
-                   AND task_delegations.state IN ('started', 'required_failed')
-                   {root_only}
-             )"
-            )
-        } else {
-            String::new()
-        };
-        let conflict_guard = if table_exists(&tx, "write_conflicts")? {
-            "AND NOT EXISTS (
-                SELECT 1 FROM write_conflicts
-                WHERE write_conflicts.project_id = tasks.project_id
-                  AND write_conflicts.task_id = tasks.task_id
-                  AND write_conflicts.state = 'open'
-             )"
-            .to_string()
-        } else {
-            String::new()
-        };
-        let emergency_guard = if table_exists(&tx, "emergency_stop_state")? {
-            "AND NOT EXISTS (
-                SELECT 1 FROM emergency_stop_halted_tasks
-                WHERE emergency_stop_halted_tasks.stop_epoch =
-                        (SELECT stop_epoch FROM emergency_stop_state WHERE id = 1)
-                  AND emergency_stop_halted_tasks.project_id = tasks.project_id
-                  AND emergency_stop_halted_tasks.task_id = tasks.task_id
-                  AND NOT EXISTS (
-                      SELECT 1 FROM emergency_stop_release_selections
-                      WHERE emergency_stop_release_selections.stop_epoch =
-                            emergency_stop_halted_tasks.stop_epoch
-                        AND emergency_stop_release_selections.project_id = tasks.project_id
-                        AND emergency_stop_release_selections.task_id = tasks.task_id
-                  )
-            )"
-            .to_string()
-        } else {
-            String::new()
-        };
-        let stagnation_guard = crate::drift::stagnation_claim_guard(&tx)?;
-        let query = format!(
-            "SELECT task_id FROM tasks
-             WHERE project_id = ?1
-               AND (status = 'queued'
-                    OR (status = 'retrying'
-                        AND (next_eligible_at IS NULL OR next_eligible_at <= ?2)))
-               AND NOT EXISTS (
-                    SELECT 1 FROM task_leases WHERE task_leases.task_id = tasks.task_id
-               )
-               AND NOT EXISTS (
-                    SELECT 1 FROM journal
-                    WHERE journal.task_id = tasks.task_id AND journal.state = 'uncertain'
-               )
-               {delegation_guard}
-               {conflict_guard}
-               {emergency_guard}
-               {stagnation_guard}
-             ORDER BY rowid ASC LIMIT 1"
-        );
-        let candidate: Option<String> = tx
-            .query_row(&query, params![project_id, now], |row| row.get(0))
-            .optional()?;
-        let Some(task_id) = candidate else {
+        let Some(task_id) = claimable_task_id(&tx, project_id, now)? else {
             tx.commit()?;
             return Ok(None);
         };

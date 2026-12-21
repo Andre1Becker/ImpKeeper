@@ -22,6 +22,7 @@ mod provider_fixture;
 mod run;
 mod runtime_fixture;
 mod security_fixture;
+mod serve;
 mod shell_fixture;
 mod subscription_auth;
 mod subscription_fixture;
@@ -105,6 +106,8 @@ enum Command {
     },
     /// Run one eligible durable task through the headless runner on a loopback provider route.
     Run(run::RunArgs),
+    /// Run the long-running single-project service loop over the durable queue on a loopback provider route.
+    Serve(serve::ServeArgs),
     /// Run the offline WP04 MCP client fixture.
     McpFixture {
         #[arg(long, value_enum, default_value = "stdio-discover")]
@@ -155,7 +158,7 @@ enum Command {
 
 fn main() -> ExitCode {
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(err) => {
             eprintln!("error: {err}");
             ExitCode::from(1)
@@ -163,7 +166,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<(), Box<dyn std::error::Error>> {
+fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     match cli.command {
         Command::Migrate { db } => {
@@ -261,6 +264,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let outcome = run::run_command(&args)?;
             println!("{}", serde_json::to_string(&outcome)?);
         }
+        Command::Serve(args) => {
+            return serve::serve_command(&args);
+        }
         Command::McpFixture { scenario } => {
             println!("{}", mcp_fixture::run(scenario)?);
         }
@@ -315,5 +321,5 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }

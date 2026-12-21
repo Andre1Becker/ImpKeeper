@@ -39,6 +39,7 @@ pub mod loop_detection;
 pub mod quota;
 pub mod route_policy;
 pub mod runner;
+pub mod service;
 pub mod telemetry;
 pub mod triggers;
 

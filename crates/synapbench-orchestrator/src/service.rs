@@ -1,0 +1,524 @@
+//! Headless service loop: a long-running single-project worker over the
+//! durable WP05 queue.
+//!
+//! Each tick performs a read-only queue discovery (the claimable queue head
+//! and crashed-worker candidates in insertion order), resolves the durable
+//! goal of the selected task from its latest retained checkpoint, and runs at
+//! most one invocation of the accepted single-task runner. No product-API
+//! server, live HTTPS route, credential unlock or failover is reachable from
+//! here.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::Serialize;
+use synapbench_core::clock::Clock;
+use synapbench_core::redaction::PayloadRedactor;
+use synapbench_core::task::TaskStatus;
+use synapbench_runtime::ToolJob;
+use synapbench_storage::{StorageError, Task};
+
+use crate::Orchestrator;
+use crate::runner::{
+    RUNNER_CONTRACT_VERSION, RunnerError, RunnerOutcome, RunnerRequest, RunnerRoute, run_next_task,
+    validate_request,
+};
+
+/// Maximum accepted poll interval of the service loop in milliseconds.
+pub const MAX_POLL_INTERVAL_MILLIS: u64 = 60_000;
+/// Maximum accepted stop-file path length in bytes.
+pub const MAX_STOP_FILE_CHARS: usize = 1024;
+
+const DEFAULT_PLACEHOLDER_TASK: &str = "seed-task";
+const DEFAULT_PLACEHOLDER_GOAL: &str = "seed-goal";
+
+/// Optional fresh task submission of one service invocation. Both fields are
+/// required and submitted only when the queue has no candidate.
+#[derive(Debug, Clone)]
+pub struct ServeSeed<'a> {
+    pub task_id: &'a str,
+    pub goal: &'a str,
+}
+
+/// Bounded trusted inputs of one headless service loop invocation.
+#[derive(Debug, Clone)]
+pub struct ServeRequest<'a> {
+    pub project_id: &'a str,
+    pub project_root: &'a Path,
+    pub report: &'a str,
+    pub owner: &'a str,
+    pub lease_seconds: u32,
+    pub tool_deadline_seconds: Option<u32>,
+    pub approve_read: bool,
+    pub route: RunnerRoute<'a>,
+    pub seed: Option<ServeSeed<'a>>,
+    pub poll_interval_millis: u64,
+    pub max_ticks: Option<u32>,
+    pub stop_file: Option<&'a Path>,
+}
+
+/// Fixed-key serializable result of one service tick.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ServeTick {
+    pub contract_version: u32,
+    pub tick: u32,
+    pub kind: &'static str,
+    pub task_id: Option<String>,
+    pub reason: Option<String>,
+    pub runner: Option<RunnerOutcome>,
+}
+
+/// Fixed-key serializable summary of one finished service loop.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ServeSummary {
+    pub contract_version: u32,
+    pub stop_reason: &'static str,
+    pub ticks: u32,
+    pub completed: u32,
+    pub waiting: u32,
+    pub failed: u32,
+    pub no_eligible_task: u32,
+    pub idle: u32,
+    pub busy: u32,
+    pub skipped: u32,
+    pub last_task_id: Option<String>,
+    pub last_reason: Option<String>,
+}
+
+impl ServeSummary {
+    fn new() -> Self {
+        Self {
+            contract_version: RUNNER_CONTRACT_VERSION,
+            stop_reason: "tick_limit",
+            ticks: 0,
+            completed: 0,
+            waiting: 0,
+            failed: 0,
+            no_eligible_task: 0,
+            idle: 0,
+            busy: 0,
+            skipped: 0,
+            last_task_id: None,
+            last_reason: None,
+        }
+    }
+
+    fn record(&mut self, tick: &ServeTick) {
+        self.ticks += 1;
+        self.last_task_id = tick.task_id.clone();
+        self.last_reason = tick.reason.clone();
+        match tick.kind {
+            "idle" => self.idle += 1,
+            "busy" => self.busy += 1,
+            "skipped" => self.skipped += 1,
+            "ran" => {
+                if let Some(outcome) = tick.runner.as_ref().map(|runner| runner.outcome) {
+                    match outcome {
+                        "completed" => self.completed += 1,
+                        "waiting" => self.waiting += 1,
+                        "failed" => self.failed += 1,
+                        "no_eligible_task" => self.no_eligible_task += 1,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+enum Discovery {
+    Runnable(Task),
+    Busy {
+        task_id: String,
+    },
+    Skipped {
+        task_id: String,
+        reason: &'static str,
+    },
+    Seed,
+    Idle,
+}
+
+fn runner_request<'a>(
+    request: &'a ServeRequest<'_>,
+    task_id: &'a str,
+    goal: &'a str,
+) -> RunnerRequest<'a> {
+    RunnerRequest {
+        project_id: request.project_id,
+        task_id,
+        goal,
+        project_root: request.project_root,
+        report: request.report,
+        owner: request.owner,
+        lease_seconds: request.lease_seconds,
+        tool_deadline_seconds: request.tool_deadline_seconds,
+        approve_read: request.approve_read,
+        route: request.route.clone(),
+    }
+}
+
+/// Validates every bounded service input without creating, claiming or
+/// writing anything.
+pub fn validate_serve_request(request: &ServeRequest<'_>) -> Result<(), RunnerError> {
+    if request.poll_interval_millis > MAX_POLL_INTERVAL_MILLIS {
+        return Err(RunnerError::InvalidInput("poll_interval_millis"));
+    }
+    if request.max_ticks == Some(0) {
+        return Err(RunnerError::InvalidInput("max_ticks"));
+    }
+    if let Some(stop_file) = request.stop_file {
+        let text = stop_file
+            .to_str()
+            .ok_or(RunnerError::InvalidInput("stop_file"))?;
+        if text.is_empty() || text.len() > MAX_STOP_FILE_CHARS || text.chars().any(char::is_control)
+        {
+            return Err(RunnerError::InvalidInput("stop_file"));
+        }
+    }
+    let (task_id, goal) = match &request.seed {
+        Some(seed) if seed.task_id.is_empty() || seed.goal.is_empty() => {
+            return Err(RunnerError::InvalidInput("seed"));
+        }
+        Some(seed) => (seed.task_id, seed.goal),
+        None => (DEFAULT_PLACEHOLDER_TASK, DEFAULT_PLACEHOLDER_GOAL),
+    };
+    validate_request(&runner_request(request, task_id, goal))
+}
+
+/// Read-only queue discovery: the earliest task that is the claimable queue
+/// head or a crashed-worker task decides the tick.
+fn discover(
+    orch: &Orchestrator,
+    request: &ServeRequest<'_>,
+    now: i64,
+) -> Result<Discovery, RunnerError> {
+    let head = orch
+        .database()
+        .peek_claimable_task(request.project_id, now)?;
+    let head_id = head.as_ref().map(|task| task.task_id.clone());
+    let mut busy: Option<String> = None;
+    for task in orch.database().list_tasks(request.project_id)? {
+        let is_head = head_id.as_deref() == Some(task.task_id.as_str());
+        let crashed = matches!(
+            task.status,
+            TaskStatus::Planning | TaskStatus::Running | TaskStatus::Verifying
+        );
+        if !is_head && !crashed {
+            continue;
+        }
+        if is_head {
+            if task.status == TaskStatus::Retrying {
+                // A due retrying claimable head is never runnable. An earlier
+                // actively leased crashed candidate still decides the tick as
+                // busy instead of being overridden by the later head.
+                return Ok(match busy {
+                    Some(task_id) => Discovery::Busy { task_id },
+                    None => Discovery::Skipped {
+                        task_id: task.task_id,
+                        reason: "retrying_head",
+                    },
+                });
+            }
+            return Ok(Discovery::Runnable(task));
+        }
+        let lease = orch
+            .database()
+            .get_lease(request.project_id, &task.task_id)?;
+        let expired = lease.as_ref().is_none_or(|lease| lease.expires_at <= now);
+        if expired {
+            return Ok(Discovery::Runnable(task));
+        }
+        if busy.is_none() {
+            busy = Some(task.task_id);
+        }
+    }
+    if let Some(task_id) = busy {
+        return Ok(Discovery::Busy { task_id });
+    }
+    if let Some(seed) = &request.seed {
+        match orch.database().get_task(request.project_id, seed.task_id) {
+            Err(StorageError::TaskNotFound { .. }) => return Ok(Discovery::Seed),
+            Ok(_) => {}
+            Err(err) => return Err(RunnerError::Storage(err)),
+        }
+    }
+    Ok(Discovery::Idle)
+}
+
+/// Durable goal of the runnable candidate: the `goal` string of its latest
+/// retained checkpoint, or the seed goal when the candidate is the seed task
+/// and carries no retained goal yet.
+fn candidate_goal(
+    orch: &Orchestrator,
+    request: &ServeRequest<'_>,
+    task_id: &str,
+) -> Result<Option<String>, RunnerError> {
+    let checkpoint = orch
+        .database()
+        .latest_checkpoint_version(request.project_id, task_id)?;
+    let retained = checkpoint
+        .as_ref()
+        .and_then(|checkpoint| checkpoint.state.get("goal"))
+        .and_then(|goal| goal.as_str())
+        .filter(|goal| !goal.is_empty())
+        .map(str::to_string);
+    if retained.is_some() {
+        return Ok(retained);
+    }
+    if let Some(seed) = &request.seed
+        && seed.task_id == task_id
+    {
+        return Ok(Some(seed.goal.to_string()));
+    }
+    Ok(None)
+}
+
+fn tick(
+    tick_index: u32,
+    kind: &'static str,
+    task_id: Option<String>,
+    reason: Option<&'static str>,
+    runner: Option<RunnerOutcome>,
+) -> ServeTick {
+    ServeTick {
+        contract_version: RUNNER_CONTRACT_VERSION,
+        tick: tick_index,
+        kind,
+        task_id,
+        reason: reason.map(str::to_string),
+        runner,
+    }
+}
+
+fn error_tick(tick_index: u32, task_id: Option<String>, label: &'static str) -> ServeTick {
+    tick(tick_index, "error", task_id, Some(label), None)
+}
+
+/// Executes one read-only discovery step and at most one runner invocation.
+///
+/// Validation errors return `Err`; a storage error during discovery or a
+/// runner error is reported as an `error` tick with its fixed label.
+/// Executes one read-only discovery step and at most one runner invocation
+/// for an already validated request. Never returns an error: a storage error
+/// during discovery or a runner error is an `error` tick with its fixed label.
+fn tick_once(
+    orch: &mut Orchestrator,
+    request: &ServeRequest<'_>,
+    job: ToolJob,
+    clock: Arc<dyn Clock>,
+    redactor: &dyn PayloadRedactor,
+    tick_index: u32,
+) -> ServeTick {
+    let now = clock.now_unix_seconds();
+    let discovery = match discover(orch, request, now) {
+        Ok(discovery) => discovery,
+        Err(err) => return error_tick(tick_index, None, err.label()),
+    };
+    let (task_id, goal) = match discovery {
+        Discovery::Idle => return tick(tick_index, "idle", None, None, None),
+        Discovery::Busy { task_id } => {
+            return tick(
+                tick_index,
+                "busy",
+                Some(task_id),
+                Some("lease_active"),
+                None,
+            );
+        }
+        Discovery::Skipped { task_id, reason } => {
+            return tick(tick_index, "skipped", Some(task_id), Some(reason), None);
+        }
+        Discovery::Seed => match request.seed.as_ref() {
+            Some(seed) => (seed.task_id.to_string(), seed.goal.to_string()),
+            None => return error_tick(tick_index, None, "seed"),
+        },
+        Discovery::Runnable(task) => {
+            let checkpoint_goal = match candidate_goal(orch, request, &task.task_id) {
+                Ok(goal) => goal,
+                Err(err) => return error_tick(tick_index, Some(task.task_id), err.label()),
+            };
+            match checkpoint_goal {
+                Some(goal) => (task.task_id, goal),
+                None => {
+                    return tick(
+                        tick_index,
+                        "skipped",
+                        Some(task.task_id),
+                        Some("goal_missing"),
+                        None,
+                    );
+                }
+            }
+        }
+    };
+    let runner_req = runner_request(request, &task_id, &goal);
+    match run_next_task(orch, &runner_req, job, clock, redactor) {
+        Ok(outcome) => tick(
+            tick_index,
+            "ran",
+            Some(outcome.task_id.clone()),
+            None,
+            Some(outcome),
+        ),
+        Err(err) => error_tick(tick_index, Some(task_id), err.label()),
+    }
+}
+
+/// Validates the request, then executes one read-only discovery step and at
+/// most one runner invocation. Validation errors return `Err`; a storage error
+/// during discovery or a runner error is reported as an `error` tick with its
+/// fixed label.
+pub fn serve_tick(
+    orch: &mut Orchestrator,
+    request: &ServeRequest<'_>,
+    job: ToolJob,
+    clock: Arc<dyn Clock>,
+    redactor: &dyn PayloadRedactor,
+    tick_index: u32,
+) -> Result<ServeTick, RunnerError> {
+    validate_serve_request(request)?;
+    Ok(tick_once(orch, request, job, clock, redactor, tick_index))
+}
+
+/// Runs the poll loop until the stop file exists or `max_ticks` is reached,
+/// or stops fail-closed with `head_skipped` or `runner_error`. Sleeps
+/// `poll_interval_millis` only after `idle` or `busy` ticks.
+pub fn serve_loop(
+    orch: &mut Orchestrator,
+    request: &ServeRequest<'_>,
+    job_factory: &mut dyn FnMut() -> ToolJob,
+    clock: Arc<dyn Clock>,
+    redactor: &dyn PayloadRedactor,
+    on_tick: &mut dyn FnMut(&ServeTick),
+) -> Result<ServeSummary, RunnerError> {
+    validate_serve_request(request)?;
+    let mut summary = ServeSummary::new();
+    loop {
+        if request
+            .stop_file
+            .is_some_and(|stop_file| stop_file.exists())
+        {
+            summary.stop_reason = "stop_requested";
+            break;
+        }
+        if let Some(max_ticks) = request.max_ticks
+            && summary.ticks >= max_ticks
+        {
+            summary.stop_reason = "tick_limit";
+            break;
+        }
+        let tick_index = summary.ticks + 1;
+        let current = tick_once(
+            orch,
+            request,
+            job_factory(),
+            clock.clone(),
+            redactor,
+            tick_index,
+        );
+        summary.record(&current);
+        on_tick(&current);
+        match current.kind {
+            "skipped" => {
+                summary.stop_reason = "head_skipped";
+                break;
+            }
+            "error" => {
+                summary.stop_reason = "runner_error";
+                break;
+            }
+            "idle" | "busy" if request.poll_interval_millis > 0 => {
+                let stop_pending = request
+                    .stop_file
+                    .is_some_and(|stop_file| stop_file.exists());
+                let tick_limit = request
+                    .max_ticks
+                    .is_some_and(|max_ticks| summary.ticks >= max_ticks);
+                if !stop_pending && !tick_limit {
+                    std::thread::sleep(Duration::from_millis(request.poll_interval_millis));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runner(outcome: &'static str) -> RunnerOutcome {
+        RunnerOutcome {
+            contract_version: RUNNER_CONTRACT_VERSION,
+            project_id: "project-a".to_string(),
+            task_id: "task-1".to_string(),
+            outcome,
+            status: None,
+            reason: None,
+            wait_reason: None,
+            answer: None,
+            task_version: None,
+            lease_epoch: None,
+            checkpoints: 0,
+            checkpoint_version: None,
+            journal_state: None,
+            provider_turns: 0,
+            tool_dispatched: false,
+        }
+    }
+
+    #[test]
+    fn summary_counts_every_tick_kind_and_ran_outcome() {
+        let mut summary = ServeSummary::new();
+        summary.record(&tick(1, "idle", None, None, None));
+        summary.record(&tick(
+            2,
+            "busy",
+            Some("task-1".to_string()),
+            Some("lease_active"),
+            None,
+        ));
+        summary.record(&tick(
+            3,
+            "skipped",
+            Some("task-2".to_string()),
+            Some("goal_missing"),
+            None,
+        ));
+        for (index, outcome) in ["completed", "waiting", "failed", "no_eligible_task"]
+            .into_iter()
+            .enumerate()
+        {
+            summary.record(&tick(
+                4 + index as u32,
+                "ran",
+                Some("task-3".to_string()),
+                None,
+                Some(runner(outcome)),
+            ));
+        }
+        assert_eq!(summary.ticks, 7);
+        assert_eq!(summary.idle, 1);
+        assert_eq!(summary.busy, 1);
+        assert_eq!(summary.skipped, 1);
+        assert_eq!(summary.completed, 1);
+        assert_eq!(summary.waiting, 1);
+        assert_eq!(summary.failed, 1);
+        assert_eq!(summary.no_eligible_task, 1);
+        assert_eq!(summary.last_task_id.as_deref(), Some("task-3"));
+        assert_eq!(summary.last_reason, None);
+        let mut error = ServeSummary::new();
+        error.record(&error_tick(1, None, "storage_error"));
+        assert_eq!(error.ticks, 1);
+        assert_eq!(error.last_task_id, None);
+        assert_eq!(error.last_reason.as_deref(), Some("storage_error"));
+        assert_eq!(
+            error.completed + error.waiting + error.failed + error.no_eligible_task,
+            0
+        );
+    }
+}
