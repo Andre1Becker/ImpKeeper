@@ -1,6 +1,6 @@
 # ADR 0093 — Product API read exposure in the headless service
 
-- Status: implemented 2026-12-21 under the standing owner approval; local fixture/gate evidence and independent review fixes applied; remote CI pending
+- Status: accepted under the standing owner approval with local fixture and gate evidence, independent review fixes and remote CI run [50868178934](https://github.com/Andre1Becker/SynapBench/actions/runs/50868178934) on `e2d14e8`
 - Decision scope: WP05 `synapbench serve` composition and product-API flags in `synapbench-cli`, session project scope `RemoteConfig::allowed_projects`, read-only surface `RemoteConfig::product_read_only` and enrollment audit project in the WP02 remote boundary (`crates/synapbench-security/src/remote.rs`), and `project_id` in the audit secret scan (`crates/synapbench-security/src/audit.rs`); [runner contract](../contracts/runner-contracts.md) version 4 (`RUNNER_CONTRACT_VERSION = 4`); [security contracts](../contracts/security-contracts.md) and [product API contracts](../contracts/product-api-contracts.md) updated (wire version 1, `PRODUCT_API_CONTRACT_VERSION = 1` unchanged); orchestrator contract 37, provider contract 3 and SQLite schema 32 unchanged, no migration and no new event type
 
 ## Context
