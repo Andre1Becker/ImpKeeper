@@ -74,6 +74,13 @@ pub struct RemoteConfig {
     pub trusted_proxies: Vec<IpAddr>,
     pub allowed_hosts: Vec<String>,
     pub allowed_origins: Vec<String>,
+    /// Project scope granted to every newly enrolled device session. An empty
+    /// list grants no project (fail closed); fixture configs set it explicitly.
+    pub allowed_projects: Vec<String>,
+    /// When true only `GET /health`, one-time enrollment and the read-only
+    /// product API routes are served; every other authenticated route returns
+    /// `403 {"error":"route_not_allowed"}`.
+    pub product_read_only: bool,
     pub socket_path: Option<PathBuf>,
     pub allow_wildcard_with_tls: bool,
 }
@@ -87,6 +94,8 @@ impl RemoteConfig {
             trusted_proxies: vec![],
             allowed_hosts: vec![],
             allowed_origins: vec![],
+            allowed_projects: vec![],
+            product_read_only: false,
             socket_path: Some(path),
             allow_wildcard_with_tls: false,
         }
@@ -100,6 +109,8 @@ impl RemoteConfig {
             trusted_proxies: vec![],
             allowed_hosts: vec![],
             allowed_origins: vec![],
+            allowed_projects: vec![],
+            product_read_only: false,
             socket_path: None,
             allow_wildcard_with_tls: false,
         }
@@ -866,6 +877,19 @@ fn authenticate(
     })
 }
 
+fn is_product_read_path(path: &str) -> bool {
+    let segments: Vec<&str> = path
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    matches!(
+        segments.as_slice(),
+        ["api", "v1", "projects", _, "tasks"]
+            | ["api", "v1", "projects", _, "tasks", _]
+            | ["api", "v1", "projects", _, "tasks", _, "events"]
+    )
+}
+
 fn handle_connection(shared: Arc<Shared>, mut stream: Connection, peer: Option<IpAddr>) {
     let peer_str = peer
         .map(|ip| ip.to_string())
@@ -898,6 +922,23 @@ fn handle_connection(shared: Arc<Shared>, mut stream: Connection, peer: Option<I
             return;
         }
     };
+
+    if shared.config.product_read_only {
+        let allowed = request.method == "GET" && is_product_read_path(&request.path);
+        if !allowed {
+            shared.audit(
+                None,
+                &auth.session.device_id,
+                AuditAction::BlockedAction,
+                request.path.as_str(),
+                "denied",
+                json!({"reason": "route_not_allowed"}),
+            );
+            let response = HttpResponse::json(403, json!({"error": "route_not_allowed"}));
+            let _ = write_response(&mut stream, &response, auth.secure_transport);
+            return;
+        }
+    }
 
     if is_stream {
         handle_stream(&shared, &mut stream, &request, &auth, &peer_str);
@@ -968,15 +1009,16 @@ fn handle_enroll(shared: &Shared, request: &HttpRequest, peer: &str) -> EnrollRe
         session_token: session_token.clone(),
         revoked: false,
         reauthenticated_at: None,
-        allowed_projects: vec!["project-a".into(), "project-b".into()],
+        allowed_projects: shared.config.allowed_projects.clone(),
     };
     shared
         .sessions
         .lock()
         .expect("sessions lock")
         .insert(session.id.clone(), session);
+    let audit_project = shared.config.allowed_projects.first().map(String::as_str);
     shared.audit(
-        Some("project-a"),
+        audit_project,
         &format!("device-{n}"),
         AuditAction::Enrollment,
         "/api/v1/auth/enroll",
@@ -1657,6 +1699,17 @@ fn handle_product_stream(
             return;
         }
         std::thread::sleep(Duration::from_millis(20));
+        if shared.shutdown.load(Ordering::SeqCst) {
+            shared.audit(
+                Some(project_id),
+                &auth.session.device_id,
+                AuditAction::SessionRevoked,
+                request.path.as_str(),
+                "stream_closed",
+                json!({"reason": "shutdown"}),
+            );
+            return;
+        }
         match product.replay_events(project_id, task_id, current_cursor.as_deref()) {
             Ok(ProductReplay::Events {
                 events,
@@ -2008,6 +2061,8 @@ mod tests {
             trusted_proxies: vec![],
             allowed_hosts: vec!["localhost".into()],
             allowed_origins: vec!["https://localhost".into()],
+            allowed_projects: vec!["project-a".into(), "project-b".into()],
+            product_read_only: false,
             socket_path: None,
             allow_wildcard_with_tls: false,
         };
@@ -2153,6 +2208,8 @@ mod tests {
             trusted_proxies: vec![],
             allowed_hosts: vec!["localhost".into()],
             allowed_origins: vec!["https://localhost".into()],
+            allowed_projects: vec!["project-a".into(), "project-b".into()],
+            product_read_only: false,
             socket_path: None,
             allow_wildcard_with_tls: false,
         };
@@ -2671,6 +2728,8 @@ mod tests {
             trusted_proxies: vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))],
             allowed_hosts: vec!["app.example.test".into()],
             allowed_origins: vec!["https://app.example.test".into()],
+            allowed_projects: vec!["project-a".into(), "project-b".into()],
+            product_read_only: false,
             socket_path: None,
             allow_wildcard_with_tls: false,
         };
@@ -2731,6 +2790,8 @@ mod tests {
             trusted_proxies: vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))],
             allowed_hosts: vec!["app.example.test".into()],
             allowed_origins: vec!["https://app.example.test".into()],
+            allowed_projects: vec!["project-a".into(), "project-b".into()],
+            product_read_only: false,
             socket_path: None,
             allow_wildcard_with_tls: false,
         };
@@ -2894,6 +2955,22 @@ mod tests {
             product: Arc<dyn ProductDataSource>,
             redactor_secrets: &[&str],
         ) -> (RunningServer, TempDir, TempDir) {
+            start_product_server_with_scope(
+                clock,
+                product,
+                redactor_secrets,
+                vec!["project-a".into(), "project-b".into()],
+                false,
+            )
+        }
+
+        fn start_product_server_with_scope(
+            clock: Arc<FixedClock>,
+            product: Arc<dyn ProductDataSource>,
+            redactor_secrets: &[&str],
+            allowed_projects: Vec<String>,
+            product_read_only: bool,
+        ) -> (RunningServer, TempDir, TempDir) {
             let cert_dir = tempfile::tempdir().unwrap();
             let audit_dir = tempfile::tempdir().unwrap();
             let clock_dyn: Arc<dyn Clock> = {
@@ -2916,6 +2993,8 @@ mod tests {
                 trusted_proxies: vec![],
                 allowed_hosts: vec!["localhost".into()],
                 allowed_origins: vec!["https://localhost".into()],
+                allowed_projects,
+                product_read_only,
                 socket_path: None,
                 allow_wildcard_with_tls: false,
             };
@@ -2947,6 +3026,179 @@ mod tests {
                 Arc::new(StorageProductData::new(db)),
                 redactor_secrets,
             )
+        }
+
+        #[test]
+        fn product_api_enrollment_uses_configured_allowed_project_scope() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 23);
+            seed_task(
+                &mut writer,
+                &clock,
+                "project-x",
+                "task-x",
+                json!({"ok": true}),
+            );
+            seed_task(
+                &mut writer,
+                &clock,
+                "project-a",
+                "task-a",
+                json!({"ok": true}),
+            );
+            let db = {
+                let mut random = DeterministicRandom::new(19);
+                Database::open_migrated(&db_path, clock.as_ref(), &mut random).unwrap()
+            };
+            let (server, cert_dir, audit_dir) = start_product_server_with_scope(
+                clock.clone(),
+                Arc::new(StorageProductData::new(db)),
+                &[],
+                vec!["project-x".into()],
+                true,
+            );
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/projects/project-x/tasks", &[], b"");
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            let list: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(list["project_id"], "project-x");
+            assert_eq!(list["tasks"].as_array().unwrap().len(), 1);
+            assert_eq!(list["tasks"][0]["task_id"], "task-x");
+
+            // A project outside the configured allowlist is denied on every route.
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/tasks", &[], b"");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "project not allowed"})
+            );
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/tasks/task-a", &[], b"");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "project not allowed"})
+            );
+            let (status, _, body) = owner.send_raw(
+                "GET",
+                "/api/v1/projects/project-a/tasks/task-a/events",
+                &[],
+                b"",
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "project not allowed"})
+            );
+
+            // Read-only surface: every write, admin, reauth, unknown and
+            // non-GET route is refused.
+            let denied_routes: [(&str, &str, &str); 10] = [
+                (
+                    "POST",
+                    "/api/v1/projects/project-x/tasks/task-x/control",
+                    r#"{"action":"pause","expected_version":1}"#,
+                ),
+                ("POST", "/api/v1/auth/reauth", r#"{"password":"owner"}"#),
+                ("POST", "/api/v1/admin/device-enrollments", "{}"),
+                ("POST", "/api/v1/auth/revoke-session", "{}"),
+                ("POST", "/api/v1/projects/project-x/interactive/start", "{}"),
+                ("GET", "/api/v1/auth/reauth", ""),
+                ("GET", "/api/v1/unknown", ""),
+                ("GET", "/api/v1/projects/project-x/tasks/task-x/control", ""),
+                ("HEAD", "/api/v1/projects/project-x/tasks", ""),
+                ("OPTIONS", "/api/v1/projects/project-x/tasks", ""),
+            ];
+            for (method, path, body) in denied_routes {
+                let (status, _, response) = owner.send_raw(method, path, &[], body.as_bytes());
+                assert_eq!(status, 403, "read-only route {method} {path}");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response).unwrap(),
+                    json!({"error": "route_not_allowed"}),
+                    "read-only route {method} {path} body"
+                );
+            }
+            // A read route still reaches its own query validation.
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-x/tasks?foo=1", &[], b"");
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_query"})
+            );
+            server.shutdown();
+
+            // Enrollment audit records the configured project scope, not a fixture name.
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let enrollment_project: Option<String> = audit
+                .query_row(
+                    "SELECT project_id FROM audit_log WHERE action = 'enrollment' ORDER BY seq ASC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(enrollment_project.as_deref(), Some("project-x"));
+            let denied_reason: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action' AND detail_json LIKE '%route_not_allowed%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(denied_reason, denied_routes.len() as i64);
+        }
+
+        #[test]
+        fn product_api_empty_allowed_projects_denies_every_project() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 29);
+            seed_task(
+                &mut writer,
+                &clock,
+                "project-a",
+                "task-a",
+                json!({"ok": true}),
+            );
+            let db = {
+                let mut random = DeterministicRandom::new(31);
+                Database::open_migrated(&db_path, clock.as_ref(), &mut random).unwrap()
+            };
+            let (server, cert_dir, _audit) = start_product_server_with_scope(
+                clock.clone(),
+                Arc::new(StorageProductData::new(db)),
+                &[],
+                vec![],
+                true,
+            );
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/tasks", &[], b"");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "project not allowed"})
+            );
+            let (status, _, body) = owner.send_raw(
+                "GET",
+                "/api/v1/projects/project-a/tasks/task-a/events",
+                &[],
+                b"",
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "project not allowed"})
+            );
+            server.shutdown();
         }
 
         fn seed_task(

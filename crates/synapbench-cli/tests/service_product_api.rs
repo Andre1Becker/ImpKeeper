@@ -1,0 +1,1334 @@
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use synapbench_core::clock::SystemClock;
+use synapbench_core::event::{EventType, NewEvent};
+use synapbench_core::ids::DeterministicRandom;
+use synapbench_core::redaction::Redactor;
+use synapbench_core::task::TaskStatus;
+use synapbench_storage::{Database, Transition};
+
+const PROJECT: &str = "project-a";
+const TASK: &str = "task-1";
+const GOAL: &str =
+    "Read the current project's report and return a JSON citation (test, file, line).";
+const CANARY: &str = "WP04_PROJECT_B_REPORT_CANARY_671";
+const REPORT: &[u8] = include_bytes!("../../../fixtures/wp04/test-report.json");
+const TOOL_TURN: &[u8] = include_bytes!("../../../fixtures/wp04/tool-turn.sse");
+const CITATION_TURN: &[u8] = include_bytes!("../../../fixtures/wp04/citation-turn.sse");
+const ENROLL_TOKEN: &str = "enroll-token-7f3c9a2e51";
+const OWNER_REAUTH: &str = "owner-reauth-2b8d4f6a90";
+const ORIGIN: &str = "http://localhost:5173";
+
+const READY_KEYS: [&str; 3] = ["contract_version", "kind", "address"];
+const TICK_KEYS: [&str; 6] = [
+    "contract_version",
+    "tick",
+    "kind",
+    "task_id",
+    "reason",
+    "runner",
+];
+const SUMMARY_KEYS: [&str; 12] = [
+    "contract_version",
+    "stop_reason",
+    "ticks",
+    "completed",
+    "waiting",
+    "failed",
+    "no_eligible_task",
+    "idle",
+    "busy",
+    "skipped",
+    "last_task_id",
+    "last_reason",
+];
+const LIST_KEYS: [&str; 4] = ["contract_version", "project_id", "tasks", "truncated"];
+const DETAIL_KEYS: [&str; 2] = ["contract_version", "task"];
+const TASK_KEYS: [&str; 9] = [
+    "task_id",
+    "status",
+    "step",
+    "version",
+    "attempt",
+    "wait_reason",
+    "resume_policy",
+    "next_eligible_at",
+    "updated_at",
+];
+const FRAME_KEYS: [&str; 3] = ["contract_version", "cursor", "event"];
+const EVENT_KEYS: [&str; 8] = [
+    "seq",
+    "project_id",
+    "task_id",
+    "type",
+    "payload",
+    "state_version",
+    "created_at",
+    "schema_version",
+];
+
+struct ChildGuard(Option<Child>);
+
+impl ChildGuard {
+    fn new(child: Child) -> Self {
+        Self(Some(child))
+    }
+
+    fn wait(&mut self) -> std::process::ExitStatus {
+        self.0
+            .take()
+            .expect("child already waited")
+            .wait()
+            .expect("wait serve")
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+struct GatedProvider {
+    addr: SocketAddr,
+    release: Arc<(Mutex<bool>, Condvar)>,
+    requests: Arc<Mutex<Vec<String>>>,
+    shutdown: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl GatedProvider {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind gated provider");
+        let addr = listener.local_addr().expect("gated provider addr");
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let release_thread = Arc::clone(&release);
+        let requests_thread = Arc::clone(&requests);
+        let shutdown_thread = Arc::clone(&shutdown);
+        let handle = thread::spawn(move || {
+            let mut served = 0usize;
+            for incoming in listener.incoming() {
+                if shutdown_thread.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut stream) = incoming else { continue };
+                let Ok(clone) = stream.try_clone() else {
+                    continue;
+                };
+                let mut reader = BufReader::new(clone);
+                let mut raw = String::new();
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                raw.push_str(&request_line);
+                let mut content_length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    raw.push_str(&line);
+                    let trimmed = line.trim_end_matches(['\r', '\n']);
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = trimmed.split_once(':')
+                        && name.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_length = value.trim().parse().unwrap_or(0);
+                    }
+                }
+                if content_length > 0 {
+                    let mut body = vec![0u8; content_length];
+                    if reader.read_exact(&mut body).is_err() {
+                        continue;
+                    }
+                    raw.push_str(&String::from_utf8_lossy(&body));
+                }
+                requests_thread
+                    .lock()
+                    .expect("provider requests lock")
+                    .push(raw);
+                if served == 1 {
+                    let (lock, cv) = &*release_thread;
+                    let mut released = lock.lock().expect("release lock");
+                    while !*released {
+                        released = cv.wait(released).expect("release wait");
+                    }
+                }
+                let body: &[u8] = if served == 0 {
+                    TOOL_TURN
+                } else {
+                    CITATION_TURN
+                };
+                served += 1;
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body);
+                let _ = stream.flush();
+            }
+        });
+        Self {
+            addr,
+            release,
+            requests,
+            shutdown,
+            handle: Some(handle),
+        }
+    }
+
+    fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.addr.port())
+    }
+
+    fn release(&self) {
+        let (lock, cv) = &*self.release;
+        *lock.lock().expect("release lock") = true;
+        cv.notify_all();
+    }
+
+    fn request_count(&self) -> usize {
+        self.requests.lock().expect("provider requests lock").len()
+    }
+
+    fn requests_text(&self) -> String {
+        self.requests
+            .lock()
+            .expect("provider requests lock")
+            .join("\n")
+    }
+}
+
+impl Drop for GatedProvider {
+    fn drop(&mut self) {
+        self.release();
+        self.shutdown.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn assert_exact_keys(value: &Value, expected: &[&str], label: &str) {
+    let object = value
+        .as_object()
+        .unwrap_or_else(|| panic!("{label}: not a JSON object: {value}"));
+    let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    let mut expected_sorted = expected.to_vec();
+    expected_sorted.sort_unstable();
+    assert_eq!(keys, expected_sorted, "{label} fixed key set");
+}
+
+fn serve_args(db: &Path, root: &Path, base_url: &str, approve_read: bool) -> Vec<String> {
+    let mut args = vec![
+        "serve".to_string(),
+        "--db".into(),
+        db.display().to_string(),
+        "--project".into(),
+        PROJECT.into(),
+        "--project-root".into(),
+        root.display().to_string(),
+        "--report".into(),
+        "report.json".into(),
+        "--base-url".into(),
+        base_url.into(),
+        "--model".into(),
+        "fixture-model".into(),
+        "--model-version".into(),
+        "1".into(),
+        "--owner".into(),
+        "cli-serve".into(),
+    ];
+    if approve_read {
+        args.push("--approve-read".into());
+    }
+    args
+}
+
+fn api_args(
+    addr: &str,
+    origin: &str,
+    audit_db: &Path,
+    token_file: &Path,
+    reauth_file: &Path,
+) -> Vec<String> {
+    vec![
+        "--api-addr".into(),
+        addr.into(),
+        "--api-allowed-origin".into(),
+        origin.into(),
+        "--api-audit-db".into(),
+        audit_db.display().to_string(),
+        "--api-enrollment-token-file".into(),
+        token_file.display().to_string(),
+        "--api-owner-reauth-file".into(),
+        reauth_file.display().to_string(),
+    ]
+}
+
+fn raw_http(addr: SocketAddr, request: &str) -> (u16, String, String) {
+    let mut stream = TcpStream::connect(addr).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw);
+    let text = String::from_utf8_lossy(&raw).to_string();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    (status, head.to_string(), body.to_string())
+}
+
+fn enroll(addr: SocketAddr, token: &str) -> (String, String) {
+    let request = format!(
+        "POST /api/v1/auth/enroll HTTP/1.1\r\nHost: localhost\r\nX-Enrollment-Token: {token}\r\nX-Device-Name: test-device\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let (status, _, body) = raw_http(addr, &request);
+    assert_eq!(status, 200, "enroll failed: {body}");
+    let value: Value = serde_json::from_str(&body).expect("enroll JSON");
+    (
+        value["cookie_value"].as_str().unwrap().to_string(),
+        value["csrf_token"].as_str().unwrap().to_string(),
+    )
+}
+
+fn get_json(addr: SocketAddr, path: &str, cookie: &str) -> (u16, Value) {
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nCookie: synapbench_session={cookie}\r\nConnection: close\r\n\r\n"
+    );
+    let (status, _, body) = raw_http(addr, &request);
+    let value: Value = serde_json::from_str(&body)
+        .unwrap_or_else(|_| panic!("GET {path} returned non-JSON body: {body}"));
+    (status, value)
+}
+
+fn post_with_session(
+    addr: SocketAddr,
+    path: &str,
+    cookie: &str,
+    csrf: &str,
+    body: &str,
+) -> (u16, Value) {
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: localhost\r\nOrigin: {ORIGIN}\r\nCookie: synapbench_session={cookie}\r\nX-CSRF-Token: {csrf}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let (status, _, response) = raw_http(addr, &request);
+    (
+        status,
+        serde_json::from_str(&response).unwrap_or(Value::Null),
+    )
+}
+
+struct SseClient {
+    stream: TcpStream,
+    buf: Vec<u8>,
+    headers_done: bool,
+    status: u16,
+    eof: bool,
+}
+
+impl SseClient {
+    fn open(addr: SocketAddr, path: &str, cookie: &str, csrf: &str, origin: &str) -> Self {
+        let mut stream = TcpStream::connect(addr).expect("connect sse");
+        stream
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: localhost\r\nOrigin: {origin}\r\nCookie: synapbench_session={cookie}\r\nX-CSRF-Token: {csrf}\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).unwrap();
+        Self {
+            stream,
+            buf: Vec::new(),
+            headers_done: false,
+            status: 0,
+            eof: false,
+        }
+    }
+
+    fn parse_headers(&mut self) {
+        if self.headers_done {
+            return;
+        }
+        if let Some(pos) = self.buf.windows(4).position(|window| window == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&self.buf[..pos]).to_string();
+            self.status = head
+                .split_whitespace()
+                .nth(1)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            self.buf.drain(..pos + 4);
+            self.headers_done = true;
+        }
+    }
+
+    /// Reads once (bounded by the socket timeout) and returns freshly parsed
+    /// SSE `data:` frames.
+    fn poll_frames(&mut self) -> Vec<Value> {
+        let mut chunk = [0u8; 8192];
+        match self.stream.read(&mut chunk) {
+            Ok(0) => self.eof = true,
+            Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => self.eof = true,
+        }
+        self.parse_headers();
+        let mut frames = Vec::new();
+        if !self.headers_done {
+            return frames;
+        }
+        while let Some(pos) = self.buf.windows(2).position(|window| window == b"\n\n") {
+            let block = String::from_utf8_lossy(&self.buf[..pos]).to_string();
+            self.buf.drain(..pos + 2);
+            if let Some(data) = block.lines().find_map(|line| line.strip_prefix("data: "))
+                && let Ok(value) = serde_json::from_str::<Value>(data)
+            {
+                frames.push(value);
+            }
+        }
+        frames
+    }
+}
+
+fn completion_seen(frames: &[Value]) -> bool {
+    frames.iter().any(|frame| {
+        frame["event"]["type"] == "task_status_changed"
+            && frame["event"]["payload"]["reason"] == "completed"
+    })
+}
+
+fn wait_frames_into(
+    client: &mut SseClient,
+    frames: &mut Vec<Value>,
+    done: impl Fn(&[Value]) -> bool,
+    timeout: Duration,
+) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        frames.extend(client.poll_frames());
+        if done(frames) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "SSE condition not reached within {timeout:?}; frames={frames:?}"
+        );
+    }
+}
+
+fn wait_frames(
+    client: &mut SseClient,
+    done: impl Fn(&[Value]) -> bool,
+    timeout: Duration,
+) -> Vec<Value> {
+    let mut frames = Vec::new();
+    wait_frames_into(client, &mut frames, done, timeout);
+    frames
+}
+
+fn file_contains(path: &Path, needle: &[u8]) -> bool {
+    match fs::read(path) {
+        Ok(bytes) => bytes.windows(needle.len()).any(|window| window == needle),
+        Err(_) => false,
+    }
+}
+
+fn assert_absent(label: &str, text: &str) {
+    assert!(
+        !text.contains(CANARY),
+        "{label} leaked the project B canary"
+    );
+    assert!(
+        !text.contains(ENROLL_TOKEN),
+        "{label} leaked the enrollment token"
+    );
+    assert!(
+        !text.contains(OWNER_REAUTH),
+        "{label} leaked the owner reauth secret"
+    );
+}
+
+fn assert_no_secrets_in_file_set(label: &str, base: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let path: PathBuf = format!("{}{}", base.display(), suffix).into();
+        assert!(
+            !file_contains(&path, ENROLL_TOKEN.as_bytes()),
+            "{label} leaked the enrollment token into {path:?}"
+        );
+        assert!(
+            !file_contains(&path, OWNER_REAUTH.as_bytes()),
+            "{label} leaked the owner reauth secret into {path:?}"
+        );
+    }
+}
+
+fn seed_project_b_canary(db: &Path) {
+    let clock = SystemClock;
+    let mut random = DeterministicRandom::new(7);
+    let mut database = Database::open_migrated(db, &clock, &mut random).expect("seed database");
+    let redactor = Redactor::empty();
+    database
+        .create_task("project-b", "task-b", &clock, &redactor)
+        .expect("seed project B task");
+    let row = database
+        .get_task("project-b", "task-b")
+        .expect("seeded project B task");
+    database
+        .transition_task(
+            &Transition {
+                project_id: "project-b",
+                task_id: "task-b",
+                expected_version: row.version,
+                new_status: TaskStatus::Queued,
+                wait_reason: None,
+                step: None,
+                events: vec![NewEvent::new(
+                    EventType::TaskStatusChanged,
+                    json!({"note": format!("project B canary {CANARY}")}),
+                )],
+            },
+            &clock,
+            &redactor,
+        )
+        .expect("seed project B canary event");
+}
+
+#[test]
+fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("service.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("project root");
+    fs::write(root.join("report.json"), REPORT).expect("report");
+    let token_file = dir.path().join("enroll.token");
+    fs::write(&token_file, format!("{ENROLL_TOKEN}\r\n")).expect("token file");
+    let reauth_file = dir.path().join("owner.reauth");
+    fs::write(&reauth_file, format!("{OWNER_REAUTH}\n")).expect("reauth file");
+    let audit_db = dir.path().join("audit.db");
+    let stop_file = dir.path().join("service.stop");
+    seed_project_b_canary(&db);
+
+    let provider = GatedProvider::start();
+    let mut args = serve_args(&db, &root, &provider.base_url(), true);
+    args.extend([
+        "--task".into(),
+        TASK.into(),
+        "--goal".into(),
+        GOAL.into(),
+        "--poll-millis".into(),
+        "20".into(),
+        "--stop-file".into(),
+        stop_file.display().to_string(),
+    ]);
+    args.extend(api_args(
+        "127.0.0.1:0",
+        ORIGIN,
+        &audit_db,
+        &token_file,
+        &reauth_file,
+    ));
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_synapbench"))
+        .args(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve");
+    let stdout = child.stdout.take().expect("stdout");
+    let stderr = child.stderr.take().expect("stderr");
+    let mut child = ChildGuard::new(child);
+    let (tx, rx): (_, Receiver<String>) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let stderr_thread = thread::spawn(move || {
+        let mut text = String::new();
+        let _ = BufReader::new(stderr).read_to_string(&mut text);
+        text
+    });
+
+    let mut stdout_lines: Vec<String> = Vec::new();
+    let ready_line = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("read product API ready line");
+    stdout_lines.push(ready_line.clone());
+    assert!(
+        ready_line
+            .starts_with("{\"contract_version\":4,\"kind\":\"product_api_ready\",\"address\":\""),
+        "ready line shape and key order: {ready_line}"
+    );
+    let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
+    assert_exact_keys(&ready, &READY_KEYS, "ready line");
+    assert_eq!(ready["contract_version"], 4);
+    assert_eq!(ready["kind"], "product_api_ready");
+    let address: SocketAddr = ready["address"]
+        .as_str()
+        .expect("bound address")
+        .parse()
+        .expect("socket address");
+    assert!(address.ip().is_loopback());
+
+    // Anonymous access is denied.
+    let (status, _, _) = raw_http(
+        address,
+        "GET /api/v1/projects/project-a/tasks HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(status, 401, "anonymous product request must be denied");
+
+    // Enrollment strips the CRLF trailing newline from the token file.
+    let (cookie, csrf) = enroll(address, ENROLL_TOKEN);
+    let reuse = format!(
+        "POST /api/v1/auth/enroll HTTP/1.1\r\nHost: localhost\r\nX-Enrollment-Token: {ENROLL_TOKEN}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+
+    // Wait until the seeded task exists while the provider holds its second
+    // turn, then open the event stream before the task can complete.
+    let created_deadline = Instant::now() + Duration::from_secs(10);
+    let list = loop {
+        let (status, list) = get_json(address, "/api/v1/projects/project-a/tasks", &cookie);
+        assert_eq!(status, 200, "task list: {list}");
+        if list["tasks"].as_array().map(Vec::len) == Some(1) {
+            break list;
+        }
+        assert!(
+            Instant::now() < created_deadline,
+            "seeded task was not visible in time: {list}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_exact_keys(&list, &LIST_KEYS, "task list");
+    assert_eq!(list["contract_version"], 1);
+    assert_eq!(list["project_id"], PROJECT);
+    assert_eq!(list["truncated"], false);
+    assert_absent("task list body", &list.to_string());
+    let tasks = list["tasks"].as_array().expect("tasks array");
+    assert_eq!(tasks.len(), 1, "project B task must not appear");
+    assert_exact_keys(&tasks[0], &TASK_KEYS, "task summary");
+    assert_eq!(tasks[0]["task_id"], TASK);
+    assert_ne!(
+        tasks[0]["status"], "completed",
+        "the stream must connect while the task is still held running"
+    );
+
+    let mut live = SseClient::open(
+        address,
+        "/api/v1/projects/project-a/tasks/task-1/events",
+        &cookie,
+        &csrf,
+        ORIGIN,
+    );
+
+    let mut frames = Vec::new();
+    wait_frames_into(
+        &mut live,
+        &mut frames,
+        |frames| !frames.is_empty(),
+        Duration::from_secs(10),
+    );
+    assert!(
+        !completion_seen(&frames),
+        "task must still be held before the provider release"
+    );
+    let before_release_len = frames.len();
+    let before_release_seq = frames
+        .last()
+        .expect("initial frame")
+        .get("event")
+        .and_then(|event| event.get("seq"))
+        .and_then(Value::as_i64)
+        .expect("initial seq");
+
+    provider.release();
+    wait_frames_into(
+        &mut live,
+        &mut frames,
+        completion_seen,
+        Duration::from_secs(15),
+    );
+    assert_eq!(live.status, 200, "live stream HTTP status");
+    assert!(
+        frames.len() > before_release_len,
+        "completion frames must be delivered after the stream connected"
+    );
+    let live_tail_seqs: Vec<i64> = frames[before_release_len..]
+        .iter()
+        .map(|frame| frame["event"]["seq"].as_i64().expect("live tail seq"))
+        .collect();
+    assert!(
+        live_tail_seqs.iter().all(|seq| *seq > before_release_seq),
+        "live frames must follow the pre-release frames: {live_tail_seqs:?}"
+    );
+
+    let (status, detail) = get_json(address, "/api/v1/projects/project-a/tasks/task-1", &cookie);
+    assert_eq!(status, 200, "task detail: {detail}");
+    assert_exact_keys(&detail, &DETAIL_KEYS, "task detail");
+    assert_eq!(detail["contract_version"], 1);
+    assert_exact_keys(&detail["task"], &TASK_KEYS, "task detail task");
+    assert_absent("task detail body", &detail.to_string());
+
+    // The consumed enrollment token is rejected.
+    assert_eq!(raw_http(address, &reuse).0, 401);
+
+    // A foreign project is denied on both the JSON routes and the stream, and
+    // the denial body never leaks the seeded project B canary.
+    let (status, _, body) = raw_http(
+        address,
+        &format!(
+            "GET /api/v1/projects/project-b/tasks HTTP/1.1\r\nHost: localhost\r\nCookie: synapbench_session={cookie}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert_eq!(status, 403);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).expect("denial JSON"),
+        json!({"error": "project not allowed"})
+    );
+    assert_absent("project B denial body", &body);
+    let (status, _, body) = raw_http(
+        address,
+        &format!(
+            "GET /api/v1/projects/project-b/tasks/task-b/events HTTP/1.1\r\nHost: localhost\r\nOrigin: {ORIGIN}\r\nCookie: synapbench_session={cookie}\r\nX-CSRF-Token: {csrf}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert_eq!(status, 403);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).expect("stream denial JSON"),
+        json!({"error": "project not allowed"})
+    );
+    assert_absent("project B stream denial body", &body);
+
+    // The live stream delivered stored and later events once in sequence order.
+    let mut seqs = Vec::new();
+    for frame in &frames {
+        assert_exact_keys(frame, &FRAME_KEYS, "event frame");
+        assert_eq!(frame["contract_version"], 1);
+        assert!(frame["cursor"].as_str().is_some_and(|c| !c.is_empty()));
+        assert_exact_keys(&frame["event"], &EVENT_KEYS, "event envelope");
+        assert!(frame["event"].get("thinking").is_none());
+        assert!(frame["event"].get("reasoning").is_none());
+        seqs.push(frame["event"]["seq"].as_i64().expect("seq"));
+    }
+    assert!(
+        seqs.windows(2).all(|pair| pair[1] == pair[0] + 1),
+        "sequences must be ascending and contiguous: {seqs:?}"
+    );
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame["event"]["type"] == "task_created")
+    );
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame["event"]["type"] == "effect_confirmed")
+    );
+    assert!(frames.iter().any(|frame| {
+        frame["event"]["type"] == "task_status_changed"
+            && frame["event"]["payload"]["reason"] == "completed"
+    }));
+
+    // The completed task is visible through the product API.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let completed_detail = loop {
+        let (status, detail) =
+            get_json(address, "/api/v1/projects/project-a/tasks/task-1", &cookie);
+        assert_eq!(status, 200);
+        if detail["task"]["status"] == "completed" {
+            break detail;
+        }
+        assert!(Instant::now() < deadline, "task never completed: {detail}");
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(completed_detail["task"]["version"], 6);
+    assert_eq!(completed_detail["task"]["attempt"], 1);
+    assert_eq!(completed_detail["task"]["step"], 3);
+
+    // The service port exposes only the read-only product surface: write,
+    // admin, reauth, revocation and interactive routes are refused.
+    let denied_routes = vec![
+        (
+            "/api/v1/projects/project-a/tasks/task-1/control",
+            r#"{"action":"pause","expected_version":6}"#.to_string(),
+        ),
+        (
+            "/api/v1/auth/reauth",
+            format!(r#"{{"password":"{OWNER_REAUTH}"}}"#),
+        ),
+        ("/api/v1/admin/device-enrollments", "{}".to_string()),
+        ("/api/v1/auth/revoke-session", "{}".to_string()),
+        (
+            "/api/v1/projects/project-a/interactive/start",
+            "{}".to_string(),
+        ),
+    ];
+    for (path, request_body) in &denied_routes {
+        let (status, body) = post_with_session(address, path, &cookie, &csrf, request_body);
+        assert_eq!(status, 403, "read-only route {path}");
+        assert_eq!(body, json!({"error": "route_not_allowed"}), "route {path}");
+    }
+
+    // A reconnect carrying a recorded cursor replays only later events.
+    assert!(
+        frames.len() >= 3,
+        "need at least three frames for a mid cursor"
+    );
+    let mid_index = 1;
+    let mid_cursor = frames[mid_index]["cursor"].as_str().unwrap().to_string();
+    let mid_seq = seqs[mid_index];
+    let expected_tail: Vec<i64> = seqs[mid_index + 1..].to_vec();
+    assert!(!expected_tail.is_empty());
+    let replay_path = format!("/api/v1/projects/project-a/tasks/task-1/events?cursor={mid_cursor}");
+    let mut replay = SseClient::open(address, &replay_path, &cookie, &csrf, ORIGIN);
+    let replayed = wait_frames(
+        &mut replay,
+        |got| got.len() >= expected_tail.len(),
+        Duration::from_secs(10),
+    );
+    let replayed_seqs: Vec<i64> = replayed
+        .iter()
+        .take(expected_tail.len())
+        .map(|frame| frame["event"]["seq"].as_i64().expect("replayed seq"))
+        .collect();
+    assert_eq!(replayed_seqs, expected_tail, "replay from cursor");
+    assert!(replayed_seqs.iter().all(|seq| *seq > mid_seq));
+    let mut reconnects = replayed_seqs.clone();
+    reconnects.sort_unstable();
+    reconnects.dedup();
+    assert_eq!(
+        reconnects.len(),
+        replayed_seqs.len(),
+        "replay has no duplicates"
+    );
+    for frame in &replayed {
+        assert_absent("replayed frame", &frame.to_string());
+    }
+    drop(replay);
+    drop(live);
+
+    // An idle stream stays open until shutdown closes it.
+    let last_cursor = frames
+        .last()
+        .expect("frames")
+        .get("cursor")
+        .unwrap()
+        .as_str()
+        .unwrap();
+    let idle_path = format!("/api/v1/projects/project-a/tasks/task-1/events?cursor={last_cursor}");
+    let mut idle = SseClient::open(address, &idle_path, &cookie, &csrf, ORIGIN);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !idle.headers_done {
+        assert!(
+            Instant::now() < deadline,
+            "idle stream headers not received"
+        );
+        let _ = idle.poll_frames();
+    }
+    assert_eq!(idle.status, 200);
+    assert!(
+        idle.poll_frames().is_empty(),
+        "idle stream has no extra events"
+    );
+
+    // Stop the service: shutdown is initiated before the summary line; the
+    // listener is joined (new connections refused) and the idle stream closes.
+    fs::write(&stop_file, b"stop").expect("write stop file");
+    let summary = loop {
+        let line = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("read summary line");
+        stdout_lines.push(line.clone());
+        let value: Value =
+            serde_json::from_str(&line).unwrap_or_else(|_| panic!("non-JSON stdout line: {line}"));
+        if value.get("stop_reason").is_some() {
+            break value;
+        }
+        assert_exact_keys(&value, &TICK_KEYS, "tick line");
+        assert_eq!(value["contract_version"], 4);
+    };
+    assert_exact_keys(&summary, &SUMMARY_KEYS, "summary line");
+    assert_eq!(summary["contract_version"], 4);
+    assert_eq!(summary["stop_reason"], "stop_requested");
+    assert_eq!(summary["completed"], 1);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !idle.eof {
+        assert!(
+            Instant::now() < deadline,
+            "active stream not closed after shutdown"
+        );
+        let _ = idle.poll_frames();
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match TcpStream::connect_timeout(&address, Duration::from_millis(100)) {
+            Err(_) => break,
+            Ok(_) if Instant::now() > deadline => {
+                panic!("product API still accepts connections after shutdown")
+            }
+            Ok(_) => thread::sleep(Duration::from_millis(20)),
+        }
+    }
+    let exit = child.wait();
+    assert!(exit.success(), "serve must exit zero after stop_requested");
+    for line in rx.try_iter() {
+        stdout_lines.push(line);
+    }
+    let stderr_text = stderr_thread.join().expect("stderr thread");
+    let stdout_text = stdout_lines.join("\n");
+
+    assert_eq!(provider.request_count(), 2, "one completion path only");
+    let provider_requests = provider.requests_text();
+    assert_absent("provider requests", &provider_requests);
+    assert_absent("stdout", &stdout_text);
+    assert_absent("stderr", &stderr_text);
+    for frame in &frames {
+        assert_absent("event frame", &serde_json::to_string(frame).unwrap());
+    }
+    assert_no_secrets_in_file_set("service database", &db);
+    assert_no_secrets_in_file_set("audit database", &audit_db);
+    // The seeded project B canary really exists in the database bytes (stored
+    // project B event) and never reaches stdout, frames, audit bytes or output.
+    assert!(
+        file_contains(&db, CANARY.as_bytes()),
+        "seeded project B canary must exist in the database"
+    );
+    for suffix in ["", "-wal", "-shm"] {
+        let path: PathBuf = format!("{}{}", audit_db.display(), suffix).into();
+        assert!(
+            !file_contains(&path, CANARY.as_bytes()),
+            "project B canary leaked into audit database {path:?}"
+        );
+    }
+    let audit = rusqlite::Connection::open(&audit_db).expect("open audit db");
+    let audit_entries: i64 = audit
+        .query_row("SELECT COUNT(*) FROM audit_log", [], |row| row.get(0))
+        .expect("audit entries");
+    assert!(audit_entries > 0, "remote session audit entries recorded");
+    let enrollment_project: Option<String> = audit
+        .query_row(
+            "SELECT project_id FROM audit_log WHERE action = 'enrollment' ORDER BY seq ASC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("enrollment audit row");
+    assert_eq!(enrollment_project.as_deref(), Some(PROJECT));
+    let route_denials: i64 = audit
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action' AND detail_json LIKE '%route_not_allowed%'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("route denial audit rows");
+    assert_eq!(route_denials, 5, "read-only route denials are audited");
+}
+
+fn valid_api_command(dir: &tempfile::TempDir, db: &Path, root: &Path, addr: &str) -> Vec<String> {
+    let token_file = dir.path().join("valid.token");
+    let reauth_file = dir.path().join("valid.reauth");
+    let audit_db = dir.path().join("audit.db");
+    if !token_file.exists() {
+        fs::write(&token_file, ENROLL_TOKEN).unwrap();
+        fs::write(&reauth_file, OWNER_REAUTH).unwrap();
+    }
+    let mut args = serve_args(db, root, "http://127.0.0.1:9", true);
+    args.extend(["--task".into(), TASK.into(), "--goal".into(), GOAL.into()]);
+    args.extend(api_args(addr, ORIGIN, &audit_db, &token_file, &reauth_file));
+    args
+}
+
+fn replace_flag_value(args: &mut [String], flag: &str, value: &str) {
+    let index = args
+        .iter()
+        .position(|arg| arg == flag)
+        .unwrap_or_else(|| panic!("missing flag {flag}"));
+    args[index + 1] = value.to_string();
+}
+
+fn remove_flag(args: &mut Vec<String>, flag: &str) {
+    let index = args
+        .iter()
+        .position(|arg| arg == flag)
+        .unwrap_or_else(|| panic!("missing flag {flag}"));
+    args.drain(index..index + 2);
+}
+
+#[test]
+fn cli_serve_refuses_invalid_product_api_inputs_before_opening_the_database() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    fs::write(root.join("report.json"), REPORT).expect("report");
+
+    let empty_token = dir.path().join("empty.token");
+    fs::write(&empty_token, b"").unwrap();
+    let short_token = dir.path().join("short.token");
+    fs::write(&short_token, b"short-token").unwrap();
+    let whitespace_token = dir.path().join("whitespace.token");
+    fs::write(&whitespace_token, b"token with space").unwrap();
+    let control_token = dir.path().join("control.token");
+    fs::write(&control_token, b"tok\nen-value-long-enough").unwrap();
+    let oversized_token = dir.path().join("large.token");
+    fs::write(&oversized_token, "a".repeat(513)).unwrap();
+    let empty_reauth = dir.path().join("empty.reauth");
+    fs::write(&empty_reauth, b"").unwrap();
+    let short_reauth = dir.path().join("short.reauth");
+    fs::write(&short_reauth, b"short").unwrap();
+    let control_reauth = dir.path().join("control.reauth");
+    fs::write(&control_reauth, b"owner\nsecret-value-long").unwrap();
+    let oversized_reauth = dir.path().join("large.reauth");
+    fs::write(&oversized_reauth, "a".repeat(513)).unwrap();
+
+    type ArgEdit = Box<dyn Fn(&mut Vec<String>)>;
+    let cases: Vec<(&str, ArgEdit)> = vec![
+        (
+            "api_flags",
+            Box::new(|args| remove_flag(args, "--api-owner-reauth-file")),
+        ),
+        (
+            "api_flags",
+            Box::new(|args| {
+                let mut kept = Vec::new();
+                let mut iter = args.clone().into_iter().peekable();
+                while let Some(arg) = iter.next() {
+                    if arg.starts_with("--api-") {
+                        let _ = iter.next();
+                    } else {
+                        kept.push(arg);
+                    }
+                }
+                *args = kept;
+                args.extend(["--api-allowed-origin".into(), ORIGIN.into()]);
+            }),
+        ),
+        (
+            "api_addr",
+            Box::new(|args| replace_flag_value(args, "--api-addr", "not-an-address")),
+        ),
+        (
+            "api_addr",
+            Box::new(|args| replace_flag_value(args, "--api-addr", "0.0.0.0:0")),
+        ),
+        (
+            "api_allowed_origin",
+            Box::new(|args| replace_flag_value(args, "--api-allowed-origin", "localhost:5173")),
+        ),
+        (
+            "api_allowed_origin",
+            Box::new(|args| {
+                replace_flag_value(args, "--api-allowed-origin", "http://localhost:5173/path")
+            }),
+        ),
+        (
+            "api_allowed_origin",
+            Box::new(|args| replace_flag_value(args, "--api-allowed-origin", "http://localhost:")),
+        ),
+        (
+            "api_allowed_origin",
+            Box::new(|args| replace_flag_value(args, "--api-allowed-origin", "http://host:99999")),
+        ),
+        (
+            "api_allowed_origin",
+            Box::new(|args| {
+                replace_flag_value(args, "--api-allowed-origin", "http://local host:5173")
+            }),
+        ),
+        (
+            "api_allowed_origin",
+            Box::new(|args| {
+                replace_flag_value(args, "--api-allowed-origin", "http://localhost:5173?x=1")
+            }),
+        ),
+        (
+            "api_allowed_origin",
+            Box::new(|args| {
+                replace_flag_value(args, "--api-allowed-origin", "http://localhost:5173#frag")
+            }),
+        ),
+        (
+            "api_allowed_origin",
+            Box::new(|args| {
+                replace_flag_value(args, "--api-allowed-origin", "http://user@localhost:5173")
+            }),
+        ),
+        (
+            "api_allowed_origin",
+            Box::new(|args| {
+                replace_flag_value(
+                    args,
+                    "--api-allowed-origin",
+                    &format!("http://{}", "a".repeat(130)),
+                )
+            }),
+        ),
+        (
+            "api_audit_db",
+            Box::new(|args| replace_flag_value(args, "--api-audit-db", "bad\npath")),
+        ),
+        (
+            "api_audit_db",
+            Box::new(|args| replace_flag_value(args, "--api-audit-db", &"a".repeat(1025))),
+        ),
+        (
+            "api_audit_db",
+            Box::new(|args| {
+                let index = args
+                    .iter()
+                    .position(|arg| arg == "--db")
+                    .expect("--db flag");
+                let db = args[index + 1].clone();
+                replace_flag_value(args, "--api-audit-db", &db);
+            }),
+        ),
+        (
+            "api_audit_db",
+            Box::new(|args| {
+                let index = args
+                    .iter()
+                    .position(|arg| arg == "--db")
+                    .expect("--db flag");
+                let db = PathBuf::from(&args[index + 1]);
+                let alias = db
+                    .parent()
+                    .expect("db parent")
+                    .join(".")
+                    .join(db.file_name().expect("db file name"));
+                replace_flag_value(args, "--api-audit-db", &alias.display().to_string());
+            }),
+        ),
+        (
+            "api_enrollment_token_file",
+            Box::new(|args| {
+                replace_flag_value(
+                    args,
+                    "--api-enrollment-token-file",
+                    "/nonexistent/token.file",
+                )
+            }),
+        ),
+        (
+            "api_enrollment_token_file",
+            Box::new({
+                let path = empty_token.display().to_string();
+                move |args| replace_flag_value(args, "--api-enrollment-token-file", &path)
+            }),
+        ),
+        (
+            "api_enrollment_token_file",
+            Box::new({
+                let path = short_token.display().to_string();
+                move |args| replace_flag_value(args, "--api-enrollment-token-file", &path)
+            }),
+        ),
+        (
+            "api_enrollment_token_file",
+            Box::new({
+                let path = whitespace_token.display().to_string();
+                move |args| replace_flag_value(args, "--api-enrollment-token-file", &path)
+            }),
+        ),
+        (
+            "api_enrollment_token_file",
+            Box::new({
+                let path = control_token.display().to_string();
+                move |args| replace_flag_value(args, "--api-enrollment-token-file", &path)
+            }),
+        ),
+        (
+            "api_enrollment_token_file",
+            Box::new({
+                let path = oversized_token.display().to_string();
+                move |args| replace_flag_value(args, "--api-enrollment-token-file", &path)
+            }),
+        ),
+        (
+            "api_owner_reauth_file",
+            Box::new(|args| {
+                replace_flag_value(args, "--api-owner-reauth-file", "/nonexistent/reauth.file")
+            }),
+        ),
+        (
+            "api_owner_reauth_file",
+            Box::new({
+                let path = empty_reauth.display().to_string();
+                move |args| replace_flag_value(args, "--api-owner-reauth-file", &path)
+            }),
+        ),
+        (
+            "api_owner_reauth_file",
+            Box::new({
+                let path = short_reauth.display().to_string();
+                move |args| replace_flag_value(args, "--api-owner-reauth-file", &path)
+            }),
+        ),
+        (
+            "api_owner_reauth_file",
+            Box::new({
+                let path = control_reauth.display().to_string();
+                move |args| replace_flag_value(args, "--api-owner-reauth-file", &path)
+            }),
+        ),
+        (
+            "api_owner_reauth_file",
+            Box::new({
+                let path = oversized_reauth.display().to_string();
+                move |args| replace_flag_value(args, "--api-owner-reauth-file", &path)
+            }),
+        ),
+    ];
+
+    for (index, (label, edit)) in cases.into_iter().enumerate() {
+        let db = dir.path().join(format!("invalid-{index}.sqlite"));
+        let mut args = valid_api_command(&dir, &db, &root, "127.0.0.1:0");
+        edit(&mut args);
+        let output = Command::new(env!("CARGO_BIN_EXE_synapbench"))
+            .args(&args)
+            .output()
+            .expect("run serve");
+        assert!(!output.status.success(), "case {index} ({label}) must fail");
+        assert!(
+            output.stdout.is_empty(),
+            "case {index} ({label}) printed stdout: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("invalid service input: {label}")),
+            "case {index}: expected label {label} in stderr: {stderr}"
+        );
+        assert!(
+            !db.exists(),
+            "case {index} ({label}) opened the database before validation"
+        );
+    }
+
+    // An empty audit path is refused by clap's argument parsing before any
+    // database is opened (it never reaches the service validator label).
+    let db = dir.path().join("empty-audit.sqlite");
+    let mut args = valid_api_command(&dir, &db, &root, "127.0.0.1:0");
+    replace_flag_value(&mut args, "--api-audit-db", "");
+    let output = Command::new(env!("CARGO_BIN_EXE_synapbench"))
+        .args(&args)
+        .output()
+        .expect("run serve");
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--api-audit-db"),
+        "empty audit path must be refused by argument parsing"
+    );
+    assert!(!db.exists(), "empty audit path must not open the database");
+}
+
+#[test]
+fn cli_serve_api_bind_failure_exits_without_ticks_or_task_writes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("bind-failure.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    fs::write(root.join("report.json"), REPORT).expect("report");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("occupy port");
+    let occupied = listener.local_addr().unwrap();
+    let args = valid_api_command(&dir, &db, &root, &occupied.to_string());
+    let output = Command::new(env!("CARGO_BIN_EXE_synapbench"))
+        .args(&args)
+        .output()
+        .expect("run serve");
+    assert!(!output.status.success(), "bind failure must exit non-zero");
+    assert!(
+        output.stdout.is_empty(),
+        "bind failure must print no tick or summary line: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("product API startup failed"),
+        "bind failure message missing: {stderr}"
+    );
+    let conn = rusqlite::Connection::open(&db).expect("open db");
+    let tasks: i64 = conn
+        .query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0))
+        .expect("task count");
+    let events: i64 = conn
+        .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
+        .expect("event count");
+    assert_eq!(tasks, 0, "bind failure must not create or claim a task");
+    assert_eq!(events, 0, "bind failure must not record events");
+    drop(listener);
+}
+
+#[test]
+fn cli_serve_api_audit_open_failure_happens_before_the_service_database() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("audit-failure.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    fs::write(root.join("report.json"), REPORT).expect("report");
+    let mut args = valid_api_command(&dir, &db, &root, "127.0.0.1:0");
+    let missing_parent = dir.path().join("missing-dir").join("audit.db");
+    replace_flag_value(
+        &mut args,
+        "--api-audit-db",
+        &missing_parent.display().to_string(),
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_synapbench"))
+        .args(&args)
+        .output()
+        .expect("run serve");
+    assert!(
+        !output.status.success(),
+        "audit open failure must exit non-zero"
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "audit open failure must print no tick or summary line"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("product API audit log failed"),
+        "audit open failure message missing: {stderr}"
+    );
+    assert!(
+        !db.exists(),
+        "audit log startup failure must happen before the service database is created"
+    );
+}

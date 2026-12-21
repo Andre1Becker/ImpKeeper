@@ -182,8 +182,12 @@ impl AuditLog {
             serde_json::to_string(&input.detail).map_err(|_| AuditError::Serialization)?;
         let action = input.action.as_str();
         let scan_text = format!(
-            "{} {} {} {}",
-            input.actor, input.target, input.outcome, detail_json
+            "{} {} {} {} {}",
+            input.project_id.as_deref().unwrap_or_default(),
+            input.actor,
+            input.target,
+            input.outcome,
+            detail_json
         );
         if self
             .forbidden_values
@@ -389,6 +393,26 @@ mod tests {
         let manifest: Value = serde_json::from_slice(&export).unwrap();
         assert_eq!(manifest["count"], 2);
         assert!(!String::from_utf8_lossy(&export).contains("CANARY_SECRET_B_1"));
+    }
+
+    #[test]
+    fn secret_only_in_project_id_is_refused_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.db");
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock::new(1000));
+        let mut audit = AuditLog::open(&path, clock).unwrap();
+        audit.deny_secret_value("PROJECT_ID_SECRET_1");
+        audit.append(input(AuditAction::AuthSuccess)).unwrap();
+        let before = audit.entries().unwrap().len();
+        let attempt = AuditInput {
+            project_id: Some("project PROJECT_ID_SECRET_1".into()),
+            ..input(AuditAction::BlockedAction)
+        };
+        assert!(matches!(
+            audit.append(attempt),
+            Err(AuditError::SecretInEntry)
+        ));
+        assert_eq!(audit.entries().unwrap().len(), before);
     }
 
     #[test]

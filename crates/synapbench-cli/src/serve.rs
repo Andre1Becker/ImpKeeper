@@ -1,21 +1,34 @@
-use std::path::PathBuf;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Args;
+use serde::Serialize;
 use synapbench_core::clock::{Clock, SystemClock};
 use synapbench_core::ids::SystemRandom;
 use synapbench_core::redaction::Redactor;
 use synapbench_orchestrator::Orchestrator;
-use synapbench_orchestrator::runner::RunnerRoute;
+use synapbench_orchestrator::runner::{RUNNER_CONTRACT_VERSION, RunnerRoute};
 use synapbench_orchestrator::service::{
     ServeRequest, ServeSeed, ServeTick, serve_loop, validate_serve_request,
 };
+use synapbench_security::audit::AuditLog;
+use synapbench_security::product_api::{ProductDataSource, StorageProductData};
+use synapbench_security::remote::{BindMode, RemoteConfig, start_server_with_product_data};
+use synapbench_storage::Database;
 
 use crate::run::{report_job, report_worker_binary};
 
+const MAX_API_ORIGIN_BYTES: usize = 128;
+const MIN_API_SECRET_BYTES: usize = 16;
+const MAX_API_SECRET_BYTES: usize = 512;
+const MAX_API_PATH_CHARS: usize = 1024;
+const PRODUCT_API_READY_KIND: &str = "product_api_ready";
+
 /// Long-running single-project worker loop over the durable queue on an
-/// explicit loopback openai-compatible provider route.
+/// explicit loopback openai-compatible provider route, with optional read-only
+/// product-API exposure on an explicit loopback remote boundary.
 #[derive(Debug, Args)]
 pub struct ServeArgs {
     /// SQLite database path (opened and migrated).
@@ -72,6 +85,188 @@ pub struct ServeArgs {
     /// Graceful stop request file; the loop stops before the next tick when it exists.
     #[arg(long)]
     pub stop_file: Option<PathBuf>,
+    /// Loopback socket address of the read-only product API (e.g. 127.0.0.1:8080 or 127.0.0.1:0).
+    #[arg(long)]
+    pub api_addr: Option<String>,
+    /// Allowed browser Origin for product-API stream subscriptions (repeatable; at least one).
+    #[arg(long = "api-allowed-origin")]
+    pub api_allowed_origins: Vec<String>,
+    /// Audit database path of the product-API remote boundary.
+    #[arg(long)]
+    pub api_audit_db: Option<PathBuf>,
+    /// File holding the one-time device enrollment token.
+    #[arg(long)]
+    pub api_enrollment_token_file: Option<PathBuf>,
+    /// File holding the owner re-authentication secret.
+    #[arg(long)]
+    pub api_owner_reauth_file: Option<PathBuf>,
+}
+
+struct ProductApiOptions {
+    addr: SocketAddr,
+    allowed_origins: Vec<String>,
+    audit_db: PathBuf,
+    enrollment_token: String,
+    owner_reauth_secret: String,
+}
+
+#[derive(Serialize)]
+struct ProductApiReadyLine {
+    contract_version: u32,
+    kind: &'static str,
+    address: String,
+}
+
+fn invalid_api_input(label: &'static str) -> Box<dyn std::error::Error> {
+    format!("invalid service input: {label}").into()
+}
+
+fn valid_origin(origin: &str) -> bool {
+    if origin.is_empty() || origin.len() > MAX_API_ORIGIN_BYTES {
+        return false;
+    }
+    let Some(rest) = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    if rest.is_empty()
+        || rest
+            .bytes()
+            .any(|b| !(0x21..=0x7e).contains(&b) || matches!(b, b'/' | b'?' | b'#' | b'@' | b'\\'))
+    {
+        return false;
+    }
+    if let Some(after_bracket) = rest.strip_prefix('[') {
+        let Some(end) = after_bracket.find(']') else {
+            return false;
+        };
+        let host = &after_bracket[..end];
+        if host.is_empty()
+            || host
+                .bytes()
+                .any(|b| !(b.is_ascii_hexdigit() || b == b':' || b == b'.'))
+        {
+            return false;
+        }
+        let tail = &after_bracket[end + 1..];
+        tail.is_empty()
+            || (tail.starts_with(':')
+                && tail.len() > 1
+                && tail[1..].bytes().all(|b| b.is_ascii_digit())
+                && tail[1..].parse::<u16>().is_ok())
+    } else {
+        match rest.split_once(':') {
+            None => true,
+            Some((host, port)) => {
+                !host.is_empty()
+                    && !port.is_empty()
+                    && port.bytes().all(|b| b.is_ascii_digit())
+                    && port.parse::<u16>().is_ok()
+            }
+        }
+    }
+}
+
+fn normalized_path(path: &Path) -> Option<PathBuf> {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return Some(canonical);
+    }
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let name = path.file_name()?;
+    Some(std::fs::canonicalize(parent).ok()?.join(name))
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    match (normalized_path(left), normalized_path(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => left == right,
+    }
+}
+
+fn read_secret_file(
+    path: &Path,
+    label: &'static str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let content = std::fs::read_to_string(path).map_err(|_| invalid_api_input(label))?;
+    let trimmed = content
+        .strip_suffix("\r\n")
+        .or_else(|| content.strip_suffix('\n'))
+        .unwrap_or(&content);
+    if trimmed.len() < MIN_API_SECRET_BYTES
+        || trimmed.len() > MAX_API_SECRET_BYTES
+        || !trimmed.bytes().all(|b| (0x21..=0x7e).contains(&b))
+    {
+        return Err(invalid_api_input(label));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_product_api_args(
+    args: &ServeArgs,
+) -> Result<Option<ProductApiOptions>, Box<dyn std::error::Error>> {
+    let group_present = args.api_addr.is_some()
+        || !args.api_allowed_origins.is_empty()
+        || args.api_audit_db.is_some()
+        || args.api_enrollment_token_file.is_some()
+        || args.api_owner_reauth_file.is_some();
+    if !group_present {
+        return Ok(None);
+    }
+    let complete = args.api_addr.is_some()
+        && !args.api_allowed_origins.is_empty()
+        && args.api_audit_db.is_some()
+        && args.api_enrollment_token_file.is_some()
+        && args.api_owner_reauth_file.is_some();
+    if !complete {
+        return Err(invalid_api_input("api_flags"));
+    }
+    let addr_text = args.api_addr.as_deref().unwrap_or_default();
+    let addr: SocketAddr = addr_text
+        .parse()
+        .map_err(|_| invalid_api_input("api_addr"))?;
+    if !addr.ip().is_loopback() {
+        return Err(invalid_api_input("api_addr"));
+    }
+    for origin in &args.api_allowed_origins {
+        if !valid_origin(origin) {
+            return Err(invalid_api_input("api_allowed_origin"));
+        }
+    }
+    let audit_db = args.api_audit_db.clone().unwrap_or_default();
+    let audit_text = audit_db
+        .to_str()
+        .ok_or_else(|| invalid_api_input("api_audit_db"))?;
+    if audit_text.is_empty()
+        || audit_text.len() > MAX_API_PATH_CHARS
+        || audit_text.chars().any(char::is_control)
+        || same_path(&audit_db, &args.db)
+    {
+        return Err(invalid_api_input("api_audit_db"));
+    }
+    let enrollment_token = read_secret_file(
+        args.api_enrollment_token_file
+            .as_deref()
+            .unwrap_or_else(|| Path::new("")),
+        "api_enrollment_token_file",
+    )?;
+    let owner_reauth_secret = read_secret_file(
+        args.api_owner_reauth_file
+            .as_deref()
+            .unwrap_or_else(|| Path::new("")),
+        "api_owner_reauth_file",
+    )?;
+    Ok(Some(ProductApiOptions {
+        addr,
+        allowed_origins: args.api_allowed_origins.clone(),
+        audit_db,
+        enrollment_token,
+        owner_reauth_secret,
+    }))
 }
 
 pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::Error>> {
@@ -108,25 +303,89 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
     validate_serve_request(&request).map_err(|err| -> Box<dyn std::error::Error> {
         format!("invalid service input: {}", err.label()).into()
     })?;
+    let product_api = validate_product_api_args(args)?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let redactor = Redactor::empty();
+    let redactor = match &product_api {
+        Some(options) => Redactor::new([
+            options.enrollment_token.clone(),
+            options.owner_reauth_secret.clone(),
+        ])
+        .map_err(|_| -> Box<dyn std::error::Error> {
+            "invalid product API secret".to_string().into()
+        })?,
+        None => Redactor::empty(),
+    };
+    let api_audit = match &product_api {
+        Some(options) => {
+            let mut audit = AuditLog::open(&options.audit_db, clock.clone())
+                .map_err(|err| format!("product API audit log failed: {err}"))?;
+            audit.deny_secret_value(options.enrollment_token.clone());
+            audit.deny_secret_value(options.owner_reauth_secret.clone());
+            Some(Arc::new(audit))
+        }
+        None => None,
+    };
     let mut random = SystemRandom;
     let mut orch = Orchestrator::open(&args.db, clock.as_ref(), &mut random)?;
+    let mut api_server = match (&product_api, api_audit) {
+        (Some(options), Some(audit)) => {
+            let product_db = Database::open_migrated(&args.db, clock.as_ref(), &mut random)?;
+            let product: Arc<dyn ProductDataSource> = Arc::new(StorageProductData::new(product_db));
+            let config = RemoteConfig {
+                mode: Some(BindMode::Loopback),
+                bind_addr: Some(options.addr),
+                tls: None,
+                trusted_proxies: vec![],
+                allowed_hosts: vec![],
+                allowed_origins: options.allowed_origins.clone(),
+                allowed_projects: vec![args.project.clone()],
+                product_read_only: true,
+                socket_path: None,
+                allow_wildcard_with_tls: false,
+            };
+            let server = start_server_with_product_data(
+                config,
+                clock.clone(),
+                audit,
+                redactor.clone(),
+                options.owner_reauth_secret.clone(),
+                options.enrollment_token.clone(),
+                product,
+            )
+            .map_err(|err| format!("product API startup failed: {err}"))?;
+            let address = server.address().map(|addr| addr.to_string()).ok_or_else(
+                || -> Box<dyn std::error::Error> {
+                    "product API address unavailable".to_string().into()
+                },
+            )?;
+            let ready = ProductApiReadyLine {
+                contract_version: RUNNER_CONTRACT_VERSION,
+                kind: PRODUCT_API_READY_KIND,
+                address,
+            };
+            println!("{}", serde_json::to_string(&ready)?);
+            Some(server)
+        }
+        _ => None,
+    };
     let mut job_factory = || report_job(&worker, &project_root, &args.report);
     let sink_failed = std::cell::Cell::new(false);
     let mut on_tick = |current: &ServeTick| match serde_json::to_string(current) {
         Ok(line) => println!("{line}"),
         Err(_) => sink_failed.set(true),
     };
-    let summary = serve_loop(
+    let loop_result = serve_loop(
         &mut orch,
         &request,
         &mut job_factory,
         clock.clone(),
         &redactor,
         &mut on_tick,
-    )
-    .map_err(|err| -> Box<dyn std::error::Error> {
+    );
+    if let Some(server) = api_server.take() {
+        server.shutdown();
+    }
+    let summary = loop_result.map_err(|err| -> Box<dyn std::error::Error> {
         format!("service loop failed: {}", err.label()).into()
     })?;
     if sink_failed.get() {
