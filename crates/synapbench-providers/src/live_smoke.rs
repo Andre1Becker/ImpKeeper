@@ -12,8 +12,58 @@ use synapbench_core::live::{
     SUBSCRIPTION_MAX_RUNS_PER_DAY, valid_billing_currency, valid_live_model_id, valid_route_id,
 };
 
-use crate::client::{CallContext, ProviderClient};
+use crate::client::{CallContext, ProviderClient, ProviderError};
 use crate::contract::{NormalizedEvent, ProviderRequest};
+
+/// Fixed failure-kind labels recorded for a `failed` live-smoke run: the
+/// normalized provider error kinds plus the client-level provider error
+/// classes. They never carry raw provider bodies or credentials.
+pub const FAILURE_KINDS: [&str; 21] = [
+    "rate_limited",
+    "quota_exhausted",
+    "auth_expired",
+    "auth_revoked",
+    "malformed",
+    "disconnected",
+    "timeout",
+    "cancelled",
+    "invalid_request",
+    "server_error",
+    "consent_required",
+    "experimental_opt_in_required",
+    "project_policy_denied",
+    "pinned_model_mismatch",
+    "unsupported_feature",
+    "request_invalid",
+    "credential_unavailable",
+    "waiting_for_credential",
+    "transport_denied",
+    "adapter_error",
+    "credential_error",
+];
+
+/// True when the label is one of the fixed failure kinds.
+pub fn valid_failure_kind(kind: &str) -> bool {
+    FAILURE_KINDS.contains(&kind)
+}
+
+/// Map a client-level provider error (the call returned `Err`, not an error
+/// event) to its fixed failure-kind label.
+pub fn provider_error_failure_kind(error: &ProviderError) -> &'static str {
+    match error {
+        ProviderError::ConsentRequired => "consent_required",
+        ProviderError::ExperimentalOptInRequired => "experimental_opt_in_required",
+        ProviderError::ProjectPolicyDenied(_) => "project_policy_denied",
+        ProviderError::PinnedModelMismatch => "pinned_model_mismatch",
+        ProviderError::UnsupportedFeature(_) => "unsupported_feature",
+        ProviderError::RequestInvalid(_) => "request_invalid",
+        ProviderError::CredentialUnavailable => "credential_unavailable",
+        ProviderError::WaitingForCredential => "waiting_for_credential",
+        ProviderError::TransportDenied(_) => "transport_denied",
+        ProviderError::Adapter(_) => "adapter_error",
+        ProviderError::Credential(_) => "credential_error",
+    }
+}
 
 /// Version of the persisted live-smoke ledger file.
 pub const LIVE_SMOKE_LEDGER_VERSION: u32 = 1;
@@ -87,6 +137,10 @@ pub struct LiveSmokeRecord {
     pub model_id: String,
     pub run_date: String,
     pub outcome: String,
+    /// Fixed failure-kind label of a failed run; `None` on completed runs and
+    /// on legacy records written before the field existed.
+    #[serde(default)]
+    pub failure_kind: Option<String>,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
@@ -220,6 +274,14 @@ impl LiveSmokeLedger {
                 return Err(LiveSmokeError::LedgerInvalid);
             }
             if !matches!(record.outcome.as_str(), "completed" | "failed") {
+                return Err(LiveSmokeError::LedgerInvalid);
+            }
+            if let Some(kind) = &record.failure_kind
+                && !valid_failure_kind(kind)
+            {
+                return Err(LiveSmokeError::LedgerInvalid);
+            }
+            if record.outcome == "completed" && record.failure_kind.is_some() {
                 return Err(LiveSmokeError::LedgerInvalid);
             }
             match record.route_mode.as_str() {
@@ -459,11 +521,12 @@ pub fn run_live_smoke(
     }
 
     let events = client.call(context, request);
-    let (call_failed, usage) = match &events {
+    let (call_failed, failure_kind, usage) = match &events {
         Ok(events) => {
-            let failed = events
-                .iter()
-                .any(|event| matches!(event, NormalizedEvent::Error { .. }));
+            let kind = events.iter().find_map(|event| match event {
+                NormalizedEvent::Error { kind, .. } => Some(kind.as_str()),
+                _ => None,
+            });
             let usage = events.iter().rev().find_map(|event| match event {
                 NormalizedEvent::Usage {
                     input_tokens,
@@ -473,9 +536,13 @@ pub fn run_live_smoke(
                 } => Some((*input_tokens, *output_tokens, *total_tokens)),
                 _ => None,
             });
-            (failed, usage)
+            (kind.is_some(), kind.map(str::to_string), usage)
         }
-        Err(_) => (true, None),
+        Err(error) => (
+            true,
+            Some(provider_error_failure_kind(error).to_string()),
+            None,
+        ),
     };
 
     let mut record = LiveSmokeRecord {
@@ -485,6 +552,7 @@ pub fn run_live_smoke(
         model_id: plan.model_id.clone(),
         run_date: plan.run_date.clone(),
         outcome: "failed".to_string(),
+        failure_kind,
         input_tokens: None,
         output_tokens: None,
         total_tokens: None,
@@ -636,6 +704,56 @@ mod tests {
     }
 
     #[test]
+    fn failure_kind_labels_are_validated_and_legacy_records_load() {
+        let path = temp_path("failure-kind.json");
+        // A legacy record without the failure_kind field still loads.
+        let legacy = r#"{"version":1,"routes":{},"records":[{"provider":"a","account_id":"b","route_mode":"api_key","model_id":"m","run_date":"2026-01-01","outcome":"failed","input_tokens":null,"output_tokens":null,"total_tokens":null,"cost":null,"plan_quota_used":false,"aborted_at_threshold":false}]}"#;
+        std::fs::write(&path, legacy).expect("write");
+        let ledger = LiveSmokeLedger::load(&path).expect("legacy record loads");
+        assert_eq!(ledger.records[0].failure_kind, None);
+
+        // A failed record with a fixed label round-trips.
+        let labelled = r#"{"version":1,"routes":{},"records":[{"provider":"a","account_id":"b","route_mode":"subscription","model_id":"m","run_date":"2026-01-01","outcome":"failed","failure_kind":"auth_revoked","input_tokens":null,"output_tokens":null,"total_tokens":null,"cost":null,"plan_quota_used":true,"aborted_at_threshold":false}]}"#;
+        std::fs::write(&path, labelled).expect("write");
+        let ledger = LiveSmokeLedger::load(&path).expect("labelled record loads");
+        assert_eq!(
+            ledger.records[0].failure_kind.as_deref(),
+            Some("auth_revoked")
+        );
+
+        // Unknown labels and labels on completed runs are refused.
+        let unknown = r#"{"version":1,"routes":{},"records":[{"provider":"a","account_id":"b","route_mode":"subscription","model_id":"m","run_date":"2026-01-01","outcome":"failed","failure_kind":"provider_said_no","input_tokens":null,"output_tokens":null,"total_tokens":null,"cost":null,"plan_quota_used":true,"aborted_at_threshold":false}]}"#;
+        std::fs::write(&path, unknown).expect("write");
+        assert_eq!(
+            LiveSmokeLedger::load(&path),
+            Err(LiveSmokeError::LedgerInvalid)
+        );
+
+        let completed = r#"{"version":1,"routes":{},"records":[{"provider":"a","account_id":"b","route_mode":"subscription","model_id":"m","run_date":"2026-01-01","outcome":"completed","failure_kind":"server_error","input_tokens":null,"output_tokens":null,"total_tokens":null,"cost":null,"plan_quota_used":true,"aborted_at_threshold":false}]}"#;
+        std::fs::write(&path, completed).expect("write");
+        assert_eq!(
+            LiveSmokeLedger::load(&path),
+            Err(LiveSmokeError::LedgerInvalid)
+        );
+    }
+
+    #[test]
+    fn provider_error_failure_kinds_are_fixed_labels() {
+        for kind in FAILURE_KINDS {
+            assert!(valid_failure_kind(kind), "label: {kind}");
+        }
+        assert!(!valid_failure_kind("raw provider body"));
+        assert_eq!(
+            provider_error_failure_kind(&ProviderError::CredentialUnavailable),
+            "credential_unavailable"
+        );
+        assert_eq!(
+            provider_error_failure_kind(&ProviderError::ExperimentalOptInRequired),
+            "experimental_opt_in_required"
+        );
+    }
+
+    #[test]
     fn ledger_round_trips_a_zero_cost_record() {
         let path = temp_path("zero-cost.json");
         let mut ledger = LiveSmokeLedger::default();
@@ -665,6 +783,7 @@ mod tests {
             }),
             plan_quota_used: false,
             aborted_at_threshold: false,
+            failure_kind: None,
         });
         ledger.save(&path).expect("save zero-cost record");
         assert_eq!(LiveSmokeLedger::load(&path).expect("load"), ledger);

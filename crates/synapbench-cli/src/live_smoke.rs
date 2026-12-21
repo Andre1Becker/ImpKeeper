@@ -245,6 +245,7 @@ fn outcome_json(outcome: &LiveSmokeOutcome) -> Value {
     out.insert("model_id".into(), json!(record.model_id));
     out.insert("run_date".into(), json!(record.run_date));
     out.insert("outcome".into(), json!(record.outcome));
+    out.insert("failure_kind".into(), json!(record.failure_kind));
     out.insert("input_tokens".into(), json!(record.input_tokens));
     out.insert("output_tokens".into(), json!(record.output_tokens));
     out.insert("total_tokens".into(), json!(record.total_tokens));
@@ -965,6 +966,7 @@ mod tests {
                 "account_id",
                 "cost",
                 "experimental",
+                "failure_kind",
                 "input_tokens",
                 "model_id",
                 "ok",
@@ -984,6 +986,7 @@ mod tests {
         assert_eq!(value["ok"], true);
         assert_eq!(value["plan_only"], false);
         assert_eq!(value["outcome"], "completed");
+        assert_eq!(value["failure_kind"], Value::Null);
         assert_eq!(value["input_tokens"], 1_000_000);
         assert_eq!(value["output_tokens"], 500_000);
         assert_eq!(value["total_tokens"], 1_500_000);
@@ -1038,6 +1041,7 @@ mod tests {
         handle.join().expect("server joined");
         assert_eq!(value["ok"], false);
         assert_eq!(value["outcome"], "failed");
+        assert_eq!(value["failure_kind"], "server_error");
         assert_eq!(value["cost"], Value::Null);
         assert_eq!(value["input_tokens"], Value::Null);
         let ledger_text = std::fs::read_to_string(&ledger_path).expect("ledger file");
@@ -1053,6 +1057,7 @@ mod tests {
         );
         assert_eq!(ledger["records"].as_array().expect("records").len(), 1);
         assert_eq!(ledger["records"][0]["outcome"], "failed");
+        assert_eq!(ledger["records"][0]["failure_kind"], "server_error");
     }
 
     #[test]
