@@ -1,6 +1,6 @@
 # ADR 0092 — Service loop worker over the durable queue
 
-- Status: implemented under the standing owner approval with local fixture and gate evidence and independent review fixes; remote CI pending
+- Status: accepted under the standing owner approval with local fixture and gate evidence, independent review fixes and remote CI run [50855290070](https://github.com/Andre1Becker/SynapBench/actions/runs/50855290070) on `99271b9`
 - Decision scope: WP05 service-loop module (`synapbench_orchestrator::service`), read-only claim-head peek `Database::peek_claimable_task` in `synapbench-storage`, `synapbench serve` command in `synapbench-cli`; orchestrator contract 37, provider contract 3 and SQLite schema 32 unchanged, no migration and no new event type; [runner contract](../contracts/runner-contracts.md) version 3 (`RUNNER_CONTRACT_VERSION = 3`)
 
 ## Context
