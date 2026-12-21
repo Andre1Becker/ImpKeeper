@@ -8,11 +8,11 @@ use serde::Serialize;
 use synapbench_core::clock::{Clock, SystemClock};
 use synapbench_core::ids::SystemRandom;
 use synapbench_core::redaction::Redactor;
-use synapbench_orchestrator::Orchestrator;
 use synapbench_orchestrator::runner::{RUNNER_CONTRACT_VERSION, RunnerRoute};
 use synapbench_orchestrator::service::{
     ServeRequest, ServeSeed, ServeTick, serve_loop, validate_serve_request,
 };
+use synapbench_orchestrator::{Orchestrator, TaskRevalidation};
 use synapbench_security::audit::AuditLog;
 use synapbench_security::product_api::{ProductDataSource, StorageProductData};
 use synapbench_security::remote::{BindMode, RemoteConfig, start_server_with_product_data};
@@ -298,6 +298,7 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
         poll_interval_millis: args.poll_millis,
         max_ticks: args.max_ticks,
         stop_file: args.stop_file.as_deref(),
+        waiting_revalidation: Some(TaskRevalidation::all_clear()),
     };
     // Reject every invalid input and unbound project root before opening or migrating the database.
     validate_serve_request(&request).map_err(|err| -> Box<dyn std::error::Error> {

@@ -45,7 +45,7 @@ use thiserror::Error;
 use crate::{CheckpointDraft, FinishRequest, Orchestrator, OrchestratorError, WaitRequest};
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 4;
+pub const RUNNER_CONTRACT_VERSION: u32 = 5;
 /// Synthetic account id used by the loopback fixture route.
 pub const RUNNER_LOOPBACK_ACCOUNT: &str = "loopback-fixture";
 /// Maximum goal length accepted by the runner and stored in a checkpoint.
@@ -1428,13 +1428,23 @@ fn finish_waiting(
     } else {
         None
     };
+    // A quota or rate-limit wait with a due time strictly in the future is
+    // auto-resumable at that time; waits without a future due time and
+    // approval, credential or input waits stay operator controlled.
+    let resume_policy = if matches!(wait_reason, WaitReason::Quota)
+        && next_eligible_at.is_some_and(|due| due > now)
+    {
+        ResumePolicy::Auto
+    } else {
+        ResumePolicy::Manual
+    };
     let waited = orch.wait(
         &WaitRequest {
             project_id: request.project_id,
             task_id: request.task_id,
             expected_version: task_version(orch, request)?,
             reason: wait_reason,
-            resume_policy: ResumePolicy::Manual,
+            resume_policy,
             next_eligible_at,
         },
         clock.as_ref(),

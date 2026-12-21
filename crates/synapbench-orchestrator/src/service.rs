@@ -1,8 +1,8 @@
 //! Headless service loop: a long-running single-project worker over the
 //! durable WP05 queue.
 //!
-//! Each tick performs a read-only queue discovery (the claimable queue head
-//! and crashed-worker candidates in insertion order), resolves the durable
+//! Each tick performs a read-only queue discovery (the claimable queue head,
+//! crashed-worker candidates and due auto waiting candidates in insertion order), resolves the durable
 //! goal of the selected task from its latest retained checkpoint, and runs at
 //! most one invocation of the accepted single-task runner. No product-API
 //! server, live HTTPS route, credential unlock or failover is reachable from
@@ -15,15 +15,15 @@ use std::time::Duration;
 use serde::Serialize;
 use synapbench_core::clock::Clock;
 use synapbench_core::redaction::PayloadRedactor;
-use synapbench_core::task::TaskStatus;
+use synapbench_core::task::{ResumePolicy, TaskStatus};
 use synapbench_runtime::ToolJob;
 use synapbench_storage::{StorageError, Task};
 
-use crate::Orchestrator;
 use crate::runner::{
     RUNNER_CONTRACT_VERSION, RunnerError, RunnerOutcome, RunnerRequest, RunnerRoute, run_next_task,
     validate_request,
 };
+use crate::{Orchestrator, TaskRevalidation, WaitingResume};
 
 /// Maximum accepted poll interval of the service loop in milliseconds.
 pub const MAX_POLL_INTERVAL_MILLIS: u64 = 60_000;
@@ -56,6 +56,9 @@ pub struct ServeRequest<'a> {
     pub poll_interval_millis: u64,
     pub max_ticks: Option<u32>,
     pub stop_file: Option<&'a Path>,
+    /// Trusted facts applied to a due waiting-task wake-up; `None` refuses
+    /// every wake with `revalidation_missing` instead of guessing.
+    pub waiting_revalidation: Option<TaskRevalidation>,
 }
 
 /// Fixed-key serializable result of one service tick.
@@ -130,6 +133,7 @@ impl ServeSummary {
 
 enum Discovery {
     Runnable(Task),
+    WaitingDue(Task),
     Busy {
         task_id: String,
     },
@@ -189,7 +193,7 @@ pub fn validate_serve_request(request: &ServeRequest<'_>) -> Result<(), RunnerEr
 }
 
 /// Read-only queue discovery: the earliest task that is the claimable queue
-/// head or a crashed-worker task decides the tick.
+/// head, a crashed-worker task or a due auto waiting task decides the tick.
 fn discover(
     orch: &Orchestrator,
     request: &ServeRequest<'_>,
@@ -206,6 +210,12 @@ fn discover(
             task.status,
             TaskStatus::Planning | TaskStatus::Running | TaskStatus::Verifying
         );
+        let waiting_due = task.status == TaskStatus::Waiting
+            && task.resume_policy == ResumePolicy::Auto
+            && task.next_eligible_at.is_none_or(|due| due <= now);
+        if waiting_due {
+            return Ok(Discovery::WaitingDue(task));
+        }
         if !is_head && !crashed {
             continue;
         }
@@ -280,7 +290,7 @@ fn tick(
     tick_index: u32,
     kind: &'static str,
     task_id: Option<String>,
-    reason: Option<&'static str>,
+    reason: Option<String>,
     runner: Option<RunnerOutcome>,
 ) -> ServeTick {
     ServeTick {
@@ -288,13 +298,13 @@ fn tick(
         tick: tick_index,
         kind,
         task_id,
-        reason: reason.map(str::to_string),
+        reason,
         runner,
     }
 }
 
 fn error_tick(tick_index: u32, task_id: Option<String>, label: &'static str) -> ServeTick {
-    tick(tick_index, "error", task_id, Some(label), None)
+    tick(tick_index, "error", task_id, Some(label.to_string()), None)
 }
 
 /// Executes one read-only discovery step and at most one runner invocation.
@@ -317,22 +327,59 @@ fn tick_once(
         Ok(discovery) => discovery,
         Err(err) => return error_tick(tick_index, None, err.label()),
     };
-    let (task_id, goal) = match discovery {
+    let (task_id, goal, wake_reason) = match discovery {
         Discovery::Idle => return tick(tick_index, "idle", None, None, None),
         Discovery::Busy { task_id } => {
             return tick(
                 tick_index,
                 "busy",
                 Some(task_id),
-                Some("lease_active"),
+                Some("lease_active".to_string()),
                 None,
             );
         }
         Discovery::Skipped { task_id, reason } => {
-            return tick(tick_index, "skipped", Some(task_id), Some(reason), None);
+            return tick(
+                tick_index,
+                "skipped",
+                Some(task_id),
+                Some(reason.to_string()),
+                None,
+            );
+        }
+        Discovery::WaitingDue(task) => {
+            let checkpoint_goal = match candidate_goal(orch, request, &task.task_id) {
+                Ok(goal) => goal,
+                Err(err) => return error_tick(tick_index, Some(task.task_id), err.label()),
+            };
+            let Some(goal) = checkpoint_goal else {
+                return tick(
+                    tick_index,
+                    "skipped",
+                    Some(task.task_id),
+                    Some("goal_missing".to_string()),
+                    None,
+                );
+            };
+            match orch.resume_waiting_task(
+                request.project_id,
+                &task.task_id,
+                request.waiting_revalidation.as_ref(),
+                None,
+                clock.as_ref(),
+                redactor,
+            ) {
+                Ok(WaitingResume::Requeued(_queued)) => {
+                    (task.task_id, goal, Some("waiting_due".to_string()))
+                }
+                Ok(WaitingResume::Refused { task, label }) => {
+                    return tick(tick_index, "skipped", Some(task.task_id), Some(label), None);
+                }
+                Err(err) => return error_tick(tick_index, Some(task.task_id), err.label()),
+            }
         }
         Discovery::Seed => match request.seed.as_ref() {
-            Some(seed) => (seed.task_id.to_string(), seed.goal.to_string()),
+            Some(seed) => (seed.task_id.to_string(), seed.goal.to_string(), None),
             None => return error_tick(tick_index, None, "seed"),
         },
         Discovery::Runnable(task) => {
@@ -341,13 +388,13 @@ fn tick_once(
                 Err(err) => return error_tick(tick_index, Some(task.task_id), err.label()),
             };
             match checkpoint_goal {
-                Some(goal) => (task.task_id, goal),
+                Some(goal) => (task.task_id, goal, None),
                 None => {
                     return tick(
                         tick_index,
                         "skipped",
                         Some(task.task_id),
-                        Some("goal_missing"),
+                        Some("goal_missing".to_string()),
                         None,
                     );
                 }
@@ -360,7 +407,7 @@ fn tick_once(
             tick_index,
             "ran",
             Some(outcome.task_id.clone()),
-            None,
+            wake_reason,
             Some(outcome),
         ),
         Err(err) => error_tick(tick_index, Some(task_id), err.label()),
@@ -479,14 +526,14 @@ mod tests {
             2,
             "busy",
             Some("task-1".to_string()),
-            Some("lease_active"),
+            Some("lease_active".to_string()),
             None,
         ));
         summary.record(&tick(
             3,
             "skipped",
             Some("task-2".to_string()),
-            Some("goal_missing"),
+            Some("goal_missing".to_string()),
             None,
         ));
         for (index, outcome) in ["completed", "waiting", "failed", "no_eligible_task"]

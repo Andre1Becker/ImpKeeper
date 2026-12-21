@@ -576,6 +576,116 @@ fn rate_limit_fixture_waits_with_quota_reason_and_next_eligible_time() {
     assert_eq!(task.status, TaskStatus::Waiting);
     assert_eq!(task.wait_reason.as_deref(), Some("quota"));
     assert_eq!(task.next_eligible_at, Some(1_012));
+    assert_eq!(task.resume_policy, ResumePolicy::Auto);
+}
+
+#[test]
+fn quota_exhausted_without_a_due_time_stays_manual() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let (_fixed, clock) = fixed_clock(1_000);
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let server = FixtureServer::start(vec![FixtureResponse::json(
+        402,
+        &json!({"error": {"code": "insufficient_quota", "message": "no credit"}}),
+    )]);
+    let base_url = server.base_url();
+    let req = request(&root, TASK, &base_url, true);
+    let outcome = run_next_task(
+        &mut orch,
+        &req,
+        file_job(&root, None),
+        clock.clone(),
+        &redactor,
+    )
+    .expect("run succeeds");
+
+    assert_eq!(outcome.outcome, "waiting");
+    assert_eq!(outcome.wait_reason.as_deref(), Some("quota"));
+    assert_eq!(outcome.reason.as_deref(), Some("quota_exhausted"));
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Waiting);
+    assert_eq!(task.wait_reason.as_deref(), Some("quota"));
+    assert_eq!(task.next_eligible_at, None);
+    assert_eq!(task.resume_policy, ResumePolicy::Manual);
+}
+
+#[test]
+fn quota_wait_resume_policy_requires_a_future_due_time() {
+    for retry_after in ["0", "1"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("runner.sqlite");
+        let root = project_root(dir.path(), Some(REPORT));
+        let (_fixed, clock) = fixed_clock(1_000);
+        let redactor = Redactor::empty();
+        let mut orch = open_orchestrator(&db_path, clock.as_ref());
+        let server = FixtureServer::start(vec![
+            FixtureResponse::json(
+                429,
+                &json!({"error": {"code": "rate_limit_exceeded", "message": "slow down"}}),
+            )
+            .with_header("Retry-After", retry_after),
+        ]);
+        let base_url = server.base_url();
+        let req = request(&root, TASK, &base_url, true);
+        let outcome = run_next_task(
+            &mut orch,
+            &req,
+            file_job(&root, None),
+            clock.clone(),
+            &redactor,
+        )
+        .expect("run succeeds");
+
+        assert_eq!(outcome.outcome, "waiting");
+        assert_eq!(outcome.wait_reason.as_deref(), Some("quota"));
+        let task = orch.database().get_task(PROJECT, TASK).expect("task");
+        assert_eq!(task.status, TaskStatus::Waiting);
+        let expected_due = 1_000 + retry_after.parse::<i64>().expect("seconds");
+        assert_eq!(task.next_eligible_at, Some(expected_due));
+        if expected_due > 1_000 {
+            assert_eq!(task.resume_policy, ResumePolicy::Auto);
+        } else {
+            // A due time at or before now is never auto-resumable: it would
+            // wake on the very next tick without a new provider signal.
+            assert_eq!(task.resume_policy, ResumePolicy::Manual);
+        }
+    }
+}
+
+#[test]
+fn quota_wait_with_a_past_reset_header_stays_manual() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let (_fixed, clock) = fixed_clock(2_000_000_000);
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let server = FixtureServer::start(vec![
+        FixtureResponse::json(
+            429,
+            &json!({"error": {"code": "rate_limit_exceeded", "message": "slow down"}}),
+        )
+        .with_header("x-ratelimit-reset-at", "1999999990"),
+    ]);
+    let base_url = server.base_url();
+    let req = request(&root, TASK, &base_url, true);
+    let outcome = run_next_task(
+        &mut orch,
+        &req,
+        file_job(&root, None),
+        clock.clone(),
+        &redactor,
+    )
+    .expect("run succeeds");
+
+    assert_eq!(outcome.outcome, "waiting");
+    assert_eq!(outcome.wait_reason.as_deref(), Some("quota"));
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Waiting);
+    assert_eq!(task.next_eligible_at, Some(1_999_999_990));
     assert_eq!(task.resume_policy, ResumePolicy::Manual);
 }
 

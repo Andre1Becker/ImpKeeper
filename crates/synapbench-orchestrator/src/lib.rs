@@ -19,7 +19,8 @@ use synapbench_security::approvals::{ApprovalError, ApprovalStatus, ApprovalStor
 use synapbench_security::broker::{Broker, CredentialState};
 use synapbench_storage::{
     CheckpointEvidenceRequest, CheckpointVersion, ClaimedTask, Database, EffectReceiver,
-    FinishOutcome, LeaseProof, RecoveryOutcome, StorageError, Task, TaskLease, WaitRequest,
+    FinishOutcome, LeaseProof, ReadBack, ReceiverError, RecoveryOutcome, StorageError, Task,
+    TaskLease, WaitRequest,
 };
 use thiserror::Error;
 
@@ -422,6 +423,14 @@ pub struct RecoveryReport {
     pub terminal_skipped: usize,
 }
 
+/// Fixed outcome of a targeted single-task waiting wake-up. `Refused` carries
+/// the task after any persisted block and the fixed refusal label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitingResume {
+    Requeued(Task),
+    Refused { task: Task, label: String },
+}
+
 pub struct Orchestrator {
     db: Database,
 }
@@ -794,6 +803,270 @@ impl Orchestrator {
             .reconcile_delegation(project_id, task_id, slot, state, clock)?)
     }
 
+    /// Single-task waiting wake-up: the single-task equivalent of the restart
+    /// recovery waiting branch, sharing its guard order, labels and block
+    /// persistence through one helper. Never dispatches a tool or model call
+    /// and never reads back an external effect.
+    #[allow(clippy::too_many_arguments)]
+    pub fn resume_waiting_task(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        check: Option<&TaskRevalidation>,
+        authority: Option<&RecoveryAuthority<'_>>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<WaitingResume, OrchestratorError> {
+        let schema_version = self.db.schema_version()?;
+        if schema_version != i64::from(DB_SCHEMA_VERSION) {
+            return Err(OrchestratorError::SchemaMismatch {
+                found: schema_version,
+                expected: DB_SCHEMA_VERSION,
+            });
+        }
+        let task = self.db.get_task(project_id, task_id)?;
+        if self.db.emergency_stop_state()?.active {
+            return Ok(WaitingResume::Refused {
+                task,
+                label: "emergency_stop_active".to_string(),
+            });
+        }
+        if let Some(label) = self.db.emergency_stop_task_gate(project_id, task_id)? {
+            return Ok(WaitingResume::Refused {
+                task,
+                label: label.to_string(),
+            });
+        }
+        if task.status != TaskStatus::Reconciling
+            && self.db.has_uncertain_journal(project_id, task_id)?
+        {
+            let task = self.db.require_reconciliation(
+                project_id,
+                task_id,
+                task.version,
+                "reconciliation_required",
+                clock,
+                redactor,
+            )?;
+            return Ok(WaitingResume::Refused {
+                task,
+                label: "reconciliation_required".to_string(),
+            });
+        }
+        if task.status != TaskStatus::Reconciling
+            && let Some(reason) = self.db.stagnation_recovery_block(&task)?
+        {
+            return Ok(WaitingResume::Refused {
+                task,
+                label: reason.to_string(),
+            });
+        }
+        if task.status != TaskStatus::Waiting {
+            return Ok(WaitingResume::Refused {
+                task,
+                label: "not_waiting".to_string(),
+            });
+        }
+        let now = clock.now_unix_seconds();
+        let mut receiver = NoReadBackReceiver;
+        self.wake_waiting_task(task, check, authority, &mut receiver, now, clock, redactor)
+    }
+
+    /// Shared waiting wake-up used by the restart-recovery pass and the
+    /// public single-task wake-up: schedule check, durable gates, journal
+    /// reconciliation with the caller's receiver and `requeue_waiting`.
+    #[allow(clippy::too_many_arguments)]
+    fn wake_waiting_task(
+        &mut self,
+        task: Task,
+        check: Option<&TaskRevalidation>,
+        authority: Option<&RecoveryAuthority<'_>>,
+        receiver: &mut dyn EffectReceiver,
+        now: i64,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<WaitingResume, OrchestratorError> {
+        let wait_label = match task.wait_reason.as_deref() {
+            Some(text) if text.parse::<WaitReason>().is_ok() => format!("waiting_{text}"),
+            _ => "waiting".to_string(),
+        };
+        if task.resume_policy == ResumePolicy::Manual {
+            return Ok(WaitingResume::Refused {
+                task,
+                label: wait_label,
+            });
+        }
+        if task.next_eligible_at.is_some_and(|eligible| eligible > now) {
+            return Ok(WaitingResume::Refused {
+                task,
+                label: "waiting_not_due".to_string(),
+            });
+        }
+        let project_id = task.project_id.clone();
+        let task_id = task.task_id.clone();
+        let version = task.version;
+        if let Some(reason) = self
+            .db
+            .delegation_join(&project_id, &task_id, clock)?
+            .block_reason()
+        {
+            return self.block_waiting(&project_id, &task_id, version, reason, clock, redactor);
+        }
+        if self.db.has_open_conflict(&project_id, &task_id)?
+            && !self.db.pending_conflict_promotion(&project_id, &task_id)?
+        {
+            return self.block_waiting(
+                &project_id,
+                &task_id,
+                version,
+                "conflict_review_required",
+                clock,
+                redactor,
+            );
+        }
+        let Some(revalidation) = check else {
+            return self.block_waiting(
+                &project_id,
+                &task_id,
+                version,
+                "revalidation_missing",
+                clock,
+                redactor,
+            );
+        };
+        if authority.is_none()
+            && matches!(
+                task.wait_reason.as_deref(),
+                Some("approval") | Some("credential")
+            )
+        {
+            return self.block_waiting(
+                &project_id,
+                &task_id,
+                version,
+                "authority_missing",
+                clock,
+                redactor,
+            );
+        }
+        if matches!(revalidation.deadline_unix, Some(deadline) if now >= deadline) {
+            return self.block_waiting(
+                &project_id,
+                &task_id,
+                version,
+                "deadline_expired",
+                clock,
+                redactor,
+            );
+        }
+        if revalidation.budget_remaining == Some(0) {
+            return self.block_waiting(
+                &project_id,
+                &task_id,
+                version,
+                "budget_exhausted",
+                clock,
+                redactor,
+            );
+        }
+        if let Some(authority) = authority
+            && let Some(reason) = self.authority_block_reason(&project_id, &task, authority, now)?
+        {
+            return self.block_waiting(&project_id, &task_id, version, reason, clock, redactor);
+        }
+        if !revalidation.provider_available {
+            return self.block_waiting(
+                &project_id,
+                &task_id,
+                version,
+                "provider_unavailable",
+                clock,
+                redactor,
+            );
+        }
+        if !revalidation.dependencies_met {
+            return self.block_waiting(
+                &project_id,
+                &task_id,
+                version,
+                "dependency_unmet",
+                clock,
+                redactor,
+            );
+        }
+        let outcomes = self
+            .db
+            .recover_task(&project_id, &task_id, receiver, clock, redactor)?;
+        let uncertain = outcomes.iter().any(|outcome| {
+            matches!(
+                outcome,
+                RecoveryOutcome::MarkedUncertain { .. } | RecoveryOutcome::SkippedUncertain { .. }
+            )
+        });
+        let task = self.db.get_task(&project_id, &task_id)?;
+        if uncertain || task.status == TaskStatus::Reconciling {
+            let task = if task.status != TaskStatus::Reconciling {
+                self.db.require_reconciliation(
+                    &project_id,
+                    &task_id,
+                    task.version,
+                    "reconciliation_required",
+                    clock,
+                    redactor,
+                )?
+            } else {
+                task
+            };
+            return Ok(WaitingResume::Refused {
+                task,
+                label: "reconciliation_required".to_string(),
+            });
+        }
+        if self.db.has_open_conflict(&project_id, &task_id)? {
+            return self.block_waiting(
+                &project_id,
+                &task_id,
+                task.version,
+                "conflict_review_required",
+                clock,
+                redactor,
+            );
+        }
+        match self
+            .db
+            .requeue_waiting(&project_id, &task_id, task.version, clock, redactor)
+        {
+            Ok(queued) => Ok(WaitingResume::Requeued(queued)),
+            Err(StorageError::MissingCheckpoint { .. }) => self.block_waiting(
+                &project_id,
+                &task_id,
+                task.version,
+                "missing_checkpoint",
+                clock,
+                redactor,
+            ),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn block_waiting(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        version: u32,
+        reason: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<WaitingResume, OrchestratorError> {
+        let blocked_task = self
+            .db
+            .block_task(project_id, task_id, version, reason, clock, redactor)?;
+        Ok(WaitingResume::Refused {
+            task: blocked_task,
+            label: reason.to_string(),
+        })
+    }
+
     /// Restart recovery pass: validates the schema version, reclaims only
     /// expired or missing leases, reconciles journaled effects before any
     /// replay, evaluates WP02 authority refs and resumes only eligible work.
@@ -919,21 +1192,23 @@ impl Orchestrator {
                     continue;
                 }
                 TaskStatus::Waiting => {
-                    let wait_label = match task.wait_reason.as_deref() {
-                        Some(text) if text.parse::<WaitReason>().is_ok() => {
-                            format!("waiting_{text}")
+                    let check = checks.get(&task.task_id);
+                    match self
+                        .wake_waiting_task(task, check, authority, receiver, now, clock, redactor)?
+                    {
+                        WaitingResume::Requeued(queued) => {
+                            report.resumed.push(ResumedTask {
+                                task_id: queued.task_id,
+                                status: queued.status,
+                                reason: "waiting_due".to_string(),
+                                attempt: queued.attempt,
+                            });
                         }
-                        _ => "waiting".to_string(),
-                    };
-                    if task.resume_policy == ResumePolicy::Manual {
-                        report.blocked.push(blocked(&task, &wait_label));
-                        continue;
+                        WaitingResume::Refused { task, label } => {
+                            report.blocked.push(blocked(&task, &label));
+                        }
                     }
-                    if task.next_eligible_at.is_some_and(|eligible| eligible > now) {
-                        report.blocked.push(blocked(&task, "waiting_not_due"));
-                        continue;
-                    }
-                    ("waiting_due".to_string(), task, false)
+                    continue;
                 }
                 TaskStatus::Retrying => {
                     if task.next_eligible_at.is_some_and(|eligible| eligible > now) {
@@ -1148,39 +1423,6 @@ impl Orchestrator {
                     .push(blocked(&blocked_task, "conflict_review_required"));
                 continue;
             }
-            if task.status == TaskStatus::Waiting {
-                match self.db.requeue_waiting(
-                    project_id,
-                    &task.task_id,
-                    task.version,
-                    clock,
-                    redactor,
-                ) {
-                    Ok(queued) => {
-                        report.resumed.push(ResumedTask {
-                            task_id: queued.task_id,
-                            status: queued.status,
-                            reason: "waiting_due".to_string(),
-                            attempt: queued.attempt,
-                        });
-                    }
-                    Err(StorageError::MissingCheckpoint { .. }) => {
-                        let blocked_task = self.db.block_task(
-                            project_id,
-                            &task.task_id,
-                            task.version,
-                            "missing_checkpoint",
-                            clock,
-                            redactor,
-                        )?;
-                        report
-                            .blocked
-                            .push(blocked(&blocked_task, "missing_checkpoint"));
-                    }
-                    Err(error) => return Err(error.into()),
-                }
-                continue;
-            }
             report.resumed.push(ResumedTask {
                 task_id: task.task_id,
                 status: task.status,
@@ -1336,6 +1578,26 @@ fn blocked(task: &Task, reason: &str) -> BlockedTask {
         task_id: task.task_id.clone(),
         status: task.status,
         reason: reason.to_string(),
+    }
+}
+
+/// Receiver used by the single-task waiting wake-up: it can never dispatch
+/// and reports every read-back as unavailable, so an unconfirmed dispatched
+/// read is marked uncertain instead of retried from this path.
+struct NoReadBackReceiver;
+
+impl EffectReceiver for NoReadBackReceiver {
+    fn dispatch(
+        &mut self,
+        _idem_key: &str,
+        _effect_id: &str,
+        _payload_json: &str,
+    ) -> Result<Value, ReceiverError> {
+        Err(ReceiverError::Rejected("no_dispatch".to_string()))
+    }
+
+    fn read_back(&self, _idem_key: &str) -> ReadBack {
+        ReadBack::Unavailable
     }
 }
 

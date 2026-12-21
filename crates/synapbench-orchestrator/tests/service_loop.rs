@@ -13,7 +13,7 @@ use synapbench_orchestrator::service::{
     ServeRequest, ServeSeed, ServeSummary, ServeTick, serve_loop, serve_tick,
     validate_serve_request,
 };
-use synapbench_orchestrator::{CheckpointDraft, Orchestrator};
+use synapbench_orchestrator::{CheckpointDraft, Orchestrator, TaskRevalidation};
 use synapbench_providers::fixture_server::{FixtureResponse, FixtureServer};
 use synapbench_runtime::{MAX_REPORT_BYTES, ToolContext, ToolJob};
 use synapbench_storage::{JournalState, ReplayOutcome, Task, WaitRequest};
@@ -101,6 +101,7 @@ fn service_request<'a>(
         poll_interval_millis: 0,
         max_ticks: None,
         stop_file: None,
+        waiting_revalidation: Some(TaskRevalidation::all_clear()),
     }
 }
 
@@ -124,6 +125,31 @@ fn save_goal_checkpoint(
     );
     orch.checkpoint(PROJECT, task, &draft, clock, redactor)
         .expect("save goal checkpoint");
+}
+
+fn set_waiting(
+    orch: &mut Orchestrator,
+    task: &str,
+    reason: WaitReason,
+    policy: ResumePolicy,
+    next_eligible_at: Option<i64>,
+    clock: &dyn Clock,
+    redactor: &Redactor,
+) -> Task {
+    let current = orch.database().get_task(PROJECT, task).expect("task");
+    orch.wait(
+        &WaitRequest {
+            project_id: PROJECT,
+            task_id: task,
+            expected_version: current.version,
+            reason,
+            resume_policy: policy,
+            next_eligible_at,
+        },
+        clock,
+        redactor,
+    )
+    .expect("wait")
 }
 
 fn replay_events(orch: &Orchestrator, task: &str) -> Vec<(String, Value)> {
@@ -1661,4 +1687,641 @@ fn mid_loop_runner_input_refusal_is_an_error_tick_with_summary() {
             .expect("tasks")
             .is_empty()
     );
+}
+
+#[test]
+fn quota_wait_with_known_due_time_is_recorded_auto_and_woken_by_serve_tick() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let switch = Arc::new(SwitchClock(AtomicI64::new(1_000)));
+    let clock: Arc<dyn Clock> = switch.clone();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    create_task(&mut orch, TASK, clock.as_ref(), &redactor);
+    save_goal_checkpoint(&mut orch, TASK, GOAL, clock.as_ref(), &redactor);
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::json(
+            429,
+            &json!({"error": {"code": "rate_limit_exceeded", "message": "slow down"}}),
+        )
+        .with_header("Retry-After", "12"),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let base_url = server.base_url();
+    let request = service_request(&root, &base_url, true, None);
+
+    let first = serve_tick(
+        &mut orch,
+        &request,
+        file_job(&root, None),
+        clock.clone(),
+        &redactor,
+        1,
+    )
+    .expect("tick 1");
+    assert_eq!(first.kind, "ran");
+    assert_eq!(first.reason, None);
+    let waiting = first.runner.as_ref().expect("outcome");
+    assert_eq!(waiting.outcome, "waiting");
+    assert_eq!(waiting.wait_reason.as_deref(), Some("quota"));
+    assert_eq!(waiting.journal_state, Some("confirmed"));
+    assert_eq!(waiting.provider_turns, 2);
+    assert_eq!(waiting.checkpoints, 2);
+    assert!(waiting.tool_dispatched);
+    let waited = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(waited.status, TaskStatus::Waiting);
+    assert_eq!(waited.wait_reason.as_deref(), Some("quota"));
+    assert_eq!(waited.resume_policy, ResumePolicy::Auto);
+    assert_eq!(waited.next_eligible_at, Some(1_012));
+
+    // Before the due time the waiting task is not a candidate.
+    let second = serve_tick(
+        &mut orch,
+        &request,
+        file_job(&root, None),
+        clock.clone(),
+        &redactor,
+        2,
+    )
+    .expect("tick 2");
+    assert_eq!(second.kind, "idle");
+    assert_eq!(
+        orch.database()
+            .get_task(PROJECT, TASK)
+            .expect("task")
+            .version,
+        waited.version
+    );
+
+    // The continuation path must not repeat the report read.
+    fs::remove_file(root.join(REPORT_NAME)).expect("remove report");
+    switch.set(1_012);
+    let third = serve_tick(
+        &mut orch,
+        &request,
+        file_job(&root, None),
+        clock.clone(),
+        &redactor,
+        3,
+    )
+    .expect("tick 3");
+    assert_eq!(third.kind, "ran");
+    assert_eq!(third.reason.as_deref(), Some("waiting_due"));
+    assert_eq!(third.task_id.as_deref(), Some(TASK));
+    let resumed = third.runner.as_ref().expect("outcome");
+    assert_eq!(resumed.outcome, "completed");
+    assert_eq!(resumed.answer.as_deref(), Some(ANSWER));
+    assert_eq!(resumed.provider_turns, 1);
+    assert_eq!(resumed.checkpoints, 1);
+    assert_eq!(resumed.checkpoint_version, Some(4));
+    assert_eq!(resumed.journal_state, Some("confirmed"));
+    assert!(!resumed.tool_dispatched);
+    assert_eq!(
+        orch.database()
+            .get_task(PROJECT, TASK)
+            .expect("task")
+            .status,
+        TaskStatus::Completed
+    );
+    assert_eq!(server.request_count(), 3);
+
+    let events = replay_events(&orch, TASK);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|(kind, _)| kind == "effect_prepared")
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|(kind, _)| kind == "effect_dispatched")
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|(kind, _)| kind == "effect_confirmed")
+            .count(),
+        1
+    );
+    assert!(events.iter().any(|(kind, payload)| {
+        kind == "task_status_changed"
+            && payload["to"] == "waiting"
+            && payload["reason"] == "quota"
+            && payload["resume_policy"] == "auto"
+    }));
+    assert!(events.iter().any(|(kind, payload)| {
+        kind == "task_status_changed"
+            && payload["from"] == "waiting"
+            && payload["to"] == "queued"
+            && payload["reason"] == "waiting_resumed"
+    }));
+}
+
+#[test]
+fn service_loop_wakes_a_due_quota_wait_and_counts_idle_ticks() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let switch = Arc::new(SwitchClock(AtomicI64::new(1_000)));
+    let clock: Arc<dyn Clock> = switch.clone();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    create_task(&mut orch, TASK, clock.as_ref(), &redactor);
+    save_goal_checkpoint(&mut orch, TASK, GOAL, clock.as_ref(), &redactor);
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::json(
+            429,
+            &json!({"error": {"code": "rate_limit_exceeded", "message": "slow down"}}),
+        )
+        .with_header("Retry-After", "12"),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let base_url = server.base_url();
+    let mut request = service_request(&root, &base_url, true, None);
+    request.max_ticks = Some(4);
+    let mut ticks = Vec::new();
+    let sink_clock = switch.clone();
+    let sink_root = root.clone();
+    let mut on_tick = |current: &ServeTick| {
+        ticks.push(current.clone());
+        if current.kind == "idle" {
+            sink_clock.set(1_012);
+            let _ = fs::remove_file(sink_root.join(REPORT_NAME));
+        }
+    };
+    let mut factory = || file_job(&root, None);
+    let summary = serve_loop(
+        &mut orch,
+        &request,
+        &mut factory,
+        clock.clone(),
+        &redactor,
+        &mut on_tick,
+    )
+    .expect("service loop");
+
+    assert_eq!(ticks.len(), 4);
+    assert_eq!(ticks[0].kind, "ran");
+    assert_eq!(
+        ticks[0].runner.as_ref().expect("outcome").outcome,
+        "waiting"
+    );
+    assert_eq!(ticks[1].kind, "idle");
+    assert_eq!(ticks[2].kind, "ran");
+    assert_eq!(ticks[2].reason.as_deref(), Some("waiting_due"));
+    assert_eq!(
+        ticks[2].runner.as_ref().expect("outcome").outcome,
+        "completed"
+    );
+    assert_eq!(ticks[3].kind, "idle");
+    assert_eq!(summary.ticks, 4);
+    assert_eq!(summary.waiting, 1);
+    assert_eq!(summary.completed, 1);
+    assert_eq!(summary.idle, 2);
+    assert_eq!(summary.stop_reason, "tick_limit");
+    assert_eq!(server.request_count(), 3);
+}
+
+#[test]
+fn due_waiting_task_earlier_in_queue_is_woken_before_a_later_queued_task() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let fixed = Arc::new(FixedClock::new(1_000));
+    let clock: Arc<dyn Clock> = fixed.clone();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    create_task(&mut orch, "task-1", clock.as_ref(), &redactor);
+    save_goal_checkpoint(&mut orch, "task-1", GOAL, clock.as_ref(), &redactor);
+    set_waiting(
+        &mut orch,
+        "task-1",
+        WaitReason::Quota,
+        ResumePolicy::Auto,
+        None,
+        clock.as_ref(),
+        &redactor,
+    );
+    create_task(&mut orch, "task-2", clock.as_ref(), &redactor);
+    save_goal_checkpoint(&mut orch, "task-2", GOAL, clock.as_ref(), &redactor);
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let base_url = server.base_url();
+    let mut request = service_request(&root, &base_url, true, None);
+    request.max_ticks = Some(2);
+    let (ticks, summary) = run_loop(&mut orch, &request, &root, clock.clone(), &redactor, None);
+
+    assert_eq!(ticks.len(), 2);
+    assert_eq!(ticks[0].task_id.as_deref(), Some("task-1"));
+    assert_eq!(ticks[0].reason.as_deref(), Some("waiting_due"));
+    assert_eq!(
+        ticks[0].runner.as_ref().expect("outcome").outcome,
+        "completed"
+    );
+    assert_eq!(ticks[1].task_id.as_deref(), Some("task-2"));
+    assert_eq!(ticks[1].reason, None);
+    assert_eq!(
+        ticks[1].runner.as_ref().expect("outcome").outcome,
+        "completed"
+    );
+    assert_eq!(summary.completed, 2);
+}
+
+#[test]
+fn earlier_queued_candidate_runs_before_a_later_due_waiting_task() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let fixed = Arc::new(FixedClock::new(1_000));
+    let clock: Arc<dyn Clock> = fixed.clone();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    create_task(&mut orch, "task-1", clock.as_ref(), &redactor);
+    save_goal_checkpoint(&mut orch, "task-1", GOAL, clock.as_ref(), &redactor);
+    create_task(&mut orch, "task-2", clock.as_ref(), &redactor);
+    save_goal_checkpoint(&mut orch, "task-2", GOAL, clock.as_ref(), &redactor);
+    set_waiting(
+        &mut orch,
+        "task-2",
+        WaitReason::Quota,
+        ResumePolicy::Auto,
+        None,
+        clock.as_ref(),
+        &redactor,
+    );
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let base_url = server.base_url();
+    let mut request = service_request(&root, &base_url, true, None);
+    request.max_ticks = Some(2);
+    let (ticks, _) = run_loop(&mut orch, &request, &root, clock.clone(), &redactor, None);
+
+    assert_eq!(ticks.len(), 2);
+    assert_eq!(ticks[0].task_id.as_deref(), Some("task-1"));
+    assert_eq!(ticks[0].reason, None);
+    assert_eq!(
+        ticks[0].runner.as_ref().expect("outcome").outcome,
+        "completed"
+    );
+    assert_eq!(ticks[1].task_id.as_deref(), Some("task-2"));
+    assert_eq!(ticks[1].reason.as_deref(), Some("waiting_due"));
+    assert_eq!(
+        ticks[1].runner.as_ref().expect("outcome").outcome,
+        "completed"
+    );
+}
+
+#[test]
+fn future_due_and_manual_waiting_tasks_never_hide_a_later_runnable_task() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let fixed = Arc::new(FixedClock::new(1_000));
+    let clock: Arc<dyn Clock> = fixed.clone();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    create_task(&mut orch, "task-1", clock.as_ref(), &redactor);
+    save_goal_checkpoint(&mut orch, "task-1", GOAL, clock.as_ref(), &redactor);
+    let future = set_waiting(
+        &mut orch,
+        "task-1",
+        WaitReason::Quota,
+        ResumePolicy::Auto,
+        Some(2_000),
+        clock.as_ref(),
+        &redactor,
+    );
+    create_task(&mut orch, "task-2", clock.as_ref(), &redactor);
+    save_goal_checkpoint(&mut orch, "task-2", GOAL, clock.as_ref(), &redactor);
+    let manual = wait_task_manual(&mut orch, "task-2", clock.as_ref(), &redactor);
+    create_task(&mut orch, "task-3", clock.as_ref(), &redactor);
+    save_goal_checkpoint(&mut orch, "task-3", GOAL, clock.as_ref(), &redactor);
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let base_url = server.base_url();
+    let mut request = service_request(&root, &base_url, true, None);
+    request.max_ticks = Some(2);
+    let (ticks, summary) = run_loop(&mut orch, &request, &root, clock.clone(), &redactor, None);
+
+    assert_eq!(ticks.len(), 2);
+    assert_eq!(ticks[0].task_id.as_deref(), Some("task-3"));
+    assert_eq!(ticks[0].reason, None);
+    assert_eq!(ticks[1].kind, "idle");
+    assert_eq!(
+        orch.database()
+            .get_task(PROJECT, "task-1")
+            .expect("task")
+            .version,
+        future.version
+    );
+    assert_eq!(
+        orch.database()
+            .get_task(PROJECT, "task-2")
+            .expect("task")
+            .version,
+        manual.version
+    );
+    assert_eq!(summary.completed, 1);
+}
+
+fn wait_task_manual(
+    orch: &mut Orchestrator,
+    task: &str,
+    clock: &dyn Clock,
+    redactor: &Redactor,
+) -> Task {
+    let current = orch.database().get_task(PROJECT, task).expect("task");
+    orch.wait(
+        &WaitRequest {
+            project_id: PROJECT,
+            task_id: task,
+            expected_version: current.version,
+            reason: WaitReason::Approval,
+            resume_policy: ResumePolicy::Manual,
+            next_eligible_at: None,
+        },
+        clock,
+        redactor,
+    )
+    .expect("wait")
+}
+
+#[test]
+fn due_waiting_candidate_without_a_retained_goal_is_skipped_without_write() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let fixed = Arc::new(FixedClock::new(1_000));
+    let clock: Arc<dyn Clock> = fixed.clone();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    create_task(&mut orch, "task-1", clock.as_ref(), &redactor);
+    let waiting = set_waiting(
+        &mut orch,
+        "task-1",
+        WaitReason::Quota,
+        ResumePolicy::Auto,
+        None,
+        clock.as_ref(),
+        &redactor,
+    );
+    let server = FixtureServer::start(Vec::new());
+    let base_url = server.base_url();
+    let mut request = service_request(&root, &base_url, true, None);
+    request.max_ticks = Some(2);
+    let (ticks, summary) = run_loop(&mut orch, &request, &root, clock.clone(), &redactor, None);
+
+    assert_eq!(ticks.len(), 1);
+    assert_eq!(ticks[0].kind, "skipped");
+    assert_eq!(ticks[0].reason.as_deref(), Some("goal_missing"));
+    assert_eq!(summary.stop_reason, "head_skipped");
+    assert_eq!(summary.skipped, 1);
+    let stored = orch.database().get_task(PROJECT, "task-1").expect("task");
+    assert_eq!(stored.status, TaskStatus::Waiting);
+    assert_eq!(stored.version, waiting.version);
+    assert_eq!(server.request_count(), 0);
+}
+
+#[test]
+fn due_waiting_candidate_blocks_seed_submission() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let fixed = Arc::new(FixedClock::new(1_000));
+    let clock: Arc<dyn Clock> = fixed.clone();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    create_task(&mut orch, "task-1", clock.as_ref(), &redactor);
+    save_goal_checkpoint(&mut orch, "task-1", GOAL, clock.as_ref(), &redactor);
+    set_waiting(
+        &mut orch,
+        "task-1",
+        WaitReason::Quota,
+        ResumePolicy::Auto,
+        None,
+        clock.as_ref(),
+        &redactor,
+    );
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let base_url = server.base_url();
+    let mut request = service_request(
+        &root,
+        &base_url,
+        true,
+        Some(ServeSeed {
+            task_id: "seed-task",
+            goal: GOAL,
+        }),
+    );
+    request.max_ticks = Some(1);
+    let (ticks, _) = run_loop(&mut orch, &request, &root, clock.clone(), &redactor, None);
+
+    assert_eq!(ticks.len(), 1);
+    assert_eq!(ticks[0].task_id.as_deref(), Some("task-1"));
+    assert_eq!(ticks[0].reason.as_deref(), Some("waiting_due"));
+    assert!(
+        orch.database().get_task(PROJECT, "seed-task").is_err(),
+        "seed was submitted while a due waiting candidate existed"
+    );
+}
+
+#[test]
+fn due_waiting_task_refused_by_trusted_facts_is_skipped_and_blocked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let fixed = Arc::new(FixedClock::new(1_000));
+    let clock: Arc<dyn Clock> = fixed.clone();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    create_task(&mut orch, "task-1", clock.as_ref(), &redactor);
+    save_goal_checkpoint(&mut orch, "task-1", GOAL, clock.as_ref(), &redactor);
+    let waiting = set_waiting(
+        &mut orch,
+        "task-1",
+        WaitReason::Quota,
+        ResumePolicy::Auto,
+        None,
+        clock.as_ref(),
+        &redactor,
+    );
+    let server = FixtureServer::start(Vec::new());
+    let base_url = server.base_url();
+    let mut request = service_request(&root, &base_url, true, None);
+    request.max_ticks = Some(2);
+    let mut facts = TaskRevalidation::all_clear();
+    facts.provider_available = false;
+    request.waiting_revalidation = Some(facts);
+    let (ticks, summary) = run_loop(&mut orch, &request, &root, clock.clone(), &redactor, None);
+
+    assert_eq!(ticks.len(), 1);
+    assert_eq!(ticks[0].kind, "skipped");
+    assert_eq!(ticks[0].reason.as_deref(), Some("provider_unavailable"));
+    assert_eq!(summary.stop_reason, "head_skipped");
+    let stored = orch.database().get_task(PROJECT, "task-1").expect("task");
+    assert_eq!(stored.status, TaskStatus::Blocked);
+    assert_eq!(stored.wait_reason.as_deref(), Some("provider_unavailable"));
+    assert_eq!(stored.version, waiting.version + 1);
+    assert_eq!(server.request_count(), 0);
+}
+
+#[test]
+fn due_waiting_task_without_trusted_facts_is_refused_as_revalidation_missing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let fixed = Arc::new(FixedClock::new(1_000));
+    let clock: Arc<dyn Clock> = fixed.clone();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    create_task(&mut orch, "task-1", clock.as_ref(), &redactor);
+    save_goal_checkpoint(&mut orch, "task-1", GOAL, clock.as_ref(), &redactor);
+    set_waiting(
+        &mut orch,
+        "task-1",
+        WaitReason::Quota,
+        ResumePolicy::Auto,
+        None,
+        clock.as_ref(),
+        &redactor,
+    );
+    let server = FixtureServer::start(Vec::new());
+    let base_url = server.base_url();
+    let mut request = service_request(&root, &base_url, true, None);
+    request.waiting_revalidation = None;
+    let tick = serve_tick(
+        &mut orch,
+        &request,
+        file_job(&root, None),
+        clock.clone(),
+        &redactor,
+        1,
+    )
+    .expect("tick");
+
+    assert_eq!(tick.kind, "skipped");
+    assert_eq!(tick.reason.as_deref(), Some("revalidation_missing"));
+    let stored = orch.database().get_task(PROJECT, "task-1").expect("task");
+    assert_eq!(stored.status, TaskStatus::Blocked);
+    assert_eq!(stored.wait_reason.as_deref(), Some("revalidation_missing"));
+    assert_eq!(server.request_count(), 0);
+}
+
+#[test]
+fn active_lease_candidate_does_not_hide_a_later_due_waiting_task() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let fixed = Arc::new(FixedClock::new(1_000));
+    let clock: Arc<dyn Clock> = fixed.clone();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    create_task(&mut orch, "task-1", clock.as_ref(), &redactor);
+    save_goal_checkpoint(&mut orch, "task-1", GOAL, clock.as_ref(), &redactor);
+    orch.claim_next(PROJECT, "worker", 30, clock.as_ref(), &redactor)
+        .expect("claim")
+        .expect("claimed");
+    create_task(&mut orch, "task-2", clock.as_ref(), &redactor);
+    save_goal_checkpoint(&mut orch, "task-2", GOAL, clock.as_ref(), &redactor);
+    set_waiting(
+        &mut orch,
+        "task-2",
+        WaitReason::Quota,
+        ResumePolicy::Auto,
+        None,
+        clock.as_ref(),
+        &redactor,
+    );
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let base_url = server.base_url();
+    let mut request = service_request(&root, &base_url, true, None);
+    request.max_ticks = Some(2);
+    let (ticks, _) = run_loop(&mut orch, &request, &root, clock.clone(), &redactor, None);
+
+    assert_eq!(ticks.len(), 2);
+    assert_eq!(ticks[0].task_id.as_deref(), Some("task-2"));
+    assert_eq!(ticks[0].reason.as_deref(), Some("waiting_due"));
+    assert_eq!(
+        ticks[0].runner.as_ref().expect("outcome").outcome,
+        "completed"
+    );
+    assert_eq!(ticks[1].kind, "busy");
+    assert_eq!(ticks[1].task_id.as_deref(), Some("task-1"));
+    assert_eq!(ticks[1].reason.as_deref(), Some("lease_active"));
+}
+
+#[test]
+fn crashed_candidate_with_expired_lease_runs_before_a_later_due_waiting_task() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let switch = Arc::new(SwitchClock(AtomicI64::new(1_000)));
+    let clock: Arc<dyn Clock> = switch.clone();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    create_task(&mut orch, "task-1", clock.as_ref(), &redactor);
+    save_goal_checkpoint(&mut orch, "task-1", GOAL, clock.as_ref(), &redactor);
+    orch.claim_next(PROJECT, "worker", 10, clock.as_ref(), &redactor)
+        .expect("claim")
+        .expect("claimed");
+    create_task(&mut orch, "task-2", clock.as_ref(), &redactor);
+    save_goal_checkpoint(&mut orch, "task-2", GOAL, clock.as_ref(), &redactor);
+    set_waiting(
+        &mut orch,
+        "task-2",
+        WaitReason::Quota,
+        ResumePolicy::Auto,
+        None,
+        clock.as_ref(),
+        &redactor,
+    );
+    switch.set(1_020);
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let base_url = server.base_url();
+    let mut request = service_request(&root, &base_url, true, None);
+    request.max_ticks = Some(2);
+    let (ticks, summary) = run_loop(&mut orch, &request, &root, clock.clone(), &redactor, None);
+
+    assert_eq!(ticks.len(), 2);
+    assert_eq!(ticks[0].task_id.as_deref(), Some("task-1"));
+    assert_eq!(ticks[0].reason, None);
+    assert_eq!(
+        ticks[0].runner.as_ref().expect("outcome").outcome,
+        "completed"
+    );
+    assert_eq!(ticks[1].task_id.as_deref(), Some("task-2"));
+    assert_eq!(ticks[1].reason.as_deref(), Some("waiting_due"));
+    assert_eq!(
+        ticks[1].runner.as_ref().expect("outcome").outcome,
+        "completed"
+    );
+    assert_eq!(summary.completed, 2);
 }
