@@ -1,0 +1,906 @@
+//! Read-only offline installation doctor (`synapbench doctor`, Round 23
+//! Q285–Q289, doctor contract v1). Every check reads durable state only: the
+//! SQLite database is never opened in write mode, a non-empty write-ahead log
+//! is inspected through a private temporary copy (database plus WAL) and an
+//! installation without a pending WAL is opened with SQLite `immutable=1`, so
+//! SQLite never creates `-shm`/`-wal` side files in the data directory. No
+//! network call, no directory creation, no migration, no permission change and
+//! no `--fix` exist here.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::Args;
+use rusqlite::{Connection, OpenFlags};
+use serde::Serialize;
+use serde_json::{Value, json};
+use synapbench_core::DOCTOR_CONTRACT_VERSION;
+use synapbench_core::live::LiveCallPolicy;
+use synapbench_security::audit::{AuditError, GENESIS_HASH, verify_chain_read_only};
+use synapbench_security::scanner::SecretScanner;
+use synapbench_storage::migrations;
+
+/// Stable check IDs of doctor contract v1 (WP01 core checks).
+pub const CHECK_BINARY_VERSION: &str = "doctor.binary_version";
+pub const CHECK_DATA_DIRECTORY: &str = "doctor.data_directory";
+pub const CHECK_SCHEMA_MIGRATIONS: &str = "doctor.schema_migrations";
+pub const CHECK_SQLITE_INTEGRITY: &str = "doctor.sqlite_integrity";
+pub const CHECK_AUDIT_CHAIN: &str = "doctor.audit_chain";
+pub const CHECK_LIVE_CALL_GUARD: &str = "doctor.live_call_guard";
+pub const CHECK_CANARY_SCAN: &str = "doctor.canary_scan";
+
+/// Upper bound of `--canary` values the doctor scans for in one run.
+pub const MAX_DOCTOR_CANARIES: usize = 16;
+/// Upper bound of characters of a single `--canary` value.
+pub const MAX_CANARY_CHARS: usize = 256;
+const MAX_QUICK_CHECK_ROWS: usize = 5;
+
+#[derive(Debug, Args)]
+pub struct DoctorArgs {
+    /// Installation SQLite database to inspect (read-only).
+    #[arg(long)]
+    pub db: PathBuf,
+    /// Installation data directory to inspect (defaults to the database's parent directory).
+    #[arg(long)]
+    pub data_dir: Option<PathBuf>,
+    /// Print the versioned JSON report instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
+    /// Treat `warn` findings as failures for the exit code.
+    #[arg(long)]
+    pub strict: bool,
+    /// Canary value to scan for across the data directory; repeatable and never echoed.
+    #[arg(long = "canary", value_name = "VALUE")]
+    pub canary: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    Ok,
+    Info,
+    Warn,
+    Fail,
+}
+
+impl Severity {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Info => "info",
+            Self::Warn => "warn",
+            Self::Fail => "fail",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DoctorCheck {
+    pub id: &'static str,
+    pub severity: Severity,
+    pub message: String,
+    pub detail: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remediation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DoctorSummary {
+    pub ok: usize,
+    pub info: usize,
+    pub warn: usize,
+    pub fail: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DoctorReport {
+    pub contract_version: u32,
+    pub strict: bool,
+    pub passed: bool,
+    pub summary: DoctorSummary,
+    pub checks: Vec<DoctorCheck>,
+}
+
+fn check(
+    id: &'static str,
+    severity: Severity,
+    message: impl Into<String>,
+    detail: Value,
+) -> DoctorCheck {
+    DoctorCheck {
+        id,
+        severity,
+        message: message.into(),
+        detail,
+        remediation: None,
+    }
+}
+
+fn with_remediation(mut check: DoctorCheck, remediation: impl Into<String>) -> DoctorCheck {
+    check.remediation = Some(remediation.into());
+    check
+}
+
+fn classify_sqlite_error(err: &rusqlite::Error) -> &'static str {
+    if matches!(
+        err.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::NotADatabase)
+    ) {
+        "not_a_database"
+    } else {
+        "unreadable"
+    }
+}
+
+fn sqlite_uri(path: &Path, query: &str) -> String {
+    use std::fmt::Write as _;
+    #[cfg(unix)]
+    let raw: Vec<u8> = {
+        use std::os::unix::ffi::OsStrExt;
+        path.as_os_str().as_bytes().to_vec()
+    };
+    #[cfg(not(unix))]
+    let raw: Vec<u8> = path.to_string_lossy().into_owned().into_bytes();
+    let mut encoded = String::from("file:");
+    for byte in raw {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                encoded.push(byte as char);
+            }
+            _ => {
+                let _ = write!(encoded, "%{byte:02x}");
+            }
+        }
+    }
+    encoded.push('?');
+    encoded.push_str(query);
+    encoded
+}
+
+fn open_with_flags(target: &str) -> Result<Connection, &'static str> {
+    let conn = Connection::open_with_flags(
+        target,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|err| classify_sqlite_error(&err))?;
+    conn.execute_batch("PRAGMA query_only = ON;")
+        .map_err(|err| classify_sqlite_error(&err))?;
+    Ok(conn)
+}
+
+fn sibling_path(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+fn snapshot_base(data_dir: &Path) -> Option<PathBuf> {
+    let data_canon = fs::canonicalize(data_dir).ok();
+    let mut candidates = vec![std::env::temp_dir(), PathBuf::from("/tmp")];
+    if let Some(parent) = data_dir
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        candidates.push(parent.to_path_buf());
+    }
+    for candidate in candidates {
+        if candidate.as_os_str().is_empty() || !candidate.is_dir() {
+            continue;
+        }
+        if let Some(data) = &data_canon {
+            let resolved = match fs::canonicalize(&candidate) {
+                Ok(resolved) => resolved,
+                Err(_) => continue,
+            };
+            if resolved.starts_with(data) {
+                continue;
+            }
+        }
+        return Some(candidate);
+    }
+    None
+}
+
+struct ReadOnlyConnection {
+    conn: Connection,
+    _snapshot: Option<tempfile::TempDir>,
+}
+
+enum DatabaseAccess {
+    Missing,
+    Unreadable(&'static str),
+    Open(ReadOnlyConnection),
+}
+
+impl DatabaseAccess {
+    fn reason(&self) -> Option<&'static str> {
+        match self {
+            Self::Missing => Some("missing"),
+            Self::Unreadable(reason) => Some(reason),
+            Self::Open(_) => None,
+        }
+    }
+
+    fn connection(&self) -> Option<&Connection> {
+        match self {
+            Self::Open(open) => Some(&open.conn),
+            _ => None,
+        }
+    }
+}
+
+fn open_read_only_database(path: &Path, data_dir: &Path) -> DatabaseAccess {
+    match fs::metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return DatabaseAccess::Missing,
+        Err(_) => return DatabaseAccess::Unreadable("unreadable"),
+        Ok(meta) if !meta.is_file() => return DatabaseAccess::Unreadable("unreadable"),
+        Ok(_) => {}
+    }
+    // Resolve symlinks before probing side files so a symlinked `--db` uses
+    // the side files of the database it points at.
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let wal_path = sibling_path(&resolved, "-wal");
+    let journal_path = sibling_path(&resolved, "-journal");
+    let pending_side_file = |side: &Path| {
+        fs::metadata(side)
+            .map(|meta| meta.len() > 0)
+            .unwrap_or(false)
+    };
+    let wal_pending = pending_side_file(&wal_path);
+    let journal_pending = pending_side_file(&journal_path);
+    if wal_pending || journal_pending {
+        // Snapshot the database and its pending WAL or hot journal into a
+        // private temporary directory outside the data directory, so SQLite
+        // recovery and rollback never touch the installation.
+        let base = match snapshot_base(data_dir) {
+            Some(base) => base,
+            None => return DatabaseAccess::Unreadable("snapshot_unavailable"),
+        };
+        let snapshot = match tempfile::Builder::new()
+            .prefix("synapbench-doctor-")
+            .tempdir_in(&base)
+        {
+            Ok(dir) => dir,
+            Err(_) => return DatabaseAccess::Unreadable("snapshot_unavailable"),
+        };
+        let copied_db = snapshot.path().join("snapshot.sqlite");
+        let copied_wal = snapshot.path().join("snapshot.sqlite-wal");
+        let copied_journal = snapshot.path().join("snapshot.sqlite-journal");
+        if fs::copy(&resolved, &copied_db).is_err() {
+            return DatabaseAccess::Unreadable("unreadable");
+        }
+        if wal_pending && fs::copy(&wal_path, &copied_wal).is_err() {
+            return DatabaseAccess::Unreadable("unreadable");
+        }
+        if journal_pending && fs::copy(&journal_path, &copied_journal).is_err() {
+            return DatabaseAccess::Unreadable("unreadable");
+        }
+        // The copy is private and disposable, so SQLite may recover a pending
+        // WAL or roll back a hot journal there; the original files stay
+        // untouched because this connection never points at them.
+        let conn = match Connection::open(&copied_db) {
+            Ok(conn) => conn,
+            Err(err) => return DatabaseAccess::Unreadable(classify_sqlite_error(&err)),
+        };
+        return DatabaseAccess::Open(ReadOnlyConnection {
+            conn,
+            _snapshot: Some(snapshot),
+        });
+    }
+    let uri = sqlite_uri(&resolved, "immutable=1");
+    match open_with_flags(&uri) {
+        Ok(conn) => DatabaseAccess::Open(ReadOnlyConnection {
+            conn,
+            _snapshot: None,
+        }),
+        Err(reason) => DatabaseAccess::Unreadable(reason),
+    }
+}
+
+fn table_exists(conn: &Connection, name: &str) -> Result<bool, rusqlite::Error> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [name],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+fn schema_migration_versions(conn: &Connection) -> Result<Vec<i64>, rusqlite::Error> {
+    let mut stmt = conn.prepare("SELECT version FROM schema_migrations")?;
+    let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+    rows.collect()
+}
+
+fn database_remediation(reason: &str, db: &Path) -> String {
+    match reason {
+        "missing" => format!("run `synapbench migrate --db {}`", db.display()),
+        "snapshot_unavailable" => format!(
+            "make a temporary directory outside the data directory available (TMPDIR) and re-run `synapbench doctor --db {}`",
+            db.display()
+        ),
+        _ => format!(
+            "restore the installation database from backup and verify it with `synapbench audit-verify --db {}`",
+            db.display()
+        ),
+    }
+}
+
+fn check_binary_version() -> DoctorCheck {
+    check(
+        CHECK_BINARY_VERSION,
+        Severity::Ok,
+        format!(
+            "synapbench {} (doctor contract v{DOCTOR_CONTRACT_VERSION})",
+            env!("CARGO_PKG_VERSION")
+        ),
+        json!({
+            "name": "synapbench",
+            "version": env!("CARGO_PKG_VERSION"),
+            "contract_version": DOCTOR_CONTRACT_VERSION,
+        }),
+    )
+}
+
+fn check_data_directory(data_dir: &Path) -> DoctorCheck {
+    let meta = match fs::metadata(data_dir) {
+        Err(_) => {
+            return with_remediation(
+                check(
+                    CHECK_DATA_DIRECTORY,
+                    Severity::Fail,
+                    "data directory does not exist",
+                    json!({"path": data_dir.display().to_string(), "exists": false}),
+                ),
+                "create the data directory (for example `mkdir -p <dir>`) and run `synapbench migrate`",
+            );
+        }
+        Ok(meta) => meta,
+    };
+    if !meta.is_dir() {
+        return with_remediation(
+            check(
+                CHECK_DATA_DIRECTORY,
+                Severity::Fail,
+                "data path is not a directory",
+                json!({"path": data_dir.display().to_string(), "exists": true}),
+            ),
+            "point `--data-dir` at the installation data directory",
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return with_remediation(
+                check(
+                    CHECK_DATA_DIRECTORY,
+                    Severity::Warn,
+                    "data directory permissions are wider than owner-only",
+                    json!({
+                        "path": data_dir.display().to_string(),
+                        "exists": true,
+                        "mode": format!("{:04o}", mode),
+                    }),
+                ),
+                format!("chmod 700 '{}'", data_dir.display()),
+            );
+        }
+        check(
+            CHECK_DATA_DIRECTORY,
+            Severity::Ok,
+            "data directory exists with owner-only permissions",
+            json!({
+                "path": data_dir.display().to_string(),
+                "exists": true,
+                "mode": format!("{:04o}", mode),
+            }),
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        check(
+            CHECK_DATA_DIRECTORY,
+            Severity::Ok,
+            "data directory exists",
+            json!({"path": data_dir.display().to_string(), "exists": true}),
+        )
+    }
+}
+
+fn check_schema_migrations(db: &Path, database: &DatabaseAccess) -> DoctorCheck {
+    let latest = migrations::latest_version();
+    let conn = match database.connection() {
+        Some(conn) => conn,
+        None => {
+            let reason = database.reason().unwrap_or("unreadable");
+            return with_remediation(
+                check(
+                    CHECK_SCHEMA_MIGRATIONS,
+                    Severity::Fail,
+                    "installation database is not readable",
+                    json!({"reason": reason, "expected_schema_version": latest}),
+                ),
+                database_remediation(reason, db),
+            );
+        }
+    };
+    let has_table = match table_exists(conn, "schema_migrations") {
+        Ok(value) => value,
+        Err(err) => {
+            let reason = classify_sqlite_error(&err);
+            return with_remediation(
+                check(
+                    CHECK_SCHEMA_MIGRATIONS,
+                    Severity::Fail,
+                    "installation database is not a readable SQLite database",
+                    json!({"reason": reason, "expected_schema_version": latest}),
+                ),
+                database_remediation(reason, db),
+            );
+        }
+    };
+    if !has_table {
+        let pending: Vec<Value> = migrations::MIGRATIONS
+            .iter()
+            .map(|migration| json!({"version": migration.version, "name": migration.name}))
+            .collect();
+        return with_remediation(
+            check(
+                CHECK_SCHEMA_MIGRATIONS,
+                Severity::Fail,
+                "schema_migrations table is missing",
+                json!({
+                    "schema_version": 0,
+                    "expected_schema_version": latest,
+                    "pending_migrations": pending,
+                }),
+            ),
+            format!("run `synapbench migrate --db {}`", db.display()),
+        );
+    }
+    let applied_versions = match schema_migration_versions(conn) {
+        Ok(versions) => versions,
+        Err(_) => {
+            return with_remediation(
+                check(
+                    CHECK_SCHEMA_MIGRATIONS,
+                    Severity::Fail,
+                    "schema_migrations could not be read",
+                    json!({"reason": "unreadable", "expected_schema_version": latest}),
+                ),
+                format!(
+                    "restore the installation database from backup and verify it with `synapbench audit-verify --db {}`",
+                    db.display()
+                ),
+            );
+        }
+    };
+    let current = applied_versions.iter().copied().max().unwrap_or(0);
+    if current > latest {
+        return with_remediation(
+            check(
+                CHECK_SCHEMA_MIGRATIONS,
+                Severity::Fail,
+                "database schema is newer than this binary supports",
+                json!({
+                    "schema_version": current,
+                    "expected_schema_version": latest,
+                }),
+            ),
+            format!("install a synapbench binary that supports schema version {current}"),
+        );
+    }
+    let pending: Vec<Value> = migrations::MIGRATIONS
+        .iter()
+        .filter(|migration| !applied_versions.contains(&migration.version))
+        .map(|migration| json!({"version": migration.version, "name": migration.name}))
+        .collect();
+    if !pending.is_empty() {
+        return with_remediation(
+            check(
+                CHECK_SCHEMA_MIGRATIONS,
+                Severity::Fail,
+                format!("{} pending migration(s)", pending.len()),
+                json!({
+                    "schema_version": current,
+                    "expected_schema_version": latest,
+                    "pending_migrations": pending,
+                }),
+            ),
+            format!("run `synapbench migrate --db {}`", db.display()),
+        );
+    }
+    check(
+        CHECK_SCHEMA_MIGRATIONS,
+        Severity::Ok,
+        format!("schema is current at version {current}"),
+        json!({
+            "schema_version": current,
+            "expected_schema_version": latest,
+        }),
+    )
+}
+
+fn check_sqlite_integrity(db: &Path, database: &DatabaseAccess) -> DoctorCheck {
+    let conn = match database.connection() {
+        Some(conn) => conn,
+        None => {
+            let reason = database.reason().unwrap_or("unreadable");
+            return with_remediation(
+                check(
+                    CHECK_SQLITE_INTEGRITY,
+                    Severity::Fail,
+                    "installation database is not readable for the integrity check",
+                    json!({"reason": reason}),
+                ),
+                database_remediation(reason, db),
+            );
+        }
+    };
+    let rows = match conn.prepare("PRAGMA quick_check") {
+        Ok(mut stmt) => {
+            let mapped = stmt.query_map([], |row| row.get::<_, String>(0));
+            match mapped {
+                Ok(rows) => rows.collect::<Result<Vec<_>, _>>(),
+                Err(err) => Err(err),
+            }
+        }
+        Err(err) => Err(err),
+    };
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(err) => {
+            let reason = classify_sqlite_error(&err);
+            return with_remediation(
+                check(
+                    CHECK_SQLITE_INTEGRITY,
+                    Severity::Fail,
+                    "SQLite integrity quick_check could not run",
+                    json!({"reason": reason}),
+                ),
+                database_remediation(reason, db),
+            );
+        }
+    };
+    if rows.len() == 1 && rows[0] == "ok" {
+        return check(
+            CHECK_SQLITE_INTEGRITY,
+            Severity::Ok,
+            "SQLite integrity quick_check returned ok",
+            json!({"quick_check": "ok"}),
+        );
+    }
+    let shown: Vec<&str> = rows
+        .iter()
+        .take(MAX_QUICK_CHECK_ROWS)
+        .map(String::as_str)
+        .collect();
+    with_remediation(
+        check(
+            CHECK_SQLITE_INTEGRITY,
+            Severity::Fail,
+            "SQLite integrity quick_check reported problems",
+            json!({
+                "quick_check": "problems",
+                "rows": shown,
+                "row_count": rows.len(),
+            }),
+        ),
+        format!(
+            "restore the installation database from backup and verify it with `synapbench audit-verify --db {}`",
+            db.display()
+        ),
+    )
+}
+
+fn check_audit_chain(db: &Path, database: &DatabaseAccess) -> DoctorCheck {
+    let conn = match database.connection() {
+        Some(conn) => conn,
+        None => {
+            let reason = database.reason().unwrap_or("unreadable");
+            return with_remediation(
+                check(
+                    CHECK_AUDIT_CHAIN,
+                    Severity::Fail,
+                    "audit hash chain is not readable",
+                    json!({"reason": reason}),
+                ),
+                database_remediation(reason, db),
+            );
+        }
+    };
+    match table_exists(conn, "audit_log") {
+        Ok(true) => {}
+        Ok(false) => {
+            return with_remediation(
+                check(
+                    CHECK_AUDIT_CHAIN,
+                    Severity::Fail,
+                    "audit log table is missing",
+                    json!({"reason": "table_missing"}),
+                ),
+                format!("run `synapbench migrate --db {}`", db.display()),
+            );
+        }
+        Err(err) => {
+            let reason = classify_sqlite_error(&err);
+            return with_remediation(
+                check(
+                    CHECK_AUDIT_CHAIN,
+                    Severity::Fail,
+                    "audit log table could not be inspected",
+                    json!({"reason": reason}),
+                ),
+                format!("run `synapbench audit-verify --db {}`", db.display()),
+            );
+        }
+    }
+    match verify_chain_read_only(conn) {
+        Ok(entries) => {
+            let head = entries
+                .last()
+                .map(|entry| entry.hash.clone())
+                .unwrap_or_else(|| GENESIS_HASH.to_string());
+            check(
+                CHECK_AUDIT_CHAIN,
+                Severity::Ok,
+                format!("audit hash chain verified ({} entries)", entries.len()),
+                json!({"entries": entries.len(), "head_hash": head}),
+            )
+        }
+        Err(AuditError::ChainBroken(seq)) => with_remediation(
+            check(
+                CHECK_AUDIT_CHAIN,
+                Severity::Fail,
+                format!("audit hash chain is broken at seq {seq}"),
+                json!({"broken_at_seq": seq}),
+            ),
+            format!("run `synapbench audit-verify --db {}`", db.display()),
+        ),
+        Err(_) => with_remediation(
+            check(
+                CHECK_AUDIT_CHAIN,
+                Severity::Fail,
+                "audit hash chain could not be verified",
+                json!({"reason": "audit_unreadable"}),
+            ),
+            format!("run `synapbench audit-verify --db {}`", db.display()),
+        ),
+    }
+}
+
+fn check_live_call_guard() -> DoctorCheck {
+    let policy = LiveCallPolicy::from_env();
+    match policy.disabled_label() {
+        Some(label) => check(
+            CHECK_LIVE_CALL_GUARD,
+            Severity::Ok,
+            format!("live provider calls are disabled: {label}"),
+            json!({"live_calls_disabled": true, "label": label}),
+        ),
+        None => with_remediation(
+            check(
+                CHECK_LIVE_CALL_GUARD,
+                Severity::Warn,
+                "live provider calls are authorized in this environment",
+                json!({
+                    "live_calls_disabled": false,
+                    "route_count": policy.route_count(),
+                }),
+            ),
+            "unset `SYNAPBENCH_ALLOW_LIVE_CALLS` and `SYNAPBENCH_LIVE_ROUTES` (default CI guard: `synapbench assert-live-calls-disabled`)",
+        ),
+    }
+}
+
+fn check_canary_scan(data_dir: &Path, canaries: &[String]) -> DoctorCheck {
+    if canaries.len() > MAX_DOCTOR_CANARIES
+        || canaries
+            .iter()
+            .any(|canary| canary.is_empty() || canary.chars().count() > MAX_CANARY_CHARS)
+    {
+        return with_remediation(
+            check(
+                CHECK_CANARY_SCAN,
+                Severity::Fail,
+                "canary scan configuration is invalid",
+                json!({
+                    "reason": "canary_invalid",
+                    "canaries_configured": canaries.len(),
+                }),
+            ),
+            format!(
+                "pass at most {MAX_DOCTOR_CANARIES} non-empty `--canary` values of at most {MAX_CANARY_CHARS} characters"
+            ),
+        );
+    }
+    if canaries.is_empty() {
+        return check(
+            CHECK_CANARY_SCAN,
+            Severity::Info,
+            "no canary values configured; scan skipped",
+            json!({"canaries_configured": 0}),
+        );
+    }
+    if !data_dir.is_dir() {
+        return with_remediation(
+            check(
+                CHECK_CANARY_SCAN,
+                Severity::Fail,
+                "data directory is unavailable for the canary scan",
+                json!({
+                    "reason": "data_directory_missing",
+                    "canaries_configured": canaries.len(),
+                }),
+            ),
+            "create the data directory and re-run `synapbench doctor`",
+        );
+    }
+    let scan_root = fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    let scanner = match SecretScanner::new(canaries.to_vec()) {
+        Ok(scanner) => scanner,
+        Err(_) => {
+            return with_remediation(
+                check(
+                    CHECK_CANARY_SCAN,
+                    Severity::Fail,
+                    "canary scan configuration is invalid",
+                    json!({
+                        "reason": "canary_invalid",
+                        "canaries_configured": canaries.len(),
+                    }),
+                ),
+                "pass non-empty `--canary` values and re-run `synapbench doctor`",
+            );
+        }
+    };
+    match scanner.scan_dir(&scan_root) {
+        Ok(report) if report.is_clean() => check(
+            CHECK_CANARY_SCAN,
+            Severity::Ok,
+            format!(
+                "canary scan found no configured canary in {} file(s)",
+                report.files_scanned
+            ),
+            json!({
+                "canaries_configured": canaries.len(),
+                "files_scanned": report.files_scanned,
+                "findings": [],
+            }),
+        ),
+        Ok(report) => {
+            let findings: Vec<String> = report
+                .findings
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect();
+            with_remediation(
+                check(
+                    CHECK_CANARY_SCAN,
+                    Severity::Fail,
+                    format!(
+                        "configured canary value found in {} file(s)",
+                        findings.len()
+                    ),
+                    json!({
+                        "canaries_configured": canaries.len(),
+                        "files_scanned": report.files_scanned,
+                        "findings": findings,
+                    }),
+                ),
+                "remove the listed files or redact the canary, rotate the exposed secret and re-run `synapbench doctor`",
+            )
+        }
+        Err(_) => with_remediation(
+            check(
+                CHECK_CANARY_SCAN,
+                Severity::Fail,
+                "canary scan could not read the data directory",
+                json!({
+                    "reason": "scan_unreadable",
+                    "canaries_configured": canaries.len(),
+                }),
+            ),
+            "check the data directory permissions and re-run `synapbench doctor`",
+        ),
+    }
+}
+
+fn build_report(args: &DoctorArgs, checks: Vec<DoctorCheck>) -> DoctorReport {
+    let mut summary = DoctorSummary {
+        ok: 0,
+        info: 0,
+        warn: 0,
+        fail: 0,
+    };
+    for entry in &checks {
+        match entry.severity {
+            Severity::Ok => summary.ok += 1,
+            Severity::Info => summary.info += 1,
+            Severity::Warn => summary.warn += 1,
+            Severity::Fail => summary.fail += 1,
+        }
+    }
+    let passed = summary.fail == 0 && (!args.strict || summary.warn == 0);
+    DoctorReport {
+        contract_version: DOCTOR_CONTRACT_VERSION,
+        strict: args.strict,
+        passed,
+        summary,
+        checks,
+    }
+}
+
+fn render_human(report: &DoctorReport) -> String {
+    let mut lines = vec![format!(
+        "synapbench doctor (contract v{})",
+        report.contract_version
+    )];
+    for entry in &report.checks {
+        lines.push(format!(
+            "{} {} {}",
+            entry.severity.as_str(),
+            entry.id,
+            entry.message
+        ));
+        if let Some(remediation) = &entry.remediation {
+            lines.push(format!("     remediation: {remediation}"));
+        }
+    }
+    lines.push(format!(
+        "summary: ok={} info={} warn={} fail={} strict={} {}",
+        report.summary.ok,
+        report.summary.info,
+        report.summary.warn,
+        report.summary.fail,
+        report.strict,
+        if report.passed { "passed" } else { "failed" }
+    ));
+    lines.join("\n")
+}
+
+fn default_data_dir(db: &Path) -> PathBuf {
+    db.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn doctor_command(args: &DoctorArgs) -> ExitCode {
+    let data_dir = args
+        .data_dir
+        .clone()
+        .unwrap_or_else(|| default_data_dir(&args.db));
+    let database = open_read_only_database(&args.db, &data_dir);
+    let mut checks = vec![check_binary_version(), check_data_directory(&data_dir)];
+    checks.push(check_schema_migrations(&args.db, &database));
+    checks.push(check_sqlite_integrity(&args.db, &database));
+    checks.push(check_audit_chain(&args.db, &database));
+    // Release a pending-WAL snapshot before the canary scan walks the data
+    // directory, and keep the documented check order.
+    drop(database);
+    checks.push(check_live_call_guard());
+    checks.push(check_canary_scan(&data_dir, &args.canary));
+    let report = build_report(args, checks);
+    if args.json {
+        match serde_json::to_string(&report) {
+            Ok(line) => println!("{line}"),
+            Err(_) => {
+                eprintln!("error: doctor report serialization failed");
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        println!("{}", render_human(&report));
+    }
+    if report.passed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}

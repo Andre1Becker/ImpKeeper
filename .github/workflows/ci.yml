@@ -117,6 +117,10 @@ jobs:
         run: |
           cargo run --locked -p synapbench-cli -- migrate --db target/ci-foundation.sqlite
           cargo run --locked -p synapbench-fixture -- demo --db target/ci-demo.sqlite
+      - name: Run read-only installation doctor
+        run: |
+          cargo run --locked -p synapbench-cli -- doctor --db target/ci-foundation.sqlite --json > target/ci-doctor.json
+          python3 -c "import json; r=json.load(open('target/ci-doctor.json')); assert r['contract_version']==1 and r['passed'] is True; ids=[c['id'] for c in r['checks']]; assert ids==['doctor.binary_version','doctor.data_directory','doctor.schema_migrations','doctor.sqlite_integrity','doctor.audit_chain','doctor.live_call_guard','doctor.canary_scan'], ids; assert sum(r['summary'].values())==len(r['checks']); assert all(c['severity']!='fail' for c in r['checks'])"
       - name: Reproduce WP02 security fixture and verify audit
         run: |
           cargo run --locked -p synapbench-cli -- security-fixture --dir target/ci-wp02 --audit-db target/ci-wp02/audit.db

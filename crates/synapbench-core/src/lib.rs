@@ -41,6 +41,8 @@ pub const QUOTA_FAILOVER_CONTRACT_VERSION: u32 = 6;
 pub const ACTIVITY_ACHIEVEMENTS_CONTRACT_VERSION: u32 = 1;
 /// Version of the live-smoke policy, ledger and record contract.
 pub const LIVE_SMOKE_CONTRACT_VERSION: u32 = 7;
+/// Version of the read-only installation doctor report contract (Round 23).
+pub const DOCTOR_CONTRACT_VERSION: u32 = 1;
 
 /// Maximum number of criterion positions in a verified delegation receipt set.
 pub const MAX_DELEGATION_RECEIPTS: usize = 16;

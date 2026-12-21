@@ -11,6 +11,7 @@ use synapbench_security::scanner::SecretScanner;
 use synapbench_storage::{Database, ReplayOutcome};
 
 mod browser_fixture;
+mod doctor;
 mod dry_run;
 mod handoff_fixture;
 mod live_smoke;
@@ -59,6 +60,8 @@ enum Command {
         #[arg(long)]
         db: PathBuf,
     },
+    /// Run read-only offline installation checks (human text or `--json`) against the database and data directory.
+    Doctor(doctor::DoctorArgs),
     /// Run the reproducible WP02 policy/vault/broker/audit fixture.
     SecurityFixture {
         #[arg(long)]
@@ -228,6 +231,9 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
                     "head_hash": audit.head_hash()?
                 }))?
             );
+        }
+        Command::Doctor(args) => {
+            return Ok(doctor::doctor_command(&args));
         }
         Command::SecurityFixture { dir, audit_db } => {
             let result = security_fixture::run_security_fixture(&dir, &audit_db)?;

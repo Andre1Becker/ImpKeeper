@@ -242,59 +242,13 @@ impl AuditLog {
 
     /// Append-only API intentionally has no update or delete methods.
     pub fn verify_chain(&self) -> Result<Vec<AuditEntry>, AuditError> {
-        let entries = self.entries()?;
-        let mut expected_prev = GENESIS_HASH.to_string();
-        for entry in &entries {
-            if entry.prev_hash != expected_prev {
-                return Err(AuditError::ChainBroken(entry.seq));
-            }
-            let detail_json =
-                serde_json::to_string(&entry.detail).map_err(|_| AuditError::Serialization)?;
-            let material = serde_json::json!({
-                "prev_hash": entry.prev_hash,
-                "project_id": entry.project_id,
-                "actor": entry.actor,
-                "action": entry.action,
-                "target": entry.target,
-                "outcome": entry.outcome,
-                "detail_json": detail_json,
-                "created_at": entry.created_at,
-                "schema_version": entry.schema_version,
-            });
-            let bytes = serde_json::to_vec(&material).map_err(|_| AuditError::Serialization)?;
-            let recomputed = hex::encode(Sha256::digest(&bytes));
-            if recomputed != entry.hash {
-                return Err(AuditError::ChainBroken(entry.seq));
-            }
-            expected_prev = entry.hash.clone();
-        }
-        Ok(entries)
+        let conn = self.conn.lock().expect("audit connection lock");
+        verify_entries_in(&conn)
     }
 
     pub fn entries(&self) -> Result<Vec<AuditEntry>, AuditError> {
         let conn = self.conn.lock().expect("audit connection lock");
-        let mut stmt = conn.prepare(
-            "SELECT seq, project_id, actor, action, target, outcome, detail_json, created_at, prev_hash, hash, schema_version
-             FROM audit_log ORDER BY seq ASC",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            let detail_json: String = row.get(6)?;
-            let detail: Value = serde_json::from_str(&detail_json).unwrap_or(Value::Null);
-            Ok(AuditEntry {
-                seq: row.get(0)?,
-                project_id: row.get(1)?,
-                actor: row.get(2)?,
-                action: row.get(3)?,
-                target: row.get(4)?,
-                outcome: row.get(5)?,
-                detail,
-                created_at: row.get(7)?,
-                prev_hash: row.get(8)?,
-                hash: row.get(9)?,
-                schema_version: row.get(10)?,
-            })
-        })?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        entries_in(&conn)
     }
 
     pub fn head_hash(&self) -> Result<String, AuditError> {
@@ -322,6 +276,69 @@ impl AuditLog {
     pub fn raw_connection(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().expect("audit connection lock")
     }
+}
+
+fn entries_in(conn: &Connection) -> Result<Vec<AuditEntry>, AuditError> {
+    let mut stmt = conn.prepare(
+        "SELECT seq, project_id, actor, action, target, outcome, detail_json, created_at, prev_hash, hash, schema_version
+         FROM audit_log ORDER BY seq ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let detail_json: String = row.get(6)?;
+        let detail: Value = serde_json::from_str(&detail_json).unwrap_or(Value::Null);
+        Ok(AuditEntry {
+            seq: row.get(0)?,
+            project_id: row.get(1)?,
+            actor: row.get(2)?,
+            action: row.get(3)?,
+            target: row.get(4)?,
+            outcome: row.get(5)?,
+            detail,
+            created_at: row.get(7)?,
+            prev_hash: row.get(8)?,
+            hash: row.get(9)?,
+            schema_version: row.get(10)?,
+        })
+    })?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+}
+
+fn verify_entries_in(conn: &Connection) -> Result<Vec<AuditEntry>, AuditError> {
+    let entries = entries_in(conn)?;
+    let mut expected_prev = GENESIS_HASH.to_string();
+    for entry in &entries {
+        if entry.prev_hash != expected_prev {
+            return Err(AuditError::ChainBroken(entry.seq));
+        }
+        let detail_json =
+            serde_json::to_string(&entry.detail).map_err(|_| AuditError::Serialization)?;
+        let material = serde_json::json!({
+            "prev_hash": entry.prev_hash,
+            "project_id": entry.project_id,
+            "actor": entry.actor,
+            "action": entry.action,
+            "target": entry.target,
+            "outcome": entry.outcome,
+            "detail_json": detail_json,
+            "created_at": entry.created_at,
+            "schema_version": entry.schema_version,
+        });
+        let bytes = serde_json::to_vec(&material).map_err(|_| AuditError::Serialization)?;
+        let recomputed = hex::encode(Sha256::digest(&bytes));
+        if recomputed != entry.hash {
+            return Err(AuditError::ChainBroken(entry.seq));
+        }
+        expected_prev = entry.hash.clone();
+    }
+    Ok(entries)
+}
+
+/// Verify the audit hash chain over an existing connection without creating,
+/// migrating or writing anything. Used by the read-only installation doctor
+/// (Round 23, doctor contract v1); `AuditLog::open` applies migrations and is
+/// therefore not read-only.
+pub fn verify_chain_read_only(conn: &Connection) -> Result<Vec<AuditEntry>, AuditError> {
+    verify_entries_in(conn)
 }
 
 /// Model/tool code has no update/delete entry point; attempts are explicit
