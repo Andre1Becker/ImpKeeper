@@ -1,6 +1,6 @@
 # ADR 0085 — Mid-stream abort inside one streaming response (WP03)
 
-- Status: proposed 2026-12-21 under the standing owner approval; implemented locally with fixture/build and gate evidence recorded in the [WP03 brief](../packages/WP03-provider-adapters.md); remote CI and acceptance pending
+- Status: accepted 2026-12-21 under the standing owner approval with local fixture/build and gate evidence recorded in the [WP03 brief](../packages/WP03-provider-adapters.md) and passing remote CI run [50763968010](https://github.com/Andre1Becker/SynapBench/actions/runs/50763968010) on `7fa2b74`
 - Decision scope: WP03 adapter-contract follow-up slice; provider contract version 3 (`PROVIDER_CONTRACT_VERSION = 3`); incremental streaming body delivery in the transport layer and mid-stream cancellation abort; no schema or migration change, no new dependency, no live-smoke contract change and no live provider call, real credential, account or paid spend
 - Related: [provider contracts](../contracts/provider-contracts.md), [WP03 brief](../packages/WP03-provider-adapters.md), [ADR 0015](0015-wp03-provider-contract.md), [ADR 0084](0084-wp03-non-streaming-parsing.md)
 
