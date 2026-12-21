@@ -22,6 +22,7 @@ For provider scope and consent, follow [Round 3](round-3-decisions.md). Experime
 | Development and release acceptance checks | [development-release.md](work-plan/development-release.md) |
 
 Architecture extensions supplied 2026-12-21 are decided in [Round 22](round-22-decisions.md) (all recommendations accepted) and analysed in the [gap analysis](architecture-extensions-gap-analysis.md); their planned checks are appended to the listed sections and are not results.
+Round 25 (2026-12-21) decides the first-run wizard, the non-interactive `synapbench setup --manifest` path and the agent profile concept (all recommendations accepted); its planned checks are appended to the listed sections and are not results.
 
 Round 23 (2026-12-21) decides the read-only installation doctor `synapbench doctor` (all recommendations accepted); its planned checks are appended to the listed sections and are not results.
 

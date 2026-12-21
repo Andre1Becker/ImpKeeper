@@ -155,3 +155,11 @@ The read-only `synapbench doctor` CLI command that checks durable installation s
 **Model recommendation**:
 The single per-task suggested model and effort shown in the task composer with its short reason and ranked alternates, derived from the WP11 ranking (Q98 rules, optional System 1 assist under a per-scope opt-out, WP10 registry history), labelled with its basis and Q101 evidence class. It is advisory only and never changes pins, routing modes, project policy, budget or consent.
 
+**Agent profile**:
+A named, reusable bundle of defaults (agent persona/instructions, routing mode and preferred models, effort, budgets, project policy preset, workspace preset, enabled extensions) that a project references. One project uses one active agent profile; one profile can serve several projects. It is neither an isolated instance with its own data directory or vault nor a synonym for project, and it never widens a project's permissions.
+
+**First-run wizard**:
+The guided setup (CLI first, UI later over the same step contract) that runs when the durable setup record is missing or incomplete and ends with review, activation and a doctor run. Mandatory steps: deployment mode, owner authentication, vault and unlock mode, first project and first agent profile; other steps are skippable with safe defaults.
+
+**Setup manifest**:
+The versioned file passed to `synapbench setup --manifest` by another harness or provisioning tool to run the same setup steps non-interactively (with `--dry-run` preview). It contains only references to secrets, never secret values, and completes the same setup record so the first-run wizard does not appear.
