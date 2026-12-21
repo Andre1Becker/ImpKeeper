@@ -1707,7 +1707,7 @@ fn schema_27_fails_closed_for_every_new_api_then_upgrades_to_28() {
     let _ = mcp_key;
     // Upgrade applies only 0028 and creates empty new tables.
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 4);
+    assert_eq!(applied.len(), 5);
     assert_eq!(applied[0].version, 28);
     assert_eq!(applied[0].name, "0028_extension_workers");
     assert_eq!(applied[1].version, 29);
@@ -1717,7 +1717,7 @@ fn schema_27_fails_closed_for_every_new_api_then_upgrades_to_28() {
     assert_eq!(applied[3].version, 31);
     assert_eq!(applied[3].name, "0031_activity_achievements");
     assert!(db.has_extension_schema().unwrap());
-    assert_eq!(db.schema_version().unwrap(), 31);
+    assert_eq!(db.schema_version().unwrap(), 32);
     drop(db);
     let conn = Connection::open(&db_path).unwrap();
     for table in [

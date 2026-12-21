@@ -578,8 +578,8 @@ impl Database {
         Ok(result)
     }
 
-    /// Record an explicit trusted-host strategy change for a loop-blocked task
-    /// of the current attempt. The task stays blocked; the version increments
+    /// Record an explicit trusted-host strategy change for a loop- or
+    /// stagnation-blocked task of the current attempt. The task stays blocked; the version increments
     /// and a `task_strategy_changed` event is appended in one transaction.
     pub fn record_strategy_change(
         &mut self,
@@ -599,8 +599,13 @@ impl Database {
                 found: task.version,
             });
         }
+        // Loop stops and first stagnation stops both require an explicit
+        // strategy change; any other status or wait reason is refused.
         if task.status != TaskStatus::Blocked
-            || task.wait_reason.as_deref() != Some(LOOP_STOP_REASON)
+            || !matches!(
+                task.wait_reason.as_deref(),
+                Some(LOOP_STOP_REASON | crate::drift::STAGNATION_STOP_REASON)
+            )
         {
             return Err(StorageError::Loop("loop_not_blocked"));
         }

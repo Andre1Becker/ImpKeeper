@@ -70,10 +70,11 @@ use synapbench_orchestrator::{
     ContextSnapshotDraft, CostEvidenceDraft, DecisionExclusionDraft, EmergencyTaskRef,
     EtaBoundDraft, EtaSource, FailoverDecisionDraft, FailoverHandoverBuildFields,
     FailoverHandoverFields, FailoverResolution, FailureClass, FinishRequest,
-    GlobalPromotionResolution, HandoverDraft, HandoverKind, InspectorSectionDraft,
-    KnowledgeRecordDraft, KnowledgeReviewResolution, LimitScope, LinkedCheckpointRequest,
-    MissedPolicy, Orchestrator, OrchestratorError, PinChangeApproval, PreferenceCapture,
-    PricingSnapshotDraft, ProbeOutcome, ProjectPolicy, ProviderFailureDraft, ProviderFailureInput,
+    GlobalPromotionResolution, GoalContractDraft, HandoverDraft, HandoverKind,
+    InspectorSectionDraft, KnowledgeRecordDraft, KnowledgeReviewResolution, LimitScope,
+    LinkedCheckpointRequest, MissedPolicy, Orchestrator, OrchestratorError, PinChangeApproval,
+    PreferenceCapture, PricingSnapshotDraft, ProbeOutcome, ProgressOutcome, ProgressReportInput,
+    ProgressReportResult, ProjectPolicy, ProviderFailureDraft, ProviderFailureInput,
     ProviderRequestDraft, QuotaLabel, QuotaLineDraft, QuotaReserveDraft, QuotaResumeDraft,
     QuotaSnapshotDraft, QuotaWaitDraft, QuotaWindow, RecoveryAuthority, ReservationState,
     ResetWindow, RetentionPolicy, RetentionPolicyDraft, RouteExplanationRequest, RouteMode,
@@ -109,7 +110,7 @@ use synapbench_security::broker::{Broker, CredentialState, Grant, TargetRule};
 use synapbench_security::policy::RiskTier;
 use synapbench_security::vault::{KdfParams, UnlockMode, Vault};
 use synapbench_storage::{
-    Database, DelegationFence, DelegationJoin, DelegationSlot, DelegationState,
+    ClaimedTask, Database, DelegationFence, DelegationJoin, DelegationSlot, DelegationState,
     DiscardConflictRequest, EffectReceiver, FinishOutcome, LeaseProof, NewEffect, ReadBack,
     ReadBackMode, ReceiverError, ReplayOutcome, RouteScopeSettingDraft, SqliteEffectReceiver,
     StorageError, Transition, WaitRequest, WriteCandidateInput, WriteConflictState,
@@ -137,6 +138,7 @@ pub enum Scenario {
     DelegationEvidence,
     ConflictPromotion,
     LoopDetection,
+    DriftStagnation,
     TriggersScheduler,
     EmergencyStop,
     SessionHandover,
@@ -479,6 +481,7 @@ pub fn run(
         Scenario::DelegationEvidence => delegation_evidence(),
         Scenario::ConflictPromotion => conflict_promotion(),
         Scenario::LoopDetection => loop_detection(),
+        Scenario::DriftStagnation => drift_stagnation(),
         Scenario::TriggersScheduler => triggers_scheduler(),
         Scenario::EmergencyStop => emergency_stop(),
         Scenario::SessionHandover => session_handover(),
@@ -4516,6 +4519,493 @@ impl EffectReceiver for LoopFixtureReceiver {
     fn read_back(&self, _idem_key: &str) -> ReadBack {
         ReadBack::NotApplied
     }
+}
+
+struct DriftSpec<'a> {
+    paths: &'a [&'a str],
+    tags: &'a [&'a str],
+    tokens: u64,
+    criteria: &'a [&'a str],
+    evidence: &'a [&'a str],
+}
+
+const DRIFT_SPEND: DriftSpec<'static> = DriftSpec {
+    paths: &["src/lib.rs"],
+    tags: &["edit"],
+    tokens: 10,
+    criteria: &[],
+    evidence: &[],
+};
+
+/// Save a fresh checkpoint for the claimed attempt, re-pair the claim with the
+/// bumped task version and record one progress report bound to it.
+fn drift_report(
+    orch: &mut Orchestrator,
+    claim: &mut ClaimedTask,
+    spec: &DriftSpec<'_>,
+    clock: &FixedClock,
+    redactor: &Redactor,
+) -> Result<ProgressReportResult, OrchestratorError> {
+    let task_id = claim.task.task_id.clone();
+    let checkpoint = orch.checkpoint(
+        PROJECT,
+        &task_id,
+        &CheckpointDraft::minimal(2, "drift fixture goal", "next"),
+        clock,
+        &Redactor::empty(),
+    )?;
+    claim.task.version = orch.database().get_task(PROJECT, &task_id)?.version;
+    let fence = DelegationFence::from_claim(claim)?;
+    orch.record_checkpoint_progress(
+        ProgressReportInput {
+            fence,
+            checkpoint_version: checkpoint.version,
+            touched_paths: spec.paths,
+            step_tags: spec.tags,
+            tokens_spent: spec.tokens,
+            cost_spent_micros: 0,
+            criteria: spec.criteria,
+            evidence: spec.evidence,
+            artifacts: &[],
+        },
+        clock,
+        redactor,
+    )
+}
+
+fn drift_task(
+    orch: &mut Orchestrator,
+    task_id: &str,
+    window: Option<u32>,
+    clock: &FixedClock,
+) -> Result<ClaimedTask, Box<dyn std::error::Error>> {
+    let redactor = Redactor::empty();
+    orch.database_mut()
+        .create_task(PROJECT, task_id, clock, &redactor)?;
+    orch.checkpoint(
+        PROJECT,
+        task_id,
+        &CheckpointDraft::minimal(1, "drift fixture goal", "next"),
+        clock,
+        &redactor,
+    )?;
+    let version = orch.database().get_task(PROJECT, task_id)?.version;
+    orch.record_goal_contract(
+        GoalContractDraft {
+            project_id: PROJECT,
+            task_id,
+            expected_task_version: version,
+            criteria: &["crit-a", "crit-b"],
+            non_goals: &["refactor-ui"],
+            write_scope: &["src"],
+            token_budget: Some(1_000),
+            cost_budget_micros: None,
+            deadline_at: None,
+            stagnation_window: window,
+        },
+        clock,
+        &redactor,
+    )?;
+    Ok(orch
+        .claim_next(PROJECT, "worker", 3600, clock, &redactor)?
+        .ok_or("drift claim missing")?)
+}
+
+fn drift_stagnation() -> Result<Value, Box<dyn std::error::Error>> {
+    const DRIFT_TASK: &str = "drift-task";
+    const STAGNANT_TASK: &str = "stagnant-task";
+    const PROGRESS_TASK: &str = "progress-task";
+    const CANARY: &str = "fixture-drift-canary-wp05";
+
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("drift.sqlite");
+    let clock = FixedClock::new(NOW);
+    let redactor = Redactor::empty();
+    let canary_redactor = Redactor::new([CANARY])?;
+    let mut orch = new_orchestrator(&db_path, &clock)?;
+
+    // Drift: an out-of-scope path and a non-goal tag block with findings.
+    let mut claim = drift_task(&mut orch, DRIFT_TASK, None, &clock)?;
+    let in_scope = drift_report(&mut orch, &mut claim, &DRIFT_SPEND, &clock, &redactor)?;
+    let in_scope_version = orch.database().get_task(PROJECT, DRIFT_TASK)?.version;
+    let in_scope_unchanged = in_scope.report.outcome == ProgressOutcome::None
+        && in_scope_version == claim.task.version
+        && orch.database().get_lease(PROJECT, DRIFT_TASK)?.is_some();
+    let duplicate_label = {
+        let fence = DelegationFence::from_claim(&claim)?;
+        error_label(orch.record_checkpoint_progress(
+            ProgressReportInput {
+                fence,
+                checkpoint_version: in_scope.report.checkpoint_version,
+                touched_paths: &[],
+                step_tags: &[],
+                tokens_spent: 0,
+                cost_spent_micros: 0,
+                criteria: &[],
+                evidence: &[],
+                artifacts: &[],
+            },
+            &clock,
+            &redactor,
+        ))
+    };
+    let canary_label = error_label(drift_report(
+        &mut orch,
+        &mut claim,
+        &DriftSpec {
+            evidence: &[CANARY],
+            ..DRIFT_SPEND
+        },
+        &clock,
+        &canary_redactor,
+    ));
+    let unknown_label = error_label(drift_report(
+        &mut orch,
+        &mut claim,
+        &DriftSpec {
+            criteria: &["crit-unknown"],
+            ..DRIFT_SPEND
+        },
+        &clock,
+        &redactor,
+    ));
+    let goal_redaction_label = error_label(orch.record_goal_contract(
+        GoalContractDraft {
+            project_id: PROJECT,
+            task_id: DRIFT_TASK,
+            expected_task_version: orch.database().get_task(PROJECT, DRIFT_TASK)?.version,
+            criteria: &[CANARY],
+            non_goals: &[],
+            write_scope: &["src"],
+            token_budget: None,
+            cost_budget_micros: None,
+            deadline_at: None,
+            stagnation_window: None,
+        },
+        &clock,
+        &canary_redactor,
+    ));
+    let goal_window_label = error_label(orch.record_goal_contract(
+        GoalContractDraft {
+            project_id: PROJECT,
+            task_id: DRIFT_TASK,
+            expected_task_version: orch.database().get_task(PROJECT, DRIFT_TASK)?.version,
+            criteria: &["crit-a"],
+            non_goals: &[],
+            write_scope: &["src"],
+            token_budget: None,
+            cost_budget_micros: None,
+            deadline_at: None,
+            stagnation_window: Some(17),
+        },
+        &clock,
+        &redactor,
+    ));
+    let drifted = drift_report(
+        &mut orch,
+        &mut claim,
+        &DriftSpec {
+            paths: &["src/ok.rs", "docs/outside.md"],
+            tags: &["refactor-ui"],
+            ..DRIFT_SPEND
+        },
+        &clock,
+        &redactor,
+    )?;
+    let drift_blocked = orch.database().get_task(PROJECT, DRIFT_TASK)?;
+    let drift_lease_released = orch.database().get_lease(PROJECT, DRIFT_TASK)?.is_none();
+    let drift_events = match orch.database().replay(PROJECT, DRIFT_TASK, None)? {
+        ReplayOutcome::Events(page) => page
+            .events
+            .iter()
+            .filter(|event| {
+                event.event_type == EventType::TaskStatusChanged
+                    && event.payload["reason"] == "drift_detected"
+            })
+            .count(),
+        ReplayOutcome::ResyncRequired { .. } => return Err("unexpected resync".into()),
+    };
+    let goal_events = match orch.database().replay(PROJECT, DRIFT_TASK, None)? {
+        ReplayOutcome::Events(page) => page
+            .events
+            .iter()
+            .filter(|event| event.event_type == EventType::TaskGoalRecorded)
+            .count(),
+        ReplayOutcome::ResyncRequired { .. } => return Err("unexpected resync".into()),
+    };
+
+    // Stagnation: default window 3, strategy change, then escalation.
+    let mut claim = drift_task(&mut orch, STAGNANT_TASK, None, &clock)?;
+    let mut early_stops = 0;
+    for _ in 0..2 {
+        if drift_report(&mut orch, &mut claim, &DRIFT_SPEND, &clock, &redactor)?
+            .stagnation_stop
+            .is_some()
+        {
+            early_stops += 1;
+        }
+    }
+    let first_stop = drift_report(&mut orch, &mut claim, &DRIFT_SPEND, &clock, &redactor)?
+        .stagnation_stop
+        .ok_or("first stagnation stop missing")?;
+    let stagnant = orch.database().get_task(PROJECT, STAGNANT_TASK)?;
+    let plain_resume =
+        error_label(orch.resume(PROJECT, STAGNANT_TASK, stagnant.version, &clock, &redactor));
+    let strategy = orch.record_strategy_change(
+        StrategyChangeRequest {
+            project_id: PROJECT,
+            task_id: STAGNANT_TASK,
+            expected_task_version: stagnant.version,
+            attempt: 1,
+            strategy: "smaller-steps",
+            note: "split the work",
+        },
+        &clock,
+        &redactor,
+    )?;
+    let resumed = orch.resume(
+        PROJECT,
+        STAGNANT_TASK,
+        stagnant.version + 1,
+        &clock,
+        &redactor,
+    )?;
+    let mut claim = orch
+        .claim_next(PROJECT, "worker-2", 3600, &clock, &redactor)?
+        .ok_or("stagnant reclaim missing")?;
+    let mut window_after_stop = 0;
+    for _ in 0..2 {
+        if drift_report(&mut orch, &mut claim, &DRIFT_SPEND, &clock, &redactor)?
+            .stagnation_stop
+            .is_none()
+        {
+            window_after_stop += 1;
+        }
+    }
+    let second_stop = drift_report(&mut orch, &mut claim, &DRIFT_SPEND, &clock, &redactor)?
+        .stagnation_stop
+        .ok_or("second stagnation stop missing")?;
+    let paused = orch.database().get_task(PROJECT, STAGNANT_TASK)?;
+    let escalated_resume =
+        error_label(orch.resume(PROJECT, STAGNANT_TASK, paused.version, &clock, &redactor));
+    let escalated_retry = error_label(orch.retry(
+        PROJECT,
+        STAGNANT_TASK,
+        paused.version,
+        None,
+        &clock,
+        &redactor,
+    ));
+    let paused_claimable = orch
+        .claim_next(PROJECT, "worker-3", 30, &clock, &redactor)?
+        .is_some();
+
+    // Progress tokens: a new token resets, a repeated token does not count.
+    let mut claim = drift_task(&mut orch, PROGRESS_TASK, Some(2), &clock)?;
+    let mut progress_flags = Vec::new();
+    let mut progress_stop_seq = 0;
+    for spec in [
+        DriftSpec {
+            evidence: &["ev-1"],
+            ..DRIFT_SPEND
+        },
+        DriftSpec {
+            evidence: &["ev-1"],
+            ..DRIFT_SPEND
+        },
+        DriftSpec {
+            tokens: 0,
+            ..DRIFT_SPEND
+        },
+        DriftSpec {
+            criteria: &["crit-a"],
+            ..DRIFT_SPEND
+        },
+        DRIFT_SPEND,
+        DRIFT_SPEND,
+    ] {
+        let result = drift_report(&mut orch, &mut claim, &spec, &clock, &redactor)?;
+        progress_flags.push(result.report.made_progress);
+        if let Some(stop) = result.stagnation_stop {
+            progress_stop_seq = stop.report_seq;
+            break;
+        }
+    }
+
+    // Reopen and recover: persisted reasons are reported without mutation.
+    let before: Vec<_> = [DRIFT_TASK, STAGNANT_TASK]
+        .iter()
+        .map(|task| orch.database().get_task(PROJECT, task))
+        .collect::<Result<_, _>>()?;
+    drop(orch);
+    let mut reopened = new_orchestrator(&db_path, &clock)?;
+    clock.advance(7200);
+    let mut receiver = LoopFixtureReceiver;
+    let checks: HashMap<String, TaskRevalidation> = [DRIFT_TASK, STAGNANT_TASK, PROGRESS_TASK]
+        .iter()
+        .map(|task| (task.to_string(), TaskRevalidation::all_clear()))
+        .collect();
+    let report = reopened.recover(PROJECT, &mut receiver, &checks, None, &clock, &redactor)?;
+    let recovery_reason = |task: &str| {
+        report
+            .blocked
+            .iter()
+            .find(|entry| entry.task_id == task)
+            .map(|entry| entry.reason.clone())
+            .unwrap_or_default()
+    };
+    let recovery_drift = recovery_reason(DRIFT_TASK);
+    let recovery_stagnant = recovery_reason(STAGNANT_TASK);
+    let recovery_progress = recovery_reason(PROGRESS_TASK);
+    let after: Vec<_> = [DRIFT_TASK, STAGNANT_TASK]
+        .iter()
+        .map(|task| reopened.database().get_task(PROJECT, task))
+        .collect::<Result<_, _>>()?;
+    let recovery_unchanged = before == after;
+    let stops = reopened.list_stagnation_stops(PROJECT, STAGNANT_TASK)?;
+    let restarted = reopened.restart(
+        PROJECT,
+        STAGNANT_TASK,
+        paused.version,
+        &json!({"strategy": "fresh-start"}),
+        &clock,
+        &redactor,
+    )?;
+    let listings = json!({
+        "goals": reopened.list_goal_contracts(PROJECT, DRIFT_TASK)?,
+        "reports": reopened.list_progress_reports(PROJECT, DRIFT_TASK)?,
+        "stops": &stops,
+    })
+    .to_string();
+    let schema_version = reopened.database().schema_version()?;
+    drop(reopened);
+    let files = [
+        db_path.clone(),
+        PathBuf::from(format!("{}-wal", db_path.display())),
+    ];
+    let canary_absent_from_storage = !listings.contains(CANARY)
+        && files.iter().all(|path| {
+            std::fs::read(path)
+                .map(|bytes| !bytes_contain(&bytes, CANARY.as_bytes()))
+                .unwrap_or(true)
+        });
+
+    let drift_kinds: Vec<&str> = drifted
+        .report
+        .findings
+        .iter()
+        .map(|finding| finding.kind.as_str())
+        .collect();
+    let out = json!({
+        "contract_version": ORCHESTRATOR_CONTRACT_VERSION,
+        "schema_version": schema_version,
+        "drift": {
+            "in_scope_unchanged": in_scope_unchanged,
+            "outcome": drifted.report.outcome.as_str(),
+            "finding_kinds": drift_kinds,
+            "finding_count": drifted.report.finding_count,
+            "status": drift_blocked.status.as_str(),
+            "wait_reason": drift_blocked.wait_reason,
+            "lease_released": drift_lease_released,
+            "single_event": drift_events == 1,
+            "goal_events": goal_events,
+            "redaction_label": canary_label,
+            "criterion_label": unknown_label,
+            "goal_redaction_label": goal_redaction_label,
+            "goal_window_label": goal_window_label,
+            "duplicate_label": duplicate_label,
+        },
+        "stagnation": {
+            "early_stops": early_stops,
+            "first_ordinal": first_stop.ordinal,
+            "first_window": first_stop.window,
+            "first_outcome": first_stop.outcome.as_str(),
+            "blocked_status": stagnant.status.as_str(),
+            "blocked_reason": stagnant.wait_reason,
+            "plain_resume": plain_resume,
+            "strategy_version": strategy.version,
+            "resumed_status": resumed.status.as_str(),
+            "window_after_stop_no_stop": window_after_stop == 2,
+            "second_ordinal": second_stop.ordinal,
+            "second_outcome": second_stop.outcome.as_str(),
+            "paused_status": paused.status.as_str(),
+            "paused_reason": paused.wait_reason,
+            "escalated_resume": escalated_resume,
+            "escalated_retry": escalated_retry,
+            "paused_claimable": paused_claimable,
+            "restart_status": restarted.status.as_str(),
+            "restart_attempt": restarted.attempt,
+        },
+        "progress": {
+            "made_progress": progress_flags,
+            "stop_seq": progress_stop_seq,
+        },
+        "recovery": {
+            "drift_reason": recovery_drift,
+            "stagnant_reason": recovery_stagnant,
+            "progress_reason": recovery_progress,
+            "unchanged": recovery_unchanged,
+            "durable_stops": stops.len(),
+        },
+        "canary_absent_from_storage": canary_absent_from_storage,
+    });
+    let expected = json!({
+        "contract_version": 37,
+        "schema_version": 32,
+        "drift": {
+            "in_scope_unchanged": true,
+            "outcome": "drift_detected",
+            "finding_kinds": ["write_scope", "non_goal"],
+            "finding_count": 2,
+            "status": "blocked",
+            "wait_reason": "drift_detected",
+            "lease_released": true,
+            "single_event": true,
+            "goal_events": 1,
+            "redaction_label": "drift_redaction",
+            "criterion_label": "progress_criterion_unknown",
+            "goal_redaction_label": "goal_contract_redaction",
+            "goal_window_label": "goal_contract_window",
+            "duplicate_label": "progress_report_exists",
+        },
+        "stagnation": {
+            "early_stops": 0,
+            "first_ordinal": 1,
+            "first_window": 3,
+            "first_outcome": "stagnation_detected",
+            "blocked_status": "blocked",
+            "blocked_reason": "stagnation_detected",
+            "plain_resume": "stagnation_strategy_required",
+            "strategy_version": 1,
+            "resumed_status": "queued",
+            "window_after_stop_no_stop": true,
+            "second_ordinal": 2,
+            "second_outcome": "stagnation_escalated",
+            "paused_status": "paused",
+            "paused_reason": "stagnation_escalated",
+            "escalated_resume": "stagnation_escalation_required",
+            "escalated_retry": "stagnation_escalation_required",
+            "paused_claimable": false,
+            "restart_status": "queued",
+            "restart_attempt": 2,
+        },
+        "progress": {
+            "made_progress": [true, false, false, true, false, false],
+            "stop_seq": 6,
+        },
+        "recovery": {
+            "drift_reason": "drift_detected",
+            "stagnant_reason": "stagnation_escalated",
+            "progress_reason": "stagnation_detected",
+            "unchanged": true,
+            "durable_stops": 2,
+        },
+        "canary_absent_from_storage": true,
+    });
+    if out != expected {
+        return Err(format!("drift-stagnation fixture mismatch: {out}").into());
+    }
+    Ok(out)
 }
 
 fn triggers_scheduler() -> Result<Value, Box<dyn std::error::Error>> {

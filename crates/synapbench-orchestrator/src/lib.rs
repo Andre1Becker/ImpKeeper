@@ -26,6 +26,7 @@ use thiserror::Error;
 pub mod conflicts;
 pub mod context;
 pub mod delegation;
+pub mod drift;
 pub mod emergency_stop;
 pub mod eta;
 pub mod extensions;
@@ -141,6 +142,13 @@ pub use synapbench_storage::{
     rotation_reason_allowed,
 };
 pub use synapbench_storage::{
+    DEFAULT_STAGNATION_WINDOW, DRIFT_SCHEMA_REASON, DRIFT_STOP_REASON, DriftFinding, DriftKind,
+    GoalContract, GoalContractDraft, MAX_DRIFT_FINDINGS, MAX_PROGRESS_REPORTS_PER_ATTEMPT,
+    ProgressOutcome, ProgressReport, ProgressReportInput, ProgressReportResult,
+    STAGNATION_ESCALATED_REASON, STAGNATION_ESCALATION_STOPS, STAGNATION_STOP_REASON,
+    StagnationStop,
+};
+pub use synapbench_storage::{
     EXTENSION_SCHEMA_REASON, ExtensionActivationRecord, ExtensionActivationRequest,
     ExtensionAuditRecord, ExtensionBlockOutcome, ExtensionBlockRecord, ExtensionBlockRequest,
     ExtensionCacheEntryRecord, ExtensionCacheOutcome, ExtensionDeletionOutcome,
@@ -216,6 +224,7 @@ impl OrchestratorError {
             Self::Storage(StorageError::Conflict(reason)) => reason,
             Self::Storage(StorageError::ConflictReviewBlocked { .. }) => "conflict_review_required",
             Self::Storage(StorageError::Loop(reason)) => reason,
+            Self::Storage(StorageError::Drift(reason)) => reason,
             Self::Storage(StorageError::Trigger(reason)) => reason,
             Self::Storage(StorageError::Emergency(reason)) => reason,
             Self::Storage(StorageError::Handover(reason)) => reason,
@@ -854,6 +863,15 @@ impl Orchestrator {
                     .push(blocked(&reconciled, "reconciliation_required"));
                 continue;
             }
+            // Reconciling (including an already-fenced uncertain journal)
+            // still takes precedence. Otherwise consult durable stop evidence
+            // before classifying a task as waiting, reclaimable or runnable.
+            if task.status != TaskStatus::Reconciling
+                && let Some(reason) = self.db.stagnation_recovery_block(&task)?
+            {
+                report.blocked.push(blocked(&task, reason));
+                continue;
+            }
             let (resume_reason, task, reclaim) = match task.status {
                 TaskStatus::Draft => {
                     report.blocked.push(blocked(&task, "draft"));
@@ -868,12 +886,14 @@ impl Orchestrator {
                     continue;
                 }
                 TaskStatus::Blocked => {
-                    let reason = if task.wait_reason.as_deref()
-                        == Some(synapbench_storage::LOOP_STOP_REASON)
-                    {
-                        synapbench_storage::LOOP_STOP_REASON
-                    } else {
-                        "blocked"
+                    let reason = match task.wait_reason.as_deref() {
+                        Some(synapbench_storage::LOOP_STOP_REASON) => {
+                            synapbench_storage::LOOP_STOP_REASON
+                        }
+                        Some(synapbench_storage::DRIFT_STOP_REASON) => {
+                            synapbench_storage::DRIFT_STOP_REASON
+                        }
+                        _ => "blocked",
                     };
                     report.blocked.push(blocked(&task, reason));
                     continue;

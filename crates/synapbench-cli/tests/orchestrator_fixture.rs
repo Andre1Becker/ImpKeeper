@@ -123,6 +123,86 @@ fn run_scenario(scenario: &str) -> Value {
 }
 
 #[test]
+fn drift_stagnation_fixture_blocks_drift_and_escalates_stagnation() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "drift-stagnation"])
+        .output()
+        .expect("run drift fixture");
+    let canary = b"fixture-drift-canary-wp05";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(
+        out["contract_version"],
+        synapbench_core::ORCHESTRATOR_CONTRACT_VERSION
+    );
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(out["drift"]["in_scope_unchanged"], true);
+    assert_eq!(out["drift"]["outcome"], "drift_detected");
+    assert_eq!(
+        out["drift"]["finding_kinds"],
+        serde_json::json!(["write_scope", "non_goal"])
+    );
+    assert_eq!(out["drift"]["finding_count"], 2);
+    assert_eq!(out["drift"]["status"], "blocked");
+    assert_eq!(out["drift"]["wait_reason"], "drift_detected");
+    assert_eq!(out["drift"]["lease_released"], true);
+    assert_eq!(out["drift"]["single_event"], true);
+    assert_eq!(out["drift"]["goal_events"], 1);
+    assert_eq!(out["drift"]["redaction_label"], "drift_redaction");
+    assert_eq!(
+        out["drift"]["criterion_label"],
+        "progress_criterion_unknown"
+    );
+    assert_eq!(
+        out["drift"]["goal_redaction_label"],
+        "goal_contract_redaction"
+    );
+    assert_eq!(out["drift"]["goal_window_label"], "goal_contract_window");
+    assert_eq!(out["drift"]["duplicate_label"], "progress_report_exists");
+    assert_eq!(out["stagnation"]["early_stops"], 0);
+    assert_eq!(out["stagnation"]["first_window"], 3);
+    assert_eq!(out["stagnation"]["blocked_reason"], "stagnation_detected");
+    assert_eq!(
+        out["stagnation"]["plain_resume"],
+        "stagnation_strategy_required"
+    );
+    assert_eq!(out["stagnation"]["resumed_status"], "queued");
+    assert_eq!(out["stagnation"]["window_after_stop_no_stop"], true);
+    assert_eq!(out["stagnation"]["second_outcome"], "stagnation_escalated");
+    assert_eq!(out["stagnation"]["paused_status"], "paused");
+    assert_eq!(out["stagnation"]["paused_reason"], "stagnation_escalated");
+    assert_eq!(
+        out["stagnation"]["escalated_resume"],
+        "stagnation_escalation_required"
+    );
+    assert_eq!(
+        out["stagnation"]["escalated_retry"],
+        "stagnation_escalation_required"
+    );
+    assert_eq!(out["stagnation"]["paused_claimable"], false);
+    assert_eq!(out["stagnation"]["restart_status"], "queued");
+    assert_eq!(out["stagnation"]["restart_attempt"], 2);
+    assert_eq!(
+        out["progress"]["made_progress"],
+        serde_json::json!([true, false, false, true, false, false])
+    );
+    assert_eq!(out["progress"]["stop_seq"], 6);
+    assert_eq!(out["recovery"]["drift_reason"], "drift_detected");
+    assert_eq!(out["recovery"]["stagnant_reason"], "stagnation_escalated");
+    assert_eq!(out["recovery"]["progress_reason"], "stagnation_detected");
+    assert_eq!(out["recovery"]["unchanged"], true);
+    assert_eq!(out["recovery"]["durable_stops"], 2);
+    assert_eq!(out["canary_absent_from_storage"], true);
+}
+
+#[test]
 fn loop_detection_fixture_blocks_with_bounded_evidence_and_escalates() {
     let output = synapbench()
         .args(["orchestrator-fixture", "--scenario", "loop-detection"])

@@ -95,6 +95,8 @@ pub enum StorageError {
     ConflictReviewBlocked { task_id: String },
     #[error("loop detection rule violation: {0}")]
     Loop(&'static str),
+    #[error("drift or stagnation rule violation: {0}")]
+    Drift(&'static str),
     #[error("trigger scheduling rule violation: {0}")]
     Trigger(&'static str),
     #[error("emergency stop rule violation: {0}")]

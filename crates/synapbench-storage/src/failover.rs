@@ -23,8 +23,8 @@ use crate::error::StorageError;
 use crate::handover::{
     ContextEntryDraft, HandoverDraft, HandoverEnvelope, HandoverKind, HandoverOutcome,
     MAX_HANDOVER_NOTE_CHARS, checkpoint_exists, redact_text, redact_unchanged,
-    require_handover_schema, validate_handover_envelope, validate_handover_fields, validate_text,
-    write_handover_tx,
+    require_handover_schema, require_handover_task_state, validate_handover_envelope,
+    validate_handover_fields, validate_text, write_handover_tx,
 };
 use crate::quota::{
     FailoverDecision, FailoverDecisionDraft, QuotaWaitDraft, build_decision_payload,
@@ -162,9 +162,9 @@ impl Database {
     /// project/task load, current version, unreleased-halt gate, decision
     /// project/task identity (`failover_identity`), decision shape/note and
     /// full payload redaction, then action validation (wait reason/source/
-    /// time/status/retained checkpoint or handover status/actor/route/session/
-    /// semantics/checkpoint/context/capacity/note/redaction and target route
-    /// equality with the selected decision route, `failover_handover_mismatch`).
+    /// time/status/retained checkpoint or handover state, target route equality
+    /// with the selected decision route (`failover_handover_mismatch`), then
+    /// envelope, checkpoint, context, capacity, note and redaction).
     /// Every failure rolls back the whole transaction: no decision, action,
     /// attempt, status or event is persisted.
     #[allow(clippy::too_many_arguments)]
@@ -229,7 +229,7 @@ impl Database {
                     wait_source,
                 };
                 validate_wait_fields(&wait, now)?;
-                validate_wait_task(&task, draft.expected_task_version)?;
+                validate_wait_task(&tx, &task, draft.expected_task_version)?;
                 if !retained_checkpoint_exists(&tx, draft.project_id, draft.task_id)? {
                     return Err(StorageError::MissingCheckpoint {
                         task_id: draft.task_id.to_string(),
@@ -238,6 +238,7 @@ impl Database {
                 Prepared::Wait(wait)
             }
             FailoverActionDraft::Handover(handover) => {
+                require_handover_task_state(&tx, &task)?;
                 let selection_matches = matches!(
                     (draft.decision.selected_provider, draft.decision.selected_model),
                     (Some(provider), Some(model))
@@ -248,19 +249,16 @@ impl Database {
                 }
                 match (&handover.build, handover.context_version) {
                     (Some(build), 0) => {
-                        let kind = validate_handover_envelope(
-                            &task,
-                            &HandoverEnvelope {
-                                kind: "failover",
-                                source_provider: handover.source_provider,
-                                source_model: handover.source_model,
-                                target_provider: handover.target_provider,
-                                target_model: handover.target_model,
-                                source_session: handover.source_session,
-                                target_session: handover.target_session,
-                                actor: handover.actor,
-                            },
-                        )?;
+                        let kind = validate_handover_envelope(&HandoverEnvelope {
+                            kind: "failover",
+                            source_provider: handover.source_provider,
+                            source_model: handover.source_model,
+                            target_provider: handover.target_provider,
+                            target_model: handover.target_model,
+                            source_session: handover.source_session,
+                            target_session: handover.target_session,
+                            actor: handover.actor,
+                        })?;
                         if handover.checkpoint_version == 0
                             || !checkpoint_exists(
                                 &tx,
@@ -364,7 +362,7 @@ impl Database {
                             note: handover.note,
                         };
                         let (kind, note) =
-                            validate_handover_fields(&tx, &task, &handover_draft, redactor)?;
+                            validate_handover_fields(&tx, &handover_draft, redactor)?;
                         Prepared::Handover {
                             draft: handover_draft,
                             kind,

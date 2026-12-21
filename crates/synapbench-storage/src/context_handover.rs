@@ -32,7 +32,8 @@ use crate::handover::{
     MAX_HANDOVER_NOTE_CHARS, MAX_HANDOVER_ROUTE_CHARS, MAX_LOSS_NOTE_CHARS, MAX_LOSS_NOTES,
     TaskContextSnapshot, TaskHandover, checkpoint_exists, is_token, latest_handover_conn,
     load_context_snapshot_conn, protected_context_floor, redact_text, redact_unchanged,
-    require_handover_schema, validate_handover_envelope, validate_text, write_handover_tx,
+    require_handover_schema, require_handover_task_state, validate_handover_envelope,
+    validate_text, write_handover_tx,
 };
 use crate::orchestrator::{AttemptMode, TaskAttempt, load_attempt_tx};
 
@@ -526,19 +527,17 @@ impl Database {
             });
         }
         crate::emergency_stop::require_task_emergency_clear(&tx, draft.project_id, draft.task_id)?;
-        let kind = validate_handover_envelope(
-            &task,
-            &HandoverEnvelope {
-                kind: draft.kind,
-                source_provider: draft.source_provider,
-                source_model: draft.source_model,
-                target_provider: draft.target_provider,
-                target_model: draft.target_model,
-                source_session: draft.source_session,
-                target_session: draft.target_session,
-                actor: draft.actor,
-            },
-        )?;
+        require_handover_task_state(&tx, &task)?;
+        let kind = validate_handover_envelope(&HandoverEnvelope {
+            kind: draft.kind,
+            source_provider: draft.source_provider,
+            source_model: draft.source_model,
+            target_provider: draft.target_provider,
+            target_model: draft.target_model,
+            source_session: draft.source_session,
+            target_session: draft.target_session,
+            actor: draft.actor,
+        })?;
         if draft.checkpoint_version == 0
             || !checkpoint_exists(
                 &tx,

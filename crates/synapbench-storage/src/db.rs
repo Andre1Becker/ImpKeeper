@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use synapbench_core::EVENT_SCHEMA_VERSION;
 use synapbench_core::clock::Clock;
+
+#[cfg(test)]
+mod recovery_tests;
 use synapbench_core::cursor::{decode_cursor, encode_cursor, verify_binding};
 use synapbench_core::event::{EventEnvelope, EventType, NewEvent};
 use synapbench_core::ids::RandomSource;
@@ -320,6 +323,17 @@ impl Database {
                 expected: transition.expected_version,
                 found: task.version,
             });
+        }
+        if matches!(
+            transition.new_status,
+            TaskStatus::Queued
+                | TaskStatus::Retrying
+                | TaskStatus::Waiting
+                | TaskStatus::WaitingForApproval
+                | TaskStatus::WaitingForQuota
+        ) || transition.new_status.requires_lease()
+        {
+            crate::drift::require_stagnation_clear(&tx, &task)?;
         }
         let new_version = task.version + 1;
         let now = clock.now_unix_seconds();
@@ -786,121 +800,11 @@ impl Database {
             &entry.project_id,
             &entry.task_id,
         )?;
-        let new_version = task.version + 1;
-        let now = clock.now_unix_seconds();
-        tx.execute(
-            "UPDATE tasks
-             SET status = ?1, wait_reason = 'reconciliation_required',
-                 version = ?2, updated_at = ?3
-             WHERE task_id = ?4",
-            params![
-                TaskStatus::Reconciling.as_str(),
-                i64::from(new_version),
-                now,
-                entry.task_id
-            ],
-        )?;
-        tx.execute(
-            "UPDATE journal SET state = 'uncertain', updated_at = ?1 WHERE idem_key = ?2",
-            params![now, idem_key],
-        )?;
-        insert_event_tx(
-            &tx,
-            &entry.project_id,
-            &entry.task_id,
-            EventType::TaskStatusChanged,
-            json!({
-                "from": task.status.as_str(),
-                "to": TaskStatus::Reconciling.as_str(),
-                "reason": reason
-            }),
-            new_version,
-            now,
-            redactor,
-        )?;
-        insert_event_tx(
-            &tx,
-            &entry.project_id,
-            &entry.task_id,
-            EventType::EffectUncertain,
-            json!({
-                "idem_key": idem_key,
-                "effect_id": entry.effect_id,
-                "reason": reason
-            }),
-            new_version,
-            now,
-            redactor,
-        )?;
-        crate::eta::recompute_eta_tx(&tx, &entry.project_id, &entry.task_id, redactor, now)?;
+        let now = mark_effect_uncertain_tx(&tx, &entry, &task, reason, clock, redactor)?;
         tx.commit()?;
         entry.state = JournalState::Uncertain;
         entry.updated_at = now;
         Ok(entry)
-    }
-
-    fn reconcile_from_read_back(
-        &mut self,
-        entry: &JournalEntry,
-        receipt: &Value,
-        clock: &dyn Clock,
-        redactor: &dyn PayloadRedactor,
-    ) -> Result<(), StorageError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        crate::emergency_stop::require_emergency_not_active(&tx)?;
-        let current =
-            load_journal(&tx, &entry.idem_key)?.ok_or_else(|| StorageError::JournalNotFound {
-                idem_key: entry.idem_key.clone(),
-            })?;
-        if current.state == JournalState::Reconciled {
-            tx.commit()?;
-            return Ok(());
-        }
-        if current.state != JournalState::Dispatched {
-            return Err(invalid_transition(&current, "reconciled"));
-        }
-        let task = load_task(&tx, &current.project_id, &current.task_id)?;
-        crate::emergency_stop::require_task_emergency_clear(
-            &tx,
-            &current.project_id,
-            &current.task_id,
-        )?;
-        let redacted_receipt = redactor.redact(receipt)?;
-        let receipt_json = serde_json::to_string(&redacted_receipt)?;
-        let now = clock.now_unix_seconds();
-        tx.execute(
-            "UPDATE journal
-             SET state = 'reconciled', receipt_json = ?1, updated_at = ?2
-             WHERE idem_key = ?3",
-            params![receipt_json, now, current.idem_key],
-        )?;
-        crate::conflicts::resolve_promotion_tx(
-            &tx,
-            &current.project_id,
-            &current.task_id,
-            &current.idem_key,
-            &current.effect_id,
-            &current.payload,
-            now,
-        )?;
-        insert_event_tx(
-            &tx,
-            &current.project_id,
-            &current.task_id,
-            EventType::EffectReconciled,
-            json!({
-                "idem_key": current.idem_key,
-                "effect_id": current.effect_id,
-                "resolution": "applied"
-            }),
-            task.version,
-            now,
-            redactor,
-        )?;
-        tx.commit()?;
-        Ok(())
     }
 
     /// Recovery pass for one task. `prepared` rows are left for the normal
@@ -908,6 +812,9 @@ impl Database {
     /// only under the same idempotency key when definitively not applied, and
     /// stop in `uncertain`/`reconciling` with zero retries when read-back is
     /// unavailable or ambiguous. `uncertain` rows are never retried.
+    /// Each dispatched row is admitted and settled in its own immediate
+    /// transaction; a later refusal does not roll back previously settled rows.
+    /// See [`EffectReceiver`] for the callback constraints under this lock.
     pub fn recover_task(
         &mut self,
         project_id: &str,
@@ -917,8 +824,15 @@ impl Database {
         redactor: &dyn PayloadRedactor,
     ) -> Result<Vec<RecoveryOutcome>, StorageError> {
         crate::emergency_stop::require_emergency_not_active(&self.conn)?;
-        let _task = load_task(&self.conn, project_id, task_id)?;
+        let task = load_task(&self.conn, project_id, task_id)?;
         crate::emergency_stop::require_task_emergency_clear(&self.conn, project_id, task_id)?;
+        match crate::drift::require_stagnation_clear(&self.conn, &task) {
+            Ok(()) => {}
+            Err(refusal @ StorageError::Drift(_)) => {
+                return stopped_recovery_outcomes(&self.conn, project_id, task_id, refusal);
+            }
+            Err(error) => return Err(error),
+        }
         let entries = {
             let mut stmt = self.conn.prepare(
                 "SELECT idem_key, task_id, project_id, effect_id, state,
@@ -932,101 +846,210 @@ impl Database {
         };
         let mut outcomes = Vec::new();
         for entry in entries {
-            match entry.state {
-                JournalState::Prepared => outcomes.push(RecoveryOutcome::SkippedPrepared {
-                    idem_key: entry.idem_key.clone(),
-                }),
-                JournalState::Dispatched => match receiver.read_back(&entry.idem_key) {
-                    ReadBack::Applied { receipt } => {
-                        self.reconcile_from_read_back(&entry, &receipt, clock, redactor)?;
-                        outcomes.push(RecoveryOutcome::ConfirmedFromReadBack {
-                            idem_key: entry.idem_key.clone(),
-                        });
-                    }
-                    ReadBack::NotApplied => {
-                        let payload_json = serde_json::to_string(&entry.payload)?;
-                        // Hold one immediate write transaction across the gate
-                        // check, external dispatch and confirmation so a
-                        // concurrent activation cannot slip between them.
-                        let tx = self
-                            .conn
-                            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-                        crate::emergency_stop::require_emergency_not_active(&tx)?;
-                        crate::emergency_stop::require_task_emergency_clear(
-                            &tx, project_id, task_id,
-                        )?;
-                        let current = load_journal(&tx, &entry.idem_key)?.ok_or_else(|| {
-                            StorageError::JournalNotFound {
-                                idem_key: entry.idem_key.clone(),
-                            }
-                        })?;
-                        if current.state != JournalState::Dispatched {
-                            return Err(invalid_transition(&current, "dispatched"));
-                        }
-                        match receiver.dispatch(
-                            &current.idem_key,
-                            &current.effect_id,
-                            &payload_json,
-                        ) {
-                            Ok(receipt) => {
-                                confirm_effect_tx(&tx, &current, &receipt, clock, redactor)?;
-                                tx.commit()?;
-                                outcomes.push(RecoveryOutcome::RetriedConfirmed {
-                                    idem_key: entry.idem_key.clone(),
-                                });
-                            }
-                            Err(_) => {
-                                drop(tx);
-                                self.mark_effect_uncertain(
-                                    &entry.idem_key,
-                                    "dispatch_retry_failed",
-                                    clock,
-                                    redactor,
-                                )?;
-                                outcomes.push(RecoveryOutcome::MarkedUncertain {
-                                    idem_key: entry.idem_key.clone(),
-                                    reason: "dispatch_retry_failed".to_string(),
-                                });
-                            }
-                        }
-                    }
-                    ReadBack::Unavailable => {
-                        self.mark_effect_uncertain(
-                            &entry.idem_key,
-                            "read_back_unavailable",
-                            clock,
-                            redactor,
-                        )?;
-                        outcomes.push(RecoveryOutcome::MarkedUncertain {
-                            idem_key: entry.idem_key.clone(),
-                            reason: "read_back_unavailable".to_string(),
-                        });
-                    }
-                    ReadBack::Ambiguous => {
-                        self.mark_effect_uncertain(
-                            &entry.idem_key,
-                            "read_back_ambiguous",
-                            clock,
-                            redactor,
-                        )?;
-                        outcomes.push(RecoveryOutcome::MarkedUncertain {
-                            idem_key: entry.idem_key.clone(),
-                            reason: "read_back_ambiguous".to_string(),
-                        });
-                    }
-                },
-                JournalState::Uncertain => outcomes.push(RecoveryOutcome::SkippedUncertain {
-                    idem_key: entry.idem_key.clone(),
-                }),
-                JournalState::Confirmed
-                | JournalState::Reconciled
-                | JournalState::Rejected
-                | JournalState::Compensated => outcomes.push(RecoveryOutcome::SkippedFinal {
-                    idem_key: entry.idem_key.clone(),
-                }),
+            if let Some(outcome) = skip_recovery_outcome(&entry) {
+                outcomes.push(outcome);
+                continue;
             }
+
+            // Serialize admission, receiver calls and journal settlement with
+            // emergency/stagnation writers. Release the lock after each row.
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            crate::emergency_stop::require_task_emergency_clear(&tx, project_id, task_id)?;
+            let task = load_task(&tx, project_id, task_id)?;
+            match crate::drift::require_stagnation_clear(&tx, &task) {
+                Ok(()) => {}
+                Err(refusal @ StorageError::Drift(_)) => {
+                    return stopped_recovery_outcomes(&tx, project_id, task_id, refusal);
+                }
+                Err(error) => return Err(error),
+            }
+            let current = load_journal(&tx, &entry.idem_key)?.ok_or_else(|| {
+                StorageError::JournalNotFound {
+                    idem_key: entry.idem_key,
+                }
+            })?;
+            if let Some(outcome) = skip_recovery_outcome(&current) {
+                tx.commit()?;
+                outcomes.push(outcome);
+                continue;
+            }
+
+            let idem_key = &current.idem_key;
+            let uncertain_reason = match receiver.read_back(idem_key) {
+                ReadBack::Applied { receipt } => {
+                    reconcile_from_read_back_tx(&tx, &current, &task, &receipt, clock, redactor)?;
+                    outcomes.push(RecoveryOutcome::ConfirmedFromReadBack {
+                        idem_key: idem_key.clone(),
+                    });
+                    None
+                }
+                ReadBack::NotApplied => {
+                    let payload_json = serde_json::to_string(&current.payload)?;
+                    match receiver.dispatch(idem_key, &current.effect_id, &payload_json) {
+                        Ok(receipt) => {
+                            confirm_effect_tx(&tx, &current, &receipt, clock, redactor)?;
+                            outcomes.push(RecoveryOutcome::RetriedConfirmed {
+                                idem_key: idem_key.clone(),
+                            });
+                            None
+                        }
+                        Err(_) => Some("dispatch_retry_failed"),
+                    }
+                }
+                ReadBack::Unavailable => Some("read_back_unavailable"),
+                ReadBack::Ambiguous => Some("read_back_ambiguous"),
+            };
+            if let Some(reason) = uncertain_reason {
+                mark_effect_uncertain_tx(&tx, &current, &task, reason, clock, redactor)?;
+                outcomes.push(RecoveryOutcome::MarkedUncertain {
+                    idem_key: idem_key.clone(),
+                    reason: reason.to_string(),
+                });
+            }
+            tx.commit()?;
         }
         Ok(outcomes)
+    }
+}
+
+fn mark_effect_uncertain_tx(
+    tx: &Transaction<'_>,
+    entry: &JournalEntry,
+    task: &Task,
+    reason: &str,
+    clock: &dyn Clock,
+    redactor: &dyn PayloadRedactor,
+) -> Result<i64, StorageError> {
+    let new_version = task.version + 1;
+    let now = clock.now_unix_seconds();
+    tx.execute(
+        "UPDATE tasks
+         SET status = ?1, wait_reason = 'reconciliation_required',
+             version = ?2, updated_at = ?3
+         WHERE task_id = ?4",
+        params![
+            TaskStatus::Reconciling.as_str(),
+            i64::from(new_version),
+            now,
+            entry.task_id
+        ],
+    )?;
+    tx.execute(
+        "UPDATE journal SET state = 'uncertain', updated_at = ?1 WHERE idem_key = ?2",
+        params![now, entry.idem_key],
+    )?;
+    insert_event_tx(
+        tx,
+        &entry.project_id,
+        &entry.task_id,
+        EventType::TaskStatusChanged,
+        json!({
+            "from": task.status.as_str(),
+            "to": TaskStatus::Reconciling.as_str(),
+            "reason": reason
+        }),
+        new_version,
+        now,
+        redactor,
+    )?;
+    insert_event_tx(
+        tx,
+        &entry.project_id,
+        &entry.task_id,
+        EventType::EffectUncertain,
+        json!({
+            "idem_key": entry.idem_key,
+            "effect_id": entry.effect_id,
+            "reason": reason
+        }),
+        new_version,
+        now,
+        redactor,
+    )?;
+    crate::eta::recompute_eta_tx(tx, &entry.project_id, &entry.task_id, redactor, now)?;
+    Ok(now)
+}
+
+fn reconcile_from_read_back_tx(
+    tx: &Transaction<'_>,
+    entry: &JournalEntry,
+    task: &Task,
+    receipt: &Value,
+    clock: &dyn Clock,
+    redactor: &dyn PayloadRedactor,
+) -> Result<(), StorageError> {
+    let redacted_receipt = redactor.redact(receipt)?;
+    let receipt_json = serde_json::to_string(&redacted_receipt)?;
+    let now = clock.now_unix_seconds();
+    tx.execute(
+        "UPDATE journal
+         SET state = 'reconciled', receipt_json = ?1, updated_at = ?2
+         WHERE idem_key = ?3",
+        params![receipt_json, now, entry.idem_key],
+    )?;
+    crate::conflicts::resolve_promotion_tx(
+        tx,
+        &entry.project_id,
+        &entry.task_id,
+        &entry.idem_key,
+        &entry.effect_id,
+        &entry.payload,
+        now,
+    )?;
+    insert_event_tx(
+        tx,
+        &entry.project_id,
+        &entry.task_id,
+        EventType::EffectReconciled,
+        json!({
+            "idem_key": entry.idem_key,
+            "effect_id": entry.effect_id,
+            "resolution": "applied"
+        }),
+        task.version,
+        now,
+        redactor,
+    )?;
+    Ok(())
+}
+
+fn stopped_recovery_outcomes(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+    refusal: StorageError,
+) -> Result<Vec<RecoveryOutcome>, StorageError> {
+    // Existing uncertainty takes precedence. Do not process any other row.
+    let mut stmt = conn.prepare(
+        "SELECT idem_key FROM journal
+         WHERE project_id = ?1 AND task_id = ?2 AND state = 'uncertain'
+         ORDER BY idem_key",
+    )?;
+    let rows = stmt.query_map(params![project_id, task_id], |row| {
+        Ok(RecoveryOutcome::SkippedUncertain {
+            idem_key: row.get(0)?,
+        })
+    })?;
+    let outcomes = rows.collect::<Result<Vec<_>, _>>()?;
+    if outcomes.is_empty() {
+        Err(refusal)
+    } else {
+        Ok(outcomes)
+    }
+}
+
+fn skip_recovery_outcome(entry: &JournalEntry) -> Option<RecoveryOutcome> {
+    let idem_key = entry.idem_key.clone();
+    match entry.state {
+        JournalState::Prepared => Some(RecoveryOutcome::SkippedPrepared { idem_key }),
+        JournalState::Uncertain => Some(RecoveryOutcome::SkippedUncertain { idem_key }),
+        JournalState::Confirmed
+        | JournalState::Reconciled
+        | JournalState::Rejected
+        | JournalState::Compensated => Some(RecoveryOutcome::SkippedFinal { idem_key }),
+        JournalState::Dispatched => None,
     }
 }
 
@@ -1244,6 +1267,13 @@ pub(crate) fn save_checkpoint_tx(
             event.seq,
             now
         ],
+    )?;
+    crate::drift::record_checkpoint_attempt_tx(
+        tx,
+        project_id,
+        task_id,
+        checkpoint_version,
+        task.attempt,
     )?;
     let checkpoint = Checkpoint {
         task_id: task_id.to_string(),

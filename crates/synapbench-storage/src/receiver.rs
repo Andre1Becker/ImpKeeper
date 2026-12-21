@@ -26,6 +26,12 @@ pub enum ReceiverError {
 
 /// Boundary for a simulated or real external effect system. The idempotency
 /// key is stable across retries; dispatch must deduplicate on it.
+///
+/// Task journal recovery calls `read_back` and any retry `dispatch` while
+/// holding the runtime database's SQLite writer lock for one journal row.
+/// Implementations must bound their own callback duration (including I/O)
+/// and must not re-enter the runtime database or wait on work that needs its
+/// writer lock. The SQLite busy timeout is not a callback deadline.
 pub trait EffectReceiver {
     fn dispatch(
         &mut self,

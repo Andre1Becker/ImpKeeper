@@ -726,7 +726,8 @@ fn bubble_verb(event: &EventEnvelope) -> Result<Option<&'static str>, ActivityEr
         | EventType::FailoverDecisionRecorded
         | EventType::RouteSelectionExplained
         | EventType::CostEvidenceRecorded
-        | EventType::TaskStrategyChanged => Ok(None),
+        | EventType::TaskStrategyChanged
+        | EventType::TaskGoalRecorded => Ok(None),
         EventType::OwnerInteractionRecorded
         | EventType::RestartRecoveryRecorded
         | EventType::AchievementUnlocked => Err(projection_error()),
@@ -1577,6 +1578,7 @@ pub fn evaluate_achievement_facts(
             | EventType::RouteSelectionExplained
             | EventType::ContextRotated
             | EventType::TaskStrategyChanged
+            | EventType::TaskGoalRecorded
             | EventType::EffectPrepared
             | EventType::EffectDispatched
             | EventType::EffectConfirmed

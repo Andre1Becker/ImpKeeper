@@ -82,7 +82,11 @@ pub(crate) fn validate_wait_fields(
     Ok(())
 }
 
-pub(crate) fn validate_wait_task(task: &Task, expected_version: u32) -> Result<(), StorageError> {
+pub(crate) fn validate_wait_task(
+    tx: &Connection,
+    task: &Task,
+    expected_version: u32,
+) -> Result<(), StorageError> {
     if task.version != expected_version {
         return Err(StorageError::VersionConflict {
             task_id: task.task_id.clone(),
@@ -90,6 +94,7 @@ pub(crate) fn validate_wait_task(task: &Task, expected_version: u32) -> Result<(
             found: task.version,
         });
     }
+    crate::drift::require_stagnation_clear(tx, task)?;
     if task.status.is_terminal()
         || matches!(
             task.status,
@@ -809,7 +814,7 @@ impl Database {
         let now = crate::health::observe_effective_now_if_schema(&tx, raw_now)?;
         validate_wait_fields(&draft, now)?;
         let task = load_task(&tx, draft.project_id, draft.task_id)?;
-        validate_wait_task(&task, draft.expected_version)?;
+        validate_wait_task(&tx, &task, draft.expected_version)?;
         let updated = write_wait_tx(&tx, &draft, &task, now, redactor)?;
         tx.commit()?;
         Ok(updated)

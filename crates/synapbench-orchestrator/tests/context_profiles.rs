@@ -172,7 +172,7 @@ fn context_profile_schema_fails_closed_on_schema_18_and_upgrades_without_backfil
     );
 
     let applied = orch.database_mut().migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 13);
+    assert_eq!(applied.len(), 14);
     assert_eq!(applied[0].name, "0019_context_profiles");
     assert_eq!(applied[1].name, "0020_context_inspector_cache");
     assert_eq!(applied[2].name, "0021_project_knowledge");
@@ -184,7 +184,7 @@ fn context_profile_schema_fails_closed_on_schema_18_and_upgrades_without_backfil
     assert_eq!(applied[9].name, "0028_extension_workers");
     assert_eq!(applied[10].version, 29);
     assert_eq!(applied[10].name, "0029_extension_hooks_workflows");
-    assert_eq!(orch.database().schema_version().unwrap(), 31);
+    assert_eq!(orch.database().schema_version().unwrap(), 32);
     assert!(orch.database().has_context_engine_schema().unwrap());
     assert!(orch.database().has_context_profile_schema().unwrap());
     let task = orch

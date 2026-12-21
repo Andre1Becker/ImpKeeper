@@ -9,6 +9,7 @@ pub mod context_inspector;
 pub mod context_profiles;
 pub mod db;
 pub mod delegation;
+pub mod drift;
 pub mod emergency_stop;
 pub mod error;
 pub mod eta;
@@ -69,6 +70,15 @@ pub use db::{
 };
 pub use delegation::{
     DelegationFence, DelegationJoin, DelegationRecord, DelegationSlot, DelegationState,
+};
+pub use drift::{
+    DEFAULT_STAGNATION_WINDOW, DRIFT_SCHEMA_REASON, DRIFT_STOP_REASON, DRIFT_TABLES, DriftFinding,
+    DriftKind, GoalContract, GoalContractDraft, MAX_DRIFT_FINDINGS, MAX_DRIFT_LIST,
+    MAX_DRIFT_TOKEN_CHARS, MAX_GOAL_CRITERIA, MAX_GOAL_NON_GOALS, MAX_GOAL_SCOPE,
+    MAX_PROGRESS_LIST, MAX_PROGRESS_REPORTS_PER_ATTEMPT, MAX_SCOPE_PATH_BYTES,
+    MAX_STAGNATION_WINDOW, MIN_STAGNATION_WINDOW, ProgressOutcome, ProgressReport,
+    ProgressReportInput, ProgressReportResult, STAGNATION_ESCALATED_REASON,
+    STAGNATION_ESCALATION_STOPS, STAGNATION_STOP_REASON, StagnationStop,
 };
 pub use emergency_stop::{
     EMERGENCY_ACTIVE_LABEL, EMERGENCY_NOT_RELEASED_LABEL, EMERGENCY_SCHEMA_REASON,

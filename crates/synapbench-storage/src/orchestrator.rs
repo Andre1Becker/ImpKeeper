@@ -368,6 +368,7 @@ impl Database {
         } else {
             String::new()
         };
+        let stagnation_guard = crate::drift::stagnation_claim_guard(&tx)?;
         let query = format!(
             "SELECT task_id FROM tasks
              WHERE project_id = ?1
@@ -384,6 +385,7 @@ impl Database {
                {delegation_guard}
                {conflict_guard}
                {emergency_guard}
+               {stagnation_guard}
              ORDER BY rowid ASC LIMIT 1"
         );
         let candidate: Option<String> = tx
@@ -537,6 +539,7 @@ impl Database {
         let now = clock.now_unix_seconds();
         let task = load_task(&tx, project_id, task_id)?;
         crate::emergency_stop::require_task_emergency_clear(&tx, project_id, task_id)?;
+        crate::drift::require_stagnation_clear(&tx, &task)?;
         if !task.status.requires_lease() {
             return Err(invalid_transition(&task, "queued"));
         }
@@ -971,6 +974,7 @@ impl Database {
             return Err(invalid_transition(&task, "queued"));
         }
         crate::loop_detection::loop_resume_guard(&tx, project_id, task_id, &task)?;
+        crate::drift::require_stagnation_clear(&tx, &task)?;
         let raw_now = clock.now_unix_seconds();
         let now = if crate::health::has_health_clock_schema(&tx)? {
             crate::health::observe_effective_now_tx(&tx, raw_now)?
@@ -1047,6 +1051,9 @@ impl Database {
         crate::emergency_stop::require_emergency_not_active(&tx)?;
         let task = load_task(&tx, project_id, task_id)?;
         check_version(&task, expected_version)?;
+        // An escalated stagnation stop refuses retry before the status check
+        // so a paused escalated task reports the fixed escalation label.
+        crate::drift::stagnation_retry_guard(&tx, project_id, task_id, &task)?;
         if !matches!(
             task.status,
             TaskStatus::Failed | TaskStatus::Cancelled | TaskStatus::Blocked
@@ -1169,6 +1176,7 @@ impl Database {
         crate::emergency_stop::require_emergency_not_active(&tx)?;
         let task = load_task(&tx, project_id, task_id)?;
         check_version(&task, expected_version)?;
+        crate::drift::require_stagnation_clear(&tx, &task)?;
         if task.status.is_terminal()
             || matches!(
                 task.status,
@@ -1414,6 +1422,7 @@ impl Database {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let task = load_task(&tx, request.project_id, request.task_id)?;
         check_version(&task, request.expected_version)?;
+        crate::drift::require_stagnation_clear(&tx, &task)?;
         if task.status.is_terminal()
             || matches!(
                 task.status,
@@ -1731,6 +1740,7 @@ impl Database {
         let task = load_task(&tx, project_id, task_id)?;
         crate::emergency_stop::require_task_emergency_clear(&tx, project_id, task_id)?;
         check_version(&task, expected_version)?;
+        crate::drift::require_stagnation_clear(&tx, &task)?;
         if task.status != TaskStatus::Waiting {
             return Err(invalid_transition(&task, "queued"));
         }
