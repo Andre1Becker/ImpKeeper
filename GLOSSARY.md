@@ -130,3 +130,21 @@ A profile-wide goal unlocked by recorded events and verified receipts in the app
 
 **Activity office**:
 A project-scoped view that shows the active project's floor in an office building as a deterministic projection of recorded work. One floor belongs to one project; the view never invents progress or shows hidden reasoning.
+
+**Data class**:
+The sensitivity category of a piece of data kept by the runtime: `public`, `internal`, `confidential`, `personal` or `secret`. Unclassified project data counts as `confidential`; `secret` data never reaches model input.
+
+**Disclosure profile**:
+A per-provider route statement of data residency, retention, training use and its source and date. Missing statements are `unknown`.
+
+**Stagnation**:
+Spending resources without a new fulfilled acceptance criterion, verified evidence or artifact over a configured window. Stagnation leads to a strategy change, escalation or pause.
+
+**Experience record**:
+A project-scoped record of a verified solution, failed approach or root cause with its evidence. Unverified records never influence routing; records go `stale` when their source revision changes or after a configured age.
+
+**Speculative execution**:
+Starting alternative approaches to the same step within a separate budget, only for side-effect-free steps or in isolated worktrees; losing variants are discarded and never promoted.
+
+**Decision inbox**:
+The central view of pending owner decisions across tasks (approvals, clarification questions, fallback and quota decisions, optimization proposals), ordered by blocking impact.

@@ -21,6 +21,8 @@ For provider scope and consent, follow [Round 3](round-3-decisions.md). Experime
 | Telemetry measurement requirements | [telemetry.md](work-plan/telemetry.md) |
 | Development and release acceptance checks | [development-release.md](work-plan/development-release.md) |
 
+Architecture extensions supplied 2026-12-21 are decided in [Round 22](round-22-decisions.md) (all recommendations accepted) and analysed in the [gap analysis](architecture-extensions-gap-analysis.md); their planned checks are appended to the listed sections and are not results.
+
 ## MVP acceptance scenario — recover a coding task remotely
 
 Proposed demonstration: ask the runtime to identify a failing test in a fixture project and cite the relevant line. Allow one read-only tool to inspect a saved test report. This exercises the full recovery path without granting shell access or modifying a real project.
