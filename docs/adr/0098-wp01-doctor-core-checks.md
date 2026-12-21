@@ -1,6 +1,6 @@
 # ADR 0098 — WP01 read-only installation doctor core checks
 
-- Status: implemented and locally verified under the standing owner approval; independent review and implementation CI pending
+- Status: accepted under the standing owner approval; independently reviewed, locally verified and CI [50921110767](https://github.com/Andre1Becker/SynapBench/actions/runs/50921110767) passed on `dbe10f4`
 - Decision scope: the new `synapbench doctor` CLI subcommand (`crates/synapbench-cli/src/doctor.rs`), the doctor report contract v1 (`DOCTOR_CONTRACT_VERSION = 1`), the read-only audit chain verification helper (`synapbench_security::audit::verify_chain_read_only`), the CLI wiring in `crates/synapbench-cli/src/main.rs` and the fixture tests in `crates/synapbench-cli/tests/doctor.rs`; [doctor contract](../contracts/doctor-contracts.md) version 1; schema 32, orchestrator contract 37 and all other contract versions unchanged
 
 ## Context

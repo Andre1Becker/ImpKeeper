@@ -24,7 +24,7 @@ For provider scope and consent, follow [Round 3](round-3-decisions.md). Experime
 Architecture extensions supplied 2026-12-21 are decided in [Round 22](round-22-decisions.md) (all recommendations accepted) and analysed in the [gap analysis](architecture-extensions-gap-analysis.md); their planned checks are appended to the listed sections and are not results.
 Round 25 (2026-12-21) decides the first-run wizard, the non-interactive `synapbench setup --manifest` path, the agent profile concept, the `project new`/`profile new` wizards and the autonomy/override defaults (template catalogue deferred) (all recommendations accepted); its planned checks are appended to the listed sections and are not results.
 
-Round 23 (2026-12-21) decides the read-only installation doctor `synapbench doctor` (all recommendations accepted); its planned checks are appended to the listed sections and are not results.
+Round 23 (2026-12-21) decides the read-only installation doctor `synapbench doctor` (all recommendations accepted); its planned checks are appended to the listed sections and are not results. The WP01 core slice (command, doctor contract v1 and core checks, ADR 0098) is accepted 2026-12-21 under the standing owner approval with local fixture/gate evidence and passing remote CI run 50921110767 on `dbe10f4` recorded in the [WP01 brief](packages/WP01-foundation.md#accepted-slice--round-23-installation-doctor-core-checks-synapbench-doctor); the remaining checks stay planned.
 
 ## MVP acceptance scenario — recover a coding task remotely
 
