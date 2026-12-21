@@ -1,6 +1,6 @@
 # ADR 0094 — Quota waiting-task due-time wake-up in the headless service
 
-- Status: implemented 2026-12-21 under the standing owner approval; local fixture/gate evidence and independent review fixes applied; remote CI pending
+- Status: accepted under the standing owner approval with local fixture and gate evidence, independent review fixes and remote CI run [50900846072](https://github.com/Andre1Becker/SynapBench/actions/runs/50900846072) on `2d68c63`
 - Decision scope: WP05 wait resume policy in the headless runner (`crates/synapbench-orchestrator/src/runner.rs`), the single-task waiting wake-up `Orchestrator::resume_waiting_task` and shared recovery helper (`crates/synapbench-orchestrator/src/lib.rs`), the due-waiting discovery candidate and wake tick (`crates/synapbench-orchestrator/src/service.rs`) and the `synapbench serve` wiring (`crates/synapbench-cli/src/serve.rs`); [runner contract](../contracts/runner-contracts.md) version 5 (`RUNNER_CONTRACT_VERSION = 5`); orchestrator contract 37, product API wire version 1, provider contract 3 and SQLite schema 32 unchanged, no migration and no new event type
 
 ## Context
