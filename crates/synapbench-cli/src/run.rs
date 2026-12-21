@@ -7,7 +7,9 @@ use synapbench_core::clock::{Clock, SystemClock};
 use synapbench_core::ids::SystemRandom;
 use synapbench_core::redaction::Redactor;
 use synapbench_orchestrator::Orchestrator;
-use synapbench_orchestrator::runner::{RunnerOutcome, RunnerRequest, RunnerRoute, run_next_task};
+use synapbench_orchestrator::runner::{
+    RunnerOutcome, RunnerProviderAuth, RunnerRequest, RunnerRoute, run_next_task,
+};
 use synapbench_runtime::{ProcessSpec, ToolJob};
 
 /// Run one eligible durable task through the headless runner on an explicit
@@ -126,6 +128,7 @@ pub fn run_command(args: &RunArgs) -> Result<RunnerOutcome, Box<dyn std::error::
             model_version: &args.model_version,
             max_output_tokens: Some(args.max_output_tokens),
         },
+        provider_auth: RunnerProviderAuth::LoopbackFixture,
     };
     // Reject invalid inputs and unbound project roots before creating or migrating the database.
     synapbench_orchestrator::runner::validate_request(&request)?;

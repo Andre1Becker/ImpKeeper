@@ -8,7 +8,9 @@ use synapbench_core::clock::{Clock, FixedClock};
 use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::redaction::Redactor;
 use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
-use synapbench_orchestrator::runner::{RUNNER_CONTRACT_VERSION, RunnerError, RunnerRoute};
+use synapbench_orchestrator::runner::{
+    RUNNER_CONTRACT_VERSION, RunnerError, RunnerProviderAuth, RunnerRoute,
+};
 use synapbench_orchestrator::service::{
     ServeRequest, ServeSeed, ServeSummary, ServeTick, serve_loop, serve_tick,
     validate_serve_request,
@@ -97,6 +99,7 @@ fn service_request<'a>(
             model_version: "1",
             max_output_tokens: Some(256),
         },
+        provider_auth: RunnerProviderAuth::LoopbackFixture,
         seed,
         poll_interval_millis: 0,
         max_ticks: None,
@@ -238,6 +241,7 @@ fn crashed_after_confirmed_read(
             model_version: "1",
             max_output_tokens: Some(256),
         },
+        provider_auth: RunnerProviderAuth::LoopbackFixture,
     };
     let outcome = run_next_task(
         orch,

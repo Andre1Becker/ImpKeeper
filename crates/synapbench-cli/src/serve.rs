@@ -8,7 +8,7 @@ use serde::Serialize;
 use synapbench_core::clock::{Clock, SystemClock};
 use synapbench_core::ids::SystemRandom;
 use synapbench_core::redaction::Redactor;
-use synapbench_orchestrator::runner::{RUNNER_CONTRACT_VERSION, RunnerRoute};
+use synapbench_orchestrator::runner::{RUNNER_CONTRACT_VERSION, RunnerProviderAuth, RunnerRoute};
 use synapbench_orchestrator::service::{
     ServeRequest, ServeSeed, ServeTick, serve_loop, validate_serve_request,
 };
@@ -294,6 +294,7 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
             model_version: &args.model_version,
             max_output_tokens: Some(args.max_output_tokens),
         },
+        provider_auth: RunnerProviderAuth::LoopbackFixture,
         seed,
         poll_interval_millis: args.poll_millis,
         max_ticks: args.max_ticks,

@@ -3,10 +3,13 @@
 //! report loop.
 //!
 //! Only an explicit loopback `http` openai-compatible route is wired in this
-//! slice. No live provider transport, credential vault/broker unlock or
-//! product-API write route is reachable from here. The verified report read is
-//! recorded durably (step-2 checkpoint and confirmed journal receipt) so an
-//! interrupted invocation resumes the same task without repeating it.
+//! slice. The provider boundary is either the synthetic loopback fixture
+//! credential and consent gate or a WP02 broker credential source with a
+//! caller-supplied WP03 runtime gate; a locked vault yields the existing
+//! credential wait through the broker, and no live provider transport, vault
+//! unlock flag or product-API write route is reachable from here. The verified report
+//! read is recorded durably (step-2 checkpoint and confirmed journal receipt)
+//! so an interrupted invocation resumes the same task without repeating it.
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -22,7 +25,8 @@ use synapbench_providers::capability::{
     ModelCapabilities, ProjectConstraints, ProviderRuntimeGate,
 };
 use synapbench_providers::client::{
-    CallContext, CredentialState, ProviderClient, ProviderError, StaticCredentialSource,
+    BrokerCredentialSource, CallContext, CredentialSource, CredentialState, ProviderClient,
+    ProviderError, StaticCredentialSource,
 };
 use synapbench_providers::contract::{
     ErrorKind, Message, Modality, NormalizedEvent, ProviderKind, ProviderRequest, ResponseFormat,
@@ -36,6 +40,7 @@ use synapbench_runtime::{
 use synapbench_security::approvals::{
     ApprovalScope, ApprovalStore, ReauthProof, reject_model_authority,
 };
+use synapbench_security::broker::Broker;
 use synapbench_security::policy::{PolicyEngine, RiskTier};
 use synapbench_storage::{
     FinishOutcome, JournalEntry, JournalState, LeaseProof, NewEffect, StorageError, Task,
@@ -45,7 +50,7 @@ use thiserror::Error;
 use crate::{CheckpointDraft, FinishRequest, Orchestrator, OrchestratorError, WaitRequest};
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 6;
+pub const RUNNER_CONTRACT_VERSION: u32 = 7;
 /// Synthetic account id used by the loopback fixture route.
 pub const RUNNER_LOOPBACK_ACCOUNT: &str = "loopback-fixture";
 /// Maximum goal length accepted by the runner and stored in a checkpoint.
@@ -119,6 +124,40 @@ pub struct RunnerRoute<'a> {
     pub max_output_tokens: Option<u32>,
 }
 
+/// Provider credential and consent boundary of one runner invocation.
+#[derive(Clone)]
+pub enum RunnerProviderAuth {
+    /// Synthetic loopback fixture credential (`loopback-fixture-only`) and the
+    /// fixed loopback consent gate; no vault, broker or registry is involved.
+    LoopbackFixture,
+    /// WP02 broker credential source over the unlocked vault and a
+    /// caller-supplied WP03 runtime gate (for example the capability registry)
+    /// on the same loopback fixture HTTP transport.
+    Broker {
+        broker: Arc<Broker>,
+        gate: Arc<dyn ProviderRuntimeGate>,
+        account_id: String,
+        credential_ref: String,
+    },
+}
+
+impl std::fmt::Debug for RunnerProviderAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::LoopbackFixture => f.write_str("LoopbackFixture"),
+            Self::Broker {
+                account_id,
+                credential_ref,
+                ..
+            } => f
+                .debug_struct("Broker")
+                .field("account_id", account_id)
+                .field("credential_ref", credential_ref)
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
 /// Bounded trusted inputs of one headless runner invocation.
 #[derive(Debug, Clone)]
 pub struct RunnerRequest<'a> {
@@ -132,6 +171,7 @@ pub struct RunnerRequest<'a> {
     pub tool_deadline_seconds: Option<u32>,
     pub approve_read: bool,
     pub route: RunnerRoute<'a>,
+    pub provider_auth: RunnerProviderAuth,
 }
 
 /// Fixed-key serializable result of one runner invocation.
@@ -337,6 +377,15 @@ pub fn validate_request(request: &RunnerRequest<'_>) -> Result<(), RunnerError> 
     if matches!(request.route.max_output_tokens, Some(0)) {
         return Err(RunnerError::InvalidInput("max_output_tokens"));
     }
+    if let RunnerProviderAuth::Broker {
+        account_id,
+        credential_ref,
+        ..
+    } = &request.provider_auth
+    {
+        valid_token("provider_auth", account_id, MAX_TOKEN_CHARS)?;
+        valid_token("provider_auth", credential_ref, MAX_TOKEN_CHARS)?;
+    }
     Ok(())
 }
 
@@ -444,27 +493,57 @@ enum ResumeCheck {
 
 fn runner_client(request: &RunnerRequest<'_>) -> (ProviderClient, CallContext) {
     let adapter = ProviderAdapter::openai_compatible(request.route.base_url);
+    let (credentials, gate, context): (
+        Arc<dyn CredentialSource>,
+        Arc<dyn ProviderRuntimeGate>,
+        CallContext,
+    ) = match &request.provider_auth {
+        RunnerProviderAuth::LoopbackFixture => (
+            Arc::new(StaticCredentialSource::new(LOOPBACK_CREDENTIAL_VALUE)),
+            Arc::new(LoopbackFixtureGate {
+                model_id: request.route.model_id.to_string(),
+                model_version: request.route.model_version.to_string(),
+            }),
+            CallContext {
+                project_id: request.project_id.to_string(),
+                task_id: request.task_id.to_string(),
+                agent: "synapbench-runner".to_string(),
+                tool: "provider".to_string(),
+                operation: "generate".to_string(),
+                account_id: RUNNER_LOOPBACK_ACCOUNT.to_string(),
+                credential_ref: Some(LOOPBACK_CREDENTIAL_REF.to_string()),
+                credential_state: CredentialState::Valid,
+                workflow: None,
+            },
+        ),
+        RunnerProviderAuth::Broker {
+            broker,
+            gate,
+            account_id,
+            credential_ref,
+        } => (
+            Arc::new(BrokerCredentialSource::new(Arc::clone(broker))),
+            Arc::clone(gate),
+            CallContext {
+                project_id: request.project_id.to_string(),
+                task_id: request.task_id.to_string(),
+                agent: "synapbench-runner".to_string(),
+                tool: "provider".to_string(),
+                operation: "generate".to_string(),
+                account_id: account_id.clone(),
+                credential_ref: Some(credential_ref.clone()),
+                credential_state: CredentialState::Valid,
+                workflow: None,
+            },
+        ),
+    };
     let client = ProviderClient::new(
         adapter,
         Arc::new(FixtureHttpTransport::default()),
-        Arc::new(StaticCredentialSource::new(LOOPBACK_CREDENTIAL_VALUE)),
-        Arc::new(LoopbackFixtureGate {
-            model_id: request.route.model_id.to_string(),
-            model_version: request.route.model_version.to_string(),
-        }),
+        credentials,
+        gate,
         runner_capabilities(),
     );
-    let context = CallContext {
-        project_id: request.project_id.to_string(),
-        task_id: request.task_id.to_string(),
-        agent: "synapbench-runner".to_string(),
-        tool: "provider".to_string(),
-        operation: "generate".to_string(),
-        account_id: RUNNER_LOOPBACK_ACCOUNT.to_string(),
-        credential_ref: Some(LOOPBACK_CREDENTIAL_REF.to_string()),
-        credential_state: CredentialState::Valid,
-        workflow: None,
-    };
     (client, context)
 }
 

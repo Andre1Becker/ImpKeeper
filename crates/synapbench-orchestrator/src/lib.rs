@@ -56,7 +56,7 @@ pub use route_policy::{
 };
 pub use runner::{
     MAX_GOAL_CHARS, RUNNER_CONTRACT_VERSION, RUNNER_LOOPBACK_ACCOUNT, RunnerError, RunnerOutcome,
-    RunnerRequest, RunnerRoute, run_next_task, validate_request,
+    RunnerProviderAuth, RunnerRequest, RunnerRoute, run_next_task, validate_request,
 };
 pub use synapbench_context::{
     Allocation, AllocationInput, AllocationLine, AllocationRequest, BenchmarkBaseline,

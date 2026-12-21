@@ -20,8 +20,8 @@ use synapbench_runtime::ToolJob;
 use synapbench_storage::{StorageError, Task};
 
 use crate::runner::{
-    RUNNER_CONTRACT_VERSION, RunnerError, RunnerOutcome, RunnerRequest, RunnerRoute, run_next_task,
-    validate_request,
+    RUNNER_CONTRACT_VERSION, RunnerError, RunnerOutcome, RunnerProviderAuth, RunnerRequest,
+    RunnerRoute, run_next_task, validate_request,
 };
 use crate::{Orchestrator, TaskRevalidation, WaitingResume};
 
@@ -52,6 +52,9 @@ pub struct ServeRequest<'a> {
     pub tool_deadline_seconds: Option<u32>,
     pub approve_read: bool,
     pub route: RunnerRoute<'a>,
+    /// Provider credential and consent boundary forwarded unchanged to every
+    /// tick's runner invocation.
+    pub provider_auth: RunnerProviderAuth,
     pub seed: Option<ServeSeed<'a>>,
     pub poll_interval_millis: u64,
     pub max_ticks: Option<u32>,
@@ -161,6 +164,7 @@ fn runner_request<'a>(
         tool_deadline_seconds: request.tool_deadline_seconds,
         approve_read: request.approve_read,
         route: request.route.clone(),
+        provider_auth: request.provider_auth.clone(),
     }
 }
 

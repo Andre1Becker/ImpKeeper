@@ -1,0 +1,943 @@
+//! Fixture-backed runner tests for the WP02 broker provider credential and
+//! the WP03 capability-registry consent gate (runner contract version 7).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use synapbench_core::clock::{Clock, FixedClock};
+use synapbench_core::ids::DeterministicRandom;
+use synapbench_core::redaction::Redactor;
+use synapbench_core::task::{ResumePolicy, TaskStatus};
+use synapbench_orchestrator::runner::{
+    RUNNER_CONTRACT_VERSION, RunnerProviderAuth, RunnerRequest, RunnerRoute, run_next_task,
+    validate_request,
+};
+use synapbench_orchestrator::service::{
+    ServeRequest, ServeSeed, ServeTick, serve_loop, validate_serve_request,
+};
+use synapbench_orchestrator::{CheckpointDraft, Orchestrator, TaskRevalidation};
+use synapbench_providers::capability::{
+    CapabilityRegistry, ConsentDecision, ModelCapabilities, ModelDescriptor, ProjectConstraints,
+    ProviderRuntimeGate,
+};
+use synapbench_providers::contract::{Modality, ProviderKind};
+use synapbench_providers::fixture_server::{FixtureResponse, FixtureServer};
+use synapbench_runtime::{MAX_REPORT_BYTES, ToolContext, ToolJob};
+use synapbench_security::approvals::ApprovalStore;
+use synapbench_security::audit::AuditLog;
+use synapbench_security::broker::{Broker, CredentialState, Grant, TargetRule};
+use synapbench_security::vault::{KdfParams, UnlockMode, Vault};
+use synapbench_storage::{ReplayOutcome, StorageError};
+
+const PROJECT: &str = "project-a";
+const TASK: &str = "task-1";
+const REPORT_NAME: &str = "report.json";
+const GOAL: &str =
+    "Read the current project's report and return a JSON citation (test, file, line).";
+const ANSWER: &str = "`rejects_empty_name` failed at `src/validation.rs:27`.";
+const ACCOUNT: &str = "acct-runner";
+const CREDENTIAL_REF: &str = "runner-key";
+const MODEL: &str = "fixture-model";
+const MODEL_VERSION: &str = "1";
+/// Synthetic vault credential value injected into the provider request.
+const SECRET: &str = "wp05-runner-broker-secret-77a1";
+const NOW: i64 = 1_000;
+const REPORT: &[u8] = include_bytes!("../../../fixtures/wp04/test-report.json");
+const TOOL_TURN: &[u8] = include_bytes!("../../../fixtures/wp04/tool-turn.sse");
+const CITATION_TURN: &[u8] = include_bytes!("../../../fixtures/wp04/citation-turn.sse");
+
+struct SharedClock(Arc<FixedClock>);
+
+impl Clock for SharedClock {
+    fn now_unix_seconds(&self) -> i64 {
+        self.0.now_unix_seconds()
+    }
+}
+
+fn fixed_clock() -> (Arc<FixedClock>, Arc<dyn Clock>) {
+    let fixed = Arc::new(FixedClock::new(NOW));
+    let clock: Arc<dyn Clock> = Arc::new(SharedClock(Arc::clone(&fixed)));
+    (fixed, clock)
+}
+
+fn open_orchestrator(db_path: &Path, clock: &dyn Clock) -> Orchestrator {
+    let mut random = DeterministicRandom::new(7);
+    Orchestrator::open(db_path, clock, &mut random).expect("open orchestrator")
+}
+
+fn project_root(dir: &Path) -> PathBuf {
+    let root = dir.join(PROJECT);
+    fs::create_dir_all(&root).expect("project root");
+    fs::write(root.join(REPORT_NAME), REPORT).expect("report file");
+    root
+}
+
+fn file_job(root: &Path) -> ToolJob {
+    let path = root.join(REPORT_NAME);
+    ToolJob::InProcess(Box::new(move |ctx: ToolContext| -> Option<Vec<u8>> {
+        ctx.started();
+        let bytes = fs::read(&path).ok()?;
+        Some(bytes.into_iter().take(MAX_REPORT_BYTES).collect())
+    }))
+}
+
+fn runner_capabilities() -> ModelCapabilities {
+    ModelCapabilities {
+        streaming: true,
+        tools: true,
+        modalities: vec![Modality::Text],
+        ..ModelCapabilities::default()
+    }
+}
+
+struct BrokerFixture {
+    broker: Arc<Broker>,
+    audit_path: PathBuf,
+}
+
+fn broker_fixture(
+    dir: &Path,
+    clock: &Arc<FixedClock>,
+    secret: Option<&str>,
+    redactor: Redactor,
+) -> BrokerFixture {
+    let clock_dyn: Arc<dyn Clock> = Arc::new(SharedClock(Arc::clone(clock)));
+    let audit_path = dir.join("runner-audit.sqlite");
+    let audit = Arc::new(AuditLog::open(&audit_path, clock_dyn.clone()).expect("audit open"));
+    let approvals = Arc::new(ApprovalStore::new(Box::new(SharedClock(Arc::clone(clock)))));
+    let mut random = DeterministicRandom::new(11);
+    let kdf = KdfParams::fixture(&mut random).expect("kdf fixture");
+    let mut vault = Vault::create(
+        &dir.join("runner-vault.syn"),
+        b"fixture-passphrase",
+        &mut random,
+        clock_dyn.clone(),
+        kdf,
+        UnlockMode::Manual,
+    )
+    .expect("vault create");
+    if let Some(secret) = secret {
+        vault
+            .put_secret(
+                PROJECT,
+                CREDENTIAL_REF,
+                "api_key",
+                "Fixture credential",
+                secret.as_bytes(),
+            )
+            .expect("put secret");
+    }
+    let broker = Broker::new(vault, approvals.clone(), audit, clock_dyn, redactor);
+    BrokerFixture {
+        broker: Arc::new(broker),
+        audit_path,
+    }
+}
+
+fn registry_fixture(
+    dir: &Path,
+    clock: &Arc<FixedClock>,
+    consent_enabled: bool,
+) -> Arc<CapabilityRegistry> {
+    let clock_dyn: Arc<dyn Clock> = Arc::new(SharedClock(Arc::clone(clock)));
+    let registry = Arc::new(
+        CapabilityRegistry::open(&dir.join("catalog.sqlite"), clock_dyn).expect("registry open"),
+    );
+    registry
+        .apply_refresh(
+            ProviderKind::OpenAiCompatible,
+            ACCOUNT,
+            "fixture-catalog",
+            Ok(vec![ModelDescriptor {
+                provider: ProviderKind::OpenAiCompatible,
+                account_id: ACCOUNT.into(),
+                model_id: MODEL.into(),
+                model_version: MODEL_VERSION.into(),
+                capabilities: runner_capabilities(),
+            }]),
+        )
+        .expect("apply refresh");
+    if consent_enabled {
+        registry
+            .decide_consent(
+                ProviderKind::OpenAiCompatible,
+                ACCOUNT,
+                MODEL,
+                MODEL_VERSION,
+                ConsentDecision::Enabled,
+            )
+            .expect("decide consent");
+    }
+    registry
+}
+
+fn dyn_gate(registry: &Arc<CapabilityRegistry>) -> Arc<dyn ProviderRuntimeGate> {
+    registry.clone()
+}
+
+fn grant(port: u16, one_time: bool) -> Grant {
+    grant_for(port, one_time, Some(TASK))
+}
+
+fn grant_for(port: u16, one_time: bool, task_id: Option<&str>) -> Grant {
+    Grant {
+        id: "grant-runner".to_string(),
+        credential_ref: CREDENTIAL_REF.to_string(),
+        project_id: PROJECT.to_string(),
+        agent: "synapbench-runner".to_string(),
+        tool: "provider".to_string(),
+        operation: "generate".to_string(),
+        target: TargetRule {
+            allowed_hosts: vec!["127.0.0.1".to_string()],
+            allowed_ports: vec![port],
+            allowed_path_prefix: Some("/".to_string()),
+            allowed_resolved_ips: vec!["127.0.0.1".to_string()],
+        },
+        task_id: task_id.map(str::to_string),
+        workflow: None,
+        expires_at: None,
+        one_time,
+        approval_id: None,
+        created_at: NOW,
+        revoked: false,
+        consumed: false,
+    }
+}
+
+fn broker_auth(broker: &Arc<Broker>, gate: Arc<dyn ProviderRuntimeGate>) -> RunnerProviderAuth {
+    RunnerProviderAuth::Broker {
+        broker: Arc::clone(broker),
+        gate,
+        account_id: ACCOUNT.to_string(),
+        credential_ref: CREDENTIAL_REF.to_string(),
+    }
+}
+
+fn request<'a>(
+    root: &'a Path,
+    base_url: &'a str,
+    task: &'a str,
+    provider_auth: RunnerProviderAuth,
+) -> RunnerRequest<'a> {
+    RunnerRequest {
+        project_id: PROJECT,
+        task_id: task,
+        goal: GOAL,
+        project_root: root,
+        report: REPORT_NAME,
+        owner: "runner-test",
+        lease_seconds: 60,
+        tool_deadline_seconds: None,
+        approve_read: true,
+        route: RunnerRoute {
+            base_url,
+            model_id: MODEL,
+            model_version: MODEL_VERSION,
+            max_output_tokens: Some(256),
+        },
+        provider_auth,
+    }
+}
+
+fn service_request<'a>(
+    root: &'a Path,
+    base_url: &'a str,
+    provider_auth: RunnerProviderAuth,
+    seed: Option<ServeSeed<'a>>,
+) -> ServeRequest<'a> {
+    ServeRequest {
+        project_id: PROJECT,
+        project_root: root,
+        report: REPORT_NAME,
+        owner: "service-test",
+        lease_seconds: 60,
+        tool_deadline_seconds: None,
+        approve_read: true,
+        route: RunnerRoute {
+            base_url,
+            model_id: MODEL,
+            model_version: MODEL_VERSION,
+            max_output_tokens: Some(256),
+        },
+        provider_auth,
+        seed,
+        poll_interval_millis: 0,
+        max_ticks: None,
+        stop_file: None,
+        waiting_revalidation: Some(TaskRevalidation::all_clear()),
+    }
+}
+
+fn replay_events(orch: &Orchestrator, task: &str) -> Vec<(String, serde_json::Value)> {
+    match orch
+        .database()
+        .replay(PROJECT, task, None)
+        .expect("replay events")
+    {
+        ReplayOutcome::Events(page) => page
+            .events
+            .into_iter()
+            .map(|event| (event.event_type.as_str().to_string(), event.payload))
+            .collect(),
+        ReplayOutcome::ResyncRequired { .. } => panic!("unexpected resync"),
+    }
+}
+
+fn assert_absent(path: &Path, needle: &str) {
+    assert!(
+        path.exists(),
+        "scanned store must exist: {}",
+        path.display()
+    );
+    for suffix in ["", "-wal", "-shm"] {
+        let candidate = PathBuf::from(format!("{}{}", path.display(), suffix));
+        if let Ok(bytes) = fs::read(&candidate) {
+            assert!(
+                !bytes
+                    .windows(needle.len())
+                    .any(|window| window == needle.as_bytes()),
+                "{needle} leaked into {}",
+                candidate.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn broker_route_completes_and_never_exposes_the_vault_secret() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path());
+    let (_fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let fixture = broker_fixture(dir.path(), &_fixed, Some(SECRET), Redactor::empty());
+    fixture
+        .broker
+        .store_grant(grant(server.port(), false))
+        .expect("store grant");
+    let registry = registry_fixture(dir.path(), &_fixed, true);
+    let base_url = server.base_url();
+    let req = request(
+        &root,
+        &base_url,
+        TASK,
+        broker_auth(&fixture.broker, dyn_gate(&registry)),
+    );
+
+    let outcome = run_next_task(&mut orch, &req, file_job(&root), clock.clone(), &redactor)
+        .expect("run task");
+
+    assert_eq!(RUNNER_CONTRACT_VERSION, 7);
+    assert_eq!(outcome.contract_version, 7);
+    assert_eq!(outcome.outcome, "completed");
+    assert_eq!(outcome.reason, None);
+    assert_eq!(outcome.answer.as_deref(), Some(ANSWER));
+    assert_eq!(outcome.provider_turns, 2);
+    assert!(outcome.tool_dispatched);
+    assert_eq!(outcome.journal_state, Some("confirmed"));
+    assert_eq!(outcome.checkpoints, 3);
+    assert_eq!(outcome.checkpoint_version, Some(3));
+    assert_eq!(outcome.task_version, Some(6));
+    assert_eq!(server.request_count(), 2);
+    for captured in server.requests() {
+        let authorization = captured.header("authorization").unwrap_or("");
+        assert!(
+            authorization.contains(SECRET),
+            "provider request must carry the vault secret: {authorization}"
+        );
+    }
+    let outcome_json = serde_json::to_string(&outcome).expect("serialize outcome");
+    assert!(!outcome_json.contains(SECRET));
+    let events = replay_events(&orch, TASK);
+    assert!(
+        events.iter().any(|(kind, _)| kind == "effect_confirmed"),
+        "expected a confirmed effect event"
+    );
+    for (_, payload) in &events {
+        assert!(!payload.to_string().contains(SECRET));
+    }
+    let history = orch
+        .database()
+        .list_checkpoint_history(PROJECT, TASK)
+        .expect("checkpoint history");
+    assert_eq!(history.len(), 3);
+    for checkpoint in &history {
+        assert!(
+            !serde_json::to_string(&checkpoint.state)
+                .unwrap()
+                .contains(SECRET)
+        );
+    }
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert_absent(&db_path, SECRET);
+    assert_absent(&fixture.audit_path, SECRET);
+}
+
+#[test]
+fn one_time_grant_is_consumed_by_the_first_provider_turn() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    fixture
+        .broker
+        .store_grant(grant(server.port(), true))
+        .expect("store grant");
+    let registry = registry_fixture(dir.path(), &fixed, true);
+    let base_url = server.base_url();
+    let req = request(
+        &root,
+        &base_url,
+        TASK,
+        broker_auth(&fixture.broker, dyn_gate(&registry)),
+    );
+
+    let outcome = run_next_task(&mut orch, &req, file_job(&root), clock.clone(), &redactor)
+        .expect("run task");
+
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(outcome.reason.as_deref(), Some("credential_denied"));
+    assert_eq!(outcome.journal_state, Some("confirmed"));
+    assert_eq!(outcome.provider_turns, 2);
+    assert_eq!(server.request_count(), 1);
+}
+
+#[test]
+fn broker_route_requires_an_enabled_registry_consent_decision() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    fixture
+        .broker
+        .store_grant(grant(server.port(), false))
+        .expect("store grant");
+    let registry = registry_fixture(dir.path(), &fixed, false);
+    let base_url = server.base_url();
+    let req = request(
+        &root,
+        &base_url,
+        TASK,
+        broker_auth(&fixture.broker, dyn_gate(&registry)),
+    );
+
+    let outcome = run_next_task(&mut orch, &req, file_job(&root), clock.clone(), &redactor)
+        .expect("run task");
+
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(outcome.reason.as_deref(), Some("consent_required"));
+    assert_eq!(outcome.journal_state, None);
+    assert_eq!(outcome.provider_turns, 1);
+    assert_eq!(server.request_count(), 0);
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert!(
+        orch.database()
+            .get_journal(&format!("{PROJECT}:{TASK}:attempt1:read_test_report"))
+            .is_err()
+    );
+}
+
+#[test]
+fn locked_vault_yields_a_manual_credential_wait_without_http() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    fixture
+        .broker
+        .store_grant(grant(server.port(), true))
+        .expect("store grant");
+    let registry = registry_fixture(dir.path(), &fixed, true);
+    fixture.broker.lock_vault();
+    assert_eq!(
+        fixture.broker.credential_state(PROJECT, CREDENTIAL_REF),
+        CredentialState::Locked
+    );
+    let base_url = server.base_url();
+    let req = request(
+        &root,
+        &base_url,
+        TASK,
+        broker_auth(&fixture.broker, dyn_gate(&registry)),
+    );
+
+    let outcome = run_next_task(&mut orch, &req, file_job(&root), clock.clone(), &redactor)
+        .expect("run task");
+
+    assert_eq!(outcome.outcome, "waiting");
+    assert_eq!(outcome.wait_reason.as_deref(), Some("credential"));
+    assert_eq!(outcome.journal_state, None);
+    assert_eq!(outcome.provider_turns, 1);
+    assert_eq!(server.request_count(), 0);
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Waiting);
+    assert_eq!(task.wait_reason.as_deref(), Some("credential"));
+    assert_eq!(task.resume_policy, ResumePolicy::Manual);
+    assert_eq!(task.next_eligible_at, None);
+    // A locked vault refuses before the one-time grant is consumed.
+    let grants = fixture.broker.list_grants();
+    assert_eq!(grants.len(), 1);
+    assert!(!grants[0].consumed);
+
+    // The unconsumed one-time grant serves the first provider turn after the
+    // vault unlocks; a second (plain) grant covers the continuation turn.
+    fixture
+        .broker
+        .unlock_vault(b"fixture-passphrase")
+        .expect("unlock vault");
+    let mut continuation = grant(server.port(), false);
+    continuation.id = "grant-runner-continuation".to_string();
+    fixture
+        .broker
+        .store_grant(continuation)
+        .expect("store continuation grant");
+    let db2 = dir.path().join("runner2.sqlite");
+    let mut orch2 = open_orchestrator(&db2, clock.as_ref());
+    let resumed = run_next_task(&mut orch2, &req, file_job(&root), clock.clone(), &redactor)
+        .expect("run task after unlock");
+    assert_eq!(resumed.outcome, "completed", "{resumed:?}");
+    assert_eq!(server.request_count(), 2);
+    let grants = fixture.broker.list_grants();
+    assert!(grants[0].consumed);
+    assert!(!grants[1].consumed);
+}
+
+#[test]
+fn missing_grant_revoked_grant_expired_grant_and_mismatched_grant_fail_closed() {
+    // (name, grant mutation) cases that must all fail with credential_denied.
+    type GrantMutation = fn(&mut Grant);
+    let cases: [(&str, GrantMutation); 3] = [
+        ("revoked", |grant| grant.revoked = true),
+        ("expired", |grant| grant.expires_at = Some(NOW)),
+        ("wrong-scope", |grant| {
+            grant.agent = "other-agent".to_string()
+        }),
+    ];
+
+    // No grant at all.
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("runner.sqlite");
+        let root = project_root(dir.path());
+        let (fixed, clock) = fixed_clock();
+        let redactor = Redactor::empty();
+        let mut orch = open_orchestrator(&db_path, clock.as_ref());
+        let server = FixtureServer::start(vec![FixtureResponse::sse(TOOL_TURN.to_vec())]);
+        let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+        let registry = registry_fixture(dir.path(), &fixed, true);
+        let base_url = server.base_url();
+        let req = request(
+            &root,
+            &base_url,
+            TASK,
+            broker_auth(&fixture.broker, dyn_gate(&registry)),
+        );
+        let outcome = run_next_task(&mut orch, &req, file_job(&root), clock.clone(), &redactor)
+            .expect("run task");
+        assert_eq!(outcome.outcome, "failed");
+        assert_eq!(outcome.reason.as_deref(), Some("credential_denied"));
+        assert_eq!(outcome.journal_state, None);
+        assert_eq!(server.request_count(), 0);
+    }
+
+    for (name, mutate) in cases {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("runner.sqlite");
+        let root = project_root(dir.path());
+        let (fixed, clock) = fixed_clock();
+        let redactor = Redactor::empty();
+        let mut orch = open_orchestrator(&db_path, clock.as_ref());
+        let server = FixtureServer::start(vec![FixtureResponse::sse(TOOL_TURN.to_vec())]);
+        let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+        let mut stored = grant(server.port(), false);
+        mutate(&mut stored);
+        fixture.broker.store_grant(stored).expect("store grant");
+        let registry = registry_fixture(dir.path(), &fixed, true);
+        let base_url = server.base_url();
+        let req = request(
+            &root,
+            &base_url,
+            TASK,
+            broker_auth(&fixture.broker, dyn_gate(&registry)),
+        );
+        let outcome = run_next_task(&mut orch, &req, file_job(&root), clock.clone(), &redactor)
+            .expect("run task");
+        assert_eq!(outcome.outcome, "failed", "case {name}");
+        assert_eq!(
+            outcome.reason.as_deref(),
+            Some("credential_denied"),
+            "case {name}"
+        );
+        assert_eq!(outcome.journal_state, None, "case {name}");
+        assert_eq!(server.request_count(), 0, "case {name}");
+    }
+}
+
+#[test]
+fn missing_vault_credential_fails_with_credential_unavailable() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let server = FixtureServer::start(vec![FixtureResponse::sse(TOOL_TURN.to_vec())]);
+    let fixture = broker_fixture(dir.path(), &fixed, None, Redactor::empty());
+    fixture
+        .broker
+        .store_grant(grant(server.port(), false))
+        .expect("store grant");
+    let registry = registry_fixture(dir.path(), &fixed, true);
+    assert_eq!(
+        fixture.broker.credential_state(PROJECT, CREDENTIAL_REF),
+        CredentialState::Unavailable
+    );
+    let base_url = server.base_url();
+    let req = request(
+        &root,
+        &base_url,
+        TASK,
+        broker_auth(&fixture.broker, dyn_gate(&registry)),
+    );
+    let outcome = run_next_task(&mut orch, &req, file_job(&root), clock.clone(), &redactor)
+        .expect("run task");
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(outcome.reason.as_deref(), Some("credential_unavailable"));
+    assert_eq!(outcome.journal_state, None);
+    assert_eq!(outcome.provider_turns, 1);
+    assert_eq!(server.request_count(), 0);
+}
+
+#[test]
+fn broker_response_with_unredacted_secret_echo_fails_closed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let echoing = format!("data: {{\"echo\":\"{SECRET}\"}}\n\n").into_bytes();
+    let server = FixtureServer::start(vec![FixtureResponse::sse(echoing)]);
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    fixture
+        .broker
+        .store_grant(grant(server.port(), false))
+        .expect("store grant");
+    let registry = registry_fixture(dir.path(), &fixed, true);
+    let base_url = server.base_url();
+    let req = request(
+        &root,
+        &base_url,
+        TASK,
+        broker_auth(&fixture.broker, dyn_gate(&registry)),
+    );
+
+    let outcome = run_next_task(&mut orch, &req, file_job(&root), clock.clone(), &redactor)
+        .expect("run task");
+
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(outcome.reason.as_deref(), Some("credential_denied"));
+    assert_eq!(outcome.provider_turns, 1);
+    assert_eq!(server.request_count(), 1);
+    let outcome_json = serde_json::to_string(&outcome).expect("serialize outcome");
+    assert!(!outcome_json.contains(SECRET));
+    let events = replay_events(&orch, TASK);
+    assert!(!events.is_empty(), "expected stored task events");
+    for (_, payload) in &events {
+        assert!(!payload.to_string().contains(SECRET));
+    }
+    assert_absent(&db_path, SECRET);
+    assert_absent(&fixture.audit_path, SECRET);
+}
+
+#[test]
+fn invalid_provider_auth_tokens_fail_validation_before_any_write() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let server = FixtureServer::start(vec![FixtureResponse::sse(TOOL_TURN.to_vec())]);
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    let registry = registry_fixture(dir.path(), &fixed, true);
+    let base_url = server.base_url();
+
+    let overlong = "a".repeat(65);
+    let cases: [(&str, &str); 6] = [
+        ("", CREDENTIAL_REF),
+        (ACCOUNT, ""),
+        (ACCOUNT, "credential ref"),
+        (ACCOUNT, overlong.as_str()),
+        ("acct/runner", CREDENTIAL_REF),
+        (ACCOUNT, "cred\nref"),
+    ];
+    for (account_id, credential_ref) in cases {
+        let mut req = request(&root, &base_url, TASK, RunnerProviderAuth::LoopbackFixture);
+        req.provider_auth = RunnerProviderAuth::Broker {
+            broker: Arc::clone(&fixture.broker),
+            gate: dyn_gate(&registry),
+            account_id: account_id.to_string(),
+            credential_ref: credential_ref.to_string(),
+        };
+        let error = validate_request(&req).expect_err("invalid provider auth");
+        assert_eq!(error.label(), "provider_auth");
+        let error = run_next_task(&mut orch, &req, file_job(&root), clock.clone(), &redactor)
+            .expect_err("invalid provider auth");
+        assert_eq!(error.label(), "provider_auth");
+        let mut serve = service_request(
+            &root,
+            &base_url,
+            req.provider_auth.clone(),
+            Some(ServeSeed {
+                task_id: TASK,
+                goal: GOAL,
+            }),
+        );
+        serve.max_ticks = Some(1);
+        let error = validate_serve_request(&serve).expect_err("invalid provider auth");
+        assert_eq!(error.label(), "provider_auth");
+    }
+    assert!(matches!(
+        orch.database().get_task(PROJECT, TASK),
+        Err(StorageError::TaskNotFound { .. })
+    ));
+    assert_eq!(server.request_count(), 0);
+}
+
+#[test]
+fn service_loop_forwards_broker_provider_auth_for_seed_and_queued_ticks() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    fixture
+        .broker
+        .store_grant(grant_for(server.port(), false, None))
+        .expect("store grant");
+    let registry = registry_fixture(dir.path(), &fixed, true);
+    let base_url = server.base_url();
+    let mut factory = || file_job(&root);
+    let mut kinds: Vec<String> = Vec::new();
+
+    let mut seed_request = service_request(
+        &root,
+        &base_url,
+        broker_auth(&fixture.broker, dyn_gate(&registry)),
+        Some(ServeSeed {
+            task_id: TASK,
+            goal: GOAL,
+        }),
+    );
+    seed_request.max_ticks = Some(1);
+    validate_serve_request(&seed_request).expect("valid seed request");
+    let mut on_tick = |tick: &ServeTick| {
+        kinds.push(format!(
+            "{}:{}",
+            tick.kind,
+            tick.task_id.clone().unwrap_or_default()
+        ));
+    };
+    let seed_summary = serve_loop(
+        &mut orch,
+        &seed_request,
+        &mut factory,
+        clock.clone(),
+        &redactor,
+        &mut on_tick,
+    )
+    .expect("seed loop");
+    assert_eq!(seed_summary.ticks, 1);
+    assert_eq!(seed_summary.completed, 1);
+    assert_eq!(seed_summary.stop_reason, "tick_limit");
+    assert_eq!(server.request_count(), 2);
+
+    let queued = "task-2";
+    orch.database_mut()
+        .create_task(PROJECT, queued, clock.as_ref(), &redactor)
+        .expect("create queued task");
+    let draft = CheckpointDraft::minimal(
+        1,
+        GOAL,
+        "read the bound test report and verify the citation",
+    );
+    orch.checkpoint(PROJECT, queued, &draft, clock.as_ref(), &redactor)
+        .expect("save goal checkpoint");
+    let mut queued_request = service_request(
+        &root,
+        &base_url,
+        broker_auth(&fixture.broker, dyn_gate(&registry)),
+        None,
+    );
+    queued_request.max_ticks = Some(1);
+    let queued_summary = serve_loop(
+        &mut orch,
+        &queued_request,
+        &mut factory,
+        clock.clone(),
+        &redactor,
+        &mut on_tick,
+    )
+    .expect("queued loop");
+    assert_eq!(queued_summary.ticks, 1);
+    assert_eq!(queued_summary.completed, 1);
+    assert_eq!(queued_summary.last_task_id.as_deref(), Some(queued));
+    assert_eq!(server.request_count(), 4);
+    assert_eq!(
+        kinds,
+        vec!["ran:task-1".to_string(), format!("ran:{queued}")]
+    );
+    for captured in server.requests() {
+        assert!(
+            captured
+                .header("authorization")
+                .unwrap_or("")
+                .contains(SECRET)
+        );
+    }
+    assert_absent(&db_path, SECRET);
+    let seeded = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(seeded.status, TaskStatus::Completed);
+    let second = orch
+        .database()
+        .get_task(PROJECT, queued)
+        .expect("queued task");
+    assert_eq!(second.status, TaskStatus::Completed);
+}
+
+#[test]
+fn consent_and_grant_refusals_precede_the_locked_vault_wait() {
+    // Consent is enforced before credential resolution: a locked vault on an
+    // unconsented model still fails `consent_required` with zero HTTP.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let server = FixtureServer::start(vec![FixtureResponse::sse(TOOL_TURN.to_vec())]);
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    fixture
+        .broker
+        .store_grant(grant(server.port(), false))
+        .expect("store grant");
+    let registry = registry_fixture(dir.path(), &fixed, false);
+    fixture.broker.lock_vault();
+    let base_url = server.base_url();
+    let req = request(
+        &root,
+        &base_url,
+        TASK,
+        broker_auth(&fixture.broker, dyn_gate(&registry)),
+    );
+    let outcome = run_next_task(&mut orch, &req, file_job(&root), clock.clone(), &redactor)
+        .expect("run task");
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(outcome.reason.as_deref(), Some("consent_required"));
+    assert_eq!(server.request_count(), 0);
+
+    // With consent enabled, a missing grant is refused before the broker
+    // reports the locked vault, so a locked vault on an ungranted task fails
+    // closed with credential_denied instead of waiting.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let server = FixtureServer::start(vec![FixtureResponse::sse(TOOL_TURN.to_vec())]);
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    let registry = registry_fixture(dir.path(), &fixed, true);
+    fixture.broker.lock_vault();
+    let base_url = server.base_url();
+    let req = request(
+        &root,
+        &base_url,
+        TASK,
+        broker_auth(&fixture.broker, dyn_gate(&registry)),
+    );
+    let outcome = run_next_task(&mut orch, &req, file_job(&root), clock.clone(), &redactor)
+        .expect("run task");
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(outcome.reason.as_deref(), Some("credential_denied"));
+    assert_eq!(outcome.journal_state, None);
+    assert_eq!(server.request_count(), 0);
+}
+
+#[test]
+fn broker_mode_applies_the_supplied_gate_project_constraints() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let server = FixtureServer::start(vec![FixtureResponse::sse(TOOL_TURN.to_vec())]);
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    fixture
+        .broker
+        .store_grant(grant(server.port(), false))
+        .expect("store grant");
+    let registry = registry_fixture(dir.path(), &fixed, true);
+    registry
+        .set_project_constraints(&ProjectConstraints {
+            project_id: PROJECT.to_string(),
+            local_only: true,
+            allowed_providers: None,
+            pinned_model_id: None,
+            pinned_model_version: None,
+            spending_limit_eur: None,
+        })
+        .expect("set project constraints");
+    let base_url = server.base_url();
+    let req = request(
+        &root,
+        &base_url,
+        TASK,
+        broker_auth(&fixture.broker, dyn_gate(&registry)),
+    );
+    let outcome = run_next_task(&mut orch, &req, file_job(&root), clock.clone(), &redactor)
+        .expect("run task");
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(outcome.reason.as_deref(), Some("provider_policy_denied"));
+    assert_eq!(outcome.journal_state, None);
+    assert_eq!(server.request_count(), 0);
+}
