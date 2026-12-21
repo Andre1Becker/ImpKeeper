@@ -1914,9 +1914,39 @@ fn experimental_subscription_adapters_carry_identity_and_require_opt_in() {
     );
     assert_eq!(
         a_header("user-agent"),
-        Some("claude-code/2.0.0 (external, cli)")
+        Some("claude-code/2.1.332 (external, cli)")
     );
     assert_eq!(a_header("x-app"), Some("cli"));
+
+    // Codex backend wire identity: `instructions`, `store: false` and typed
+    // input parts; the official OpenAI Responses route keeps the string
+    // content shorthand.
+    let codex_body: serde_json::Value = serde_json::from_slice(&http.body).expect("codex body");
+    assert_eq!(
+        codex_body["instructions"],
+        serde_json::json!(synapbench_providers::subscription::CODEX_BACKEND_INSTRUCTIONS)
+    );
+    assert_eq!(codex_body["store"], false);
+    let codex_input = codex_body["input"].as_array().expect("input array");
+    assert!(!codex_input.is_empty());
+    assert!(
+        codex_input.iter().all(|item| {
+            item["content"].is_array()
+                && item["content"][0]["type"] == "input_text"
+                && item["content"][0]["text"].is_string()
+        }),
+        "codex input content must be typed input_text parts"
+    );
+
+    // Claude Code OAuth identity: the system field opens with the Claude Code
+    // system block.
+    let anthropic_body: serde_json::Value =
+        serde_json::from_slice(&a_http.body).expect("anthropic body");
+    assert_eq!(anthropic_body["system"][0]["type"], "text");
+    assert_eq!(
+        anthropic_body["system"][0]["text"],
+        serde_json::json!(synapbench_providers::subscription::CLAUDE_CODE_SYSTEM_PREFIX)
+    );
 
     // Provider client: experimental opt-in is required from both the adapter
     // and the per-account runtime gate before any transport call.

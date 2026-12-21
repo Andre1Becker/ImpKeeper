@@ -449,14 +449,36 @@ impl ProviderAdapter {
         let effort = request.effort.and_then(Effort::wire_override);
         match self.family {
             WireFamily::OpenAiResponses => {
+                // The experimental OpenAI Codex subscription backend rejects a
+                // role message whose content is a plain string (400) and
+                // requires `instructions` plus `store: false`; the official
+                // OpenAI Responses route keeps the string content shorthand.
+                let codex_backend = self.route_class == RouteClass::Experimental
+                    && self.kind == ProviderKind::OpenAi;
                 let mut body = json!({
                     "model": request.model_id,
                     "stream": request.stream,
-                    "input": request.messages.iter().map(|m| json!({
-                        "role": role_name(m.role),
-                        "content": m.content,
-                    })).collect::<Vec<_>>(),
+                    "input": request.messages.iter().map(|m| {
+                        if codex_backend {
+                            json!({
+                                "role": role_name(m.role),
+                                "content": [{
+                                    "type": if m.role == Role::Assistant { "output_text" } else { "input_text" },
+                                    "text": m.content,
+                                }],
+                            })
+                        } else {
+                            json!({
+                                "role": role_name(m.role),
+                                "content": m.content,
+                            })
+                        }
+                    }).collect::<Vec<_>>(),
                 });
+                if codex_backend {
+                    body["instructions"] = json!(crate::subscription::CODEX_BACKEND_INSTRUCTIONS);
+                    body["store"] = json!(false);
+                }
                 if let Some(max) = request.max_output_tokens {
                     body["max_output_tokens"] = json!(max);
                 }
@@ -578,7 +600,21 @@ impl ProviderAdapter {
                     "stream": request.stream,
                     "messages": messages,
                 });
-                if !system_parts.is_empty() {
+                if self.route_class == RouteClass::Experimental
+                    && self.kind == ProviderKind::Anthropic
+                {
+                    // Claude Code OAuth identity: the system field opens with
+                    // the Claude Code system block, followed by any system
+                    // messages as text blocks.
+                    let mut blocks = vec![json!({
+                        "type": "text",
+                        "text": crate::subscription::CLAUDE_CODE_SYSTEM_PREFIX,
+                    })];
+                    for part in &system_parts {
+                        blocks.push(json!({"type": "text", "text": part}));
+                    }
+                    body["system"] = json!(blocks);
+                } else if !system_parts.is_empty() {
                     body["system"] = json!(system_parts.join("\n"));
                 }
                 if !request.tools.is_empty() {

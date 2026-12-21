@@ -133,12 +133,12 @@ export SYNAPBENCH_LIVE_ROUTES='[{"provider":"openai","account_id":"openai-sub","
    ```sh
    cargo run --locked -p synapbench-cli -- live-smoke \
      --ledger "$LEDGER" --provider openai --account-id openai-sub \
-     --model gpt-5-codex \
+     --model gpt-6.2-sol \
      --token-store "$TOKEN_STORE" --experimental-opt-in \
      --plan-only
    ```
 
-   The plan prints `route_mode: "subscription"`, `route_class: "experimental"`, `experimental: true` and `null` monetary ceilings. The same command with `--provider anthropic --account-id anthropic-sub --model <claude-model>` checks the Anthropic route.
+   The plan prints `route_mode: "subscription"`, `route_class: "experimental"`, `experimental: true` and `null` monetary ceilings. The same command with `--provider anthropic --account-id anthropic-sub --model <claude-model>` checks the Anthropic route. Pick a model id the account's subscription serves: for the Codex route a model from the account's Codex catalog (e.g. `gpt-6.2-sol` or `gpt-6.3-astra`; `gpt-5-codex` is no longer served), for Anthropic e.g. `claude-sonnet-4-6` or `claude-sonnet-4-5-20250929`.
 
 5. The single live run: the same command without `--plan-only`. When the stored token is at or inside the 120-second expiry window the command refreshes once before the smoke call (using the resolved public client id, or the optional `--client-id-env` override when set) and persists the rotated tokens in the token store before recording the run. Outcome fields: `route_mode: "subscription"`, `route_class: "experimental"`, `experimental: true`, `plan_quota_used: true`, `cost: null`, `paid_fallback_authorized: false`, `aborted_at_threshold: false` and `failure_kind` (`null` on success, else the fixed failure label such as `auth_expired`, `auth_revoked`, `invalid_request`, `server_error` or `malformed`). The eleventh run on the same UTC day is refused with `live_subscription_daily_cap`; a revoked/rejected refresh returns `subscription_auth_revoked` and writes nothing (re-authenticate with `subscription-auth` before retrying). For the Gemini / Antigravity route the run first performs one `loadCodeAssist` project-discovery request and then the single wrapped-SSE Cloud Code smoke call; a discovery refusal (`subscription_project_unavailable`, `subscription_auth_revoked`, `subscription_route_unavailable`, `subscription_oauth_invalid` or `subscription_transport_error`) writes no ledger record, while a failed provider call is recorded as `failed` and consumes the UTC day slot.
 

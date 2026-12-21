@@ -35,13 +35,22 @@ pub const MIN_DEVICE_POLL_INTERVAL_SECS: u64 = 3;
 pub const MAX_DEVICE_POLL_INTERVAL_SECS: u64 = 60;
 /// Default device-code poll interval when the provider omits one.
 pub const DEFAULT_DEVICE_POLL_INTERVAL_SECS: u64 = 5;
-/// Claude Code identity headers pinned for the Anthropic subscription route.
-pub const CLAUDE_CODE_USER_AGENT: &str = "claude-code/2.0.0 (external, cli)";
+/// Claude Code identity headers and system prefix pinned for the Anthropic
+/// subscription route (the OAuth route requires a Claude Code version at or
+/// above the 2.1.280 floor).
+pub const CLAUDE_CODE_USER_AGENT: &str = "claude-code/2.1.332 (external, cli)";
+/// First system block of the Claude Code identity on the Anthropic OAuth route.
+pub const CLAUDE_CODE_SYSTEM_PREFIX: &str =
+    "You are Claude Code, Anthropic's official CLI for Claude.";
 pub const ANTHROPIC_OAUTH_BETA: &str = "claude-code-20250219,oauth-2025-04-20";
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// Stable harness-emulation identity sent on the OpenAI Codex route.
 pub const SYNAPBENCH_ORIGINATOR: &str = "synapbench";
 pub const SYNAPBENCH_USER_AGENT: &str = "SynapBench/0.1";
+/// Fixed non-empty system instruction for the Codex backend (the Codex
+/// Responses contract requires `instructions` and `store: false` with typed
+/// input parts on the ChatGPT Codex endpoint).
+pub const CODEX_BACKEND_INSTRUCTIONS: &str = "You are SynapBench, an experimental local provider harness running an explicit live smoke check.";
 
 /// The two Round 20 Q265 experimental subscription routes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
