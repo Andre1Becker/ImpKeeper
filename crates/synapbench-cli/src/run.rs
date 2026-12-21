@@ -1,0 +1,131 @@
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use clap::Args;
+use synapbench_core::clock::{Clock, SystemClock};
+use synapbench_core::ids::SystemRandom;
+use synapbench_core::redaction::Redactor;
+use synapbench_orchestrator::Orchestrator;
+use synapbench_orchestrator::runner::{RunnerOutcome, RunnerRequest, RunnerRoute, run_next_task};
+use synapbench_runtime::{ProcessSpec, ToolJob};
+
+/// Run one eligible durable task through the headless runner on an explicit
+/// loopback openai-compatible provider route.
+#[derive(Debug, Args)]
+pub struct RunArgs {
+    /// SQLite database path (opened and migrated).
+    #[arg(long)]
+    pub db: PathBuf,
+    /// Project that owns the task.
+    #[arg(long)]
+    pub project: String,
+    /// Task id; created when absent and required to be the project FIFO head.
+    #[arg(long)]
+    pub task: String,
+    /// Bounded task goal sent to the provider as the user message.
+    #[arg(long)]
+    pub goal: String,
+    /// Project root holding the bound test report.
+    #[arg(long)]
+    pub project_root: PathBuf,
+    /// Relative report name inside the project root.
+    #[arg(long)]
+    pub report: String,
+    /// Loopback http base URL of the openai-compatible fixture route.
+    #[arg(long)]
+    pub base_url: String,
+    /// Model id sent on the loopback route.
+    #[arg(long)]
+    pub model: String,
+    /// Model version sent on the loopback route.
+    #[arg(long)]
+    pub model_version: String,
+    /// Lease owner name.
+    #[arg(long, default_value = "headless-runner")]
+    pub owner: String,
+    /// Lease duration in seconds (1..3600).
+    #[arg(long, default_value_t = 60)]
+    pub lease_seconds: u32,
+    /// Tool dispatch deadline in seconds.
+    #[arg(long, default_value_t = 30)]
+    pub tool_timeout_seconds: u32,
+    /// Maximum output tokens requested from the route.
+    #[arg(long, default_value_t = 256)]
+    pub max_output_tokens: u32,
+    /// Owner approval for the exact one-time read scope; without it the task waits.
+    #[arg(long)]
+    pub approve_read: bool,
+    /// Report worker binary; defaults to `synapbench-report-worker` beside this binary.
+    #[arg(long)]
+    pub worker: Option<PathBuf>,
+}
+
+fn report_worker_binary(
+    override_path: Option<&PathBuf>,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let raw = if let Some(path) = override_path {
+        path.clone()
+    } else {
+        let exe = std::env::current_exe()?;
+        let dir = exe.parent().ok_or("missing binary directory")?;
+        dir.join("synapbench-report-worker")
+    };
+    if !raw.is_file() {
+        return Err(format!("report worker binary not found: {}", raw.display()).into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::metadata(&raw)?.permissions().mode() & 0o111 == 0 {
+            return Err(format!("report worker is not executable: {}", raw.display()).into());
+        }
+    }
+    let worker = std::fs::canonicalize(&raw)?;
+    Ok(worker)
+}
+
+pub fn run_command(args: &RunArgs) -> Result<RunnerOutcome, Box<dyn std::error::Error>> {
+    if !args.project_root.is_dir() {
+        return Err("project root is not a directory".into());
+    }
+    let project_root = std::fs::canonicalize(&args.project_root)?;
+    let worker = report_worker_binary(args.worker.as_ref())?;
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let redactor = Redactor::empty();
+    let request = RunnerRequest {
+        project_id: &args.project,
+        task_id: &args.task,
+        goal: &args.goal,
+        project_root: &project_root,
+        report: &args.report,
+        owner: &args.owner,
+        lease_seconds: args.lease_seconds,
+        tool_deadline_seconds: Some(args.tool_timeout_seconds),
+        approve_read: args.approve_read,
+        route: RunnerRoute {
+            base_url: &args.base_url,
+            model_id: &args.model,
+            model_version: &args.model_version,
+            max_output_tokens: Some(args.max_output_tokens),
+        },
+    };
+    // Reject invalid inputs and unbound project roots before creating or migrating the database.
+    synapbench_orchestrator::runner::validate_request(&request)?;
+    let job = ToolJob::Process(ProcessSpec {
+        program: worker,
+        args: vec![
+            "--project-root".into(),
+            project_root.clone().into_os_string(),
+            "--report".into(),
+            OsString::from(args.report.clone()),
+        ],
+        current_dir: Some(project_root.clone()),
+        on_spawned: None,
+        on_started: None,
+    });
+    let mut random = SystemRandom;
+    let mut orch = Orchestrator::open(&args.db, clock.as_ref(), &mut random)?;
+    let outcome = run_next_task(&mut orch, &request, job, clock, &redactor)?;
+    Ok(outcome)
+}

@@ -38,6 +38,7 @@ pub mod knowledge;
 pub mod loop_detection;
 pub mod quota;
 pub mod route_policy;
+pub mod runner;
 pub mod telemetry;
 pub mod triggers;
 
@@ -50,6 +51,10 @@ pub use failover::{
 pub use route_policy::{
     PinChangeApproval, ResolvedRouteScope, RouteExplanationRequest, RouteScopeResolveDraft,
     pin_change_approval_scope,
+};
+pub use runner::{
+    MAX_GOAL_CHARS, RUNNER_CONTRACT_VERSION, RUNNER_LOOPBACK_ACCOUNT, RunnerError, RunnerOutcome,
+    RunnerRequest, RunnerRoute, run_next_task, validate_request,
 };
 pub use synapbench_context::{
     Allocation, AllocationInput, AllocationLine, AllocationRequest, BenchmarkBaseline,

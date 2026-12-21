@@ -454,6 +454,7 @@ pub fn run(scenario: Scenario) -> Result<Value, Box<dyn std::error::Error>> {
         isolation_satisfied: !isolation_required,
         approval: approval_check,
         credential: credential_check,
+        dispatch_gate: None,
         deadline,
         clock: clock_ref,
     };

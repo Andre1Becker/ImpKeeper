@@ -62,3 +62,8 @@ This contract covers the first [WP04](../packages/WP04-runtime-tools.md) slice a
 - `synapbench-shell-worker` parses its flag structure before isolation, then applies the WP02 `build-test` profile (exit 2 with empty stdout when missing), requires observed kernel `PermissionDenied` for the outside-read and loopback-connect probes (exit 3 otherwise), measures environment clearing, re-enforces the allowlist/arity/plain-path rules itself and emits one bounded payload after the `started` handshake. `synapbench shell-fixture --scenario <name>` reproduces sixteen scenarios: allowed command, policy denial, unlisted command, injection refusal, path escape, approval approved/changed-args/pending/consumed, timeout, cancel, cancel-before-dispatch, missing isolation, pool-bounded, pool-saturated and evidence-mismatch.
 
 General tool registration, brokered transport for live calls, live routing and durable task events are outside this fixture contract.
+
+
+## Dispatch gate extension (headless runner slice)
+
+- `DispatchControls` gains one optional fail-closed `dispatch_gate: Option<Box<dyn FnMut() -> Result<(), &'static str> + 'a>>` invoked after policy, approval, credential and cancellation checks and immediately before the single tool dispatch. Returning `Ok(())` appends the fixed `dispatch_gate_allowed` event and continues to the job; returning `Err(label)` ends the run as `tool_denied` with that fixed denial label and performs no tool I/O. Callers that omit the field keep the previous behavior, event order and outcomes. No contract version constant changes.

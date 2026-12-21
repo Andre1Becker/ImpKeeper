@@ -118,6 +118,10 @@ pub struct DispatchControls<'a> {
     pub isolation_satisfied: bool,
     pub approval: Option<ApprovalCheck<'a>>,
     pub credential: Option<Box<dyn FnMut() -> CredentialGate + 'a>>,
+    /// Optional fail-closed gate invoked after policy, approval and credential
+    /// checks and immediately before the single tool dispatch. Returning
+    /// `Err(label)` denies dispatch with that fixed label and no tool I/O.
+    pub dispatch_gate: Option<Box<dyn FnMut() -> Result<(), &'static str> + 'a>>,
     /// Absolute unix-second deadline for the single tool dispatch.
     pub deadline: Option<i64>,
     pub clock: Option<&'a dyn Clock>,
@@ -744,6 +748,12 @@ pub fn run_report<I: IntoIterator<Item = NormalizedEvent>>(
         }
         if cancelled() {
             return Err(Outcome::Cancelled.into());
+        }
+        if let Some(gate) = controls.dispatch_gate.as_mut() {
+            match gate() {
+                Ok(()) => events.push("dispatch_gate_allowed"),
+                Err(label) => return Err(Failure::deny(label)),
+            }
         }
         let (run, lifecycle) = match job {
             ToolJob::InProcess(job) => (

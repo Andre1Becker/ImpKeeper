@@ -19,6 +19,7 @@ mod mcp_fixture;
 mod orchestrator_fixture;
 mod pool_fixture;
 mod provider_fixture;
+mod run;
 mod runtime_fixture;
 mod security_fixture;
 mod shell_fixture;
@@ -102,6 +103,8 @@ enum Command {
         #[arg(long, value_enum, default_value = "citation")]
         scenario: runtime_fixture::Scenario,
     },
+    /// Run one eligible durable task through the headless runner on a loopback provider route.
+    Run(run::RunArgs),
     /// Run the offline WP04 MCP client fixture.
     McpFixture {
         #[arg(long, value_enum, default_value = "stdio-discover")]
@@ -253,6 +256,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::RuntimeFixture { scenario } => {
             println!("{}", runtime_fixture::run(scenario)?);
+        }
+        Command::Run(args) => {
+            let outcome = run::run_command(&args)?;
+            println!("{}", serde_json::to_string(&outcome)?);
         }
         Command::McpFixture { scenario } => {
             println!("{}", mcp_fixture::run(scenario)?);
