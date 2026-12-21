@@ -1,6 +1,6 @@
 # ADR 0091 — Restart recovery in the headless runner
 
-- Status: implemented 2026-12-21 under the standing owner approval; local gate evidence, independent review and remote CI pending
+- Status: accepted with local fixture/gate evidence, independent review fixes and remote CI run [50844881206](https://github.com/Andre1Becker/SynapBench/actions/runs/50844881206) on `a83f484` under the standing owner approval
 - Decision scope: WP05 headless runner module (`synapbench_orchestrator::runner`), one optional `report_read` hook on the WP04 `DispatchControls`, one public `synapbench_runtime::run_report_continuation` entry point; orchestrator contract 37, provider contract 3 and SQLite schema 32 unchanged, no migration and no new event type; [runner contract](../contracts/runner-contracts.md) version 2 (`RUNNER_CONTRACT_VERSION = 2`)
 
 ## Context
