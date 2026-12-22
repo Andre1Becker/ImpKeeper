@@ -786,6 +786,7 @@ fn authenticate(
     peer: Option<IpAddr>,
     peer_str: &str,
     require_csrf: bool,
+    is_stream: bool,
 ) -> Result<AuthOutcome, HttpResponse> {
     let now = shared.clock.now_unix_seconds();
     // Tokens in URLs are always rejected.
@@ -908,10 +909,21 @@ fn authenticate(
             .config
             .allowed_origins
             .iter()
-            .any(|o| o.eq_ignore_ascii_case(origin))
-            || (origin.is_empty() && false);
+            .any(|o| o.eq_ignore_ascii_case(origin));
+        // A same-origin browser GET stream subscription carries no `Origin`
+        // header; browsers send `Sec-Fetch-Site: same-origin` instead and page
+        // JavaScript cannot set either header. Accept that signal only on GET
+        // stream paths and only together with the session CSRF token;
+        // state-changing requests keep requiring an allowlisted `Origin`
+        // (browsers always send it on non-GET requests), and a present Origin
+        // must still be allowlisted.
+        let same_origin_browser = origin.is_empty()
+            && is_stream
+            && request
+                .header("sec-fetch-site")
+                .is_some_and(|site| site.eq_ignore_ascii_case("same-origin"));
         let csrf = request.header("x-csrf-token").unwrap_or_default();
-        if !origin_ok || csrf != session.csrf_token {
+        if !(origin_ok || same_origin_browser) || csrf != session.csrf_token {
             shared.audit(
                 None,
                 &session.device_id,
@@ -970,7 +982,7 @@ fn handle_connection(shared: Arc<Shared>, mut stream: Connection, peer: Option<I
     let state_changing = request.method != "GET" && request.method != "HEAD";
     let require_csrf = state_changing || is_stream;
 
-    let auth = match authenticate(&shared, &request, peer, &peer_str, require_csrf) {
+    let auth = match authenticate(&shared, &request, peer, &peer_str, require_csrf, is_stream) {
         Ok(auth) => auth,
         Err(response) => {
             let _ = write_response(&mut stream, &response, false);
@@ -4667,6 +4679,194 @@ mod tests {
             let export = String::from_utf8(audit.export_verified().unwrap()).unwrap();
             assert!(!export.contains(CANARY));
             server.shutdown();
+        }
+
+        fn stream_exchange(
+            client: &TlsClient,
+            target: &str,
+            header_lines: &str,
+            want_frames: usize,
+        ) -> String {
+            let mut stream = client.open_stream();
+            let raw = format!(
+                "GET {target} HTTP/1.1\r\nHost: localhost\r\nCookie: synapbench_session={}\r\n{header_lines}\r\n",
+                client.cookie
+            );
+            stream.write_all(raw.as_bytes()).unwrap();
+            let _ = stream.flush();
+            let deadline = std::time::Instant::now() + Duration::from_millis(3000);
+            let mut text = String::new();
+            let mut buf = [0u8; 2048];
+            while std::time::Instant::now() < deadline {
+                match stream.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        text.push_str(&String::from_utf8_lossy(&buf[..n]));
+                        if let Some((_, body)) = text.split_once("\r\n\r\n") {
+                            if want_frames == 0 && !body.is_empty() {
+                                break;
+                            }
+                            if want_frames > 0 && body.matches("\n\n").count() >= want_frames {
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            text
+        }
+
+        #[test]
+        fn product_api_stream_accepts_same_origin_browser_requests_with_csrf_only() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 17);
+            seed_task(
+                &mut writer,
+                &clock,
+                "project-a",
+                "task-1",
+                json!({"note": "same-origin"}),
+            );
+            let (server, cert_dir, audit_dir) =
+                start_product_tls(clock.clone(), &db_path, &[CANARY]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let target = "/api/v1/projects/project-a/tasks/task-1/events";
+
+            // Browser same-origin GET: no Origin header, Sec-Fetch-Site says
+            // same-origin (case-insensitive) and the CSRF token matches.
+            for signal in ["same-origin", "Same-Origin"] {
+                let accepted = stream_exchange(
+                    &owner,
+                    target,
+                    &format!(
+                        "Sec-Fetch-Site: {signal}\r\nX-CSRF-Token: {}\r\n",
+                        owner.csrf
+                    ),
+                    1,
+                );
+                assert!(
+                    accepted.starts_with("HTTP/1.1 200"),
+                    "same-origin browser stream refused ({signal}): {accepted}"
+                );
+                assert!(accepted.contains("event: task_event"));
+            }
+
+            // The allowlisted Origin keeps working without a browser signal.
+            let allowlisted = stream_exchange(
+                &owner,
+                target,
+                &format!(
+                    "Origin: https://localhost\r\nX-CSRF-Token: {}\r\n",
+                    owner.csrf
+                ),
+                1,
+            );
+            assert!(
+                allowlisted.starts_with("HTTP/1.1 200"),
+                "allowlisted origin stream refused: {allowlisted}"
+            );
+
+            for (label, headers) in [
+                (
+                    "missing origin without browser signal",
+                    format!("X-CSRF-Token: {}\r\n", owner.csrf),
+                ),
+                (
+                    "cross-site browser signal",
+                    format!(
+                        "Sec-Fetch-Site: cross-site\r\nX-CSRF-Token: {}\r\n",
+                        owner.csrf
+                    ),
+                ),
+                (
+                    "same-site browser signal",
+                    format!(
+                        "Sec-Fetch-Site: same-site\r\nX-CSRF-Token: {}\r\n",
+                        owner.csrf
+                    ),
+                ),
+                (
+                    "none browser signal",
+                    format!("Sec-Fetch-Site: none\r\nX-CSRF-Token: {}\r\n", owner.csrf),
+                ),
+                (
+                    "non-allowlisted origin wins over same-origin signal",
+                    format!(
+                        "Origin: https://evil.test\r\nSec-Fetch-Site: same-origin\r\nX-CSRF-Token: {}\r\n",
+                        owner.csrf
+                    ),
+                ),
+                (
+                    "same-origin without csrf token",
+                    "Sec-Fetch-Site: same-origin\r\n".into(),
+                ),
+                (
+                    "same-origin with wrong csrf token",
+                    "Sec-Fetch-Site: same-origin\r\nX-CSRF-Token: wrong-token\r\n".into(),
+                ),
+            ] {
+                let refused = stream_exchange(&owner, target, &headers, 0);
+                assert!(refused.starts_with("HTTP/1.1 403"), "{label}: {refused}");
+                assert!(
+                    refused.contains("csrf or origin check failed"),
+                    "{label}: {refused}"
+                );
+            }
+
+            // The same-origin signal never satisfies the origin check on
+            // state-changing requests or on a non-GET request to the stream
+            // path; every such request still needs an allowlisted Origin.
+            for (method, path, label) in [
+                ("POST", "/api/v1/auth/reauth", "post reauth"),
+                ("POST", target, "post stream path"),
+                ("PUT", target, "put stream path"),
+                ("PATCH", target, "patch stream path"),
+            ] {
+                let mut raw_stream = owner.open_stream();
+                raw_stream
+                    .write_all(
+                        format!(
+                            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nCookie: synapbench_session={}\r\nSec-Fetch-Site: same-origin\r\nX-CSRF-Token: {}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+                            owner.cookie, owner.csrf
+                        )
+                        .as_bytes(),
+                    )
+                    .unwrap();
+                let _ = raw_stream.flush();
+                let mut raw_response = String::new();
+                let _ = raw_stream.read_to_string(&mut raw_response);
+                assert!(
+                    raw_response.starts_with("HTTP/1.1 403"),
+                    "{label} accepted without origin: {raw_response}"
+                );
+                assert!(
+                    raw_response.contains("csrf or origin check failed"),
+                    "{label} refusal: {raw_response}"
+                );
+            }
+
+            // Read-only GET list route does not require CSRF/Origin at all
+            // (authenticated read) and still answers 200 without any signal.
+            let plain_list = stream_exchange(&owner, "/api/v1/projects/project-a/tasks", "", 0);
+            assert!(
+                plain_list.starts_with("HTTP/1.1 200"),
+                "authenticated read refused: {plain_list}"
+            );
+
+            // Every refusal is audited with the fixed reason label.
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let refusals: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action' AND detail_json LIKE '%csrf_or_origin_invalid%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(refusals >= 11, "expected audited refusals, got {refusals}");
         }
 
         #[test]

@@ -1,0 +1,401 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { LiveWorkspace } from '@synapbench/design-system';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const golden = JSON.parse(
+  readFileSync(
+    path.resolve(here, '../../../packages/design-system/tests/fixtures/live-api-rust-golden.json'),
+    'utf8',
+  ),
+) as {
+  project_id: string;
+  task_id: string;
+  task_list: unknown;
+  event_stream: { body: string };
+};
+
+const ENROLL_TOKEN = 'enrollment-token-0123456789';
+const CSRF = 'csrf-2-abcdef0123456789';
+const HIDDEN = 'hidden-reasoning-marker-must-not-render';
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
+
+type Call = { url: string; init: RequestInit };
+
+function jsonResponse(status: number, body: unknown) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => JSON.stringify(body),
+  };
+}
+
+function streamResponse(chunks: string[], hang = false) {
+  let index = 0;
+  return {
+    ok: true,
+    status: 200,
+    headers: {
+      get: (name: string) => (name.toLowerCase() === 'content-type' ? 'text/event-stream' : null),
+    },
+    text: async () => '',
+    body: {
+      getReader() {
+        return {
+          read() {
+            if (index < chunks.length) {
+              const value = new TextEncoder().encode(chunks[index]!);
+              index += 1;
+              return Promise.resolve({ done: false, value });
+            }
+            if (hang) {
+              return new Promise(() => {});
+            }
+            return Promise.resolve({ done: true, value: undefined });
+          },
+        };
+      },
+    },
+  };
+}
+
+function withHiddenPayload(block: string): string {
+  return block
+    .split('\n')
+    .map((line) => {
+      if (!line.startsWith('data: ')) {
+        return line;
+      }
+      const parsed = JSON.parse(line.slice('data: '.length)) as {
+        event: { payload: Record<string, unknown> };
+      };
+      parsed.event.payload.reasoning = HIDDEN;
+      parsed.event.payload.hidden_reasoning = HIDDEN;
+      parsed.event.payload.content = HIDDEN;
+      parsed.event.payload.summary = `${HIDDEN} free text`;
+      return `data: ${JSON.stringify(parsed)}`;
+    })
+    .join('\n');
+}
+
+function goldenFrameBlocks(): { first: string; second: string; third: string } {
+  const body = golden.event_stream.body;
+  const split = body.indexOf('\n\n') + 2;
+  const first = body.slice(0, split);
+  const second = body.slice(split);
+  const payload = JSON.parse(
+    second
+      .split('\n')
+      .find((line) => line.startsWith('data: '))!
+      .slice('data: '.length),
+  ) as { contract_version: number; cursor: string; event: Record<string, unknown> };
+  const thirdEvent = { ...payload.event, seq: 3, state_version: 3 };
+  const third = `id: 3\nevent: task_event\ndata: ${JSON.stringify({
+    contract_version: 4,
+    cursor: 'v1.synthetic-cursor-frame-3',
+    event: thirdEvent,
+  })}\n\n`;
+  return { first, second, third };
+}
+
+async function settle(rounds = 30): Promise<void> {
+  for (let index = 0; index < rounds; index += 1) {
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+}
+
+function connectForm(project = golden.project_id) {
+  fireEvent.change(screen.getByTestId('live-project-input'), { target: { value: project } });
+  fireEvent.change(screen.getByTestId('live-token-input'), { target: { value: ENROLL_TOKEN } });
+  fireEvent.change(screen.getByTestId('live-device-input'), { target: { value: 'laptop' } });
+  fireEvent.click(screen.getByTestId('live-connect'));
+}
+
+function memoryStorage() {
+  const map = new Map<string, string>();
+  return {
+    map,
+    getItem: (key: string) => map.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      map.set(key, value);
+    },
+  };
+}
+
+function apiHarness(streamFactory: (call: Call, streamCalls: number) => unknown) {
+  const calls: Call[] = [];
+  let streamCalls = 0;
+  const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+    const call = { url, init };
+    calls.push(call);
+    if (url.endsWith('/api/v1/auth/enroll')) {
+      return jsonResponse(200, {
+        session_id: 'session-2',
+        cookie_value: 'tok-2',
+        csrf_token: CSRF,
+      });
+    }
+    if (url.includes('/events')) {
+      streamCalls += 1;
+      return streamFactory(call, streamCalls);
+    }
+    if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+      return jsonResponse(200, golden.task_list);
+    }
+    return jsonResponse(404, { error: 'not_found' });
+  }) as unknown as typeof fetch;
+  return { calls, fetchImpl };
+}
+
+describe('live product API workspace', () => {
+  it('connects with the one-time token in a header only and labels the live source', async () => {
+    const storage = memoryStorage();
+    const { calls, fetchImpl } = apiHarness(() => streamResponse([], true));
+    const { container } = render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    expect(screen.getByTestId('live-tag').textContent).toContain('Live product API');
+    expect(container.textContent).not.toContain('Local simulation');
+    expect(calls).toHaveLength(0);
+
+    connectForm();
+    await settle();
+    const enroll = calls.find((call) => call.url.endsWith('/api/v1/auth/enroll'))!;
+    expect(enroll.init.method).toBe('POST');
+    expect(enroll.init.credentials).toBe('same-origin');
+    expect((enroll.init.headers as Record<string, string>)['X-Enrollment-Token']).toBe(
+      ENROLL_TOKEN,
+    );
+    expect(enroll.url).not.toContain(ENROLL_TOKEN);
+    expect(calls.some((call) => call.url === `/api/v1/projects/${golden.project_id}/tasks`)).toBe(
+      true,
+    );
+    expect(JSON.stringify(storage.map)).not.toContain(ENROLL_TOKEN);
+    expect(JSON.stringify(storage.map)).not.toContain(CSRF);
+    expect(container.textContent).not.toContain(ENROLL_TOKEN);
+    expect(container.textContent).not.toContain(CSRF);
+    const streamCall = calls.find((call) => call.url.includes('/events'))!;
+    expect(streamCall.url).toBe(
+      `/api/v1/projects/${golden.project_id}/tasks/${golden.task_id}/events`,
+    );
+    expect(streamCall.init.credentials).toBe('same-origin');
+    expect((streamCall.init.headers as Record<string, string>)['X-CSRF-Token']).toBe(CSRF);
+  });
+
+  it('renders the task list and streams ordered events without payload free text', async () => {
+    const storage = memoryStorage();
+    const blocks = goldenFrameBlocks();
+    const { calls, fetchImpl } = apiHarness(() =>
+      streamResponse([withHiddenPayload(blocks.first), withHiddenPayload(blocks.second)], true),
+    );
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    expect(screen.getByTestId('live-task-list').textContent).toContain('task-alpha');
+    expect(screen.getByTestId('live-task-task-alpha').textContent).toContain('Running');
+    expect(screen.getByTestId('live-task-task-beta').textContent).toContain('Queued');
+    expect(screen.getByTestId('live-task-task-alpha').textContent).toContain('Step 1');
+    expect(screen.getByTestId('live-task-task-alpha').textContent).toContain('Auto resume');
+    expect(screen.getByTestId('live-stream-phase').getAttribute('data-phase')).toBe('live');
+    expect(screen.getByTestId('live-event-1').textContent).toContain('Task created');
+    expect(screen.getByTestId('live-event-2').textContent).toContain('Status: Running');
+    expect(screen.getByTestId('live-stream-count').textContent).toContain('2 recorded events');
+    expect(screen.getByTestId('live-draft-note').textContent).toContain('never sent');
+    expect(document.body.textContent).not.toContain(HIDDEN);
+    expect(document.body.innerHTML).not.toContain(HIDDEN);
+    const authorityButtons = screen
+      .getAllByRole('button')
+      .filter((button) =>
+        /^(approve|deny|pause|stop|cancel|steer)/i.test(button.textContent ?? ''),
+      );
+    expect(authorityButtons).toHaveLength(0);
+    for (const call of calls) {
+      const pathname = call.url.split('?')[0]!;
+      expect(
+        pathname === '/api/v1/auth/enroll' ||
+          pathname === `/api/v1/projects/${golden.project_id}/tasks` ||
+          pathname === `/api/v1/projects/${golden.project_id}/tasks/${golden.task_id}/events`,
+        call.url,
+      ).toBe(true);
+    }
+    expect(calls.some((call) => call.url.endsWith('/api/v1/auth/enroll'))).toBe(true);
+  });
+
+  it('reconnects with the last cursor and replays without duplicates', async () => {
+    const storage = memoryStorage();
+    const blocks = goldenFrameBlocks();
+    const { calls, fetchImpl } = apiHarness((_call, streamCalls) => {
+      if (streamCalls === 1) {
+        return streamResponse([blocks.first]);
+      }
+      return streamResponse([blocks.second, blocks.third], true);
+    });
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle(60);
+    const streamCalls = calls.filter((call) => call.url.includes('/events'));
+    expect(streamCalls.length).toBeGreaterThanOrEqual(2);
+    expect(streamCalls[0]!.url).not.toContain('cursor=');
+    expect(streamCalls[1]!.url).toContain('cursor=');
+    expect(screen.getByTestId('live-event-1').textContent).toContain('Task created');
+    expect(screen.getByTestId('live-event-2').textContent).toContain('Status: Running');
+    expect(screen.getByTestId('live-event-3')).toBeTruthy();
+    expect(screen.getAllByTestId(/^live-event-\d+$/)).toHaveLength(3);
+  });
+
+  it('shows an explicit resync state and never skips events', async () => {
+    const storage = memoryStorage();
+    const blocks = goldenFrameBlocks();
+    const { fetchImpl } = apiHarness((_call, streamCalls) => {
+      if (streamCalls === 1) {
+        return streamResponse([blocks.first]);
+      }
+      return jsonResponse(409, { error: 'resync_required', min_seq: 5 });
+    });
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle(60);
+    expect(screen.getByTestId('live-resync').textContent).toContain('sequence 5');
+    expect(screen.getByTestId('live-stream-phase').getAttribute('data-phase')).toBe('resync');
+    expect(screen.getAllByTestId(/^live-event-\d+$/)).toHaveLength(1);
+  });
+
+  it('keeps composer drafts per task across remounts and reports malformed storage', async () => {
+    const storage = memoryStorage();
+    const { fetchImpl } = apiHarness(() => streamResponse([], true));
+    const first = render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    const textarea = screen.getByTestId('live-draft') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: 'draft: investigate failing test' } });
+    expect(storage.map.get('synapbench.live.draft.v1.golden-project.task-alpha')).toBe(
+      JSON.stringify({ version: 1, text: 'draft: investigate failing test' }),
+    );
+    first.unmount();
+    cleanup();
+
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    expect((screen.getByTestId('live-draft') as HTMLTextAreaElement).value).toBe(
+      'draft: investigate failing test',
+    );
+    cleanup();
+
+    const malformed = memoryStorage();
+    malformed.setItem('synapbench.live.draft.v1.golden-project.task-alpha', '{broken');
+    render(
+      <LiveWorkspace
+        storage={malformed}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    expect(screen.getByTestId('live-draft-error').textContent).toContain('interface_live_draft');
+    expect((screen.getByTestId('live-draft') as HTMLTextAreaElement).value).toBe('');
+  });
+
+  it('reports enrollment and task-list refusals and resets on disconnect', async () => {
+    const storage = memoryStorage();
+    const fetchImpl = (async (url: string) => {
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        return jsonResponse(401, { error: 'invalid or already used enrollment token' });
+      }
+      return jsonResponse(200, golden.task_list);
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace storage={storage} fetchImpl={fetchImpl} initialProject={golden.project_id} />,
+    );
+    connectForm();
+    await settle();
+    expect(screen.getByTestId('live-error').textContent).toContain(
+      'Enrollment token invalid or already used',
+    );
+    expect(screen.queryByTestId('live-task-list')).toBeNull();
+
+    cleanup();
+
+    const denied = (async (url: string) => {
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        return jsonResponse(200, {
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        });
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      return jsonResponse(403, { error: 'project not allowed' });
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace storage={storage} fetchImpl={denied} initialProject={golden.project_id} />,
+    );
+    connectForm();
+    await settle();
+    expect(screen.getByTestId('live-error').textContent).toContain('Project not allowed');
+    expect(screen.queryByTestId('live-task-list')).toBeNull();
+    fireEvent.click(screen.getByTestId('live-disconnect'));
+    expect(screen.getByTestId('live-connect-form')).toBeTruthy();
+  });
+
+  it('refuses a cross-origin API base without making requests', () => {
+    const fetchImpl = (async () => {
+      throw new Error('must not be called');
+    }) as unknown as typeof fetch;
+    render(<LiveWorkspace apiBase="https://evil.example" fetchImpl={fetchImpl} />);
+    expect(screen.getByTestId('live-error').textContent).toContain('interface_live_api_base');
+  });
+});

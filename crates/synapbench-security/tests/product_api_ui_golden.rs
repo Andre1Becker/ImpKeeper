@@ -1,0 +1,468 @@
+//! Golden product API HTTP and SSE wire responses produced by the real
+//! WP02/WP13 remote boundary over the durable SQLite product data source,
+//! shared with the WP12 live UI contract tests. The UI parsers must accept
+//! every response shape the server emits; run with `UPDATE_LIVE_GOLDEN=1` to
+//! regenerate after an intentional contract change:
+//!
+//! `UPDATE_LIVE_GOLDEN=1 cargo test -p synapbench-security --test product_api_ui_golden`
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use synapbench_core::clock::{Clock, FixedClock};
+use synapbench_core::cursor::encode_cursor;
+use synapbench_core::event::{EventType, NewEvent};
+use synapbench_core::ids::DeterministicRandom;
+use synapbench_core::redaction::Redactor;
+use synapbench_core::task::TaskStatus;
+use synapbench_security::audit::AuditLog;
+use synapbench_security::product_api::{
+    ProductDataError, ProductDataSource, ProductReplay, ProductTask, StorageProductData,
+};
+use synapbench_security::remote::{
+    BindMode, RemoteConfig, RunningServer, start_server_with_product_data,
+};
+use synapbench_storage::{Database, Transition};
+
+const PROJECT: &str = "golden-project";
+const TASK: &str = "task-alpha";
+const NOW: i64 = 1_767_225_600;
+const ENROLL_TOKEN: &str = "golden-enrollment-token-0123456789";
+const ORIGIN: &str = "http://127.0.0.1:4173";
+const GOLDEN_NAME: &str = "live-api-rust-golden.json";
+
+fn golden_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../ui/packages/design-system/tests/fixtures")
+        .join(GOLDEN_NAME)
+}
+
+struct SharedClock(Arc<FixedClock>);
+
+impl Clock for SharedClock {
+    fn now_unix_seconds(&self) -> i64 {
+        self.0.now_unix_seconds()
+    }
+}
+
+struct UnavailableSource;
+
+impl ProductDataSource for UnavailableSource {
+    fn list_tasks(&self, _project_id: &str) -> Result<Vec<ProductTask>, ProductDataError> {
+        Err(ProductDataError::Unavailable)
+    }
+
+    fn get_task(&self, _project_id: &str, _task_id: &str) -> Result<ProductTask, ProductDataError> {
+        Err(ProductDataError::Unavailable)
+    }
+
+    fn replay_events(
+        &self,
+        _project_id: &str,
+        _task_id: &str,
+        _cursor: Option<&str>,
+    ) -> Result<ProductReplay, ProductDataError> {
+        Err(ProductDataError::Unavailable)
+    }
+}
+
+struct RawResponse {
+    status: u16,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+fn parse_head(head: &str) -> (u16, HashMap<String, String>) {
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .expect("status line");
+    let mut headers = HashMap::new();
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+        }
+    }
+    (status, headers)
+}
+
+fn send(addr: SocketAddr, raw: &str) -> String {
+    let mut stream = TcpStream::connect(addr).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("timeout");
+    stream.write_all(raw.as_bytes()).expect("write");
+    stream.flush().expect("flush");
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => buffer.extend_from_slice(&chunk[..n]),
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&buffer).to_string()
+}
+
+fn request_with(addr: SocketAddr, head: &str) -> RawResponse {
+    let raw = format!("{head}Host: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    let text = send(addr, &raw);
+    let (head, body) = text.split_once("\r\n\r\n").expect("http response");
+    let (status, headers) = parse_head(head);
+    RawResponse {
+        status,
+        headers,
+        body: body.as_bytes().to_vec(),
+    }
+}
+
+fn get(addr: SocketAddr, path: &str, cookie: Option<&str>, csrf: Option<&str>) -> RawResponse {
+    let mut head = format!("GET {path} HTTP/1.1\r\n");
+    if let Some(cookie) = cookie {
+        head.push_str(&format!("Cookie: {cookie}\r\n"));
+    }
+    if let Some(csrf) = csrf {
+        head.push_str(&format!("Origin: {ORIGIN}\r\nX-CSRF-Token: {csrf}\r\n"));
+    }
+    request_with(addr, &head)
+}
+
+fn json_body(response: &RawResponse) -> Value {
+    serde_json::from_slice(&response.body).expect("json body")
+}
+
+fn stream_frames(addr: SocketAddr, path: &str, cookie: &str, csrf: &str, want: usize) -> String {
+    let mut stream = TcpStream::connect(addr).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("timeout");
+    // Browser-shaped same-origin stream: no Origin header (browsers omit it
+    // on same-origin GET), Sec-Fetch-Site: same-origin and the CSRF token.
+    let raw = format!(
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: {cookie}\r\nSec-Fetch-Site: same-origin\r\nX-CSRF-Token: {csrf}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(raw.as_bytes()).expect("write");
+    stream.flush().expect("flush");
+    let mut text = String::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => text.push_str(&String::from_utf8_lossy(&chunk[..n])),
+            Err(_) => break,
+        }
+        let ready = text
+            .split_once("\r\n\r\n")
+            .is_some_and(|(_, body)| body.matches("\n\n").count() >= want);
+        if ready {
+            break;
+        }
+    }
+    let (head, body) = text.split_once("\r\n\r\n").expect("stream response");
+    let (status, headers) = parse_head(head);
+    assert_eq!(status, 200, "stream status");
+    assert_eq!(
+        headers.get("content-type").map(String::as_str),
+        Some("text/event-stream")
+    );
+    body.to_string()
+}
+
+fn start_product_server(
+    clock: Arc<dyn Clock>,
+    product: Arc<dyn ProductDataSource>,
+    audit_dir: &std::path::Path,
+) -> RunningServer {
+    let audit = Arc::new(AuditLog::open(&audit_dir.join("audit.db"), Arc::clone(&clock)).unwrap());
+    let config = RemoteConfig {
+        mode: Some(BindMode::Loopback),
+        bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+        tls: None,
+        trusted_proxies: vec![],
+        allowed_hosts: vec![],
+        allowed_origins: vec![ORIGIN.into()],
+        allowed_projects: vec![PROJECT.into()],
+        product_read_only: true,
+        socket_path: None,
+        allow_wildcard_with_tls: false,
+    };
+    start_server_with_product_data(
+        config,
+        clock,
+        audit,
+        Redactor::empty(),
+        "golden-owner-reauth-secret".into(),
+        ENROLL_TOKEN.into(),
+        product,
+    )
+    .unwrap()
+}
+
+fn enroll(addr: SocketAddr) -> (String, String) {
+    let raw = format!(
+        "POST /api/v1/auth/enroll HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Enrollment-Token: {ENROLL_TOKEN}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let text = send(addr, &raw);
+    let (head, body) = text.split_once("\r\n\r\n").expect("enroll response");
+    let (status, headers) = parse_head(head);
+    assert_eq!(status, 200, "enroll status");
+    let set_cookie = headers.get("set-cookie").expect("set-cookie");
+    let cookie = set_cookie.split(';').next().unwrap().to_string();
+    let value: Value = serde_json::from_str(body).expect("enroll json");
+    let csrf = value["csrf_token"]
+        .as_str()
+        .expect("csrf token")
+        .to_string();
+    (cookie, csrf)
+}
+
+fn generate(clock: Arc<FixedClock>) -> Result<Value, Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("product.sqlite");
+    let mut random = DeterministicRandom::new(7);
+    let product_db = Database::open_migrated(&db_path, clock.as_ref(), &mut random)?;
+    let mut writer = Database::open_migrated(&db_path, clock.as_ref(), &mut random)?;
+    let redactor = Redactor::empty();
+
+    writer.create_task(PROJECT, TASK, clock.as_ref(), &redactor)?;
+    let version = writer.get_task(PROJECT, TASK)?.version;
+    writer.transition_task(
+        &Transition {
+            project_id: PROJECT,
+            task_id: TASK,
+            expected_version: version,
+            new_status: TaskStatus::Running,
+            wait_reason: None,
+            step: Some(1),
+            events: vec![NewEvent::new(
+                EventType::TaskStatusChanged,
+                json!({ "to": "running" }),
+            )],
+        },
+        clock.as_ref(),
+        &redactor,
+    )?;
+    writer.create_task(PROJECT, "task-beta", clock.as_ref(), &redactor)?;
+
+    let clock_dyn: Arc<dyn Clock> = Arc::new(SharedClock(Arc::clone(&clock)));
+    let audit_dir = tempfile::tempdir()?;
+    let product: Arc<dyn ProductDataSource> = Arc::new(StorageProductData::new(product_db));
+    let server = start_product_server(Arc::clone(&clock_dyn), product, audit_dir.path());
+    let addr = server.address().expect("tcp address");
+    let (cookie, csrf) = enroll(addr);
+
+    let list = get(
+        addr,
+        &format!("/api/v1/projects/{PROJECT}/tasks"),
+        Some(&cookie),
+        None,
+    );
+    assert_eq!(list.status, 200);
+    let task_list = json_body(&list);
+    let detail = get(
+        addr,
+        &format!("/api/v1/projects/{PROJECT}/tasks/{TASK}"),
+        Some(&cookie),
+        None,
+    );
+    assert_eq!(detail.status, 200);
+    let task_detail = json_body(&detail);
+    let events_path = format!("/api/v1/projects/{PROJECT}/tasks/{TASK}/events");
+    let event_stream = stream_frames(addr, &events_path, &cookie, &csrf, 2);
+    assert_eq!(event_stream.matches("\n\n").count(), 2);
+
+    let invalid_cursor = get(
+        addr,
+        &format!("{events_path}?cursor=not-a-cursor"),
+        Some(&cookie),
+        Some(&csrf),
+    );
+    assert_eq!(invalid_cursor.status, 400);
+
+    let secret = writer.cursor_secret()?;
+    let cross_cursor = encode_cursor(&secret, "other-project", TASK, 1)?;
+    let binding_mismatch = get(
+        addr,
+        &format!("{events_path}?cursor={cross_cursor}"),
+        Some(&cookie),
+        Some(&csrf),
+    );
+    assert_eq!(binding_mismatch.status, 403);
+
+    writer.prune_events_before(PROJECT, TASK, 2)?;
+    let resync_required = get(addr, &events_path, Some(&cookie), Some(&csrf));
+    assert_eq!(resync_required.status, 409);
+
+    // In-stream resync frame: open the stream at the last retained cursor,
+    // then advance the retention floor beyond it while the stream is open.
+    let last_cursor = event_stream
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter_map(|body| serde_json::from_str::<Value>(body).ok())
+        .find(|frame| frame["event"]["seq"] == 2)
+        .and_then(|frame| frame["cursor"].as_str().map(str::to_string))
+        .expect("second event frame cursor");
+    let mut live_stream = TcpStream::connect(addr).expect("connect");
+    live_stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("timeout");
+    live_stream
+        .write_all(
+            format!(
+                "GET {events_path}?cursor={last_cursor} HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: {cookie}\r\nSec-Fetch-Site: same-origin\r\nX-CSRF-Token: {csrf}\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .expect("write");
+    live_stream.flush().expect("flush");
+    let mut live_text = String::new();
+    let mut live_chunk = [0u8; 1024];
+    while !live_text.contains("\r\n\r\n") {
+        let n = live_stream.read(&mut live_chunk).expect("stream headers");
+        assert!(n > 0, "stream closed before headers");
+        live_text.push_str(&String::from_utf8_lossy(&live_chunk[..n]));
+    }
+    assert!(
+        live_text.starts_with("HTTP/1.1 200"),
+        "stream headers: {live_text}"
+    );
+    writer.prune_events_before(PROJECT, TASK, 4)?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !live_text
+        .split_once("\r\n\r\n")
+        .is_some_and(|(_, body)| body.contains("\n\n"))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no in-stream resync frame: {live_text}"
+        );
+        let n = live_stream.read(&mut live_chunk).expect("resync frame");
+        if n == 0 {
+            break;
+        }
+        live_text.push_str(&String::from_utf8_lossy(&live_chunk[..n]));
+    }
+    let (_, stream_body) = live_text.split_once("\r\n\r\n").expect("stream body");
+    let resync_frames: Vec<&str> = stream_body
+        .split("\n\n")
+        .filter(|block| block.contains("event: resync"))
+        .collect();
+    assert_eq!(resync_frames.len(), 1, "resync frame: {stream_body}");
+    let resync_stream_frame = format!("{}\n\n", resync_frames[0]);
+    let resync_payload: Value = serde_json::from_str(
+        resync_frames[0]
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .expect("resync data"),
+    )?;
+    assert_eq!(resync_payload["error"], "resync_required");
+    assert_eq!(resync_payload["min_seq"], 4);
+
+    let unauthorized = get(
+        addr,
+        &format!("/api/v1/projects/{PROJECT}/tasks"),
+        None,
+        None,
+    );
+    assert_eq!(unauthorized.status, 401);
+    let project_not_allowed = get(
+        addr,
+        "/api/v1/projects/other-project/tasks",
+        Some(&cookie),
+        None,
+    );
+    assert_eq!(project_not_allowed.status, 403);
+    let not_found = get(
+        addr,
+        &format!("/api/v1/projects/{PROJECT}/tasks/task-missing"),
+        Some(&cookie),
+        None,
+    );
+    assert_eq!(not_found.status, 404);
+
+    let unavailable_dir = tempfile::tempdir()?;
+    let unavailable_server = start_product_server(
+        Arc::clone(&clock_dyn),
+        Arc::new(UnavailableSource),
+        unavailable_dir.path(),
+    );
+    let unavailable_addr = unavailable_server.address().expect("tcp address");
+    let (unavailable_cookie, _) = enroll(unavailable_addr);
+    let source_unavailable = get(
+        unavailable_addr,
+        &format!("/api/v1/projects/{PROJECT}/tasks"),
+        Some(&unavailable_cookie),
+        None,
+    );
+    assert_eq!(source_unavailable.status, 503);
+
+    let error = |response: &RawResponse| {
+        json!({
+            "status": response.status,
+            "body": json_body(response),
+            "content_type": response.headers.get("content-type").cloned().unwrap_or_default(),
+        })
+    };
+    let record = json!({
+        "generated_by": "cargo test -p synapbench-security --test product_api_ui_golden (UPDATE_LIVE_GOLDEN=1)",
+        "contract": "docs/contracts/product-api-contracts.md",
+        "project_id": PROJECT,
+        "task_id": TASK,
+        "task_list": task_list,
+        "task_detail": task_detail,
+        "event_stream": {
+            "status": 200,
+            "content_type": "text/event-stream",
+            "body": event_stream,
+        },
+        "resync_stream_frame": resync_stream_frame,
+        "errors": {
+            "unauthorized": error(&unauthorized),
+            "project_not_allowed": error(&project_not_allowed),
+            "not_found": error(&not_found),
+            "invalid_cursor": error(&invalid_cursor),
+            "cursor_binding_mismatch": error(&binding_mismatch),
+            "resync_required": error(&resync_required),
+            "source_unavailable": error(&source_unavailable),
+        },
+    });
+    server.shutdown();
+    unavailable_server.shutdown();
+    Ok(record)
+}
+
+#[test]
+fn ui_golden_live_api_responses_match_rust_output() {
+    let clock = Arc::new(FixedClock::new(NOW));
+    let value = generate(clock).expect("generate golden records");
+    let path = golden_path();
+    if std::env::var("UPDATE_LIVE_GOLDEN").is_ok() {
+        std::fs::create_dir_all(path.parent().expect("golden parent")).expect("golden dir");
+        std::fs::write(
+            &path,
+            format!(
+                "{}\n",
+                serde_json::to_string_pretty(&value).expect("serialize golden")
+            ),
+        )
+        .expect("write golden");
+    }
+    let on_disk: Value = serde_json::from_str(
+        &std::fs::read_to_string(&path).expect(
+            "golden file missing: run UPDATE_LIVE_GOLDEN=1 cargo test -p synapbench-security --test product_api_ui_golden",
+        ),
+    )
+    .expect("golden json");
+    assert_eq!(
+        on_disk, value,
+        "the live API golden file drifted from Rust output; regenerate it with UPDATE_LIVE_GOLDEN=1"
+    );
+}

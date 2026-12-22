@@ -59,10 +59,20 @@ export function eventTypeLabel(type: EventType): string {
 function detailFor(event: EventEnvelope): string | null {
   switch (event.type) {
     case 'task_status_changed': {
-      const status = typeof event.payload.status === 'string' ? event.payload.status : '';
+      // Canonical WP01 payloads carry `to` and `reason`; the recorded fixture
+      // events additionally carry the `status` and `wait_reason` aliases.
+      const status =
+        typeof event.payload.to === 'string'
+          ? event.payload.to
+          : typeof event.payload.status === 'string'
+            ? event.payload.status
+            : '';
       const presentation = taskStatusPresentation(status);
       if (presentation.status === 'waiting') {
-        const rawReason = event.payload.wait_reason;
+        const rawReason =
+          typeof event.payload.reason === 'string'
+            ? event.payload.reason
+            : event.payload.wait_reason;
         const reason = typeof rawReason === 'string' ? waitReasonLabel(rawReason) : null;
         return reason
           ? `Status: Waiting for ${reason.toLowerCase()}`

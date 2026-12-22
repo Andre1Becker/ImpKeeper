@@ -1,0 +1,107 @@
+{
+  "contract": "docs/contracts/product-api-contracts.md",
+  "errors": {
+    "cursor_binding_mismatch": {
+      "body": {
+        "error": "cursor_binding_mismatch"
+      },
+      "content_type": "application/json",
+      "status": 403
+    },
+    "invalid_cursor": {
+      "body": {
+        "error": "invalid_cursor"
+      },
+      "content_type": "application/json",
+      "status": 400
+    },
+    "not_found": {
+      "body": {
+        "error": "not_found"
+      },
+      "content_type": "application/json",
+      "status": 404
+    },
+    "project_not_allowed": {
+      "body": {
+        "error": "project not allowed"
+      },
+      "content_type": "application/json",
+      "status": 403
+    },
+    "resync_required": {
+      "body": {
+        "error": "resync_required",
+        "min_seq": 2
+      },
+      "content_type": "application/json",
+      "status": 409
+    },
+    "source_unavailable": {
+      "body": {
+        "error": "source_unavailable"
+      },
+      "content_type": "application/json",
+      "status": 503
+    },
+    "unauthorized": {
+      "body": {
+        "error": "authentication required"
+      },
+      "content_type": "application/json",
+      "status": 401
+    }
+  },
+  "event_stream": {
+    "body": "id: 1\nevent: task_event\ndata: {\"contract_version\":4,\"cursor\":\"v1.7b2276223a312c2270726f6a6563745f6964223a22676f6c64656e2d70726f6a656374222c227461736b5f6964223a227461736b2d616c706861222c22736571223a317d.b1592a10524b4a012033eb5b04f92564b9c82bc83bffde010d691b731960f895\",\"event\":{\"created_at\":1767225600,\"payload\":{\"project_id\":\"golden-project\",\"task_id\":\"task-alpha\"},\"project_id\":\"golden-project\",\"schema_version\":1,\"seq\":1,\"state_version\":1,\"task_id\":\"task-alpha\",\"type\":\"task_created\"}}\n\nid: 2\nevent: task_event\ndata: {\"contract_version\":4,\"cursor\":\"v1.7b2276223a312c2270726f6a6563745f6964223a22676f6c64656e2d70726f6a656374222c227461736b5f6964223a227461736b2d616c706861222c22736571223a327d.28bcdc0a1212237b99e1f005f5bcdfe633e347792b6b34dab131be5598355ecd\",\"event\":{\"created_at\":1767225600,\"payload\":{\"to\":\"running\"},\"project_id\":\"golden-project\",\"schema_version\":1,\"seq\":2,\"state_version\":2,\"task_id\":\"task-alpha\",\"type\":\"task_status_changed\"}}\n\n",
+    "content_type": "text/event-stream",
+    "status": 200
+  },
+  "generated_by": "cargo test -p synapbench-security --test product_api_ui_golden (UPDATE_LIVE_GOLDEN=1)",
+  "project_id": "golden-project",
+  "resync_stream_frame": "event: resync\ndata: {\"contract_version\":4,\"error\":\"resync_required\",\"min_seq\":4}\n\n",
+  "task_detail": {
+    "contract_version": 4,
+    "task": {
+      "attempt": 1,
+      "next_eligible_at": null,
+      "resume_policy": "auto",
+      "status": "running",
+      "step": 1,
+      "task_id": "task-alpha",
+      "updated_at": 1767225600,
+      "version": 2,
+      "wait_reason": null
+    }
+  },
+  "task_id": "task-alpha",
+  "task_list": {
+    "contract_version": 4,
+    "project_id": "golden-project",
+    "tasks": [
+      {
+        "attempt": 1,
+        "next_eligible_at": null,
+        "resume_policy": "auto",
+        "status": "running",
+        "step": 1,
+        "task_id": "task-alpha",
+        "updated_at": 1767225600,
+        "version": 2,
+        "wait_reason": null
+      },
+      {
+        "attempt": 1,
+        "next_eligible_at": null,
+        "resume_policy": "auto",
+        "status": "queued",
+        "step": 0,
+        "task_id": "task-beta",
+        "updated_at": 1767225600,
+        "version": 1,
+        "wait_reason": null
+      }
+    ],
+    "truncated": false
+  }
+}

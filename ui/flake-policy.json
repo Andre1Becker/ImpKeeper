@@ -50,7 +50,9 @@
     "shared-element morphing skips unanchored views, resets to idle and passes accessibility",
     "scenario end states stream the recorded answer and show grouped activity",
     "scenario end states keep the request pending and advance only on simulated approval",
-    "scenario end states keep the goal blocked until the prerequisite and pass accessibility"
+    "scenario end states keep the goal blocked until the prerequisite and pass accessibility",
+    "live workspace connects, replays with cursor reconnect, keeps drafts and shows resync",
+    "live workspace passes accessibility, keyboard selection and reduced-motion checks"
   ],
   "quarantined": []
 }

@@ -18,7 +18,7 @@
   var FAMILIES = ['relay', 'ion', 'pulsar', 'phosphor'];
   var APPEARANCES = ['dark', 'light'];
   var EXPECTED_CSP =
-    "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:";
+    "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'";
 
   var state = {
     errors: [],

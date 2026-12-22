@@ -1,0 +1,1037 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import {
+  LIVE_DRAFT_INVALID,
+  LIVE_FRAME_KEYS,
+  LIVE_PAYLOAD_INVALID,
+  LIVE_PRODUCT_API_CONTRACT_VERSION,
+  LIVE_SSE_BUFFER_MAX_CHARS,
+  LIVE_STREAM_EVENT_LIMIT,
+  LIVE_CONTRACT_VERSION,
+  LIVE_RESYNC_KEYS,
+  LIVE_STREAM_PROTOCOL,
+  LIVE_TASK_KEYS,
+  LIVE_TASK_LIST_LIMIT,
+  LIVE_EVENT_KEYS,
+  LIVE_API_BASE_INVALID,
+  LIVE_ERROR_RESYNC_REQUIRED,
+  activityItem,
+  createSseDecoder,
+  enrollLiveDevice,
+  fetchLiveTaskList,
+  formatLiveTimestamp,
+  groupActivity,
+  initialLiveStreamState,
+  liveDraftKey,
+  liveErrorLabel,
+  liveStreamClosed,
+  liveStreamConnecting,
+  liveStreamFailed,
+  liveStreamFrame,
+  liveStreamOpen,
+  liveStreamResync,
+  liveStreamRetryDelayMs,
+  parseLiveEnrollment,
+  parseLiveErrorResponse,
+  parseLiveEventFrame,
+  parseLiveResyncFrame,
+  parseLiveTaskDetail,
+  parseLiveTaskList,
+  parseLiveTaskSummary,
+  readLiveDraft,
+  runLiveTaskStream,
+  validateLiveApiBase,
+  writeLiveDraft,
+  type LiveDraftStorage,
+  type LiveEventFrame,
+  type LiveStreamSnapshot,
+  type LiveSseFrame,
+} from '../src/index';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(here, '../../../..');
+const productApiSource = readFileSync(
+  path.join(repoRoot, 'crates/synapbench-security/src/product_api.rs'),
+  'utf8',
+);
+const remoteSource = readFileSync(
+  path.join(repoRoot, 'crates/synapbench-security/src/remote.rs'),
+  'utf8',
+);
+const goldenPath = path.join(here, 'fixtures/live-api-rust-golden.json');
+const golden = JSON.parse(readFileSync(goldenPath, 'utf8')) as {
+  project_id: string;
+  task_id: string;
+  task_list: unknown;
+  task_detail: unknown;
+  event_stream: { status: number; content_type: string; body: string };
+  resync_stream_frame: string;
+  errors: Record<string, { status: number; body: unknown }>;
+};
+
+function rustNumberConst(source: string, name: string): string {
+  const match = new RegExp(`pub const ${name}: [a-z0-9]+ = (\\d+);`).exec(source);
+  if (!match) {
+    throw new Error(`missing Rust constant ${name}`);
+  }
+  return match[1]!;
+}
+
+function rustStringArray(source: string, name: string): string[] {
+  const match = new RegExp(`pub const ${name}: \\[&str; \\d+\\] = \\[([^\\]]*)\\];`).exec(source);
+  if (!match) {
+    throw new Error(`missing Rust array ${name}`);
+  }
+  return [...match![1]!.matchAll(/"([a-z_]+)"/g)].map((item) => item[1]!);
+}
+
+function bytesOf(text: string): string[] {
+  return text.match(/[\s\S]{1,7}/g) ?? [];
+}
+
+function fakeStreamResponse(chunks: string[], contentType = 'text/event-stream') {
+  let index = 0;
+  return {
+    ok: true,
+    status: 200,
+    headers: {
+      get: (name: string) => (name.toLowerCase() === 'content-type' ? contentType : null),
+    },
+    text: async () => '',
+    body: {
+      getReader() {
+        return {
+          async read() {
+            if (index < chunks.length) {
+              const value = new TextEncoder().encode(chunks[index]!);
+              index += 1;
+              return { done: false, value };
+            }
+            return { done: true, value: undefined };
+          },
+        };
+      },
+    },
+  };
+}
+
+function fakeJsonResponse(status: number, body: unknown) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => JSON.stringify(body),
+  };
+}
+
+function decodeAll(text: string): LiveSseFrame[] {
+  const decoder = createSseDecoder();
+  const frames: LiveSseFrame[] = [];
+  for (const chunk of bytesOf(text)) {
+    const step = decoder.push(chunk);
+    expect(step.ok).toBe(true);
+    if (step.ok) {
+      frames.push(...step.value);
+    }
+  }
+  const tail = decoder.finish();
+  expect(tail.ok).toBe(true);
+  if (tail.ok) {
+    frames.push(...tail.value);
+  }
+  return frames;
+}
+
+function goldenFrames(): LiveEventFrame[] {
+  const frames = decodeAll(golden.event_stream.body).map((frame) => {
+    const parsed = parseLiveEventFrame(JSON.parse(frame.data), {
+      projectId: golden.project_id,
+      taskId: golden.task_id,
+    });
+    expect(parsed.ok, frame.data).toBe(true);
+    if (!parsed.ok) {
+      throw new Error(parsed.label);
+    }
+    return parsed.value;
+  });
+  return frames;
+}
+
+describe('live product API contract binding', () => {
+  it('matches the Rust product API constants and key sets', () => {
+    expect(rustNumberConst(productApiSource, 'PRODUCT_API_CONTRACT_VERSION')).toBe(
+      String(LIVE_PRODUCT_API_CONTRACT_VERSION),
+    );
+    expect(rustNumberConst(productApiSource, 'PRODUCT_TASK_LIST_LIMIT')).toBe(
+      String(LIVE_TASK_LIST_LIMIT),
+    );
+    expect(rustStringArray(productApiSource, 'PRODUCT_TASK_KEYS')).toEqual([...LIVE_TASK_KEYS]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_EVENT_KEYS')).toEqual([...LIVE_EVENT_KEYS]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_FRAME_KEYS')).toEqual([...LIVE_FRAME_KEYS]);
+    expect(LIVE_RESYNC_KEYS).toEqual(['contract_version', 'error', 'min_seq']);
+    expect(LIVE_ERROR_RESYNC_REQUIRED).toBe('resync_required');
+    expect(LIVE_PRODUCT_API_CONTRACT_VERSION).toBe(4);
+    for (const [name, label] of [
+      ['PRODUCT_ERROR_NOT_FOUND', 'not_found'],
+      ['PRODUCT_ERROR_INVALID_CURSOR', 'invalid_cursor'],
+      ['PRODUCT_ERROR_CURSOR_BINDING_MISMATCH', 'cursor_binding_mismatch'],
+      ['PRODUCT_ERROR_RESYNC_REQUIRED', 'resync_required'],
+      ['PRODUCT_ERROR_SOURCE_UNAVAILABLE', 'source_unavailable'],
+      ['PRODUCT_ERROR_INVALID_QUERY', 'invalid_query'],
+    ] as const) {
+      const match = new RegExp(`pub const ${name}: &str = "([a-z_]+)";`).exec(productApiSource);
+      expect(match?.[1], name).toBe(label);
+    }
+    expect(remoteSource).toContain(
+      'const RESYNC_KEYS: [&str; 3] = ["contract_version", "error", "min_seq"];',
+    );
+    for (const label of [
+      'authentication required',
+      'session expired or revoked',
+      'project not allowed',
+      'route_not_allowed',
+    ]) {
+      expect(remoteSource, label).toContain(label);
+    }
+  });
+
+  it('parses the Rust-generated task list, detail and event stream golden', () => {
+    const list = parseLiveTaskList(golden.task_list, golden.project_id);
+    expect(list.ok).toBe(true);
+    if (list.ok) {
+      expect(list.value.tasks.map((task) => task.task_id)).toEqual(['task-alpha', 'task-beta']);
+      expect(list.value.tasks[0]!.status).toBe('running');
+      expect(list.value.truncated).toBe(false);
+    }
+    const detail = parseLiveTaskDetail(golden.task_detail, {
+      projectId: golden.project_id,
+      taskId: golden.task_id,
+    });
+    expect(detail.ok).toBe(true);
+    if (detail.ok) {
+      expect(detail.value.version).toBe(2);
+      expect(detail.value.step).toBe(1);
+      expect(detail.value.attempt).toBe(1);
+      expect(detail.value.resume_policy).toBe('auto');
+      expect(detail.value.wait_reason).toBeNull();
+    }
+    const frames = goldenFrames();
+    expect(frames.map((frame) => frame.event.seq)).toEqual([1, 2]);
+    expect(frames.map((frame) => frame.event.type)).toEqual([
+      'task_created',
+      'task_status_changed',
+    ]);
+    expect(frames.every((frame) => frame.contract_version === 4)).toBe(true);
+    expect(frames.every((frame) => frame.cursor.startsWith('v1.'))).toBe(true);
+    let state = liveStreamOpen(liveStreamConnecting(initialLiveStreamState()));
+    for (const frame of frames) {
+      const applied = liveStreamFrame(state, frame);
+      expect(applied.ok).toBe(true);
+      if (applied.ok) {
+        state = applied.value;
+      }
+    }
+    expect(state.lastSeq).toBe(2);
+    expect(state.cursor).toBe(frames[1]!.cursor);
+    expect(state.phase).toBe('live');
+    const resyncFrames = decodeAll(golden.resync_stream_frame);
+    expect(resyncFrames).toHaveLength(1);
+    expect(resyncFrames[0]!.event).toBe('resync');
+    const resyncFrame = parseLiveResyncFrame(JSON.parse(resyncFrames[0]!.data));
+    expect(resyncFrame).toEqual({
+      ok: true,
+      value: { contract_version: 4, error: 'resync_required', min_seq: 4 },
+    });
+    if (resyncFrame.ok) {
+      const resynced = liveStreamResync(state, resyncFrame.value.min_seq);
+      expect(resynced.phase).toBe('resync');
+      expect(resynced.resyncMinSeq).toBe(4);
+      expect(resynced.events.map((frame) => frame.event.seq)).toEqual([1, 2]);
+    }
+    const groups = groupActivity(state.events.map((frame) => frame.event));
+    expect(groups).toHaveLength(1);
+    expect(groups[0]!.items.map((item) => item.label)).toEqual(['Task created', 'Status changed']);
+    expect(activityItem(frames[1]!.event).detail).toBe('Status: Running');
+    const canonicalWaiting = activityItem({
+      ...frames[1]!.event,
+      payload: { from: 'running', to: 'waiting', reason: 'quota' },
+    });
+    expect(canonicalWaiting.detail).toBe('Status: Waiting for quota');
+    const fixtureAlias = activityItem({
+      ...frames[1]!.event,
+      payload: { status: 'waiting_for_approval', wait_reason: 'approval' },
+    });
+    expect(fixtureAlias.detail).toBe('Status: Waiting for approval');
+  });
+
+  it('maps every Rust-generated error body and fails closed on unknown shapes', () => {
+    const unauthorized = parseLiveErrorResponse(
+      golden.errors.unauthorized!.status,
+      golden.errors.unauthorized!.body,
+    );
+    expect(unauthorized).toEqual({
+      ok: true,
+      value: { kind: 'auth', status: 401, error: 'authentication required' },
+    });
+    const denied = parseLiveErrorResponse(
+      golden.errors.project_not_allowed!.status,
+      golden.errors.project_not_allowed!.body,
+    );
+    expect(denied.ok && denied.value.kind).toBe('denied');
+    const missing = parseLiveErrorResponse(
+      golden.errors.not_found!.status,
+      golden.errors.not_found!.body,
+    );
+    expect(missing.ok && missing.value.kind).toBe('denied');
+    const invalidCursor = parseLiveErrorResponse(
+      golden.errors.invalid_cursor!.status,
+      golden.errors.invalid_cursor!.body,
+    );
+    expect(invalidCursor.ok && invalidCursor.value.kind).toBe('protocol');
+    const mismatch = parseLiveErrorResponse(
+      golden.errors.cursor_binding_mismatch!.status,
+      golden.errors.cursor_binding_mismatch!.body,
+    );
+    expect(mismatch.ok && mismatch.value.kind).toBe('protocol');
+    const resync = parseLiveErrorResponse(
+      golden.errors.resync_required!.status,
+      golden.errors.resync_required!.body,
+    );
+    expect(resync).toEqual({ ok: true, value: { kind: 'resync', status: 409, minSeq: 2 } });
+    const unavailable = parseLiveErrorResponse(
+      golden.errors.source_unavailable!.status,
+      golden.errors.source_unavailable!.body,
+    );
+    expect(unavailable.ok && unavailable.value.kind).toBe('unavailable');
+    expect(liveErrorLabel('authentication required')).toBe('Not signed in');
+    expect(liveErrorLabel('invented')).toBe('Unexpected response');
+
+    for (const [status, body] of [
+      [500, { error: 'not_found' }],
+      [404, { error: 'not_found', extra: true }],
+      [403, { message: 'project not allowed' }],
+      [409, { error: 'resync_required', min_seq: 0 }],
+      [409, { error: 'resync_required', min_seq: 2, extra: 1 }],
+    ] as const) {
+      expect(parseLiveErrorResponse(status, body), JSON.stringify(body)).toEqual({
+        ok: false,
+        label: LIVE_PAYLOAD_INVALID,
+      });
+    }
+  });
+});
+
+describe('live payload validation', () => {
+  const validTask = {
+    task_id: 'task-alpha',
+    status: 'running',
+    step: 1,
+    version: 2,
+    attempt: 1,
+    wait_reason: null,
+    resume_policy: 'auto',
+    next_eligible_at: null,
+    updated_at: 1767225600,
+  };
+
+  it('accepts the exact task summary shape and rejects malformed variants fail-closed', () => {
+    expect(parseLiveTaskSummary(validTask).ok).toBe(true);
+    expect(
+      parseLiveTaskSummary({ ...validTask, wait_reason: 'quota', next_eligible_at: 1767226000 }).ok,
+    ).toBe(true);
+    const bad: Array<Record<string, unknown>> = [
+      { ...validTask, extra: 1 },
+      { ...validTask, task_id: 'bad id' },
+      { ...validTask, task_id: 'x'.repeat(65) },
+      { ...validTask, status: 'invented_status' },
+      { ...validTask, step: -1 },
+      { ...validTask, step: 1.5 },
+      { ...validTask, version: 0 },
+      { ...validTask, version: 4_294_967_296 },
+      { ...validTask, attempt: -1 },
+      { ...validTask, wait_reason: 'invented_reason' },
+      { ...validTask, wait_reason: 3 },
+      { ...validTask, resume_policy: 'always' },
+      { ...validTask, next_eligible_at: 'soon' },
+      { ...validTask, updated_at: -1 },
+    ];
+    for (const value of bad) {
+      expect(parseLiveTaskSummary(value), JSON.stringify(value)).toEqual({
+        ok: false,
+        label: LIVE_PAYLOAD_INVALID,
+      });
+    }
+    const { updated_at: _omitted, ...missing } = validTask;
+    expect(parseLiveTaskSummary(missing)).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+  });
+
+  it('validates list and detail wrappers, contract version, order and truncation', () => {
+    const list = {
+      contract_version: 4,
+      project_id: 'project-a',
+      tasks: [validTask, { ...validTask, task_id: 'task-beta' }],
+      truncated: false,
+    };
+    expect(parseLiveTaskList(list, 'project-a').ok).toBe(true);
+    expect(parseLiveTaskList({ ...list, contract_version: 3 }, 'project-a')).toEqual({
+      ok: false,
+      label: LIVE_CONTRACT_VERSION,
+    });
+    expect(parseLiveTaskList(list, 'project-b')).toEqual({
+      ok: false,
+      label: LIVE_PAYLOAD_INVALID,
+    });
+    expect(
+      parseLiveTaskList(
+        { ...list, tasks: [{ ...validTask, task_id: 'task-beta' }, validTask] },
+        'project-a',
+      ),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(parseLiveTaskList({ ...list, tasks: [validTask, validTask] }, 'project-a')).toEqual({
+      ok: false,
+      label: LIVE_PAYLOAD_INVALID,
+    });
+    expect(parseLiveTaskList({ ...list, truncated: true }, 'project-a')).toEqual({
+      ok: false,
+      label: LIVE_PAYLOAD_INVALID,
+    });
+    expect(parseLiveTaskList({ ...list, extra: true }, 'project-a')).toEqual({
+      ok: false,
+      label: LIVE_PAYLOAD_INVALID,
+    });
+    const tasks = Array.from({ length: 256 }, (_, index) => ({
+      ...validTask,
+      task_id: `task-${String(index).padStart(3, '0')}`,
+    }));
+    expect(parseLiveTaskList({ ...list, tasks, truncated: true }, 'project-a').ok).toBe(true);
+    expect(
+      parseLiveTaskList(
+        { ...list, tasks: [...tasks, { ...validTask, task_id: 'task-999' }] },
+        'project-a',
+      ),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+
+    expect(
+      parseLiveTaskDetail(
+        { contract_version: 4, task: validTask },
+        { projectId: 'project-a', taskId: 'task-alpha' },
+      ).ok,
+    ).toBe(true);
+    expect(
+      parseLiveTaskDetail(
+        { contract_version: 4, task: { ...validTask, task_id: 'task-beta' } },
+        { projectId: 'project-a', taskId: 'task-alpha' },
+      ),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      parseLiveTaskDetail(
+        { contract_version: 4, task: validTask, extra: 1 },
+        { projectId: 'project-a', taskId: 'task-alpha' },
+      ),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+  });
+
+  it('validates event frames, sequence continuity and resync frames', () => {
+    const frames = goldenFrames();
+    const frame = frames[0]!;
+    const expected = { projectId: golden.project_id, taskId: golden.task_id };
+    const json = JSON.parse(JSON.stringify(frame)) as Record<string, unknown>;
+    expect(parseLiveEventFrame(json, expected).ok).toBe(true);
+    expect(parseLiveEventFrame({ ...json, contract_version: 3 }, expected)).toEqual({
+      ok: false,
+      label: LIVE_CONTRACT_VERSION,
+    });
+    for (const bad of [
+      { ...json, cursor: 'has space' },
+      { ...json, extra: true },
+      {
+        ...json,
+        event: { ...(json.event as Record<string, unknown>), reasoning: 'secret' },
+      },
+      {
+        ...json,
+        event: { ...(json.event as Record<string, unknown>), task_id: 'task-beta' },
+      },
+      {
+        ...json,
+        event: { ...(json.event as Record<string, unknown>), project_id: 'other' },
+      },
+      {
+        ...json,
+        event: { ...(json.event as Record<string, unknown>), schema_version: 2 },
+      },
+      {
+        ...json,
+        event: { ...(json.event as Record<string, unknown>), seq: 0 },
+      },
+    ]) {
+      expect(parseLiveEventFrame(bad, expected)).toEqual({
+        ok: false,
+        label: LIVE_PAYLOAD_INVALID,
+      });
+    }
+    expect(
+      parseLiveEventFrame(
+        {
+          ...json,
+          event: { ...(json.event as Record<string, unknown>), type: 'future_type' },
+        },
+        expected,
+      ),
+    ).toEqual({ ok: false, label: 'interface_unknown_event_type' });
+
+    expect(
+      parseLiveResyncFrame({ contract_version: 4, error: 'resync_required', min_seq: 5 }),
+    ).toEqual({
+      ok: true,
+      value: { contract_version: 4, error: 'resync_required', min_seq: 5 },
+    });
+    expect(
+      parseLiveResyncFrame({ contract_version: 4, error: 'resync_required', min_seq: 0 }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(parseLiveResyncFrame({ contract_version: 4, error: 'other', min_seq: 5 })).toEqual({
+      ok: false,
+      label: LIVE_PAYLOAD_INVALID,
+    });
+
+    let state = liveStreamOpen(liveStreamConnecting(initialLiveStreamState()));
+    expect(liveStreamFrame(initialLiveStreamState(), frame)).toEqual({
+      ok: false,
+      label: LIVE_STREAM_PROTOCOL,
+    });
+    // The stored event sequence is global, so a task stream may start above 1
+    // and skip sequences belonging to other tasks; strictly increasing is valid.
+    const sparseFirst = liveStreamFrame(state, {
+      ...frame,
+      event: { ...frame.event, seq: 5 },
+    });
+    expect(sparseFirst.ok).toBe(true);
+    const applied = liveStreamFrame(state, frame);
+    expect(applied.ok).toBe(true);
+    if (applied.ok) {
+      state = applied.value;
+    }
+    expect(liveStreamFrame(state, frame)).toEqual({ ok: false, label: LIVE_STREAM_PROTOCOL });
+    const gap = { ...frame, event: { ...frame.event, seq: 3 } };
+    const afterGap = liveStreamFrame(state, gap);
+    expect(afterGap.ok).toBe(true);
+    const outOfOrder = { ...frame, event: { ...frame.event, seq: 2 } };
+    const stateAfterGap = afterGap.ok ? afterGap.value : state;
+    expect(liveStreamFrame(stateAfterGap, outOfOrder)).toEqual({
+      ok: false,
+      label: LIVE_STREAM_PROTOCOL,
+    });
+    expect(liveStreamFrame(stateAfterGap, frame)).toEqual({
+      ok: false,
+      label: LIVE_STREAM_PROTOCOL,
+    });
+    const fullState = {
+      ...stateAfterGap,
+      lastSeq: 10_000,
+      events: Array.from({ length: 10_000 }, () => frame) as LiveEventFrame[],
+    };
+    expect(
+      liveStreamFrame(fullState, { ...frame, event: { ...frame.event, seq: 10_001 } }),
+    ).toEqual({ ok: false, label: LIVE_STREAM_EVENT_LIMIT });
+    const reconnecting = liveStreamClosed(state);
+    expect(reconnecting.phase).toBe('reconnecting');
+    expect(reconnecting.attempt).toBe(1);
+    const reopened = liveStreamOpen(liveStreamConnecting(reconnecting));
+    expect(reopened.attempt).toBe(1);
+    const reopenedFrame = liveStreamFrame(reopened, {
+      ...frame,
+      event: { ...frame.event, seq: 3 },
+    });
+    expect(reopenedFrame.ok && reopenedFrame.value.attempt).toBe(0);
+    expect(liveStreamFrame(reconnecting, { ...frame, event: { ...frame.event, seq: 2 } })).toEqual({
+      ok: false,
+      label: LIVE_STREAM_PROTOCOL,
+    });
+    const resync = liveStreamResync(state, 4);
+    expect(resync.phase).toBe('resync');
+    expect(resync.resyncMinSeq).toBe(4);
+    expect(liveStreamFailed(state, 'source_unavailable').failure).toBe('source_unavailable');
+    expect(liveStreamRetryDelayMs(1)).toBe(250);
+    expect(liveStreamRetryDelayMs(4)).toBe(2000);
+    expect(liveStreamRetryDelayMs(0)).toBe(250);
+  });
+});
+
+describe('SSE decoder', () => {
+  it('decodes chunk-split task_event and resync frames and fails closed on protocol drift', () => {
+    const frames = decodeAll(golden.event_stream.body);
+    expect(frames.map((frame) => frame.event)).toEqual(['task_event', 'task_event']);
+    expect(frames[0]!.id).toBe('1');
+    expect(JSON.parse(frames[0]!.data).contract_version).toBe(4);
+
+    const resyncFrames = decodeAll(
+      'event: resync\ndata: {"contract_version":4,"error":"resync_required","min_seq":3}\n\n',
+    );
+    expect(resyncFrames).toHaveLength(1);
+    expect(resyncFrames[0]!.event).toBe('resync');
+    expect(resyncFrames[0]!.id).toBeNull();
+
+    const crlf = decodeAll('id: 1\r\nevent: task_event\r\ndata: {"contract_version":4}\r\n\r\n');
+    expect(crlf[0]!.id).toBe('1');
+
+    const decoder = createSseDecoder();
+    const partial = decoder.push('id: 1\nevent: task_event\ndata: {"a":1}\n');
+    expect(partial).toEqual({ ok: true, value: [] });
+    expect(decoder.finish()).toEqual({ ok: false, label: LIVE_STREAM_PROTOCOL });
+
+    const oversized = createSseDecoder();
+    expect(oversized.push('x'.repeat(LIVE_SSE_BUFFER_MAX_CHARS + 1))).toEqual({
+      ok: false,
+      label: LIVE_STREAM_EVENT_LIMIT,
+    });
+
+    for (const bad of [
+      ': comment\n\n',
+      'event: task_event\ndata: {}\n\n',
+      'id: 1\ndata: {}\n\n',
+      'id: 1\nevent: resync\ndata: {}\n\n',
+      'event: resync\ndata: {}\n\n'.replace('resync', 'unknown'),
+      'id: 0\nevent: task_event\ndata: {}\n\n',
+      'id: 1\nevent: task_event\ndata: {}\ndata: {}\n\n',
+      'id: 1\nevent: task_event\ndata: {}\nretry: 5\n\n',
+      'id: 1\nevent: task_event\ndata: {}\n\ngarbage',
+    ]) {
+      const decoder2 = createSseDecoder();
+      const result = decoder2.push(bad);
+      const tail = result.ok ? decoder2.finish() : result;
+      expect(tail.ok, bad).toBe(false);
+    }
+  });
+});
+
+describe('live API base, enrollment, task list and stream transport', () => {
+  it('accepts only same-origin bases', () => {
+    expect(validateLiveApiBase('')).toEqual({ ok: true, value: '' });
+    expect(validateLiveApiBase('/api')).toEqual({ ok: true, value: '/api' });
+    expect(validateLiveApiBase('/api/')).toEqual({ ok: true, value: '/api' });
+    for (const bad of [
+      'http://127.0.0.1:8080',
+      '//evil.example',
+      '/api?x=1',
+      '/api#frag',
+      '/api path',
+      '/api\\path',
+      'api',
+      '/api@host',
+      '/../api',
+      '/api/./v1',
+      '/api//v1',
+      `/${'a'.repeat(70)}`,
+    ]) {
+      expect(validateLiveApiBase(bad), bad).toEqual({ ok: false, label: LIVE_API_BASE_INVALID });
+    }
+  });
+
+  it('enrolls with the one-time token in the header only and keeps no token in URLs', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return fakeJsonResponse(200, {
+        session_id: 'session-2',
+        cookie_value: 'tok-2',
+        csrf_token: 'csrf-2-abcdef0123456789',
+      });
+    }) as unknown as typeof fetch;
+    const result = await enrollLiveDevice({
+      apiBase: '/api',
+      enrollmentToken: 'enrollment-token-0123456789',
+      deviceName: 'laptop',
+      fetchImpl,
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value).toEqual({
+        session_id: 'session-2',
+        csrf_token: 'csrf-2-abcdef0123456789',
+      });
+    }
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe('/api/api/v1/auth/enroll');
+    expect(calls[0]!.init.method).toBe('POST');
+    expect(calls[0]!.init.credentials).toBe('same-origin');
+    const headers = calls[0]!.init.headers as Record<string, string>;
+    expect(headers['X-Enrollment-Token']).toBe('enrollment-token-0123456789');
+    expect(headers['X-Device-Name']).toBe('laptop');
+    expect(calls[0]!.url).not.toContain('enrollment-token');
+    const serialized = JSON.stringify(result);
+    expect(serialized).not.toContain('tok-2');
+    expect(serialized).not.toContain('cookie_value');
+    const controlToken = await enrollLiveDevice({
+      apiBase: '',
+      enrollmentToken: 'enrollment-token-0123456789\u0007',
+      fetchImpl: (async () => {
+        throw new Error('must not be called');
+      }) as unknown as typeof fetch,
+    });
+    expect(controlToken).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+
+    expect(parseLiveEnrollment({ session_id: 's', cookie_value: 'c' })).toEqual({
+      ok: false,
+      label: LIVE_PAYLOAD_INVALID,
+    });
+    const failed = await enrollLiveDevice({
+      apiBase: '',
+      enrollmentToken: 'enrollment-token-0123456789',
+      fetchImpl: (async () =>
+        fakeJsonResponse(401, {
+          error: 'invalid or already used enrollment token',
+        })) as unknown as typeof fetch,
+    });
+    expect(failed).toEqual({ ok: false, label: 'invalid or already used enrollment token' });
+    const network = await enrollLiveDevice({
+      apiBase: '',
+      enrollmentToken: 'enrollment-token-0123456789',
+      fetchImpl: (async () => {
+        throw new Error('offline');
+      }) as unknown as typeof fetch,
+    });
+    expect(network).toEqual({ ok: false, label: 'network_error' });
+  });
+
+  it('fetches and parses the task list with same-origin credentials', async () => {
+    const calls: string[] = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls.push(url);
+      expect(init.credentials).toBe('same-origin');
+      return fakeJsonResponse(200, golden.task_list);
+    }) as unknown as typeof fetch;
+    const result = await fetchLiveTaskList({
+      apiBase: '',
+      projectId: golden.project_id,
+      fetchImpl,
+    });
+    expect(result.ok).toBe(true);
+    expect(calls).toEqual([`/api/v1/projects/${golden.project_id}/tasks`]);
+    const denied = await fetchLiveTaskList({
+      apiBase: '',
+      projectId: golden.project_id,
+      fetchImpl: (async () =>
+        fakeJsonResponse(403, { error: 'project not allowed' })) as unknown as typeof fetch,
+    });
+    expect(denied).toEqual({ ok: false, label: 'project not allowed' });
+  });
+
+  it('reconnects with the last cursor, replays without duplicates and stops on resync or refusal', async () => {
+    const frames = goldenFrames();
+    const requestUrls: string[] = [];
+    const headersSeen: Array<Record<string, string>> = [];
+    // First response delivers frame 1 and closes; the reconnect must carry the
+    // frame-1 cursor and deliver frame 2 without duplicating frame 1.
+    const frame1Text = golden.event_stream.body.slice(
+      0,
+      golden.event_stream.body.indexOf('\n\n') + 2,
+    );
+    const frame2Text = golden.event_stream.body.slice(frame1Text.length);
+    let calls = 0;
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls += 1;
+      requestUrls.push(url);
+      headersSeen.push(init.headers as Record<string, string>);
+      if (calls === 1) {
+        return fakeStreamResponse([frame1Text]);
+      }
+      if (calls === 2) {
+        return fakeStreamResponse([frame2Text.slice(0, 20), frame2Text.slice(20)]);
+      }
+      return fakeJsonResponse(409, { error: 'resync_required', min_seq: 5 });
+    }) as unknown as typeof fetch;
+    const states: LiveStreamSnapshot[] = [];
+    const controller = new AbortController();
+    await runLiveTaskStream({
+      apiBase: '',
+      projectId: golden.project_id,
+      taskId: golden.task_id,
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl,
+      sleepImpl: async () => {},
+      signal: controller.signal,
+      onState: (state) => {
+        states.push(state);
+        if (state.phase === 'resync') {
+          controller.abort();
+        }
+      },
+    });
+    expect(calls).toBe(3);
+    expect(requestUrls[0]).toBe(
+      `/api/v1/projects/${golden.project_id}/tasks/${golden.task_id}/events`,
+    );
+    expect(requestUrls[1]).toContain(`?cursor=${encodeURIComponent(frames[0]!.cursor)}`);
+    expect(requestUrls[2]).toContain(`?cursor=${encodeURIComponent(frames[1]!.cursor)}`);
+    expect(
+      headersSeen.every((headers) => headers['X-CSRF-Token'] === 'csrf-token-0123456789'),
+    ).toBe(true);
+    const last = states[states.length - 1]!;
+    expect(last.phase).toBe('resync');
+    expect(last.resyncMinSeq).toBe(5);
+    expect(last.events.map((frame) => frame.event.seq)).toEqual([1, 2]);
+    expect(
+      states.some((state) => state.phase === 'reconnecting' && state.cursor === frames[0]!.cursor),
+    ).toBe(true);
+
+    // A duplicate sequence fails closed: no skip, no retry.
+    let gapCalls = 0;
+    const gapFetch = (async () => {
+      gapCalls += 1;
+      return fakeStreamResponse([
+        `id: 1\nevent: task_event\ndata: ${JSON.stringify({
+          contract_version: 4,
+          cursor: frames[0]!.cursor,
+          event: frames[0]!.event,
+        })}\n\nid: 1\nevent: task_event\ndata: ${JSON.stringify({
+          contract_version: 4,
+          cursor: frames[0]!.cursor,
+          event: frames[0]!.event,
+        })}\n\n`,
+      ]);
+    }) as unknown as typeof fetch;
+    const gapStates: LiveStreamSnapshot[] = [];
+    await runLiveTaskStream({
+      apiBase: '',
+      projectId: golden.project_id,
+      taskId: golden.task_id,
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl: gapFetch,
+      sleepImpl: async () => {},
+      signal: new AbortController().signal,
+      onState: (state) => gapStates.push(state),
+    });
+    expect(gapCalls).toBe(1);
+    const gapLast = gapStates[gapStates.length - 1]!;
+    expect(gapLast.phase).toBe('failed');
+    expect(gapLast.failure).toBe(LIVE_STREAM_PROTOCOL);
+    expect(gapLast.events.map((frame) => frame.event.seq)).toEqual([1]);
+
+    // A sparse task stream starting above sequence 1 is accepted.
+    const sparseStates: LiveStreamSnapshot[] = [];
+    await runLiveTaskStream({
+      apiBase: '',
+      projectId: golden.project_id,
+      taskId: golden.task_id,
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl: (async () =>
+        fakeStreamResponse(
+          [
+            `id: 7\nevent: task_event\ndata: ${JSON.stringify({
+              contract_version: 4,
+              cursor: 'v1.sparse-cursor',
+              event: { ...frames[0]!.event, seq: 7 },
+            })}\n\n`,
+          ],
+          'text/event-stream',
+        )) as unknown as typeof fetch,
+      sleepImpl: async () => {},
+      signal: new AbortController().signal,
+      onState: (state) => sparseStates.push(state),
+    });
+    expect(sparseStates.some((state) => state.events[0]?.event.seq === 7)).toBe(true);
+
+    // A non-SSE 200 response fails closed without reading.
+    const wrongTypeStates: LiveStreamSnapshot[] = [];
+    const wrongTypeFetch = (async () =>
+      fakeStreamResponse(
+        ['id: 1\nevent: task_event\ndata: {}\n\n'],
+        'text/html',
+      )) as unknown as typeof fetch;
+    await runLiveTaskStream({
+      apiBase: '',
+      projectId: golden.project_id,
+      taskId: golden.task_id,
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl: wrongTypeFetch,
+      sleepImpl: async () => {},
+      signal: new AbortController().signal,
+      onState: (state) => wrongTypeStates.push(state),
+    });
+    expect(wrongTypeStates[wrongTypeStates.length - 1]!.failure).toBe(LIVE_STREAM_PROTOCOL);
+
+    // Three consecutive empty streams fail closed instead of reconnecting forever.
+    let emptyCalls = 0;
+    const emptyStates: LiveStreamSnapshot[] = [];
+    await runLiveTaskStream({
+      apiBase: '',
+      projectId: golden.project_id,
+      taskId: golden.task_id,
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl: (async () => {
+        emptyCalls += 1;
+        return fakeStreamResponse([]);
+      }) as unknown as typeof fetch,
+      sleepImpl: async () => {},
+      signal: new AbortController().signal,
+      onState: (state) => emptyStates.push(state),
+    });
+    expect(emptyCalls).toBe(3);
+    expect(emptyStates[emptyStates.length - 1]!.phase).toBe('failed');
+    expect(emptyStates[emptyStates.length - 1]!.failure).toBe(LIVE_STREAM_PROTOCOL);
+
+    // After a stream that delivered a frame, three consecutive empty streams
+    // are still required to fail closed (separate streak, not the reconnect attempt).
+    let streakCalls = 0;
+    const streakStates: LiveStreamSnapshot[] = [];
+    await runLiveTaskStream({
+      apiBase: '',
+      projectId: golden.project_id,
+      taskId: golden.task_id,
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl: (async () => {
+        streakCalls += 1;
+        return streakCalls === 1 ? fakeStreamResponse([frame1Text]) : fakeStreamResponse([]);
+      }) as unknown as typeof fetch,
+      sleepImpl: async () => {},
+      signal: new AbortController().signal,
+      onState: (state) => streakStates.push(state),
+    });
+    expect(streakCalls).toBe(4);
+    expect(streakStates[streakStates.length - 1]!.phase).toBe('failed');
+    expect(streakStates[streakStates.length - 1]!.failure).toBe(LIVE_STREAM_PROTOCOL);
+
+    // Non-retryable refusal stops immediately with the wire error label.
+    const refusedStates: LiveStreamSnapshot[] = [];
+    await runLiveTaskStream({
+      apiBase: '',
+      projectId: golden.project_id,
+      taskId: golden.task_id,
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl: (async () =>
+        fakeJsonResponse(403, { error: 'project not allowed' })) as unknown as typeof fetch,
+      sleepImpl: async () => {},
+      signal: new AbortController().signal,
+      onState: (state) => refusedStates.push(state),
+    });
+    const refusedLast = refusedStates[refusedStates.length - 1]!;
+    expect(refusedLast.phase).toBe('failed');
+    expect(refusedLast.failure).toBe('project not allowed');
+
+    // Decoder-level protocol failure fails closed and stops reading.
+    let malformedCalls = 0;
+    const malformedFetch = (async () => {
+      malformedCalls += 1;
+      return fakeStreamResponse([': comment\n\n']);
+    }) as unknown as typeof fetch;
+    const malformedStates: LiveStreamSnapshot[] = [];
+    await runLiveTaskStream({
+      apiBase: '',
+      projectId: golden.project_id,
+      taskId: golden.task_id,
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl: malformedFetch,
+      sleepImpl: async () => {},
+      signal: new AbortController().signal,
+      onState: (state) => malformedStates.push(state),
+    });
+    expect(malformedCalls).toBe(1);
+    const malformedLast = malformedStates[malformedStates.length - 1]!;
+    expect(malformedLast.phase).toBe('failed');
+    expect(malformedLast.failure).toBe(LIVE_STREAM_PROTOCOL);
+
+    // Aborting a hanging stream ends the loop without a failure state.
+    const abortController = new AbortController();
+    const abortStates: LiveStreamSnapshot[] = [];
+    const hangingFetch = (async (_url: string, init: RequestInit) => ({
+      ok: true,
+      status: 200,
+      headers: {
+        get: (name: string) => (name.toLowerCase() === 'content-type' ? 'text/event-stream' : null),
+      },
+      text: async () => '',
+      body: {
+        getReader() {
+          return {
+            read() {
+              return new Promise((_, reject) => {
+                const signal = init.signal;
+                if (signal?.aborted) {
+                  reject(new Error('aborted'));
+                  return;
+                }
+                signal?.addEventListener('abort', () => reject(new Error('aborted')), {
+                  once: true,
+                });
+              });
+            },
+          };
+        },
+      },
+    })) as unknown as typeof fetch;
+    const running = runLiveTaskStream({
+      apiBase: '',
+      projectId: golden.project_id,
+      taskId: golden.task_id,
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl: hangingFetch,
+      sleepImpl: async () => {},
+      signal: abortController.signal,
+      onState: (state) => abortStates.push(state),
+    });
+    await Promise.resolve();
+    abortController.abort();
+    await running;
+    expect(abortStates[abortStates.length - 1]!.phase).toBe('live');
+    expect(abortStates.every((state) => state.phase !== 'failed')).toBe(true);
+  });
+});
+
+describe('live draft retention and formatting', () => {
+  function memoryStorage(): LiveDraftStorage & { map: Map<string, string> } {
+    const map = new Map<string, string>();
+    return {
+      map,
+      getItem: (key) => map.get(key) ?? null,
+      setItem: (key, value) => {
+        map.set(key, value);
+      },
+    };
+  }
+
+  it('keeps drafts per project and task, fails closed on malformed storage', () => {
+    const storage = memoryStorage();
+    const key = liveDraftKey('project-a', 'task-1');
+    expect(key).toEqual({ ok: true, value: 'synapbench.live.draft.v1.project-a.task-1' });
+    expect(liveDraftKey('bad id', 'task-1')).toEqual({ ok: false, label: LIVE_DRAFT_INVALID });
+    expect(readLiveDraft(storage, 'project-a', 'task-1')).toEqual({ ok: true, value: '' });
+    expect(writeLiveDraft(storage, 'project-a', 'task-1', 'investigate failing test').ok).toBe(
+      true,
+    );
+    expect(readLiveDraft(storage, 'project-a', 'task-1')).toEqual({
+      ok: true,
+      value: 'investigate failing test',
+    });
+    expect(readLiveDraft(storage, 'project-a', 'task-2')).toEqual({ ok: true, value: '' });
+    expect(writeLiveDraft(null, 'project-a', 'task-1', 'x')).toEqual({
+      ok: false,
+      label: LIVE_DRAFT_INVALID,
+    });
+    expect(writeLiveDraft(storage, 'project-a', 'task-1', 'x'.repeat(4001))).toEqual({
+      ok: false,
+      label: LIVE_DRAFT_INVALID,
+    });
+    expect(writeLiveDraft(storage, 'project-a', 'task-1', 'bad\u0007text')).toEqual({
+      ok: false,
+      label: LIVE_DRAFT_INVALID,
+    });
+    storage.setItem('synapbench.live.draft.v1.project-a.task-3', '{not json');
+    expect(readLiveDraft(storage, 'project-a', 'task-3')).toEqual({
+      ok: false,
+      label: LIVE_DRAFT_INVALID,
+    });
+    storage.setItem('synapbench.live.draft.v1.project-a.task-4', '{"version":2,"text":"x"}');
+    expect(readLiveDraft(storage, 'project-a', 'task-4')).toEqual({
+      ok: false,
+      label: LIVE_DRAFT_INVALID,
+    });
+  });
+
+  it('formats recorded unix seconds in UTC and rejects out-of-range values', () => {
+    expect(formatLiveTimestamp(1767225600)).toBe('2026-01-01 00:00 UTC');
+    expect(formatLiveTimestamp(-1)).toBe('Unknown time');
+    expect(formatLiveTimestamp(253402300800)).toBe('Unknown time');
+    expect(formatLiveTimestamp(1.5)).toBe('Unknown time');
+  });
+});

@@ -1,0 +1,1164 @@
+/**
+ * WP12 live product API connection: fail-closed parsers, an incremental SSE
+ * decoder, a read-only stream state machine and same-origin fetch helpers for
+ * the accepted WP13 product API contract version 4.
+ *
+ * The client never writes task state, approvals or configuration, never puts
+ * a credential in a URL or storage, and never renders payload free text:
+ * activity labels come from the shared whitelist in `activity.ts`.
+ */
+
+import {
+  EVENT_SCHEMA_VERSION,
+  TASK_STATUSES,
+  WAIT_REASONS,
+  parseEventEnvelope,
+  type EventEnvelope,
+  type ParseResult,
+} from './events';
+
+export const LIVE_PRODUCT_API_CONTRACT_VERSION = 4;
+export const LIVE_TASK_LIST_LIMIT = 256;
+export const LIVE_TASK_KEYS = [
+  'task_id',
+  'status',
+  'step',
+  'version',
+  'attempt',
+  'wait_reason',
+  'resume_policy',
+  'next_eligible_at',
+  'updated_at',
+] as const;
+export const LIVE_EVENT_KEYS = [
+  'seq',
+  'project_id',
+  'task_id',
+  'type',
+  'payload',
+  'state_version',
+  'created_at',
+  'schema_version',
+] as const;
+export const LIVE_FRAME_KEYS = ['contract_version', 'cursor', 'event'] as const;
+export const LIVE_RESYNC_KEYS = ['contract_version', 'error', 'min_seq'] as const;
+export const LIVE_RESUME_POLICIES = ['auto', 'manual'] as const;
+export type LiveResumePolicy = (typeof LIVE_RESUME_POLICIES)[number];
+
+export const LIVE_SOURCE_LABEL = 'Live product API';
+export const LIVE_ERROR_RESYNC_REQUIRED = 'resync_required';
+export const LIVE_PAYLOAD_INVALID = 'interface_live_payload';
+export const LIVE_CONTRACT_VERSION = 'interface_live_contract_version';
+export const LIVE_STREAM_PROTOCOL = 'interface_live_stream_protocol';
+export const LIVE_STREAM_EVENT_LIMIT = 'interface_live_stream_limit';
+export const LIVE_DRAFT_INVALID = 'interface_live_draft';
+export const LIVE_API_BASE_INVALID = 'interface_live_api_base';
+
+export const LIVE_SSE_BUFFER_MAX_CHARS = 262_144;
+export const LIVE_STREAM_MAX_EVENTS = 10_000;
+export const LIVE_DRAFT_KEY_PREFIX = 'synapbench.live.draft.v1';
+export const LIVE_DRAFT_MAX_CHARS = 4000;
+export const LIVE_DEFAULT_RETRY_BASE_MS = 250;
+export const LIVE_DEFAULT_RETRY_MAX_MS = 2000;
+
+const TASK_ID_TOKEN = /^[A-Za-z0-9_-]{1,64}$/;
+const PROJECT_ID_TOKEN = /^[A-Za-z0-9_-]{1,64}$/;
+const CURSOR_TOKEN = /^[A-Za-z0-9._-]{1,512}$/;
+const ERROR_LABELS: Record<string, { status: number; kind: LiveErrorKind }> = {
+  'authentication required': { status: 401, kind: 'auth' },
+  'session expired or revoked': { status: 401, kind: 'auth' },
+  'invalid or already used enrollment token': { status: 401, kind: 'auth' },
+  'too many authentication failures': { status: 429, kind: 'auth' },
+  'project not allowed': { status: 403, kind: 'denied' },
+  route_not_allowed: { status: 403, kind: 'denied' },
+  cursor_binding_mismatch: { status: 403, kind: 'protocol' },
+  not_found: { status: 404, kind: 'denied' },
+  invalid_cursor: { status: 400, kind: 'protocol' },
+  invalid_query: { status: 400, kind: 'protocol' },
+  source_unavailable: { status: 503, kind: 'unavailable' },
+};
+
+export type LiveErrorKind = 'auth' | 'denied' | 'protocol' | 'unavailable';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function ownKeys(value: Record<string, unknown>): string[] {
+  return Object.keys(value).sort();
+}
+
+function hasExactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
+  const keys = ownKeys(value);
+  if (keys.length !== expected.length) {
+    return false;
+  }
+  const sorted = [...expected].sort();
+  return keys.every((key, index) => key === sorted[index]);
+}
+
+function isSafeNonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function isLiveProjectToken(value: unknown): value is string {
+  return typeof value === 'string' && PROJECT_ID_TOKEN.test(value);
+}
+
+export function isLiveTaskToken(value: unknown): value is string {
+  return typeof value === 'string' && TASK_ID_TOKEN.test(value);
+}
+
+function isCursorToken(value: unknown): value is string {
+  return typeof value === 'string' && CURSOR_TOKEN.test(value);
+}
+
+export interface LiveTaskSummary {
+  task_id: string;
+  status: string;
+  step: number;
+  version: number;
+  attempt: number;
+  wait_reason: string | null;
+  resume_policy: LiveResumePolicy;
+  next_eligible_at: number | null;
+  updated_at: number;
+}
+
+export interface LiveTaskList {
+  project_id: string;
+  tasks: LiveTaskSummary[];
+  truncated: boolean;
+}
+
+export function parseLiveTaskSummary(input: unknown): ParseResult<LiveTaskSummary> {
+  if (!isRecord(input) || !hasExactKeys(input, LIVE_TASK_KEYS)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (!isLiveTaskToken(input.task_id)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (
+    typeof input.status !== 'string' ||
+    !(TASK_STATUSES as readonly string[]).includes(input.status)
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (!isSafeNonNegativeInteger(input.step) || input.step > 1_000_000) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (
+    !isSafeNonNegativeInteger(input.version) ||
+    input.version < 1 ||
+    input.version > 4_294_967_295
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (!isSafeNonNegativeInteger(input.attempt) || input.attempt > 4_294_967_295) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const waitReason = input.wait_reason;
+  if (
+    waitReason !== null &&
+    (typeof waitReason !== 'string' || !(WAIT_REASONS as readonly string[]).includes(waitReason))
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (
+    typeof input.resume_policy !== 'string' ||
+    !(LIVE_RESUME_POLICIES as readonly string[]).includes(input.resume_policy)
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const nextEligible = input.next_eligible_at;
+  if (nextEligible !== null && !isSafeNonNegativeInteger(nextEligible)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (!isSafeNonNegativeInteger(input.updated_at)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return {
+    ok: true,
+    value: {
+      task_id: input.task_id,
+      status: input.status,
+      step: input.step,
+      version: input.version,
+      attempt: input.attempt,
+      wait_reason: waitReason,
+      resume_policy: input.resume_policy as LiveResumePolicy,
+      next_eligible_at: nextEligible,
+      updated_at: input.updated_at,
+    },
+  };
+}
+
+export function parseLiveTaskList(
+  input: unknown,
+  expectedProjectId: string,
+): ParseResult<LiveTaskList> {
+  if (
+    !isRecord(input) ||
+    !hasExactKeys(input, ['contract_version', 'project_id', 'tasks', 'truncated'])
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.contract_version !== LIVE_PRODUCT_API_CONTRACT_VERSION) {
+    return { ok: false, label: LIVE_CONTRACT_VERSION };
+  }
+  if (input.project_id !== expectedProjectId || !isLiveProjectToken(input.project_id)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (typeof input.truncated !== 'boolean' || !Array.isArray(input.tasks)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.tasks.length > LIVE_TASK_LIST_LIMIT) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.truncated && input.tasks.length !== LIVE_TASK_LIST_LIMIT) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const tasks: LiveTaskSummary[] = [];
+  let previous = '';
+  for (const raw of input.tasks) {
+    const parsed = parseLiveTaskSummary(raw);
+    if (!parsed.ok) {
+      return parsed;
+    }
+    if (tasks.length > 0 && parsed.value.task_id <= previous) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    previous = parsed.value.task_id;
+    tasks.push(parsed.value);
+  }
+  return {
+    ok: true,
+    value: { project_id: input.project_id, tasks, truncated: input.truncated },
+  };
+}
+
+export function parseLiveTaskDetail(
+  input: unknown,
+  expected: { projectId: string; taskId: string },
+): ParseResult<LiveTaskSummary> {
+  if (!isRecord(input) || !hasExactKeys(input, ['contract_version', 'task'])) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.contract_version !== LIVE_PRODUCT_API_CONTRACT_VERSION) {
+    return { ok: false, label: LIVE_CONTRACT_VERSION };
+  }
+  const task = parseLiveTaskSummary(input.task);
+  if (!task.ok) {
+    return task;
+  }
+  if (task.value.task_id !== expected.taskId || !isLiveProjectToken(expected.projectId)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return task;
+}
+
+export interface LiveEventFrame {
+  contract_version: number;
+  cursor: string;
+  event: EventEnvelope;
+}
+
+export function parseLiveEventFrame(
+  input: unknown,
+  expected: { projectId: string; taskId: string },
+): ParseResult<LiveEventFrame> {
+  if (!isRecord(input) || !hasExactKeys(input, LIVE_FRAME_KEYS)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.contract_version !== LIVE_PRODUCT_API_CONTRACT_VERSION) {
+    return { ok: false, label: LIVE_CONTRACT_VERSION };
+  }
+  if (!isCursorToken(input.cursor)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (!isRecord(input.event) || !hasExactKeys(input.event, LIVE_EVENT_KEYS)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.event.schema_version !== EVENT_SCHEMA_VERSION) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const event = parseEventEnvelope(input.event);
+  if (!event.ok) {
+    return event;
+  }
+  if (
+    event.value.project_id !== expected.projectId ||
+    event.value.task_id !== expected.taskId ||
+    event.value.seq < 1
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return {
+    ok: true,
+    value: {
+      contract_version: LIVE_PRODUCT_API_CONTRACT_VERSION,
+      cursor: input.cursor,
+      event: event.value,
+    },
+  };
+}
+
+export interface LiveResyncFrame {
+  contract_version: number;
+  error: typeof LIVE_ERROR_RESYNC_REQUIRED;
+  min_seq: number;
+}
+
+export function parseLiveResyncFrame(input: unknown): ParseResult<LiveResyncFrame> {
+  if (!isRecord(input) || !hasExactKeys(input, LIVE_RESYNC_KEYS)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.contract_version !== LIVE_PRODUCT_API_CONTRACT_VERSION) {
+    return { ok: false, label: LIVE_CONTRACT_VERSION };
+  }
+  if (
+    input.error !== LIVE_ERROR_RESYNC_REQUIRED ||
+    !isSafeNonNegativeInteger(input.min_seq) ||
+    input.min_seq < 1
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return {
+    ok: true,
+    value: {
+      contract_version: LIVE_PRODUCT_API_CONTRACT_VERSION,
+      error: LIVE_ERROR_RESYNC_REQUIRED,
+      min_seq: input.min_seq,
+    },
+  };
+}
+
+export type LiveErrorResponse =
+  | { kind: 'resync'; status: 409; minSeq: number }
+  | { kind: LiveErrorKind; status: number; error: string };
+
+/**
+ * Maps a non-2xx product API response to a fixed client outcome. The body is
+ * validated against the documented error labels and exact key sets; anything
+ * else fails closed with `interface_live_payload`.
+ */
+export function parseLiveErrorResponse(
+  status: number,
+  body: unknown,
+): ParseResult<LiveErrorResponse> {
+  if (status === 409) {
+    // The HTTP 409 error body carries only `error` and `min_seq`; the
+    // `contract_version` key belongs to the SSE resync frame.
+    if (
+      !isRecord(body) ||
+      !hasExactKeys(body, ['error', 'min_seq']) ||
+      body.error !== LIVE_ERROR_RESYNC_REQUIRED ||
+      !isSafeNonNegativeInteger(body.min_seq) ||
+      body.min_seq < 1
+    ) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    return { ok: true, value: { kind: 'resync', status: 409, minSeq: body.min_seq } };
+  }
+  if (!isRecord(body) || !hasExactKeys(body, ['error']) || typeof body.error !== 'string') {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const entry = ERROR_LABELS[body.error];
+  if (!entry || entry.status !== status) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return { ok: true, value: { kind: entry.kind, status, error: body.error } };
+}
+
+export function liveErrorLabel(error: string): string {
+  const entry = ERROR_LABELS[error];
+  if (!entry) {
+    return 'Unexpected response';
+  }
+  switch (error) {
+    case 'authentication required':
+      return 'Not signed in';
+    case 'session expired or revoked':
+      return 'Session expired or revoked';
+    case 'invalid or already used enrollment token':
+      return 'Enrollment token invalid or already used';
+    case 'too many authentication failures':
+      return 'Too many authentication attempts';
+    case 'project not allowed':
+      return 'Project not allowed';
+    case 'route_not_allowed':
+      return 'Route not allowed';
+    case 'not_found':
+      return 'Not found';
+    case 'source_unavailable':
+      return 'Product API source unavailable';
+    default:
+      return 'Product API refused the request';
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Server-Sent Events decoding                                         */
+/* ------------------------------------------------------------------ */
+
+export interface LiveSseFrame {
+  id: string | null;
+  event: 'task_event' | 'resync';
+  data: string;
+}
+
+export interface LiveSseDecoder {
+  push(chunk: string): ParseResult<LiveSseFrame[]>;
+  finish(): ParseResult<LiveSseFrame[]>;
+}
+
+const SSE_FIELD = /^(id|event|data): ?(.*)$/;
+
+function parseSseBlock(block: string): ParseResult<LiveSseFrame> {
+  const lines = block.split('\n');
+  let id: string | null = null;
+  let event: string | null = null;
+  let data: string | null = null;
+  for (const line of lines) {
+    if (line.length === 0) {
+      return { ok: false, label: LIVE_STREAM_PROTOCOL };
+    }
+    const match = SSE_FIELD.exec(line);
+    if (!match) {
+      return { ok: false, label: LIVE_STREAM_PROTOCOL };
+    }
+    const [, field, value] = match as unknown as [string, string, string];
+    if (field === 'id') {
+      if (id !== null || !/^[1-9][0-9]{0,18}$/.test(value)) {
+        return { ok: false, label: LIVE_STREAM_PROTOCOL };
+      }
+      id = value;
+    } else if (field === 'event') {
+      if (event !== null) {
+        return { ok: false, label: LIVE_STREAM_PROTOCOL };
+      }
+      event = value;
+    } else {
+      if (data !== null) {
+        return { ok: false, label: LIVE_STREAM_PROTOCOL };
+      }
+      data = value;
+    }
+  }
+  if (event === null || data === null) {
+    return { ok: false, label: LIVE_STREAM_PROTOCOL };
+  }
+  if (event === 'task_event') {
+    if (id === null) {
+      return { ok: false, label: LIVE_STREAM_PROTOCOL };
+    }
+    return { ok: true, value: { id, event, data } };
+  }
+  if (event === 'resync') {
+    if (id !== null) {
+      return { ok: false, label: LIVE_STREAM_PROTOCOL };
+    }
+    return { ok: true, value: { id: null, event, data } };
+  }
+  return { ok: false, label: LIVE_STREAM_PROTOCOL };
+}
+
+/**
+ * Incremental SSE decoder for the product API wire format. It accepts only
+ * the documented `id`/`event`/`data` fields, single-line JSON data and the
+ * `task_event` and `resync` event names; any other input fails closed.
+ */
+export function createSseDecoder(): LiveSseDecoder {
+  let buffer = '';
+  let failed: string | null = null;
+
+  const drain = (final: boolean): ParseResult<LiveSseFrame[]> => {
+    if (failed !== null) {
+      return { ok: false, label: failed };
+    }
+    buffer = buffer.replace(/\r\n/g, '\n');
+    const frames: LiveSseFrame[] = [];
+    let boundary = buffer.indexOf('\n\n');
+    while (boundary !== -1) {
+      const block = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      const parsed = parseSseBlock(block);
+      if (!parsed.ok) {
+        failed = parsed.label;
+        return parsed;
+      }
+      frames.push(parsed.value);
+      boundary = buffer.indexOf('\n\n');
+    }
+    if (final && buffer.length > 0) {
+      failed = LIVE_STREAM_PROTOCOL;
+      return { ok: false, label: LIVE_STREAM_PROTOCOL };
+    }
+    return { ok: true, value: frames };
+  };
+
+  return {
+    push(chunk: string): ParseResult<LiveSseFrame[]> {
+      buffer += chunk;
+      if (buffer.length > LIVE_SSE_BUFFER_MAX_CHARS) {
+        failed = LIVE_STREAM_EVENT_LIMIT;
+        return { ok: false, label: LIVE_STREAM_EVENT_LIMIT };
+      }
+      return drain(false);
+    },
+    finish(): ParseResult<LiveSseFrame[]> {
+      return drain(true);
+    },
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Read-only stream state machine                                      */
+/* ------------------------------------------------------------------ */
+
+export type LiveStreamPhase = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'resync' | 'failed';
+
+export interface LiveStreamSnapshot {
+  phase: LiveStreamPhase;
+  cursor: string | null;
+  lastSeq: number;
+  events: LiveEventFrame[];
+  resyncMinSeq: number | null;
+  failure: string | null;
+  attempt: number;
+}
+
+export function initialLiveStreamState(): LiveStreamSnapshot {
+  return {
+    phase: 'idle',
+    cursor: null,
+    lastSeq: 0,
+    events: [],
+    resyncMinSeq: null,
+    failure: null,
+    attempt: 0,
+  };
+}
+
+export function liveStreamConnecting(state: LiveStreamSnapshot): LiveStreamSnapshot {
+  return { ...state, phase: 'connecting', failure: null, resyncMinSeq: null };
+}
+
+export function liveStreamOpen(state: LiveStreamSnapshot): LiveStreamSnapshot {
+  return { ...state, phase: 'live', failure: null };
+}
+
+/**
+ * Applies one task event frame. The stored event sequence is global (SQLite
+ * AUTOINCREMENT across projects and tasks), so a single task's delivered
+ * sequences may be sparse and may start above 1; the reducer requires strictly
+ * increasing sequences (a duplicate or out-of-order frame fails closed) and a
+ * bounded event list. Gap semantics are defined by the server cursor and
+ * resync state, never by skipping a frame on the client.
+ */
+export function liveStreamFrame(
+  state: LiveStreamSnapshot,
+  frame: LiveEventFrame,
+): ParseResult<LiveStreamSnapshot> {
+  if (state.phase !== 'live') {
+    return { ok: false, label: LIVE_STREAM_PROTOCOL };
+  }
+  if (frame.event.seq <= state.lastSeq || frame.event.seq < 1) {
+    return { ok: false, label: LIVE_STREAM_PROTOCOL };
+  }
+  if (state.events.length >= LIVE_STREAM_MAX_EVENTS) {
+    return { ok: false, label: LIVE_STREAM_EVENT_LIMIT };
+  }
+  return {
+    ok: true,
+    value: {
+      ...state,
+      cursor: frame.cursor,
+      lastSeq: frame.event.seq,
+      events: [...state.events, frame],
+      resyncMinSeq: null,
+      failure: null,
+      attempt: 0,
+    },
+  };
+}
+
+export function liveStreamResync(state: LiveStreamSnapshot, minSeq: number): LiveStreamSnapshot {
+  return { ...state, phase: 'resync', resyncMinSeq: minSeq, failure: null };
+}
+
+export function liveStreamClosed(state: LiveStreamSnapshot): LiveStreamSnapshot {
+  return { ...state, phase: 'reconnecting', attempt: state.attempt + 1 };
+}
+
+export function liveStreamFailed(state: LiveStreamSnapshot, failure: string): LiveStreamSnapshot {
+  return { ...state, phase: 'failed', failure };
+}
+
+export function liveStreamRetryDelayMs(attempt: number): number {
+  if (!Number.isInteger(attempt) || attempt < 1) {
+    return LIVE_DEFAULT_RETRY_BASE_MS;
+  }
+  const delay = LIVE_DEFAULT_RETRY_BASE_MS * 2 ** (attempt - 1);
+  return Math.min(delay, LIVE_DEFAULT_RETRY_MAX_MS);
+}
+
+/* ------------------------------------------------------------------ */
+/* Same-origin API base and fetch helpers                              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The live binding is same-origin only: the API base is the page origin
+ * (relative `/api/v1` paths) or an explicit same-origin path prefix without a
+ * scheme, host, whitespace or control characters. Cross-origin endpoints are
+ * refused rather than silently requiring a CORS change.
+ */
+export function validateLiveApiBase(base: string): ParseResult<string> {
+  if (base === '') {
+    return { ok: true, value: '' };
+  }
+  if (
+    base.length > 64 ||
+    !base.startsWith('/') ||
+    base.startsWith('//') ||
+    /[\s\\?#@]/.test(base) ||
+    !/^\/[A-Za-z0-9/_-]*$/.test(base)
+  ) {
+    return { ok: false, label: LIVE_API_BASE_INVALID };
+  }
+  const trimmed = base.endsWith('/') ? base.slice(0, -1) : base;
+  const segments = trimmed.slice(1).split('/');
+  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
+    return { ok: false, label: LIVE_API_BASE_INVALID };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function apiPath(base: string, path: string): string {
+  return base === '' ? path : `${base}${path}`;
+}
+
+export interface LiveFetchOptions {
+  fetchImpl?: typeof fetch;
+}
+
+export interface LiveEnrollment {
+  session_id: string;
+  csrf_token: string;
+}
+
+export function parseLiveEnrollment(input: unknown): ParseResult<LiveEnrollment> {
+  if (!isRecord(input) || !hasExactKeys(input, ['session_id', 'cookie_value', 'csrf_token'])) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (
+    typeof input.session_id !== 'string' ||
+    input.session_id.length === 0 ||
+    typeof input.cookie_value !== 'string' ||
+    input.cookie_value.length === 0 ||
+    typeof input.csrf_token !== 'string' ||
+    !/^[A-Za-z0-9._-]{8,256}$/.test(input.csrf_token)
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return {
+    ok: true,
+    value: { session_id: input.session_id, csrf_token: input.csrf_token },
+  };
+}
+
+/**
+ * Enrolls this browser device with the one-time enrollment token in the
+ * `X-Enrollment-Token` header (never a URL or body). The session cookie is set
+ * by the server as `HttpOnly`; only the session id and CSRF token are
+ * returned, and callers keep the CSRF token in memory only.
+ */
+export async function enrollLiveDevice(input: {
+  apiBase: string;
+  enrollmentToken: string;
+  deviceName?: string;
+  fetchImpl?: typeof fetch;
+}): Promise<ParseResult<LiveEnrollment> & { failureStatus?: number }> {
+  const base = validateLiveApiBase(input.apiBase);
+  if (!base.ok) {
+    return base;
+  }
+  if (
+    input.enrollmentToken.length < 16 ||
+    input.enrollmentToken.length > 512 ||
+    hasForbiddenControl(input.enrollmentToken) ||
+    /[\r\n]/.test(input.enrollmentToken)
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const deviceName = input.deviceName ?? '';
+  if (deviceName.length > 128 || hasForbiddenControl(deviceName) || /[\r\n]/.test(deviceName)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'X-Enrollment-Token': input.enrollmentToken,
+  };
+  if (deviceName.length > 0) {
+    headers['X-Device-Name'] = deviceName;
+  }
+  let response: Response;
+  try {
+    response = await (input.fetchImpl ?? fetch)(apiPath(base.value, '/api/v1/auth/enroll'), {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+    });
+  } catch {
+    return { ok: false, label: 'network_error' };
+  }
+  const body = await readJsonBody(response);
+  if (!body.ok) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (!response.ok) {
+    const mapped = parseLiveErrorResponse(response.status, body.value);
+    return mapped.ok && mapped.value.kind !== 'resync'
+      ? { ok: false, label: mapped.value.error }
+      : { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return parseLiveEnrollment(body.value);
+}
+
+type JsonBodyResult = { ok: true; value: unknown } | { ok: false; label: string };
+
+async function readJsonBody(response: Response): Promise<JsonBodyResult> {
+  let text: string;
+  try {
+    text = await response.text();
+  } catch {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (text.length > 1_000_000) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  try {
+    return { ok: true, value: JSON.parse(text) };
+  } catch {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+}
+
+export async function fetchLiveTaskList(input: {
+  apiBase: string;
+  projectId: string;
+  fetchImpl?: typeof fetch;
+}): Promise<ParseResult<LiveTaskList>> {
+  const base = validateLiveApiBase(input.apiBase);
+  if (!base.ok) {
+    return base;
+  }
+  if (!isLiveProjectToken(input.projectId)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  let response: Response;
+  try {
+    response = await (input.fetchImpl ?? fetch)(
+      apiPath(base.value, `/api/v1/projects/${input.projectId}/tasks`),
+      { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' } },
+    );
+  } catch {
+    return { ok: false, label: 'network_error' };
+  }
+  const body = await readJsonBody(response);
+  if (!response.ok) {
+    if (!body.ok) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    const mapped = parseLiveErrorResponse(response.status, body.value);
+    if (!mapped.ok) {
+      return mapped;
+    }
+    return {
+      ok: false,
+      label: mapped.value.kind === 'resync' ? LIVE_PAYLOAD_INVALID : mapped.value.error,
+    };
+  }
+  if (!body.ok) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return parseLiveTaskList(body.value, input.projectId);
+}
+
+/**
+ * Opens the task event stream over fetch so the CSRF token can be sent as the
+ * `X-CSRF-Token` header (EventSource cannot set headers). The stream carries
+ * the same-origin session cookie and is read-only.
+ */
+export async function openLiveTaskEventStream(input: {
+  apiBase: string;
+  projectId: string;
+  taskId: string;
+  csrfToken: string;
+  cursor: string | null;
+  fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
+}): Promise<Response> {
+  const base = validateLiveApiBase(input.apiBase);
+  if (!base.ok) {
+    throw new Error(LIVE_API_BASE_INVALID);
+  }
+  if (!isLiveProjectToken(input.projectId) || !isLiveTaskToken(input.taskId)) {
+    throw new Error(LIVE_PAYLOAD_INVALID);
+  }
+  if (input.csrfToken.length === 0) {
+    throw new Error(LIVE_PAYLOAD_INVALID);
+  }
+  if (input.cursor !== null && !isCursorToken(input.cursor)) {
+    throw new Error(LIVE_PAYLOAD_INVALID);
+  }
+  const path = `/api/v1/projects/${input.projectId}/tasks/${input.taskId}/events`;
+  const query = input.cursor === null ? '' : `?cursor=${encodeURIComponent(input.cursor)}`;
+  const headers: Record<string, string> = {
+    Accept: 'text/event-stream',
+    'X-CSRF-Token': input.csrfToken,
+  };
+  return (input.fetchImpl ?? fetch)(apiPath(base.value, path) + query, {
+    method: 'GET',
+    credentials: 'same-origin',
+    headers,
+    signal: input.signal,
+    cache: 'no-store',
+  });
+}
+
+export interface LiveTaskStreamOptions {
+  apiBase: string;
+  projectId: string;
+  taskId: string;
+  csrfToken: string;
+  fetchImpl?: typeof fetch;
+  sleepImpl?: (ms: number, signal: AbortSignal) => Promise<void>;
+  retryDelayMs?: (attempt: number) => number;
+  signal: AbortSignal;
+  onState: (state: LiveStreamSnapshot) => void;
+}
+
+function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * Runs the read-only task event stream until the signal aborts, the server
+ * requires a resync or a non-retryable refusal arrives. A closed or interrupted
+ * stream reconnects carrying the last received cursor, so replay resumes
+ * without duplicates or gaps; every frame is fail-closed validated.
+ */
+export async function runLiveTaskStream(options: LiveTaskStreamOptions): Promise<void> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const sleep = options.sleepImpl ?? defaultSleep;
+  const retryDelay = options.retryDelayMs ?? liveStreamRetryDelayMs;
+  let state = initialLiveStreamState();
+  let consecutiveEmpty = 0;
+  options.onState(state);
+  while (!options.signal.aborted) {
+    state = liveStreamConnecting(state);
+    options.onState(state);
+    let response: Response;
+    try {
+      response = await openLiveTaskEventStream({
+        apiBase: options.apiBase,
+        projectId: options.projectId,
+        taskId: options.taskId,
+        csrfToken: options.csrfToken,
+        cursor: state.cursor,
+        fetchImpl,
+        signal: options.signal,
+      });
+    } catch {
+      if (options.signal.aborted) {
+        return;
+      }
+      state = liveStreamClosed(state);
+      options.onState(state);
+      await sleep(retryDelay(state.attempt), options.signal);
+      continue;
+    }
+    if (!response.ok) {
+      const body = await readJsonBody(response);
+      if (options.signal.aborted) {
+        return;
+      }
+      if (!body.ok) {
+        state = liveStreamFailed(state, LIVE_PAYLOAD_INVALID);
+        options.onState(state);
+        return;
+      }
+      const mapped = parseLiveErrorResponse(response.status, body.value);
+      if (!mapped.ok) {
+        state = liveStreamFailed(state, mapped.label);
+        options.onState(state);
+        return;
+      }
+      if (mapped.value.kind === 'resync') {
+        state = liveStreamResync(state, mapped.value.minSeq);
+        options.onState(state);
+        return;
+      }
+      state = liveStreamFailed(state, mapped.value.error);
+      options.onState(state);
+      return;
+    }
+    const contentType = response.headers?.get?.('content-type') ?? '';
+    if (contentType.split(';')[0]!.trim().toLowerCase() !== 'text/event-stream') {
+      state = liveStreamFailed(state, LIVE_STREAM_PROTOCOL);
+      options.onState(state);
+      return;
+    }
+    if (response.body === null) {
+      state = liveStreamFailed(state, LIVE_STREAM_PROTOCOL);
+      options.onState(state);
+      return;
+    }
+    state = liveStreamOpen(state);
+    options.onState(state);
+    let framesReceived = 0;
+    const reader = response.body.getReader();
+    const textDecoder = new TextDecoder('utf-8', { fatal: true });
+    const sse = createSseDecoder();
+    let protocolFailure: string | null = null;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        let text: string;
+        try {
+          text = textDecoder.decode(value, { stream: true });
+        } catch {
+          protocolFailure = LIVE_STREAM_PROTOCOL;
+          break;
+        }
+        const frames = sse.push(text);
+        if (!frames.ok) {
+          protocolFailure = frames.label;
+          break;
+        }
+        for (const frame of frames.value) {
+          const applied = applySseFrame(state, frame, options);
+          if (applied.kind === 'failed') {
+            protocolFailure = applied.state.failure ?? LIVE_STREAM_PROTOCOL;
+            state = applied.state;
+            break;
+          }
+          if (applied.kind === 'resync') {
+            state = applied.state;
+            options.onState(state);
+            return;
+          }
+          framesReceived += 1;
+          state = applied.state;
+          options.onState(state);
+        }
+        if (protocolFailure !== null) {
+          break;
+        }
+      }
+      if (protocolFailure === null) {
+        const tail = sse.finish();
+        if (!tail.ok) {
+          protocolFailure = tail.label;
+        } else {
+          for (const frame of tail.value) {
+            const applied = applySseFrame(state, frame, options);
+            if (applied.kind === 'failed') {
+              protocolFailure = applied.state.failure ?? LIVE_STREAM_PROTOCOL;
+              state = applied.state;
+              break;
+            }
+            if (applied.kind === 'resync') {
+              state = applied.state;
+              options.onState(state);
+              return;
+            }
+            framesReceived += 1;
+            state = applied.state;
+            options.onState(state);
+          }
+        }
+      }
+    } catch {
+      if (options.signal.aborted) {
+        return;
+      }
+    }
+    if (protocolFailure !== null) {
+      state = liveStreamFailed(state, protocolFailure);
+      options.onState(state);
+      return;
+    }
+    if (options.signal.aborted) {
+      return;
+    }
+    consecutiveEmpty = framesReceived === 0 ? consecutiveEmpty + 1 : 0;
+    if (consecutiveEmpty >= 3) {
+      state = liveStreamFailed(state, LIVE_STREAM_PROTOCOL);
+      options.onState(state);
+      return;
+    }
+    state = liveStreamClosed(state);
+    options.onState(state);
+    await sleep(retryDelay(state.attempt), options.signal);
+  }
+}
+
+function applySseFrame(
+  state: LiveStreamSnapshot,
+  frame: LiveSseFrame,
+  options: LiveTaskStreamOptions,
+):
+  | { kind: 'applied'; state: LiveStreamSnapshot }
+  | { kind: 'resync'; state: LiveStreamSnapshot }
+  | { kind: 'failed'; state: LiveStreamSnapshot } {
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(frame.data);
+  } catch {
+    return { kind: 'failed', state: liveStreamFailed(state, LIVE_PAYLOAD_INVALID) };
+  }
+  if (frame.event === 'resync') {
+    const resync = parseLiveResyncFrame(parsedJson);
+    if (!resync.ok) {
+      return { kind: 'failed', state: liveStreamFailed(state, resync.label) };
+    }
+    return { kind: 'resync', state: liveStreamResync(state, resync.value.min_seq) };
+  }
+  const parsed = parseLiveEventFrame(parsedJson, {
+    projectId: options.projectId,
+    taskId: options.taskId,
+  });
+  if (!parsed.ok) {
+    return { kind: 'failed', state: liveStreamFailed(state, parsed.label) };
+  }
+  if (frame.id !== String(parsed.value.event.seq)) {
+    return { kind: 'failed', state: liveStreamFailed(state, LIVE_STREAM_PROTOCOL) };
+  }
+  const next = liveStreamFrame(state, parsed.value);
+  if (!next.ok) {
+    return { kind: 'failed', state: liveStreamFailed(state, next.label) };
+  }
+  return { kind: 'applied', state: next.value };
+}
+
+/* ------------------------------------------------------------------ */
+/* Composer draft retention (local storage, never sent)                */
+/* ------------------------------------------------------------------ */
+
+export interface LiveDraftStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+function hasForbiddenControl(text: string): boolean {
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    if ((code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function liveDraftKey(projectId: string, taskId: string): ParseResult<string> {
+  if (!isLiveProjectToken(projectId) || !isLiveTaskToken(taskId)) {
+    return { ok: false, label: LIVE_DRAFT_INVALID };
+  }
+  return { ok: true, value: `${LIVE_DRAFT_KEY_PREFIX}.${projectId}.${taskId}` };
+}
+
+export function readLiveDraft(
+  storage: LiveDraftStorage | null,
+  projectId: string,
+  taskId: string,
+): ParseResult<string> {
+  const key = liveDraftKey(projectId, taskId);
+  if (!key.ok) {
+    return key;
+  }
+  if (storage === null) {
+    return { ok: false, label: LIVE_DRAFT_INVALID };
+  }
+  let raw: string | null;
+  try {
+    raw = storage.getItem(key.value);
+  } catch {
+    return { ok: false, label: LIVE_DRAFT_INVALID };
+  }
+  if (raw === null) {
+    return { ok: true, value: '' };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, label: LIVE_DRAFT_INVALID };
+  }
+  if (
+    !isRecord(parsed) ||
+    !hasExactKeys(parsed, ['version', 'text']) ||
+    parsed.version !== 1 ||
+    typeof parsed.text !== 'string' ||
+    parsed.text.length > LIVE_DRAFT_MAX_CHARS ||
+    hasForbiddenControl(parsed.text)
+  ) {
+    return { ok: false, label: LIVE_DRAFT_INVALID };
+  }
+  return { ok: true, value: parsed.text };
+}
+
+export function writeLiveDraft(
+  storage: LiveDraftStorage | null,
+  projectId: string,
+  taskId: string,
+  text: string,
+): ParseResult<string> {
+  const key = liveDraftKey(projectId, taskId);
+  if (!key.ok) {
+    return key;
+  }
+  if (
+    storage === null ||
+    typeof text !== 'string' ||
+    text.length > LIVE_DRAFT_MAX_CHARS ||
+    hasForbiddenControl(text)
+  ) {
+    return { ok: false, label: LIVE_DRAFT_INVALID };
+  }
+  try {
+    storage.setItem(key.value, JSON.stringify({ version: 1, text }));
+  } catch {
+    return { ok: false, label: LIVE_DRAFT_INVALID };
+  }
+  return { ok: true, value: text };
+}
+
+/** Environment-neutral UTC clock text for recorded unix seconds. */
+export function formatLiveTimestamp(seconds: number): string {
+  if (!isSafeNonNegativeInteger(seconds) || seconds > 253_402_300_799) {
+    return 'Unknown time';
+  }
+  const date = new Date(seconds * 1000);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(
+    date.getUTCHours(),
+  )}:${pad(date.getUTCMinutes())} UTC`;
+}

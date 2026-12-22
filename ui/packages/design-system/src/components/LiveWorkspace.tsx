@@ -1,0 +1,669 @@
+/**
+ * WP12 read-only live product API workspace.
+ *
+ * Connects this browser to the same-origin WP13 product API with a one-time
+ * enrollment token (sent in the `X-Enrollment-Token` header, never stored),
+ * keeps the CSRF token in memory only and renders the live task list plus the
+ * stored task event stream over fetch-based SSE with cursor reconnect, replay
+ * and an explicit visible resync state. Composer drafts are kept in local
+ * storage per project and task and are never sent automatically.
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import {
+  LIVE_API_BASE_INVALID,
+  LIVE_CONTRACT_VERSION,
+  LIVE_DRAFT_INVALID,
+  LIVE_PAYLOAD_INVALID,
+  LIVE_SOURCE_LABEL,
+  LIVE_STREAM_EVENT_LIMIT,
+  LIVE_STREAM_PROTOCOL,
+  enrollLiveDevice,
+  fetchLiveTaskList,
+  formatLiveTimestamp,
+  initialLiveStreamState,
+  isLiveProjectToken,
+  liveErrorLabel,
+  readLiveDraft,
+  runLiveTaskStream,
+  validateLiveApiBase,
+  writeLiveDraft,
+  type LiveDraftStorage,
+  type LiveStreamSnapshot,
+  type LiveTaskList,
+  type LiveTaskSummary,
+} from '../live';
+import { groupActivity, groupAnnouncement } from '../activity';
+import { waitReasonLabel } from '../events';
+import { StatusPill } from './StatusPill';
+import { resolveAppearance, resolveTheme, THEME_ATTRIBUTES, themeStyle } from '../theme';
+
+export interface LiveWorkspaceProps {
+  apiBase?: string;
+  initialProject?: string;
+  fetchImpl?: typeof fetch;
+  sleepImpl?: (ms: number, signal: AbortSignal) => Promise<void>;
+  retryDelayMs?: (attempt: number) => number;
+  storage?: LiveDraftStorage | null;
+}
+
+function defaultStorage(): LiveDraftStorage | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return null;
+    }
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function prefersDark(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return true;
+  }
+  return window.matchMedia('(prefers-color-scheme: dark)').matches;
+}
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+const PHASE_LABELS: Record<LiveStreamSnapshot['phase'], string> = {
+  idle: 'Not connected',
+  connecting: 'Connecting',
+  live: 'Live',
+  reconnecting: 'Reconnecting',
+  resync: 'Resync required',
+  failed: 'Failed',
+};
+
+const PHASE_ICONS: Record<LiveStreamSnapshot['phase'], string> = {
+  idle: 'ph-circle',
+  connecting: 'ph-arrows-clockwise',
+  live: 'ph-broadcast',
+  reconnecting: 'ph-arrow-clockwise',
+  resync: 'ph-warning-circle',
+  failed: 'ph-x-circle',
+};
+
+function phaseLabel(stream: LiveStreamSnapshot): string {
+  if (stream.phase === 'reconnecting' && stream.attempt > 1) {
+    return `Reconnecting (attempt ${stream.attempt})`;
+  }
+  return PHASE_LABELS[stream.phase];
+}
+
+function failureText(failure: string | null): string {
+  if (failure === null) {
+    return 'Unknown failure';
+  }
+  if (
+    failure === LIVE_PAYLOAD_INVALID ||
+    failure === LIVE_DRAFT_INVALID ||
+    failure === LIVE_STREAM_PROTOCOL ||
+    failure === LIVE_STREAM_EVENT_LIMIT ||
+    failure === LIVE_CONTRACT_VERSION ||
+    failure === LIVE_API_BASE_INVALID ||
+    failure === 'interface_event_envelope' ||
+    failure === 'interface_event_schema_version' ||
+    failure === 'interface_unknown_event_type' ||
+    failure === 'network_error'
+  ) {
+    return failure;
+  }
+  return liveErrorLabel(failure);
+}
+
+function taskMeta(task: LiveTaskSummary): string[] {
+  const parts = [
+    `Step ${task.step}`,
+    `Version ${task.version}`,
+    `Attempt ${task.attempt}`,
+    task.resume_policy === 'auto' ? 'Auto resume' : 'Manual resume',
+    `Updated ${formatLiveTimestamp(task.updated_at)}`,
+  ];
+  if (task.wait_reason !== null) {
+    const reason = waitReasonLabel(task.wait_reason);
+    parts.push(`Wait reason: ${reason ?? 'Unknown wait reason'}`);
+  }
+  if (task.next_eligible_at !== null) {
+    parts.push(`Next eligible ${formatLiveTimestamp(task.next_eligible_at)}`);
+  }
+  return parts;
+}
+
+export function LiveWorkspace({
+  apiBase = '',
+  initialProject = '',
+  fetchImpl,
+  sleepImpl,
+  retryDelayMs,
+  storage = defaultStorage(),
+}: LiveWorkspaceProps) {
+  const baseResult = validateLiveApiBase(apiBase);
+  const base = baseResult.ok ? baseResult.value : '';
+  const [projectInput, setProjectInput] = useState(
+    isLiveProjectToken(initialProject) ? initialProject : '',
+  );
+  const [tokenInput, setTokenInput] = useState('');
+  const [deviceName, setDeviceName] = useState('');
+  const [csrfToken, setCsrfToken] = useState<string | null>(null);
+  const [connectedProject, setConnectedProject] = useState<string | null>(null);
+  const [taskList, setTaskList] = useState<LiveTaskList | null>(null);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [stream, setStream] = useState<LiveStreamSnapshot>(() => initialLiveStreamState());
+  const [streamTaskId, setStreamTaskId] = useState<string | null>(null);
+  const [streamRun, setStreamRun] = useState(0);
+  const [draft, setDraft] = useState('');
+  const [draftLabel, setDraftLabel] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+
+  const systemDark = useMemo(() => prefersDark(), []);
+  const template = useMemo(
+    () => resolveTheme('relay', resolveAppearance('system', systemDark), null),
+    [systemDark],
+  );
+  const theme = useMemo(() => themeStyle(template), [template]);
+  const reducedMotion = useMemo(() => prefersReducedMotion(), []);
+  const rootStyle = theme.variables as CSSProperties;
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.setAttribute(THEME_ATTRIBUTES.family, theme.family);
+    root.setAttribute(THEME_ATTRIBUTES.appearance, theme.appearance);
+    root.setAttribute(THEME_ATTRIBUTES.layout, 'workbench');
+    root.setAttribute(THEME_ATTRIBUTES.motion, 'expressive');
+    root.setAttribute(THEME_ATTRIBUTES.reduceMotion, reducedMotion ? 'true' : 'false');
+    return () => {
+      root.removeAttribute(THEME_ATTRIBUTES.family);
+      root.removeAttribute(THEME_ATTRIBUTES.appearance);
+      root.removeAttribute(THEME_ATTRIBUTES.layout);
+      root.removeAttribute(THEME_ATTRIBUTES.motion);
+      root.removeAttribute(THEME_ATTRIBUTES.reduceMotion);
+    };
+  }, [reducedMotion, theme.appearance, theme.family]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') {
+      return;
+    }
+    const previous = document.title;
+    document.title = 'SynapBench | Workbench live';
+    return () => {
+      document.title = previous;
+    };
+  }, []);
+
+  const loadTasks = useCallback(
+    async (project: string) => {
+      setBusy(true);
+      const result = await fetchLiveTaskList({ apiBase: base, projectId: project, fetchImpl });
+      setBusy(false);
+      if (!result.ok) {
+        setTaskList(null);
+        setSelectedTaskId(null);
+        setError(failureText(result.label));
+        return;
+      }
+      setTaskList(result.value);
+      setError(null);
+      setSelectedTaskId((current) => {
+        if (current !== null && result.value.tasks.some((task) => task.task_id === current)) {
+          return current;
+        }
+        return result.value.tasks[0]?.task_id ?? null;
+      });
+    },
+    [base, fetchImpl],
+  );
+
+  const connect = async () => {
+    if (!baseResult.ok) {
+      setError(baseResult.label);
+      return;
+    }
+    if (!isLiveProjectToken(projectInput)) {
+      setError('Enter a project id of 1-64 letters, digits, underscores or hyphens.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    const enrolled = await enrollLiveDevice({
+      apiBase: base,
+      enrollmentToken: tokenInput,
+      deviceName: deviceName.trim(),
+      fetchImpl,
+    });
+    setBusy(false);
+    if (!enrolled.ok) {
+      setError(
+        enrolled.label === 'network_error'
+          ? 'The product API is not reachable.'
+          : enrolled.label === LIVE_PAYLOAD_INVALID
+            ? 'Unexpected product API response.'
+            : liveErrorLabel(enrolled.label),
+      );
+      return;
+    }
+    setTokenInput('');
+    setCsrfToken(enrolled.value.csrf_token);
+    setConnectedProject(projectInput);
+    setTaskList(null);
+    setSelectedTaskId(null);
+    await loadTasks(projectInput);
+  };
+
+  const disconnect = () => {
+    setCsrfToken(null);
+    setConnectedProject(null);
+    setTaskList(null);
+    setSelectedTaskId(null);
+    setStream(initialLiveStreamState());
+    setStreamTaskId(null);
+    setDraft('');
+    setDraftLabel(null);
+    setError(null);
+  };
+
+  useEffect(() => {
+    if (csrfToken === null || connectedProject === null || selectedTaskId === null) {
+      return;
+    }
+    const controller = new AbortController();
+    setStreamTaskId(selectedTaskId);
+    setStream(initialLiveStreamState());
+    void runLiveTaskStream({
+      apiBase: base,
+      projectId: connectedProject,
+      taskId: selectedTaskId,
+      csrfToken,
+      fetchImpl,
+      sleepImpl,
+      retryDelayMs,
+      signal: controller.signal,
+      onState: (next) => {
+        setStreamTaskId(selectedTaskId);
+        setStream(next);
+      },
+    });
+    return () => controller.abort();
+  }, [
+    base,
+    connectedProject,
+    csrfToken,
+    fetchImpl,
+    retryDelayMs,
+    selectedTaskId,
+    sleepImpl,
+    streamRun,
+  ]);
+
+  useEffect(() => {
+    if (connectedProject === null || selectedTaskId === null) {
+      setDraft('');
+      setDraftLabel(null);
+      return;
+    }
+    const stored = readLiveDraft(storage, connectedProject, selectedTaskId);
+    if (stored.ok) {
+      setDraft(stored.value);
+      setDraftLabel(null);
+    } else {
+      setDraft('');
+      setDraftLabel(stored.label);
+    }
+  }, [connectedProject, selectedTaskId, storage]);
+
+  const changeDraft = (text: string) => {
+    setDraft(text);
+    if (connectedProject === null || selectedTaskId === null) {
+      return;
+    }
+    const written = writeLiveDraft(storage, connectedProject, selectedTaskId, text);
+    setDraftLabel(written.ok ? null : written.label);
+  };
+
+  const restartStream = () => {
+    setStream(initialLiveStreamState());
+    setStreamTaskId(selectedTaskId);
+    setStreamRun((value) => value + 1);
+  };
+  const activeStream = streamTaskId === selectedTaskId ? stream : initialLiveStreamState();
+
+  const events = activeStream.events;
+  const groups = useMemo(() => groupActivity(events.map((frame) => frame.event)), [events]);
+  const items = groups[0]?.items ?? [];
+  const selectedTask = taskList?.tasks.find((task) => task.task_id === selectedTaskId) ?? null;
+
+  if (!baseResult.ok) {
+    return (
+      <main className="sb-live" data-testid="live-workspace" data-live-source="live">
+        <div className="sb-live-card" role="alert" data-testid="live-error">
+          <h1>Live connection unavailable</h1>
+          <p>{baseResult.label}</p>
+        </div>
+      </main>
+    );
+  }
+
+  return (
+    <main
+      className="sb-live"
+      data-testid="live-workspace"
+      data-live-source="live"
+      data-live-phase={activeStream.phase}
+      {...{
+        [THEME_ATTRIBUTES.family]: theme.family,
+        [THEME_ATTRIBUTES.appearance]: theme.appearance,
+        [THEME_ATTRIBUTES.layout]: 'workbench',
+        [THEME_ATTRIBUTES.motion]: 'expressive',
+        [THEME_ATTRIBUTES.reduceMotion]: reducedMotion ? 'true' : 'false',
+      }}
+      style={rootStyle}
+    >
+      <header className="sb-live-header">
+        <div className="sb-live-title">
+          <span className="sb-live-brand" aria-hidden="true">
+            <span className="ph ph-plugs-connected" aria-hidden="true" />
+          </span>
+          <h1>SynapBench Workbench</h1>
+          <span className="sb-live-tag" data-testid="live-tag">
+            <span className="ph ph-broadcast" aria-hidden="true" />
+            {LIVE_SOURCE_LABEL}
+          </span>
+        </div>
+        <p className="sb-live-note" data-testid="live-note">
+          Read-only live view: the task list and stored task events arrive from the product API.
+          Commands, approvals, steering and configuration stay outside this view.
+        </p>
+      </header>
+
+      {csrfToken === null ? (
+        <section className="sb-live-card" aria-label="Connect to the product API">
+          <h2>Connect</h2>
+          <form
+            className="sb-live-form"
+            data-testid="live-connect-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (busyRef.current) {
+                return;
+              }
+              busyRef.current = true;
+              void connect().finally(() => {
+                busyRef.current = false;
+              });
+            }}
+          >
+            <label className="sb-live-field">
+              <span>Project</span>
+              <input
+                type="text"
+                name="project"
+                data-testid="live-project-input"
+                value={projectInput}
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(event) => setProjectInput(event.target.value)}
+              />
+            </label>
+            <label className="sb-live-field">
+              <span>One-time enrollment token</span>
+              <input
+                type="password"
+                name="enrollment-token"
+                data-testid="live-token-input"
+                value={tokenInput}
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(event) => setTokenInput(event.target.value)}
+              />
+            </label>
+            <label className="sb-live-field">
+              <span>Device name (optional)</span>
+              <input
+                type="text"
+                name="device-name"
+                data-testid="live-device-input"
+                value={deviceName}
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(event) => setDeviceName(event.target.value)}
+              />
+            </label>
+            <div className="sb-live-actions">
+              <button
+                type="submit"
+                className="sb-live-primary"
+                data-testid="live-connect"
+                disabled={busy}
+              >
+                Connect
+              </button>
+            </div>
+          </form>
+          <p className="sb-live-hint">
+            The enrollment token is sent once in the request header and is never stored; the session
+            cookie stays with the browser and the CSRF token stays in memory.
+          </p>
+          {error !== null ? (
+            <div className="sb-live-banner" role="alert" data-testid="live-error">
+              <span className="ph ph-warning-circle" aria-hidden="true" />
+              <span>{error}</span>
+            </div>
+          ) : null}
+        </section>
+      ) : (
+        <>
+          <section className="sb-live-card" aria-label="Connection">
+            <div className="sb-live-connbar">
+              <span className="sb-live-conn-item">
+                <span className="ph ph-folder" aria-hidden="true" /> Project{' '}
+                <code data-testid="live-project">{connectedProject}</code>
+              </span>
+              <span
+                className="sb-live-conn-state"
+                data-testid="live-phase"
+                data-phase={activeStream.phase}
+              >
+                <span className={`ph ${PHASE_ICONS[activeStream.phase]}`} aria-hidden="true" />
+                {phaseLabel(activeStream)}
+              </span>
+              <div className="sb-live-actions">
+                <button
+                  type="button"
+                  className="sb-live-button"
+                  data-testid="live-reload-tasks"
+                  disabled={busy || connectedProject === null}
+                  onClick={() => {
+                    if (connectedProject !== null) {
+                      void loadTasks(connectedProject);
+                    }
+                  }}
+                >
+                  Reload tasks
+                </button>
+                <button
+                  type="button"
+                  className="sb-live-button"
+                  data-testid="live-disconnect"
+                  onClick={disconnect}
+                >
+                  Disconnect
+                </button>
+              </div>
+            </div>
+            {error !== null ? (
+              <div className="sb-live-banner" role="alert" data-testid="live-error">
+                <span className="ph ph-warning-circle" aria-hidden="true" />
+                <span>{error}</span>
+              </div>
+            ) : null}
+          </section>
+
+          <div className="sb-live-grid">
+            <section className="sb-live-card" aria-label="Live task list">
+              <h2>Tasks</h2>
+              {taskList === null ? (
+                <p className="sb-live-empty" data-testid="live-task-list-empty">
+                  No task list loaded.
+                </p>
+              ) : taskList.tasks.length === 0 ? (
+                <p className="sb-live-empty" data-testid="live-task-list-empty">
+                  No tasks in this project.
+                </p>
+              ) : (
+                <ul className="sb-live-tasks" data-testid="live-task-list">
+                  {taskList.tasks.map((task) => {
+                    const selected = task.task_id === selectedTaskId;
+                    return (
+                      <li key={task.task_id}>
+                        <button
+                          type="button"
+                          className={`sb-live-task${selected ? ' sb-live-task--selected' : ''}`}
+                          data-testid={`live-task-${task.task_id}`}
+                          aria-pressed={selected}
+                          aria-current={selected ? 'true' : undefined}
+                          onClick={() => {
+                            setSelectedTaskId(task.task_id);
+                            if (connectedProject !== null) {
+                              const stored = readLiveDraft(storage, connectedProject, task.task_id);
+                              setDraft(stored.ok ? stored.value : '');
+                              setDraftLabel(stored.ok ? null : stored.label);
+                            }
+                          }}
+                        >
+                          <span className="sb-live-task-head">
+                            <code className="sb-live-task-id">{task.task_id}</code>
+                            <StatusPill status={task.status} waitReason={task.wait_reason} />
+                          </span>
+                          <span className="sb-live-task-meta">{taskMeta(task).join(' · ')}</span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {taskList?.truncated ? (
+                <p className="sb-live-hint" data-testid="live-task-list-truncated">
+                  The list is capped at 256 tasks; older tasks are not shown.
+                </p>
+              ) : null}
+            </section>
+
+            <section className="sb-live-card" aria-label="Live task stream">
+              {selectedTask === null ? (
+                <p className="sb-live-empty" data-testid="live-stream-empty">
+                  Select a task to follow its recorded events.
+                </p>
+              ) : (
+                <>
+                  <div className="sb-live-stream-head">
+                    <h2>
+                      Stream <code>{selectedTask.task_id}</code>
+                    </h2>
+                    <span
+                      className="sb-live-conn-state"
+                      data-testid="live-stream-phase"
+                      data-phase={activeStream.phase}
+                    >
+                      <span
+                        className={`ph ${PHASE_ICONS[activeStream.phase]}`}
+                        aria-hidden="true"
+                      />
+                      {phaseLabel(activeStream)}
+                    </span>
+                  </div>
+                  <p className="sb-live-hint" data-testid="live-stream-count">
+                    {events.length} recorded events · last sequence {activeStream.lastSeq}
+                    {activeStream.cursor !== null ? ' · cursor saved in memory' : ''}
+                  </p>
+                  <p
+                    className="sb-live-status"
+                    role="status"
+                    data-testid="live-stream-announcement"
+                  >
+                    {events.length === 0 ? 'No recorded events yet.' : groupAnnouncement(groups)}
+                  </p>
+                  {activeStream.phase === 'resync' ? (
+                    <div className="sb-live-banner" role="alert" data-testid="live-resync">
+                      <span className="ph ph-warning-circle" aria-hidden="true" />
+                      <span>
+                        Resync required: events before sequence {activeStream.resyncMinSeq ?? '?'}{' '}
+                        were pruned and are not shown. The stream never skips events silently.
+                      </span>
+                    </div>
+                  ) : null}
+                  {activeStream.phase === 'failed' ? (
+                    <div className="sb-live-banner" role="alert" data-testid="live-stream-failed">
+                      <span className="ph ph-x-circle" aria-hidden="true" />
+                      <span>Stream failed: {failureText(activeStream.failure)}</span>
+                    </div>
+                  ) : null}
+                  <div className="sb-live-actions">
+                    <button
+                      type="button"
+                      className="sb-live-button"
+                      data-testid="live-restart-stream"
+                      onClick={restartStream}
+                    >
+                      Restart stream
+                    </button>
+                  </div>
+                  {events.length === 0 ? (
+                    <p className="sb-live-empty" data-testid="live-events-empty">
+                      No recorded events yet.
+                    </p>
+                  ) : (
+                    <ol className="sb-live-events" data-testid="live-events">
+                      {items.map((item) => (
+                        <li key={item.seq} data-testid={`live-event-${item.seq}`}>
+                          <span className="sb-live-event-seq">#{item.seq}</span>
+                          <span className={`ph ${item.icon}`} aria-hidden="true" />
+                          <span className="sb-live-event-label">{item.label}</span>
+                          {item.detail !== null ? (
+                            <span className="sb-live-event-detail">{item.detail}</span>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                  <div className="sb-live-draft">
+                    <label className="sb-live-field" htmlFor="live-draft-input">
+                      <span>Composer draft (not sent)</span>
+                    </label>
+                    <textarea
+                      id="live-draft-input"
+                      data-testid="live-draft"
+                      value={draft}
+                      rows={4}
+                      maxLength={4000}
+                      onChange={(event) => changeDraft(event.target.value)}
+                    />
+                    <p className="sb-live-hint" data-testid="live-draft-note">
+                      Drafts stay on this device per project and task and are never sent
+                      automatically. Sending a task requires a write-enabled service and stays
+                      outside this read-only view.
+                    </p>
+                    {draftLabel !== null ? (
+                      <div className="sb-live-banner" role="alert" data-testid="live-draft-error">
+                        <span className="ph ph-warning-circle" aria-hidden="true" />
+                        <span>Draft storage rejected: {draftLabel}</span>
+                      </div>
+                    ) : null}
+                  </div>
+                </>
+              )}
+            </section>
+          </div>
+        </>
+      )}
+    </main>
+  );
+}
