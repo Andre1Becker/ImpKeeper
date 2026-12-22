@@ -150,6 +150,15 @@ fn unspecified_bind(ip: IpAddr) -> bool {
     }
 }
 
+/// True for multicast and IPv4 broadcast addresses, which are not unicast
+/// LAN bind targets.
+fn multicast_or_broadcast(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_multicast() || v4.is_broadcast(),
+        IpAddr::V6(v6) => v6.is_multicast(),
+    }
+}
+
 fn load_cert_validity(cert_pem: &Path, now: i64) -> Result<(), RemoteError> {
     let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert_pem)
         .map_err(|_| RemoteError::TlsConfig)?
@@ -212,6 +221,9 @@ pub fn validate_config(config: &RemoteConfig, now: i64) -> Result<StartupPlan, R
             load_cert_validity(&tls.cert_pem, now)?;
             if unspecified_bind(addr.ip()) && !config.allow_wildcard_with_tls {
                 return Err(RemoteError::WildcardBindRefused);
+            }
+            if multicast_or_broadcast(addr.ip()) {
+                return Err(RemoteError::Bind("non-unicast bind address".into()));
             }
             Ok(StartupPlan::Tcp {
                 addr,
@@ -745,11 +757,7 @@ fn read_request(stream: &mut Connection) -> Option<HttpRequest> {
     })
 }
 
-fn write_response(
-    stream: &mut Connection,
-    response: &HttpResponse,
-    secure_cookie: bool,
-) -> std::io::Result<()> {
+fn write_response(stream: &mut Connection, response: &HttpResponse) -> std::io::Result<()> {
     let reason = match response.status {
         200 => "OK",
         400 => "Bad Request",
@@ -772,11 +780,6 @@ fn write_response(
     for (k, v) in &response.extra_headers {
         head.push_str(&format!("{k}: {v}\r\n"));
     }
-    if secure_cookie {
-        head.push_str(
-            "Set-Cookie: synapbench_session=; HttpOnly; Secure; SameSite=Strict; Path=/\r\n",
-        );
-    }
     head.push_str("\r\n");
     stream.write_all(head.as_bytes())?;
     stream.write_all(&response.body)?;
@@ -791,7 +794,6 @@ fn query_param(query: &str, key: &str) -> bool {
 
 struct AuthOutcome {
     session: Session,
-    secure_transport: bool,
 }
 
 fn authenticate(
@@ -879,13 +881,6 @@ fn authenticate(
         }
     );
     let peer_trusted = peer.is_some_and(|ip| shared.config.trusted_proxies.contains(&ip));
-    let forwarded_proto = if reverse_proxy && peer_trusted {
-        request.header("x-forwarded-proto")
-    } else {
-        None
-    };
-    let tls_active = matches!(shared.plan, StartupPlan::Tcp { tls: true, .. });
-    let secure_transport = tls_active || forwarded_proto == Some("https");
 
     if reverse_proxy {
         // Only trusted proxies may supply host/forwarded headers; untrusted
@@ -952,10 +947,7 @@ fn authenticate(
             ));
         }
     }
-    Ok(AuthOutcome {
-        session,
-        secure_transport,
-    })
+    Ok(AuthOutcome { session })
 }
 
 fn is_product_read_path(path: &str) -> bool {
@@ -981,14 +973,14 @@ fn handle_connection(shared: Arc<Shared>, mut stream: Connection, peer: Option<I
     // Health is the only unauthenticated endpoint and returns no data.
     if request.method == "GET" && request.path == "/health" {
         let response = HttpResponse::json(200, json!({"status": "ok", "api_version": API_VERSION}));
-        let _ = write_response(&mut stream, &response, false);
+        let _ = write_response(&mut stream, &response);
         return;
     }
 
     // Enrollment is unauthenticated except for the one-time token header.
     if request.method == "POST" && request.path == "/api/v1/auth/enroll" {
         let response = handle_enroll(&shared, &request, &peer_str);
-        let _ = write_response(&mut stream, &response.response, false);
+        let _ = write_response(&mut stream, &response.response);
         return;
     }
 
@@ -999,7 +991,7 @@ fn handle_connection(shared: Arc<Shared>, mut stream: Connection, peer: Option<I
     let auth = match authenticate(&shared, &request, peer, &peer_str, require_csrf, is_stream) {
         Ok(auth) => auth,
         Err(response) => {
-            let _ = write_response(&mut stream, &response, false);
+            let _ = write_response(&mut stream, &response);
             return;
         }
     };
@@ -1016,7 +1008,7 @@ fn handle_connection(shared: Arc<Shared>, mut stream: Connection, peer: Option<I
                 json!({"reason": "route_not_allowed"}),
             );
             let response = HttpResponse::json(403, json!({"error": "route_not_allowed"}));
-            let _ = write_response(&mut stream, &response, auth.secure_transport);
+            let _ = write_response(&mut stream, &response);
             return;
         }
     }
@@ -1027,7 +1019,7 @@ fn handle_connection(shared: Arc<Shared>, mut stream: Connection, peer: Option<I
     }
 
     let response = route(&shared, &request, &auth, &peer_str);
-    let _ = write_response(&mut stream, &response, auth.secure_transport);
+    let _ = write_response(&mut stream, &response);
 }
 
 struct EnrollResult {
@@ -1729,7 +1721,7 @@ fn handle_product_stream(
                 json!({"reason": "invalid_query"}),
             );
             let response = HttpResponse::json(400, json!({"error": PRODUCT_ERROR_INVALID_QUERY}));
-            let _ = write_response(stream, &response, auth.secure_transport);
+            let _ = write_response(stream, &response);
             return;
         }
     };
@@ -1748,13 +1740,13 @@ fn handle_product_stream(
             let error = ProductDataError::ResyncRequired { min_seq };
             let response =
                 product_error_response(shared, auth, project_id, request.path.as_str(), &error);
-            let _ = write_response(stream, &response, auth.secure_transport);
+            let _ = write_response(stream, &response);
             return;
         }
         Err(error) => {
             let response =
                 product_error_response(shared, auth, project_id, request.path.as_str(), &error);
-            let _ = write_response(stream, &response, auth.secure_transport);
+            let _ = write_response(stream, &response);
             return;
         }
     };
@@ -2939,7 +2931,7 @@ fn handle_stream(
         || segments[4] != "tasks"
         || segments[6] != "events"
     {
-        let _ = write_response(stream, &HttpResponse::status(404), auth.secure_transport);
+        let _ = write_response(stream, &HttpResponse::status(404));
         return;
     }
     let project_id = segments[3];
@@ -2959,7 +2951,7 @@ fn handle_stream(
             json!({"reason": "project_not_allowed"}),
         );
         let response = HttpResponse::json(403, json!({"error": "project not allowed"}));
-        let _ = write_response(stream, &response, auth.secure_transport);
+        let _ = write_response(stream, &response);
         return;
     }
     if let Some(product) = shared.product.as_ref() {
@@ -3314,6 +3306,16 @@ mod tests {
         assert_eq!(
             validate_config(&config, NOW),
             Err(RemoteError::WildcardBindRefused)
+        );
+        config.bind_addr = Some("224.0.0.1:8080".parse().unwrap());
+        assert_eq!(
+            validate_config(&config, NOW),
+            Err(RemoteError::Bind("non-unicast bind address".into()))
+        );
+        config.bind_addr = Some("255.255.255.255:8080".parse().unwrap());
+        assert_eq!(
+            validate_config(&config, NOW),
+            Err(RemoteError::Bind("non-unicast bind address".into()))
         );
         config.bind_addr = Some("0.0.0.0:8080".parse().unwrap());
         config.allow_wildcard_with_tls = true;
@@ -4113,6 +4115,52 @@ mod tests {
                 Arc::new(StorageProductData::new(db)),
                 redactor_secrets,
             )
+        }
+
+        #[test]
+        fn tls_enrollment_sets_the_secure_cookie_and_authenticated_responses_keep_it() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("cookie.sqlite");
+            let (server, cert_dir, _audit_dir) = start_product_tls(clock, &db_path, &[]);
+            let mut client = connect_tls(&server, cert_dir.path(), "localhost");
+            let (status, headers, body) = client.send_raw(
+                "POST",
+                "/api/v1/auth/enroll",
+                &[
+                    ("X-Enrollment-Token", ENROLL_TOKEN),
+                    ("X-Device-Name", "cookie-device"),
+                ],
+                b"",
+            );
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            let value: Value = serde_json::from_slice(&body).unwrap();
+            client.cookie = value["cookie_value"].as_str().unwrap().to_string();
+            client.csrf = value["csrf_token"].as_str().unwrap().to_string();
+            client.session_id = value["session_id"].as_str().unwrap().to_string();
+            assert_eq!(
+                headers.get("set-cookie"),
+                Some(&format!(
+                    "synapbench_session={}; HttpOnly; Secure; SameSite=Strict; Path=/",
+                    client.cookie
+                )),
+                "enrollment must set the secure session cookie exactly once"
+            );
+            let (status, headers, body) =
+                client.send_raw("GET", "/api/v1/projects/project-a/tasks", &[], b"");
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            assert!(
+                !headers.contains_key("set-cookie"),
+                "authenticated TLS responses must not clear the session cookie: {headers:?}"
+            );
+            let (status, headers, _) =
+                client.send_raw("GET", "/api/v1/projects/project-a/tasks/task-1", &[], b"");
+            assert!(
+                status == 200 || status == 404,
+                "authenticated read must not be refused: {status}"
+            );
+            assert!(!headers.contains_key("set-cookie"));
+            server.shutdown();
         }
 
         #[test]

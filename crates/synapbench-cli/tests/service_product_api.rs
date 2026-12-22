@@ -1368,6 +1368,38 @@ fn cli_serve_refuses_invalid_product_api_inputs_before_opening_the_database() {
             }),
         ),
         (
+            "api_addr",
+            Box::new({
+                let cert = tls.cert_path.display().to_string();
+                let key = tls.key_path.display().to_string();
+                move |args| {
+                    replace_flag_value(args, "--api-addr", "224.0.0.1:8443");
+                    args.extend([
+                        "--api-tls-cert".into(),
+                        cert.clone(),
+                        "--api-tls-key".into(),
+                        key.clone(),
+                    ]);
+                }
+            }),
+        ),
+        (
+            "api_addr",
+            Box::new({
+                let cert = tls.cert_path.display().to_string();
+                let key = tls.key_path.display().to_string();
+                move |args| {
+                    replace_flag_value(args, "--api-addr", "255.255.255.255:8443");
+                    args.extend([
+                        "--api-tls-cert".into(),
+                        cert.clone(),
+                        "--api-tls-key".into(),
+                        key.clone(),
+                    ]);
+                }
+            }),
+        ),
+        (
             "api_tls",
             Box::new({
                 let link = cert_link.display().to_string();
@@ -2907,6 +2939,7 @@ struct TlsApi {
     cookie: String,
     csrf: String,
     session_id: String,
+    enroll_set_cookie: Vec<String>,
 }
 
 impl TlsApi {
@@ -2917,6 +2950,7 @@ impl TlsApi {
             cookie: String::new(),
             csrf: String::new(),
             session_id: String::new(),
+            enroll_set_cookie: Vec::new(),
         }
     }
 
@@ -2936,13 +2970,13 @@ impl TlsApi {
         rustls::StreamOwned::new(conn, tcp)
     }
 
-    fn request(
+    fn request_raw(
         &mut self,
         method: &str,
         path: &str,
         headers: &[(&str, &str)],
         body: &str,
-    ) -> (u16, String) {
+    ) -> (u16, Vec<(String, String)>, String) {
         let mut stream = self.open(Duration::from_secs(10));
         let mut head =
             format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nOrigin: https://localhost\r\n");
@@ -2972,11 +3006,28 @@ impl TlsApi {
             .nth(1)
             .and_then(|value| value.parse().ok())
             .unwrap_or(0);
-        (status, response_body.to_string())
+        let mut response_headers = Vec::new();
+        for line in response_head.lines().skip(1) {
+            if let Some((name, value)) = line.split_once(':') {
+                response_headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
+            }
+        }
+        (status, response_headers, response_body.to_string())
+    }
+
+    fn request(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> (u16, String) {
+        let (status, _, body) = self.request_raw(method, path, headers, body);
+        (status, body)
     }
 
     fn enroll(&mut self, token: &str) -> u16 {
-        let (status, body) = self.request(
+        let (status, headers, body) = self.request_raw(
             "POST",
             "/api/v1/auth/enroll",
             &[
@@ -2986,6 +3037,11 @@ impl TlsApi {
             "",
         );
         if status == 200 {
+            self.enroll_set_cookie = headers
+                .iter()
+                .filter(|(name, _)| name == "set-cookie")
+                .map(|(_, value)| value.clone())
+                .collect();
             let value: Value = serde_json::from_str(&body).expect("enroll JSON");
             self.cookie = value["cookie_value"]
                 .as_str()
@@ -3111,6 +3167,14 @@ fn cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anony
         "first enrollment must succeed"
     );
     assert!(!api.cookie.is_empty() && !api.csrf.is_empty());
+    assert_eq!(
+        api.enroll_set_cookie,
+        vec![format!(
+            "synapbench_session={}; HttpOnly; Secure; SameSite=Strict; Path=/",
+            api.cookie
+        )],
+        "enrollment must set exactly one secure session cookie"
+    );
     let mut second_device = TlsApi::new(address, Arc::clone(&client_config));
     assert_eq!(
         second_device.enroll(ENROLL_TOKEN),
@@ -3118,8 +3182,13 @@ fn cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anony
         "a consumed enrollment token must be refused"
     );
 
-    let (status, body) = api.request("GET", "/api/v1/projects/project-a/tasks", &[], "");
+    let (status, headers, body) =
+        api.request_raw("GET", "/api/v1/projects/project-a/tasks", &[], "");
     assert_eq!(status, 200, "task list with session cookie: {body}");
+    assert!(
+        headers.iter().all(|(name, _)| name != "set-cookie"),
+        "authenticated TLS responses must not clear the session cookie: {headers:?}"
+    );
     let list: Value = serde_json::from_str(&body).expect("task list JSON");
     assert_exact_keys(&list, &LIST_KEYS, "task list");
     assert_eq!(list["contract_version"], 5);
@@ -3142,6 +3211,20 @@ fn cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anony
 
     let (status, body) = api.request("GET", "/api/v1/projects/project-a/tasks/task-1", &[], "");
     assert_eq!(status, 200, "task detail over TLS: {body}");
+
+    let (status, headers, body) =
+        api.request_raw("GET", "/api/v1/projects/project-a/tasks", &[], "");
+    assert_eq!(status, 200, "task list after submission: {body}");
+    assert!(
+        headers.iter().all(|(name, _)| name != "set-cookie"),
+        "authenticated TLS responses must not clear the session cookie: {headers:?}"
+    );
+    let list: Value = serde_json::from_str(&body).expect("task list JSON");
+    assert_exact_keys(&list, &LIST_KEYS, "task list after submission");
+    let tasks = list["tasks"].as_array().expect("tasks array");
+    assert_eq!(tasks.len(), 1, "submitted task must be listed: {list}");
+    assert_eq!(tasks[0]["task_id"], "task-1");
+    assert_eq!(tasks[0]["status"], "queued");
 
     // Subscribe to the event stream over TLS with the session cookie and the
     // allowlisted https origin, then revoke the session and watch it close.
@@ -3207,14 +3290,41 @@ fn cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anony
     );
     let stream_text = received.lock().expect("stream buffer").clone();
     assert!(
+        stream_text.starts_with("HTTP/1.1 200 OK"),
+        "stream must open with 200 OK: {stream_text}"
+    );
+    assert!(
         stream_text.contains("task_created"),
         "stream must replay the task event: {stream_text}"
     );
+    let frame_line = stream_text
+        .lines()
+        .find_map(|line| line.strip_prefix("data: "))
+        .expect("SSE data frame");
+    let frame: Value = serde_json::from_str(frame_line).expect("SSE frame JSON");
+    assert_exact_keys(&frame, &FRAME_KEYS, "SSE frame");
+    assert_eq!(frame["contract_version"], 5);
+    assert_eq!(frame["event"]["type"], "task_created");
     assert_absent("tls stream", &stream_text);
 
     // The revoked session cookie is refused on the next request.
     let (status, body) = api.request("GET", "/api/v1/projects/project-a/tasks", &[], "");
     assert_eq!(status, 401, "revoked session must be refused: {body}");
+
+    let (status, headers, body) = api.request_raw(
+        "GET",
+        "/api/v1/projects/project-a/tasks/task-1/events",
+        &[],
+        "",
+    );
+    assert_eq!(
+        status, 401,
+        "revoked session stream subscription must be refused: {body}"
+    );
+    assert!(
+        headers.iter().all(|(name, _)| name != "set-cookie"),
+        "refused TLS responses must not clear the session cookie: {headers:?}"
+    );
 
     let audit = rusqlite::Connection::open(&audit_db).expect("open audit db");
     let closed: i64 = audit
@@ -3243,6 +3353,29 @@ fn cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anony
     let stderr_text = stderr_thread.join().expect("stderr thread");
     assert_absent("stdout", &stdout_lines.join("\n"));
     assert_absent("stderr", &stderr_text);
+    let key_pem = fs::read_to_string(&tls.key_path).expect("read tls key");
+    let key_line = key_pem
+        .lines()
+        .find(|line| !line.starts_with("-----") && line.len() >= 32)
+        .expect("key body line");
+    let key_fragment = &key_line[..24];
+    let stdout_text = stdout_lines.join("\n");
+    assert!(
+        !stdout_text.contains(key_fragment),
+        "stdout leaked the TLS private key"
+    );
+    assert!(
+        !stderr_text.contains(key_fragment),
+        "stderr leaked the TLS private key"
+    );
+    assert!(
+        !file_contains(&db, key_fragment.as_bytes()),
+        "service database leaked the TLS private key"
+    );
+    assert!(
+        !file_contains(&audit_db, key_fragment.as_bytes()),
+        "audit database leaked the TLS private key"
+    );
     assert_no_secrets_in_file_set("service database", &db);
     assert_no_secrets_in_file_set("audit database", &audit_db);
 }
@@ -3362,4 +3495,208 @@ fn cli_serve_api_refuses_mismatched_tls_certificate_and_key_before_any_write() {
         .expect("event count");
     assert_eq!(tasks, 0, "startup refusal must not create a task");
     assert_eq!(events, 0, "startup refusal must not record events");
+}
+
+#[test]
+fn cli_serve_api_refuses_malformed_tls_certificate_before_any_write() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("malformed-tls.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    copy_fixture_project("project-a", &root);
+    let token_file = dir.path().join("enroll.token");
+    fs::write(&token_file, ENROLL_TOKEN).expect("token file");
+    let reauth_file = dir.path().join("owner.reauth");
+    fs::write(&reauth_file, OWNER_REAUTH).expect("reauth file");
+    let audit_db = dir.path().join("audit.db");
+    let tls = write_tls_cert(&dir.path().join("pair"), false);
+    let malformed = dir.path().join("malformed-cert.pem");
+    fs::write(&malformed, b"this is not a pem certificate\n").expect("malformed cert");
+
+    let mut args = serve_args(&db, &root, "http://127.0.0.1:9", false);
+    args.extend(["--task".into(), TASK.into(), "--goal".into(), GOAL.into()]);
+    args.extend(api_args(
+        "127.0.0.1:0",
+        "https://localhost",
+        &audit_db,
+        &token_file,
+        &reauth_file,
+    ));
+    args.extend([
+        "--api-tls-cert".into(),
+        malformed.display().to_string(),
+        "--api-tls-key".into(),
+        tls.key_path.display().to_string(),
+    ]);
+    let output = Command::new(env!("CARGO_BIN_EXE_synapbench"))
+        .args(&args)
+        .output()
+        .expect("run serve");
+    assert!(
+        !output.status.success(),
+        "a malformed TLS certificate must refuse startup"
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "startup refusal must print no ready or tick line: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("product API startup failed"),
+        "startup refusal message missing: {stderr}"
+    );
+    let conn = rusqlite::Connection::open(&db).expect("open db");
+    let tasks: i64 = conn
+        .query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0))
+        .expect("task count");
+    let events: i64 = conn
+        .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
+        .expect("event count");
+    assert_eq!(tasks, 0, "startup refusal must not create a task");
+    assert_eq!(events, 0, "startup refusal must not record events");
+}
+
+#[test]
+fn cli_serve_api_lan_tls_read_only_mode_serves_reads_and_refuses_write_routes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("lan-tls-readonly.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    copy_fixture_project("project-a", &root);
+    let token_file = dir.path().join("enroll.token");
+    fs::write(&token_file, ENROLL_TOKEN).expect("token file");
+    let reauth_file = dir.path().join("owner.reauth");
+    fs::write(&reauth_file, OWNER_REAUTH).expect("reauth file");
+    let audit_db = dir.path().join("audit.db");
+    let stop_file = dir.path().join("service.stop");
+    let tls = write_tls_cert(&dir.path().join("tls"), false);
+    let client_config = test_tls_client_config(&tls.cert_der);
+
+    let mut args = serve_args(&db, &root, "http://127.0.0.1:9", false);
+    args.extend([
+        "--poll-millis".to_string(),
+        "20".to_string(),
+        "--stop-file".to_string(),
+        stop_file.display().to_string(),
+    ]);
+    args.extend(api_args(
+        "127.0.0.1:0",
+        "https://localhost",
+        &audit_db,
+        &token_file,
+        &reauth_file,
+    ));
+    args.extend([
+        "--api-tls-cert".into(),
+        tls.cert_path.display().to_string(),
+        "--api-tls-key".into(),
+        tls.key_path.display().to_string(),
+    ]);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_synapbench"))
+        .args(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve");
+    let stdout = child.stdout.take().expect("stdout");
+    let stderr = child.stderr.take().expect("stderr");
+    let mut child = ChildGuard::new(child);
+    let (tx, rx): (_, Receiver<String>) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let stderr_thread = thread::spawn(move || {
+        let mut text = String::new();
+        let _ = BufReader::new(stderr).read_to_string(&mut text);
+        text
+    });
+
+    let mut stdout_lines: Vec<String> = Vec::new();
+    let ready_line = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("read product API ready line");
+    stdout_lines.push(ready_line.clone());
+    assert!(
+        ready_line
+            .starts_with("{\"contract_version\":14,\"kind\":\"product_api_ready\",\"address\":\""),
+        "ready line shape and key order: {ready_line}"
+    );
+    let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
+    assert_exact_keys(&ready, &READY_KEYS, "ready line");
+    assert_eq!(ready["contract_version"], 14);
+    let address: SocketAddr = ready["address"]
+        .as_str()
+        .expect("bound address")
+        .parse()
+        .expect("socket address");
+
+    let mut api = TlsApi::new(address, Arc::clone(&client_config));
+    assert_eq!(api.enroll(ENROLL_TOKEN), 200, "enrollment over TLS");
+    assert_eq!(api.enroll_set_cookie.len(), 1);
+    assert!(
+        api.enroll_set_cookie[0].contains("; HttpOnly; Secure; SameSite=Strict; Path=/"),
+        "read-only enrollment cookie must be secure: {:?}",
+        api.enroll_set_cookie
+    );
+
+    let (status, headers, body) =
+        api.request_raw("GET", "/api/v1/projects/project-a/tasks", &[], "");
+    assert_eq!(status, 200, "read-only task list over TLS: {body}");
+    assert!(
+        headers.iter().all(|(name, _)| name != "set-cookie"),
+        "authenticated TLS responses must not clear the session cookie: {headers:?}"
+    );
+    let list: Value = serde_json::from_str(&body).expect("task list JSON");
+    assert_exact_keys(&list, &LIST_KEYS, "read-only task list");
+    assert_eq!(list["contract_version"], 5);
+    assert_eq!(list["project_id"], PROJECT);
+
+    let reauth_body = format!(r#"{{"password":"{OWNER_REAUTH}"}}"#);
+    let (status, body) = api.request("POST", "/api/v1/auth/reauth", &[], &reauth_body);
+    assert_eq!(status, 403, "read-only TLS reauth must be refused: {body}");
+    assert!(
+        body.contains("route_not_allowed"),
+        "read-only reauth must answer route_not_allowed: {body}"
+    );
+    let revoke_body = format!(r#"{{"session_id":"{}"}}"#, api.session_id);
+    let (status, body) = api.request("POST", "/api/v1/auth/revoke-session", &[], &revoke_body);
+    assert_eq!(
+        status, 403,
+        "read-only TLS session revocation must be refused: {body}"
+    );
+    let (status, body) = api.request(
+        "POST",
+        "/api/v1/projects/project-a/tasks",
+        &[],
+        r#"{"task_id":"task-1"}"#,
+    );
+    assert_eq!(
+        status, 403,
+        "read-only TLS task submission must be refused: {body}"
+    );
+    assert!(body.contains("route_not_allowed"));
+
+    fs::write(&stop_file, b"stop").expect("stop file");
+    let summary = read_api_summary(&mut stdout_lines, &rx);
+    assert_eq!(summary["stop_reason"], "stop_requested");
+    let exit = child.wait();
+    assert!(
+        exit.success(),
+        "serve must exit zero after stop_requested: {exit:?}"
+    );
+    for line in rx.try_iter() {
+        stdout_lines.push(line);
+    }
+    let stderr_text = stderr_thread.join().expect("stderr thread");
+    assert_absent("stdout", &stdout_lines.join("\n"));
+    assert_absent("stderr", &stderr_text);
+    assert_no_secrets_in_file_set("service database", &db);
+    assert_no_secrets_in_file_set("audit database", &audit_db);
 }

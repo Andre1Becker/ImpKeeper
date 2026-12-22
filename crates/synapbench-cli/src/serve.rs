@@ -248,6 +248,15 @@ fn unspecified_bind(ip: std::net::IpAddr) -> bool {
     }
 }
 
+/// True for multicast and IPv4 broadcast addresses, which are not unicast
+/// LAN bind targets.
+fn multicast_or_broadcast(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_multicast() || v4.is_broadcast(),
+        std::net::IpAddr::V6(v6) => v6.is_multicast(),
+    }
+}
+
 fn validate_tls_pem_path(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let text = path.to_str().ok_or_else(|| invalid_api_input("api_tls"))?;
     if text.is_empty() || text.len() > MAX_API_PATH_CHARS || text.chars().any(char::is_control) {
@@ -300,10 +309,10 @@ fn validate_product_api_args(
         .parse()
         .map_err(|_| invalid_api_input("api_addr"))?;
     if tls.is_some() {
-        // LAN TLS mode refuses the wildcard bind: `allow_wildcard_with_tls`
-        // stays false, so an unspecified address (including the IPv4-mapped
-        // IPv6 form `::ffff:0.0.0.0`) is refused up front.
-        if unspecified_bind(addr.ip()) {
+        // LAN TLS mode binds a unicast address only: the wildcard form
+        // (including the IPv4-mapped IPv6 `::ffff:0.0.0.0`), multicast and
+        // broadcast addresses are refused up front.
+        if unspecified_bind(addr.ip()) || multicast_or_broadcast(addr.ip()) {
             return Err(invalid_api_input("api_addr"));
         }
     } else if !addr.ip().is_loopback() {

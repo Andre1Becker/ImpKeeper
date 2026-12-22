@@ -9,6 +9,7 @@ Procedure for reaching the `synapbench serve` product API from a second device o
 - The service host and the second device are on the same LAN; the service host has a stable LAN address (example `192.168.1.20`).
 - A built `synapbench` binary with the `synapbench-report-worker` binary beside it (or pass `--worker <path>`), `openssl` and `curl` on the service host; `serve` resolves the report worker before it starts.
 - A prepared project root directory (for example a copy of `fixtures/mvp/project-a`) containing the bound report `reports/test-report.json` and the cited source files; `--project-root` must be an existing directory.
+- On the second device: `curl` and the copied certificate; sections 5–7 run there, sections 2–4 on the service host.
 - Three secret files outside the repository: the one-time enrollment token (16–512 printable characters), the owner re-authentication secret (same length and character rules) and the TLS private key. Restrict them (for example `chmod 600`).
 - At least one allowed browser origin, for example `https://192.168.1.20:8443` for the browser shell or API client on the LAN.
 
@@ -38,6 +39,7 @@ An expired certificate is refused at service startup (`product API startup faile
 ## 4. Start the service with the LAN TLS pair
 
 ```bash
+mkdir -p ~/.config/synapbench ~/.local/share/synapbench
 printf '%s' '<enrollment-token>' > ~/.config/synapbench/enroll.token
 printf '%s' '<owner-reauth-secret>' > ~/.config/synapbench/owner.reauth
 chmod 600 ~/.config/synapbench/enroll.token ~/.config/synapbench/owner.reauth
@@ -52,6 +54,7 @@ synapbench serve \
   --stop-file ~/.config/synapbench/service.stop \
   --api-addr 192.168.1.20:8443 \
   --api-allowed-origin https://192.168.1.20:8443 \
+  --api-allowed-origin https://synapbench.local:8443 \
   --api-audit-db ~/.local/share/synapbench/audit.db \
   --api-enrollment-token-file ~/.config/synapbench/enroll.token \
   --api-owner-reauth-file ~/.config/synapbench/owner.reauth \
@@ -62,7 +65,7 @@ synapbench serve \
 
 `--api-write` reaches the accepted write/control routes, the approval inbox and decision routes, the fresh owner re-authentication route, session revocation and device-enrollment issuance used in sections 6 and 7; without it the instance is read-only over the same TLS boundary and those routes answer `403 {"error":"route_not_allowed"}`. Drop the stop-file flag only if you stop the service another way. The first stdout line is the ready line: `{"contract_version":14,"kind":"product_api_ready","address":"192.168.1.20:8443"}`; because the TLS pair is set, reach it with `https://`.
 
-Refused before startup: only one of `--api-tls-cert`/`--api-tls-key`, a certificate/key path that is unreadable, missing, a directory, a symlink, not a regular file, empty, control-character-bearing or over 1024 bytes (`invalid service input: api_tls`), the wildcard addresses `0.0.0.0`, `::` and the IPv4-mapped IPv6 form `::ffff:0.0.0.0` (`invalid service input: api_addr`) and an unparseable certificate, a mismatched certificate/key pair or an expired certificate (`product API startup failed`). A missing or unreadable path is already refused as `api_tls`. The PEM paths must be regular files: symlinked certificate layouts (for example certbot `live/` links or container secret mounts) are refused as `api_tls`, so copy the real files into place (mode 600 for the key).
+Refused before startup: only one of `--api-tls-cert`/`--api-tls-key`, a certificate/key path that is unreadable, missing, a directory, a symlink, not a regular file, empty, control-character-bearing or over 1024 bytes (`invalid service input: api_tls`), the wildcard addresses `0.0.0.0`, `::` and the IPv4-mapped IPv6 form `::ffff:0.0.0.0` as well as multicast/broadcast addresses (`invalid service input: api_addr`) and an unparseable certificate, a mismatched certificate/key pair or an expired certificate (`product API startup failed`). A missing or unreadable path is already refused as `api_tls`. The PEM paths must be regular files: symlinked certificate layouts (for example certbot `live/` links or container secret mounts) are refused as `api_tls`, so copy the real files into place (mode 600 for the key).
 
 ## 5. Enroll the second device (one time)
 
@@ -74,7 +77,7 @@ curl --cacert ~/.config/synapbench/lan-cert.pem \
   -H "Content-Length: 0"
 ```
 
-A successful enrollment returns `200` with `session_id`, `cookie_value` and `csrf_token`. Keep the cookie value and CSRF token in memory only; the enrollment token is consumed by the first enrollment and a second attempt returns `401`. Without `--api-write` there is no token-issuance route: to enroll another device, restart the service with a fresh one-time token file. On a `--api-write` instance a newly enrolled owner session with fresh re-authentication can issue one more one-time token: `POST /api/v1/admin/device-enrollments` with body `{}`, headers `Cookie`, `Origin` and `X-CSRF-Token`; it returns `200 {"enrollment_token":"..."}` and is audited with `issued_one_time_token`.
+A successful enrollment returns `200` with `session_id`, `cookie_value` and `csrf_token`, and it is the only response that sets the `Set-Cookie` header (`HttpOnly; Secure; SameSite=Strict`); later authenticated responses never clear or replace the session cookie. Keep the cookie value and CSRF token in memory only; the enrollment token is consumed by the first enrollment and a second attempt returns `401`. Without `--api-write` there is no token-issuance route: to enroll another device, restart the service with a fresh one-time token file. On a `--api-write` instance a newly enrolled owner session with fresh re-authentication can issue one more one-time token: `POST /api/v1/admin/device-enrollments` with body `{}`, headers `Cookie`, `Origin` and `X-CSRF-Token`; it returns `200 {"enrollment_token":"..."}` and is audited with `issued_one_time_token`.
 
 ## 6. Log in, read and subscribe
 
@@ -109,7 +112,7 @@ curl --cacert ~/.config/synapbench/lan-cert.pem -N \
   "https://192.168.1.20:8443/api/v1/projects/project-a/tasks/task-1/events"
 ```
 
-The submission returns `201` with the nine-key task summary and records a `task_created` event. A task submitted without a `goal` stays `queued` at version 1; the service loop then reports non-fatal `busy` ticks with reason `goal_missing` without claiming or writing, so it never calls a provider, while its stored events remain replayable on the stream. A submission carrying a `goal` (`{"task_id":"task-1","goal":"..."}`) is executed by the unchanged runner and needs a reachable provider route (`--base-url`). With `--api-write` the runner's one-time `read_test_report` approval stays pending until decided, so the task waits with wait reason `approval`: list it with `GET /api/v1/projects/project-a/approvals`, decide with `POST /api/v1/projects/project-a/approvals/<approval_id>/decision` and body `{"decision":"approve","expected_scope_hash":"<scope_hash>"}` inside the 120 s fresh-re-authentication window, then resume with `POST /api/v1/projects/project-a/tasks/task-1/control` and body `{"action":"resume","expected_version":<version>}`; the next tick completes the task with one report read. Starting the service with `--approve-read` approves the fresh pending request automatically instead. The event stream replays stored events with signed cursors, then follows live events until the session is revoked or the service shuts down. A cursor signed for another project or task answers `403 {"error":"cursor_binding_mismatch"}`; a cursor below the retention floor answers `409 {"error":"resync_required","min_seq":<floor>}` and an open stream emits an `event: resync` frame before closing.
+The submission returns `201` with the nine-key task summary and records a `task_created` event. A task submitted without a `goal` stays `queued` at version 1; the service loop then reports non-fatal `busy` ticks with reason `goal_missing` without claiming or writing, so it never calls a provider, while its stored events remain replayable on the stream. A submission carrying a `goal` (`{"task_id":"task-1","goal":"..."}`) is executed by the unchanged runner and needs a reachable provider route (`--base-url`). With `--api-write` the runner's one-time `read_test_report` approval stays pending until decided, so the task waits with wait reason `approval`: list it with `GET /api/v1/projects/project-a/approvals`, decide with `POST /api/v1/projects/project-a/approvals/<approval_id>/decision` and body `{"decision":"approve","expected_scope_hash":"<scope_hash>"}` inside the 120 s fresh-re-authentication window, then resume with `POST /api/v1/projects/project-a/tasks/task-1/control` and body `{"action":"resume","expected_version":<version>}`; the next tick completes the task with one report read. Starting the service with `--approve-read` approves the fresh pending request automatically instead. The event stream replays stored events with signed cursors, then follows live events until the session is revoked or the service shuts down. A malformed, tampered or future cursor answers `400 {"error":"invalid_cursor"}`, a cursor signed for another project or task answers `403 {"error":"cursor_binding_mismatch"}`; a cursor below the retention floor answers `409 {"error":"resync_required","min_seq":<floor>}` and an open stream emits an `event: resync` frame before closing.
 
 ## 7. Revoke the session and verify the refusals
 
