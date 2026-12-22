@@ -1,6 +1,6 @@
 # ADR 0108 — WP05 write-capable product API exposure in the service (`synapbench serve --api-write`)
 
-- Status: implemented, independently reviewed (findings applied) and locally verified under the standing owner approval; implementation CI pending
+- Status: accepted under the standing owner approval after implementation CI [51076486443](https://github.com/Andre1Becker/SynapBench/actions/runs/51076486443) passed on `bbd1170`; independently reviewed (findings applied) and locally verified
 - Decision scope: the `synapbench serve` product-API flag group and wiring (`crates/synapbench-cli/src/serve.rs`), the service discovery non-fatal halt states (`crates/synapbench-orchestrator/src/service.rs`), the runner contract version constant (`crates/synapbench-orchestrator/src/runner.rs`), [runner contract](../contracts/runner-contracts.md) version 12 (`RUNNER_CONTRACT_VERSION = 12`) and the real-process service tests (`crates/synapbench-cli/tests/service_product_api.rs`); the product API contract version 4 (`PRODUCT_API_CONTRACT_VERSION = 4`), the WP02 authority boundary, orchestrator contract 37 and schema 32 unchanged
 
 ## Context
