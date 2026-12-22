@@ -220,6 +220,13 @@ fn grant(id: &str, credential_ref: &str, port: u16) -> Grant {
     }
 }
 
+fn grant_on_host(id: &str, credential_ref: &str, host: &str, port: u16) -> Grant {
+    let mut grant = grant(id, credential_ref, port);
+    grant.target.allowed_hosts = vec![host.to_string()];
+    grant.target.allowed_resolved_ips = vec![host.to_string()];
+    grant
+}
+
 fn broker_auth(broker: &Arc<Broker>, gate: Arc<dyn ProviderRuntimeGate>) -> RunnerProviderAuth {
     RunnerProviderAuth::Broker {
         broker: Arc::clone(broker),
@@ -227,6 +234,400 @@ fn broker_auth(broker: &Arc<Broker>, gate: Arc<dyn ProviderRuntimeGate>) -> Runn
         account_id: ACCOUNT_A.to_string(),
         credential_ref: CREDENTIAL_A.to_string(),
     }
+}
+
+fn production_https_auth(
+    broker: &Arc<Broker>,
+    gate: Arc<dyn ProviderRuntimeGate>,
+    cert: rustls::pki_types::CertificateDer<'static>,
+) -> RunnerProviderAuth {
+    let transport =
+        synapbench_providers::live_transport::LiveHttpsTransport::with_root_certificates(
+            vec![cert],
+            2_000,
+            65_536,
+        )
+        .expect("TLS transport");
+    RunnerProviderAuth::BrokerHttps {
+        broker: Arc::clone(broker),
+        gate,
+        account_id: ACCOUNT_A.to_string(),
+        credential_ref: CREDENTIAL_A.to_string(),
+        transport,
+    }
+}
+
+#[allow(deprecated)]
+fn tls_material(
+    name: &str,
+) -> (
+    rustls::pki_types::CertificateDer<'static>,
+    rustls::ServerConfig,
+) {
+    let issued =
+        rcgen::generate_simple_self_signed(vec![name.to_string()]).expect("TLS certificate");
+    let cert = issued.cert.der().clone();
+    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(issued.signing_key.serialize_der());
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("TLS versions")
+    .with_no_client_auth()
+    .with_single_cert(vec![cert.clone()], key.into())
+    .expect("TLS configuration");
+    (cert, config)
+}
+
+fn tls_exchange(
+    listener: &std::net::TcpListener,
+    config: &Arc<rustls::ServerConfig>,
+    status_line: &str,
+    content_type: &str,
+    reply: &[u8],
+) -> std::io::Result<(String, serde_json::Value)> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::time::{Duration, Instant};
+    let timeout = Duration::from_secs(3);
+    let until = Instant::now() + timeout;
+    listener.set_nonblocking(true)?;
+    let socket = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < until => {
+                std::thread::park_timeout(Duration::from_millis(5));
+            }
+            Err(err) => return Err(err),
+        }
+    };
+    socket.set_nonblocking(false)?;
+    socket.set_read_timeout(Some(timeout))?;
+    socket.set_write_timeout(Some(timeout))?;
+    let connection = rustls::ServerConnection::new(config.clone()).expect("TLS server");
+    let mut stream = BufReader::new(rustls::StreamOwned::new(connection, socket));
+    let mut head = String::new();
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        if stream.read_line(&mut line)? == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = size.trim().parse::<usize>().expect("request length");
+            assert!(length <= 65_536);
+        }
+        head.push_str(&line);
+        if line == "\r\n" {
+            break;
+        }
+    }
+    let mut body = vec![0; length];
+    stream.read_exact(&mut body)?;
+    let body = serde_json::from_slice(&body).expect("provider request JSON");
+    let tls = stream.get_mut();
+    write!(
+        tls,
+        "{status_line}\r\nContent-Type: {content_type}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+    )?;
+    let mid = reply.len() / 2;
+    for chunk in [&reply[..mid], &reply[mid..]] {
+        write!(tls, "{:x}\r\n", chunk.len())?;
+        tls.write_all(chunk)?;
+        tls.write_all(b"\r\n")?;
+    }
+    tls.write_all(b"0\r\n\r\n")?;
+    tls.flush()?;
+    Ok((head, body))
+}
+
+#[test]
+fn production_https_quota_failure_switches_route_without_repeating_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner-failover-tls.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let (cert, config) = tls_material("localhost");
+    let config = Arc::new(config);
+    let listener_a = std::net::TcpListener::bind("127.0.0.1:0").expect("bind A");
+    let port_a = listener_a.local_addr().expect("addr A").port();
+    let listener_b = std::net::TcpListener::bind("127.0.0.1:0").expect("bind B");
+    let port_b = listener_b.local_addr().expect("addr B").port();
+    let broker = broker_fixture(dir.path(), &fixed);
+    broker
+        .store_grant(grant_on_host("grant-a", CREDENTIAL_A, "localhost", port_a))
+        .expect("store grant A");
+    broker
+        .store_grant(grant_on_host("grant-b", CREDENTIAL_B, "localhost", port_b))
+        .expect("store grant B");
+    let registry = registry_fixture(dir.path(), &fixed);
+    let base_url_a = format!("https://localhost:{port_a}");
+    let base_url_b = format!("https://localhost:{port_b}");
+    let candidates = [candidate(ACCOUNT_B, MODEL_B, false)];
+    let requirements = RouteRequirements::default();
+    let routes = [route_entry(&base_url_b)];
+    let policy = BackoffPolicy::default();
+    let failover = failover_config(&candidates, &requirements, &routes, &policy);
+    let req = request(
+        &root,
+        &base_url_a,
+        production_https_auth(&broker, dyn_gate(&registry), cert),
+        Some(failover),
+    );
+    validate_request(&req).expect("valid production HTTPS failover config");
+    let quota_body =
+        br#"{"error":{"code":"insufficient_quota","message":"quota exhausted"}}"#.to_vec();
+    let cfg_b = Arc::clone(&config);
+    let server_a = std::thread::spawn(move || {
+        let replies: [(&str, &str, &[u8]); 2] = [
+            ("HTTP/1.1 200 OK", "text/event-stream", TOOL_TURN),
+            (
+                "HTTP/1.1 429 Too Many Requests",
+                "application/json",
+                quota_body.as_slice(),
+            ),
+        ];
+        replies
+            .iter()
+            .map(|(status, content_type, body)| {
+                tls_exchange(&listener_a, &config, status, content_type, body)
+            })
+            .collect::<Vec<_>>()
+    });
+    let server_b = std::thread::spawn(move || {
+        tls_exchange(
+            &listener_b,
+            &cfg_b,
+            "HTTP/1.1 200 OK",
+            "text/event-stream",
+            CITATION_TURN,
+        )
+    });
+    let reads = Arc::new(AtomicU32::new(0));
+    let outcome = run_next_task(
+        &mut orch,
+        &req,
+        counting_job(&root, Arc::clone(&reads)),
+        clock.clone(),
+        &redactor,
+    )
+    .expect("run task");
+    let received_a = server_a.join().expect("server A thread");
+    let received_b = server_b
+        .join()
+        .expect("server B thread")
+        .expect("TLS B request");
+
+    assert_eq!(outcome.contract_version, RUNNER_CONTRACT_VERSION);
+    assert_eq!(outcome.outcome, "completed");
+    assert_eq!(outcome.answer.as_deref(), Some(ANSWER));
+    assert_eq!(outcome.provider_turns, 3);
+    assert_eq!(outcome.checkpoints, 3);
+    assert!(outcome.tool_dispatched);
+    assert_eq!(outcome.journal_state, Some("confirmed"));
+    assert_eq!(outcome.lease_epoch, Some(2));
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "report read must run once");
+    assert_eq!(received_a.len(), 2);
+    for exchange in received_a {
+        let (head, body) = exchange.expect("TLS A request");
+        assert_eq!(body["model"], MODEL_A);
+        assert!(
+            head.lines().any(|line| line
+                .split_once(": ")
+                .is_some_and(|(key, value)| key.eq_ignore_ascii_case("authorization")
+                    && value == format!("Bearer {SECRET_A}"))),
+            "route A must carry its vault secret"
+        );
+    }
+    let (head_b, body_b) = received_b;
+    assert_eq!(body_b["model"], MODEL_B);
+    assert!(head_b.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"));
+    assert!(
+        head_b.lines().any(|line| line
+            .split_once(": ")
+            .is_some_and(|(key, value)| key.eq_ignore_ascii_case("authorization")
+                && value == format!("Bearer {SECRET_B}"))),
+        "route B must carry its vault secret"
+    );
+    assert!(
+        !head_b.contains(SECRET_A),
+        "route A credential must not reach route B"
+    );
+    let rendered = body_b.to_string();
+    assert!(rendered.contains("rejects_empty_name"));
+    assert_absent(&db_path, SECRET_A);
+    assert_absent(&db_path, SECRET_B);
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert_eq!(task.attempt, 2);
+}
+
+#[test]
+fn production_https_denied_fallback_waits_without_spend() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner-failover-tls-wait.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let (cert, config) = tls_material("localhost");
+    let config = Arc::new(config);
+    let listener_a = std::net::TcpListener::bind("127.0.0.1:0").expect("bind A");
+    let port_a = listener_a.local_addr().expect("addr A").port();
+    let listener_b = std::net::TcpListener::bind("127.0.0.1:0").expect("bind B");
+    let port_b = listener_b.local_addr().expect("addr B").port();
+    listener_b.set_nonblocking(true).expect("nonblocking B");
+    let broker = broker_fixture(dir.path(), &fixed);
+    broker
+        .store_grant(grant_on_host("grant-a", CREDENTIAL_A, "localhost", port_a))
+        .expect("store grant A");
+    broker
+        .store_grant(grant_on_host("grant-b", CREDENTIAL_B, "localhost", port_b))
+        .expect("store grant B");
+    let registry = registry_fixture(dir.path(), &fixed);
+    let base_url_a = format!("https://localhost:{port_a}");
+    let base_url_b = format!("https://localhost:{port_b}");
+    let candidates = [candidate(ACCOUNT_B, MODEL_B, true)];
+    let requirements = RouteRequirements::default();
+    let routes = [route_entry(&base_url_b)];
+    let policy = BackoffPolicy::default();
+    let failover = failover_config(&candidates, &requirements, &routes, &policy);
+    let req = request(
+        &root,
+        &base_url_a,
+        production_https_auth(&broker, dyn_gate(&registry), cert),
+        Some(failover),
+    );
+    let quota_body =
+        br#"{"error":{"code":"insufficient_quota","message":"quota exhausted"}}"#.to_vec();
+    let server_a = std::thread::spawn(move || {
+        let replies: [(&str, &str, &[u8]); 2] = [
+            ("HTTP/1.1 200 OK", "text/event-stream", TOOL_TURN),
+            (
+                "HTTP/1.1 429 Too Many Requests",
+                "application/json",
+                quota_body.as_slice(),
+            ),
+        ];
+        replies
+            .iter()
+            .map(|(status, content_type, body)| {
+                tls_exchange(&listener_a, &config, status, content_type, body)
+            })
+            .collect::<Vec<_>>()
+    });
+    let reads = Arc::new(AtomicU32::new(0));
+    let outcome = run_next_task(
+        &mut orch,
+        &req,
+        counting_job(&root, Arc::clone(&reads)),
+        clock.clone(),
+        &redactor,
+    )
+    .expect("run task");
+    let received_a = server_a.join().expect("server A thread");
+    assert_eq!(received_a.len(), 2);
+    assert!(received_a.into_iter().all(|exchange| exchange.is_ok()));
+    assert_eq!(outcome.outcome, "waiting");
+    assert_eq!(outcome.status.as_deref(), Some("waiting_for_quota"));
+    assert_eq!(outcome.reason.as_deref(), Some("quota_exhausted"));
+    assert_eq!(outcome.wait_reason.as_deref(), Some("quota"));
+    assert_eq!(outcome.journal_state, Some("confirmed"));
+    assert_eq!(outcome.provider_turns, 2);
+    assert!(outcome.tool_dispatched);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        listener_b
+            .accept()
+            .expect_err("no connection to route B")
+            .kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    let decisions = orch
+        .list_failover_decisions(PROJECT, TASK)
+        .expect("decisions");
+    assert_eq!(decisions.len(), 1);
+    assert!(decisions[0].selected_provider.is_none());
+    assert!(decisions[0].exclusions.iter().any(|exclusion| {
+        exclusion.reason == "paid_fallback_not_authorized" && exclusion.model == MODEL_B
+    }));
+    assert_absent(&db_path, SECRET_A);
+    assert_absent(&db_path, SECRET_B);
+}
+
+#[test]
+fn production_https_refuses_non_https_failover_route_before_writes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner-failover-tls-refusal.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let broker = broker_fixture(dir.path(), &fixed);
+    let registry = registry_fixture(dir.path(), &fixed);
+    let (cert, _) = tls_material("localhost");
+    let candidates = [candidate(ACCOUNT_B, MODEL_B, false)];
+    let requirements = RouteRequirements::default();
+    let policy = BackoffPolicy::default();
+    for route_url in ["http://127.0.0.1:8080", "https://user@api.example.test"] {
+        let routes = [route_entry(route_url)];
+        let failover = failover_config(&candidates, &requirements, &routes, &policy);
+        let req = request(
+            &root,
+            "https://api.example.test",
+            production_https_auth(&broker, dyn_gate(&registry), cert.clone()),
+            Some(failover),
+        );
+        assert_eq!(
+            validate_request(&req)
+                .expect_err("non-HTTPS failover route refused")
+                .label(),
+            "failover_config"
+        );
+        let err = run_next_task(
+            &mut orch,
+            &req,
+            counting_job(&root, Arc::new(AtomicU32::new(0))),
+            clock.clone(),
+            &Redactor::empty(),
+        )
+        .expect_err("invalid failover config is refused before any write");
+        assert_eq!(err.label(), "failover_config");
+    }
+    // Non-production modes keep refusing HTTPS failover routes.
+    let https_routes = [route_entry("https://api.example.test")];
+    let https_failover = failover_config(&candidates, &requirements, &https_routes, &policy);
+    let plain = request(
+        &root,
+        "http://127.0.0.1:8080",
+        RunnerProviderAuth::LoopbackFixture,
+        Some(https_failover.clone()),
+    );
+    assert_eq!(
+        validate_request(&plain)
+            .expect_err("loopback mode refuses an HTTPS failover route")
+            .label(),
+        "failover_config"
+    );
+    let broker_req = request(
+        &root,
+        "http://127.0.0.1:8080",
+        broker_auth(&broker, dyn_gate(&registry)),
+        Some(https_failover),
+    );
+    assert_eq!(
+        validate_request(&broker_req)
+            .expect_err("plain broker mode refuses an HTTPS failover route")
+            .label(),
+        "failover_config"
+    );
+    assert!(
+        orch.database()
+            .list_tasks(PROJECT)
+            .expect("tasks")
+            .is_empty(),
+        "no task was written for a refused failover configuration"
+    );
 }
 
 fn candidate(account: &str, model: &str, fallback_billed: bool) -> RouteCandidate {

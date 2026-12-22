@@ -349,6 +349,34 @@ fn tls_auth(
     }
 }
 
+fn grant_on_host(host: &str, port: u16, one_time: bool) -> Grant {
+    let mut grant = grant_for(port, one_time, Some(TASK));
+    grant.target.allowed_hosts = vec![host.to_string()];
+    grant.target.allowed_resolved_ips = vec![host.to_string()];
+    grant
+}
+
+fn production_tls_auth(
+    fixture: &BrokerFixture,
+    registry: &Arc<CapabilityRegistry>,
+    cert: rustls::pki_types::CertificateDer<'static>,
+) -> RunnerProviderAuth {
+    let transport =
+        synapbench_providers::live_transport::LiveHttpsTransport::with_root_certificates(
+            vec![cert],
+            2_000,
+            65_536,
+        )
+        .expect("TLS transport");
+    RunnerProviderAuth::BrokerHttps {
+        broker: fixture.broker.clone(),
+        gate: dyn_gate(registry),
+        account_id: ACCOUNT.to_string(),
+        credential_ref: CREDENTIAL_REF.to_string(),
+        transport,
+    }
+}
+
 // Read and answer only inside the TLS stream. Accept with a finite deadline so
 // a regression before connect does not strand a worker in the test process.
 fn tls_exchange(
@@ -598,8 +626,8 @@ fn broker_route_completes_and_never_exposes_the_vault_secret() {
     let outcome = run_next_task(&mut orch, &req, file_job(&root), clock.clone(), &redactor)
         .expect("run task");
 
-    assert_eq!(RUNNER_CONTRACT_VERSION, 10);
-    assert_eq!(outcome.contract_version, 10);
+    assert_eq!(RUNNER_CONTRACT_VERSION, 11);
+    assert_eq!(outcome.contract_version, 11);
     assert_eq!(outcome.outcome, "completed");
     assert_eq!(outcome.reason, None);
     assert_eq!(outcome.answer.as_deref(), Some(ANSWER));
@@ -1205,4 +1233,252 @@ fn broker_mode_applies_the_supplied_gate_project_constraints() {
     assert_eq!(outcome.reason.as_deref(), Some("provider_policy_denied"));
     assert_eq!(outcome.journal_state, None);
     assert_eq!(server.request_count(), 0);
+}
+
+#[test]
+fn production_https_service_tick_completes_over_hostname_with_path_prefix() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let mut orch = open_orchestrator(&db, clock.as_ref());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("local address");
+    let (cert, config) = tls_material("localhost");
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    fixture
+        .broker
+        .store_grant(grant_on_host("localhost", addr.port(), false))
+        .expect("grant");
+    let registry = registry_fixture(dir.path(), &fixed, true);
+    let base_url = format!("https://localhost:{}/gateway", addr.port());
+    let req = service_request(
+        &root,
+        &base_url,
+        production_tls_auth(&fixture, &registry, cert),
+        Some(ServeSeed {
+            task_id: TASK,
+            goal: GOAL,
+        }),
+    );
+    validate_serve_request(&req).expect("production HTTPS service request");
+    let server = std::thread::spawn(move || {
+        let config = Arc::new(config);
+        [TOOL_TURN, CITATION_TURN].map(|reply| tls_exchange(&listener, &config, reply))
+    });
+    let tick = synapbench_orchestrator::service::serve_tick(
+        &mut orch,
+        &req,
+        file_job(&root),
+        clock,
+        &Redactor::empty(),
+        1,
+    )
+    .expect("serve tick");
+    let received = server.join().expect("server thread");
+    let outcome = tick.runner.expect("runner outcome");
+    assert_eq!(outcome.contract_version, 11);
+    assert_eq!(outcome.outcome, "completed");
+    assert_eq!(outcome.answer.as_deref(), Some(ANSWER));
+    assert_eq!(outcome.provider_turns, 2);
+    assert_eq!(outcome.journal_state, Some("confirmed"));
+    assert!(outcome.tool_dispatched);
+    for exchange in received {
+        let (head, body) = exchange.expect("TLS request");
+        assert_eq!(body["stream"], true);
+        assert!(
+            head.starts_with("POST /gateway/v1/chat/completions HTTP/1.1\r\n"),
+            "wrong request target"
+        );
+        assert!(
+            head.lines().any(|line| line
+                .split_once(": ")
+                .is_some_and(|(key, value)| key.eq_ignore_ascii_case("authorization")
+                    && value == format!("Bearer {SECRET}"))),
+            "vault credential missing"
+        );
+    }
+    assert!(
+        !serde_json::to_string(&outcome)
+            .expect("serialize")
+            .contains(SECRET)
+    );
+    assert_absent(&db, SECRET);
+    assert_absent(&fixture.audit_path, SECRET);
+}
+
+#[test]
+fn production_https_accepts_configured_endpoints_and_refuses_bad_urls() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = project_root(dir.path());
+    let (fixed, _clock) = fixed_clock();
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    let registry = registry_fixture(dir.path(), &fixed, true);
+    let (cert, _) = tls_material("localhost");
+    let auth = production_tls_auth(&fixture, &registry, cert);
+    for url in [
+        "https://api.deepseek.com",
+        "https://api.openai.com/v1",
+        "https://chatgpt.com/backend-api/codex",
+        "https://localhost:8443/gateway",
+        "https://[2001:db8::1]",
+        "https://[2001:db8::1]:8443/v1",
+        "https://127.0.0.1:443",
+        "https://example.test:443/v1",
+    ] {
+        let req = request(&root, url, TASK, auth.clone());
+        validate_request(&req).unwrap_or_else(|err| panic!("{url} refused as {}", err.label()));
+    }
+    for url in [
+        "http://api.deepseek.com",
+        "HTTPS://api.deepseek.com",
+        "https://",
+        "https://api.deepseek.com?x=1",
+        "https://api.deepseek.com#frag",
+        "https://user@api.deepseek.com",
+        "https://api.deepseek.com:0",
+        "https://api.deepseek.com:99999",
+        "https://api.deepseek.com:",
+        "https://api.deepseek.com\\v1",
+        "https://api.deepseek.com/v1 ",
+        "https://-bad.example",
+        "https://bad-.example",
+        "https://bad_label.example",
+        "https://api..example",
+        "https://.example",
+        "https://example.",
+        "https://[::1",
+        "https://[not-ipv6]/v1",
+        "https://[2001:db8::1]x",
+        "https://[2001:db8::1]:0",
+    ] {
+        let req = request(&root, url, TASK, auth.clone());
+        assert_eq!(
+            validate_request(&req)
+                .expect_err("invalid production endpoint")
+                .label(),
+            "base_url",
+            "{url} must be refused"
+        );
+    }
+    let at_limit = format!("https://example.test/{}", "a".repeat(107));
+    assert_eq!(at_limit.len(), 128);
+    validate_request(&request(&root, &at_limit, TASK, auth.clone()))
+        .expect("128-byte endpoint accepted");
+    let over_limit = format!("https://example.test/{}", "a".repeat(108));
+    assert_eq!(over_limit.len(), 129);
+    assert_eq!(
+        validate_request(&request(&root, &over_limit, TASK, auth.clone()))
+            .expect_err("overlong endpoint")
+            .label(),
+        "base_url"
+    );
+    // Mode and scheme must match: the plain fixture mode keeps the loopback
+    // rule, and the production HTTPS mode refuses plain HTTP.
+    let plain = request(
+        &root,
+        "https://api.deepseek.com",
+        TASK,
+        RunnerProviderAuth::LoopbackFixture,
+    );
+    assert_eq!(
+        validate_request(&plain)
+            .expect_err("HTTPS is opt-in")
+            .label(),
+        "base_url"
+    );
+    let http = request(
+        &root,
+        "http://localhost:8080",
+        TASK,
+        production_tls_auth(&fixture, &registry, tls_material("localhost").0),
+    );
+    assert_eq!(
+        validate_request(&http)
+            .expect_err("production mode is HTTPS only")
+            .label(),
+        "base_url"
+    );
+}
+
+#[test]
+fn production_https_consent_and_untrusted_peer_fail_before_request() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let mut orch = open_orchestrator(&dir.path().join("runner.sqlite"), clock.as_ref());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let addr = listener.local_addr().expect("local address");
+    let (cert, _) = tls_material("localhost");
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    fixture
+        .broker
+        .store_grant(grant_on_host("localhost", addr.port(), false))
+        .expect("grant");
+    let registry = registry_fixture(dir.path(), &fixed, false);
+    let base_url = format!("https://localhost:{}", addr.port());
+    let req = request(
+        &root,
+        &base_url,
+        TASK,
+        production_tls_auth(&fixture, &registry, cert.clone()),
+    );
+    let outcome = run_next_task(
+        &mut orch,
+        &req,
+        file_job(&root),
+        clock.clone(),
+        &Redactor::empty(),
+    )
+    .expect("runner result");
+    assert_eq!(outcome.reason.as_deref(), Some("consent_required"));
+    assert!(!outcome.tool_dispatched);
+    assert_eq!(
+        listener.accept().expect_err("no connection").kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    // An untrusted certificate keeps the vault credential off the wire and
+    // never sends an HTTP request.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("local address");
+    let (cert, _) = tls_material("localhost");
+    let (_, untrusted) = tls_material("localhost");
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    fixture
+        .broker
+        .store_grant(grant_on_host("localhost", addr.port(), false))
+        .expect("grant");
+    let registry = registry_fixture(dir.path(), &fixed, true);
+    let base_url = format!("https://localhost:{}", addr.port());
+    let req = request(
+        &root,
+        &base_url,
+        TASK,
+        production_tls_auth(&fixture, &registry, cert),
+    );
+    let server =
+        std::thread::spawn(move || tls_exchange(&listener, &Arc::new(untrusted), TOOL_TURN));
+    let outcome = run_next_task(&mut orch, &req, file_job(&root), clock, &Redactor::empty())
+        .expect("runner result");
+    let err = server
+        .join()
+        .expect("server thread")
+        .expect_err("no HTTP request");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(outcome.outcome, "failed");
+    assert!(!outcome.tool_dispatched);
+    assert_eq!(outcome.journal_state, None);
+    assert!(
+        !serde_json::to_string(&outcome)
+            .expect("serialize")
+            .contains(SECRET)
+    );
+    assert_absent(&db_path, SECRET);
 }

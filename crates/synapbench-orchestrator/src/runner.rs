@@ -2,10 +2,12 @@
 //! provider client, WP02 policy/approval boundary and the WP04 read-only
 //! report loop.
 //!
-//! OpenAI-compatible routes are loopback-only: plain HTTP for legacy fixtures,
-//! or TLS with an explicit host-supplied transport, WP02 broker and WP03 gate.
-//! No production endpoint, vault unlock flag or product-API write route is
-//! reachable from here. A locked vault yields the existing credential wait. The verified report
+//! OpenAI-compatible routes are host-configured: plain HTTP on loopback for
+//! legacy fixtures, brokered HTTPS on literal loopback, or a brokered
+//! production HTTPS route with a host-supplied trusted transport, WP02 broker
+//! and WP03 gate (with optional HTTPS failover routes). No vault unlock flag or
+//! product-API write route is reachable from here. A locked vault yields the
+//! existing credential wait. The verified report
 //! read is recorded durably (step-2 checkpoint and confirmed journal receipt)
 //! so an interrupted invocation resumes the same task without repeating it.
 
@@ -58,7 +60,7 @@ use crate::{
 };
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 10;
+pub const RUNNER_CONTRACT_VERSION: u32 = 11;
 /// Synthetic account id used by the loopback fixture route.
 pub const RUNNER_LOOPBACK_ACCOUNT: &str = "loopback-fixture";
 /// Maximum goal length accepted by the runner and stored in a checkpoint.
@@ -123,7 +125,9 @@ fn runner_capabilities() -> ModelCapabilities {
     }
 }
 
-/// Explicit loopback provider route of one runner invocation.
+/// Explicit provider route of one runner invocation (loopback HTTP, literal
+/// loopback HTTPS or a configured production HTTPS endpoint, matched to
+/// `RunnerProviderAuth`).
 #[derive(Debug, Clone)]
 pub struct RunnerRoute<'a> {
     pub base_url: &'a str,
@@ -132,8 +136,9 @@ pub struct RunnerRoute<'a> {
     pub max_output_tokens: Option<u32>,
 }
 
-/// Explicit loopback route entry resolving a selected failover target to a
-/// route endpoint and broker credential reference.
+/// Explicit route entry resolving a selected failover target to a route
+/// endpoint and broker credential reference (loopback HTTP or, with
+/// `BrokerHttps`, a configured production HTTPS endpoint).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunnerFailoverRoute<'a> {
     pub provider: ProviderKind,
@@ -200,6 +205,16 @@ pub enum RunnerProviderAuth {
         credential_ref: String,
         transport: LiveHttpsTransport,
     },
+    /// WP02 broker and WP03 gate over verified HTTPS to a configured route
+    /// endpoint (DNS hostname or IP literal, optional port defaulting to 443).
+    /// The host supplies the trusted transport; the CLI exposes no flag for it.
+    BrokerHttps {
+        broker: Arc<Broker>,
+        gate: Arc<dyn ProviderRuntimeGate>,
+        account_id: String,
+        credential_ref: String,
+        transport: LiveHttpsTransport,
+    },
 }
 
 impl std::fmt::Debug for RunnerProviderAuth {
@@ -218,6 +233,7 @@ impl std::fmt::Debug for RunnerProviderAuth {
             Self::BrokerLoopbackTls { .. } => {
                 f.debug_struct("BrokerLoopbackTls").finish_non_exhaustive()
             }
+            Self::BrokerHttps { .. } => f.debug_struct("BrokerHttps").finish_non_exhaustive(),
         }
     }
 }
@@ -366,6 +382,76 @@ fn valid_loopback_base_url_label(base_url: &str, label: &'static str) -> Result<
     valid_loopback_endpoint(base_url, label, false)
 }
 
+fn valid_production_https_endpoint(base_url: &str, label: &'static str) -> Result<(), RunnerError> {
+    let bad = || RunnerError::InvalidInput(label);
+    let rest = base_url.strip_prefix("https://").ok_or_else(bad)?;
+    if base_url.len() > MAX_MODEL_CHARS
+        || rest.is_empty()
+        || !base_url.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b':' | b'/' | b'.' | b'_' | b'-' | b'[' | b']' | b'~')
+        })
+    {
+        return Err(bad());
+    }
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() {
+        return Err(bad());
+    }
+    let (host, port_text, bracketed_ipv6) = if let Some(stripped) = authority.strip_prefix('[') {
+        let (inner, tail) = stripped.split_once(']').ok_or_else(bad)?;
+        if inner.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err(bad());
+        }
+        let port = match tail {
+            "" => None,
+            tail => Some(tail.strip_prefix(':').ok_or_else(bad)?),
+        };
+        (inner, port, true)
+    } else {
+        if authority.contains('[') || authority.contains(']') {
+            return Err(bad());
+        }
+        match authority.split_once(':') {
+            Some((host, port)) => {
+                if port.contains(':') {
+                    return Err(bad());
+                }
+                (host, Some(port), false)
+            }
+            None => (authority, None, false),
+        }
+    };
+    if let Some(text) = port_text {
+        let port: u16 = text.parse().map_err(|_| bad())?;
+        if port == 0 {
+            return Err(bad());
+        }
+    }
+    if !bracketed_ipv6 && !valid_dns_host(host) {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+fn valid_dns_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    if host.starts_with('.') || host.ends_with('.') || host.contains("..") {
+        return false;
+    }
+    if !host
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+    {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty() && !label.starts_with('-') && !label.ends_with('-') && label.len() <= 63
+    })
+}
+
 fn valid_loopback_endpoint(
     base_url: &str,
     label: &'static str,
@@ -402,6 +488,7 @@ fn valid_failover(
     failover: &RunnerFailover<'_>,
     primary_account: &str,
     primary_model: &str,
+    production_https: bool,
 ) -> Result<(), RunnerError> {
     let bad = || RunnerError::InvalidInput("failover_config");
     valid_token("failover_config", failover.source_session, MAX_TOKEN_CHARS)?;
@@ -439,7 +526,11 @@ fn valid_failover(
             return Err(bad());
         }
         valid_model_text("failover_config", route.model_version)?;
-        valid_loopback_base_url_label(route.base_url, "failover_config")?;
+        if production_https {
+            valid_production_https_endpoint(route.base_url, "failover_config")?;
+        } else {
+            valid_loopback_base_url_label(route.base_url, "failover_config")?;
+        }
     }
     for (index, route) in failover.routes.iter().enumerate() {
         if failover.routes[..index]
@@ -544,11 +635,19 @@ pub fn validate_request(request: &RunnerRequest<'_>) -> Result<(), RunnerError> 
         return Err(RunnerError::InvalidInput("idem_key"));
     }
     canonical_project_root(request)?;
+    let production_https = matches!(
+        request.provider_auth,
+        RunnerProviderAuth::BrokerHttps { .. }
+    );
     let tls = matches!(
         request.provider_auth,
         RunnerProviderAuth::BrokerLoopbackTls { .. }
     );
-    valid_loopback_endpoint(request.route.base_url, "base_url", tls)?;
+    if production_https {
+        valid_production_https_endpoint(request.route.base_url, "base_url")?;
+    } else {
+        valid_loopback_endpoint(request.route.base_url, "base_url", tls)?;
+    }
     valid_model_text("model_id", request.route.model_id)?;
     valid_model_text("model_version", request.route.model_version)?;
     if matches!(request.route.max_output_tokens, Some(0)) {
@@ -563,6 +662,11 @@ pub fn validate_request(request: &RunnerRequest<'_>) -> Result<(), RunnerError> 
         account_id,
         credential_ref,
         ..
+    }
+    | RunnerProviderAuth::BrokerHttps {
+        account_id,
+        credential_ref,
+        ..
     } = &request.provider_auth
     {
         valid_token("provider_auth", account_id, MAX_TOKEN_CHARS)?;
@@ -571,12 +675,18 @@ pub fn validate_request(request: &RunnerRequest<'_>) -> Result<(), RunnerError> 
     if let Some(failover) = &request.failover {
         let primary_account = match &request.provider_auth {
             RunnerProviderAuth::LoopbackFixture => RUNNER_LOOPBACK_ACCOUNT,
-            RunnerProviderAuth::Broker { account_id, .. } => account_id.as_str(),
+            RunnerProviderAuth::Broker { account_id, .. }
+            | RunnerProviderAuth::BrokerHttps { account_id, .. } => account_id.as_str(),
             RunnerProviderAuth::BrokerLoopbackTls { .. } => {
                 return Err(RunnerError::InvalidInput("failover_config"));
             }
         };
-        valid_failover(failover, primary_account, request.route.model_id)?;
+        valid_failover(
+            failover,
+            primary_account,
+            request.route.model_id,
+            production_https,
+        )?;
         // The canonical snapshot always holds at least the `objective` entry
         // (kind 9 bytes plus the goal bytes), so a smaller capacity can never
         // hold the protected context floor.
@@ -736,6 +846,11 @@ fn primary_active_route(request: &RunnerRequest<'_>) -> ActiveRoute {
             account_id,
             credential_ref,
             ..
+        }
+        | RunnerProviderAuth::BrokerHttps {
+            account_id,
+            credential_ref,
+            ..
         } => (account_id.clone(), credential_ref.clone()),
     };
     ActiveRoute {
@@ -803,7 +918,7 @@ fn active_route_for_handover(
             RUNNER_LOOPBACK_ACCOUNT.to_string(),
             LOOPBACK_CREDENTIAL_REF.to_string(),
         ),
-        RunnerProviderAuth::Broker { .. } => (
+        RunnerProviderAuth::Broker { .. } | RunnerProviderAuth::BrokerHttps { .. } => (
             route.account_id.to_string(),
             route.credential_ref.to_string(),
         ),
@@ -858,13 +973,15 @@ fn runner_client(
                 }),
             ),
             RunnerProviderAuth::Broker { broker, gate, .. }
-            | RunnerProviderAuth::BrokerLoopbackTls { broker, gate, .. } => (
+            | RunnerProviderAuth::BrokerLoopbackTls { broker, gate, .. }
+            | RunnerProviderAuth::BrokerHttps { broker, gate, .. } => (
                 Arc::new(BrokerCredentialSource::new(Arc::clone(broker))),
                 Arc::clone(gate),
             ),
         };
     let transport: Arc<dyn Transport> = match &request.provider_auth {
-        RunnerProviderAuth::BrokerLoopbackTls { transport, .. } => Arc::new(transport.clone()),
+        RunnerProviderAuth::BrokerLoopbackTls { transport, .. }
+        | RunnerProviderAuth::BrokerHttps { transport, .. } => Arc::new(transport.clone()),
         _ => Arc::new(FixtureHttpTransport::default()),
     };
     let client = ProviderClient::new(adapter, transport, credentials, gate, runner_capabilities());
