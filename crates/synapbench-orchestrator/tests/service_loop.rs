@@ -507,7 +507,7 @@ fn two_queued_tasks_with_durable_goals_are_served_in_insertion_order() {
 }
 
 #[test]
-fn paused_head_never_hides_a_later_queued_task_and_goal_missing_fails_closed() {
+fn paused_head_never_hides_a_later_queued_task_and_goal_missing_stays_busy_without_write() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("service.sqlite");
     let root = project_root(dir.path(), Some(REPORT));
@@ -539,15 +539,19 @@ fn paused_head_never_hides_a_later_queued_task_and_goal_missing_fails_closed() {
     let (ticks, summary) = run_loop(&mut orch, &request, &root, clock.clone(), &redactor, None);
 
     // The paused earlier task is not a candidate, so the later queued head is
-    // discovered; it has no durable goal and fails closed without any write.
-    assert_eq!(ticks.len(), 1);
-    assert_eq!(ticks[0].kind, "skipped");
-    assert_eq!(ticks[0].task_id.as_deref(), Some("task-2"));
-    assert_eq!(ticks[0].reason.as_deref(), Some("goal_missing"));
-    assert!(ticks[0].runner.is_none());
-    assert_eq!(summary.stop_reason, "head_skipped");
-    assert_eq!(summary.skipped, 1);
-    assert_eq!(summary.ticks, 1);
+    // discovered; it has no durable goal and reports non-fatal busy ticks
+    // without any write while the loop keeps polling.
+    assert_eq!(ticks.len(), 3);
+    for tick in &ticks {
+        assert_eq!(tick.kind, "busy");
+        assert_eq!(tick.task_id.as_deref(), Some("task-2"));
+        assert_eq!(tick.reason.as_deref(), Some("goal_missing"));
+        assert!(tick.runner.is_none());
+    }
+    assert_eq!(summary.stop_reason, "tick_limit");
+    assert_eq!(summary.busy, 3);
+    assert_eq!(summary.skipped, 0);
+    assert_eq!(summary.ticks, 3);
     assert_eq!(summary.last_task_id.as_deref(), Some("task-2"));
     assert_eq!(summary.last_reason.as_deref(), Some("goal_missing"));
     assert_eq!(server.request_count(), 0);
@@ -588,13 +592,17 @@ fn earliest_crashed_worker_is_resumed_before_a_later_queued_task() {
         "completed"
     );
     // After the crashed head completes, the later queued task is discovered
-    // without a durable goal and stops the loop fail-closed.
-    assert_eq!(ticks[1].kind, "skipped");
+    // without a durable goal and reports non-fatal busy ticks without writes.
+    assert_eq!(ticks.len(), 3);
+    assert_eq!(ticks[1].kind, "busy");
     assert_eq!(ticks[1].task_id.as_deref(), Some("task-2"));
     assert_eq!(ticks[1].reason.as_deref(), Some("goal_missing"));
-    assert_eq!(summary.stop_reason, "head_skipped");
+    assert_eq!(ticks[2].kind, "busy");
+    assert_eq!(ticks[2].reason.as_deref(), Some("goal_missing"));
+    assert_eq!(summary.stop_reason, "tick_limit");
     assert_eq!(summary.completed, 1);
-    assert_eq!(summary.skipped, 1);
+    assert_eq!(summary.busy, 2);
+    assert_eq!(summary.skipped, 0);
     assert_eq!(server.request_count(), 1);
     let later = orch.database().get_task(PROJECT, "task-2").expect("task");
     assert_eq!(later.version, before_later.version);
@@ -714,11 +722,15 @@ fn fresh_seed_is_not_submitted_while_a_candidate_exists() {
     request.max_ticks = Some(3);
     let (ticks, summary) = run_loop(&mut orch, &request, &root, clock.clone(), &redactor, None);
 
-    assert_eq!(ticks.len(), 1);
-    assert_eq!(ticks[0].kind, "skipped");
-    assert_eq!(ticks[0].task_id.as_deref(), Some("task-1"));
-    assert_eq!(ticks[0].reason.as_deref(), Some("goal_missing"));
-    assert_eq!(summary.stop_reason, "head_skipped");
+    assert_eq!(ticks.len(), 3);
+    for tick in &ticks {
+        assert_eq!(tick.kind, "busy");
+        assert_eq!(tick.task_id.as_deref(), Some("task-1"));
+        assert_eq!(tick.reason.as_deref(), Some("goal_missing"));
+    }
+    assert_eq!(summary.stop_reason, "tick_limit");
+    assert_eq!(summary.busy, 3);
+    assert_eq!(summary.skipped, 0);
     assert!(orch.database().get_task(PROJECT, "seed-task").is_err());
     assert_eq!(server.request_count(), 0);
 }
@@ -1279,10 +1291,13 @@ fn discovery_error_is_an_error_tick_with_fixed_label_and_stops_the_loop() {
     let redactor = Redactor::empty();
     let mut orch = open_orchestrator(&db_path, clock.as_ref());
     create_task(&mut orch, TASK, clock.as_ref(), &redactor);
-    let before = orch.database().get_task(PROJECT, TASK).expect("task");
-    orch.database_mut()
-        .activate_emergency_stop("owner", clock.as_ref())
-        .expect("activate emergency stop");
+    // Force a genuine storage error during discovery by renaming the tasks
+    // table out from under the orchestrator connection.
+    {
+        let conn = rusqlite::Connection::open(&db_path).expect("open db");
+        conn.execute("ALTER TABLE tasks RENAME TO tasks_archived", [])
+            .expect("rename tasks table");
+    }
     let server = FixtureServer::start(Vec::new());
     let base_url = server.base_url();
     let mut request = service_request(&root, &base_url, true, None);
@@ -1297,6 +1312,48 @@ fn discovery_error_is_an_error_tick_with_fixed_label_and_stops_the_loop() {
     assert_eq!(summary.stop_reason, "runner_error");
     assert_eq!(summary.ticks, 1);
     assert_eq!(summary.last_reason.as_deref(), Some("storage_error"));
+    assert_eq!(server.request_count(), 0);
+}
+
+#[test]
+fn active_emergency_stop_is_a_busy_tick_that_keeps_polling_without_write() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let fixed = Arc::new(FixedClock::new(1_000));
+    let clock: Arc<dyn Clock> = fixed.clone();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    create_task(&mut orch, TASK, clock.as_ref(), &redactor);
+    let before = orch.database().get_task(PROJECT, TASK).expect("task");
+    orch.database_mut()
+        .activate_emergency_stop("owner", clock.as_ref())
+        .expect("activate emergency stop");
+    let server = FixtureServer::start(Vec::new());
+    let base_url = server.base_url();
+    let mut request = service_request(&root, &base_url, true, None);
+    request.max_ticks = Some(3);
+    let (ticks, summary) = run_loop(&mut orch, &request, &root, clock.clone(), &redactor, None);
+
+    // The active stop is reported as a non-fatal busy tick: no claim, wake,
+    // provider call or write, and the loop keeps polling so the owner can
+    // release the stop through the product API.
+    assert_eq!(ticks.len(), 3);
+    for tick in &ticks {
+        assert_eq!(tick.kind, "busy");
+        assert_eq!(tick.task_id, None);
+        assert_eq!(tick.reason.as_deref(), Some("emergency_stop_active"));
+        assert!(tick.runner.is_none());
+    }
+    assert_eq!(summary.stop_reason, "tick_limit");
+    assert_eq!(summary.busy, 3);
+    assert_eq!(summary.skipped, 0);
+    assert_eq!(summary.ticks, 3);
+    assert_eq!(summary.last_task_id, None);
+    assert_eq!(
+        summary.last_reason.as_deref(),
+        Some("emergency_stop_active")
+    );
     assert_eq!(server.request_count(), 0);
     let after = orch.database().get_task(PROJECT, TASK).expect("task");
     assert_eq!(after.version, before.version);
@@ -2070,7 +2127,7 @@ fn wait_task_manual(
 }
 
 #[test]
-fn due_waiting_candidate_without_a_retained_goal_is_skipped_without_write() {
+fn due_waiting_candidate_without_a_retained_goal_stays_busy_without_write() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("service.sqlite");
     let root = project_root(dir.path(), Some(REPORT));
@@ -2094,11 +2151,15 @@ fn due_waiting_candidate_without_a_retained_goal_is_skipped_without_write() {
     request.max_ticks = Some(2);
     let (ticks, summary) = run_loop(&mut orch, &request, &root, clock.clone(), &redactor, None);
 
-    assert_eq!(ticks.len(), 1);
-    assert_eq!(ticks[0].kind, "skipped");
-    assert_eq!(ticks[0].reason.as_deref(), Some("goal_missing"));
-    assert_eq!(summary.stop_reason, "head_skipped");
-    assert_eq!(summary.skipped, 1);
+    assert_eq!(ticks.len(), 2);
+    for tick in &ticks {
+        assert_eq!(tick.kind, "busy");
+        assert_eq!(tick.task_id.as_deref(), Some("task-1"));
+        assert_eq!(tick.reason.as_deref(), Some("goal_missing"));
+    }
+    assert_eq!(summary.stop_reason, "tick_limit");
+    assert_eq!(summary.busy, 2);
+    assert_eq!(summary.skipped, 0);
     let stored = orch.database().get_task(PROJECT, "task-1").expect("task");
     assert_eq!(stored.status, TaskStatus::Waiting);
     assert_eq!(stored.version, waiting.version);

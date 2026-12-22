@@ -14,8 +14,12 @@ use synapbench_orchestrator::service::{
 };
 use synapbench_orchestrator::{Orchestrator, TaskRevalidation};
 use synapbench_security::audit::AuditLog;
-use synapbench_security::product_api::{ProductDataSource, StorageProductData};
-use synapbench_security::remote::{BindMode, RemoteConfig, start_server_with_product_data};
+use synapbench_security::product_api::{
+    ProductControlSource, ProductDataSource, StorageProductControl, StorageProductData,
+};
+use synapbench_security::remote::{
+    BindMode, RemoteConfig, start_server_with_product_api, start_server_with_product_data,
+};
 use synapbench_storage::Database;
 
 use crate::run::{report_job, report_worker_binary};
@@ -27,8 +31,9 @@ const MAX_API_PATH_CHARS: usize = 1024;
 const PRODUCT_API_READY_KIND: &str = "product_api_ready";
 
 /// Long-running single-project worker loop over the durable queue on an
-/// explicit loopback openai-compatible provider route, with optional read-only
-/// product-API exposure on an explicit loopback remote boundary.
+/// explicit loopback openai-compatible provider route, with optional product-API
+/// exposure on an explicit loopback remote boundary (read-only by default, write
+/// and control routes behind `--api-write`).
 #[derive(Debug, Args)]
 pub struct ServeArgs {
     /// SQLite database path (opened and migrated).
@@ -100,6 +105,9 @@ pub struct ServeArgs {
     /// File holding the owner re-authentication secret.
     #[arg(long)]
     pub api_owner_reauth_file: Option<PathBuf>,
+    /// Enable the write/control product API surface (requires the API flag group).
+    #[arg(long)]
+    pub api_write: bool,
 }
 
 struct ProductApiOptions {
@@ -108,6 +116,7 @@ struct ProductApiOptions {
     audit_db: PathBuf,
     enrollment_token: String,
     owner_reauth_secret: String,
+    write_enabled: bool,
 }
 
 #[derive(Serialize)]
@@ -213,7 +222,8 @@ fn validate_product_api_args(
         || !args.api_allowed_origins.is_empty()
         || args.api_audit_db.is_some()
         || args.api_enrollment_token_file.is_some()
-        || args.api_owner_reauth_file.is_some();
+        || args.api_owner_reauth_file.is_some()
+        || args.api_write;
     if !group_present {
         return Ok(None);
     }
@@ -266,6 +276,7 @@ fn validate_product_api_args(
         audit_db,
         enrollment_token,
         owner_reauth_secret,
+        write_enabled: args.api_write,
     }))
 }
 
@@ -342,19 +353,39 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
                 allowed_hosts: vec![],
                 allowed_origins: options.allowed_origins.clone(),
                 allowed_projects: vec![args.project.clone()],
-                product_read_only: true,
+                product_read_only: !options.write_enabled,
                 socket_path: None,
                 allow_wildcard_with_tls: false,
             };
-            let server = start_server_with_product_data(
-                config,
-                clock.clone(),
-                audit,
-                redactor.clone(),
-                options.owner_reauth_secret.clone(),
-                options.enrollment_token.clone(),
-                product,
-            )
+            let server = if options.write_enabled {
+                let control_db = Database::open_migrated(&args.db, clock.as_ref(), &mut random)?;
+                let control: Arc<dyn ProductControlSource> = Arc::new(StorageProductControl::new(
+                    control_db,
+                    clock.clone(),
+                    redactor.clone(),
+                ));
+                start_server_with_product_api(
+                    config,
+                    clock.clone(),
+                    audit,
+                    redactor.clone(),
+                    options.owner_reauth_secret.clone(),
+                    options.enrollment_token.clone(),
+                    product,
+                    Some(control),
+                    None,
+                )
+            } else {
+                start_server_with_product_data(
+                    config,
+                    clock.clone(),
+                    audit,
+                    redactor.clone(),
+                    options.owner_reauth_secret.clone(),
+                    options.enrollment_token.clone(),
+                    product,
+                )
+            }
             .map_err(|err| format!("product API startup failed: {err}"))?;
             let address = server.address().map(|addr| addr.to_string()).ok_or_else(
                 || -> Box<dyn std::error::Error> {

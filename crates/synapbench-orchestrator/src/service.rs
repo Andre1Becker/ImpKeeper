@@ -149,6 +149,11 @@ enum Discovery {
     Busy {
         task_id: String,
     },
+    /// A non-fatal global halt state that keeps the loop polling (for example
+    /// an active persistent emergency stop); it never claims, wakes or writes.
+    Halted {
+        reason: &'static str,
+    },
     Skipped {
         task_id: String,
         reason: &'static str,
@@ -213,9 +218,17 @@ fn discover(
     request: &ServeRequest<'_>,
     now: i64,
 ) -> Result<Discovery, RunnerError> {
-    let head = orch
-        .database()
-        .peek_claimable_task(request.project_id, now)?;
+    let head = match orch.database().peek_claimable_task(request.project_id, now) {
+        Ok(head) => head,
+        // The durable global emergency stop is a non-fatal halt state: the
+        // loop keeps polling so the product API stays reachable to release it.
+        Err(StorageError::Emergency("emergency_stop_active")) => {
+            return Ok(Discovery::Halted {
+                reason: "emergency_stop_active",
+            });
+        }
+        Err(err) => return Err(err.into()),
+    };
     let head_id = head.as_ref().map(|task| task.task_id.clone());
     let mut busy: Option<String> = None;
     for task in orch.database().list_tasks(request.project_id)? {
@@ -248,7 +261,13 @@ fn discover(
                     },
                 });
             }
-            return Ok(Discovery::Runnable(task));
+            if task.status == TaskStatus::Queued {
+                return Ok(Discovery::Runnable(task));
+            }
+            // A concurrent product-API control write between the peek and the
+            // task list moved the head out of the claimable state; the next
+            // tick re-reads the queue head instead of running a stale one.
+            continue;
         }
         let lease = orch
             .database()
@@ -410,6 +429,9 @@ fn tick_once(
                 None,
             );
         }
+        Discovery::Halted { reason } => {
+            return tick(tick_index, "busy", None, Some(reason.to_string()), None);
+        }
         Discovery::Skipped { task_id, reason } => {
             return tick(
                 tick_index,
@@ -425,9 +447,12 @@ fn tick_once(
                 Err(err) => return error_tick(tick_index, Some(task.task_id), err.label()),
             };
             let Some(goal) = checkpoint_goal else {
+                // A goal-less candidate is a non-fatal busy state: nothing is
+                // claimed or written and the loop keeps polling so an operator
+                // can cancel it or bind a goal through the product API.
                 return tick(
                     tick_index,
-                    "skipped",
+                    "busy",
                     Some(task.task_id),
                     Some("goal_missing".to_string()),
                     None,
@@ -482,7 +507,7 @@ fn tick_once(
                 None => {
                     return tick(
                         tick_index,
-                        "skipped",
+                        "busy",
                         Some(task.task_id),
                         Some("goal_missing".to_string()),
                         None,

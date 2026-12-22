@@ -2727,10 +2727,11 @@ fn earlier_due_waiting_task_is_woken_before_a_later_due_quota_wait() {
         &redactor,
         &parked.reads,
     );
-    assert_eq!(run.summary.stop_reason, "head_skipped");
-    assert_eq!(run.summary.skipped, 1);
+    assert_eq!(run.summary.stop_reason, "tick_limit");
+    assert_eq!(run.summary.busy, 1);
+    assert_eq!(run.summary.skipped, 0);
     assert_eq!(run.ticks.len(), 1);
-    assert_eq!(run.ticks[0].kind, "skipped");
+    assert_eq!(run.ticks[0].kind, "busy");
     assert_eq!(run.ticks[0].task_id.as_deref(), Some("task-waiting"));
     assert_eq!(run.ticks[0].reason.as_deref(), Some("goal_missing"));
     let quota_task = orch.database().get_task(PROJECT, TASK).expect("task");

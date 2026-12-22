@@ -215,7 +215,7 @@ fn cli_serve_seed_completes_prints_ticks_and_summary() {
     let summary = &lines[3];
     for (index, tick) in ticks.iter().enumerate() {
         assert_exact_keys(tick, &TICK_KEYS, "tick");
-        assert_eq!(tick["contract_version"], 11);
+        assert_eq!(tick["contract_version"], 12);
         assert_eq!(tick["tick"], index as i64 + 1);
     }
     let first = &ticks[0];
@@ -224,7 +224,7 @@ fn cli_serve_seed_completes_prints_ticks_and_summary() {
     assert_eq!(first["reason"], Value::Null);
     let runner = &first["runner"];
     assert_exact_keys(runner, &OUTCOME_KEYS, "runner outcome");
-    assert_eq!(runner["contract_version"], 11);
+    assert_eq!(runner["contract_version"], 12);
     assert_eq!(runner["outcome"], "completed");
     assert_eq!(runner["status"], "completed");
     assert_eq!(runner["answer"], ANSWER);
@@ -242,7 +242,7 @@ fn cli_serve_seed_completes_prints_ticks_and_summary() {
         assert_eq!(tick["runner"], Value::Null);
     }
     assert_exact_keys(summary, &SUMMARY_KEYS, "summary");
-    assert_eq!(summary["contract_version"], 11);
+    assert_eq!(summary["contract_version"], 12);
     assert_eq!(summary["stop_reason"], "tick_limit");
     assert_eq!(summary["ticks"], 3);
     assert_eq!(summary["completed"], 1);
@@ -403,7 +403,7 @@ fn cli_serve_restart_after_kill_resumes_without_task_arguments() {
     assert_eq!(first["kind"], "ran");
     assert_eq!(first["task_id"], TASK);
     let runner = &first["runner"];
-    assert_eq!(runner["contract_version"], 11);
+    assert_eq!(runner["contract_version"], 12);
     assert_eq!(runner["outcome"], "completed");
     assert_eq!(runner["answer"], ANSWER);
     assert_eq!(runner["provider_turns"], 1);
@@ -499,7 +499,7 @@ fn cli_serve_refuses_invalid_inputs_before_creating_the_database() {
 }
 
 #[test]
-fn cli_serve_skipped_head_prints_summary_and_exits_nonzero() {
+fn cli_serve_goal_missing_head_reports_busy_ticks_and_tick_limit() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (db, root) = prepare_project(&dir);
     let server = FixtureServer::start(Vec::new());
@@ -525,16 +525,19 @@ fn cli_serve_skipped_head_prints_summary_and_exits_nonzero() {
     args.push("--max-ticks".into());
     args.push("2".into());
     let out = serve_cli(&args);
-    assert_eq!(out.code, Some(1), "skipped head must exit non-zero");
+    assert_eq!(out.code, Some(0), "busy ticks end at the tick limit");
     let lines = json_lines(&out.stdout);
-    assert_eq!(lines.len(), 2, "one skipped tick and one summary line");
-    assert_eq!(lines[0]["kind"], "skipped");
-    assert_eq!(lines[0]["task_id"], TASK);
-    assert_eq!(lines[0]["reason"], "goal_missing");
-    let summary = &lines[1];
-    assert_eq!(summary["stop_reason"], "head_skipped");
-    assert_eq!(summary["ticks"], 1);
-    assert_eq!(summary["skipped"], 1);
+    assert_eq!(lines.len(), 3, "two busy ticks and one summary line");
+    for line in &lines[..2] {
+        assert_eq!(line["kind"], "busy");
+        assert_eq!(line["task_id"], TASK);
+        assert_eq!(line["reason"], "goal_missing");
+    }
+    let summary = &lines[2];
+    assert_eq!(summary["stop_reason"], "tick_limit");
+    assert_eq!(summary["ticks"], 2);
+    assert_eq!(summary["busy"], 2);
+    assert_eq!(summary["skipped"], 0);
     assert_eq!(summary["last_task_id"], TASK);
     assert_eq!(summary["last_reason"], "goal_missing");
     assert_eq!(server.request_count(), 0);
@@ -551,7 +554,7 @@ fn cli_serve_skipped_head_prints_summary_and_exits_nonzero() {
 }
 
 #[test]
-fn cli_serve_runner_error_prints_summary_and_exits_one() {
+fn cli_serve_active_emergency_stop_reports_busy_ticks_and_tick_limit() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (db, root) = prepare_project(&dir);
     let server = FixtureServer::start(Vec::new());
@@ -577,17 +580,20 @@ fn cli_serve_runner_error_prints_summary_and_exits_one() {
     args.push("--max-ticks".into());
     args.push("2".into());
     let out = serve_cli(&args);
-    assert_eq!(out.code, Some(1), "runner error must exit non-zero");
+    assert_eq!(out.code, Some(0), "busy ticks end at the tick limit");
     let lines = json_lines(&out.stdout);
-    assert_eq!(lines.len(), 2, "one error tick and one summary line");
-    assert_eq!(lines[0]["kind"], "error");
-    assert_eq!(lines[0]["task_id"], Value::Null);
-    assert_eq!(lines[0]["reason"], "storage_error");
-    assert_eq!(lines[0]["runner"], Value::Null);
-    let summary = &lines[1];
-    assert_eq!(summary["stop_reason"], "runner_error");
-    assert_eq!(summary["ticks"], 1);
+    assert_eq!(lines.len(), 3, "two busy ticks and one summary line");
+    for line in &lines[..2] {
+        assert_eq!(line["kind"], "busy");
+        assert_eq!(line["task_id"], Value::Null);
+        assert_eq!(line["reason"], "emergency_stop_active");
+        assert_eq!(line["runner"], Value::Null);
+    }
+    let summary = &lines[2];
+    assert_eq!(summary["stop_reason"], "tick_limit");
+    assert_eq!(summary["ticks"], 2);
+    assert_eq!(summary["busy"], 2);
     assert_eq!(summary["last_task_id"], Value::Null);
-    assert_eq!(summary["last_reason"], "storage_error");
+    assert_eq!(summary["last_reason"], "emergency_stop_active");
     assert_eq!(server.request_count(), 0);
 }
