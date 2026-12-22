@@ -2,12 +2,15 @@
 //! durable WP05 queue.
 //!
 //! Each tick performs a read-only queue discovery (the claimable queue head,
-//! crashed-worker candidates and due auto waiting candidates in insertion order), resolves the durable
-//! goal of the selected task from its latest retained checkpoint, and runs at
-//! most one invocation of the accepted single-task runner. No product-API
-//! server, live HTTPS route or credential unlock is reachable from here;
-//! failover is reachable only through the explicit host-supplied
-//! `RunnerFailover` forwarded from `ServeRequest`.
+//! crashed-worker candidates and due auto waiting candidates in insertion order),
+//! resolves the durable goal of the selected task from its latest retained
+//! checkpoint, and runs at most one invocation of the accepted single-task
+//! runner. A due `waiting_for_quota` candidate wakes through the accepted WP06
+//! revalidated quota-wait resume with the host-supplied `RunnerFailover` route
+//! candidates and requirements. No product-API server, live HTTPS route or
+//! credential unlock is reachable from here; failover is reachable only
+//! through the explicit host-supplied `RunnerFailover` forwarded from
+//! `ServeRequest`.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -24,7 +27,10 @@ use crate::runner::{
     RUNNER_CONTRACT_VERSION, RunnerError, RunnerFailover, RunnerOutcome, RunnerProviderAuth,
     RunnerRequest, RunnerRoute, run_next_task, validate_request,
 };
-use crate::{Orchestrator, TaskRevalidation, WaitingResume};
+use crate::{
+    Orchestrator, OrchestratorError, QuotaResumeDraft, TaskAuthorityRefs, TaskRevalidation,
+    WaitingResume,
+};
 
 /// Maximum accepted poll interval of the service loop in milliseconds.
 pub const MAX_POLL_INTERVAL_MILLIS: u64 = 60_000;
@@ -218,8 +224,10 @@ fn discover(
             task.status,
             TaskStatus::Planning | TaskStatus::Running | TaskStatus::Verifying
         );
-        let waiting_due = task.status == TaskStatus::Waiting
-            && task.resume_policy == ResumePolicy::Auto
+        let waiting_due = matches!(
+            task.status,
+            TaskStatus::Waiting | TaskStatus::WaitingForQuota
+        ) && task.resume_policy == ResumePolicy::Auto
             && task.next_eligible_at.is_none_or(|due| due <= now);
         if waiting_due {
             return Ok(Discovery::WaitingDue(task));
@@ -315,10 +323,66 @@ fn error_tick(tick_index: u32, task_id: Option<String>, label: &'static str) -> 
     tick(tick_index, "error", task_id, Some(label.to_string()), None)
 }
 
-/// Executes one read-only discovery step and at most one runner invocation.
-///
-/// Validation errors return `Err`; a storage error during discovery or a
-/// runner error is reported as an `error` tick with its fixed label.
+/// Result of one revalidated quota-wait wake attempt.
+enum QuotaWake {
+    Requeued,
+    Refused(&'static str),
+    Error(&'static str),
+}
+
+/// Revalidated wake of a due `waiting_for_quota` task through the accepted
+/// WP06 quota-wait resume with the request's host-supplied failover route
+/// candidates and requirements. Checks the per-task emergency-stop halt gate
+/// first (mirroring the accepted waiting wake-up, so a halted task is never
+/// auto-resumed and its halt is never cleared), reloads the task right before
+/// the resume call so its expected version is fresh, and never claims,
+/// dispatches or writes on refusal.
+fn wake_quota_wait(
+    orch: &mut Orchestrator,
+    request: &ServeRequest<'_>,
+    task: &Task,
+    clock: &dyn Clock,
+    redactor: &dyn PayloadRedactor,
+) -> QuotaWake {
+    match orch
+        .database()
+        .emergency_stop_task_gate(request.project_id, &task.task_id)
+    {
+        Ok(Some(label)) => return QuotaWake::Refused(label),
+        Ok(None) => {}
+        Err(err) => return QuotaWake::Error(OrchestratorError::Storage(err).label()),
+    }
+    let Some(failover) = request.failover.as_ref() else {
+        return QuotaWake::Refused("quota_revalidation_missing");
+    };
+    let current = match orch.database().get_task(request.project_id, &task.task_id) {
+        Ok(current) => current,
+        Err(err) => return QuotaWake::Error(OrchestratorError::Storage(err).label()),
+    };
+    let refs = TaskAuthorityRefs::default();
+    match orch.resume_quota_wait(
+        QuotaResumeDraft {
+            project_id: request.project_id,
+            task_id: &task.task_id,
+            expected_task_version: current.version,
+            authority: None,
+            authority_refs: &refs,
+            candidates: failover.candidates,
+            requirements: failover.requirements,
+        },
+        clock,
+        redactor,
+    ) {
+        Ok(_queued) => QuotaWake::Requeued,
+        Err(OrchestratorError::Failover(label)) => QuotaWake::Refused(label),
+        Err(OrchestratorError::Storage(StorageError::Quota(label))) => QuotaWake::Refused(label),
+        Err(OrchestratorError::Storage(StorageError::MissingCheckpoint { .. })) => {
+            QuotaWake::Refused("missing_checkpoint")
+        }
+        Err(err) => QuotaWake::Error(err.label()),
+    }
+}
+
 /// Executes one read-only discovery step and at most one runner invocation
 /// for an already validated request. Never returns an error: a storage error
 /// during discovery or a runner error is an `error` tick with its fixed label.
@@ -369,21 +433,39 @@ fn tick_once(
                     None,
                 );
             };
-            match orch.resume_waiting_task(
-                request.project_id,
-                &task.task_id,
-                request.waiting_revalidation.as_ref(),
-                None,
-                clock.as_ref(),
-                redactor,
-            ) {
-                Ok(WaitingResume::Requeued(_queued)) => {
-                    (task.task_id, goal, Some("waiting_due".to_string()))
+            if task.status == TaskStatus::WaitingForQuota {
+                match wake_quota_wait(orch, request, &task, clock.as_ref(), redactor) {
+                    QuotaWake::Requeued => (task.task_id, goal, Some("quota_wait_due".to_string())),
+                    QuotaWake::Refused(label) => {
+                        return tick(
+                            tick_index,
+                            "skipped",
+                            Some(task.task_id),
+                            Some(label.to_string()),
+                            None,
+                        );
+                    }
+                    QuotaWake::Error(label) => {
+                        return error_tick(tick_index, Some(task.task_id), label);
+                    }
                 }
-                Ok(WaitingResume::Refused { task, label }) => {
-                    return tick(tick_index, "skipped", Some(task.task_id), Some(label), None);
+            } else {
+                match orch.resume_waiting_task(
+                    request.project_id,
+                    &task.task_id,
+                    request.waiting_revalidation.as_ref(),
+                    None,
+                    clock.as_ref(),
+                    redactor,
+                ) {
+                    Ok(WaitingResume::Requeued(_queued)) => {
+                        (task.task_id, goal, Some("waiting_due".to_string()))
+                    }
+                    Ok(WaitingResume::Refused { task, label }) => {
+                        return tick(tick_index, "skipped", Some(task.task_id), Some(label), None);
+                    }
+                    Err(err) => return error_tick(tick_index, Some(task.task_id), err.label()),
                 }
-                Err(err) => return error_tick(tick_index, Some(task.task_id), err.label()),
             }
         }
         Discovery::Seed => match request.seed.as_ref() {

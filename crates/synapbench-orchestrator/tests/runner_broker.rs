@@ -335,8 +335,8 @@ fn broker_route_completes_and_never_exposes_the_vault_secret() {
     let outcome = run_next_task(&mut orch, &req, file_job(&root), clock.clone(), &redactor)
         .expect("run task");
 
-    assert_eq!(RUNNER_CONTRACT_VERSION, 8);
-    assert_eq!(outcome.contract_version, 8);
+    assert_eq!(RUNNER_CONTRACT_VERSION, 9);
+    assert_eq!(outcome.contract_version, 9);
     assert_eq!(outcome.outcome, "completed");
     assert_eq!(outcome.reason, None);
     assert_eq!(outcome.answer.as_deref(), Some(ANSWER));

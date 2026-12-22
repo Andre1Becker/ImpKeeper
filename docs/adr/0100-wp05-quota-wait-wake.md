@@ -1,0 +1,30 @@
+# ADR 0100 — WP05 service wake of due `waiting_for_quota` tasks
+
+- Status: proposed under the standing owner approval with local fixture and gate evidence recorded; remote CI pending
+- Decision scope: the WP05 headless service loop quota-wait wake (`discover` candidate rule, the `waiting_for_quota` wake branch through `Orchestrator::resume_quota_wait`, the refusal mapping and the `quota_wait_due` tick reason); [runner contract](../contracts/runner-contracts.md) version 9 (`RUNNER_CONTRACT_VERSION = 9`); orchestrator contract 37, quota/failover contract 6, schema 32 and provider contract unchanged
+
+## Context
+
+The accepted runner quota-failure failover path parks a fallback-denied task in status `waiting_for_quota` with a planned `next_eligible_at` and the host resume policy (runner contract version 8). The accepted service discovery (version 5) only treats `TaskStatus::Waiting` tasks with `resume_policy = auto` as due-waiting candidates, so a due `waiting_for_quota` task is never selected and stays parked until an operator resumes it. The accepted WP06 revalidated quota-wait resume (`Orchestrator::resume_quota_wait`) already exists and refuses when the durable quota/breaker overlay still excludes every candidate. [MVP task list](../mvp-task-list.md) items 2, 4 and 5 name the `waiting_for_quota` wake-up in service discovery as the carried-forward next step.
+
+## Decision
+
+- Service discovery treats a `waiting_for_quota` task with `resume_policy = auto` and `next_eligible_at` absent or `<= now` as a due-waiting candidate together with the existing due `waiting` candidate, following the same earliest-candidate rule in insertion order, precedence rules, seed blocking and fail-closed stops. Manual or future-due `waiting_for_quota` tasks are never candidates.
+- For a due `waiting_for_quota` candidate the tick resolves the goal from the latest retained checkpoint (as today), checks the durable per-task emergency-stop halt gate first (a halted task the owner did not release is refused with the existing `emergency_stop_not_released` label without mutation, so the automatic wake never resumes a halted task and never clears its halt), and then requires the host-supplied `RunnerFailover` route candidates and requirements; without a failover configuration it refuses fail-closed with the fixed label `quota_revalidation_missing` (`skipped` tick, `head_skipped`). With a configuration it reloads the task right before the resume call and calls `Orchestrator::resume_quota_wait` with the fresh `expected_task_version`, no WP02 authority context and empty authority refs, the shared clock and the redactor.
+- A successful revalidated resume queues the task and the unchanged single-task runner continues it from the confirmed receipt and step-2 checkpoint in the same tick (one continuation provider turn, no tool dispatch, no new journal row); the tick reports `reason = quota_wait_due`.
+- `OrchestratorError::Failover(label)` and `StorageError::Quota(label)` refusals map to a `skipped` tick with that fixed label (`quota_still_exhausted` while the durable overlay still excludes every candidate), `MissingCheckpoint` to `skipped`/`missing_checkpoint`, and any other storage or internal error to an `error` tick with its fixed label (a residual concurrent version conflict reports `version_conflict`); refusals leave the task waiting with unchanged version, wait reason, reset time and lease state and perform no claim or provider call. An active global emergency stop is refused earlier by discovery with the existing `error` tick carrying `storage_error` and stops with `runner_error` without mutation.
+- Fixed tokens added: label `quota_revalidation_missing`, tick reason `quota_wait_due` (`emergency_stop_not_released` is the existing waiting-wake label). `resume_waiting_task`, the restart-recovery pass (which keeps reporting `waiting_for_quota` tasks blocked with `waiting_quota`) and the failover wait/runner path are unchanged. No schema migration, event type, crate or dependency; `synapbench run`/`serve` keep `failover: None` and report `contract_version = 9`.
+
+## Consequences
+
+- A failover fallback-denial wait now wakes at its due time through the accepted WP06 revalidation once fresh durable quota/route state makes a route eligible again, and continues without repeating the confirmed report read; proven with fixture evidence only (scripted loopback quota response and quota snapshots, never live provider evidence).
+- A task halted by a released emergency stop is never auto-resumed and its halt is never cleared by the automatic wake: the wake refuses with the existing `emergency_stop_not_released` label, matching the accepted waiting wake-up and the emergency-stop invariant.
+- A due `waiting_for_quota` task with no failover configuration (for example under the CLI service) stops the loop fail-closed with `skipped`/`quota_revalidation_missing` instead of starving silently; CLI failover flags and a durable quota refresh source stay carried forward.
+- A wake that is still refused (`quota_still_exhausted`) stops the loop with `head_skipped` and leaves the task waiting unchanged; re-planning the wait with a new backoff attempt on repeated refusal is not part of this slice.
+- Restart-recovery wake of `waiting_for_quota` tasks, the product-API `waiting_for_quota` control surface, live HTTPS transport, trace/usage report, demo runbook, WP05 closure and Gate C stay carried forward.
+
+## Alternatives rejected
+
+- Extending `resume_waiting_task` to accept `waiting_for_quota`: its guard order lacks the WP06 route revalidation and would requeue a task while the durable quota state still excludes every route, duplicating or bypassing the accepted `resume_quota_wait` path.
+- Waking `waiting_for_quota` without route revalidation: would re-run the continuation against exhausted routes and break wait-without-spend.
+- Treating a missing failover configuration as idle: would hide the parked task silently instead of reporting a fixed fail-closed stop.

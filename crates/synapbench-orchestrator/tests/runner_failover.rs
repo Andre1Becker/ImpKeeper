@@ -1,7 +1,8 @@
-//! Fixture-backed runner tests for the quota-failure failover path (runner
-//! contract version 8). The quota error is injected by a scripted loopback
-//! fixture provider response at the adapter boundary; every assertion here is
-//! fixture evidence, never live provider evidence.
+//! Fixture-backed runner tests for the quota-failure failover path and the
+//! service quota-wait wake (runner contract version 9). The quota error is
+//! injected by a scripted loopback fixture provider response at the adapter
+//! boundary; every assertion here is fixture evidence, never live provider
+//! evidence.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,14 +14,16 @@ use serde_json::json;
 use synapbench_core::clock::{Clock, FixedClock};
 use synapbench_core::event::EventType;
 use synapbench_core::ids::DeterministicRandom;
-use synapbench_core::quota::ProjectPolicy;
+use synapbench_core::quota::{LimitScope, ProjectPolicy, QuotaLabel, QuotaWindow};
 use synapbench_core::redaction::Redactor;
-use synapbench_core::task::{ResumePolicy, TaskStatus};
+use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use synapbench_orchestrator::runner::{
     RUNNER_CONTRACT_VERSION, RunnerFailover, RunnerFailoverRoute, RunnerProviderAuth,
     RunnerRequest, RunnerRoute, run_next_task, validate_request,
 };
-use synapbench_orchestrator::service::{ServeRequest, ServeSeed, serve_loop};
+use synapbench_orchestrator::service::{
+    ServeRequest, ServeSeed, ServeSummary, ServeTick, serve_loop,
+};
 use synapbench_orchestrator::{
     CheckpointDraft, ContextEntryDraft, FailoverHandoverBuildFields, FailoverHandoverFields,
     FailoverResolution, FinishRequest, Orchestrator, ProviderFailureDraft, ProviderFailureInput,
@@ -39,7 +42,8 @@ use synapbench_security::audit::AuditLog;
 use synapbench_security::broker::{Broker, Grant, TargetRule};
 use synapbench_security::vault::{KdfParams, UnlockMode, Vault};
 use synapbench_storage::{
-    FinishOutcome, JournalState, LeaseProof, NewEffect, ReplayOutcome, StorageError,
+    FinishOutcome, JournalState, LeaseProof, NewEffect, QuotaSnapshotDraft, ReplayOutcome,
+    StorageError, WaitRequest,
 };
 
 const PROJECT: &str = "project-a";
@@ -1497,4 +1501,912 @@ fn service_loop_forwards_failover_and_completes_through_route_b() {
     let task = orch.database().get_task(PROJECT, TASK).expect("task");
     assert_eq!(task.status, TaskStatus::Completed);
     assert_eq!(task.attempt, 2);
+}
+
+struct ServiceRun {
+    summary: ServeSummary,
+    ticks: Vec<ServeTick>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_service_tick(
+    orch: &mut Orchestrator,
+    root: &Path,
+    base_url_a: &str,
+    broker: &Arc<Broker>,
+    registry: &Arc<CapabilityRegistry>,
+    failover: Option<RunnerFailover<'_>>,
+    seed: Option<ServeSeed<'_>>,
+    clock: Arc<dyn Clock>,
+    redactor: &Redactor,
+    reads: &Arc<AtomicU32>,
+) -> ServiceRun {
+    let request = ServeRequest {
+        project_id: PROJECT,
+        project_root: root,
+        report: REPORT_NAME,
+        owner: "service-test",
+        lease_seconds: 60,
+        tool_deadline_seconds: None,
+        approve_read: true,
+        route: RunnerRoute {
+            base_url: base_url_a,
+            model_id: MODEL_A,
+            model_version: MODEL_VERSION,
+            max_output_tokens: Some(256),
+        },
+        provider_auth: broker_auth(broker, dyn_gate(registry)),
+        failover,
+        seed,
+        poll_interval_millis: 0,
+        max_ticks: Some(1),
+        stop_file: None,
+        waiting_revalidation: Some(TaskRevalidation::all_clear()),
+    };
+    let mut ticks = Vec::new();
+    let summary = serve_loop(
+        orch,
+        &request,
+        &mut || counting_job(root, Arc::clone(reads)),
+        clock,
+        redactor,
+        &mut |tick| ticks.push(tick.clone()),
+    )
+    .expect("service loop");
+    ServiceRun { summary, ticks }
+}
+
+fn route_for<'a>(
+    account: &'a str,
+    model: &'a str,
+    base_url: &'a str,
+    credential_ref: &'a str,
+) -> RunnerFailoverRoute<'a> {
+    RunnerFailoverRoute {
+        provider: ProviderKind::OpenAiCompatible,
+        account_id: account,
+        model,
+        model_version: MODEL_VERSION,
+        base_url,
+        credential_ref,
+    }
+}
+
+fn record_account_quota_snapshot(
+    orch: &mut Orchestrator,
+    account: &str,
+    limit: u64,
+    used: u64,
+    clock: &dyn Clock,
+) {
+    orch.database_mut()
+        .record_quota_snapshot(
+            QuotaSnapshotDraft {
+                project_id: PROJECT,
+                scope: LimitScope::Account,
+                scope_ref: account,
+                window: QuotaWindow::Daily,
+                label: QuotaLabel::Reported,
+                limit_value: Some(limit),
+                used_value: Some(used),
+                reset_at: None,
+            },
+            clock,
+        )
+        .expect("record quota snapshot");
+}
+
+struct ParkedQuotaWait {
+    server_a: FixtureServer,
+    server_b: FixtureServer,
+    broker: Arc<Broker>,
+    registry: Arc<CapabilityRegistry>,
+    base_url_a: String,
+    base_url_b: String,
+    due: i64,
+    reads: Arc<AtomicU32>,
+    parked_version: u32,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn runner_request_for<'a>(
+    root: &'a Path,
+    base_url_a: &'a str,
+    broker: &Arc<Broker>,
+    registry: &Arc<CapabilityRegistry>,
+    failover: Option<RunnerFailover<'a>>,
+) -> RunnerRequest<'a> {
+    RunnerRequest {
+        project_id: PROJECT,
+        task_id: TASK,
+        goal: GOAL,
+        project_root: root,
+        report: REPORT_NAME,
+        owner: "runner-test",
+        lease_seconds: 60,
+        tool_deadline_seconds: None,
+        approve_read: true,
+        route: RunnerRoute {
+            base_url: base_url_a,
+            model_id: MODEL_A,
+            model_version: MODEL_VERSION,
+            max_output_tokens: Some(256),
+        },
+        provider_auth: broker_auth(broker, dyn_gate(registry)),
+        failover,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn park_quota_wait(
+    dir: &Path,
+    db_path: &Path,
+    root: &Path,
+    fixed: &Arc<FixedClock>,
+    clock: &Arc<dyn Clock>,
+    redactor: &Redactor,
+    wait_resume_policy: ResumePolicy,
+    via_service_seed: bool,
+) -> ParkedQuotaWait {
+    let mut orch = open_orchestrator(db_path, clock.as_ref());
+    let server_a = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        quota_error_response(),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let server_b = FixtureServer::start(vec![FixtureResponse::json(200, &json!({"choices": []}))]);
+    let broker = broker_fixture(dir, fixed);
+    broker
+        .store_grant(grant("grant-a", CREDENTIAL_A, server_a.port()))
+        .expect("store grant A");
+    broker
+        .store_grant(grant("grant-b", CREDENTIAL_B, server_b.port()))
+        .expect("store grant B");
+    let registry = registry_fixture(dir, fixed);
+    let base_url_a = server_a.base_url();
+    let base_url_b = server_b.base_url();
+    let candidates = [
+        candidate(ACCOUNT_A, MODEL_A, false),
+        candidate(ACCOUNT_B, MODEL_B, true),
+    ];
+    let requirements = RouteRequirements::default();
+    let routes = [
+        route_for(ACCOUNT_A, MODEL_A, &base_url_a, CREDENTIAL_A),
+        route_for(ACCOUNT_B, MODEL_B, &base_url_b, CREDENTIAL_B),
+    ];
+    let policy = BackoffPolicy::default();
+    let mut failover = failover_config(&candidates, &requirements, &routes, &policy);
+    failover.wait_resume_policy = wait_resume_policy;
+    let reads = Arc::new(AtomicU32::new(0));
+    record_account_quota_snapshot(&mut orch, ACCOUNT_A, 100, 100, clock.as_ref());
+    if via_service_seed {
+        let run = run_service_tick(
+            &mut orch,
+            root,
+            &base_url_a,
+            &broker,
+            &registry,
+            Some(failover),
+            Some(ServeSeed {
+                task_id: TASK,
+                goal: GOAL,
+            }),
+            clock.clone(),
+            redactor,
+            &reads,
+        );
+        assert_eq!(run.summary.waiting, 1, "parked wait");
+        assert_eq!(run.summary.completed, 0);
+        assert_eq!(run.summary.stop_reason, "tick_limit");
+    } else {
+        let request = runner_request_for(root, &base_url_a, &broker, &registry, Some(failover));
+        let outcome = run_next_task(
+            &mut orch,
+            &request,
+            counting_job(root, Arc::clone(&reads)),
+            clock.clone(),
+            redactor,
+        )
+        .expect("run task");
+        assert_eq!(outcome.outcome, "waiting", "parked wait");
+        assert_eq!(outcome.status.as_deref(), Some("waiting_for_quota"));
+        assert_eq!(outcome.wait_reason.as_deref(), Some("quota"));
+    }
+    assert_eq!(server_a.request_count(), 2);
+    assert_eq!(server_b.request_count(), 0);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::WaitingForQuota);
+    assert_eq!(task.wait_reason.as_deref(), Some("quota"));
+    assert_eq!(task.resume_policy, wait_resume_policy);
+    assert!(
+        orch.database()
+            .get_lease(PROJECT, TASK)
+            .expect("lease")
+            .is_none()
+    );
+    let due = task.next_eligible_at.expect("due time");
+    assert!(due > NOW, "due {due}");
+    let decisions = orch
+        .list_failover_decisions(PROJECT, TASK)
+        .expect("decisions");
+    assert_eq!(decisions.len(), 1);
+    assert!(decisions[0].selected_provider.is_none());
+    assert!(
+        decisions[0].exclusions.iter().any(|exclusion| {
+            exclusion.reason == "quota_exhausted" && exclusion.model == MODEL_A
+        })
+    );
+    assert!(decisions[0].exclusions.iter().any(|exclusion| {
+        exclusion.reason == "paid_fallback_not_authorized" && exclusion.model == MODEL_B
+    }));
+    ParkedQuotaWait {
+        server_a,
+        server_b,
+        broker,
+        registry,
+        base_url_a,
+        base_url_b,
+        due,
+        reads,
+        parked_version: task.version,
+    }
+}
+
+fn quota_wake_failover<'a>(
+    candidates: &'a [RouteCandidate],
+    requirements: &'a RouteRequirements,
+    routes: &'a [RunnerFailoverRoute<'a>],
+    policy: &'a BackoffPolicy,
+) -> RunnerFailover<'a> {
+    let mut failover = failover_config(candidates, requirements, routes, policy);
+    failover.wait_resume_policy = ResumePolicy::Auto;
+    failover
+}
+
+#[test]
+fn service_wakes_due_quota_wait_after_fresh_quota_snapshot_without_repeating_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service-quota-wake.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let parked = park_quota_wait(
+        dir.path(),
+        &db_path,
+        &root,
+        &fixed,
+        &clock,
+        &redactor,
+        ResumePolicy::Auto,
+        true,
+    );
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let candidates = [
+        candidate(ACCOUNT_A, MODEL_A, false),
+        candidate(ACCOUNT_B, MODEL_B, true),
+    ];
+    let requirements = RouteRequirements::default();
+    let routes = [
+        route_for(ACCOUNT_A, MODEL_A, &parked.base_url_a, CREDENTIAL_A),
+        route_for(ACCOUNT_B, MODEL_B, &parked.base_url_b, CREDENTIAL_B),
+    ];
+    let policy = BackoffPolicy::default();
+
+    // Due time reached, but the durable quota snapshot still excludes route A.
+    fixed.set(parked.due);
+    let failover = quota_wake_failover(&candidates, &requirements, &routes, &policy);
+    let refused = run_service_tick(
+        &mut orch,
+        &root,
+        &parked.base_url_a,
+        &parked.broker,
+        &parked.registry,
+        Some(failover),
+        None,
+        clock.clone(),
+        &redactor,
+        &parked.reads,
+    );
+    assert_eq!(refused.summary.stop_reason, "head_skipped");
+    assert_eq!(refused.summary.skipped, 1);
+    assert_eq!(refused.ticks.len(), 1);
+    assert_eq!(refused.ticks[0].kind, "skipped");
+    assert_eq!(refused.ticks[0].task_id.as_deref(), Some(TASK));
+    assert_eq!(
+        refused.ticks[0].reason.as_deref(),
+        Some("quota_still_exhausted")
+    );
+    let still = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(still.status, TaskStatus::WaitingForQuota);
+    assert_eq!(still.wait_reason.as_deref(), Some("quota"));
+    assert_eq!(still.version, parked.parked_version);
+    assert_eq!(still.next_eligible_at, Some(parked.due));
+    assert!(
+        orch.database()
+            .get_lease(PROJECT, TASK)
+            .expect("lease")
+            .is_none()
+    );
+    assert_eq!(parked.server_a.request_count(), 2);
+    assert_eq!(parked.server_b.request_count(), 0);
+    assert_eq!(parked.reads.load(Ordering::SeqCst), 1);
+
+    // A fresh snapshot reports the reset; the same wait wakes and continues.
+    record_account_quota_snapshot(&mut orch, ACCOUNT_A, 100, 10, clock.as_ref());
+    let failover = quota_wake_failover(&candidates, &requirements, &routes, &policy);
+    let woke = run_service_tick(
+        &mut orch,
+        &root,
+        &parked.base_url_a,
+        &parked.broker,
+        &parked.registry,
+        Some(failover),
+        None,
+        clock.clone(),
+        &redactor,
+        &parked.reads,
+    );
+    assert_eq!(woke.summary.completed, 1);
+    assert_eq!(woke.summary.stop_reason, "tick_limit");
+    assert_eq!(woke.ticks.len(), 1);
+    assert_eq!(woke.ticks[0].kind, "ran");
+    assert_eq!(woke.ticks[0].task_id.as_deref(), Some(TASK));
+    assert_eq!(woke.ticks[0].reason.as_deref(), Some("quota_wait_due"));
+    let done = woke.ticks[0].runner.clone().expect("runner outcome");
+    assert_eq!(done.outcome, "completed");
+    assert_eq!(done.status.as_deref(), Some("completed"));
+    assert_eq!(done.answer.as_deref(), Some(ANSWER));
+    assert_eq!(done.provider_turns, 1);
+    assert_eq!(done.checkpoints, 1);
+    assert!(!done.tool_dispatched);
+    assert_eq!(done.journal_state, Some("confirmed"));
+    assert_eq!(parked.server_a.request_count(), 3);
+    assert_eq!(parked.server_b.request_count(), 0);
+    assert_eq!(parked.reads.load(Ordering::SeqCst), 1);
+    let conn = rusqlite::Connection::open(&db_path).expect("open db");
+    let journal_rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM journal", [], |row| row.get(0))
+        .expect("journal count");
+    assert_eq!(journal_rows, 1);
+    drop(conn);
+    let final_task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(final_task.status, TaskStatus::Completed);
+    assert_eq!(
+        orch.list_failover_decisions(PROJECT, TASK)
+            .expect("decisions")
+            .len(),
+        1
+    );
+    let continuation = parked
+        .server_a
+        .requests()
+        .into_iter()
+        .nth(2)
+        .expect("continuation request");
+    assert_eq!(continuation.body_json().expect("body")["model"], MODEL_A);
+    assert!(
+        continuation
+            .header("authorization")
+            .expect("route A authorization")
+            .contains(SECRET_A)
+    );
+    assert_absent(&db_path, SECRET_A);
+    assert_absent(&db_path, SECRET_B);
+}
+
+#[test]
+fn service_quota_wake_refuses_without_failover_configuration() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service-quota-wake-missing.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let parked = park_quota_wait(
+        dir.path(),
+        &db_path,
+        &root,
+        &fixed,
+        &clock,
+        &redactor,
+        ResumePolicy::Auto,
+        true,
+    );
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    fixed.set(parked.due);
+    let refused = run_service_tick(
+        &mut orch,
+        &root,
+        &parked.base_url_a,
+        &parked.broker,
+        &parked.registry,
+        None,
+        None,
+        clock.clone(),
+        &redactor,
+        &parked.reads,
+    );
+    assert_eq!(refused.summary.stop_reason, "head_skipped");
+    assert_eq!(refused.summary.skipped, 1);
+    assert_eq!(refused.ticks.len(), 1);
+    assert_eq!(refused.ticks[0].kind, "skipped");
+    assert_eq!(refused.ticks[0].task_id.as_deref(), Some(TASK));
+    assert_eq!(
+        refused.ticks[0].reason.as_deref(),
+        Some("quota_revalidation_missing")
+    );
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::WaitingForQuota);
+    assert_eq!(task.wait_reason.as_deref(), Some("quota"));
+    assert_eq!(task.version, parked.parked_version);
+    assert_eq!(task.next_eligible_at, Some(parked.due));
+    assert!(
+        orch.database()
+            .get_lease(PROJECT, TASK)
+            .expect("lease")
+            .is_none()
+    );
+    assert_eq!(parked.server_a.request_count(), 2);
+    assert_eq!(parked.server_b.request_count(), 0);
+    assert_eq!(parked.reads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn manual_and_future_due_quota_waits_are_not_discovery_candidates() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service-quota-manual.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let parked = park_quota_wait(
+        dir.path(),
+        &db_path,
+        &root,
+        &fixed,
+        &clock,
+        &redactor,
+        ResumePolicy::Manual,
+        true,
+    );
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    fixed.set(parked.due);
+    let run = run_service_tick(
+        &mut orch,
+        &root,
+        &parked.base_url_a,
+        &parked.broker,
+        &parked.registry,
+        None,
+        None,
+        clock.clone(),
+        &redactor,
+        &parked.reads,
+    );
+    assert_eq!(run.summary.stop_reason, "tick_limit");
+    assert_eq!(run.summary.idle, 1);
+    assert_eq!(run.ticks.len(), 1);
+    assert_eq!(run.ticks[0].kind, "idle");
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::WaitingForQuota);
+    assert_eq!(task.version, parked.parked_version);
+    assert_eq!(parked.server_a.request_count(), 2);
+    assert_eq!(parked.server_b.request_count(), 0);
+    assert_eq!(parked.reads.load(Ordering::SeqCst), 1);
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service-quota-future.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let parked = park_quota_wait(
+        dir.path(),
+        &db_path,
+        &root,
+        &fixed,
+        &clock,
+        &redactor,
+        ResumePolicy::Auto,
+        true,
+    );
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let run = run_service_tick(
+        &mut orch,
+        &root,
+        &parked.base_url_a,
+        &parked.broker,
+        &parked.registry,
+        None,
+        None,
+        clock.clone(),
+        &redactor,
+        &parked.reads,
+    );
+    assert_eq!(run.summary.stop_reason, "tick_limit");
+    assert_eq!(run.summary.idle, 1);
+    assert_eq!(run.ticks.len(), 1);
+    assert_eq!(run.ticks[0].kind, "idle");
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::WaitingForQuota);
+    assert_eq!(task.version, parked.parked_version);
+    assert_eq!(parked.server_a.request_count(), 2);
+    assert_eq!(parked.reads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn due_quota_wait_wakes_before_a_later_queued_task_and_blocks_seed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service-quota-order.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let parked = park_quota_wait(
+        dir.path(),
+        &db_path,
+        &root,
+        &fixed,
+        &clock,
+        &redactor,
+        ResumePolicy::Auto,
+        true,
+    );
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    orch.database_mut()
+        .create_task(PROJECT, "task-later", clock.as_ref(), &redactor)
+        .expect("later queued task");
+    record_account_quota_snapshot(&mut orch, ACCOUNT_A, 100, 10, clock.as_ref());
+    fixed.set(parked.due);
+    let candidates = [
+        candidate(ACCOUNT_A, MODEL_A, false),
+        candidate(ACCOUNT_B, MODEL_B, true),
+    ];
+    let requirements = RouteRequirements::default();
+    let routes = [
+        route_for(ACCOUNT_A, MODEL_A, &parked.base_url_a, CREDENTIAL_A),
+        route_for(ACCOUNT_B, MODEL_B, &parked.base_url_b, CREDENTIAL_B),
+    ];
+    let policy = BackoffPolicy::default();
+    let failover = quota_wake_failover(&candidates, &requirements, &routes, &policy);
+    let woke = run_service_tick(
+        &mut orch,
+        &root,
+        &parked.base_url_a,
+        &parked.broker,
+        &parked.registry,
+        Some(failover),
+        Some(ServeSeed {
+            task_id: "seed-task",
+            goal: GOAL,
+        }),
+        clock.clone(),
+        &redactor,
+        &parked.reads,
+    );
+    assert_eq!(woke.summary.completed, 1);
+    assert_eq!(woke.summary.stop_reason, "tick_limit");
+    assert_eq!(woke.ticks.len(), 1);
+    assert_eq!(woke.ticks[0].kind, "ran");
+    assert_eq!(woke.ticks[0].task_id.as_deref(), Some(TASK));
+    assert_eq!(woke.ticks[0].reason.as_deref(), Some("quota_wait_due"));
+    let later = orch
+        .database()
+        .get_task(PROJECT, "task-later")
+        .expect("later task");
+    assert_eq!(later.status, TaskStatus::Queued);
+    assert!(
+        orch.database().get_task(PROJECT, "seed-task").is_err(),
+        "seed submitted despite a due quota wait"
+    );
+}
+
+#[test]
+fn released_emergency_stop_halted_quota_wait_is_refused_without_mutation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service-quota-halted.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let parked = park_quota_wait(
+        dir.path(),
+        &db_path,
+        &root,
+        &fixed,
+        &clock,
+        &redactor,
+        ResumePolicy::Auto,
+        true,
+    );
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let report = orch
+        .database_mut()
+        .activate_emergency_stop("owner", clock.as_ref())
+        .expect("activate emergency stop");
+    orch.database_mut()
+        .release_emergency_stop("owner", report.state.version, &[], clock.as_ref())
+        .expect("release without selection");
+    assert_eq!(
+        orch.database()
+            .emergency_stop_task_gate(PROJECT, TASK)
+            .expect("task gate"),
+        Some("emergency_stop_not_released")
+    );
+    record_account_quota_snapshot(&mut orch, ACCOUNT_A, 100, 10, clock.as_ref());
+    fixed.set(parked.due);
+    let candidates = [
+        candidate(ACCOUNT_A, MODEL_A, false),
+        candidate(ACCOUNT_B, MODEL_B, true),
+    ];
+    let requirements = RouteRequirements::default();
+    let routes = [
+        route_for(ACCOUNT_A, MODEL_A, &parked.base_url_a, CREDENTIAL_A),
+        route_for(ACCOUNT_B, MODEL_B, &parked.base_url_b, CREDENTIAL_B),
+    ];
+    let policy = BackoffPolicy::default();
+    let failover = quota_wake_failover(&candidates, &requirements, &routes, &policy);
+    let refused = run_service_tick(
+        &mut orch,
+        &root,
+        &parked.base_url_a,
+        &parked.broker,
+        &parked.registry,
+        Some(failover),
+        None,
+        clock.clone(),
+        &redactor,
+        &parked.reads,
+    );
+    assert_eq!(refused.summary.stop_reason, "head_skipped");
+    assert_eq!(refused.summary.skipped, 1);
+    assert_eq!(refused.ticks.len(), 1);
+    assert_eq!(refused.ticks[0].kind, "skipped");
+    assert_eq!(refused.ticks[0].task_id.as_deref(), Some(TASK));
+    assert_eq!(
+        refused.ticks[0].reason.as_deref(),
+        Some("emergency_stop_not_released")
+    );
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::WaitingForQuota);
+    assert_eq!(task.wait_reason.as_deref(), Some("quota"));
+    assert_eq!(task.version, parked.parked_version);
+    assert_eq!(task.next_eligible_at, Some(parked.due));
+    assert_eq!(
+        orch.database()
+            .emergency_stop_task_gate(PROJECT, TASK)
+            .expect("task gate"),
+        Some("emergency_stop_not_released"),
+        "halt selection cleared by the refused wake"
+    );
+    assert_eq!(parked.server_a.request_count(), 2);
+    assert_eq!(parked.server_b.request_count(), 0);
+    assert_eq!(parked.reads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn earlier_due_waiting_task_is_woken_before_a_later_due_quota_wait() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service-quota-waiting-order.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    {
+        let mut orch = open_orchestrator(&db_path, clock.as_ref());
+        orch.database_mut()
+            .create_task(PROJECT, "task-waiting", clock.as_ref(), &redactor)
+            .expect("waiting task");
+        let claimed = orch
+            .claim_next(PROJECT, "setup", 60, clock.as_ref(), &redactor)
+            .expect("claim")
+            .expect("claimed");
+        assert_eq!(claimed.task.task_id, "task-waiting");
+        let current = orch
+            .database()
+            .get_task(PROJECT, "task-waiting")
+            .expect("task");
+        orch.wait(
+            &WaitRequest {
+                project_id: PROJECT,
+                task_id: "task-waiting",
+                expected_version: current.version,
+                reason: WaitReason::Quota,
+                resume_policy: ResumePolicy::Auto,
+                next_eligible_at: Some(NOW),
+            },
+            clock.as_ref(),
+            &redactor,
+        )
+        .expect("wait");
+    }
+    let parked = park_quota_wait(
+        dir.path(),
+        &db_path,
+        &root,
+        &fixed,
+        &clock,
+        &redactor,
+        ResumePolicy::Auto,
+        false,
+    );
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    record_account_quota_snapshot(&mut orch, ACCOUNT_A, 100, 10, clock.as_ref());
+    fixed.set(parked.due);
+    let candidates = [
+        candidate(ACCOUNT_A, MODEL_A, false),
+        candidate(ACCOUNT_B, MODEL_B, true),
+    ];
+    let requirements = RouteRequirements::default();
+    let routes = [
+        route_for(ACCOUNT_A, MODEL_A, &parked.base_url_a, CREDENTIAL_A),
+        route_for(ACCOUNT_B, MODEL_B, &parked.base_url_b, CREDENTIAL_B),
+    ];
+    let policy = BackoffPolicy::default();
+    let failover = quota_wake_failover(&candidates, &requirements, &routes, &policy);
+    let run = run_service_tick(
+        &mut orch,
+        &root,
+        &parked.base_url_a,
+        &parked.broker,
+        &parked.registry,
+        Some(failover),
+        None,
+        clock.clone(),
+        &redactor,
+        &parked.reads,
+    );
+    assert_eq!(run.summary.stop_reason, "head_skipped");
+    assert_eq!(run.summary.skipped, 1);
+    assert_eq!(run.ticks.len(), 1);
+    assert_eq!(run.ticks[0].kind, "skipped");
+    assert_eq!(run.ticks[0].task_id.as_deref(), Some("task-waiting"));
+    assert_eq!(run.ticks[0].reason.as_deref(), Some("goal_missing"));
+    let quota_task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(quota_task.status, TaskStatus::WaitingForQuota);
+    assert_eq!(quota_task.version, parked.parked_version);
+    assert_eq!(parked.server_a.request_count(), 2);
+    assert_eq!(parked.reads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn earlier_busy_crashed_candidate_does_not_hide_a_later_due_quota_wait() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service-quota-crashed-order.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    {
+        let mut orch = open_orchestrator(&db_path, clock.as_ref());
+        orch.database_mut()
+            .create_task(PROJECT, "task-crashed", clock.as_ref(), &redactor)
+            .expect("crashed task");
+        let claimed = orch
+            .claim_next(PROJECT, "crashed-worker", 60, clock.as_ref(), &redactor)
+            .expect("claim")
+            .expect("claimed");
+        assert_eq!(claimed.task.task_id, "task-crashed");
+    }
+    let parked = park_quota_wait(
+        dir.path(),
+        &db_path,
+        &root,
+        &fixed,
+        &clock,
+        &redactor,
+        ResumePolicy::Auto,
+        false,
+    );
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    record_account_quota_snapshot(&mut orch, ACCOUNT_A, 100, 10, clock.as_ref());
+    fixed.set(parked.due);
+    let candidates = [
+        candidate(ACCOUNT_A, MODEL_A, false),
+        candidate(ACCOUNT_B, MODEL_B, true),
+    ];
+    let requirements = RouteRequirements::default();
+    let routes = [
+        route_for(ACCOUNT_A, MODEL_A, &parked.base_url_a, CREDENTIAL_A),
+        route_for(ACCOUNT_B, MODEL_B, &parked.base_url_b, CREDENTIAL_B),
+    ];
+    let policy = BackoffPolicy::default();
+    let failover = quota_wake_failover(&candidates, &requirements, &routes, &policy);
+    let woke = run_service_tick(
+        &mut orch,
+        &root,
+        &parked.base_url_a,
+        &parked.broker,
+        &parked.registry,
+        Some(failover),
+        None,
+        clock.clone(),
+        &redactor,
+        &parked.reads,
+    );
+    assert_eq!(woke.summary.completed, 1);
+    assert_eq!(woke.summary.busy, 0);
+    assert_eq!(woke.ticks.len(), 1);
+    assert_eq!(woke.ticks[0].kind, "ran");
+    assert_eq!(woke.ticks[0].task_id.as_deref(), Some(TASK));
+    assert_eq!(woke.ticks[0].reason.as_deref(), Some("quota_wait_due"));
+    let crashed = orch
+        .database()
+        .get_task(PROJECT, "task-crashed")
+        .expect("crashed task");
+    assert_eq!(crashed.status, TaskStatus::Running);
+    assert!(
+        orch.database()
+            .get_lease(PROJECT, "task-crashed")
+            .expect("crashed lease")
+            .is_some()
+    );
+}
+
+#[test]
+fn due_retrying_head_precedes_a_later_due_quota_wait() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("service-quota-retrying-order.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    {
+        let mut orch = open_orchestrator(&db_path, clock.as_ref());
+        orch.database_mut()
+            .create_task(PROJECT, "task-retrying", clock.as_ref(), &redactor)
+            .expect("retrying task");
+        let task = orch
+            .database()
+            .get_task(PROJECT, "task-retrying")
+            .expect("task");
+        orch.retry_later(
+            PROJECT,
+            "task-retrying",
+            task.version,
+            Some(NOW + 1),
+            clock.as_ref(),
+            &redactor,
+        )
+        .expect("retry later");
+    }
+    let parked = park_quota_wait(
+        dir.path(),
+        &db_path,
+        &root,
+        &fixed,
+        &clock,
+        &redactor,
+        ResumePolicy::Auto,
+        false,
+    );
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    record_account_quota_snapshot(&mut orch, ACCOUNT_A, 100, 10, clock.as_ref());
+    fixed.set(parked.due.max(NOW + 1));
+    let candidates = [
+        candidate(ACCOUNT_A, MODEL_A, false),
+        candidate(ACCOUNT_B, MODEL_B, true),
+    ];
+    let requirements = RouteRequirements::default();
+    let routes = [
+        route_for(ACCOUNT_A, MODEL_A, &parked.base_url_a, CREDENTIAL_A),
+        route_for(ACCOUNT_B, MODEL_B, &parked.base_url_b, CREDENTIAL_B),
+    ];
+    let policy = BackoffPolicy::default();
+    let failover = quota_wake_failover(&candidates, &requirements, &routes, &policy);
+    let run = run_service_tick(
+        &mut orch,
+        &root,
+        &parked.base_url_a,
+        &parked.broker,
+        &parked.registry,
+        Some(failover),
+        None,
+        clock.clone(),
+        &redactor,
+        &parked.reads,
+    );
+    assert_eq!(run.summary.stop_reason, "head_skipped");
+    assert_eq!(run.summary.skipped, 1);
+    assert_eq!(run.ticks.len(), 1);
+    assert_eq!(run.ticks[0].kind, "skipped");
+    assert_eq!(run.ticks[0].task_id.as_deref(), Some("task-retrying"));
+    assert_eq!(run.ticks[0].reason.as_deref(), Some("retrying_head"));
+    let quota_task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(quota_task.status, TaskStatus::WaitingForQuota);
+    assert_eq!(quota_task.version, parked.parked_version);
+    assert_eq!(parked.server_a.request_count(), 2);
+    assert_eq!(parked.reads.load(Ordering::SeqCst), 1);
 }
