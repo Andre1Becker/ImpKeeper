@@ -14,8 +14,12 @@ Per-package briefs with scope, acceptance tests and the current slice. Create `W
 | [WP07 — Context engine](WP07-context-engine.md) | In progress |
 | [WP08 — Knowledge and memory](WP08-knowledge-memory.md) | In progress |
 | [WP09 — Extension manager](WP09-extension-manager.md) | In progress |
+| [WP10 — Telemetry and analytics](WP10-telemetry-analytics.md) | Planned — brief drafted |
+| [WP11 — Adaptive router](WP11-adaptive-router.md) | Planned — brief drafted |
 | [WP12 — Interface concepts and shared shell](WP12-interface.md) | In progress |
 | [WP13 — Live UI and dashboards](WP13-live-ui-dashboards.md) | In progress |
+| [WP14 — Self-optimization](WP14-self-optimization.md) | Planned — brief drafted |
+| [WP15 — Integration and release](WP15-integration-release.md) | Planned — brief drafted |
 | [WP16 — Mobile companion](WP16-mobile-companion.md) | Proposed |
 | [WP17 — Activity office and achievements](WP17-activity-office-achievements.md) | In progress |
 
