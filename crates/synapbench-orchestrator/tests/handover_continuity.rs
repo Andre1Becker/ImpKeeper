@@ -1682,7 +1682,7 @@ fn cross_package_handover_preserves_evidence_blocks_revoked_grant_and_keeps_effe
     );
     assert!(recovered.resumed.is_empty());
     assert_eq!(receiver.dispatch.get(), 0);
-    let grants = broker.list_grants();
+    let grants = broker.list_grants().expect("list grants");
     assert!(
         grants
             .iter()

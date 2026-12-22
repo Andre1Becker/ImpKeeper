@@ -441,7 +441,13 @@ pub fn run(scenario: Scenario) -> Result<Value, Box<dyn std::error::Error>> {
                 CredentialGate::WaitingLocked => credential_label.set("vault_locked"),
                 CredentialGate::Denied(label) => credential_label.set(label),
             }
-            grant_consumed_after.set(store.list_grants().iter().any(|grant| grant.consumed));
+            grant_consumed_after.set(
+                store
+                    .list_grants()
+                    .expect("list grants")
+                    .iter()
+                    .any(|grant| grant.consumed),
+            );
             vault_locked_after.set(store.vault_locked());
             gate
         }))

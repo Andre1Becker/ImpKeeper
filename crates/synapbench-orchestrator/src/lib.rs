@@ -1477,7 +1477,9 @@ pub(crate) fn evaluate_authority(
 ) -> Result<Option<&'static str>, StorageError> {
     let watermark = db.emergency_authority_watermark_gate()?;
     let mut watermark_blocked = false;
-    let grants = stores.broker.list_grants();
+    let Ok(grants) = stores.broker.list_grants() else {
+        return Ok(Some("grant_denied"));
+    };
     let mut grant_approval_ids = Vec::new();
     for grant_id in &refs.grant_ids {
         let Some(grant) = grants.iter().find(|grant| &grant.id == grant_id) else {

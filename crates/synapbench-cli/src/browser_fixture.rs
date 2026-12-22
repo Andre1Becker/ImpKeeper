@@ -449,6 +449,7 @@ fn run_assisted_login() -> Result<Value, Box<dyn std::error::Error>> {
     let grant_consumed = fixture
         .broker
         .list_grants()
+        .expect("list grants")
         .first()
         .is_some_and(|grant| grant.consumed);
     let audit = AuditLog::open(
@@ -484,6 +485,7 @@ fn run_login_locked_vault() -> Result<Value, Box<dyn std::error::Error>> {
     let grant_consumed = fixture
         .broker
         .list_grants()
+        .expect("list grants")
         .first()
         .is_some_and(|grant| grant.consumed);
     let cookie_present = fixture

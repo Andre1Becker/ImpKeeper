@@ -134,7 +134,8 @@ fn map_broker_error(error: BrokerError) -> CredentialError {
         | BrokerError::ApprovalRequired
         | BrokerError::WorkerFailed
         | BrokerError::Vault(_)
-        | BrokerError::AuditFailed => CredentialError::Denied,
+        | BrokerError::AuditFailed
+        | BrokerError::GrantStore => CredentialError::Denied,
     }
 }
 

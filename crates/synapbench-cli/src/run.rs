@@ -34,15 +34,18 @@ pub struct RunArgs {
     /// Relative report name inside the project root.
     #[arg(long)]
     pub report: String,
-    /// Loopback http base URL of the openai-compatible fixture route.
+    /// Loopback http base URL of the openai-compatible fixture route (or use --provider-route).
     #[arg(long)]
-    pub base_url: String,
-    /// Model id sent on the loopback route.
+    pub base_url: Option<String>,
+    /// Model id sent on the loopback route (or use --provider-route).
     #[arg(long)]
-    pub model: String,
-    /// Model version sent on the loopback route.
+    pub model: Option<String>,
+    /// Model version sent on the loopback route (or use --provider-route).
     #[arg(long)]
-    pub model_version: String,
+    pub model_version: Option<String>,
+    /// Operator provider route file selecting the production HTTPS broker route.
+    #[arg(long)]
+    pub provider_route: Option<PathBuf>,
     /// Lease owner name.
     #[arg(long, default_value = "headless-runner")]
     pub owner: String,
@@ -111,7 +114,80 @@ pub fn run_command(args: &RunArgs) -> Result<RunnerOutcome, Box<dyn std::error::
     let project_root = std::fs::canonicalize(&args.project_root)?;
     let worker = report_worker_binary(args.worker.as_ref())?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let redactor = Redactor::empty();
+    let route_config = match (
+        &args.provider_route,
+        &args.base_url,
+        &args.model,
+        &args.model_version,
+    ) {
+        (Some(route_file), None, None, None) => {
+            let config = crate::provider_route::load_provider_route(route_file, "run")?;
+            crate::provider_route::validate_provider_route_paths(&config, &args.db, "run")?;
+            Some(config)
+        }
+        (None, Some(_), Some(_), Some(_)) => None,
+        _ => return Err("invalid run input: provider_route".into()),
+    };
+    let route_fields = match &route_config {
+        Some(config) => (
+            config.base_url.clone(),
+            config.model.clone(),
+            config.model_version.clone(),
+        ),
+        None => (
+            args.base_url.clone().unwrap_or_default(),
+            args.model.clone().unwrap_or_default(),
+            args.model_version.clone().unwrap_or_default(),
+        ),
+    };
+    {
+        // Validate every bounded runner input before opening vault/broker stores.
+        let placeholder = "http://127.0.0.1:1";
+        let provisional = RunnerRequest {
+            project_id: &args.project,
+            task_id: &args.task,
+            goal: &args.goal,
+            project_root: &project_root,
+            report: &args.report,
+            owner: &args.owner,
+            lease_seconds: args.lease_seconds,
+            tool_deadline_seconds: Some(args.tool_timeout_seconds),
+            approve_read: args.approve_read,
+            route: RunnerRoute {
+                base_url: if route_config.is_some() {
+                    placeholder
+                } else {
+                    &route_fields.0
+                },
+                model_id: &route_fields.1,
+                model_version: &route_fields.2,
+                max_output_tokens: Some(args.max_output_tokens),
+            },
+            provider_auth: RunnerProviderAuth::LoopbackFixture,
+            failover: None,
+        };
+        synapbench_orchestrator::runner::validate_request(&provisional)?;
+    }
+    let mut redactor = Redactor::empty();
+    let provider_auth = match &route_config {
+        Some(config) => {
+            let passphrase =
+                crate::provider_route::read_passphrase_file(&config.vault_passphrase_file, "run")?;
+            redactor =
+                Redactor::new([passphrase.clone()]).map_err(|_| -> Box<dyn std::error::Error> {
+                    "invalid provider route secret".into()
+                })?;
+            crate::provider_route::prepare_provider_auth(
+                config,
+                &passphrase,
+                &[],
+                clock.clone(),
+                redactor.clone(),
+                None,
+            )?
+        }
+        None => RunnerProviderAuth::LoopbackFixture,
+    };
     let request = RunnerRequest {
         project_id: &args.project,
         task_id: &args.task,
@@ -123,12 +199,12 @@ pub fn run_command(args: &RunArgs) -> Result<RunnerOutcome, Box<dyn std::error::
         tool_deadline_seconds: Some(args.tool_timeout_seconds),
         approve_read: args.approve_read,
         route: RunnerRoute {
-            base_url: &args.base_url,
-            model_id: &args.model,
-            model_version: &args.model_version,
+            base_url: &route_fields.0,
+            model_id: &route_fields.1,
+            model_version: &route_fields.2,
             max_output_tokens: Some(args.max_output_tokens),
         },
-        provider_auth: RunnerProviderAuth::LoopbackFixture,
+        provider_auth,
         failover: None,
     };
     // Reject invalid inputs and unbound project roots before creating or migrating the database.

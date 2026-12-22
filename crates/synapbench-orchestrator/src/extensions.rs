@@ -442,13 +442,18 @@ impl Orchestrator {
                 CredentialState::Available => {
                     let now = clock.now_unix_seconds();
                     let granted = broker.is_some_and(|broker| {
-                        broker.list_grants().iter().any(|grant| {
-                            grant.project_id == plan.project_id
-                                && grant.credential_ref == *name
-                                && !grant.revoked
-                                && !grant.consumed
-                                && grant.expires_at.is_none_or(|expires| expires > now)
-                        })
+                        broker
+                            .list_grants()
+                            .map(|grants| {
+                                grants.iter().any(|grant| {
+                                    grant.project_id == plan.project_id
+                                        && grant.credential_ref == *name
+                                        && !grant.revoked
+                                        && !grant.consumed
+                                        && grant.expires_at.is_none_or(|expires| expires > now)
+                                })
+                            })
+                            .unwrap_or(false)
                     });
                     if !granted {
                         return self.record_worker_outcome(

@@ -1,5 +1,7 @@
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use synapbench_core::clock::Clock;
 use synapbench_core::redaction::Redactor;
@@ -37,6 +39,8 @@ pub enum BrokerError {
     Vault(#[from] VaultError),
     #[error("audit error")]
     AuditFailed,
+    #[error("grant store failed")]
+    GrantStore,
 }
 
 /// Read-only credential availability for authority revalidation.
@@ -162,11 +166,142 @@ struct GrantState {
     next_id: u64,
 }
 
+/// Durable WP02 broker grant store backed by one SQLite file. Grants are
+/// stored as JSON with `consumed`/`revoked` flags kept in dedicated columns so
+/// one-time consumption is atomic across processes. Grant payloads carry no
+/// secret values.
+pub struct GrantStore {
+    conn: Mutex<Connection>,
+}
+
+impl GrantStore {
+    pub fn open(path: &Path) -> Result<Self, BrokerError> {
+        let conn = Connection::open(path).map_err(|_| BrokerError::GrantStore)?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS broker_grants (
+                id TEXT PRIMARY KEY,
+                grant_json TEXT NOT NULL,
+                consumed INTEGER NOT NULL DEFAULT 0 CHECK (consumed IN (0, 1)),
+                revoked INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0, 1))
+            );",
+        )
+        .map_err(|_| BrokerError::GrantStore)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    pub fn insert(&self, grant: &Grant) -> Result<(), BrokerError> {
+        let json = serde_json::to_string(grant).map_err(|_| BrokerError::GrantStore)?;
+        let conn = self.conn.lock().expect("grant store lock");
+        conn.execute(
+            "INSERT INTO broker_grants (id, grant_json, consumed, revoked)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                grant.id,
+                json,
+                i64::from(grant.consumed),
+                i64::from(grant.revoked)
+            ],
+        )
+        .map_err(|_| BrokerError::GrantStore)?;
+        Ok(())
+    }
+
+    pub fn list(&self) -> Result<Vec<Grant>, BrokerError> {
+        let conn = self.conn.lock().expect("grant store lock");
+        let mut stmt = conn
+            .prepare("SELECT grant_json, consumed, revoked FROM broker_grants ORDER BY rowid ASC")
+            .map_err(|_| BrokerError::GrantStore)?;
+        let rows = stmt
+            .query_map([], |row| {
+                let json: String = row.get(0)?;
+                let consumed: i64 = row.get(1)?;
+                let revoked: i64 = row.get(2)?;
+                Ok((json, consumed != 0, revoked != 0))
+            })
+            .map_err(|_| BrokerError::GrantStore)?;
+        let mut grants = Vec::new();
+        for row in rows {
+            let (json, consumed, revoked) = row.map_err(|_| BrokerError::GrantStore)?;
+            let mut grant: Grant =
+                serde_json::from_str(&json).map_err(|_| BrokerError::GrantStore)?;
+            grant.consumed = consumed;
+            grant.revoked = revoked;
+            grants.push(grant);
+        }
+        Ok(grants)
+    }
+
+    pub fn get(&self, id: &str) -> Result<Option<Grant>, BrokerError> {
+        Ok(self.list()?.into_iter().find(|grant| grant.id == id))
+    }
+
+    pub fn revoke(&self, id: &str) -> Result<(), BrokerError> {
+        let conn = self.conn.lock().expect("grant store lock");
+        let changed = conn
+            .execute(
+                "UPDATE broker_grants SET revoked = 1 WHERE id = ?1",
+                params![id],
+            )
+            .map_err(|_| BrokerError::GrantStore)?;
+        if changed == 0 {
+            return Err(BrokerError::GrantDenied);
+        }
+        Ok(())
+    }
+
+    /// Atomically consumes one one-time grant; `false` means another caller
+    /// already consumed it, the grant was revoked concurrently, or the id is gone.
+    pub fn consume_one_time(&self, id: &str) -> Result<bool, BrokerError> {
+        let conn = self.conn.lock().expect("grant store lock");
+        let changed = conn
+            .execute(
+                "UPDATE broker_grants SET consumed = 1
+                 WHERE id = ?1 AND consumed = 0 AND revoked = 0",
+                params![id],
+            )
+            .map_err(|_| BrokerError::GrantStore)?;
+        Ok(changed == 1)
+    }
+}
+
+/// Appends the accepted `grant_created` audit row without a secret value.
+pub fn record_grant_created(audit: &AuditLog, grant: &Grant) -> Result<(), BrokerError> {
+    audit
+        .append(AuditInput {
+            project_id: Some(grant.project_id.clone()),
+            actor: "owner".into(),
+            action: AuditAction::GrantCreated,
+            target: grant.credential_ref.clone(),
+            outcome: "created".into(),
+            detail: serde_json::json!({"grant_id": grant.id}),
+        })
+        .map_err(audit_fail)?;
+    Ok(())
+}
+
+/// Appends the accepted `grant_revoked` audit row without a secret value.
+pub fn record_grant_revoked(audit: &AuditLog, grant: &Grant) -> Result<(), BrokerError> {
+    audit
+        .append(AuditInput {
+            project_id: Some(grant.project_id.clone()),
+            actor: "owner".into(),
+            action: AuditAction::GrantRevoked,
+            target: grant.credential_ref.clone(),
+            outcome: "revoked".into(),
+            detail: serde_json::json!({"grant_id": grant.id}),
+        })
+        .map_err(audit_fail)?;
+    Ok(())
+}
+
 type WorkerFn<'a> = &'a mut dyn FnMut(&[u8]) -> Result<Vec<u8>, String>;
 
 pub struct Broker {
     vault: Mutex<Vault>,
     grants: Mutex<GrantState>,
+    grant_store: Option<Arc<GrantStore>>,
     approvals: Arc<ApprovalStore>,
     audit: Arc<AuditLog>,
     clock: Arc<dyn Clock>,
@@ -189,6 +324,29 @@ impl Broker {
         Self {
             vault: Mutex::new(vault),
             grants: Mutex::new(GrantState::default()),
+            grant_store: None,
+            approvals,
+            audit,
+            clock,
+            redactor,
+        }
+    }
+
+    /// Builds a broker whose grants live in the durable SQLite store instead
+    /// of process memory; every provider turn reloads the grant view from the
+    /// store and one-time grants are consumed atomically there.
+    pub fn with_grant_store(
+        vault: Vault,
+        approvals: Arc<ApprovalStore>,
+        audit: Arc<AuditLog>,
+        clock: Arc<dyn Clock>,
+        redactor: Redactor,
+        grant_store: Arc<GrantStore>,
+    ) -> Self {
+        Self {
+            vault: Mutex::new(vault),
+            grants: Mutex::new(GrantState::default()),
+            grant_store: Some(grant_store),
             approvals,
             audit,
             clock,
@@ -247,26 +405,28 @@ impl Broker {
     pub fn store_grant(&self, grant: Grant) -> Result<String, BrokerError> {
         let grant = Self::add_grant(grant)?;
         let id = grant.id.clone();
-        let project = grant.project_id.clone();
-        let credential_ref = grant.credential_ref.clone();
+        if let Some(store) = &self.grant_store {
+            // Audit before the durable mutation: an audit failure leaves no new authority.
+            record_grant_created(&self.audit, &grant)?;
+            store.insert(&grant)?;
+            return Ok(id);
+        }
         let mut state = self.grants.lock().expect("grants lock");
         state.next_id += 1;
-        state.grants.push(grant);
+        state.grants.push(grant.clone());
         drop(state);
-        self.audit
-            .append(AuditInput {
-                project_id: Some(project),
-                actor: "owner".into(),
-                action: AuditAction::GrantCreated,
-                target: credential_ref,
-                outcome: "created".into(),
-                detail: serde_json::json!({"grant_id": id}),
-            })
-            .map_err(audit_fail)?;
+        record_grant_created(&self.audit, &grant)?;
         Ok(id)
     }
 
     pub fn revoke_grant(&self, id: &str) -> Result<(), BrokerError> {
+        if let Some(store) = &self.grant_store {
+            let grant = store.get(id)?.ok_or(BrokerError::GrantDenied)?;
+            // Audit before the durable mutation: an audit failure leaves the grant active.
+            record_grant_revoked(&self.audit, &grant)?;
+            store.revoke(id)?;
+            return Ok(());
+        }
         let mut state = self.grants.lock().expect("grants lock");
         let grant = state
             .grants
@@ -290,8 +450,11 @@ impl Broker {
         Ok(())
     }
 
-    pub fn list_grants(&self) -> Vec<Grant> {
-        self.grants.lock().expect("grants lock").grants.clone()
+    pub fn list_grants(&self) -> Result<Vec<Grant>, BrokerError> {
+        if let Some(store) = &self.grant_store {
+            return store.list();
+        }
+        Ok(self.grants.lock().expect("grants lock").grants.clone())
     }
 
     fn audit_denial(&self, req: &CredentialRequest, reason: &str) {
@@ -416,6 +579,9 @@ impl Broker {
         // 3. Find a matching grant and validate approval binding. A grant
         //    requiring approval cannot be used without an approved exact scope.
         let mut state = self.grants.lock().expect("grants lock");
+        if let Some(store) = &self.grant_store {
+            state.grants = store.list()?;
+        }
         let matching_idx = state
             .grants
             .iter()
@@ -472,6 +638,20 @@ impl Broker {
         if one_time {
             if state.grants[idx].consumed {
                 drop(state);
+                self.audit_denial(req, "grant_consumed");
+                return Err(BrokerError::GrantConsumed);
+            }
+            if let Some(store) = &self.grant_store
+                && !store.consume_one_time(&state.grants[idx].id)?
+            {
+                let revoked = store
+                    .get(&state.grants[idx].id)?
+                    .is_some_and(|grant| grant.revoked);
+                drop(state);
+                if revoked {
+                    self.audit_denial(req, "grant_revoked");
+                    return Err(BrokerError::GrantRevoked);
+                }
                 self.audit_denial(req, "grant_consumed");
                 return Err(BrokerError::GrantConsumed);
             }
@@ -795,7 +975,7 @@ mod tests {
         assert!(matches!(result, Err(BrokerError::WaitingForCredential)));
         assert_eq!(worker_calls, 0);
         // One-time grant was not burned by the wait.
-        assert!(!f.broker.list_grants()[0].consumed);
+        assert!(!f.broker.list_grants().expect("list grants")[0].consumed);
         // Once unlocked, the operation still revalidates and succeeds once.
         f.broker.unlock_vault(b"owner-pass").unwrap();
         let ok = f
@@ -887,7 +1067,7 @@ mod tests {
                 });
         assert!(matches!(revoked, Err(BrokerError::GrantRevoked)));
         // Grants are listed for the security dashboard.
-        assert!(f.broker.list_grants()[0].revoked);
+        assert!(f.broker.list_grants().expect("list grants")[0].revoked);
         let _ = &f.vault_path;
     }
 
@@ -917,7 +1097,7 @@ mod tests {
         );
 
         // Host header spoof / DNS rebinding fixture check.
-        let grants = f.broker.list_grants();
+        let grants = f.broker.list_grants().expect("list grants");
         let target = BrokerTarget {
             host: "api.allowed.test".into(),
             port: 443,
@@ -1086,5 +1266,188 @@ mod tests {
             Some("login")
         ));
         assert!(Broker::totp_workflow_allowed(Some("login"), Some("login")));
+    }
+
+    #[test]
+    fn durable_grant_store_persists_and_consumes_one_time_atomically() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("grants.sqlite");
+        let store = GrantStore::open(&path).expect("grant store");
+        let one = grant("provider-key", "project-a", "grant-one");
+        assert!(one.one_time);
+        store.insert(&one).expect("insert grant");
+        assert!(
+            matches!(store.insert(&one), Err(BrokerError::GrantStore)),
+            "duplicate grant id must fail closed"
+        );
+        let reopened = GrantStore::open(&path).expect("reopen grant store");
+        let listed = reopened.list().expect("list grants");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "grant-one");
+        assert!(!listed[0].consumed);
+        assert!(reopened.consume_one_time("grant-one").expect("consume"));
+        assert!(
+            !reopened
+                .consume_one_time("grant-one")
+                .expect("second consume"),
+            "only one caller may consume a one-time grant"
+        );
+        let persisted = GrantStore::open(&path)
+            .expect("reopen after consume")
+            .get("grant-one")
+            .expect("get grant")
+            .expect("grant exists");
+        assert!(persisted.consumed);
+        let mut plain = grant("provider-key", "project-a", "grant-plain");
+        plain.one_time = false;
+        reopened.insert(&plain).expect("insert plain");
+        reopened.revoke("grant-plain").expect("revoke");
+        assert!(
+            GrantStore::open(&path)
+                .expect("reopen after revoke")
+                .get("grant-plain")
+                .expect("get revoked")
+                .expect("revoked exists")
+                .revoked
+        );
+        assert!(matches!(
+            reopened.revoke("missing-grant"),
+            Err(BrokerError::GrantDenied)
+        ));
+    }
+
+    struct DurableFixture {
+        _dir: TempDir,
+        grant_path: std::path::PathBuf,
+        broker: Broker,
+    }
+
+    fn durable_fixture() -> DurableFixture {
+        let dir = tempfile::tempdir().unwrap();
+        let vault_path = dir.path().join("vault.syn");
+        let audit_path = dir.path().join("audit.db");
+        let grant_path = dir.path().join("grants.sqlite");
+        let clock = Arc::new(FixedClock::new(10_000));
+        let clock_dyn: Arc<dyn Clock> = Arc::new(SharedClock(clock.clone()));
+        let mut random = DeterministicRandom::new(43);
+        let kdf = KdfParams::fixture(&mut random).unwrap();
+        let mut vault = Vault::create(
+            &vault_path,
+            b"owner-pass",
+            &mut random,
+            clock_dyn.clone(),
+            kdf,
+            UnlockMode::Manual,
+        )
+        .unwrap();
+        vault
+            .put_secret(
+                "project-a",
+                "provider-key",
+                "provider_key",
+                "A key",
+                CANARY_A.as_bytes(),
+            )
+            .unwrap();
+        vault.lock();
+        let audit = Arc::new(AuditLog::open(&audit_path, clock_dyn.clone()).unwrap());
+        let approvals = Arc::new(ApprovalStore::new(Box::new(SharedClock(clock.clone()))));
+        let store = Arc::new(GrantStore::open(&grant_path).unwrap());
+        let broker = Broker::with_grant_store(
+            vault,
+            approvals,
+            audit,
+            clock_dyn,
+            Redactor::new([CANARY_A]).unwrap(),
+            store,
+        );
+        DurableFixture {
+            _dir: dir,
+            grant_path,
+            broker,
+        }
+    }
+
+    #[test]
+    fn durable_store_reloads_changes_and_locked_wait_keeps_one_time_grant() {
+        let f = durable_fixture();
+        f.broker
+            .store_grant(grant("provider-key", "project-a", "grant-d1"))
+            .unwrap();
+        let waiting = f
+            .broker
+            .request_credential(&request("project-a", "provider-key"), &mut |_| {
+                panic!("worker must not run while the vault is locked")
+            });
+        assert!(matches!(waiting, Err(BrokerError::WaitingForCredential)));
+        let reopened = GrantStore::open(&f.grant_path).unwrap();
+        assert!(
+            !reopened.get("grant-d1").unwrap().unwrap().consumed,
+            "locked vault wait must not consume a one-time grant"
+        );
+        f.broker.unlock_vault(b"owner-pass").unwrap();
+        let other = GrantStore::open(&f.grant_path).unwrap();
+        other.revoke("grant-d1").unwrap();
+        let revoked = f
+            .broker
+            .request_credential(&request("project-a", "provider-key"), &mut |_| {
+                panic!("revoked grant must not run")
+            });
+        assert!(matches!(revoked, Err(BrokerError::GrantRevoked)));
+        other
+            .insert(&grant("provider-key", "project-a", "grant-d2"))
+            .unwrap();
+        let ok = f
+            .broker
+            .request_credential(&request("project-a", "provider-key"), &mut |secret| {
+                assert_eq!(secret, CANARY_A.as_bytes());
+                Ok(secret.to_vec())
+            })
+            .unwrap();
+        assert_eq!(ok.sanitized_output, "[REDACTED]");
+        assert!(
+            GrantStore::open(&f.grant_path)
+                .unwrap()
+                .get("grant-d2")
+                .unwrap()
+                .unwrap()
+                .consumed
+        );
+    }
+
+    #[test]
+    fn durable_store_consumes_atomically_across_connections_and_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("atomic.sqlite");
+        let store = GrantStore::open(&path).unwrap();
+        store
+            .insert(&grant("provider-key", "project-a", "grant-atomic"))
+            .unwrap();
+        let other = GrantStore::open(&path).unwrap();
+        let (first, second) = std::thread::scope(|scope| {
+            let one = scope.spawn(|| store.consume_one_time("grant-atomic").unwrap());
+            let two = scope.spawn(|| other.consume_one_time("grant-atomic").unwrap());
+            (one.join().unwrap(), two.join().unwrap())
+        });
+        assert_ne!(
+            first, second,
+            "exactly one connection wins the atomic consume"
+        );
+
+        let f = durable_fixture();
+        f.broker
+            .store_grant(grant("provider-key", "project-a", "grant-d3"))
+            .unwrap();
+        f.broker.unlock_vault(b"owner-pass").unwrap();
+        rusqlite::Connection::open(&f.grant_path)
+            .unwrap()
+            .execute_batch("DROP TABLE broker_grants;")
+            .unwrap();
+        let failed = f
+            .broker
+            .request_credential(&request("project-a", "provider-key"), &mut |_| {
+                panic!("a store failure must fail closed")
+            });
+        assert!(matches!(failed, Err(BrokerError::GrantStore)));
     }
 }

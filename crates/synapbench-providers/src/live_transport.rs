@@ -1,4 +1,5 @@
 use std::net::{TcpStream, ToSocketAddrs};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,6 +29,22 @@ impl LiveHttpsTransport {
     pub fn from_native_roots(default_timeout_ms: u64) -> Result<Self, TransportError> {
         let loaded = rustls_native_certs::load_native_certs();
         Self::with_root_certificates(loaded.certs, default_timeout_ms, MAX_RESPONSE_BYTES)
+    }
+
+    /// Build the transport from an explicit PEM certificate-root file. Used by
+    /// the operator provider route file for a private CA; fails closed on an
+    /// unreadable, malformed or empty file.
+    pub fn from_pem_file(
+        path: &Path,
+        default_timeout_ms: u64,
+        max_response_bytes: usize,
+    ) -> Result<Self, TransportError> {
+        use rustls::pki_types::pem::PemObject;
+        let certificates: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(path)
+            .map_err(|_| TransportError::Tls("unreadable root certificate file".into()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| TransportError::Tls("malformed root certificate file".into()))?;
+        Self::with_root_certificates(certificates, default_timeout_ms, max_response_bytes)
     }
 
     /// Build the transport from an explicit root set (loopback TLS fixtures

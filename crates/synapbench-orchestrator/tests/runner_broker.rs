@@ -660,8 +660,8 @@ fn broker_route_completes_and_never_exposes_the_vault_secret() {
     let outcome = run_next_task(&mut orch, &req, file_job(&root), clock.clone(), &redactor)
         .expect("run task");
 
-    assert_eq!(RUNNER_CONTRACT_VERSION, 14);
-    assert_eq!(outcome.contract_version, 14);
+    assert_eq!(RUNNER_CONTRACT_VERSION, 15);
+    assert_eq!(outcome.contract_version, 15);
     assert_eq!(outcome.outcome, "completed");
     assert_eq!(outcome.reason, None);
     assert_eq!(outcome.answer.as_deref(), Some(ANSWER));
@@ -831,7 +831,7 @@ fn locked_vault_yields_a_manual_credential_wait_without_http() {
     assert_eq!(task.resume_policy, ResumePolicy::Manual);
     assert_eq!(task.next_eligible_at, None);
     // A locked vault refuses before the one-time grant is consumed.
-    let grants = fixture.broker.list_grants();
+    let grants = fixture.broker.list_grants().expect("list grants");
     assert_eq!(grants.len(), 1);
     assert!(!grants[0].consumed);
 
@@ -853,7 +853,7 @@ fn locked_vault_yields_a_manual_credential_wait_without_http() {
         .expect("run task after unlock");
     assert_eq!(resumed.outcome, "completed", "{resumed:?}");
     assert_eq!(server.request_count(), 2);
-    let grants = fixture.broker.list_grants();
+    let grants = fixture.broker.list_grants().expect("list grants");
     assert!(grants[0].consumed);
     assert!(!grants[1].consumed);
 }
@@ -1311,7 +1311,7 @@ fn production_https_service_tick_completes_over_hostname_with_path_prefix() {
     .expect("serve tick");
     let received = server.join().expect("server thread");
     let outcome = tick.runner.expect("runner outcome");
-    assert_eq!(outcome.contract_version, 14);
+    assert_eq!(outcome.contract_version, 15);
     assert_eq!(outcome.outcome, "completed");
     assert_eq!(outcome.answer.as_deref(), Some(ANSWER));
     assert_eq!(outcome.provider_turns, 2);

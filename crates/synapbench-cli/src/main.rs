@@ -10,6 +10,7 @@ use synapbench_security::audit::AuditLog;
 use synapbench_security::scanner::SecretScanner;
 use synapbench_storage::{Database, ReplayOutcome};
 
+mod broker_grant;
 mod browser_fixture;
 mod doctor;
 mod dry_run;
@@ -20,6 +21,7 @@ mod mcp_fixture;
 mod orchestrator_fixture;
 mod pool_fixture;
 mod provider_fixture;
+mod provider_route;
 mod run;
 mod runtime_fixture;
 mod security_fixture;
@@ -111,6 +113,8 @@ enum Command {
     Run(run::RunArgs),
     /// Run the long-running single-project service loop over the durable queue on a loopback provider route.
     Serve(Box<serve::ServeArgs>),
+    /// Add, revoke or list durable WP02 broker grants.
+    BrokerGrant(broker_grant::BrokerGrantArgs),
     /// Run the offline WP04 MCP client fixture.
     McpFixture {
         #[arg(long, value_enum, default_value = "stdio-discover")]
@@ -272,6 +276,10 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Command::Serve(args) => {
             return serve::serve_command(&args);
+        }
+        Command::BrokerGrant(args) => {
+            let result = broker_grant::run(&args)?;
+            println!("{}", serde_json::to_string(&result)?);
         }
         Command::McpFixture { scenario } => {
             println!("{}", mcp_fixture::run(scenario)?);

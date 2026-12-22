@@ -372,6 +372,7 @@ fn clear_live_authority_dispatches_and_leaves_read_only_state_untouched() {
     let stored_grant = fixture
         .broker
         .list_grants()
+        .expect("list grants")
         .into_iter()
         .find(|grant| grant.id == "grant-clear")
         .unwrap();

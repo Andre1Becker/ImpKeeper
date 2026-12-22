@@ -5022,7 +5022,7 @@ fn triggers_scheduler() -> Result<Value, Box<dyn std::error::Error>> {
     let mut orch = new_orchestrator(&dir.path().join("triggers.sqlite"), &clock)?;
     let env = security_environment(dir.path())?;
     let approvals_before = env.approvals.list_pending().len();
-    let grants_before = env.broker.list_grants().len();
+    let grants_before = env.broker.list_grants().expect("list grants").len();
 
     let base = |trigger_id: &'static str,
                 kind: TriggerKind,
@@ -5120,7 +5120,7 @@ fn triggers_scheduler() -> Result<Value, Box<dyn std::error::Error>> {
         .get_lease(PROJECT, &expected_task)?
         .is_none();
     let approvals_after = env.approvals.list_pending().len();
-    let grants_after = env.broker.list_grants().len();
+    let grants_after = env.broker.list_grants().expect("list grants").len();
 
     // Canary template: stored redacted, absent from events and database files.
     let canary_redactor = Redactor::new([CANARY])?;
@@ -5701,6 +5701,7 @@ fn emergency_stop() -> Result<Value, Box<dyn std::error::Error>> {
     let grant_revoked = security
         .broker
         .list_grants()
+        .expect("list grants")
         .iter()
         .find(|grant| grant.id == "temp-grant")
         .is_some_and(|grant| grant.revoked);

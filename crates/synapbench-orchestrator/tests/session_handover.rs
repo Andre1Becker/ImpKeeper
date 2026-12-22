@@ -1730,7 +1730,7 @@ fn authority_revalidation_after_handover_fails_closed_and_reprobes_credentials()
         approvals.get(&approved_id).expect("approved").status,
         ApprovalStatus::Approved { .. }
     ));
-    let grants = broker.list_grants();
+    let grants = broker.list_grants().expect("list grants");
     assert!(
         grants
             .iter()

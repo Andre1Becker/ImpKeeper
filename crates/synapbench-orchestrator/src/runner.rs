@@ -61,7 +61,7 @@ use crate::{
 };
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 14;
+pub const RUNNER_CONTRACT_VERSION: u32 = 15;
 /// Synthetic account id used by the loopback fixture route.
 pub const RUNNER_LOOPBACK_ACCOUNT: &str = "loopback-fixture";
 /// Maximum goal length accepted by the runner and stored in a checkpoint.
@@ -612,6 +612,23 @@ fn canonical_project_root(request: &RunnerRequest<'_>) -> Result<String, RunnerE
         return Err(RunnerError::InvalidInput("project_root"));
     }
     Ok(text)
+}
+
+/// Validates the operator production-HTTPS route fields before any CLI store
+/// or database is opened; shares the runner validation rules.
+pub fn validate_production_route(
+    base_url: &str,
+    model_id: &str,
+    model_version: &str,
+    account_id: &str,
+    credential_ref: &str,
+) -> Result<(), RunnerError> {
+    valid_production_https_endpoint(base_url, "base_url")?;
+    valid_model_text("model_id", model_id)?;
+    valid_model_text("model_version", model_version)?;
+    valid_token("provider_auth", account_id, MAX_TOKEN_CHARS)?;
+    valid_token("provider_auth", credential_ref, MAX_TOKEN_CHARS)?;
+    Ok(())
 }
 
 /// Validates every bounded runner input without creating, claiming or writing anything.

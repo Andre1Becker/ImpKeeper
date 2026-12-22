@@ -47,7 +47,9 @@ impl Orchestrator {
     ) -> Result<EmergencyStopReport, OrchestratorError> {
         let report = self.db.activate_emergency_stop(actor, clock)?;
         if let Some(broker) = broker {
-            let grants = broker.list_grants();
+            let grants = broker
+                .list_grants()
+                .map_err(|_| OrchestratorError::Authority("emergency_stop_grant_revoke_failed"))?;
             for grant in grants {
                 if grant.revoked || grant.consumed {
                     continue;

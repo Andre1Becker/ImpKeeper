@@ -840,7 +840,7 @@ fn activation_revokes_temporary_grants_and_watermark_blocks_old_authority() {
     create_task(&mut orch, clock.as_ref(), &redactor, PROJECT, "task-a");
     orch.activate_emergency_stop("owner", Some(&broker), clock.as_ref())
         .expect("activate");
-    let grants = broker.list_grants();
+    let grants = broker.list_grants().expect("list grants");
     assert!(
         grants
             .iter()

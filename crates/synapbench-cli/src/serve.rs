@@ -25,6 +25,10 @@ use synapbench_security::remote::{
 };
 use synapbench_storage::Database;
 
+use crate::provider_route::{
+    ArcClock, ProviderRouteConfig, load_provider_route, prepare_provider_auth,
+    read_passphrase_file, same_path, validate_provider_route_paths,
+};
 use crate::run::{report_job, report_worker_binary};
 
 const MAX_API_ORIGIN_BYTES: usize = 128;
@@ -32,14 +36,6 @@ const MIN_API_SECRET_BYTES: usize = 16;
 const MAX_API_SECRET_BYTES: usize = 512;
 const MAX_API_PATH_CHARS: usize = 1024;
 const PRODUCT_API_READY_KIND: &str = "product_api_ready";
-
-struct ArcClock(Arc<dyn Clock>);
-
-impl Clock for ArcClock {
-    fn now_unix_seconds(&self) -> i64 {
-        self.0.now_unix_seconds()
-    }
-}
 
 /// Long-running single-project worker loop over the durable queue on an
 /// explicit loopback openai-compatible provider route, with optional product-API
@@ -60,15 +56,18 @@ pub struct ServeArgs {
     /// Relative report name inside the project root.
     #[arg(long)]
     pub report: String,
-    /// Loopback http base URL of the openai-compatible fixture route.
+    /// Loopback http base URL of the openai-compatible fixture route (or use --provider-route).
     #[arg(long)]
-    pub base_url: String,
-    /// Model id sent on the loopback route.
+    pub base_url: Option<String>,
+    /// Model id sent on the loopback route (or use --provider-route).
     #[arg(long)]
-    pub model: String,
-    /// Model version sent on the loopback route.
+    pub model: Option<String>,
+    /// Model version sent on the loopback route (or use --provider-route).
     #[arg(long)]
-    pub model_version: String,
+    pub model_version: Option<String>,
+    /// Operator provider route file selecting the production HTTPS broker route.
+    #[arg(long)]
+    pub provider_route: Option<PathBuf>,
     /// Lease owner name.
     #[arg(long, default_value = "headless-serve")]
     pub owner: String,
@@ -194,25 +193,6 @@ fn valid_origin(origin: &str) -> bool {
                     && port.parse::<u16>().is_ok()
             }
         }
-    }
-}
-
-fn normalized_path(path: &Path) -> Option<PathBuf> {
-    if let Ok(canonical) = std::fs::canonicalize(path) {
-        return Some(canonical);
-    }
-    let parent = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    let name = path.file_name()?;
-    Some(std::fs::canonicalize(parent).ok()?.join(name))
-}
-
-fn same_path(left: &Path, right: &Path) -> bool {
-    match (normalized_path(left), normalized_path(right)) {
-        (Some(left), Some(right)) => left == right,
-        _ => left == right,
     }
 }
 
@@ -357,6 +337,45 @@ fn validate_product_api_args(
     }))
 }
 
+/// With a provider route file every configured store, database, secret and PEM
+/// path must be pairwise distinct, including the optional product-API paths.
+fn validate_combined_paths(
+    args: &ServeArgs,
+    provider: &ProviderRouteConfig,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut paths: Vec<&Path> = vec![
+        &args.db,
+        &provider.vault_file,
+        &provider.vault_passphrase_file,
+        &provider.grant_store_file,
+        &provider.broker_audit_db,
+        &provider.capability_db,
+    ];
+    if let Some(ca) = &provider.ca_certificate_file {
+        paths.push(ca);
+    }
+    for path in [
+        &args.api_audit_db,
+        &args.api_enrollment_token_file,
+        &args.api_owner_reauth_file,
+        &args.api_tls_cert,
+        &args.api_tls_key,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        paths.push(path);
+    }
+    for (index, left) in paths.iter().enumerate() {
+        for right in &paths[index + 1..] {
+            if same_path(left, right) {
+                return Err("invalid service input: provider_route".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let seed = match (&args.task, &args.goal) {
         (None, None) => None,
@@ -368,7 +387,128 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
     }
     let project_root = std::fs::canonicalize(&args.project_root)?;
     let worker = report_worker_binary(args.worker.as_ref())?;
-    let approvals: Option<Arc<ApprovalStore>>;
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let provider_config = match (
+        &args.provider_route,
+        &args.base_url,
+        &args.model,
+        &args.model_version,
+    ) {
+        (Some(route_file), None, None, None) => {
+            let config = load_provider_route(route_file, "service")?;
+            validate_provider_route_paths(&config, &args.db, "service")?;
+            Some(config)
+        }
+        (None, Some(_), Some(_), Some(_)) => None,
+        _ => return Err("invalid service input: provider_route".into()),
+    };
+    let route_fields = match &provider_config {
+        Some(config) => (
+            config.base_url.clone(),
+            config.model.clone(),
+            config.model_version.clone(),
+        ),
+        None => (
+            args.base_url.clone().unwrap_or_default(),
+            args.model.clone().unwrap_or_default(),
+            args.model_version.clone().unwrap_or_default(),
+        ),
+    };
+    {
+        // Validate every bounded service input before the API flags or any store/credential open.
+        let placeholder = "http://127.0.0.1:1";
+        let provisional = ServeRequest {
+            project_id: &args.project,
+            project_root: &project_root,
+            report: &args.report,
+            owner: &args.owner,
+            lease_seconds: args.lease_seconds,
+            tool_deadline_seconds: Some(args.tool_timeout_seconds),
+            approve_read: args.approve_read,
+            route: RunnerRoute {
+                base_url: if provider_config.is_some() {
+                    placeholder
+                } else {
+                    &route_fields.0
+                },
+                model_id: &route_fields.1,
+                model_version: &route_fields.2,
+                max_output_tokens: Some(args.max_output_tokens),
+            },
+            provider_auth: RunnerProviderAuth::LoopbackFixture,
+            failover: None,
+            approvals: None,
+            seed: seed.clone(),
+            poll_interval_millis: args.poll_millis,
+            max_ticks: args.max_ticks,
+            stop_file: args.stop_file.as_deref(),
+            waiting_revalidation: Some(TaskRevalidation::all_clear()),
+        };
+        validate_serve_request(&provisional).map_err(|err| -> Box<dyn std::error::Error> {
+            format!("invalid service input: {}", err.label()).into()
+        })?;
+    }
+    let product_api = validate_product_api_args(args)?;
+    if let Some(config) = &provider_config {
+        validate_combined_paths(args, config)?;
+    }
+    // The write-capable service shares one process-local approval store between
+    // the service loop (runner invocations) and the product-API approval routes.
+    let approvals: Option<Arc<ApprovalStore>> = match &product_api {
+        Some(options) if options.write_enabled => Some(Arc::new(ApprovalStore::new(Box::new(
+            ArcClock(clock.clone()),
+        )))),
+        _ => None,
+    };
+    let route_passphrase = match &provider_config {
+        Some(config) => Some(read_passphrase_file(
+            &config.vault_passphrase_file,
+            "service",
+        )?),
+        None => None,
+    };
+    let api_secret_values: Vec<String> = match &product_api {
+        Some(options) => vec![
+            options.enrollment_token.clone(),
+            options.owner_reauth_secret.clone(),
+        ],
+        None => Vec::new(),
+    };
+    let mut redaction_secrets = api_secret_values.clone();
+    if let Some(passphrase) = &route_passphrase {
+        redaction_secrets.push(passphrase.clone());
+    }
+    let redactor = if redaction_secrets.is_empty() {
+        Redactor::empty()
+    } else {
+        Redactor::new(redaction_secrets).map_err(|_| -> Box<dyn std::error::Error> {
+            "invalid configured secret".to_string().into()
+        })?
+    };
+    let api_audit = match &product_api {
+        Some(options) => {
+            let mut audit = AuditLog::open(&options.audit_db, clock.clone())
+                .map_err(|err| format!("product API audit log failed: {err}"))?;
+            audit.deny_secret_value(options.enrollment_token.clone());
+            audit.deny_secret_value(options.owner_reauth_secret.clone());
+            if let Some(passphrase) = &route_passphrase {
+                audit.deny_secret_value(passphrase.clone());
+            }
+            Some(Arc::new(audit))
+        }
+        None => None,
+    };
+    let provider_auth = match &provider_config {
+        Some(config) => prepare_provider_auth(
+            config,
+            route_passphrase.as_deref().unwrap_or_default(),
+            &api_secret_values,
+            clock.clone(),
+            redactor.clone(),
+            approvals.clone(),
+        )?,
+        None => RunnerProviderAuth::LoopbackFixture,
+    };
     let mut request = ServeRequest {
         project_id: &args.project,
         project_root: &project_root,
@@ -378,12 +518,12 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
         tool_deadline_seconds: Some(args.tool_timeout_seconds),
         approve_read: args.approve_read,
         route: RunnerRoute {
-            base_url: &args.base_url,
-            model_id: &args.model,
-            model_version: &args.model_version,
+            base_url: &route_fields.0,
+            model_id: &route_fields.1,
+            model_version: &route_fields.2,
             max_output_tokens: Some(args.max_output_tokens),
         },
-        provider_auth: RunnerProviderAuth::LoopbackFixture,
+        provider_auth,
         failover: None,
         approvals: None,
         seed,
@@ -392,41 +532,11 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
         stop_file: args.stop_file.as_deref(),
         waiting_revalidation: Some(TaskRevalidation::all_clear()),
     };
+    request.approvals = approvals.as_deref();
     // Reject every invalid input and unbound project root before opening or migrating the database.
     validate_serve_request(&request).map_err(|err| -> Box<dyn std::error::Error> {
         format!("invalid service input: {}", err.label()).into()
     })?;
-    let product_api = validate_product_api_args(args)?;
-    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    // The write-capable service shares one process-local approval store between
-    // the service loop (runner invocations) and the product-API approval routes.
-    approvals = match &product_api {
-        Some(options) if options.write_enabled => Some(Arc::new(ApprovalStore::new(Box::new(
-            ArcClock(clock.clone()),
-        )))),
-        _ => None,
-    };
-    request.approvals = approvals.as_deref();
-    let redactor = match &product_api {
-        Some(options) => Redactor::new([
-            options.enrollment_token.clone(),
-            options.owner_reauth_secret.clone(),
-        ])
-        .map_err(|_| -> Box<dyn std::error::Error> {
-            "invalid product API secret".to_string().into()
-        })?,
-        None => Redactor::empty(),
-    };
-    let api_audit = match &product_api {
-        Some(options) => {
-            let mut audit = AuditLog::open(&options.audit_db, clock.clone())
-                .map_err(|err| format!("product API audit log failed: {err}"))?;
-            audit.deny_secret_value(options.enrollment_token.clone());
-            audit.deny_secret_value(options.owner_reauth_secret.clone());
-            Some(Arc::new(audit))
-        }
-        None => None,
-    };
     let mut random = SystemRandom;
     let mut orch = Orchestrator::open(&args.db, clock.as_ref(), &mut random)?;
     let mut api_server = match (&product_api, api_audit) {
