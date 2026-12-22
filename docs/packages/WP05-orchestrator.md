@@ -43,7 +43,9 @@ Before close-out, record the exact test commands and results per row and run the
 
 Proposed cap: up to 12 agent-hours for the first durable-lifecycle/recovery slice and 28 agent-hours total, including implementation, fixtures and review. €0 external spend; no live calls, accounts or schedule activation. Stop for owner review before exceeding either cap or widening access. Record wall time and any available token usage separately from this estimate; report unavailable usage as unmeasured.
 
-## Current slice — brokered runner over loopback HTTPS
+## Accepted slice — brokered runner over loopback HTTPS
+
+**Status: accepted under standing owner approval.** Implementation [CI run 51000652067](https://github.com/Andre1Becker/SynapBench/actions/runs/51000652067) passed on `a9633a1` (`checks`, `ui`, `desktop`, `commit-policy`). €0 external spend; no live provider call, account or credential. Wall time and token usage were not recorded. Production route configuration, live evidence, WP05 closure and Gate C remain open.
 
 - **Objective:** advance MVP item 2 by exercising the existing WP03 HTTPS streaming transport through the WP05 runner and service with WP02 vault credentials and WP03 model consent. Use a fixed literal loopback endpoint and a caller-supplied trusted TLS transport; no ambient network authority.
 - **Boundary:** Rust host API only; HTTPS on `127.0.0.1` with an explicit nonzero port, no DNS, no failover in this mode, no native trust-store lookup by the runner, no CLI flags or default changes, no live provider calls, deployment, schedule changes or spending. Production account bootstrap and per-call budget admission remain open.
