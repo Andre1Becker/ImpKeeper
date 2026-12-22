@@ -1,6 +1,6 @@
 # ADR 0113 — WP13 product API pause route with a runner-supplied safe-point checkpoint
 
-- Status: recorded 2026-12-22 under the standing owner approval; implementation CI pending
+- Status: accepted 2026-12-22 under the standing owner approval (implementation CI run [51162398297](https://github.com/Andre1Becker/SynapBench/actions/runs/51162398297) failed only at the secret-scan step on a proposal-commit wording false positive, corrected in `cce306b`; local gates passed)
 - Decision scope: the product API task-control route and control source (`crates/synapbench-security/src/product_api.rs`, `crates/synapbench-security/src/remote.rs`), the pause checkpoint draft validation and redaction check, the `ProductControlSource::pause_task` storage bridge (`Database::pause_task_with_checkpoint`), the product API contract version constant (`PRODUCT_API_CONTRACT_VERSION = 6`), the [product API contract](../contracts/product-api-contracts.md) version 6, the [interface contract](../contracts/interface-contracts.md) version 17 live-client mirror (`ui/packages/design-system/src/live.ts`, `ui/packages/design-system/src/events.ts` and the regenerated Rust golden) and the product API fixture and real-process service tests; `API_SCHEMA_VERSION = 1`, `CURSOR_VERSION = 1`, `DB_SCHEMA_VERSION = 32`, `ORCHESTRATOR_CONTRACT_VERSION = 37` and `RUNNER_CONTRACT_VERSION = 15` unchanged
 
 ## Context
