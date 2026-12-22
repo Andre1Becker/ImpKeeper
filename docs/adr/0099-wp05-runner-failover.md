@@ -1,6 +1,6 @@
 # ADR 0099 — WP05 runner quota-failure failover
 
-- Status: proposed under the standing owner approval with local fixture and gate evidence recorded; remote CI pending
+- Status: accepted under the standing owner approval after implementation CI [50985623206](https://github.com/Andre1Becker/SynapBench/actions/runs/50985623206) passed on `08776e9`; independently reviewed and locally verified
 - Decision scope: the WP05 headless runner quota-failure failover path (`RunnerFailover`, `RunnerFailoverRoute`, the runner failover call into `Orchestrator::handle_provider_failure`, handover-attempt phase resolution and the failover wait mapping); [runner contract](../contracts/runner-contracts.md) version 8 (`RUNNER_CONTRACT_VERSION = 8`); orchestrator contract 37, quota/failover contract 6, schema 32 and provider contract unchanged
 
 ## Context
