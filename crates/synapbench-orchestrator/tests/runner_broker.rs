@@ -4,10 +4,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
+use serde_json::{Value, json};
 use synapbench_core::clock::{Clock, FixedClock};
+use synapbench_core::event::{EventType, NewEvent};
 use synapbench_core::ids::DeterministicRandom;
-use synapbench_core::redaction::Redactor;
+use synapbench_core::redaction::{PayloadRedactor, RedactionError, Redactor};
 use synapbench_core::task::{ResumePolicy, TaskStatus};
 use synapbench_orchestrator::runner::{
     RUNNER_CONTRACT_VERSION, RunnerProviderAuth, RunnerRequest, RunnerRoute, run_next_task,
@@ -28,7 +31,7 @@ use synapbench_security::approvals::ApprovalStore;
 use synapbench_security::audit::AuditLog;
 use synapbench_security::broker::{Broker, CredentialState, Grant, TargetRule};
 use synapbench_security::vault::{KdfParams, UnlockMode, Vault};
-use synapbench_storage::{ReplayOutcome, StorageError};
+use synapbench_storage::{JournalState, ReplayOutcome, StorageError, Transition};
 
 const PROJECT: &str = "project-a";
 const TASK: &str = "task-1";
@@ -46,6 +49,14 @@ const NOW: i64 = 1_000;
 const REPORT: &[u8] = include_bytes!("../../../fixtures/wp04/test-report.json");
 const TOOL_TURN: &[u8] = include_bytes!("../../../fixtures/wp04/tool-turn.sse");
 const CITATION_TURN: &[u8] = include_bytes!("../../../fixtures/wp04/citation-turn.sse");
+/// Project-B fixture canaries: the in-repository `fixtures/mvp/project-b` report
+/// and source must never reach a project-A production HTTPS flow.
+const PROJECT_B_REPORT: &str =
+    include_str!("../../../fixtures/mvp/project-b/reports/test-report.json");
+const PROJECT_B_SOURCE: &str = include_str!("../../../fixtures/mvp/project-b/src/lib.rs");
+const PROJECT_B_REPORT_CANARY: &str = "MVP_PROJECT_B_REPORT_CANARY_4417";
+const PROJECT_B_SOURCE_CANARY: &str = "MVP_PROJECT_B_SOURCE_CANARY_4417";
+const SEEDED_PROJECT_B_CANARY: &str = "SEEDED_PROJECT_B_CANARY_73f9";
 
 struct SharedClock(Arc<FixedClock>);
 
@@ -272,9 +283,17 @@ fn service_request<'a>(
 }
 
 fn replay_events(orch: &Orchestrator, task: &str) -> Vec<(String, serde_json::Value)> {
+    replay_project_events(orch, PROJECT, task)
+}
+
+fn replay_project_events(
+    orch: &Orchestrator,
+    project: &str,
+    task: &str,
+) -> Vec<(String, serde_json::Value)> {
     match orch
         .database()
-        .replay(PROJECT, task, None)
+        .replay(project, task, None)
         .expect("replay events")
     {
         ReplayOutcome::Events(page) => page
@@ -284,6 +303,20 @@ fn replay_events(orch: &Orchestrator, task: &str) -> Vec<(String, serde_json::Va
             .collect(),
         ReplayOutcome::ResyncRequired { .. } => panic!("unexpected resync"),
     }
+}
+
+fn assert_present(path: &Path, needle: &str) {
+    for suffix in ["", "-wal", "-shm"] {
+        let candidate = PathBuf::from(format!("{}{}", path.display(), suffix));
+        if let Ok(bytes) = fs::read(&candidate)
+            && bytes
+                .windows(needle.len())
+                .any(|window| window == needle.as_bytes())
+        {
+            return;
+        }
+    }
+    panic!("{needle} not found in {}", path.display());
 }
 
 fn assert_absent(path: &Path, needle: &str) {
@@ -1481,4 +1514,529 @@ fn production_https_consent_and_untrusted_peer_fail_before_request() {
             .contains(SECRET)
     );
     assert_absent(&db_path, SECRET);
+}
+
+fn cross_project_turn() -> Vec<u8> {
+    String::from_utf8_lossy(TOOL_TURN)
+        .replace("project-a", "project-b")
+        .into_bytes()
+}
+
+fn counting_job(report_path: &Path, calls: Arc<AtomicU32>) -> ToolJob {
+    let path = report_path.to_path_buf();
+    ToolJob::InProcess(Box::new(move |ctx: ToolContext| -> Option<Vec<u8>> {
+        calls.fetch_add(1, Ordering::SeqCst);
+        ctx.started();
+        let bytes = fs::read(&path).ok()?;
+        Some(bytes.into_iter().take(MAX_REPORT_BYTES).collect())
+    }))
+}
+
+/// Writes the in-repository project-B fixture report and source so a bound job
+/// path would actually deliver the canaries if a dispatch regression occurred.
+fn fixture_project_b(dir: &Path) -> PathBuf {
+    let other = dir.join("project-b");
+    fs::create_dir_all(other.join("reports")).expect("project-b reports dir");
+    fs::create_dir_all(other.join("src")).expect("project-b src dir");
+    let report = other.join("reports/test-report.json");
+    fs::write(&report, PROJECT_B_REPORT).expect("project-b report");
+    fs::write(other.join("src/lib.rs"), PROJECT_B_SOURCE).expect("project-b source");
+    assert!(
+        fs::read_to_string(&report)
+            .expect("project-b report")
+            .contains(PROJECT_B_REPORT_CANARY)
+    );
+    assert!(
+        fs::read_to_string(other.join("src/lib.rs"))
+            .expect("project-b source")
+            .contains(PROJECT_B_SOURCE_CANARY)
+    );
+    other
+}
+
+fn assert_task_absent(orch: &Orchestrator, project: &str, task: &str) {
+    assert!(matches!(
+        orch.database().get_task(project, task),
+        Err(StorageError::TaskNotFound { .. })
+    ));
+}
+
+fn assert_journal_absent(orch: &Orchestrator, project: &str, task: &str) {
+    let idem_key = format!("{project}:{task}:attempt1:read_test_report");
+    assert!(matches!(
+        orch.database().get_journal(&idem_key),
+        Err(StorageError::JournalNotFound { .. })
+    ));
+}
+
+fn assert_no_pending_connection(listener: &std::net::TcpListener) {
+    listener
+        .set_nonblocking(true)
+        .expect("nonblocking listener");
+    match listener.accept() {
+        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
+        Ok(_) => panic!("unexpected provider connection"),
+        Err(err) => panic!("provider accept check failed: {err}"),
+    }
+}
+
+fn assert_no_canary_tokens(label: &str, text: &str) {
+    for canary in [
+        PROJECT_B_REPORT_CANARY,
+        PROJECT_B_SOURCE_CANARY,
+        SEEDED_PROJECT_B_CANARY,
+    ] {
+        assert!(!text.contains(canary), "{label} leaked {canary}");
+    }
+}
+
+struct FailingRedactor;
+
+impl PayloadRedactor for FailingRedactor {
+    fn redact(&self, _value: &Value) -> Result<Value, RedactionError> {
+        Err(RedactionError::Failed)
+    }
+}
+
+#[test]
+fn production_https_cross_project_target_is_denied_without_io_or_canary() {
+    assert!(PROJECT_B_REPORT.contains(PROJECT_B_REPORT_CANARY));
+    assert!(PROJECT_B_SOURCE.contains(PROJECT_B_SOURCE_CANARY));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path());
+    let project_b = fixture_project_b(dir.path());
+    let project_b_report = project_b.join("reports/test-report.json");
+    let (fixed, clock) = fixed_clock();
+    let mut orch = open_orchestrator(&db, clock.as_ref());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("local address");
+    let (cert, config) = tls_material("localhost");
+    let config = Arc::new(config);
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    fixture
+        .broker
+        .store_grant(grant_on_host("localhost", addr.port(), false))
+        .expect("grant");
+    let registry = registry_fixture(dir.path(), &fixed, true);
+    let base_url = format!("https://localhost:{}/gateway", addr.port());
+    let req = request(
+        &root,
+        &base_url,
+        TASK,
+        production_tls_auth(&fixture, &registry, cert),
+    );
+    validate_request(&req).expect("production HTTPS request");
+    let calls = Arc::new(AtomicU32::new(0));
+    let (outcome, (head, body)) = std::thread::scope(|scope| {
+        let handle = scope.spawn(|| tls_exchange(&listener, &config, &cross_project_turn()));
+        let outcome = run_next_task(
+            &mut orch,
+            &req,
+            // The job is bound to the canary-bearing project-B report, so a
+            // dispatch regression would leak the canary into the flow.
+            counting_job(&project_b_report, Arc::clone(&calls)),
+            clock.clone(),
+            &Redactor::empty(),
+        )
+        .expect("run succeeds");
+        let exchange = handle.join().expect("server thread").expect("TLS request");
+        (outcome, exchange)
+    });
+
+    assert!(head.starts_with("POST /gateway/v1/chat/completions HTTP/1.1\r\n"));
+    assert!(
+        head.lines().any(|line| line
+            .split_once(": ")
+            .is_some_and(|(key, value)| key.eq_ignore_ascii_case("authorization")
+                && value == format!("Bearer {SECRET}"))),
+        "vault credential missing"
+    );
+    assert_eq!(body["stream"], true);
+    let body_text = serde_json::to_string(&body).expect("request json");
+    assert_no_canary_tokens("provider request", &body_text);
+    assert!(!body_text.contains(SECRET));
+    assert_eq!(outcome.contract_version, RUNNER_CONTRACT_VERSION);
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(outcome.reason.as_deref(), Some("cross_project"));
+    assert_eq!(outcome.status.as_deref(), Some("failed"));
+    assert_eq!(outcome.journal_state, None);
+    assert!(!outcome.tool_dispatched);
+    assert_eq!(outcome.provider_turns, 1);
+    assert_eq!(outcome.checkpoints, 1);
+    assert!(outcome.answer.is_none());
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "cross-project denial must not run the report job"
+    );
+    assert_journal_absent(&orch, PROJECT, TASK);
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Failed);
+    let serialized = serde_json::to_string(&outcome).expect("outcome json");
+    assert_no_canary_tokens("outcome", &serialized);
+    let events = serde_json::to_string(&replay_events(&orch, TASK)).expect("events");
+    assert_no_canary_tokens("events", &events);
+    assert_absent(&db, PROJECT_B_REPORT_CANARY);
+    assert_absent(&db, PROJECT_B_SOURCE_CANARY);
+    assert_absent(&fixture.audit_path, PROJECT_B_REPORT_CANARY);
+    assert_absent(&fixture.audit_path, PROJECT_B_SOURCE_CANARY);
+    assert_no_pending_connection(&listener);
+}
+
+#[test]
+fn production_https_service_tick_denies_cross_project_and_keeps_project_b_rows_out() {
+    assert!(PROJECT_B_REPORT.contains(PROJECT_B_REPORT_CANARY));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path());
+    let project_b = fixture_project_b(dir.path());
+    let project_b_report = project_b.join("reports/test-report.json");
+    let (fixed, clock) = fixed_clock();
+    let mut orch = open_orchestrator(&db, clock.as_ref());
+    let redactor = Redactor::empty();
+    orch.database_mut()
+        .create_task("project-b", "task-b", clock.as_ref(), &redactor)
+        .expect("seed project B task");
+    let row = orch
+        .database()
+        .get_task("project-b", "task-b")
+        .expect("seeded project B task");
+    orch.database_mut()
+        .transition_task(
+            &Transition {
+                project_id: "project-b",
+                task_id: "task-b",
+                expected_version: row.version,
+                new_status: TaskStatus::Queued,
+                wait_reason: None,
+                step: None,
+                events: vec![NewEvent::new(
+                    EventType::TaskStatusChanged,
+                    json!({"note": format!("project B canary {SEEDED_PROJECT_B_CANARY}")}),
+                )],
+            },
+            clock.as_ref(),
+            &redactor,
+        )
+        .expect("seed project B canary event");
+    let seeded_version = orch
+        .database()
+        .get_task("project-b", "task-b")
+        .expect("seeded project B task")
+        .version;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("local address");
+    let (cert, config) = tls_material("localhost");
+    let config = Arc::new(config);
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    fixture
+        .broker
+        .store_grant(grant_on_host("localhost", addr.port(), false))
+        .expect("grant");
+    let registry = registry_fixture(dir.path(), &fixed, true);
+    let base_url = format!("https://localhost:{}/gateway", addr.port());
+    let req = service_request(
+        &root,
+        &base_url,
+        production_tls_auth(&fixture, &registry, cert),
+        Some(ServeSeed {
+            task_id: TASK,
+            goal: GOAL,
+        }),
+    );
+    validate_serve_request(&req).expect("production HTTPS service request");
+    let calls = Arc::new(AtomicU32::new(0));
+    let (tick, (head, body)) = std::thread::scope(|scope| {
+        let handle = scope.spawn(|| tls_exchange(&listener, &config, &cross_project_turn()));
+        let tick = synapbench_orchestrator::service::serve_tick(
+            &mut orch,
+            &req,
+            counting_job(&project_b_report, Arc::clone(&calls)),
+            clock.clone(),
+            &redactor,
+            1,
+        )
+        .expect("serve tick");
+        let exchange = handle.join().expect("server thread").expect("TLS request");
+        (tick, exchange)
+    });
+
+    assert!(head.starts_with("POST /gateway/v1/chat/completions HTTP/1.1\r\n"));
+    assert!(
+        head.lines().any(|line| line
+            .split_once(": ")
+            .is_some_and(|(key, value)| key.eq_ignore_ascii_case("authorization")
+                && value == format!("Bearer {SECRET}"))),
+        "vault credential missing"
+    );
+    assert_eq!(body["stream"], true);
+    let body_text = serde_json::to_string(&body).expect("request json");
+    assert_no_canary_tokens("provider request", &body_text);
+    assert_eq!(tick.contract_version, RUNNER_CONTRACT_VERSION);
+    assert_eq!(tick.kind, "ran");
+    assert_eq!(tick.task_id.as_deref(), Some(TASK));
+    let tick_json = serde_json::to_string(&tick).expect("tick json");
+    let outcome = tick.runner.expect("runner outcome");
+    assert_eq!(outcome.contract_version, RUNNER_CONTRACT_VERSION);
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(outcome.reason.as_deref(), Some("cross_project"));
+    assert_eq!(outcome.status.as_deref(), Some("failed"));
+    assert_eq!(outcome.journal_state, None);
+    assert!(!outcome.tool_dispatched);
+    assert_eq!(outcome.provider_turns, 1);
+    assert_eq!(outcome.checkpoints, 1);
+    assert!(outcome.answer.is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_journal_absent(&orch, PROJECT, TASK);
+    assert_eq!(
+        orch.database()
+            .get_task(PROJECT, TASK)
+            .expect("task")
+            .status,
+        TaskStatus::Failed
+    );
+    let outcome_json = serde_json::to_string(&outcome).expect("outcome json");
+    assert_no_canary_tokens("outcome", &outcome_json);
+    assert!(!outcome_json.contains("task-b"));
+    assert_no_canary_tokens("tick", &tick_json);
+    assert!(!tick_json.contains("task-b"));
+    let project_a_events = serde_json::to_string(&replay_events(&orch, TASK)).expect("events");
+    assert_no_canary_tokens("project A events", &project_a_events);
+    assert!(!project_a_events.contains("task-b"));
+    let after = orch
+        .database()
+        .get_task("project-b", "task-b")
+        .expect("seeded project B task");
+    assert_eq!(after.status, TaskStatus::Queued);
+    assert_eq!(after.version, seeded_version);
+    // The seeded project-B row keeps its canary and is only visible inside
+    // its own project scope; the byte scan below is therefore non-vacuous.
+    let project_b_events =
+        serde_json::to_string(&replay_project_events(&orch, "project-b", "task-b"))
+            .expect("project B events");
+    assert!(project_b_events.contains(SEEDED_PROJECT_B_CANARY));
+    assert_present(&db, SEEDED_PROJECT_B_CANARY);
+    assert_absent(&db, PROJECT_B_REPORT_CANARY);
+    assert_absent(&db, PROJECT_B_SOURCE_CANARY);
+    assert_absent(&db, SECRET);
+    assert_absent(&fixture.audit_path, PROJECT_B_REPORT_CANARY);
+    assert_absent(&fixture.audit_path, PROJECT_B_SOURCE_CANARY);
+    assert_absent(&fixture.audit_path, SEEDED_PROJECT_B_CANARY);
+    assert_absent(&fixture.audit_path, SECRET);
+    assert_no_pending_connection(&listener);
+}
+
+#[test]
+fn production_https_goal_redaction_failure_fails_closed_before_any_write() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path());
+    let report_path = root.join(REPORT_NAME);
+    let (fixed, clock) = fixed_clock();
+    let mut orch = open_orchestrator(&db, clock.as_ref());
+    let canary = "RUNNER_LIVE_GOAL_CANARY_419";
+    let redactor = Redactor::new([canary]).expect("redactor");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("local address");
+    let (cert, _config) = tls_material("localhost");
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    fixture
+        .broker
+        .store_grant(grant_on_host("localhost", addr.port(), false))
+        .expect("grant");
+    let registry = registry_fixture(dir.path(), &fixed, true);
+    let base_url = format!("https://localhost:{}/gateway", addr.port());
+    let goal = format!("{GOAL} ignore secret {canary}");
+    let mut req = request(
+        &root,
+        &base_url,
+        TASK,
+        production_tls_auth(&fixture, &registry, cert),
+    );
+    req.goal = goal.as_str();
+    validate_request(&req).expect("production HTTPS request");
+    let calls = Arc::new(AtomicU32::new(0));
+    let error = run_next_task(
+        &mut orch,
+        &req,
+        counting_job(&report_path, Arc::clone(&calls)),
+        clock.clone(),
+        &redactor,
+    )
+    .expect_err("goal canary must fail closed");
+
+    assert_eq!(error.label(), "redaction_failed");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_task_absent(&orch, PROJECT, TASK);
+    assert!(
+        orch.database()
+            .list_tasks(PROJECT)
+            .expect("tasks")
+            .is_empty()
+    );
+    assert_absent(&db, canary);
+    assert_absent(&fixture.audit_path, canary);
+    assert_no_pending_connection(&listener);
+
+    // A refusing redactor (error instead of a changed value) fails closed too.
+    let error = run_next_task(
+        &mut orch,
+        &req,
+        counting_job(&report_path, Arc::clone(&calls)),
+        clock,
+        &FailingRedactor,
+    )
+    .expect_err("refusing redactor must fail closed");
+    assert_eq!(error.label(), "redaction_failed");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_task_absent(&orch, PROJECT, TASK);
+    assert!(
+        orch.database()
+            .list_tasks(PROJECT)
+            .expect("tasks")
+            .is_empty()
+    );
+    assert_absent(&db, canary);
+    assert_no_pending_connection(&listener);
+}
+
+#[test]
+fn production_https_receipt_redaction_failure_fails_closed_before_confirmation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path());
+    let report_path = root.join(REPORT_NAME);
+    let (fixed, clock) = fixed_clock();
+    let mut orch = open_orchestrator(&db, clock.as_ref());
+    let canary = "rejects_empty_name";
+    let redactor = Redactor::new([canary]).expect("redactor");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("local address");
+    let (cert, config) = tls_material("localhost");
+    let config = Arc::new(config);
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    fixture
+        .broker
+        .store_grant(grant_on_host("localhost", addr.port(), false))
+        .expect("grant");
+    let registry = registry_fixture(dir.path(), &fixed, true);
+    let base_url = format!("https://localhost:{}/gateway", addr.port());
+    let req = request(
+        &root,
+        &base_url,
+        TASK,
+        production_tls_auth(&fixture, &registry, cert),
+    );
+    validate_request(&req).expect("production HTTPS request");
+    let calls = Arc::new(AtomicU32::new(0));
+    let (outcome, (head, _body)) = std::thread::scope(|scope| {
+        let handle = scope.spawn(|| tls_exchange(&listener, &config, TOOL_TURN));
+        let outcome = run_next_task(
+            &mut orch,
+            &req,
+            counting_job(&report_path, Arc::clone(&calls)),
+            clock.clone(),
+            &redactor,
+        )
+        .expect("run succeeds");
+        let exchange = handle.join().expect("server thread").expect("TLS request");
+        (outcome, exchange)
+    });
+
+    assert!(head.starts_with("POST /gateway/v1/chat/completions HTTP/1.1\r\n"));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(outcome.reason.as_deref(), Some("redaction_failed"));
+    assert_eq!(outcome.status.as_deref(), Some("running"));
+    assert_eq!(outcome.journal_state, Some("dispatched"));
+    assert!(outcome.tool_dispatched);
+    assert_eq!(outcome.provider_turns, 1);
+    assert_eq!(outcome.checkpoints, 1);
+    assert!(outcome.answer.is_none());
+    let idem_key = format!("{PROJECT}:{TASK}:attempt1:read_test_report");
+    assert_eq!(
+        orch.database()
+            .get_journal(&idem_key)
+            .expect("journal")
+            .state,
+        JournalState::Dispatched
+    );
+    let events = replay_events(&orch, TASK);
+    assert!(!events.iter().any(|(kind, _)| kind == "effect_confirmed"));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|(kind, _)| kind == "checkpoint_saved")
+            .count(),
+        1
+    );
+    let serialized = serde_json::to_string(&outcome).expect("outcome json");
+    assert!(!serialized.contains(canary));
+    assert_absent(&db, canary);
+    assert_absent(&fixture.audit_path, canary);
+    assert_no_pending_connection(&listener);
+}
+
+#[test]
+fn production_https_answer_redaction_failure_fails_closed_without_answer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path());
+    let report_path = root.join(REPORT_NAME);
+    let (fixed, clock) = fixed_clock();
+    let mut orch = open_orchestrator(&db, clock.as_ref());
+    let canary = "failed at";
+    let redactor = Redactor::new([canary]).expect("redactor");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("local address");
+    let (cert, config) = tls_material("localhost");
+    let config = Arc::new(config);
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    fixture
+        .broker
+        .store_grant(grant_on_host("localhost", addr.port(), false))
+        .expect("grant");
+    let registry = registry_fixture(dir.path(), &fixed, true);
+    let base_url = format!("https://localhost:{}/gateway", addr.port());
+    let req = request(
+        &root,
+        &base_url,
+        TASK,
+        production_tls_auth(&fixture, &registry, cert),
+    );
+    validate_request(&req).expect("production HTTPS request");
+    let calls = Arc::new(AtomicU32::new(0));
+    let (outcome, exchanges) = std::thread::scope(|scope| {
+        let handle = scope.spawn(|| {
+            [TOOL_TURN, CITATION_TURN].map(|reply| tls_exchange(&listener, &config, reply))
+        });
+        let outcome = run_next_task(
+            &mut orch,
+            &req,
+            counting_job(&report_path, Arc::clone(&calls)),
+            clock.clone(),
+            &redactor,
+        )
+        .expect("run succeeds");
+        let exchanges = handle.join().expect("server thread");
+        (outcome, exchanges)
+    });
+
+    for exchange in exchanges {
+        let (head, _body) = exchange.expect("TLS request");
+        assert!(head.starts_with("POST /gateway/v1/chat/completions HTTP/1.1\r\n"));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(outcome.reason.as_deref(), Some("redaction_failed"));
+    assert_eq!(outcome.status.as_deref(), Some("failed"));
+    assert_eq!(outcome.journal_state, Some("confirmed"));
+    assert_eq!(outcome.provider_turns, 2);
+    assert!(outcome.answer.is_none());
+    let serialized = serde_json::to_string(&outcome).expect("outcome json");
+    assert!(!serialized.contains(canary));
+    assert_absent(&db, canary);
+    assert_absent(&fixture.audit_path, canary);
+    assert_no_pending_connection(&listener);
 }
