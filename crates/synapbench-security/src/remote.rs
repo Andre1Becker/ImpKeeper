@@ -27,7 +27,7 @@ use crate::product_api::{
     PRODUCT_ERROR_INVALID_QUERY, PRODUCT_ERROR_NOT_FOUND, PRODUCT_ERROR_OWNER_REQUIRED,
     PRODUCT_ERROR_RESYNC_REQUIRED, PRODUCT_ERROR_SOURCE_UNAVAILABLE, PRODUCT_EVENT_KEYS,
     PRODUCT_FRAME_KEYS, PRODUCT_MAX_EMERGENCY_SELECTION, PRODUCT_MAX_EXPECTED_VERSION,
-    PRODUCT_MAX_NOTE_CHARS, PRODUCT_MAX_STEER_ITEMS, PRODUCT_MAX_STEP,
+    PRODUCT_MAX_GOAL_CHARS, PRODUCT_MAX_NOTE_CHARS, PRODUCT_MAX_STEER_ITEMS, PRODUCT_MAX_STEP,
     PRODUCT_SELECTION_TOKEN_MAX_CHARS, PRODUCT_TASK_ID_MAX_BYTES, PRODUCT_TASK_KEYS,
     PRODUCT_TASK_LIST_LIMIT, PRODUCT_WRITE_RESPONSE_KEYS, ProductApproval, ProductApprovalDecision,
     ProductApprovalDecisionRequest, ProductApprovalError, ProductApprovalSource,
@@ -1986,6 +1986,15 @@ fn valid_product_task_id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// Contract-version-5 submission goal rule: 1..=`PRODUCT_MAX_GOAL_CHARS`
+/// non-control characters, mirroring the runner goal validation and the
+/// storage goal-binding bound.
+fn valid_product_goal(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= PRODUCT_MAX_GOAL_CHARS
+        && !value.chars().any(char::is_control)
+}
+
 /// Token grammar of the trusted-host steering approval ids and emergency-stop
 /// release-selection tokens: `[A-Za-z0-9_.:-]` bounded by `max_chars`. It
 /// mirrors the storage token rules, so an approval id or halted project/task
@@ -1999,7 +2008,8 @@ fn valid_product_control_token(value: &str, max_chars: usize) -> bool {
 }
 
 /// Deserializes a present optional string field; an explicit `null` is refused
-/// so only an absent key means "no note".
+/// so only an absent key means the field is unset (neither a steering `note`
+/// nor a task-submission `goal` may be an explicit null).
 fn present_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -2137,6 +2147,8 @@ fn handle_product_submit(
     #[serde(deny_unknown_fields)]
     struct SubmitRequest {
         task_id: String,
+        #[serde(default, deserialize_with = "present_string")]
+        goal: Option<String>,
     }
     let body = request
         .query
@@ -2163,6 +2175,18 @@ fn handle_product_submit(
             PRODUCT_ERROR_INVALID_BODY,
         );
     }
+    if let Some(goal) = &body.goal
+        && !valid_product_goal(goal)
+    {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            400,
+            PRODUCT_ERROR_INVALID_BODY,
+        );
+    }
     let Some(control) = &shared.product_control else {
         return product_write_denial(
             shared,
@@ -2173,7 +2197,7 @@ fn handle_product_submit(
             PRODUCT_ERROR_SOURCE_UNAVAILABLE,
         );
     };
-    match control.submit_task(project_id, &body.task_id) {
+    match control.submit_task(project_id, &body.task_id, body.goal.as_deref()) {
         Ok(task) => {
             shared.audit(
                 Some(project_id),
@@ -3970,7 +3994,7 @@ mod tests {
             ApprovalStoreSource, PRODUCT_API_CONTRACT_VERSION, PRODUCT_APPROVAL_KEYS,
             PRODUCT_APPROVAL_LIST_KEYS, PRODUCT_APPROVAL_LIST_LIMIT,
             PRODUCT_APPROVAL_RESPONSE_KEYS, PRODUCT_EMERGENCY_STOP_KEYS, PRODUCT_EVENT_KEYS,
-            PRODUCT_FRAME_KEYS, PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT,
+            PRODUCT_FRAME_KEYS, PRODUCT_MAX_GOAL_CHARS, PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT,
             PRODUCT_WRITE_RESPONSE_KEYS, ProductApprovalSource, ProductTask, StorageProductControl,
             StorageProductData,
         };
@@ -5483,7 +5507,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&body).unwrap();
             assert_keys(&value, &PRODUCT_WRITE_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 4);
+            assert_eq!(value["contract_version"], 5);
             assert_keys(&value["task"], &PRODUCT_TASK_KEYS);
             assert_eq!(value["task"]["task_id"], "task-new");
             assert_eq!(value["task"]["status"], "queued");
@@ -5602,6 +5626,248 @@ mod tests {
                     )
                     .unwrap();
                 assert!(count >= 1, "missing audit reason {reason}");
+            }
+        }
+
+        #[test]
+        fn product_api_task_submission_binds_optional_goal_in_initial_checkpoint() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let writer = open_writer(&clock, &db_path, 61);
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            reauth(&mut owner);
+
+            let goal = "Read the current project's report and cite src/validation.rs:27.";
+            let body_text = json!({"task_id": "task-goal", "goal": goal}).to_string();
+            let (status, _, body) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/tasks",
+                &[],
+                body_text.as_bytes(),
+            );
+            assert_eq!(status, 201, "{}", String::from_utf8_lossy(&body));
+            let value: Value = serde_json::from_slice(&body).unwrap();
+            assert_keys(&value, &PRODUCT_WRITE_RESPONSE_KEYS);
+            assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_eq!(value["contract_version"], 5);
+            assert_keys(&value["task"], &PRODUCT_TASK_KEYS);
+            assert_eq!(value["task"]["task_id"], "task-goal");
+            assert_eq!(value["task"]["status"], "queued");
+            assert_eq!(value["task"]["step"], 0);
+            assert_eq!(value["task"]["version"], 2);
+            assert_eq!(value["task"]["attempt"], 1);
+            assert_eq!(value["task"]["wait_reason"], Value::Null);
+            assert_eq!(value["task"]["updated_at"], NOW);
+            assert!(
+                !String::from_utf8_lossy(&body).contains(goal),
+                "goal text must stay out of the submission response"
+            );
+
+            let stored = writer.get_task("project-a", "task-goal").unwrap();
+            assert_eq!(stored.status, TaskStatus::Queued);
+            assert_eq!(stored.version, 2);
+            assert_eq!(stored.step, 0);
+            let history = writer
+                .list_checkpoint_history("project-a", "task-goal")
+                .unwrap();
+            assert_eq!(history.len(), 1);
+            let checkpoint = &history[0];
+            assert_eq!(checkpoint.version, 1);
+            assert_eq!(checkpoint.step, 0);
+            assert_eq!(checkpoint.state["goal"], goal);
+            assert_eq!(checkpoint.state["step"], 0);
+            assert_eq!(checkpoint.state["next_step"], "execute the bound goal");
+            assert_eq!(checkpoint.state["schema_version"], 1);
+            assert_eq!(checkpoint.state["progress"], json!([]));
+            assert_eq!(checkpoint.state["remaining_work"], json!([]));
+            assert_eq!(checkpoint.state["decisions"], json!([]));
+            assert_eq!(checkpoint.state["dependencies"], json!([]));
+            assert_eq!(checkpoint.state["artifacts"], json!([]));
+            assert_eq!(checkpoint.state["verification"], json!([]));
+            assert_eq!(
+                checkpoint.state["usage"],
+                json!({"estimated_tokens": 0, "estimated_cost_micros_eur": 0})
+            );
+            assert_eq!(checkpoint.state["pending_approvals"], json!([]));
+            assert_eq!(checkpoint.state["external_effects"], json!([]));
+
+            let synapbench_storage::ReplayOutcome::Events(page) =
+                writer.replay("project-a", "task-goal", None).unwrap()
+            else {
+                panic!("expected replay events");
+            };
+            assert_eq!(page.events.len(), 2);
+            assert_eq!(page.events[0].event_type, EventType::TaskCreated);
+            assert_eq!(page.events[0].state_version, 1);
+            assert_eq!(page.events[1].event_type, EventType::CheckpointSaved);
+            assert_eq!(page.events[1].state_version, 2);
+            assert_eq!(
+                page.events[1].payload,
+                json!({"step": 0, "checkpoint_version": 1})
+            );
+            assert!(
+                page.events
+                    .iter()
+                    .all(|event| !event.payload.to_string().contains(goal)),
+                "goal text must stay out of stored event payloads"
+            );
+
+            // A maximum-length goal is accepted; a goal-less submission keeps
+            // the version-4 shape at version 1 without a retained checkpoint.
+            let max_goal = "g".repeat(PRODUCT_MAX_GOAL_CHARS);
+            let max_body = json!({"task_id": "task-max", "goal": max_goal}).to_string();
+            let (status, _, body) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/tasks",
+                &[],
+                max_body.as_bytes(),
+            );
+            assert_eq!(status, 201, "{}", String::from_utf8_lossy(&body));
+            let value: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(value["task"]["version"], 2);
+            assert_eq!(
+                writer
+                    .list_checkpoint_history("project-a", "task-max")
+                    .unwrap()
+                    .len(),
+                1
+            );
+            let (status, _, body) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/tasks",
+                &[],
+                br#"{"task_id":"task-plain"}"#,
+            );
+            assert_eq!(status, 201, "{}", String::from_utf8_lossy(&body));
+            let value: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(value["contract_version"], 5);
+            assert_eq!(value["task"]["status"], "queued");
+            assert_eq!(value["task"]["step"], 0);
+            assert_eq!(value["task"]["version"], 1);
+            assert!(
+                writer
+                    .list_checkpoint_history("project-a", "task-plain")
+                    .unwrap()
+                    .is_empty()
+            );
+
+            server.shutdown();
+            // Allowed-submission audit rows stay metadata-only and never carry
+            // the goal text.
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let mut stmt = audit
+                .prepare("SELECT detail_json FROM audit_log WHERE action = 'remote_session' AND outcome = 'allowed'")
+                .unwrap();
+            let details: Vec<String> = stmt
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(details.len(), 3);
+            assert!(
+                details
+                    .iter()
+                    .all(|detail| detail.contains("\"action\":\"submit\""))
+            );
+            assert!(
+                details
+                    .iter()
+                    .all(|detail| !detail.contains(goal) && !detail.contains(&max_goal))
+            );
+            for entry in std::fs::read_dir(audit_dir.path()).unwrap() {
+                let path = entry.unwrap().path();
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                assert!(!String::from_utf8_lossy(&bytes).contains(goal));
+                assert!(!String::from_utf8_lossy(&bytes).contains(&max_goal));
+            }
+        }
+
+        #[test]
+        fn product_api_task_submission_rejects_invalid_and_redacted_goals_without_writes() {
+            const CANARY: &str = "CANARY_PRODUCT_GOAL_WP13_4D8A";
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let writer = open_writer(&clock, &db_path, 71);
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[CANARY]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            reauth(&mut owner);
+
+            let overlong = "x".repeat(PRODUCT_MAX_GOAL_CHARS + 1);
+            let canary_goal = format!("report the {CANARY} value");
+            // Positive control: the configured redactor changes a canary goal,
+            // so the refusal below is the fail-closed goal-binding guard.
+            let redactor = Redactor::new(vec![CANARY.to_string()]).unwrap();
+            assert_ne!(
+                redactor.redact_json(&json!({"goal": canary_goal})).unwrap(),
+                json!({"goal": canary_goal})
+            );
+            for goal_value in [
+                json!(""),
+                json!(overlong),
+                json!("line\nbreak"),
+                json!("tab\tgoal"),
+                json!(null),
+                json!(42),
+                json!(["goal"]),
+                json!(canary_goal),
+            ] {
+                let body_text = json!({"task_id": "task-bad", "goal": goal_value}).to_string();
+                let (status, _, response) = owner.send_raw(
+                    "POST",
+                    "/api/v1/projects/project-a/tasks",
+                    &[],
+                    body_text.as_bytes(),
+                );
+                assert_eq!(
+                    status,
+                    400,
+                    "goal {goal_value}: {}",
+                    String::from_utf8_lossy(&response)
+                );
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response).unwrap(),
+                    json!({"error": "invalid_body"}),
+                    "goal {goal_value}"
+                );
+                assert!(matches!(
+                    writer.get_task("project-a", "task-bad"),
+                    Err(synapbench_storage::error::StorageError::TaskNotFound { .. })
+                ));
+            }
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            let tasks: i64 = conn
+                .query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(tasks, 0);
+            let checkpoints: i64 = conn
+                .query_row("SELECT COUNT(*) FROM checkpoint_history", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(checkpoints, 0);
+            server.shutdown();
+            for entry in std::fs::read_dir(dir.path()).unwrap() {
+                let path = entry.unwrap().path();
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                assert!(
+                    !String::from_utf8_lossy(&bytes).contains(CANARY),
+                    "canary goal reached database storage {path:?}"
+                );
+            }
+            for entry in std::fs::read_dir(audit_dir.path()).unwrap() {
+                let path = entry.unwrap().path();
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                assert!(
+                    !String::from_utf8_lossy(&bytes).contains(CANARY),
+                    "canary goal reached audit storage {path:?}"
+                );
             }
         }
 
@@ -6150,7 +6416,7 @@ mod tests {
             assert_keys(&value, &PRODUCT_WRITE_RESPONSE_KEYS);
             assert_keys(&value["task"], &PRODUCT_TASK_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 4);
+            assert_eq!(value["contract_version"], 5);
             assert_eq!(value["task"]["task_id"], "task-steer");
             assert_eq!(value["task"]["status"], "queued");
             assert_eq!(value["task"]["version"], 2);
@@ -6697,7 +6963,7 @@ mod tests {
             assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
             assert_keys(&value, &["contract_version", "emergency_stop"]);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 4);
+            assert_eq!(value["contract_version"], 5);
             assert_keys(&value["emergency_stop"], &PRODUCT_EMERGENCY_STOP_KEYS);
             assert_eq!(value["emergency_stop"]["active"], true);
             assert_eq!(value["emergency_stop"]["version"], 1);
@@ -7267,7 +7533,7 @@ mod tests {
             );
             let value: Value = serde_json::from_slice(&body).unwrap();
             assert_keys(&value, &PRODUCT_APPROVAL_LIST_KEYS);
-            assert_eq!(value["contract_version"], 4);
+            assert_eq!(value["contract_version"], 5);
             assert_eq!(value["project_id"], "project-a");
             assert_eq!(value["truncated"], false);
             let approvals = value["approvals"].as_array().unwrap();
@@ -7606,7 +7872,7 @@ mod tests {
                 approval_decision(&mut owner, "project-a", &low, "approve", &low_hash);
             assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
             assert_keys(&value, &PRODUCT_APPROVAL_RESPONSE_KEYS);
-            assert_eq!(value["contract_version"], 4);
+            assert_eq!(value["contract_version"], 5);
             assert_keys(&value["approval"], &PRODUCT_APPROVAL_KEYS);
             assert_eq!(value["approval"]["approval_id"], low.as_str());
             assert_eq!(value["approval"]["status"], "approved");

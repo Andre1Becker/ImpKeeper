@@ -1494,3 +1494,147 @@ fn requeue_waiting_requires_checkpoint_status_and_current_version() {
     assert_eq!(resumed.payload["reason"], "waiting_resumed");
     assert_eq!(resumed.state_version, queued.version);
 }
+
+#[test]
+fn create_task_with_goal_binds_initial_checkpoint_atomically() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut db, clock, path) = open_db(&dir);
+    let redactor = Redactor::empty();
+    let goal = "Read the report and cite the failing line.";
+    let task = db
+        .create_task_with_goal("project-a", "task-goal", goal, &clock, &redactor)
+        .expect("create with goal");
+    assert_eq!(task.status, TaskStatus::Queued);
+    assert_eq!(task.step, 0);
+    assert_eq!(task.version, 2);
+    let history = db
+        .list_checkpoint_history("project-a", "task-goal")
+        .expect("history");
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].version, 1);
+    assert_eq!(history[0].step, 0);
+    assert_eq!(history[0].state["goal"], goal);
+    assert_eq!(history[0].state["next_step"], "execute the bound goal");
+    assert_eq!(history[0].state["schema_version"], 1);
+    let events = match db.replay("project-a", "task-goal", None).expect("replay") {
+        ReplayOutcome::Events(page) => page.events,
+        ReplayOutcome::ResyncRequired { .. } => panic!("unexpected resync"),
+    };
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].event_type, EventType::TaskCreated);
+    assert_eq!(events[0].state_version, 1);
+    assert_eq!(events[1].event_type, EventType::CheckpointSaved);
+    assert_eq!(events[1].state_version, 2);
+    assert_eq!(
+        events[1].payload,
+        json!({"step": 0, "checkpoint_version": 1})
+    );
+
+    // A duplicate id is refused atomically without a second checkpoint row.
+    assert!(matches!(
+        db.create_task_with_goal("project-a", "task-goal", goal, &clock, &redactor),
+        Err(StorageError::TaskAlreadyExists { .. })
+    ));
+    assert_eq!(
+        db.list_checkpoint_history("project-a", "task-goal")
+            .expect("history")
+            .len(),
+        1
+    );
+    assert_eq!(
+        db.get_task("project-a", "task-goal").expect("task").version,
+        2
+    );
+
+    // Goal validation and redaction fail closed with no task or checkpoint.
+    let max_chars = synapbench_storage::db::MAX_TASK_GOAL_CHARS;
+    let overlong = "x".repeat(max_chars + 1);
+    for bad in [String::new(), overlong, "line\nbreak".to_string()] {
+        assert!(matches!(
+            db.create_task_with_goal("project-a", "task-bad", &bad, &clock, &redactor),
+            Err(StorageError::InvalidInput(label)) if label == "goal"
+        ));
+        assert!(matches!(
+            db.get_task("project-a", "task-bad"),
+            Err(StorageError::TaskNotFound { .. })
+        ));
+    }
+    let secret_redactor =
+        Redactor::new(vec!["CANARY_STORAGE_GOAL_9F2A".to_string()]).expect("redactor");
+    assert!(matches!(
+        db.create_task_with_goal(
+            "project-a",
+            "task-secret",
+            "read CANARY_STORAGE_GOAL_9F2A",
+            &clock,
+            &secret_redactor
+        ),
+        Err(StorageError::InvalidInput(label)) if label == "goal_redaction"
+    ));
+    assert!(matches!(
+        db.get_task("project-a", "task-secret"),
+        Err(StorageError::TaskNotFound { .. })
+    ));
+    let conn = rusqlite::Connection::open(&path).expect("open for count");
+    let secret_checkpoints: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM checkpoint_history WHERE task_id = 'task-secret'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("checkpoint count");
+    assert_eq!(secret_checkpoints, 0);
+    let max_goal = "m".repeat(max_chars);
+    let max_task = db
+        .create_task_with_goal("project-a", "task-max", &max_goal, &clock, &redactor)
+        .expect("max goal");
+    assert_eq!(max_task.version, 2);
+}
+
+#[test]
+fn create_task_with_goal_rolls_back_when_redaction_fails_mid_transaction() {
+    struct FailSecondCall {
+        calls: std::cell::Cell<usize>,
+    }
+    impl PayloadRedactor for FailSecondCall {
+        fn redact(&self, value: &Value) -> Result<Value, RedactionError> {
+            let call = self.calls.get() + 1;
+            self.calls.set(call);
+            if call >= 2 {
+                return Err(RedactionError::Failed);
+            }
+            Ok(value.clone())
+        }
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut db, clock, path) = open_db(&dir);
+    let redactor = FailSecondCall {
+        calls: std::cell::Cell::new(0),
+    };
+    let goal = "Read the report and cite the failing line.";
+    assert!(matches!(
+        db.create_task_with_goal("project-a", "task-mid", goal, &clock, &redactor),
+        Err(StorageError::Redaction(_))
+    ));
+    assert_eq!(
+        redactor.calls.get(),
+        2,
+        "second redaction runs inside the transaction"
+    );
+    assert!(matches!(
+        db.get_task("project-a", "task-mid"),
+        Err(StorageError::TaskNotFound { .. })
+    ));
+    let conn = rusqlite::Connection::open(&path).expect("open for count");
+    for table in ["tasks", "checkpoint_history", "events"] {
+        let count: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .expect("row count");
+        assert_eq!(
+            count, 0,
+            "{table} must be empty after the rolled-back transaction"
+        );
+    }
+}

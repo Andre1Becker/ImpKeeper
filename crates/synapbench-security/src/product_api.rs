@@ -1,10 +1,11 @@
 //! WP13 product API read model and write/control boundary, contract versions
-//! 1, 2, 3 and 4.
+//! 1, 2, 3, 4 and 5.
 //!
 //! Durable task listing/detail and stored-event replay behind the WP02 remote
 //! boundary, plus the contract-version-2 task submission and stop/cancel/resume
 //! control source, the contract-version-3 steering and global emergency-stop
-//! source and the contract-version-4 approval inbox and decision source. The
+//! source, the contract-version-4 approval inbox and decision source and the
+//! contract-version-5 optional goal binding on task submission. The
 //! traits keep the HTTP/auth boundary independent from storage; `StorageProductData`
 //! maps the existing `Database::list_tasks`, `Database::get_task` and
 //! `Database::replay` read paths, `StorageProductControl` maps the existing
@@ -31,7 +32,7 @@ use crate::approvals::{
     Approval, ApprovalError, ApprovalStatus, ApprovalStore, OwnerPrincipal, ReauthProof,
 };
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 4;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 5;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -89,6 +90,9 @@ pub const PRODUCT_APPROVAL_HASH_CHARS: usize = 64;
 /// Exact response body keys for the task submission and control routes.
 pub const PRODUCT_WRITE_RESPONSE_KEYS: [&str; 2] = ["contract_version", "task"];
 pub const PRODUCT_TASK_ID_MAX_BYTES: usize = 64;
+/// Maximum character length of the optional submission `goal`; mirrors the
+/// runner's `MAX_GOAL_CHARS` and the storage goal-binding bound.
+pub const PRODUCT_MAX_GOAL_CHARS: usize = 512;
 pub const PRODUCT_MAX_EXPECTED_VERSION: u32 = 1_000_000;
 /// Contract-version-3 steering limits mirroring the storage steering
 /// validation: at most 16 invalidated steps and approvals, an optional note of
@@ -464,12 +468,15 @@ impl ProductEmergencyStopState {
 }
 
 /// Trusted-host task submission and control boundary. The HTTP layer never
-/// infers the expected task version and never fabricates a checkpoint.
+/// infers the expected task version and never fabricates a mid-run checkpoint;
+/// the only checkpoint it can create is the documented initial step-0 goal
+/// binding of a goal-bearing task submission.
 pub trait ProductControlSource: Send + Sync {
     fn submit_task(
         &self,
         project_id: &str,
         task_id: &str,
+        goal: Option<&str>,
     ) -> Result<ProductTask, ProductControlError>;
     fn control_task(
         &self,
@@ -527,6 +534,13 @@ fn map_control_error(error: StorageError) -> ProductControlError {
         StorageError::InvalidTaskTransition { .. } => ProductControlError::InvalidTransition,
         StorageError::MissingCheckpoint { .. } => ProductControlError::MissingCheckpoint,
         StorageError::InvalidSteer(_) => ProductControlError::InvalidBody,
+        // Goal-binding validation refusals (`goal` bounds, `goal_redaction`
+        // fail-closed redactor change) are input refusals of the submission
+        // route, like the steering body rules; every other `InvalidInput`
+        // failure keeps the generic `source_unavailable` answer.
+        StorageError::InvalidInput(label) if label == "goal" || label == "goal_redaction" => {
+            ProductControlError::InvalidBody
+        }
         StorageError::Emergency(label) => match label {
             "emergency_stop_version_conflict" => ProductControlError::VersionConflict,
             "emergency_stop_selection"
@@ -550,13 +564,27 @@ impl ProductControlSource for StorageProductControl {
         &self,
         project_id: &str,
         task_id: &str,
+        goal: Option<&str>,
     ) -> Result<ProductTask, ProductControlError> {
         let mut db = self
             .db
             .lock()
             .map_err(|_| ProductControlError::Unavailable)?;
-        db.create_task(project_id, task_id, self.clock.as_ref(), &self.redactor)
-            .map_err(map_control_error)?;
+        match goal {
+            Some(goal) => db
+                .create_task_with_goal(
+                    project_id,
+                    task_id,
+                    goal,
+                    self.clock.as_ref(),
+                    &self.redactor,
+                )
+                .map(|_| ()),
+            None => db
+                .create_task(project_id, task_id, self.clock.as_ref(), &self.redactor)
+                .map(|_| ()),
+        }
+        .map_err(map_control_error)?;
         db.get_task(project_id, task_id)
             .map(ProductTask::from_storage)
             .map_err(map_control_error)

@@ -15,12 +15,14 @@ use synapbench_core::event::{EventType, NewEvent};
 use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::redaction::Redactor;
 use synapbench_core::task::TaskStatus;
+use synapbench_providers::fixture_server::{FixtureResponse, FixtureServer};
 use synapbench_storage::{Database, Transition};
 
 const PROJECT: &str = "project-a";
 const TASK: &str = "task-1";
 const GOAL: &str =
     "Read the current project's report and return a JSON citation (test, file, line).";
+const ANSWER: &str = "`rejects_empty_name` failed at `src/validation.rs:27`.";
 const CANARY: &str = "WP04_PROJECT_B_REPORT_CANARY_671";
 const TOOL_TURN: &[u8] = include_bytes!("../../../fixtures/wp04/tool-turn.sse");
 const CITATION_TURN: &[u8] = include_bytes!("../../../fixtures/wp04/citation-turn.sse");
@@ -662,7 +664,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
         thread::sleep(Duration::from_millis(20));
     };
     assert_exact_keys(&list, &LIST_KEYS, "task list");
-    assert_eq!(list["contract_version"], 4);
+    assert_eq!(list["contract_version"], 5);
     assert_eq!(list["project_id"], PROJECT);
     assert_eq!(list["truncated"], false);
     assert_absent("task list body", &list.to_string());
@@ -727,7 +729,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
     let (status, detail) = get_json(address, "/api/v1/projects/project-a/tasks/task-1", &cookie);
     assert_eq!(status, 200, "task detail: {detail}");
     assert_exact_keys(&detail, &DETAIL_KEYS, "task detail");
-    assert_eq!(detail["contract_version"], 4);
+    assert_eq!(detail["contract_version"], 5);
     assert_exact_keys(&detail["task"], &TASK_KEYS, "task detail task");
     assert_absent("task detail body", &detail.to_string());
 
@@ -765,7 +767,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
     let mut seqs = Vec::new();
     for frame in &frames {
         assert_exact_keys(frame, &FRAME_KEYS, "event frame");
-        assert_eq!(frame["contract_version"], 4);
+        assert_eq!(frame["contract_version"], 5);
         assert!(frame["cursor"].as_str().is_some_and(|c| !c.is_empty()));
         assert_exact_keys(&frame["event"], &EVENT_KEYS, "event envelope");
         assert!(frame["event"].get("thinking").is_none());
@@ -1373,9 +1375,11 @@ fn spawn_api_serve(
     audit_db: &Path,
     token_file: &Path,
     reauth_file: &Path,
+    base_url: &str,
+    approve_read: bool,
     write: bool,
 ) -> ApiServe {
-    let mut args = serve_args(db, root, "http://127.0.0.1:9", false);
+    let mut args = serve_args(db, root, base_url, approve_read);
     args.extend([
         "--poll-millis".to_string(),
         poll_millis.to_string(),
@@ -1498,16 +1502,18 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
         &audit_db,
         &token_file,
         &reauth_file,
+        "http://127.0.0.1:9",
+        false,
         true,
     );
     let address = srv.address;
     let (cookie, csrf) = enroll(address, ENROLL_TOKEN);
 
-    // The read surface is unchanged and still reports product API version 4.
+    // The read surface is unchanged and still reports product API version 5.
     let (status, list) = get_json(address, "/api/v1/projects/project-a/tasks", &cookie);
     assert_eq!(status, 200, "task list: {list}");
     assert_exact_keys(&list, &LIST_KEYS, "task list");
-    assert_eq!(list["contract_version"], 4);
+    assert_eq!(list["contract_version"], 5);
     assert_eq!(list["tasks"].as_array().map(Vec::len), Some(0));
 
     // A write without fresh owner reauthentication is refused.
@@ -1568,7 +1574,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
         &["contract_version", "emergency_stop"],
         "emergency stop response",
     );
-    assert_eq!(body["contract_version"], 4);
+    assert_eq!(body["contract_version"], 5);
     let state = &body["emergency_stop"];
     assert_exact_keys(
         state,
@@ -1601,7 +1607,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
         &["contract_version", "emergency_stop"],
         "emergency stop release response",
     );
-    assert_eq!(body["contract_version"], 4);
+    assert_eq!(body["contract_version"], 5);
     let released = &body["emergency_stop"];
     assert_exact_keys(
         released,
@@ -1630,7 +1636,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
     );
     assert_eq!(status, 201, "submit task: {body}");
     assert_exact_keys(&body, &["contract_version", "task"], "submit response");
-    assert_eq!(body["contract_version"], 4);
+    assert_eq!(body["contract_version"], 5);
     let task = &body["task"];
     assert_exact_keys(task, &TASK_KEYS, "submitted task");
     assert_eq!(task["task_id"], "task-api");
@@ -1728,7 +1734,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
     let (status, list) = get_json(address, "/api/v1/projects/project-a/tasks", &cookie);
     assert_eq!(status, 200, "task list after writes: {list}");
     assert_exact_keys(&list, &LIST_KEYS, "task list after writes");
-    assert_eq!(list["contract_version"], 4);
+    assert_eq!(list["contract_version"], 5);
     assert_eq!(list["tasks"].as_array().map(Vec::len), Some(1));
     assert_eq!(list["tasks"][0]["task_id"], "task-api");
     assert_eq!(list["tasks"][0]["status"], "cancelled");
@@ -1850,6 +1856,8 @@ fn cli_serve_api_write_goal_less_task_stays_polling_and_is_cancellable_via_api()
         &audit_db,
         &token_file,
         &reauth_file,
+        "http://127.0.0.1:9",
+        false,
         true,
     );
     let address = srv.address;
@@ -1979,6 +1987,222 @@ fn cli_serve_api_write_goal_less_task_stays_polling_and_is_cancellable_via_api()
         )
         .expect("allowed submit audit row");
     assert_eq!(allowed, 1, "the committed submission is audited");
+}
+
+#[test]
+fn cli_serve_api_write_goal_submission_executes_through_the_service_loop() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("write-goal-run.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    copy_fixture_project("project-a", &root);
+    let token_file = dir.path().join("enroll.token");
+    fs::write(&token_file, ENROLL_TOKEN).expect("token file");
+    let reauth_file = dir.path().join("owner.reauth");
+    fs::write(&reauth_file, OWNER_REAUTH).expect("reauth file");
+    let audit_db = dir.path().join("audit.db");
+    let stop_file = dir.path().join("service.stop");
+
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+    ]);
+    let base_url = server.base_url();
+    let mut srv = spawn_api_serve(
+        &db,
+        &root,
+        20,
+        &stop_file,
+        &audit_db,
+        &token_file,
+        &reauth_file,
+        &base_url,
+        true,
+        true,
+    );
+    let address = srv.address;
+    let (cookie, csrf) = enroll(address, ENROLL_TOKEN);
+    let reauth_body = format!(r#"{{"password":"{OWNER_REAUTH}"}}"#);
+    let (status, body) =
+        post_with_session(address, "/api/v1/auth/reauth", &cookie, &csrf, &reauth_body);
+    assert_eq!(status, 200, "owner reauth: {body}");
+
+    let submit_body = json!({"task_id": "task-goal", "goal": GOAL}).to_string();
+    let (status, body) = post_with_session(
+        address,
+        "/api/v1/projects/project-a/tasks",
+        &cookie,
+        &csrf,
+        &submit_body,
+    );
+    assert_eq!(status, 201, "submit task with goal: {body}");
+    assert_exact_keys(&body, &["contract_version", "task"], "submit response");
+    assert_eq!(body["contract_version"], 5);
+    assert_exact_keys(&body["task"], &TASK_KEYS, "submit task");
+    assert_eq!(body["task"]["task_id"], "task-goal");
+    assert_eq!(body["task"]["status"], "queued");
+    assert_eq!(body["task"]["step"], 0);
+    assert_eq!(body["task"]["version"], 2);
+    assert!(
+        !body.to_string().contains(GOAL),
+        "goal text must stay out of the submission response"
+    );
+
+    // The next discovery tick resolves the retained goal and the runner
+    // executes the task through the fixture provider route to completion.
+    let mut ran = None;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while ran.is_none() {
+        let line = srv
+            .rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("tick line");
+        srv.stdout_lines.push(line.clone());
+        let value: Value = serde_json::from_str(&line).expect("tick JSON");
+        assert_exact_keys(&value, &TICK_KEYS, "tick line");
+        assert_eq!(value["contract_version"], 12);
+        if value["kind"] == "ran" && value["task_id"] == "task-goal" {
+            ran = Some(value);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "goal-bound task was never executed"
+        );
+    }
+    let ran = ran.expect("ran tick");
+    assert_eq!(ran["reason"], Value::Null);
+    let runner = &ran["runner"];
+    assert_eq!(runner["contract_version"], 12);
+    assert_eq!(runner["project_id"], PROJECT);
+    assert_eq!(runner["task_id"], "task-goal");
+    assert_eq!(runner["outcome"], "completed");
+    assert_eq!(runner["status"], "completed");
+    assert_eq!(runner["answer"], ANSWER);
+    assert_eq!(runner["task_version"], 7);
+    assert_eq!(runner["lease_epoch"], 1);
+    assert_eq!(runner["checkpoints"], 3);
+    assert_eq!(runner["checkpoint_version"], 4);
+    assert_eq!(runner["journal_state"], "confirmed");
+    assert_eq!(runner["provider_turns"], 2);
+    assert_eq!(runner["tool_dispatched"], true);
+    assert_eq!(server.request_count(), 2);
+    let (status, detail) = get_json(
+        address,
+        "/api/v1/projects/project-a/tasks/task-goal",
+        &cookie,
+    );
+    assert_eq!(status, 200, "task detail: {detail}");
+    assert!(
+        !detail.to_string().contains(GOAL),
+        "goal text must stay out of read responses"
+    );
+
+    fs::write(&stop_file, b"stop").expect("stop file");
+    let summary = read_api_summary(&mut srv.stdout_lines, &srv.rx);
+    assert_eq!(summary["stop_reason"], "stop_requested");
+    assert_eq!(summary["completed"], 1);
+    let exit = srv.child.wait();
+    assert!(exit.success(), "serve must exit zero after stop_requested");
+    for line in srv.rx.try_iter() {
+        srv.stdout_lines.push(line);
+    }
+    let stderr_text = srv
+        .stderr
+        .take()
+        .expect("stderr handle")
+        .join()
+        .expect("stderr thread");
+    assert_absent("stdout", &srv.stdout_lines.join("\n"));
+    assert_absent("stderr", &stderr_text);
+    assert!(
+        !srv.stdout_lines.join("\n").contains(GOAL),
+        "goal text must stay out of stdout"
+    );
+    assert!(
+        !stderr_text.contains(GOAL),
+        "goal text must stay out of stderr"
+    );
+    assert_no_secrets_in_file_set("service database", &db);
+    assert_no_secrets_in_file_set("audit database", &audit_db);
+
+    let conn = rusqlite::Connection::open(&db).expect("open service db");
+    let (task_status, version, step): (String, i64, i64) = conn
+        .query_row(
+            "SELECT status, version, step FROM tasks WHERE task_id = 'task-goal'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("executed task row");
+    assert_eq!(task_status, "completed");
+    assert_eq!(version, 7);
+    assert_eq!(step, 3);
+    let mut stmt = conn
+        .prepare(
+            "SELECT step, version, state_json FROM checkpoint_history
+             WHERE project_id = 'project-a' AND task_id = 'task-goal'
+             ORDER BY version ASC",
+        )
+        .expect("checkpoint query");
+    let checkpoints: Vec<(i64, i64, String)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .expect("checkpoint rows")
+        .map(Result::unwrap)
+        .collect();
+    let steps: Vec<i64> = checkpoints.iter().map(|(step, _, _)| *step).collect();
+    let versions: Vec<i64> = checkpoints.iter().map(|(_, version, _)| *version).collect();
+    assert_eq!(steps, vec![0, 1, 2, 3]);
+    assert_eq!(versions, vec![1, 2, 3, 4]);
+    for (index, (_, _, state_json)) in checkpoints.iter().enumerate() {
+        let state: Value = serde_json::from_str(state_json).expect("checkpoint state");
+        assert_eq!(
+            state["goal"], GOAL,
+            "checkpoint {index} must carry the submitted goal"
+        );
+    }
+    let initial: Value = serde_json::from_str(&checkpoints[0].2).expect("initial checkpoint state");
+    assert_eq!(initial["goal"], GOAL);
+    assert_eq!(initial["step"], 0);
+    assert_eq!(initial["next_step"], "execute the bound goal");
+    let mut event_stmt = conn
+        .prepare(
+            "SELECT type, payload_json FROM events WHERE task_id = 'task-goal' ORDER BY seq ASC",
+        )
+        .expect("event query");
+    let events: Vec<(String, String)> = event_stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("event rows")
+        .map(Result::unwrap)
+        .collect();
+    let event_types: Vec<String> = events.iter().map(|(kind, _)| kind.clone()).collect();
+    assert_eq!(event_types[0], "task_created");
+    assert_eq!(event_types[1], "checkpoint_saved");
+    assert!(event_types.contains(&"task_status_changed".to_string()));
+    assert!(
+        events.iter().all(|(_, payload)| !payload.contains(GOAL)),
+        "goal text must stay out of stored event payloads"
+    );
+    let audit = rusqlite::Connection::open(&audit_db).expect("open audit db");
+    let allowed: Vec<String> = audit
+        .prepare(
+            "SELECT detail_json FROM audit_log
+             WHERE action = 'remote_session' AND outcome = 'allowed'",
+        )
+        .expect("audit query")
+        .query_map([], |row| row.get(0))
+        .expect("audit rows")
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(allowed.len(), 1);
+    let detail: Value = serde_json::from_str(&allowed[0]).expect("audit detail JSON");
+    assert_eq!(detail, json!({"action": "submit", "task_id": "task-goal"}));
+    for suffix in ["", "-wal", "-shm"] {
+        let path: PathBuf = format!("{}{}", audit_db.display(), suffix).into();
+        let bytes = fs::read(&path).unwrap_or_default();
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains(GOAL),
+            "goal text found in audit storage {path:?}"
+        );
+    }
 }
 
 #[test]

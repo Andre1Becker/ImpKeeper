@@ -1,7 +1,7 @@
 /**
  * WP12 live product API connection: fail-closed parsers, an incremental SSE
  * decoder, a read-only stream state machine and same-origin fetch helpers for
- * the accepted WP13 product API contract version 4.
+ * the accepted WP13 product API contract version 5.
  *
  * The client writes only one task id after an explicit confirmation and
  * records an owner reauthentication with the secret kept only in the request
@@ -19,7 +19,7 @@ import {
   type ParseResult,
 } from './events';
 
-export const LIVE_PRODUCT_API_CONTRACT_VERSION = 4;
+export const LIVE_PRODUCT_API_CONTRACT_VERSION = 5;
 export const LIVE_TASK_LIST_LIMIT = 256;
 export const LIVE_TASK_KEYS = [
   'task_id',

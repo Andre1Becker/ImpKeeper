@@ -20,6 +20,15 @@ use crate::error::StorageError;
 use crate::migrations::{self, AppliedMigration};
 use crate::receiver::{EffectReceiver, ReadBack};
 
+/// Maximum goal length accepted by the task-creation goal binding. Mirrors the
+/// runner's `MAX_GOAL_CHARS` so a goal accepted here is always accepted by the
+/// runner later.
+pub const MAX_TASK_GOAL_CHARS: usize = 512;
+
+/// Initial step-0 checkpoint schema version written by the goal binding;
+/// mirrors the orchestrator checkpoint schema version.
+const INITIAL_GOAL_CHECKPOINT_SCHEMA_VERSION: u32 = 1;
+
 type TaskRow = (
     String,
     String,
@@ -159,6 +168,27 @@ pub enum RecoveryOutcome {
     SkippedPrepared { idem_key: String },
     SkippedUncertain { idem_key: String },
     SkippedFinal { idem_key: String },
+}
+
+/// Canonical minimal checkpoint state for a goal bound at task submission: the
+/// same field set as an orchestrator minimal checkpoint draft plus the schema
+/// version, with no progress, artifacts, authority or hidden reasoning.
+fn initial_goal_checkpoint_state(goal: &str) -> Value {
+    json!({
+        "step": 0,
+        "goal": goal,
+        "progress": [],
+        "remaining_work": [],
+        "decisions": [],
+        "dependencies": [],
+        "artifacts": [],
+        "verification": [],
+        "usage": {"estimated_tokens": 0, "estimated_cost_micros_eur": 0},
+        "pending_approvals": [],
+        "external_effects": [],
+        "next_step": "execute the bound goal",
+        "schema_version": INITIAL_GOAL_CHECKPOINT_SCHEMA_VERSION,
+    })
 }
 
 /// Creates one queued durable task row, its first attempt, the `task_created`
@@ -301,6 +331,44 @@ impl Database {
         let event = create_task_tx(&tx, project_id, task_id, now, redactor)?;
         tx.commit()?;
         Ok(event)
+    }
+
+    /// Creates a queued task together with a retained initial step-0
+    /// checkpoint carrying the goal in one immediate transaction. The bound
+    /// goal is later resolved by the service discovery from the latest
+    /// checkpoint, so the task can be executed by the runner without a seed.
+    /// The goal is validated (1..=`MAX_TASK_GOAL_CHARS` non-control characters)
+    /// and must be left unchanged by the configured redactor (the `{"goal": ...}`
+    /// payload the runner checks); a goal the redactor would change fails
+    /// closed (`goal_redaction`) before any write.
+    pub fn create_task_with_goal(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        goal: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Task, StorageError> {
+        if goal.is_empty()
+            || goal.chars().count() > MAX_TASK_GOAL_CHARS
+            || goal.chars().any(char::is_control)
+        {
+            return Err(StorageError::InvalidInput("goal".to_string()));
+        }
+        let goal_payload = json!({"goal": goal});
+        if redactor.redact(&goal_payload)? != goal_payload {
+            return Err(StorageError::InvalidInput("goal_redaction".to_string()));
+        }
+        let state = initial_goal_checkpoint_state(goal);
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = clock.now_unix_seconds();
+        create_task_tx(&tx, project_id, task_id, now, redactor)?;
+        let task = load_task(&tx, project_id, task_id)?;
+        save_checkpoint_tx(&tx, project_id, task_id, &task, 0, &state, clock, redactor)?;
+        tx.commit()?;
+        load_task(&self.conn, project_id, task_id)
     }
 
     pub fn get_task(&self, project_id: &str, task_id: &str) -> Result<Task, StorageError> {
