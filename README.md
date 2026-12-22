@@ -10,7 +10,8 @@
 
 *Tasks that outlive models, sessions and limits.*
 
-> Project status, phases and gates are tracked in the [roadmap](docs/roadmap.md) and [work plan](docs/work-plan.md).
+> [!WARNING]
+> **Pre-MVP, under active development.** Discovery, foundation, security/vault, provider adapters and runtime tools are complete within their fixture-only scope; orchestration, context, knowledge, extensions and the interface are being built slice by slice. Nearly all evidence comes from offline fixtures — the MVP demonstration has not been run yet, and SynapBench is not ready for everyday use. Current state: [MVP task list](docs/mvp-task-list.md) and [roadmap](docs/roadmap.md).
 
 ## What is SynapBench?
 
@@ -19,6 +20,43 @@ SynapBench is a self-hosted, Linux-native agent runtime designed as a long-term 
 The runtime is intended for coding (vibe coding), general tasks, browser automation, infrastructure and SSH work, smart home management, and advanced scheduling or event triggers. It is built for one self-hosted owner with multiple projects, provider accounts, concurrent tasks, agents and clients.
 
 The primary optimization target is **outcome quality and resource use per successfully completed task**, not cost per individual model call. Retries, failed attempts, compression, subagents, verification and recovery are counted per validated success.
+
+## Where it stands today
+
+What exists in the repository and runs in CI — fixture-backed unless stated otherwise:
+
+- **Durable storage and replay.** A Rust workspace with SQLite/WAL storage (32 schema migrations), atomic task state plus redacted append-only events, signed replay cursors and a read-only `synapbench doctor` installation check.
+- **Security boundary.** Policy engine, encrypted vault, secret broker, approvals, hash-chained audit log, sandbox and a TLS remote-access boundary (WP02).
+- **Provider adapters.** Adapters for six providers with a capability registry, model consent, a currency-neutral live-call policy and an HTTPS transport. Owner-executed live smoke runs exist for a DeepSeek API key and for the experimental OpenAI Codex and Anthropic Claude Code subscription routes (WP03).
+- **Runtime and tools.** Policy-mediated tool dispatch, MCP client (stdio and HTTP), browser, shell, dry-run and bounded worker-pool fixtures (WP04).
+- **Orchestration.** Persistent queue, leases, checkpoints, journal, restart recovery, controls, delegation, session handover, quota failover, a headless `synapbench run` runner and a `synapbench serve` service loop with a read-only product API and SSE replay on a loopback route (WP05, WP06).
+- **Context, knowledge and extensions.** Context engine with profiles and benchmarks, project-isolated knowledge and memory lifecycle, and extension management with lockfile, workers, hooks and approvals (WP07–WP09).
+- **Interface.** The Workbench shell in React/TypeScript with a Tauri 2 desktop wrapper, task views, knowledge, orchestrator, activity-office and achievements views — all on fixture data, not yet bound to the live service (WP12, WP13, WP17).
+
+Not built yet: the WP10 telemetry and analytics, WP11 adaptive router, WP14 self-optimization and WP15 release packages, the live UI binding, LAN TLS exposure of the service and installers. The [MVP task list](docs/mvp-task-list.md) tracks the remaining path to the first demonstration.
+
+## Build from source
+
+Requirements: Rust 1.98.1 (pinned in `rust-toolchain.toml`), Node.js 22.12 or newer for the UI, and the WebKitGTK 4.1/GTK 3 development packages for the desktop wrapper. Everything below runs offline; live provider calls are disabled by default.
+
+```sh
+# Build and test the Rust workspace
+cargo build --workspace --locked
+cargo test --workspace --all-targets --locked
+
+# Create a database, run the fixture demo and check the installation
+cargo run --locked -p synapbench-cli -- migrate --db target/demo.sqlite
+cargo run --locked -p synapbench-fixture -- demo --db target/demo-events.sqlite
+cargo run --locked -p synapbench-cli -- doctor --db target/demo.sqlite
+
+# List all commands, including the WP02–WP05 fixture scenarios
+cargo run --locked -p synapbench-cli -- --help
+
+# Build and preview the fixture-backed web UI
+cd ui && npm ci && npm run build && npm run preview
+```
+
+The [CI workflow](.github/workflows/ci.yml) is the complete list of reproducible checks. UI commands, the desktop build and smoke tests are described in [`ui/README.md`](ui/README.md); live provider smoke runs need owner authorization and follow the [live-smoke runbook](docs/runbooks/live-smoke.md).
 
 ## Design principles
 
@@ -31,21 +69,21 @@ The primary optimization target is **outcome quality and resource use per succes
 - **Cautious self-optimization.** Proposals for persistent behavior changes require evidence, regression tests and a rollback path; `Suggest` is the default and nothing applies automatically ([ADR 0006](docs/adr/0006-optimization-authority.md)).
 - **Extensible without diluting authority.** Skills, plugins, MCP, hooks and workflow templates are separate extensions; installation, activation and execution are distinct steps ([ADR 0007](docs/adr/0007-extension-lifecycle.md)).
 
-## Capabilities
+## Target capabilities
 
-The following describes the target design; the [project brief](docs/agent-harness-project-brief.md) and decision records hold the detailed requirements.
+The following describes the target design for 1.0, not the current state; the [project brief](docs/agent-harness-project-brief.md) and decision records hold the detailed requirements.
 
 - **Providers and routing.** Anthropic, OpenAI, Mistral, Gemini, Kimi and DeepSeek, plus optional Ollama and configurable compatible endpoints. Officially supported API key and OAuth flows only, multiple accounts per provider, normalized streaming/tool-call/usage/error contracts, dynamic capability registry, configurable budgets, quota-aware routing, automatic failover across authorized routes and checkpointed waits at unknown reset times. Paid API fallback only with explicit authorization; provider limits are never bypassed.
-- **Persistent tasks and orchestration.** Queue, task state machine (`queued`, `running`, `waitingForApproval`, `waitingForQuota`, `retrying`, `paused`, `completed`, `failed`, `cancelled`), attempts, sessions, subagents with separate context budgets, scheduler, event triggers, checkpoints, restart/resume, pause/cancel/steer and idempotent recovery.
-- **Context engine.** Token budgeting, structured tool results, CLI output filtering, code indexing with Tree-sitter/LSP, lazy loading, prompt caching, redacted project-scoped raw references, semantic compression only when needed and session rotation with structured handover. Example initial policy: compress at 65% utilization, rotate after three compressions instead of a fourth.
+- **Persistent tasks and orchestration.** Queue, task state machine, attempts, sessions, subagents with separate context budgets, scheduler, event triggers, checkpoints, restart/resume, pause/cancel/steer and idempotent recovery.
+- **Context engine.** Token budgeting, structured tool results, CLI output filtering, code indexing with Tree-sitter/LSP, lazy loading, prompt caching, redacted project-scoped raw references, semantic compression only when needed and session rotation with structured handover.
 - **Knowledge and memory.** Global memory holds only general preferences, knowledge and working practices. Project facts live exclusively in versioned project files with a derived, project-isolated index; project A's data is never retrievable from project B.
 - **Tools and extensions.** Shell, file operations, browser automation (isolated Playwright worker), MCP (stdio and Streamable HTTP), skills (`SKILL.md`), plugins, hooks, agent and workflow templates, provider adapters, output filters and context processors. `AGENTS.md` and `CLAUDE.md` are read; compatibility adapters for Hermes, Claude Code and Codex are targets, not claimed support.
 - **Vault and remote access.** Encrypted credential vault with a secret broker, scoped and expiring grants, approvals, audit logs, encrypted backups and emergency stop. Remote access over TLS with explicit network selection, secure owner enrollment, revocable device sessions and no default passwords or automatic public exposure. The same service supports workstations and headless servers.
-- **Interface.** One shared design system for the Tauri 2 desktop app and the web UI: quiet chat, activity stream, inspector, collapsed-by-default details, live diffs, subagent activity, approval inbox, selectable workspace presets, keyboard-first navigation, dark/light/system themes and reduced motion. The UI can disconnect without stopping tasks, and reconnects replay events from a cursor.
+- **Interface.** One shared design system for the Tauri 2 desktop app and the web UI: quiet chat, activity stream, inspector, collapsed-by-default details, live diffs, subagent activity, approval inbox, selectable interface levels and workspace presets, keyboard-first navigation, dark/light/system themes and reduced motion. The UI can disconnect without stopping tasks, and reconnects replay events from a cursor. An Android mobile companion is proposed (WP16).
 - **Telemetry and analytics.** Project-scoped measurements at request, tool, phase, task, attempt, session, agent and project level, with every value labelled measured/provider-reported, calculated, estimated or unknown. Hidden chain-of-thought is never stored or shown; default collection excludes prompts and raw outputs.
 - **Self-optimization.** Observe → analyze → propose → regression-test → adopt or roll back, covering instructions, skills, routing, context strategy and subagent workflows without changing user instructions, security rules or project isolation.
 
-## Architecture direction
+## Architecture
 
 The target architecture from the [project brief](docs/agent-harness-project-brief.md):
 
@@ -69,22 +107,22 @@ flowchart TD
   SO --> OR
 ```
 
-**Proposed stack:** Rust (Tokio, Axum) for the runtime, API, CLI and desktop backend; SQLite with WAL, migrations, tested backups and FTS5; Tauri 2 with a shared React/TypeScript UI (Vite, Tailwind, Radix, Motion, TanStack Query, Zustand); versioned REST/JSON + OpenAPI with SSE for live events; `systemd --user` with config in `~/.config/synapbench/` and data in `~/.local/share/synapbench/`; one modular monorepo with browser, shell, plugin and MCP execution isolated in separate processes. Python is permitted only for justified optional workers, never as a core dependency.
+**Implemented stack:** a Rust 2024-edition Cargo workspace (`synapbench-core`, `-storage`, `-security`, `-providers`, `-runtime`, `-orchestrator`, `-context`, `-knowledge`, `-extensions`, `-cli`, `-fixture`) using SQLite with WAL and FTS5 (bundled `rusqlite`), `rustls` for TLS and `clap` for the CLI; a shared React 19/TypeScript UI built with Vite, and a Tauri 2/WebKitGTK desktop wrapper around the same bundle. Further stack elements from the brief — `systemd --user` service with config in `~/.config/synapbench/` and data in `~/.local/share/synapbench/`, versioned REST/JSON with OpenAPI — remain the direction for parts not built yet. Browser, shell, plugin and MCP execution run in separate processes; Python is permitted only for justified optional workers, never as a core dependency.
 
 ## Roadmap
 
-Current status, acceptance checks and gates live in the [roadmap](docs/roadmap.md) and [work plan](docs/work-plan.md). The program is organized into these phases:
+Package status, acceptance checks and gates live in the [roadmap](docs/roadmap.md) and [work plan](docs/work-plan.md); per-slice evidence is in the [package briefs](docs/packages/README.md).
 
-| Phase | Work packages |
-|---|---|
-| Discovery | WP00 provider/license/threat discovery, ADRs, storage/recovery/isolation/provider/UI prototypes |
-| Foundation | WP01 workspace/contracts/CI, WP10 event schema, WP12 UI mockups |
-| Security and runtime | WP02 policy and vault, WP03 provider adapters, WP04 runtime and tools |
-| Orchestration | WP05 orchestrator, WP06 quota and failover, WP07 context engine |
-| MVP demonstration | Selected WP02–WP10, WP12 and WP13 slices |
-| Product completion | WP08 knowledge/memory, WP09 extensions, WP10 analytics, WP11 adaptive router, WP13 live UI |
-| Optimization | WP14 self-optimization (Suggest default) |
-| Release | WP15 integration, packaging, upgrade/restore, independent reviews |
+| Phase | Work packages | State |
+|---|---|---|
+| Discovery | WP00 provider/license/threat discovery, ADRs, prototypes | Complete |
+| Foundation | WP01 workspace/contracts/CI, WP10 event schema, WP12 UI concepts | WP01 complete; Workbench shell selected |
+| Security and runtime | WP02 policy and vault, WP03 provider adapters, WP04 runtime and tools | Complete (fixture scope); live smoke runs recorded |
+| Orchestration | WP05 orchestrator, WP06 quota and failover, WP07 context engine | In progress |
+| MVP demonstration | Selected WP02–WP10, WP12 and WP13 slices | Not run yet |
+| Product completion | WP08 knowledge, WP09 extensions, WP10 analytics, WP11 router, WP13 live UI, WP16 mobile, WP17 activity office | WP08, WP09, WP13, WP17 in progress; WP10, WP11 not started; WP16 proposed |
+| Optimization | WP14 self-optimization (Suggest default) | Not started |
+| Release | WP15 integration, packaging, upgrade/restore, independent reviews | Not started |
 
 **MVP gate:** a complete coding task must survive a restart, fail over from provider A to provider B on a simulated quota error without repeating completed effects, be reconnected from a second device over TLS with event replay, deny cross-project access and unauthorized clients, and produce a usage report — with authorized live smoke evidence for both providers, not fixtures alone.
 
@@ -92,14 +130,22 @@ Current status, acceptance checks and gates live in the [roadmap](docs/roadmap.m
 
 | Path | Contents |
 |---|---|
+| [`crates/`](crates/) | Rust workspace: core, storage, security, providers, runtime, orchestrator, context, knowledge, extensions, CLI and fixture crates |
+| [`migrations/`](migrations/) | Versioned SQLite schema migrations |
+| [`ui/`](ui/README.md) | Shared design system, web shell and Tauri 2 desktop wrapper |
+| [`fixtures/`](fixtures/) | Synthetic fixture projects and data for reproducible tests |
+| [`prototypes/`](prototypes/), [`spikes/`](spikes/README.md) | UI prototypes and disposable discovery experiments |
+| [`scripts/`](scripts/) | Commit policy check and probes |
 | [`docs/agent-harness-project-brief.md`](docs/agent-harness-project-brief.md) | Original requirements and target architecture |
-| [`docs/roadmap.md`](docs/roadmap.md) | Consolidated phases, gates and risks |
-| [`docs/work-plan.md`](docs/work-plan.md) | Work plan index: MVP scenario, delivery sequence, open decisions; topic acceptance checks in `docs/work-plan/` |
-| [`docs/round-*-decisions.md`](docs/round-1-decisions.md) | Planning round decision records |
+| [`docs/mvp-task-list.md`](docs/mvp-task-list.md) | Current priority order towards the first MVP demonstration |
+| [`docs/roadmap.md`](docs/roadmap.md) | Package status, phases, gates and risks |
+| [`docs/work-plan.md`](docs/work-plan.md) | MVP scenario, delivery sequence and open decisions; topic acceptance checks in `docs/work-plan/` |
+| [`docs/packages/`](docs/packages/README.md) | Work package briefs with per-slice evidence |
+| [`docs/contracts/`](docs/contracts/) | Versioned interface contracts between packages |
 | [`docs/adr/`](docs/adr/README.md) | Architectural decision records |
+| [`docs/round-*-decisions.md`](docs/round-1-decisions.md) | Planning round decision records |
 | [`docs/discovery/`](docs/discovery/README.md) | Discovery evidence: provider matrix, reuse/licenses, threat model |
-| [`docs/packages/`](docs/packages/README.md) | Work package briefs |
-| [`spikes/`](spikes/) | Disposable prototype experiments |
+| [`docs/runbooks/`](docs/runbooks/live-smoke.md) | Operator runbooks |
 | [`Assets/`](Assets/Info.md) | Brand kit (symbol, app icon, logos, favicons, GitHub hero and social preview) |
 | [`GLOSSARY.md`](GLOSSARY.md) | Shared domain vocabulary |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Contribution rules |
