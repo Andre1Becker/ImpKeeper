@@ -99,7 +99,7 @@ function goldenFrameBlocks(): { first: string; second: string; third: string } {
   ) as { contract_version: number; cursor: string; event: Record<string, unknown> };
   const thirdEvent = { ...payload.event, seq: 3, state_version: 3 };
   const third = `id: 3\nevent: task_event\ndata: ${JSON.stringify({
-    contract_version: 8,
+    contract_version: 9,
     cursor: 'v1.synthetic-cursor-frame-3',
     event: thirdEvent,
   })}\n\n`;
@@ -719,14 +719,14 @@ describe('live product API workspace', () => {
       updated_at: 1767225600,
     });
     const fullList = {
-      contract_version: 8,
+      contract_version: 9,
       project_id: golden.project_id,
       truncated: false,
       tasks: Array.from({ length: 256 }, (_, index) =>
         task(`task-${String(index).padStart(3, '0')}`),
       ),
     };
-    const created = { contract_version: 8, task: task('task-zzz') };
+    const created = { contract_version: 9, task: task('task-zzz') };
     const fetchImpl = (async (url: string, init: RequestInit = {}) => {
       calls.push({ url, init });
       if (url.endsWith('/api/v1/auth/enroll')) {

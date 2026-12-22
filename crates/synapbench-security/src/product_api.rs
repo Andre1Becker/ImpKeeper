@@ -1,5 +1,5 @@
 //! WP13 product API read model and write/control boundary, contract versions
-//! 1, 2, 3, 4, 5, 6, 7 and 8.
+//! 1, 2, 3, 4, 5, 6, 7, 8 and 9.
 //!
 //! Durable task listing/detail and stored-event replay behind the WP02 remote
 //! boundary, plus the contract-version-2 task submission and stop/cancel/resume
@@ -8,8 +8,10 @@
 //! contract-version-5 optional goal binding on task submission, the
 //! contract-version-6 pause control with a runner-supplied safe-point
 //! checkpoint, the contract-version-7 instance-level emergency-stop
-//! read/report route filtered to the session's allowed projects and the
-//! contract-version-8 project route-scope read and set/clear routes. The
+//! read/report route filtered to the session's allowed projects, the
+//! contract-version-8 project route-scope read and set/clear routes and the
+//! contract-version-9 route-scope pin-approval request and one-time approval
+//! consumption flow. The
 //! traits keep the HTTP/auth boundary independent from storage; `StorageProductData`
 //! maps the existing `Database::list_tasks`, `Database::get_task` and
 //! `Database::replay` read paths, `StorageProductControl` maps the existing
@@ -36,13 +38,16 @@ use synapbench_storage::emergency_stop::{EmergencyStopState, EmergencyTaskRef};
 use synapbench_storage::error::StorageError;
 use synapbench_storage::eta::{MAX_AGENT_ESTIMATE_SECONDS, validate_eta_model};
 use synapbench_storage::orchestrator::SteerUpdate;
+use synapbench_storage::route_pin_change_required;
 use synapbench_storage::route_policy::RouteScopeSetting;
 
 use crate::approvals::{
-    Approval, ApprovalError, ApprovalStatus, ApprovalStore, OwnerPrincipal, ReauthProof,
+    Approval, ApprovalError, ApprovalOutcome, ApprovalScope, ApprovalStatus, ApprovalStore,
+    OwnerPrincipal, ReauthProof,
 };
+use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 8;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 9;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -65,6 +70,15 @@ pub const PRODUCT_ERROR_OWNER_REQUIRED: &str = "owner_required";
 pub const PRODUCT_ERROR_SCOPE_MISMATCH: &str = "scope_mismatch";
 pub const PRODUCT_ERROR_APPROVAL_EXPIRED: &str = "approval_expired";
 pub const PRODUCT_ERROR_PIN_APPROVAL_REQUIRED: &str = "pin_approval_required";
+pub const PRODUCT_ERROR_PIN_APPROVAL_MISSING: &str = "pin_approval_missing";
+pub const PRODUCT_ERROR_PIN_APPROVAL_PENDING: &str = "pin_approval_pending";
+pub const PRODUCT_ERROR_PIN_APPROVAL_DENIED: &str = "pin_approval_denied";
+pub const PRODUCT_ERROR_PIN_APPROVAL_EXPIRED: &str = "pin_approval_expired";
+pub const PRODUCT_ERROR_PIN_APPROVAL_CONSUMED: &str = "pin_approval_consumed";
+pub const PRODUCT_ERROR_PIN_APPROVAL_MISMATCH: &str = "pin_approval_mismatch";
+pub const PRODUCT_ERROR_PIN_APPROVAL_REAUTH: &str = "pin_approval_reauth";
+pub const PRODUCT_ERROR_PIN_APPROVAL_NOT_ONE_TIME: &str = "pin_approval_not_one_time";
+pub const PRODUCT_ERROR_PIN_APPROVAL_LIMIT: &str = "pin_approval_limit";
 
 /// Exact approval-summary keys shared by the contract-version-4 inbox listing
 /// and decision response. `decided_at` and `decided_by` are `null` unless the
@@ -97,6 +111,11 @@ pub const PRODUCT_APPROVAL_RESPONSE_KEYS: [&str; 2] = ["contract_version", "appr
 pub const PRODUCT_APPROVAL_LIST_LIMIT: usize = 256;
 /// Length of the lowercase hexadecimal approval scope hash.
 pub const PRODUCT_APPROVAL_HASH_CHARS: usize = 64;
+/// Bound on pending one-time pin-change approvals held in the shared WP02
+/// store across all projects (`tool = route_scope`, `operation = pin_change`).
+/// An identical pending request reuses its existing record; a new scope over
+/// the cap is refused `pin_approval_limit`.
+pub const PRODUCT_PIN_APPROVAL_PENDING_LIMIT: usize = 64;
 
 /// Exact response body keys for the task submission and control routes.
 pub const PRODUCT_WRITE_RESPONSE_KEYS: [&str; 2] = ["contract_version", "task"];
@@ -326,7 +345,7 @@ pub const PRODUCT_ROUTE_SCOPE_SETTING_KEYS: [&str; 10] = [
 ];
 pub const PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS: [&str; 3] =
     ["contract_version", "action", "setting"];
-pub const PRODUCT_ROUTE_SCOPE_SET_BODY_KEYS: [&str; 10] = [
+pub const PRODUCT_ROUTE_SCOPE_SET_BODY_KEYS: [&str; 11] = [
     "action",
     "scope",
     "scope_ref",
@@ -337,8 +356,23 @@ pub const PRODUCT_ROUTE_SCOPE_SET_BODY_KEYS: [&str; 10] = [
     "pinned_provider",
     "pinned_model",
     "paid_fallback_authorized",
+    "approval_id",
 ];
-pub const PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS: [&str; 3] = ["action", "scope", "scope_ref"];
+pub const PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS: [&str; 4] =
+    ["action", "scope", "scope_ref", "approval_id"];
+/// Contract-version-9 pin-approval request route exact body key sets and the
+/// 64-character approval-id token bound (mirroring the decision-route token
+/// grammar `[A-Za-z0-9_.:-]`).
+pub const PRODUCT_PIN_APPROVAL_ID_CHARS: usize = 64;
+pub const PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_SET_BODY_KEYS: [&str; 5] = [
+    "action",
+    "scope",
+    "scope_ref",
+    "pinned_provider",
+    "pinned_model",
+];
+pub const PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS: [&str; 3] =
+    ["action", "scope", "scope_ref"];
 
 /// Contract-version-8 project route-scope setting DTO with the fixed ten-key
 /// shape (no `project_id` inside the row; the path carries it).
@@ -406,9 +440,10 @@ impl ProductRouteScopeList {
     }
 }
 
-/// Contract-version-8 validated set request passed to the control source. The
-/// product API always passes `pin_change_approved = false`, so a request that
-/// would set, change or clear a pin is refused with `pin_approval_required`.
+/// Contract-version-8 validated set request passed to the control source. A
+/// differing stored pin pair requires a contract-version-9 one-time approval
+/// passed as `approval_id` and consumed through the shared WP02 store before
+/// the storage write sets `pin_change_approved = true`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProductRouteScopeSetDraft {
     pub project_id: String,
@@ -421,6 +456,48 @@ pub struct ProductRouteScopeSetDraft {
     pub pinned_provider: Option<String>,
     pub pinned_model: Option<String>,
     pub paid_fallback_authorized: Option<bool>,
+    pub approval_id: Option<String>,
+}
+
+/// Contract-version-9 pin-approval request draft bound to one exact project,
+/// scope, scope reference and requested pin pair (`None`/`None` for a clear).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductPinChangeApprovalDraft {
+    pub project_id: String,
+    pub scope: RouteScopeKind,
+    pub scope_ref: String,
+    pub pinned_provider: Option<String>,
+    pub pinned_model: Option<String>,
+}
+
+/// Canonical WP02 approval scope for one exact route-scope pin change,
+/// mirroring the orchestrator `pin_change_approval_scope` (tool `route_scope`,
+/// operation `pin_change`, target `<scope>:<scope_ref>`, parameters `scope`,
+/// `scope_ref`, `pinned_provider`, `pinned_model`, risk `R2Modify`, empty
+/// credential scope). A drift test in the orchestrator crate keeps both copies
+/// identical.
+pub fn pin_change_approval_scope(
+    project_id: &str,
+    scope: RouteScopeKind,
+    scope_ref: &str,
+    pinned_provider: Option<&str>,
+    pinned_model: Option<&str>,
+) -> ApprovalScope {
+    ApprovalScope {
+        project_id: project_id.to_string(),
+        task_id: String::new(),
+        tool: "route_scope".into(),
+        operation: "pin_change".into(),
+        target: format!("{}:{}", scope.as_str(), scope_ref),
+        parameters: json!({
+            "scope": scope.as_str(),
+            "scope_ref": scope_ref,
+            "pinned_provider": pinned_provider,
+            "pinned_model": pinned_model,
+        }),
+        credential_scope: Vec::new(),
+        risk: RiskTier::R2Modify,
+    }
 }
 
 pub trait ProductDataSource: Send + Sync {
@@ -645,6 +722,15 @@ pub enum ProductControlError {
     Blocked,
     InvalidBody,
     PinApprovalRequired,
+    PinApprovalMissing,
+    PinApprovalPending,
+    PinApprovalDenied,
+    PinApprovalExpired,
+    PinApprovalConsumed,
+    PinApprovalMismatch,
+    PinApprovalReauth,
+    PinApprovalNotOneTime,
+    PinApprovalLimit,
     Unavailable,
 }
 
@@ -659,6 +745,15 @@ impl ProductControlError {
             Self::Blocked => PRODUCT_ERROR_CONTROL_BLOCKED,
             Self::InvalidBody => PRODUCT_ERROR_INVALID_BODY,
             Self::PinApprovalRequired => PRODUCT_ERROR_PIN_APPROVAL_REQUIRED,
+            Self::PinApprovalMissing => PRODUCT_ERROR_PIN_APPROVAL_MISSING,
+            Self::PinApprovalPending => PRODUCT_ERROR_PIN_APPROVAL_PENDING,
+            Self::PinApprovalDenied => PRODUCT_ERROR_PIN_APPROVAL_DENIED,
+            Self::PinApprovalExpired => PRODUCT_ERROR_PIN_APPROVAL_EXPIRED,
+            Self::PinApprovalConsumed => PRODUCT_ERROR_PIN_APPROVAL_CONSUMED,
+            Self::PinApprovalMismatch => PRODUCT_ERROR_PIN_APPROVAL_MISMATCH,
+            Self::PinApprovalReauth => PRODUCT_ERROR_PIN_APPROVAL_REAUTH,
+            Self::PinApprovalNotOneTime => PRODUCT_ERROR_PIN_APPROVAL_NOT_ONE_TIME,
+            Self::PinApprovalLimit => PRODUCT_ERROR_PIN_APPROVAL_LIMIT,
             Self::Unavailable => PRODUCT_ERROR_SOURCE_UNAVAILABLE,
         }
     }
@@ -672,7 +767,16 @@ impl ProductControlError {
             | Self::InvalidTransition
             | Self::MissingCheckpoint
             | Self::Blocked
-            | Self::PinApprovalRequired => 409,
+            | Self::PinApprovalRequired
+            | Self::PinApprovalMissing
+            | Self::PinApprovalPending
+            | Self::PinApprovalDenied
+            | Self::PinApprovalExpired
+            | Self::PinApprovalConsumed
+            | Self::PinApprovalMismatch
+            | Self::PinApprovalReauth
+            | Self::PinApprovalNotOneTime
+            | Self::PinApprovalLimit => 409,
             Self::Unavailable => 503,
         }
     }
@@ -1039,21 +1143,22 @@ pub trait ProductControlSource: Send + Sync {
         selected: &[(String, String)],
     ) -> Result<ProductEmergencyStopState, ProductControlError>;
     /// Contract-version-8 project route-scope set: stores one project, agent
-    /// or task scope row through `Database::set_route_scope_setting` with
-    /// `pin_change_approved = false`, so a differing stored pin pair answers
-    /// `pin_approval_required` with the row unchanged.
+    /// or task scope row through `Database::set_route_scope_setting`. A
+    /// differing stored pin pair consumes the presented contract-version-9
+    /// one-time approval before the storage write sets `pin_change_approved`.
     fn set_route_scope_setting(
         &self,
         draft: &ProductRouteScopeSetDraft,
     ) -> Result<ProductRouteScopeSetting, ProductControlError>;
-    /// Contract-version-8 project route-scope clear: removes one stored row
-    /// with `pin_change_approved = false` (a pinned row answers
-    /// `pin_approval_required`); idempotent when absent (`Ok(None)`).
+    /// Contract-version-8 project route-scope clear: removes one stored row;
+    /// clearing an existing pin consumes the presented contract-version-9
+    /// one-time approval; idempotent when absent (`Ok(None)`).
     fn clear_route_scope_setting(
         &self,
         project_id: &str,
         scope: &str,
         scope_ref: &str,
+        approval_id: Option<&str>,
     ) -> Result<Option<ProductRouteScopeSetting>, ProductControlError>;
 }
 
@@ -1065,6 +1170,7 @@ pub struct StorageProductControl {
     db: Mutex<Database>,
     clock: Arc<dyn Clock>,
     redactor: Redactor,
+    approvals: Option<Arc<ApprovalStore>>,
 }
 
 impl StorageProductControl {
@@ -1073,15 +1179,97 @@ impl StorageProductControl {
             db: Mutex::new(db),
             clock,
             redactor,
+            approvals: None,
         }
+    }
+
+    /// Shares the process-local WP02 `ApprovalStore` with the control bridge so
+    /// contract-version-9 route-scope pin changes consume a real one-time
+    /// approval before setting `pin_change_approved`.
+    pub fn with_approvals(mut self, approvals: Arc<ApprovalStore>) -> Self {
+        self.approvals = Some(approvals);
+        self
+    }
+}
+
+/// Revalidates and consumes one exact canonical pin-change approval, mapping
+/// the WP02 `ApprovalStore` outcome to the fixed product control labels. A
+/// missing approval id is `pin_approval_required`; an approval id presented
+/// for a required pin change with no shared store configured is
+/// `source_unavailable`. A foreign-project approval is refused
+/// `pin_approval_missing` (indistinguishable from an unknown id, matching the
+/// decision route's no-oracle rule) and a same-project scope mismatch is
+/// refused `pin_approval_mismatch` without calling `revalidate`, so neither
+/// mutates the stored approval record. A one-time approved record is consumed
+/// by `revalidate` and must be in status `consumed` afterwards.
+fn consume_pin_approval(
+    approvals: Option<&ApprovalStore>,
+    approval_id: Option<&str>,
+    expected: &ApprovalScope,
+) -> Result<(), ProductControlError> {
+    let Some(approval_id) = approval_id else {
+        return Err(ProductControlError::PinApprovalRequired);
+    };
+    let Some(approvals) = approvals else {
+        return Err(ProductControlError::Unavailable);
+    };
+    consume_pin_approval_outcome(approvals, approval_id, expected)
+}
+
+fn consume_pin_approval_outcome(
+    approvals: &ApprovalStore,
+    approval_id: &str,
+    expected: &ApprovalScope,
+) -> Result<(), ProductControlError> {
+    // Non-mutating pre-check before `revalidate`: an unknown or foreign-project
+    // approval id must not reveal existence or invalidate another project's
+    // record, and a same-project scope mismatch is refused without marking
+    // the approval invalidated.
+    let Some(stored) = approvals.get(approval_id) else {
+        return Err(ProductControlError::PinApprovalMissing);
+    };
+    if stored.scope.project_id != expected.project_id {
+        return Err(ProductControlError::PinApprovalMissing);
+    }
+    if stored.scope_hash != expected.request_hash() {
+        return Err(ProductControlError::PinApprovalMismatch);
+    }
+    match approvals.revalidate(approval_id, expected) {
+        Ok(ApprovalOutcome::Approved { .. }) => {
+            let consumed = approvals
+                .get(approval_id)
+                .is_some_and(|stored| matches!(stored.status, ApprovalStatus::Consumed { .. }));
+            if consumed {
+                Ok(())
+            } else {
+                Err(ProductControlError::PinApprovalNotOneTime)
+            }
+        }
+        Ok(ApprovalOutcome::AwaitingDecision) => Err(ProductControlError::PinApprovalPending),
+        Err(error) => Err(pin_approval_error(&error)),
+    }
+}
+
+fn pin_approval_error(error: &ApprovalError) -> ProductControlError {
+    match error {
+        ApprovalError::NotFound => ProductControlError::PinApprovalMissing,
+        ApprovalError::AlreadyConsumed => ProductControlError::PinApprovalConsumed,
+        ApprovalError::Expired => ProductControlError::PinApprovalExpired,
+        ApprovalError::MaterialChange => ProductControlError::PinApprovalMismatch,
+        ApprovalError::ReauthRequired => ProductControlError::PinApprovalReauth,
+        ApprovalError::NotPending
+        | ApprovalError::NotApproved
+        | ApprovalError::ModelAuthorityDenied => ProductControlError::PinApprovalDenied,
+        ApprovalError::LimitReached => ProductControlError::PinApprovalLimit,
     }
 }
 
 fn map_control_error(error: StorageError) -> ProductControlError {
     match error {
-        // Route-scope pin changes always arrive with `pin_change_approved =
-        // false`, so a differing stored pin pair is refused with the fixed
-        // `pin_approval_required` label; every other route-scope validation
+        // Contract-version-9 route-scope pin changes consume the canonical
+        // approval and pass `pin_change_approved = true`; a storage
+        // `pin_approval_required` refusal still maps to the fixed label as a
+        // defensive parity path, and every other route-scope validation
         // refusal mirrors the handler pre-validation.
         StorageError::RoutePolicy("pin_approval_required") => {
             ProductControlError::PinApprovalRequired
@@ -1309,7 +1497,7 @@ impl ProductControlSource for StorageProductControl {
             RouteMode::from_str(&draft.route_mode).map_err(|_| ProductControlError::InvalidBody)?;
         let policy =
             ProjectPolicy::from_str(&draft.policy).map_err(|_| ProductControlError::InvalidBody)?;
-        let storage_draft = RouteScopeSettingDraft {
+        let mut storage_draft = RouteScopeSettingDraft {
             project_id: draft.project_id.clone(),
             scope,
             scope_ref: draft.scope_ref.clone(),
@@ -1326,6 +1514,37 @@ impl ProductControlSource for StorageProductControl {
             .db
             .lock()
             .map_err(|_| ProductControlError::Unavailable)?;
+        // Mirror the WP06 orchestrator order: validate the draft before looking
+        // up the stored row or consuming a one-time approval. Consumption
+        // precedes the storage write and is not rolled back if the storage
+        // write or the response shape/redaction check fails afterwards.
+        db.validate_route_scope_setting_input(&storage_draft)
+            .map_err(map_control_error)?;
+        let existing = db
+            .route_scope_setting(&draft.project_id, scope, &draft.scope_ref)
+            .map_err(map_control_error)?;
+        if route_pin_change_required(
+            existing.as_ref(),
+            draft.pinned_provider.as_deref(),
+            draft.pinned_model.as_deref(),
+        ) {
+            // The pin change is only applied when the exact canonical one-time
+            // approval is approved; consumption happens before the storage
+            // write and is not rolled back on a later failure.
+            let expected = pin_change_approval_scope(
+                &draft.project_id,
+                scope,
+                &draft.scope_ref,
+                draft.pinned_provider.as_deref(),
+                draft.pinned_model.as_deref(),
+            );
+            consume_pin_approval(
+                self.approvals.as_deref(),
+                draft.approval_id.as_deref(),
+                &expected,
+            )?;
+            storage_draft.pin_change_approved = true;
+        }
         let setting = db
             .set_route_scope_setting(&storage_draft, self.clock.as_ref())
             .map_err(map_control_error)?;
@@ -1337,6 +1556,7 @@ impl ProductControlSource for StorageProductControl {
         project_id: &str,
         scope: &str,
         scope_ref: &str,
+        approval_id: Option<&str>,
     ) -> Result<Option<ProductRouteScopeSetting>, ProductControlError> {
         let scope =
             RouteScopeKind::from_str(scope).map_err(|_| ProductControlError::InvalidBody)?;
@@ -1344,8 +1564,22 @@ impl ProductControlSource for StorageProductControl {
             .db
             .lock()
             .map_err(|_| ProductControlError::Unavailable)?;
+        let existing = db
+            .route_scope_setting(project_id, scope, scope_ref)
+            .map_err(map_control_error)?;
+        let Some(existing) = existing else {
+            return Ok(None);
+        };
+        let mut approved = false;
+        if route_pin_change_required(Some(&existing), None, None) {
+            // Consumption precedes the storage delete and is not rolled back
+            // if the delete or the response check fails afterwards.
+            let expected = pin_change_approval_scope(project_id, scope, scope_ref, None, None);
+            consume_pin_approval(self.approvals.as_deref(), approval_id, &expected)?;
+            approved = true;
+        }
         let removed = db
-            .clear_route_scope_setting(project_id, scope, scope_ref, false, self.clock.as_ref())
+            .clear_route_scope_setting(project_id, scope, scope_ref, approved, self.clock.as_ref())
             .map_err(map_control_error)?;
         Ok(removed.map(ProductRouteScopeSetting::from_storage))
     }
@@ -1392,6 +1626,7 @@ pub enum ProductApprovalError {
     InvalidTransition,
     Expired,
     FreshReauthRequired,
+    Limit,
     Unavailable,
 }
 
@@ -1403,6 +1638,7 @@ impl ProductApprovalError {
             Self::InvalidTransition => PRODUCT_ERROR_INVALID_TRANSITION,
             Self::Expired => PRODUCT_ERROR_APPROVAL_EXPIRED,
             Self::FreshReauthRequired => PRODUCT_ERROR_FRESH_REAUTH_REQUIRED,
+            Self::Limit => PRODUCT_ERROR_PIN_APPROVAL_LIMIT,
             Self::Unavailable => PRODUCT_ERROR_SOURCE_UNAVAILABLE,
         }
     }
@@ -1411,7 +1647,7 @@ impl ProductApprovalError {
         match self {
             Self::NotFound => 404,
             Self::FreshReauthRequired => 403,
-            Self::ScopeMismatch | Self::InvalidTransition | Self::Expired => 409,
+            Self::ScopeMismatch | Self::InvalidTransition | Self::Expired | Self::Limit => 409,
             Self::Unavailable => 503,
         }
     }
@@ -1520,6 +1756,23 @@ pub trait ProductApprovalSource: Send + Sync {
         &self,
         request: &ProductApprovalDecisionRequest<'_>,
     ) -> Result<ProductApproval, ProductApprovalError>;
+    /// Contract-version-9 one-time pending pin-change approval request bound to
+    /// the canonical `pin_change_approval_scope`. A source without this
+    /// capability answers `Unavailable`.
+    fn request_pin_change(
+        &self,
+        _request: &ProductPinChangeApprovalDraft,
+    ) -> Result<ProductApproval, ProductApprovalError> {
+        Err(ProductApprovalError::Unavailable)
+    }
+    /// Fail-closed cleanup for a pin-change approval whose response cannot be
+    /// returned safely (for example a response-redaction failure): withdraws
+    /// the just-created record so it neither lingers pending in the inbox nor
+    /// authorizes a later write. The default is a no-op for sources that do
+    /// not expose a withdraw operation.
+    fn withdraw_pin_change(&self, _approval_id: &str) -> Result<(), ProductApprovalError> {
+        Ok(())
+    }
 }
 
 /// Approval source over the accepted in-memory WP02 `ApprovalStore`.
@@ -1543,6 +1796,7 @@ fn map_approval_error(error: ApprovalError) -> ProductApprovalError {
         ApprovalError::MaterialChange => ProductApprovalError::ScopeMismatch,
         ApprovalError::ReauthRequired => ProductApprovalError::FreshReauthRequired,
         ApprovalError::ModelAuthorityDenied => ProductApprovalError::Unavailable,
+        ApprovalError::LimitReached => ProductApprovalError::Limit,
     }
 }
 
@@ -1610,6 +1864,35 @@ impl ProductApprovalSource for ApprovalStoreSource {
             .get(&approval.id)
             .ok_or(ProductApprovalError::Unavailable)?;
         Ok(ProductApproval::from_store(decided))
+    }
+
+    fn request_pin_change(
+        &self,
+        request: &ProductPinChangeApprovalDraft,
+    ) -> Result<ProductApproval, ProductApprovalError> {
+        let scope = pin_change_approval_scope(
+            &request.project_id,
+            request.scope,
+            &request.scope_ref,
+            request.pinned_provider.as_deref(),
+            request.pinned_model.as_deref(),
+        );
+        // Reuse an existing pending approval for the exact canonical scope
+        // hash and cap the global pending pin-change approvals in the shared
+        // store; no expiry is set for the in-memory store.
+        let id = self
+            .store
+            .submit_reusing_pending(scope, None, true, PRODUCT_PIN_APPROVAL_PENDING_LIMIT)
+            .map_err(map_approval_error)?;
+        let approval = self
+            .store
+            .get(&id)
+            .ok_or(ProductApprovalError::Unavailable)?;
+        Ok(ProductApproval::from_store(approval))
+    }
+
+    fn withdraw_pin_change(&self, approval_id: &str) -> Result<(), ProductApprovalError> {
+        self.store.withdraw(approval_id).map_err(map_approval_error)
     }
 }
 
@@ -1767,5 +2050,184 @@ mod tests {
         let mut missing = serde_json::to_value(max_checkpoint()).unwrap();
         missing.as_object_mut().unwrap().remove("usage");
         assert!(serde_json::from_value::<ProductPauseCheckpoint>(missing).is_err());
+    }
+
+    #[test]
+    fn pin_change_approval_error_labels_and_statuses_cover_every_store_refusal() {
+        let expected = [
+            (ApprovalError::NotFound, "pin_approval_missing"),
+            (ApprovalError::AlreadyConsumed, "pin_approval_consumed"),
+            (ApprovalError::Expired, "pin_approval_expired"),
+            (ApprovalError::MaterialChange, "pin_approval_mismatch"),
+            (ApprovalError::ReauthRequired, "pin_approval_reauth"),
+            (ApprovalError::NotPending, "pin_approval_denied"),
+            (ApprovalError::NotApproved, "pin_approval_denied"),
+            (ApprovalError::ModelAuthorityDenied, "pin_approval_denied"),
+            (ApprovalError::LimitReached, "pin_approval_limit"),
+        ];
+        for (error, label) in expected {
+            let mapped = pin_approval_error(&error);
+            assert_eq!(mapped.label(), label, "approval error {error:?}");
+            assert_eq!(mapped.status(), 409, "approval error {error:?}");
+        }
+        assert_eq!(
+            ProductControlError::PinApprovalRequired.label(),
+            "pin_approval_required"
+        );
+        assert_eq!(
+            ProductControlError::PinApprovalPending.label(),
+            "pin_approval_pending"
+        );
+        assert_eq!(
+            ProductControlError::PinApprovalNotOneTime.label(),
+            "pin_approval_not_one_time"
+        );
+        assert_eq!(ProductControlError::PinApprovalNotOneTime.status(), 409);
+        assert_eq!(
+            ProductControlError::PinApprovalLimit.label(),
+            "pin_approval_limit"
+        );
+        assert_eq!(ProductControlError::PinApprovalLimit.status(), 409);
+        assert_eq!(ProductApprovalError::Limit.label(), "pin_approval_limit");
+        assert_eq!(ProductApprovalError::Limit.status(), 409);
+        let scope = pin_change_approval_scope(
+            "project-a",
+            RouteScopeKind::Task,
+            "task-1",
+            Some("provider-a"),
+            Some("model-x"),
+        );
+        assert_eq!(
+            consume_pin_approval(None, None, &scope),
+            Err(ProductControlError::PinApprovalRequired)
+        );
+        assert_eq!(
+            consume_pin_approval(None, Some("approval-000001"), &scope),
+            Err(ProductControlError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn consume_pin_approval_refuses_mismatch_and_foreign_without_mutating_approval() {
+        use synapbench_core::clock::FixedClock;
+        let store = ApprovalStore::new(Box::new(FixedClock::new(1000)));
+        let expected = pin_change_approval_scope(
+            "project-a",
+            RouteScopeKind::Task,
+            "task-1",
+            Some("provider-a"),
+            Some("model-x"),
+        );
+        let id = store.submit(expected.clone(), None, true).unwrap();
+        let principal = OwnerPrincipal::owner();
+        let proof = ReauthProof::from_authenticated_session(&principal, "session-owner", 1000);
+        store
+            .approve(&id, &expected, "owner", Some(&proof))
+            .unwrap();
+        assert!(matches!(
+            store.get(&id).unwrap().status,
+            ApprovalStatus::Approved { .. }
+        ));
+
+        // Same project, different provider: mismatch without invalidating.
+        let provider_mismatch = pin_change_approval_scope(
+            "project-a",
+            RouteScopeKind::Task,
+            "task-1",
+            Some("provider-b"),
+            Some("model-x"),
+        );
+        assert_eq!(
+            consume_pin_approval(Some(&store), Some(&id), &provider_mismatch),
+            Err(ProductControlError::PinApprovalMismatch)
+        );
+        assert!(matches!(
+            store.get(&id).unwrap().status,
+            ApprovalStatus::Approved { .. }
+        ));
+
+        // Foreign project: indistinguishable from an unknown id, unchanged.
+        let foreign = pin_change_approval_scope(
+            "project-b",
+            RouteScopeKind::Task,
+            "task-1",
+            Some("provider-a"),
+            Some("model-x"),
+        );
+        assert_eq!(
+            consume_pin_approval(Some(&store), Some(&id), &foreign),
+            Err(ProductControlError::PinApprovalMissing)
+        );
+        assert!(matches!(
+            store.get(&id).unwrap().status,
+            ApprovalStatus::Approved { .. }
+        ));
+
+        // The exact canonical scope still consumes the approval once.
+        assert_eq!(
+            consume_pin_approval(Some(&store), Some(&id), &expected),
+            Ok(())
+        );
+        assert!(matches!(
+            store.get(&id).unwrap().status,
+            ApprovalStatus::Consumed { .. }
+        ));
+        assert_eq!(
+            consume_pin_approval(Some(&store), Some(&id), &expected),
+            Err(ProductControlError::PinApprovalConsumed)
+        );
+    }
+
+    #[test]
+    fn approval_store_source_deduplicates_and_bounds_pending_pin_changes() {
+        use std::sync::Arc;
+        use synapbench_core::clock::FixedClock;
+
+        let store = Arc::new(ApprovalStore::new(Box::new(FixedClock::new(1000))));
+        let source = ApprovalStoreSource::new(Arc::clone(&store));
+        let draft = ProductPinChangeApprovalDraft {
+            project_id: "project-a".into(),
+            scope: RouteScopeKind::Task,
+            scope_ref: "task-0".into(),
+            pinned_provider: Some("provider-a".into()),
+            pinned_model: Some("model-x".into()),
+        };
+        let first = source.request_pin_change(&draft).unwrap();
+        assert_eq!(first.status, "pending");
+        // An identical pending request reuses the exact record.
+        let again = source.request_pin_change(&draft).unwrap();
+        assert_eq!(again.approval_id, first.approval_id);
+        assert_eq!(store.list_pending().len(), 1);
+
+        // Fill the pending budget with distinct scopes.
+        for index in 1..PRODUCT_PIN_APPROVAL_PENDING_LIMIT {
+            let mut next = draft.clone();
+            next.scope_ref = format!("task-{index}");
+            source.request_pin_change(&next).unwrap();
+        }
+        assert_eq!(
+            store.list_pending().len(),
+            PRODUCT_PIN_APPROVAL_PENDING_LIMIT
+        );
+        let mut overflow = draft.clone();
+        overflow.scope_ref = "task-overflow".into();
+        let error = source.request_pin_change(&overflow).unwrap_err();
+        assert_eq!(error.label(), "pin_approval_limit");
+        assert_eq!(error.status(), 409);
+        assert_eq!(
+            store.list_pending().len(),
+            PRODUCT_PIN_APPROVAL_PENDING_LIMIT
+        );
+        // Reusing an existing pending scope is still allowed at the cap.
+        assert_eq!(
+            source.request_pin_change(&draft).unwrap().approval_id,
+            first.approval_id
+        );
+        // Withdrawing the just-created approval removes it from the inbox.
+        source.withdraw_pin_change(&first.approval_id).unwrap();
+        assert_eq!(
+            store.list_pending().len(),
+            PRODUCT_PIN_APPROVAL_PENDING_LIMIT - 1
+        );
     }
 }

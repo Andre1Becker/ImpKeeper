@@ -2040,3 +2040,44 @@ fn failure_refusal_does_not_mutate_breaker() {
             .is_empty()
     );
 }
+
+#[test]
+fn product_api_pin_change_approval_scope_matches_orchestrator_scope() {
+    let cases = [
+        (
+            PROJECT,
+            RouteScopeKind::Task,
+            "pin-task",
+            Some("provider-a"),
+            Some("model-x"),
+        ),
+        (
+            PROJECT,
+            RouteScopeKind::Project,
+            PROJECT,
+            None,
+            Some("model-y"),
+        ),
+        (
+            PROJECT,
+            RouteScopeKind::Agent,
+            "agent-1",
+            Some("provider-b"),
+            None,
+        ),
+        (PROJECT, RouteScopeKind::Task, "unpin-task", None, None),
+        (OTHER, RouteScopeKind::Task, "pin-task", None, Some("gpt")),
+    ];
+    for (project, scope, scope_ref, provider, model) in cases {
+        let orchestrator_scope =
+            pin_change_approval_scope(project, scope, scope_ref, provider, model);
+        let product_scope = synapbench_security::product_api::pin_change_approval_scope(
+            project, scope, scope_ref, provider, model,
+        );
+        assert_eq!(orchestrator_scope, product_scope);
+        assert_eq!(
+            orchestrator_scope.request_hash(),
+            product_scope.request_hash()
+        );
+    }
+}

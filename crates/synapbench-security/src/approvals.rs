@@ -30,6 +30,8 @@ pub enum ApprovalError {
     ReauthRequired,
     #[error("authority cannot be created from model output")]
     ModelAuthorityDenied,
+    #[error("approval pending limit reached")]
+    LimitReached,
 }
 
 /// Immutable scope an approval is bound to. Any material change to one of
@@ -209,6 +211,61 @@ impl ApprovalStore {
             .max_by_key(|approval| approval_counter(&approval.id))
         {
             return Ok(existing.id.clone());
+        }
+        state.counter += 1;
+        let id = format!("approval-{:06}", state.counter);
+        let approval = Approval {
+            id: id.clone(),
+            scope_hash,
+            scope,
+            status: ApprovalStatus::Pending,
+            created_at: now,
+            expires_at,
+            one_time,
+        };
+        state.approvals.insert(id.clone(), approval);
+        Ok(id)
+    }
+
+    /// Submit a pending approval while reusing an existing pending record for
+    /// the exact canonical scope hash and bounding the number of pending
+    /// records for the same `(tool, operation)` pair. A repeated request for
+    /// the same pending scope returns the existing record instead of growing
+    /// the store; once `max_pending` pending records exist for that tool and
+    /// operation (globally, across projects), a new scope is refused with
+    /// `ApprovalError::LimitReached`.
+    pub fn submit_reusing_pending(
+        &self,
+        scope: ApprovalScope,
+        expires_at: Option<i64>,
+        one_time: bool,
+        max_pending: usize,
+    ) -> Result<String, ApprovalError> {
+        let now = self.clock.now_unix_seconds();
+        let scope_hash = scope.request_hash();
+        let mut state = self.inner.lock().expect("approval store lock");
+        if let Some(existing) = state
+            .approvals
+            .values()
+            .filter(|approval| {
+                matches!(approval.status, ApprovalStatus::Pending)
+                    && approval.scope_hash == scope_hash
+            })
+            .max_by_key(|approval| approval_counter(&approval.id))
+        {
+            return Ok(existing.id.clone());
+        }
+        let pending = state
+            .approvals
+            .values()
+            .filter(|approval| {
+                matches!(approval.status, ApprovalStatus::Pending)
+                    && approval.scope.tool == scope.tool
+                    && approval.scope.operation == scope.operation
+            })
+            .count();
+        if pending >= max_pending {
+            return Err(ApprovalError::LimitReached);
         }
         state.counter += 1;
         let id = format!("approval-{:06}", state.counter);
@@ -722,6 +779,45 @@ mod tests {
         );
         assert_eq!(store.resolve_or_submit(third, None, true).unwrap(), expired);
         assert!(store.list_pending().is_empty());
+    }
+
+    #[test]
+    fn submit_reusing_pending_deduplicates_and_bounds_pending_records() {
+        let store = ApprovalStore::new(Box::new(FixedClock::new(1000)));
+        let original = scope(RiskTier::R2Modify);
+        let first = store
+            .submit_reusing_pending(original.clone(), None, true, 2)
+            .unwrap();
+        assert_eq!(
+            store
+                .submit_reusing_pending(original.clone(), None, true, 2)
+                .unwrap(),
+            first
+        );
+        assert_eq!(store.list_pending().len(), 1);
+        let mut second = original.clone();
+        second.task_id = "task-2".into();
+        let second_id = store.submit_reusing_pending(second, None, true, 2).unwrap();
+        assert_ne!(second_id, first);
+        // A third distinct pending scope hits the cap for this tool/operation.
+        let mut third = original.clone();
+        third.task_id = "task-3".into();
+        assert_eq!(
+            store.submit_reusing_pending(third.clone(), None, true, 2),
+            Err(ApprovalError::LimitReached)
+        );
+        assert_eq!(store.list_pending().len(), 2);
+        // An existing pending scope is still reused at the cap.
+        assert_eq!(
+            store
+                .submit_reusing_pending(original, None, true, 2)
+                .unwrap(),
+            first
+        );
+        // A different tool/operation pair has its own pending budget.
+        let mut other = third;
+        other.tool = "other_tool".into();
+        assert!(store.submit_reusing_pending(other, None, true, 1).is_ok());
     }
 
     #[test]

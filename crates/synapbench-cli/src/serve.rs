@@ -561,11 +561,12 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
             };
             let server = if options.write_enabled {
                 let control_db = Database::open_migrated(&args.db, clock.as_ref(), &mut random)?;
-                let control: Arc<dyn ProductControlSource> = Arc::new(StorageProductControl::new(
-                    control_db,
-                    clock.clone(),
-                    redactor.clone(),
-                ));
+                let mut control =
+                    StorageProductControl::new(control_db, clock.clone(), redactor.clone());
+                if let Some(store) = approvals.as_ref() {
+                    control = control.with_approvals(Arc::clone(store));
+                }
+                let control: Arc<dyn ProductControlSource> = Arc::new(control);
                 start_server_with_product_api(
                     config,
                     clock.clone(),

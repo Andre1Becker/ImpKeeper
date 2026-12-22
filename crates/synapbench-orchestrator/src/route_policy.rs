@@ -98,6 +98,9 @@ fn consume_pin_approval(
         | Err(ApprovalError::ModelAuthorityDenied) => {
             Err(OrchestratorError::Failover("pin_approval_denied"))
         }
+        // A submission-time pending-cap refusal cannot occur on the
+        // revalidation path; keep a fail-closed denial label.
+        Err(ApprovalError::LimitReached) => Err(OrchestratorError::Failover("pin_approval_denied")),
     }
 }
 

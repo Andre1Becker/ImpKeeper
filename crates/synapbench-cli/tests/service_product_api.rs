@@ -664,7 +664,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
         thread::sleep(Duration::from_millis(20));
     };
     assert_exact_keys(&list, &LIST_KEYS, "task list");
-    assert_eq!(list["contract_version"], 8);
+    assert_eq!(list["contract_version"], 9);
     assert_eq!(list["project_id"], PROJECT);
     assert_eq!(list["truncated"], false);
     // The read-only service exposes the contract-version-8 route-scope listing
@@ -676,7 +676,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
         &["contract_version", "project_id", "settings", "truncated"],
         "route-scope listing",
     );
-    assert_eq!(scopes["contract_version"], 8);
+    assert_eq!(scopes["contract_version"], 9);
     assert_eq!(scopes["project_id"], "project-a");
     assert_eq!(scopes["settings"], json!([]));
     assert_eq!(scopes["truncated"], false);
@@ -699,7 +699,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
         &["contract_version", "emergency_stop", "report"],
         "emergency-stop report",
     );
-    assert_eq!(report["contract_version"], 8);
+    assert_eq!(report["contract_version"], 9);
     assert_eq!(report["emergency_stop"]["active"], false);
     assert_eq!(report["report"]["halted_tasks"], json!([]));
     assert_eq!(report["report"]["halted_triggers"], json!([]));
@@ -767,7 +767,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
     let (status, detail) = get_json(address, "/api/v1/projects/project-a/tasks/task-1", &cookie);
     assert_eq!(status, 200, "task detail: {detail}");
     assert_exact_keys(&detail, &DETAIL_KEYS, "task detail");
-    assert_eq!(detail["contract_version"], 8);
+    assert_eq!(detail["contract_version"], 9);
     assert_exact_keys(&detail["task"], &TASK_KEYS, "task detail task");
     assert_absent("task detail body", &detail.to_string());
 
@@ -805,7 +805,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
     let mut seqs = Vec::new();
     for frame in &frames {
         assert_exact_keys(frame, &FRAME_KEYS, "event frame");
-        assert_eq!(frame["contract_version"], 8);
+        assert_eq!(frame["contract_version"], 9);
         assert!(frame["cursor"].as_str().is_some_and(|c| !c.is_empty()));
         assert_exact_keys(&frame["event"], &EVENT_KEYS, "event envelope");
         assert!(frame["event"].get("thinking").is_none());
@@ -1801,7 +1801,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
     let (status, list) = get_json(address, "/api/v1/projects/project-a/tasks", &cookie);
     assert_eq!(status, 200, "task list: {list}");
     assert_exact_keys(&list, &LIST_KEYS, "task list");
-    assert_eq!(list["contract_version"], 8);
+    assert_eq!(list["contract_version"], 9);
     assert_eq!(list["tasks"].as_array().map(Vec::len), Some(0));
 
     // A write without fresh owner reauthentication is refused.
@@ -1862,7 +1862,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
         &["contract_version", "emergency_stop"],
         "emergency stop response",
     );
-    assert_eq!(body["contract_version"], 8);
+    assert_eq!(body["contract_version"], 9);
     let state = &body["emergency_stop"];
     assert_exact_keys(
         state,
@@ -1895,7 +1895,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
         &["contract_version", "emergency_stop"],
         "emergency stop release response",
     );
-    assert_eq!(body["contract_version"], 8);
+    assert_eq!(body["contract_version"], 9);
     let released = &body["emergency_stop"];
     assert_exact_keys(
         released,
@@ -1924,7 +1924,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
     );
     assert_eq!(status, 201, "submit task: {body}");
     assert_exact_keys(&body, &["contract_version", "task"], "submit response");
-    assert_eq!(body["contract_version"], 8);
+    assert_eq!(body["contract_version"], 9);
     let task = &body["task"];
     assert_exact_keys(task, &TASK_KEYS, "submitted task");
     assert_eq!(task["task_id"], "task-api");
@@ -2009,7 +2009,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
         &["contract_version", "project_id", "approvals", "truncated"],
         "approval inbox",
     );
-    assert_eq!(body["contract_version"], 8);
+    assert_eq!(body["contract_version"], 9);
     assert_eq!(body["project_id"], "project-a");
     assert_eq!(body["approvals"], json!([]));
     assert_eq!(body["truncated"], false);
@@ -2031,7 +2031,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
     let (status, list) = get_json(address, "/api/v1/projects/project-a/tasks", &cookie);
     assert_eq!(status, 200, "task list after writes: {list}");
     assert_exact_keys(&list, &LIST_KEYS, "task list after writes");
-    assert_eq!(list["contract_version"], 8);
+    assert_eq!(list["contract_version"], 9);
     assert_eq!(list["tasks"].as_array().map(Vec::len), Some(1));
     assert_eq!(list["tasks"][0]["task_id"], "task-api");
     assert_eq!(list["tasks"][0]["status"], "cancelled");
@@ -2331,7 +2331,7 @@ fn cli_serve_api_write_pause_route_pauses_goal_less_task_at_safe_point_checkpoin
         r#"{"task_id":"task-pause"}"#,
     );
     assert_eq!(status, 201, "submit task: {body}");
-    assert_eq!(body["contract_version"], 8);
+    assert_eq!(body["contract_version"], 9);
     assert_eq!(body["task"]["status"], "queued");
     assert_eq!(body["task"]["version"], 1);
 
@@ -2382,7 +2382,7 @@ fn cli_serve_api_write_pause_route_pauses_goal_less_task_at_safe_point_checkpoin
     );
     assert_eq!(status, 200, "pause control: {body}");
     assert_exact_keys(&body, &["contract_version", "task"], "pause response");
-    assert_eq!(body["contract_version"], 8);
+    assert_eq!(body["contract_version"], 9);
     assert_eq!(body["task"]["status"], "paused");
     assert_eq!(body["task"]["step"], 2);
     assert_eq!(body["task"]["version"], 3);
@@ -2525,7 +2525,7 @@ fn cli_serve_api_write_route_scope_set_list_and_clear_roundtrip() {
         &["contract_version", "action", "setting"],
         "route-scope set response",
     );
-    assert_eq!(body["contract_version"], 8);
+    assert_eq!(body["contract_version"], 9);
     assert_eq!(body["action"], "set");
     assert_exact_keys(
         &body["setting"],
@@ -2632,6 +2632,236 @@ fn cli_serve_api_write_route_scope_set_list_and_clear_roundtrip() {
     assert_eq!(pin_rows, 1);
 }
 
+#[test]
+fn cli_serve_api_write_route_scope_pin_approval_request_decide_and_consume_flow() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("write-pin-approval.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    copy_fixture_project("project-a", &root);
+    let token_file = dir.path().join("enroll.token");
+    fs::write(&token_file, ENROLL_TOKEN).expect("token file");
+    let reauth_file = dir.path().join("owner.reauth");
+    fs::write(&reauth_file, OWNER_REAUTH).expect("reauth file");
+    let audit_db = dir.path().join("audit.db");
+    let stop_file = dir.path().join("service.stop");
+
+    let mut srv = spawn_api_serve(
+        &db,
+        &root,
+        20,
+        &stop_file,
+        &audit_db,
+        &token_file,
+        &reauth_file,
+        "http://127.0.0.1:9",
+        false,
+        true,
+    );
+    let address = srv.address;
+    let (cookie, csrf) = enroll(address, ENROLL_TOKEN);
+    let reauth_body = format!(r#"{{"password":"{OWNER_REAUTH}"}}"#);
+    let (status, body) =
+        post_with_session(address, "/api/v1/auth/reauth", &cookie, &csrf, &reauth_body);
+    assert_eq!(status, 200, "owner reauth: {body}");
+
+    // Request a pending one-time pin-change approval.
+    let request_body = json!({
+        "action": "set",
+        "scope": "task",
+        "scope_ref": "task-pin",
+        "pinned_provider": "provider-a",
+        "pinned_model": "model-x",
+    });
+    let (status, body) = post_with_session(
+        address,
+        "/api/v1/projects/project-a/route-scope/pin-approval",
+        &cookie,
+        &csrf,
+        &request_body.to_string(),
+    );
+    assert_eq!(status, 200, "pin approval request: {body}");
+    assert_exact_keys(
+        &body,
+        &["contract_version", "approval"],
+        "pin approval response",
+    );
+    assert_eq!(body["contract_version"], 9);
+    let approval = &body["approval"];
+    assert_eq!(approval["status"], "pending");
+    assert_eq!(approval["one_time"], true);
+    assert_eq!(approval["tool"], "route_scope");
+    assert_eq!(approval["operation"], "pin_change");
+    assert_eq!(approval["target"], "task:task-pin");
+    assert_eq!(approval["risk"], "R2_modify");
+    assert_eq!(approval["parameters"]["pinned_provider"], "provider-a");
+    assert_eq!(approval["parameters"]["pinned_model"], "model-x");
+    let approval_id = approval["approval_id"].as_str().unwrap().to_string();
+    let scope_hash = approval["scope_hash"].as_str().unwrap().to_string();
+    assert_eq!(scope_hash.len(), 64);
+
+    // The approval is visible in the existing inbox route.
+    let (status, inbox) = get_json(address, "/api/v1/projects/project-a/approvals", &cookie);
+    assert_eq!(status, 200, "approval inbox: {inbox}");
+    assert_eq!(inbox["contract_version"], 9);
+    let pending = inbox["approvals"].as_array().expect("pending approvals");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["approval_id"], approval_id);
+    assert_eq!(pending[0]["scope_hash"], scope_hash);
+
+    // A pending approval is refused and leaves the stored row absent.
+    let pinned_write = json!({
+        "action": "set",
+        "scope": "task",
+        "scope_ref": "task-pin",
+        "route_mode": "pinned",
+        "policy": "custom",
+        "local_only": false,
+        "pinned_provider": "provider-a",
+        "pinned_model": "model-x",
+        "approval_id": approval_id,
+    });
+    let (status, body) = post_with_session(
+        address,
+        "/api/v1/projects/project-a/route-scope",
+        &cookie,
+        &csrf,
+        &pinned_write.to_string(),
+    );
+    assert_eq!(status, 409, "pending pin write: {body}");
+    assert_eq!(body, json!({"error": "pin_approval_pending"}));
+    let (status, listed) = get_json(address, "/api/v1/projects/project-a/route-scope", &cookie);
+    assert_eq!(status, 200, "route-scope listing before approval: {listed}");
+    assert_eq!(listed["settings"], json!([]));
+
+    // Approve with the exact scope hash, then apply the pin change.
+    let decision_body = json!({"decision": "approve", "expected_scope_hash": scope_hash});
+    let (status, body) = post_with_session(
+        address,
+        &format!("/api/v1/projects/project-a/approvals/{approval_id}/decision"),
+        &cookie,
+        &csrf,
+        &decision_body.to_string(),
+    );
+    assert_eq!(status, 200, "approve pin approval: {body}");
+    assert_eq!(body["approval"]["status"], "approved");
+    let (status, body) = post_with_session(
+        address,
+        "/api/v1/projects/project-a/route-scope",
+        &cookie,
+        &csrf,
+        &pinned_write.to_string(),
+    );
+    assert_eq!(status, 200, "pin write with approval: {body}");
+    assert_eq!(body["contract_version"], 9);
+    assert_eq!(body["action"], "set");
+    assert_eq!(body["setting"]["scope"], "task");
+    assert_eq!(body["setting"]["scope_ref"], "task-pin");
+    assert_eq!(body["setting"]["route_mode"], "pinned");
+    assert_eq!(body["setting"]["pinned_provider"], "provider-a");
+    assert_eq!(body["setting"]["pinned_model"], "model-x");
+    let (status, listed) = get_json(address, "/api/v1/projects/project-a/route-scope", &cookie);
+    assert_eq!(status, 200, "route-scope listing after pin write: {listed}");
+    let settings = listed["settings"].as_array().expect("settings");
+    assert_eq!(settings.len(), 1);
+    assert_eq!(settings[0]["pinned_model"], "model-x");
+
+    // Change the stored pin directly so the same canonical scope needs a pin
+    // change again; reusing the consumed approval is refused and leaves the
+    // stored row unchanged.
+    {
+        let conn = rusqlite::Connection::open(&db).expect("open service db");
+        conn.execute(
+            "UPDATE route_scope_settings SET pinned_model = 'model-y'
+             WHERE project_id = 'project-a' AND scope = 'task' AND scope_ref = 'task-pin'",
+            [],
+        )
+        .expect("update stored pin");
+    }
+    let (status, body) = post_with_session(
+        address,
+        "/api/v1/projects/project-a/route-scope",
+        &cookie,
+        &csrf,
+        &pinned_write.to_string(),
+    );
+    assert_eq!(status, 409, "consumed pin write: {body}");
+    assert_eq!(body, json!({"error": "pin_approval_consumed"}));
+    let (status, listed) = get_json(address, "/api/v1/projects/project-a/route-scope", &cookie);
+    assert_eq!(
+        status, 200,
+        "route-scope listing after consumed refusal: {listed}"
+    );
+    assert_eq!(listed["settings"][0]["pinned_model"], "model-y");
+
+    fs::write(&stop_file, b"stop").expect("stop file");
+    let summary = read_api_summary(&mut srv.stdout_lines, &srv.rx);
+    assert_eq!(summary["stop_reason"], "stop_requested");
+    let exit = srv.child.wait();
+    assert!(exit.success(), "serve must exit zero after stop_requested");
+    for line in srv.rx.try_iter() {
+        srv.stdout_lines.push(line);
+    }
+    let stderr_text = srv
+        .stderr
+        .take()
+        .expect("stderr handle")
+        .join()
+        .expect("stderr thread");
+    assert_absent("stdout", &srv.stdout_lines.join("\n"));
+    assert_absent("stderr", &stderr_text);
+    assert_no_secrets_in_file_set("service database", &db);
+    assert_no_secrets_in_file_set("audit database", &audit_db);
+    let audit = rusqlite::Connection::open(&audit_db).expect("open audit db");
+    let request_rows: i64 = audit
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE action = 'remote_session' AND outcome = 'allowed'
+             AND detail_json LIKE '%route_scope_pin_approval_request%'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("allowed pin approval request rows");
+    assert_eq!(request_rows, 1);
+    let decision_rows: i64 = audit
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE action = 'remote_session' AND outcome = 'allowed'
+             AND detail_json LIKE '%\"action\":\"approval_approve\"%'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("allowed approval decision rows");
+    assert_eq!(decision_rows, 1);
+    let set_rows: i64 = audit
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE action = 'remote_session' AND outcome = 'allowed'
+             AND detail_json LIKE '%route_scope_set%'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("allowed route_scope_set rows");
+    assert_eq!(set_rows, 1);
+    let leaked_pin: i64 = audit
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE outcome = 'allowed'
+             AND (detail_json LIKE '%provider-a%' OR detail_json LIKE '%model-x%')",
+            [],
+            |row| row.get(0),
+        )
+        .expect("allowed audit rows free of pin values");
+    assert_eq!(leaked_pin, 0);
+    for reason in ["pin_approval_pending", "pin_approval_consumed"] {
+        let count: i64 = audit
+            .query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                 AND detail_json LIKE ?1",
+                [format!("%\"reason\":\"{reason}\"%")],
+                |row| row.get(0),
+            )
+            .expect("blocked pin approval reason rows");
+        assert_eq!(count, 1, "blocked reason {reason}");
+    }
+}
+
 fn allowed_audit_count(path: &std::path::Path) -> i64 {
     let conn =
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -2697,7 +2927,7 @@ fn cli_serve_api_write_emergency_stop_report_lists_halted_tasks_for_the_owner() 
         &["contract_version", "emergency_stop", "report"],
         "emergency-stop report",
     );
-    assert_eq!(report["contract_version"], 8);
+    assert_eq!(report["contract_version"], 9);
     assert_eq!(report["emergency_stop"]["active"], true);
     let halted = report["report"]["halted_tasks"]
         .as_array()
@@ -2814,7 +3044,7 @@ fn cli_serve_api_write_goal_submission_executes_through_the_service_loop() {
     );
     assert_eq!(status, 201, "submit task with goal: {body}");
     assert_exact_keys(&body, &["contract_version", "task"], "submit response");
-    assert_eq!(body["contract_version"], 8);
+    assert_eq!(body["contract_version"], 9);
     assert_exact_keys(&body["task"], &TASK_KEYS, "submit task");
     assert_eq!(body["task"]["task_id"], "task-goal");
     assert_eq!(body["task"]["status"], "queued");
@@ -3086,7 +3316,7 @@ fn cli_serve_api_write_shared_approval_source_decides_waiting_task() {
         &["contract_version", "project_id", "approvals", "truncated"],
         "approval inbox",
     );
-    assert_eq!(inbox["contract_version"], 8);
+    assert_eq!(inbox["contract_version"], 9);
     assert_eq!(inbox["project_id"], "project-a");
     assert_eq!(inbox["truncated"], false);
     let approvals = inbox["approvals"].as_array().expect("approvals array");
@@ -3159,7 +3389,7 @@ fn cli_serve_api_write_shared_approval_source_decides_waiting_task() {
         &["contract_version", "approval"],
         "decision response",
     );
-    assert_eq!(decided["contract_version"], 8);
+    assert_eq!(decided["contract_version"], 9);
     assert_exact_keys(&decided["approval"], &approval_keys, "decided approval");
     assert_eq!(decided["approval"]["status"], "approved");
     assert!(decided["approval"]["decided_at"].as_i64().is_some());
@@ -3707,7 +3937,7 @@ fn cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anony
     );
     let list: Value = serde_json::from_str(&body).expect("task list JSON");
     assert_exact_keys(&list, &LIST_KEYS, "task list");
-    assert_eq!(list["contract_version"], 8);
+    assert_eq!(list["contract_version"], 9);
     assert_eq!(list["project_id"], PROJECT);
     assert_eq!(list["tasks"].as_array().map(Vec::len), Some(0));
 
@@ -3819,7 +4049,7 @@ fn cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anony
         .expect("SSE data frame");
     let frame: Value = serde_json::from_str(frame_line).expect("SSE frame JSON");
     assert_exact_keys(&frame, &FRAME_KEYS, "SSE frame");
-    assert_eq!(frame["contract_version"], 8);
+    assert_eq!(frame["contract_version"], 9);
     assert_eq!(frame["event"]["type"], "task_created");
     assert_absent("tls stream", &stream_text);
 
@@ -4171,7 +4401,7 @@ fn cli_serve_api_lan_tls_read_only_mode_serves_reads_and_refuses_write_routes() 
     );
     let list: Value = serde_json::from_str(&body).expect("task list JSON");
     assert_exact_keys(&list, &LIST_KEYS, "read-only task list");
-    assert_eq!(list["contract_version"], 8);
+    assert_eq!(list["contract_version"], 9);
     assert_eq!(list["project_id"], PROJECT);
 
     let reauth_body = format!(r#"{{"password":"{OWNER_REAUTH}"}}"#);

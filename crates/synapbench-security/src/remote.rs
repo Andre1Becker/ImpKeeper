@@ -4,6 +4,7 @@ use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use synapbench_core::clock::Clock;
+use synapbench_core::quota::RouteScopeKind;
 use synapbench_core::redaction::Redactor;
 use thiserror::Error;
 
@@ -31,8 +33,10 @@ use crate::product_api::{
     PRODUCT_ERROR_RESYNC_REQUIRED, PRODUCT_ERROR_SOURCE_UNAVAILABLE, PRODUCT_EVENT_KEYS,
     PRODUCT_FRAME_KEYS, PRODUCT_MAX_EMERGENCY_SELECTION, PRODUCT_MAX_EXPECTED_VERSION,
     PRODUCT_MAX_GOAL_CHARS, PRODUCT_MAX_NOTE_CHARS, PRODUCT_MAX_STEER_ITEMS, PRODUCT_MAX_STEP,
-    PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS, PRODUCT_ROUTE_SCOPE_LIST_LIMIT,
-    PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS, PRODUCT_ROUTE_SCOPE_PIN_MODEL_CHARS,
+    PRODUCT_PIN_APPROVAL_ID_CHARS, PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS,
+    PRODUCT_ROUTE_SCOPE_LIST_LIMIT, PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS,
+    PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS,
+    PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_SET_BODY_KEYS, PRODUCT_ROUTE_SCOPE_PIN_MODEL_CHARS,
     PRODUCT_ROUTE_SCOPE_PIN_PROVIDER_CHARS, PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT,
     PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS, PRODUCT_ROUTE_SCOPE_REF_CHARS,
     PRODUCT_ROUTE_SCOPE_SET_BODY_KEYS, PRODUCT_ROUTE_SCOPE_SETTING_KEYS,
@@ -41,9 +45,10 @@ use crate::product_api::{
     PRODUCT_WRITE_RESPONSE_KEYS, ProductApproval, ProductApprovalDecision,
     ProductApprovalDecisionRequest, ProductApprovalError, ProductApprovalSource,
     ProductControlAction, ProductControlError, ProductControlSource, ProductDataError,
-    ProductDataSource, ProductEmergencyReport, ProductEvent, ProductPauseCheckpoint, ProductReplay,
-    ProductRouteScopeList, ProductRouteScopeSetDraft, ProductRouteScopeSetting, ProductSteerUpdate,
-    ProductTask, has_exact_keys,
+    ProductDataSource, ProductEmergencyReport, ProductEvent, ProductPauseCheckpoint,
+    ProductPinChangeApprovalDraft, ProductReplay, ProductRouteScopeList, ProductRouteScopeSetDraft,
+    ProductRouteScopeSetting, ProductSteerUpdate, ProductTask, has_exact_keys,
+    pin_change_approval_scope,
 };
 
 pub const API_VERSION: &str = "v1";
@@ -1456,6 +1461,14 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome, _peer: &str
         );
     }
     if durable_product_mode(shared)
+        && request.method == "POST"
+        && segments.len() == 6
+        && segments[4] == "route-scope"
+        && segments[5] == "pin-approval"
+    {
+        return handle_product_route_scope_pin_approval(shared, request, auth, project_id, path);
+    }
+    if durable_product_mode(shared)
         && segments.len() == 5
         && segments[4] == "route-scope"
         && request.method == "GET"
@@ -2844,6 +2857,172 @@ fn product_route_scope_write_body_ok(
             .is_ok_and(|redacted| *body == redacted)
 }
 
+/// Contract-version-9 project route-scope pin-approval request: owner write
+/// with fresh reauthentication, Origin/CSRF, empty query and an exact-key body
+/// bound to one exact project-scoped target and requested pin pair. Submits
+/// one pending one-time canonical approval to the shared WP02 store; the
+/// canonical values are checked against the redactor before submission.
+fn handle_product_route_scope_pin_approval(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+) -> HttpResponse {
+    if let Some(response) = product_write_authority(shared, auth, Some(project_id), path) {
+        return response;
+    }
+    if !request.query.is_empty() {
+        return route_scope_invalid_body(shared, auth, project_id, path);
+    }
+    let Ok(body) = serde_json::from_slice::<Value>(&request.body) else {
+        return route_scope_invalid_body(shared, auth, project_id, path);
+    };
+    let Some(object) = body.as_object() else {
+        return route_scope_invalid_body(shared, auth, project_id, path);
+    };
+    let (Some(action), Some(scope), Some(scope_ref)) = (
+        object.get("action").and_then(Value::as_str),
+        object.get("scope").and_then(Value::as_str),
+        object.get("scope_ref").and_then(Value::as_str),
+    ) else {
+        return route_scope_invalid_body(shared, auth, project_id, path);
+    };
+    if !PRODUCT_ROUTE_SCOPES.contains(&scope)
+        || !valid_product_route_scope_token(scope_ref, PRODUCT_ROUTE_SCOPE_REF_CHARS)
+        || (scope == "project" && scope_ref != project_id)
+    {
+        return route_scope_invalid_body(shared, auth, project_id, path);
+    }
+    let (pinned_provider, pinned_model) = match action {
+        "set" => {
+            if !has_exact_keys(&body, &PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_SET_BODY_KEYS) {
+                return route_scope_invalid_body(shared, auth, project_id, path);
+            }
+            let pinned_provider = match object.get("pinned_provider") {
+                Some(Value::Null) => None,
+                Some(Value::String(value))
+                    if valid_product_route_scope_token(
+                        value,
+                        PRODUCT_ROUTE_SCOPE_PIN_PROVIDER_CHARS,
+                    ) =>
+                {
+                    Some(value.clone())
+                }
+                _ => return route_scope_invalid_body(shared, auth, project_id, path),
+            };
+            let pinned_model = match object.get("pinned_model") {
+                Some(Value::Null) => None,
+                Some(Value::String(value))
+                    if valid_product_route_scope_token(
+                        value,
+                        PRODUCT_ROUTE_SCOPE_PIN_MODEL_CHARS,
+                    ) =>
+                {
+                    Some(value.clone())
+                }
+                _ => return route_scope_invalid_body(shared, auth, project_id, path),
+            };
+            (pinned_provider, pinned_model)
+        }
+        "clear" => {
+            if !has_exact_keys(&body, &PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS) {
+                return route_scope_invalid_body(shared, auth, project_id, path);
+            }
+            (None, None)
+        }
+        _ => return route_scope_invalid_body(shared, auth, project_id, path),
+    };
+    let Ok(scope_kind) = RouteScopeKind::from_str(scope) else {
+        return route_scope_invalid_body(shared, auth, project_id, path);
+    };
+    let Some(source) = shared.product_approvals.as_ref() else {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    };
+    // Fail closed before submission when the configured redactor would change
+    // any canonical scope value (for example a canary-shaped pin token).
+    let expected_scope = pin_change_approval_scope(
+        project_id,
+        scope_kind,
+        scope_ref,
+        pinned_provider.as_deref(),
+        pinned_model.as_deref(),
+    );
+    let canonical_ok = serde_json::to_value(&expected_scope).is_ok_and(|value| {
+        shared
+            .redactor
+            .redact_json(&value)
+            .is_ok_and(|redacted| redacted == value)
+    });
+    if !canonical_ok {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    }
+    let draft = ProductPinChangeApprovalDraft {
+        project_id: project_id.to_string(),
+        scope: scope_kind,
+        scope_ref: scope_ref.to_string(),
+        pinned_provider,
+        pinned_model,
+    };
+    match source.request_pin_change(&draft) {
+        Ok(approval) => {
+            let body = json!({
+                "contract_version": PRODUCT_API_CONTRACT_VERSION,
+                "approval": approval.to_json(),
+            });
+            if !product_fixed_redaction_ok(
+                shared,
+                &body,
+                &PRODUCT_APPROVAL_RESPONSE_KEYS,
+                "approval",
+                &PRODUCT_APPROVAL_KEYS,
+            ) {
+                // Fail closed and withdraw the just-submitted pending approval
+                // so a response that cannot be returned safely leaves no
+                // orphan request in the shared inbox or a later usable grant.
+                let _ = source.withdraw_pin_change(&approval.approval_id);
+                return product_write_denial(
+                    shared,
+                    auth,
+                    Some(project_id),
+                    path,
+                    503,
+                    PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+                );
+            }
+            shared.audit(
+                Some(project_id),
+                &auth.session.device_id,
+                AuditAction::RemoteSession,
+                path,
+                "allowed",
+                json!({
+                    "action": "route_scope_pin_approval_request",
+                    "approval_id": approval.approval_id.clone(),
+                    "scope": scope,
+                    "scope_ref": scope_ref,
+                }),
+            );
+            HttpResponse::json(200, body)
+        }
+        Err(error) => product_approval_error_response(shared, auth, Some(project_id), path, &error),
+    }
+}
+
 fn route_scope_invalid_body(
     shared: &Shared,
     auth: &AuthOutcome,
@@ -2862,8 +3041,12 @@ fn route_scope_invalid_body(
 
 /// Contract-version-8 project route-scope set/clear write: owner session,
 /// fresh reauthentication, Origin/CSRF, empty query and an exact-key body
-/// validated with the storage route-scope bounds before any write. Any pin
-/// change is refused with `409 pin_approval_required` and no row change.
+/// validated with the storage route-scope bounds before any write. A request
+/// whose `(pinned_provider, pinned_model)` pair differs from the stored pair
+/// requires a contract-version-9 `approval_id`; without one it is refused with
+/// `409 pin_approval_required` and no row change, and with one the control
+/// bridge revalidates and consumes the canonical one-time approval before the
+/// storage write sets `pin_change_approved = true`.
 fn handle_product_route_scope_write(
     shared: &Shared,
     request: &HttpRequest,
@@ -2973,6 +3156,15 @@ fn handle_product_route_scope_write(
                 Some(Value::Bool(value)) => Some(*value),
                 Some(_) => return route_scope_invalid_body(shared, auth, project_id, path),
             };
+            let approval_id = match object.get("approval_id") {
+                None => None,
+                Some(Value::String(value))
+                    if valid_product_control_token(value, PRODUCT_PIN_APPROVAL_ID_CHARS) =>
+                {
+                    Some(value.clone())
+                }
+                Some(_) => return route_scope_invalid_body(shared, auth, project_id, path),
+            };
             let Some(control) = shared.product_control.as_ref() else {
                 return product_write_denial(
                     shared,
@@ -2994,6 +3186,7 @@ fn handle_product_route_scope_write(
                 pinned_provider,
                 pinned_model,
                 paid_fallback_authorized,
+                approval_id,
             };
             match control.set_route_scope_setting(&draft) {
                 Ok(setting) => {
@@ -3031,12 +3224,21 @@ fn handle_product_route_scope_write(
             let keys_ok = object
                 .keys()
                 .all(|key| PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS.contains(&key.as_str()))
-                && PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS
+                && ["action", "scope", "scope_ref"]
                     .iter()
                     .all(|key| object.contains_key(*key));
             if !keys_ok {
                 return route_scope_invalid_body(shared, auth, project_id, path);
             }
+            let approval_id = match object.get("approval_id") {
+                None => None,
+                Some(Value::String(value))
+                    if valid_product_control_token(value, PRODUCT_PIN_APPROVAL_ID_CHARS) =>
+                {
+                    Some(value.clone())
+                }
+                Some(_) => return route_scope_invalid_body(shared, auth, project_id, path),
+            };
             let Some(control) = shared.product_control.as_ref() else {
                 return product_write_denial(
                     shared,
@@ -3047,7 +3249,12 @@ fn handle_product_route_scope_write(
                     PRODUCT_ERROR_SOURCE_UNAVAILABLE,
                 );
             };
-            match control.clear_route_scope_setting(project_id, scope, scope_ref) {
+            match control.clear_route_scope_setting(
+                project_id,
+                scope,
+                scope_ref,
+                approval_id.as_deref(),
+            ) {
                 Ok(removed) => {
                     let body = product_route_scope_write_body("clear", removed.as_ref());
                     if !product_route_scope_write_body_ok(shared, project_id, "clear", &body) {
@@ -4752,14 +4959,16 @@ mod tests {
             PRODUCT_EMERGENCY_STOP_KEYS, PRODUCT_EMERGENCY_TRIGGER_KEYS, PRODUCT_EVENT_KEYS,
             PRODUCT_FRAME_KEYS, PRODUCT_MAX_GOAL_CHARS, PRODUCT_PAUSE_MAX_ITEM_CHARS,
             PRODUCT_PAUSE_MAX_LIST_ITEMS, PRODUCT_PAUSE_MAX_TEXT_CHARS,
-            PRODUCT_PAUSE_MAX_TOKEN_CHARS, PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS,
-            PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT, PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS,
-            PRODUCT_ROUTE_SCOPE_REF_CHARS, PRODUCT_ROUTE_SCOPE_SETTING_KEYS,
-            PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS, PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT,
-            PRODUCT_WRITE_RESPONSE_KEYS, ProductApprovalSource, ProductEmergencyHaltedTask,
-            ProductEmergencyReport, ProductEmergencyStopState, ProductEmergencyTriggerRef,
+            PRODUCT_PAUSE_MAX_TOKEN_CHARS, PRODUCT_PIN_APPROVAL_PENDING_LIMIT,
+            PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS, PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT,
+            PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS, PRODUCT_ROUTE_SCOPE_REF_CHARS,
+            PRODUCT_ROUTE_SCOPE_SETTING_KEYS, PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS,
+            PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT, PRODUCT_WRITE_RESPONSE_KEYS,
+            ProductApproval, ProductApprovalDecisionRequest, ProductApprovalError,
+            ProductApprovalSource, ProductEmergencyHaltedTask, ProductEmergencyReport,
+            ProductEmergencyStopState, ProductEmergencyTriggerRef, ProductPinChangeApprovalDraft,
             ProductRouteScopeList, ProductRouteScopeSetting, ProductTask, StorageProductControl,
-            StorageProductData,
+            StorageProductData, pin_change_approval_scope,
         };
         use crate::remote::{product_event_frame, product_resync_frame};
         use std::sync::Mutex;
@@ -11341,6 +11550,1694 @@ mod tests {
                 json!({"error": "source_unavailable"})
             );
             server.shutdown();
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn start_product_pin_server(
+            clock: Arc<FixedClock>,
+            db_path: &Path,
+            redactor_secrets: &[&str],
+        ) -> (RunningServer, TempDir, TempDir, Arc<ApprovalStore>) {
+            let product_db = open_writer(&clock, db_path, 121);
+            let control_db = open_writer(&clock, db_path, 123);
+            let cert_dir = tempfile::tempdir().unwrap();
+            let audit_dir = tempfile::tempdir().unwrap();
+            let clock_dyn = dyn_clock(&clock);
+            let clock_control = dyn_clock(&clock);
+            let audit = Arc::new(
+                AuditLog::open(&audit_dir.path().join("audit.db"), clock_dyn.clone()).unwrap(),
+            );
+            let store = Arc::new(ApprovalStore::new(box_clock(&clock)));
+            let tls = gen_cert(cert_dir.path(), false);
+            let config = RemoteConfig {
+                mode: Some(BindMode::Lan),
+                bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+                tls: Some(tls),
+                trusted_proxies: vec![],
+                allowed_hosts: vec!["localhost".into()],
+                allowed_origins: vec!["https://localhost".into()],
+                allowed_projects: vec!["project-a".into(), "project-b".into()],
+                product_read_only: false,
+                socket_path: None,
+                allow_wildcard_with_tls: false,
+            };
+            let secrets: Vec<String> = redactor_secrets.iter().map(|s| (*s).to_string()).collect();
+            let redactor = Redactor::new(secrets).unwrap();
+            let control = StorageProductControl::new(control_db, clock_control, redactor.clone())
+                .with_approvals(Arc::clone(&store));
+            let server = start_server_with_product_api(
+                config,
+                clock_dyn,
+                audit,
+                redactor,
+                OWNER_REAUTH.into(),
+                ENROLL_TOKEN.into(),
+                Arc::new(StorageProductData::new(product_db)),
+                Some(Arc::new(control)),
+                Some(Arc::new(ApprovalStoreSource::new(Arc::clone(&store)))),
+            )
+            .unwrap();
+            (server, cert_dir, audit_dir, store)
+        }
+
+        fn pin_request_body(
+            scope: &str,
+            scope_ref: &str,
+            provider: Option<&str>,
+            model: Option<&str>,
+        ) -> Value {
+            json!({
+                "action": "set",
+                "scope": scope,
+                "scope_ref": scope_ref,
+                "pinned_provider": provider,
+                "pinned_model": model,
+            })
+        }
+
+        fn pin_clear_request_body(scope: &str, scope_ref: &str) -> Value {
+            json!({"action": "clear", "scope": scope, "scope_ref": scope_ref})
+        }
+
+        fn pin_write_body(
+            scope: &str,
+            scope_ref: &str,
+            route_mode: &str,
+            policy: &str,
+            provider: Option<&str>,
+            model: Option<&str>,
+            approval_id: Option<&str>,
+        ) -> Value {
+            let mut body = route_scope_set_body(scope, scope_ref, route_mode, policy);
+            body["pinned_provider"] = json!(provider);
+            body["pinned_model"] = json!(model);
+            if let Some(approval_id) = approval_id {
+                body["approval_id"] = json!(approval_id);
+            }
+            body
+        }
+
+        fn request_pin_approval(
+            client: &mut TlsClient,
+            project_id: &str,
+            body: &Value,
+        ) -> (u16, Value, Vec<u8>) {
+            let path = format!("/api/v1/projects/{project_id}/route-scope/pin-approval");
+            let (status, _, response) =
+                client.send_raw("POST", &path, &[], body.to_string().as_bytes());
+            (
+                status,
+                serde_json::from_slice::<Value>(&response).unwrap_or(Value::Null),
+                response,
+            )
+        }
+
+        #[test]
+        fn product_api_route_scope_pin_approval_request_decide_and_consume_flow() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("pin.sqlite");
+            let writer = open_writer(&clock, &db_path, 125);
+            drop(writer);
+            let (server, cert_dir, audit_dir, store) =
+                start_product_pin_server(Arc::clone(&clock), &db_path, &[]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            reauth(&mut owner);
+            let request_body =
+                pin_request_body("task", "task-1", Some("provider-a"), Some("model-x"));
+
+            // Requesting a pending one-time approval returns the exact v9 shape
+            // bound to the canonical scope hash.
+            let (status, value, response) =
+                request_pin_approval(&mut owner, "project-a", &request_body);
+            assert_eq!(
+                status,
+                200,
+                "pin approval request: {}",
+                String::from_utf8_lossy(&response)
+            );
+            assert_keys(&value, &PRODUCT_APPROVAL_RESPONSE_KEYS);
+            assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_keys(&value["approval"], &PRODUCT_APPROVAL_KEYS);
+            let approval = &value["approval"];
+            let approval_id = approval["approval_id"].as_str().unwrap().to_string();
+            let scope_hash = approval["scope_hash"].as_str().unwrap().to_string();
+            assert_eq!(approval["project_id"], "project-a");
+            assert_eq!(approval["task_id"], "");
+            assert_eq!(approval["tool"], "route_scope");
+            assert_eq!(approval["operation"], "pin_change");
+            assert_eq!(approval["target"], "task:task-1");
+            assert_eq!(
+                approval["parameters"],
+                json!({
+                    "scope": "task",
+                    "scope_ref": "task-1",
+                    "pinned_provider": "provider-a",
+                    "pinned_model": "model-x",
+                })
+            );
+            assert_eq!(approval["credential_scope"], json!([]));
+            assert_eq!(approval["risk"], "R2_modify");
+            assert_eq!(approval["status"], "pending");
+            assert_eq!(approval["created_at"], NOW);
+            assert_eq!(approval["expires_at"], Value::Null);
+            assert_eq!(approval["one_time"], true);
+            assert_eq!(approval["decided_at"], Value::Null);
+            assert_eq!(approval["decided_by"], Value::Null);
+            assert_eq!(scope_hash.len(), 64);
+            let expected_scope = pin_change_approval_scope(
+                "project-a",
+                RouteScopeKind::Task,
+                "task-1",
+                Some("provider-a"),
+                Some("model-x"),
+            );
+            assert_eq!(scope_hash, expected_scope.request_hash());
+            assert_eq!(store.list_pending().len(), 1);
+
+            // An identical pending request reuses the existing record instead
+            // of creating a duplicate pending approval.
+            let (status, duplicate, duplicate_response) =
+                request_pin_approval(&mut owner, "project-a", &request_body);
+            assert_eq!(
+                status,
+                200,
+                "duplicate pin approval request: {}",
+                String::from_utf8_lossy(&duplicate_response)
+            );
+            assert_eq!(duplicate["approval"]["approval_id"], approval_id);
+            assert_eq!(store.list_pending().len(), 1);
+
+            // The approval is visible in the inbox and reading it authorizes
+            // nothing; the write is refused `pin_approval_pending` and leaves
+            // the stored row absent.
+            let (status, _, inbox_body) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/approvals", &[], b"");
+            assert_eq!(status, 200);
+            let inbox: Value = serde_json::from_slice(&inbox_body).unwrap();
+            assert_eq!(inbox["approvals"].as_array().unwrap().len(), 1);
+            assert_eq!(inbox["approvals"][0]["approval_id"], approval_id);
+            assert_eq!(inbox["approvals"][0]["status"], "pending");
+            let pending_write = pin_write_body(
+                "task",
+                "task-1",
+                "pinned",
+                "custom",
+                Some("provider-a"),
+                Some("model-x"),
+                Some(&approval_id),
+            );
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                pending_write.to_string().as_bytes(),
+            );
+            assert_eq!(
+                status,
+                409,
+                "pending pin write: {}",
+                String::from_utf8_lossy(&response)
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "pin_approval_pending"})
+            );
+            let (status, _, listed) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 200);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&listed).unwrap()["settings"],
+                json!([])
+            );
+
+            // A wrong scope hash leaves the approval pending; the exact hash
+            // approves it.
+            let zeros = "0".repeat(64);
+            let (status, wrong, _) =
+                approval_decision(&mut owner, "project-a", &approval_id, "approve", &zeros);
+            assert_eq!(status, 409, "wrong scope hash: {wrong}");
+            assert_eq!(wrong, json!({"error": "scope_mismatch"}));
+            assert_eq!(
+                store.get(&approval_id).unwrap().status,
+                ApprovalStatus::Pending
+            );
+            let (status, decided, decision_response) = approval_decision(
+                &mut owner,
+                "project-a",
+                &approval_id,
+                "approve",
+                &scope_hash,
+            );
+            assert_eq!(
+                status,
+                200,
+                "approve pin approval: {}",
+                String::from_utf8_lossy(&decision_response)
+            );
+            assert_eq!(decided["approval"]["status"], "approved");
+            assert!(
+                decided["approval"]["decided_by"]
+                    .as_str()
+                    .is_some_and(|actor| actor.starts_with("remote:"))
+            );
+
+            // The approved id applies the pin change and consumes the approval
+            // exactly once.
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                pending_write.to_string().as_bytes(),
+            );
+            assert_eq!(
+                status,
+                200,
+                "approved pin write: {}",
+                String::from_utf8_lossy(&response)
+            );
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(value["action"], "set");
+            assert_eq!(value["setting"]["scope"], "task");
+            assert_eq!(value["setting"]["scope_ref"], "task-1");
+            assert_eq!(value["setting"]["route_mode"], "pinned");
+            assert_eq!(value["setting"]["pinned_provider"], "provider-a");
+            assert_eq!(value["setting"]["pinned_model"], "model-x");
+            assert_eq!(
+                store.get(&approval_id).unwrap().status,
+                ApprovalStatus::Consumed { at: NOW }
+            );
+            let (status, _, inbox_body) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/approvals", &[], b"");
+            assert_eq!(status, 200);
+            let inbox: Value = serde_json::from_slice(&inbox_body).unwrap();
+            assert_eq!(inbox["approvals"], json!([]));
+
+            // A non-pin update that keeps the stored pin pair needs no approval.
+            let mut keep_pin = route_scope_set_body("task", "task-1", "pinned", "standard");
+            keep_pin["pinned_provider"] = json!("provider-a");
+            keep_pin["pinned_model"] = json!("model-x");
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                keep_pin.to_string().as_bytes(),
+            );
+            assert_eq!(status, 200);
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(value["setting"]["policy"], "standard");
+            assert_eq!(value["setting"]["pinned_provider"], "provider-a");
+            assert_eq!(value["setting"]["pinned_model"], "model-x");
+
+            // A non-pin keep-pin update with an approved approval_id supplied
+            // leaves that approval approved and unconsumed.
+            let (status, keep_req, _) = request_pin_approval(
+                &mut owner,
+                "project-a",
+                &pin_request_body("task", "task-1", Some("provider-a"), Some("model-x")),
+            );
+            assert_eq!(status, 200);
+            let keep_id = keep_req["approval"]["approval_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let keep_hash = keep_req["approval"]["scope_hash"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let (status, _, _) =
+                approval_decision(&mut owner, "project-a", &keep_id, "approve", &keep_hash);
+            assert_eq!(status, 200);
+            let mut keep_pin_with_id = keep_pin.clone();
+            keep_pin_with_id["approval_id"] = json!(keep_id);
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                keep_pin_with_id.to_string().as_bytes(),
+            );
+            assert_eq!(status, 200);
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(value["setting"]["policy"], "standard");
+            assert!(matches!(
+                store.get(&keep_id).unwrap().status,
+                ApprovalStatus::Approved { .. }
+            ));
+
+            // Clearing an absent row with an approved approval_id is an
+            // idempotent 200 and leaves the approval approved and unconsumed.
+            let (status, absent_req, _) = request_pin_approval(
+                &mut owner,
+                "project-a",
+                &pin_clear_request_body("task", "task-absent"),
+            );
+            assert_eq!(status, 200);
+            let absent_id = absent_req["approval"]["approval_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let absent_hash = absent_req["approval"]["scope_hash"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let (status, _, _) =
+                approval_decision(&mut owner, "project-a", &absent_id, "approve", &absent_hash);
+            assert_eq!(status, 200);
+            let absent_clear = json!({
+                "action": "clear",
+                "scope": "task",
+                "scope_ref": "task-absent",
+                "approval_id": absent_id,
+            });
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                absent_clear.to_string().as_bytes(),
+            );
+            assert_eq!(status, 200);
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(value["action"], "clear");
+            assert_eq!(value["setting"], Value::Null);
+            assert!(matches!(
+                store.get(&absent_id).unwrap().status,
+                ApprovalStatus::Approved { .. }
+            ));
+
+            // A second use of the consumed approval for the same canonical
+            // scope is refused `pin_approval_consumed` and leaves the row
+            // byte-identical.
+            {
+                let mut seed = open_writer(&clock, &db_path, 127);
+                seed.set_route_scope_setting(
+                    &RouteScopeSettingDraft {
+                        project_id: "project-a".into(),
+                        scope: RouteScopeKind::Task,
+                        scope_ref: "task-1".into(),
+                        route_mode: RouteMode::Pinned,
+                        policy: ProjectPolicy::Standard,
+                        local_only: false,
+                        allowed_providers: None,
+                        pinned_provider: Some("provider-a".into()),
+                        pinned_model: Some("model-y".into()),
+                        paid_fallback_authorized: None,
+                        pin_change_approved: true,
+                    },
+                    clock.as_ref(),
+                )
+                .unwrap();
+            }
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                pending_write.to_string().as_bytes(),
+            );
+            assert_eq!(
+                status,
+                409,
+                "consumed pin write: {}",
+                String::from_utf8_lossy(&response)
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "pin_approval_consumed"})
+            );
+            let (status, _, listed) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 200);
+            let listed: Value = serde_json::from_slice(&listed).unwrap();
+            assert_eq!(listed["settings"][0]["pinned_model"], "model-y");
+
+            // Clear flow: a clear approval removes a pinned row once; reusing
+            // it after the row is re-seeded is refused `pin_approval_consumed`.
+            let (status, value, _) = request_pin_approval(
+                &mut owner,
+                "project-a",
+                &pin_clear_request_body("task", "task-1"),
+            );
+            assert_eq!(status, 200);
+            assert_eq!(
+                value["approval"]["parameters"]["pinned_provider"],
+                Value::Null
+            );
+            assert_eq!(value["approval"]["parameters"]["pinned_model"], Value::Null);
+            let clear_id = value["approval"]["approval_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let clear_hash = value["approval"]["scope_hash"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let (status, denied, _) =
+                approval_decision(&mut owner, "project-a", &clear_id, "approve", &clear_hash);
+            assert_eq!(status, 200, "approve clear approval: {denied}");
+            let clear_body = json!({
+                "action": "clear",
+                "scope": "task",
+                "scope_ref": "task-1",
+                "approval_id": clear_id,
+            });
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                clear_body.to_string().as_bytes(),
+            );
+            assert_eq!(
+                status,
+                200,
+                "clear pinned row: {}",
+                String::from_utf8_lossy(&response)
+            );
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(value["action"], "clear");
+            assert_eq!(value["setting"]["pinned_model"], "model-y");
+            {
+                let mut seed = open_writer(&clock, &db_path, 129);
+                seed.set_route_scope_setting(
+                    &RouteScopeSettingDraft {
+                        project_id: "project-a".into(),
+                        scope: RouteScopeKind::Task,
+                        scope_ref: "task-1".into(),
+                        route_mode: RouteMode::Pinned,
+                        policy: ProjectPolicy::Standard,
+                        local_only: false,
+                        allowed_providers: None,
+                        pinned_provider: Some("provider-a".into()),
+                        pinned_model: Some("model-z".into()),
+                        paid_fallback_authorized: None,
+                        pin_change_approved: true,
+                    },
+                    clock.as_ref(),
+                )
+                .unwrap();
+            }
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                clear_body.to_string().as_bytes(),
+            );
+            assert_eq!(
+                status,
+                409,
+                "consumed clear: {}",
+                String::from_utf8_lossy(&response)
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "pin_approval_consumed"})
+            );
+            let (status, _, listed) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 200);
+            let listed: Value = serde_json::from_slice(&listed).unwrap();
+            assert_eq!(listed["settings"][0]["pinned_model"], "model-z");
+            server.shutdown();
+
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let request_rows: Vec<String> = audit
+                .prepare(
+                    "SELECT detail_json FROM audit_log WHERE action = 'remote_session'
+                     AND outcome = 'allowed'
+                     AND detail_json LIKE '%route_scope_pin_approval_request%'
+                     ORDER BY seq ASC",
+                )
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(request_rows.len(), 5);
+            let mut task_ref_1 = 0;
+            let mut absent_refs = 0;
+            for detail in &request_rows {
+                let detail: Value = serde_json::from_str(detail).unwrap();
+                assert_keys(&detail, &["action", "approval_id", "scope", "scope_ref"]);
+                assert_eq!(detail["action"], "route_scope_pin_approval_request");
+                assert_eq!(detail["scope"], "task");
+                match detail["scope_ref"].as_str() {
+                    Some("task-1") => task_ref_1 += 1,
+                    Some("task-absent") => absent_refs += 1,
+                    other => panic!("unexpected audit scope_ref: {other:?}"),
+                }
+            }
+            assert_eq!(task_ref_1, 4);
+            assert_eq!(absent_refs, 1);
+            let leaked_pin: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE outcome = 'allowed'
+                     AND (detail_json LIKE '%provider-a%' OR detail_json LIKE '%model-x%')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(leaked_pin, 0, "allowed audit rows carry no pin values");
+            let consumed_rows: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE '%\"reason\":\"pin_approval_consumed\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(consumed_rows, 2);
+        }
+
+        #[test]
+        fn product_api_route_scope_pin_approval_refusals_boundaries_and_redaction() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("pin-refusals.sqlite");
+            let writer = open_writer(&clock, &db_path, 131);
+            drop(writer);
+            let (server, cert_dir, audit_dir, store) =
+                start_product_pin_server(Arc::clone(&clock), &db_path, &[]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            reauth(&mut owner);
+
+            // Missing id, unknown id and pending request labels.
+            let pin_body = pin_write_body(
+                "task",
+                "task-1",
+                "pinned",
+                "custom",
+                Some("provider-a"),
+                Some("model-x"),
+                None,
+            );
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                pin_body.to_string().as_bytes(),
+            );
+            assert_eq!(status, 409);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "pin_approval_required"})
+            );
+            let unknown_id = pin_write_body(
+                "task",
+                "task-1",
+                "pinned",
+                "custom",
+                Some("provider-a"),
+                Some("model-x"),
+                Some("approval-999999"),
+            );
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                unknown_id.to_string().as_bytes(),
+            );
+            assert_eq!(status, 409);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "pin_approval_missing"})
+            );
+
+            // Denied label.
+            let (status, denied_req, _) = request_pin_approval(
+                &mut owner,
+                "project-a",
+                &pin_request_body("task", "task-denied", Some("provider-a"), Some("model-x")),
+            );
+            assert_eq!(status, 200);
+            let denied_id = denied_req["approval"]["approval_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let denied_hash = denied_req["approval"]["scope_hash"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let (status, _, _) =
+                approval_decision(&mut owner, "project-a", &denied_id, "deny", &denied_hash);
+            assert_eq!(status, 200);
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                pin_write_body(
+                    "task",
+                    "task-denied",
+                    "pinned",
+                    "custom",
+                    Some("provider-a"),
+                    Some("model-x"),
+                    Some(&denied_id),
+                )
+                .to_string()
+                .as_bytes(),
+            );
+            assert_eq!(status, 409);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "pin_approval_denied"})
+            );
+
+            // Expired label: seed an expiring approval, approve it, then move
+            // the fixed clock past expiry (still inside the reauth window).
+            let expired_scope = pin_change_approval_scope(
+                "project-a",
+                RouteScopeKind::Task,
+                "task-expired",
+                Some("provider-a"),
+                Some("model-x"),
+            );
+            let expired_id = store.submit(expired_scope, Some(NOW + 50), true).unwrap();
+            let expired_hash = store.get(&expired_id).unwrap().scope_hash;
+            let (status, _, _) = approval_decision(
+                &mut owner,
+                "project-a",
+                &expired_id,
+                "approve",
+                &expired_hash,
+            );
+            assert_eq!(status, 200);
+            clock.set(NOW + 60);
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                pin_write_body(
+                    "task",
+                    "task-expired",
+                    "pinned",
+                    "custom",
+                    Some("provider-a"),
+                    Some("model-x"),
+                    Some(&expired_id),
+                )
+                .to_string()
+                .as_bytes(),
+            );
+            assert_eq!(status, 409);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "pin_approval_expired"})
+            );
+            clock.set(NOW);
+            reauth(&mut owner);
+
+            // Not-one-time label.
+            let not_one_time_scope = pin_change_approval_scope(
+                "project-a",
+                RouteScopeKind::Task,
+                "task-not-one-time",
+                Some("provider-a"),
+                Some("model-x"),
+            );
+            let not_one_time_id = store.submit(not_one_time_scope, None, false).unwrap();
+            let not_one_time_hash = store.get(&not_one_time_id).unwrap().scope_hash;
+            let (status, _, _) = approval_decision(
+                &mut owner,
+                "project-a",
+                &not_one_time_id,
+                "approve",
+                &not_one_time_hash,
+            );
+            assert_eq!(status, 200);
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                pin_write_body(
+                    "task",
+                    "task-not-one-time",
+                    "pinned",
+                    "custom",
+                    Some("provider-a"),
+                    Some("model-x"),
+                    Some(&not_one_time_id),
+                )
+                .to_string()
+                .as_bytes(),
+            );
+            assert_eq!(status, 409);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "pin_approval_not_one_time"})
+            );
+            assert!(matches!(
+                store.get(&not_one_time_id).unwrap().status,
+                ApprovalStatus::Approved { .. }
+            ));
+
+            // A mismatched target maps to `pin_approval_mismatch` without
+            // mutating the approval; a foreign-project approval is
+            // indistinguishable from a missing id (`pin_approval_missing`) and
+            // also leaves the approval unchanged.
+            let (status, mismatch_req, _) = request_pin_approval(
+                &mut owner,
+                "project-a",
+                &pin_request_body("task", "task-m1", Some("provider-a"), Some("model-x")),
+            );
+            assert_eq!(status, 200);
+            let mismatch_id = mismatch_req["approval"]["approval_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let mismatch_hash = mismatch_req["approval"]["scope_hash"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let (status, _, _) = approval_decision(
+                &mut owner,
+                "project-a",
+                &mismatch_id,
+                "approve",
+                &mismatch_hash,
+            );
+            assert_eq!(status, 200);
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                pin_write_body(
+                    "task",
+                    "task-m2",
+                    "pinned",
+                    "custom",
+                    Some("provider-a"),
+                    Some("model-x"),
+                    Some(&mismatch_id),
+                )
+                .to_string()
+                .as_bytes(),
+            );
+            assert_eq!(status, 409);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "pin_approval_mismatch"})
+            );
+            assert!(matches!(
+                store.get(&mismatch_id).unwrap().status,
+                ApprovalStatus::Approved { .. }
+            ));
+            let (status, foreign_req, _) = request_pin_approval(
+                &mut owner,
+                "project-b",
+                &pin_request_body("task", "task-foreign", Some("provider-a"), Some("model-x")),
+            );
+            assert_eq!(status, 200);
+            let foreign_id = foreign_req["approval"]["approval_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let foreign_hash = foreign_req["approval"]["scope_hash"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let (status, _, _) = approval_decision(
+                &mut owner,
+                "project-b",
+                &foreign_id,
+                "approve",
+                &foreign_hash,
+            );
+            assert_eq!(status, 200);
+            // A project-b approval cannot change a project-a target.
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                pin_write_body(
+                    "task",
+                    "task-foreign",
+                    "pinned",
+                    "custom",
+                    Some("provider-a"),
+                    Some("model-x"),
+                    Some(&foreign_id),
+                )
+                .to_string()
+                .as_bytes(),
+            );
+            assert_eq!(
+                status,
+                409,
+                "foreign approval: {}",
+                String::from_utf8_lossy(&response)
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "pin_approval_missing"})
+            );
+            assert!(matches!(
+                store.get(&foreign_id).unwrap().status,
+                ApprovalStatus::Approved { .. }
+            ));
+            // No project-a or project-b row was stored by the refusals.
+            let (status, _, listed) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 200);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&listed).unwrap()["settings"],
+                json!([])
+            );
+            let (status, _, listed) =
+                owner.send_raw("GET", "/api/v1/projects/project-b/route-scope", &[], b"");
+            assert_eq!(status, 200);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&listed).unwrap()["settings"],
+                json!([])
+            );
+
+            // Route-level mismatch variations: provider-only, model-only,
+            // scope-kind and the project scope_ref path each map to
+            // `pin_approval_mismatch` and leave the approval approved.
+            fn request_and_approve_pin(
+                owner: &mut TlsClient,
+                project_id: &str,
+                body: &Value,
+            ) -> String {
+                let (status, value, _) = request_pin_approval(owner, project_id, body);
+                assert_eq!(status, 200);
+                let id = value["approval"]["approval_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                let hash = value["approval"]["scope_hash"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                let (status, _, _) = approval_decision(owner, project_id, &id, "approve", &hash);
+                assert_eq!(status, 200);
+                id
+            }
+            let mismatch_cases: Vec<(String, Value)> = vec![
+                (
+                    request_and_approve_pin(
+                        &mut owner,
+                        "project-a",
+                        &pin_request_body(
+                            "task",
+                            "task-mprov",
+                            Some("provider-a"),
+                            Some("model-x"),
+                        ),
+                    ),
+                    pin_write_body(
+                        "task",
+                        "task-mprov",
+                        "pinned",
+                        "custom",
+                        Some("provider-b"),
+                        Some("model-x"),
+                        None,
+                    ),
+                ),
+                (
+                    request_and_approve_pin(
+                        &mut owner,
+                        "project-a",
+                        &pin_request_body(
+                            "task",
+                            "task-mmodel",
+                            Some("provider-a"),
+                            Some("model-x"),
+                        ),
+                    ),
+                    pin_write_body(
+                        "task",
+                        "task-mmodel",
+                        "pinned",
+                        "custom",
+                        Some("provider-a"),
+                        Some("model-y"),
+                        None,
+                    ),
+                ),
+                (
+                    request_and_approve_pin(
+                        &mut owner,
+                        "project-a",
+                        &pin_request_body(
+                            "task",
+                            "task-mkind",
+                            Some("provider-a"),
+                            Some("model-x"),
+                        ),
+                    ),
+                    pin_write_body(
+                        "agent",
+                        "task-mkind",
+                        "pinned",
+                        "custom",
+                        Some("provider-a"),
+                        Some("model-x"),
+                        None,
+                    ),
+                ),
+                (
+                    request_and_approve_pin(
+                        &mut owner,
+                        "project-a",
+                        &pin_request_body(
+                            "project",
+                            "project-a",
+                            Some("provider-a"),
+                            Some("model-x"),
+                        ),
+                    ),
+                    pin_write_body(
+                        "task",
+                        "project-a",
+                        "pinned",
+                        "custom",
+                        Some("provider-a"),
+                        Some("model-x"),
+                        None,
+                    ),
+                ),
+            ];
+            for (approval_id, mut body) in mismatch_cases {
+                body["approval_id"] = json!(approval_id);
+                let (status, _, response) = owner.send_raw(
+                    "POST",
+                    "/api/v1/projects/project-a/route-scope",
+                    &[],
+                    body.to_string().as_bytes(),
+                );
+                assert_eq!(
+                    status,
+                    409,
+                    "mismatch variation {}: {}",
+                    approval_id,
+                    String::from_utf8_lossy(&response)
+                );
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response).unwrap(),
+                    json!({"error": "pin_approval_mismatch"})
+                );
+                assert!(matches!(
+                    store.get(&approval_id).unwrap().status,
+                    ApprovalStatus::Approved { .. }
+                ));
+            }
+            let (status, _, listed) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 200);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&listed).unwrap()["settings"],
+                json!([])
+            );
+
+            // A refused pin change against an existing row leaves the full
+            // stored row byte-identical, including `updated_at`.
+            {
+                let mut seed = open_writer(&clock, &db_path, 137);
+                seed.set_route_scope_setting(
+                    &RouteScopeSettingDraft {
+                        project_id: "project-a".into(),
+                        scope: RouteScopeKind::Task,
+                        scope_ref: "task-existing".into(),
+                        route_mode: RouteMode::Pinned,
+                        policy: ProjectPolicy::Standard,
+                        local_only: false,
+                        allowed_providers: None,
+                        pinned_provider: Some("provider-a".into()),
+                        pinned_model: Some("model-x".into()),
+                        paid_fallback_authorized: None,
+                        pin_change_approved: true,
+                    },
+                    clock.as_ref(),
+                )
+                .unwrap();
+            }
+            let (status, _, listed) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 200);
+            let before: Value = serde_json::from_slice(&listed).unwrap();
+            let original_row = before["settings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["scope_ref"] == "task-existing")
+                .cloned()
+                .expect("seeded row");
+            assert_eq!(original_row["updated_at"], json!(NOW));
+            clock.set(NOW + 10);
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                pin_write_body(
+                    "task",
+                    "task-existing",
+                    "pinned",
+                    "custom",
+                    Some("provider-a"),
+                    Some("model-z"),
+                    Some("approval-999999"),
+                )
+                .to_string()
+                .as_bytes(),
+            );
+            assert_eq!(status, 409);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "pin_approval_missing"})
+            );
+            clock.set(NOW);
+            let (status, _, listed) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 200);
+            let after: Value = serde_json::from_slice(&listed).unwrap();
+            let current_row = after["settings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["scope_ref"] == "task-existing")
+                .cloned()
+                .expect("original row");
+            assert_eq!(current_row, original_row);
+
+            // Request-route invalid bodies create no approval.
+            let pending_before = store.list_pending().len();
+            let invalid_bodies: Vec<String> = vec![
+                "[]".into(),
+                "not json".into(),
+                json!({"scope": "task", "scope_ref": "t", "pinned_provider": null, "pinned_model": null}).to_string(),
+                json!({"action": "remove", "scope": "task", "scope_ref": "t", "pinned_provider": null, "pinned_model": null}).to_string(),
+                pin_request_body("global", "", None, None).to_string(),
+                pin_request_body("request", "t", None, None).to_string(),
+                pin_clear_request_body("project", "project-b").to_string(),
+                json!({"action": "set", "scope": "task", "scope_ref": "t", "pinned_provider": null}).to_string(),
+                json!({"action": "set", "scope": "task", "scope_ref": "t", "pinned_provider": null, "pinned_model": null, "extra": 1}).to_string(),
+                json!({"action": "set", "scope": "task", "scope_ref": "t", "pinned_provider": 7, "pinned_model": null}).to_string(),
+                pin_request_body("task", "t", Some(&"p".repeat(65)), None).to_string(),
+                pin_request_body("task", "t", None, Some(&"m".repeat(PRODUCT_ROUTE_SCOPE_REF_CHARS + 1))).to_string(),
+                json!({"action": "clear", "scope": "task", "scope_ref": "t", "pinned_provider": null}).to_string(),
+                pin_clear_request_body("task", "bad/ref").to_string(),
+                pin_clear_request_body("task", &"r".repeat(PRODUCT_ROUTE_SCOPE_REF_CHARS + 1)).to_string(),
+            ];
+            for body in invalid_bodies {
+                let (status, value, _) = request_pin_approval(
+                    &mut owner,
+                    "project-a",
+                    &serde_json::from_str::<Value>(&body).unwrap_or(Value::Null),
+                );
+                assert_eq!(status, 400, "pin request body {body}: {value}");
+                assert_eq!(value, json!({"error": "invalid_body"}));
+            }
+            // Malformed raw JSON is refused too.
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope/pin-approval",
+                &[],
+                b"not-json",
+            );
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_body"})
+            );
+            // Non-empty query is invalid_body.
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope/pin-approval?x=1",
+                &[],
+                pin_request_body("task", "t", None, None)
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_body"})
+            );
+            // Duplicate and mixed unknown query parameters are refused too.
+            for query in ["x=1&x=1", "x=1&y=2", "cursor=abc"] {
+                let path = format!("/api/v1/projects/project-a/route-scope/pin-approval?{query}");
+                let (status, _, response) = owner.send_raw(
+                    "POST",
+                    &path,
+                    &[],
+                    pin_request_body("task", "t", None, None)
+                        .to_string()
+                        .as_bytes(),
+                );
+                assert_eq!(status, 400, "query {query}");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response).unwrap(),
+                    json!({"error": "invalid_body"})
+                );
+            }
+            assert_eq!(
+                store.list_pending().len(),
+                pending_before,
+                "invalid pin-approval requests create no approval"
+            );
+
+            // The write route refuses an explicit null, wrong-type or overlong
+            // approval_id as invalid_body.
+            for approval_value in [
+                Value::Null,
+                json!(7),
+                json!(""),
+                json!("bad/id"),
+                json!("bad id"),
+                json!("a".repeat(PRODUCT_PIN_APPROVAL_ID_CHARS + 1)),
+            ] {
+                let mut body = pin_write_body(
+                    "task",
+                    "task-bad-id",
+                    "pinned",
+                    "custom",
+                    Some("provider-a"),
+                    Some("model-x"),
+                    None,
+                );
+                body["approval_id"] = approval_value.clone();
+                let (status, _, response) = owner.send_raw(
+                    "POST",
+                    "/api/v1/projects/project-a/route-scope",
+                    &[],
+                    body.to_string().as_bytes(),
+                );
+                assert_eq!(status, 400, "approval_id {approval_value}");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response).unwrap(),
+                    json!({"error": "invalid_body"})
+                );
+            }
+            let clear_null = json!({
+                "action": "clear",
+                "scope": "task",
+                "scope_ref": "task-bad-id",
+                "approval_id": null,
+            });
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                clear_null.to_string().as_bytes(),
+            );
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_body"})
+            );
+            let clear_empty = json!({
+                "action": "clear",
+                "scope": "task",
+                "scope_ref": "task-bad-id",
+                "approval_id": "",
+            });
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                clear_empty.to_string().as_bytes(),
+            );
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_body"})
+            );
+
+            // Role, fresh-reauth, anonymous and foreign-project guards.
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions.get_mut(&owner.session_id).expect("session").role = Role::Member;
+            }
+            let (status, value, _) = request_pin_approval(
+                &mut owner,
+                "project-a",
+                &pin_request_body("task", "t", None, None),
+            );
+            assert_eq!(status, 403, "non-owner pin request: {value}");
+            assert_eq!(value, json!({"error": "owner_required"}));
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions.get_mut(&owner.session_id).expect("session").role = Role::Owner;
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .reauthenticated_at = None;
+            }
+            let (status, value, _) = request_pin_approval(
+                &mut owner,
+                "project-a",
+                &pin_request_body("task", "t", None, None),
+            );
+            assert_eq!(status, 403, "stale reauth pin request: {value}");
+            assert_eq!(value, json!({"error": "fresh_reauth_required"}));
+            reauth(&mut owner);
+            let (status, value, _) =
+                request_pin_approval(&mut owner, "project-a", &json!({"action": "clear"}));
+            assert_eq!(status, 400, "invalid body before project guard: {value}");
+            // Pending pin-change approvals are bounded globally; an identical
+            // pending request is reused even at the cap and a new distinct
+            // scope over the cap is refused `pin_approval_limit`.
+            let seeded_ids: Vec<String> = (0..PRODUCT_PIN_APPROVAL_PENDING_LIMIT)
+                .map(|index| {
+                    store
+                        .submit(
+                            pin_change_approval_scope(
+                                "project-a",
+                                RouteScopeKind::Task,
+                                &format!("task-limit-{index}"),
+                                Some("provider-a"),
+                                Some("model-x"),
+                            ),
+                            None,
+                            true,
+                        )
+                        .unwrap()
+                })
+                .collect();
+            assert_eq!(
+                store.list_pending().len(),
+                PRODUCT_PIN_APPROVAL_PENDING_LIMIT
+            );
+            let (status, reused, _) = request_pin_approval(
+                &mut owner,
+                "project-a",
+                &pin_request_body("task", "task-limit-0", Some("provider-a"), Some("model-x")),
+            );
+            assert_eq!(status, 200, "reuse at cap: {reused}");
+            assert_eq!(reused["approval"]["approval_id"], seeded_ids[0]);
+            assert_eq!(
+                store.list_pending().len(),
+                PRODUCT_PIN_APPROVAL_PENDING_LIMIT
+            );
+            let (status, overflow, _) = request_pin_approval(
+                &mut owner,
+                "project-a",
+                &pin_request_body(
+                    "task",
+                    "task-limit-overflow",
+                    Some("provider-a"),
+                    Some("model-x"),
+                ),
+            );
+            assert_eq!(status, 409, "pending cap: {overflow}");
+            assert_eq!(overflow, json!({"error": "pin_approval_limit"}));
+            assert_eq!(
+                store.list_pending().len(),
+                PRODUCT_PIN_APPROVAL_PENDING_LIMIT
+            );
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .allowed_projects = vec!["project-b".into()];
+            }
+            let (status, value, _) = request_pin_approval(
+                &mut owner,
+                "project-a",
+                &pin_request_body("task", "t", None, None),
+            );
+            assert_eq!(status, 403, "foreign project pin request: {value}");
+            assert_eq!(value, json!({"error": "project not allowed"}));
+            let mut anonymous = connect_tls(&server, cert_dir.path(), "localhost");
+            let (status, _, _) = anonymous.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope/pin-approval",
+                &[],
+                pin_request_body("task", "t", None, None)
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert_eq!(status, 401);
+            server.shutdown();
+
+            // Read-only instance refuses the pin-approval request route.
+            let readonly_db = open_writer(&clock, &db_path, 133);
+            let (readonly_server, readonly_cert, _) = start_product_server_with_scope(
+                Arc::clone(&clock),
+                Arc::new(StorageProductData::new(readonly_db)),
+                &[],
+                vec!["project-a".into()],
+                true,
+            );
+            let mut readonly = connect_tls(&readonly_server, readonly_cert.path(), "localhost");
+            readonly.enroll();
+            let (status, _, response) = readonly.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope/pin-approval",
+                &[],
+                pin_request_body("task", "t", None, None)
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "route_not_allowed"})
+            );
+            readonly_server.shutdown();
+
+            // Missing approval source: request route 503; control without a
+            // shared store refuses a pin change with an approval id 503.
+            let (no_source_server, no_source_cert, _) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[]);
+            let mut no_source = connect_tls(&no_source_server, no_source_cert.path(), "localhost");
+            no_source.enroll();
+            reauth(&mut no_source);
+            let (status, value, _) = request_pin_approval(
+                &mut no_source,
+                "project-a",
+                &pin_request_body("task", "t", None, None),
+            );
+            assert_eq!(status, 503, "missing approval source: {value}");
+            assert_eq!(value, json!({"error": "source_unavailable"}));
+            let (status, _, response) = no_source.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                pin_write_body(
+                    "task",
+                    "task-no-bridge",
+                    "pinned",
+                    "custom",
+                    Some("provider-a"),
+                    Some("model-x"),
+                    Some("approval-000001"),
+                )
+                .to_string()
+                .as_bytes(),
+            );
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            no_source_server.shutdown();
+
+            // In-memory fixture server keeps its unknown-route 404.
+            let (fixture_server, fixture_cert, _) = start_tls(Arc::clone(&clock));
+            let mut fixture = connect_tls(&fixture_server, fixture_cert.path(), "localhost");
+            fixture.enroll();
+            let (status, _, response) = fixture.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope/pin-approval",
+                &[],
+                pin_request_body("task", "t", None, None)
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert_eq!(status, 404);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "not found"})
+            );
+            fixture_server.shutdown();
+
+            // Redactor canary: the canonical scope check fails closed before
+            // any approval is created, with no canary in response or audit.
+            const CANARY: &str = "CANARY_PIN_APPROVAL_WP13_5B2E";
+            let canary_path = dir.path().join("pin-canary.sqlite");
+            let canary_writer = open_writer(&clock, &canary_path, 135);
+            drop(canary_writer);
+            let (canary_server, canary_cert, canary_audit, canary_store) =
+                start_product_pin_server(Arc::clone(&clock), &canary_path, &[CANARY]);
+            let mut canary_client = connect_tls(&canary_server, canary_cert.path(), "localhost");
+            canary_client.enroll();
+            reauth(&mut canary_client);
+            let (status, value, response) = request_pin_approval(
+                &mut canary_client,
+                "project-a",
+                &pin_request_body("task", "task-canary", Some(CANARY), Some("model-x")),
+            );
+            assert_eq!(status, 503, "canary pin request: {value}");
+            assert_eq!(value, json!({"error": "source_unavailable"}));
+            assert!(!String::from_utf8_lossy(&response).contains(CANARY));
+            assert!(
+                canary_store.list_pending().is_empty(),
+                "canary request creates no approval"
+            );
+            canary_server.shutdown();
+            let audit = rusqlite::Connection::open(canary_audit.path().join("audit.db")).unwrap();
+            let allowed: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE outcome = 'allowed'
+                     AND detail_json LIKE '%route_scope_pin_approval_request%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(allowed, 0, "no allowed audit row on a canary refusal");
+            let blocked: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(blocked, 1);
+
+            // Response-shape redaction failure after a source returns a
+            // canary-bearing approval fails closed with no allowed audit row.
+            const RESPONSE_CANARY: &str = "CANARY_PIN_RESPONSE_WP13_9D3A";
+            struct CanaryPinSource;
+            impl ProductApprovalSource for CanaryPinSource {
+                fn list_pending(
+                    &self,
+                    _project_id: &str,
+                ) -> Result<Vec<ProductApproval>, ProductApprovalError> {
+                    Err(ProductApprovalError::Unavailable)
+                }
+                fn decide(
+                    &self,
+                    _request: &ProductApprovalDecisionRequest<'_>,
+                ) -> Result<ProductApproval, ProductApprovalError> {
+                    Err(ProductApprovalError::Unavailable)
+                }
+                fn request_pin_change(
+                    &self,
+                    request: &ProductPinChangeApprovalDraft,
+                ) -> Result<ProductApproval, ProductApprovalError> {
+                    Ok(ProductApproval {
+                        approval_id: "approval-000001".into(),
+                        project_id: request.project_id.clone(),
+                        task_id: String::new(),
+                        tool: "route_scope".into(),
+                        operation: "pin_change".into(),
+                        target: format!("{}:{}", request.scope.as_str(), request.scope_ref),
+                        parameters: json!({
+                            "scope": request.scope.as_str(),
+                            "scope_ref": request.scope_ref,
+                            "pinned_provider": RESPONSE_CANARY,
+                            "pinned_model": null,
+                        }),
+                        credential_scope: vec![],
+                        risk: "R2_modify".into(),
+                        scope_hash: "0".repeat(64),
+                        status: "pending".into(),
+                        created_at: NOW,
+                        expires_at: None,
+                        one_time: true,
+                        decided_at: None,
+                        decided_by: None,
+                    })
+                }
+            }
+            let (shape_server, shape_cert, shape_audit) = start_product_approval_server(
+                Arc::clone(&clock),
+                &db_path,
+                &[RESPONSE_CANARY],
+                vec!["project-a".into()],
+                false,
+                Arc::new(CanaryPinSource),
+            );
+            let mut shape = connect_tls(&shape_server, shape_cert.path(), "localhost");
+            shape.enroll();
+            reauth(&mut shape);
+            let (status, value, response) = request_pin_approval(
+                &mut shape,
+                "project-a",
+                &pin_request_body("task", "task-shape", None, Some("model-x")),
+            );
+            assert_eq!(status, 503, "response canary: {value}");
+            assert_eq!(value, json!({"error": "source_unavailable"}));
+            assert!(!String::from_utf8_lossy(&response).contains(RESPONSE_CANARY));
+            shape_server.shutdown();
+            let audit = rusqlite::Connection::open(shape_audit.path().join("audit.db")).unwrap();
+            let allowed: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE outcome = 'allowed'
+                     AND detail_json LIKE '%route_scope_pin_approval_request%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(allowed, 0);
+            let blocked: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(blocked, 1);
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let limit_rows: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE '%\"reason\":\"pin_approval_limit\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(limit_rows, 1, "one blocked pin_approval_limit audit row");
+        }
+
+        #[test]
+        fn product_api_route_scope_pin_approval_response_redaction_failure_withdraws_pending() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("pin-redact-response.sqlite");
+            let writer = open_writer(&clock, &db_path, 139);
+            drop(writer);
+            // The redactor matches only the response status label `pending`
+            // (absent from the canonical approval scope), so submission
+            // succeeds and the response redaction check fails closed.
+            let (server, cert_dir, audit_dir, store) =
+                start_product_pin_server(Arc::clone(&clock), &db_path, &["pending"]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            reauth(&mut owner);
+            let (status, value, response) = request_pin_approval(
+                &mut owner,
+                "project-a",
+                &pin_request_body("task", "task-redact", Some("provider-a"), Some("model-x")),
+            );
+            assert_eq!(status, 503, "response redaction failure: {value}");
+            assert_eq!(value, json!({"error": "source_unavailable"}));
+            assert!(!String::from_utf8_lossy(&response).contains("pending"));
+            // The just-created record is withdrawn (not pending, not usable).
+            assert!(
+                store.list_pending().is_empty(),
+                "response redaction failure leaves no pending approval"
+            );
+            let stored = store.get("approval-000001").expect("submitted record");
+            assert!(matches!(stored.status, ApprovalStatus::Invalidated { .. }));
+            server.shutdown();
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let allowed: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE outcome = 'allowed'
+                     AND detail_json LIKE '%route_scope_pin_approval_request%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(allowed, 0);
+            let blocked: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(blocked, 1);
+        }
+
+        #[test]
+        fn product_api_route_scope_pin_write_response_failure_keeps_consumed_approval() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("pin-written-redact.sqlite");
+            let writer = open_writer(&clock, &db_path, 141);
+            drop(writer);
+            // The redactor matches the response-only `policy: "standard"` value
+            // (absent from the canonical approval scope and decision response),
+            // so the storage write succeeds and consumes the approval before
+            // the response check fails closed.
+            let (server, cert_dir, audit_dir, store) =
+                start_product_pin_server(Arc::clone(&clock), &db_path, &["standard"]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            reauth(&mut owner);
+            let (status, requested, _) = request_pin_approval(
+                &mut owner,
+                "project-a",
+                &pin_request_body("task", "task-commit", Some("provider-a"), Some("model-x")),
+            );
+            assert_eq!(status, 200);
+            let approval_id = requested["approval"]["approval_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let scope_hash = requested["approval"]["scope_hash"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let (status, _, _) = approval_decision(
+                &mut owner,
+                "project-a",
+                &approval_id,
+                "approve",
+                &scope_hash,
+            );
+            assert_eq!(status, 200);
+            let body = pin_write_body(
+                "task",
+                "task-commit",
+                "pinned",
+                "standard",
+                Some("provider-a"),
+                Some("model-x"),
+                Some(&approval_id),
+            );
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                body.to_string().as_bytes(),
+            );
+            assert_eq!(
+                status,
+                503,
+                "response failure after write: {}",
+                String::from_utf8_lossy(&response)
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            // The approval was consumed before the storage write and is not
+            // rolled back by the response failure; the stored row exists.
+            assert_eq!(
+                store.get(&approval_id).unwrap().status,
+                ApprovalStatus::Consumed { at: NOW }
+            );
+            server.shutdown();
+            let db = rusqlite::Connection::open(&db_path).unwrap();
+            let pinned_model: String = db
+                .query_row(
+                    "SELECT pinned_model FROM route_scope_settings
+                     WHERE project_id = 'project-a' AND scope = 'task'
+                     AND scope_ref = 'task-commit'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(pinned_model, "model-x");
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let blocked: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(blocked, 1);
         }
     }
 }
