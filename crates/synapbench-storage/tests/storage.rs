@@ -6,12 +6,14 @@ use synapbench_core::DB_SCHEMA_VERSION;
 use synapbench_core::clock::FixedClock;
 use synapbench_core::event::{EventEnvelope, EventType, NewEvent};
 use synapbench_core::ids::DeterministicRandom;
+use synapbench_core::quota::{ProjectPolicy, RouteMode, RouteScopeKind};
 use synapbench_core::redaction::{PayloadRedactor, RedactionError, Redactor};
 use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use synapbench_storage::{
     Database, EffectReceiver, FinishOutcome, JournalState, LeaseProof, MissedPolicy, NewEffect,
-    ReadBackMode, RecoveryOutcome, ReplayOutcome, SqliteEffectReceiver, SteerUpdate, StorageError,
-    Transition, TriggerControl, TriggerDraft, TriggerKind, WaitRequest, migrations,
+    ReadBackMode, RecoveryOutcome, ReplayOutcome, RouteScopeSettingDraft, SqliteEffectReceiver,
+    SteerUpdate, StorageError, Transition, TriggerControl, TriggerDraft, TriggerKind, WaitRequest,
+    migrations,
 };
 
 const NOW: i64 = 1_767_225_600;
@@ -1832,4 +1834,97 @@ fn emergency_stop_report_scoped_filters_projects_and_truncates() {
     assert!(report_none.uncertain_effects.is_empty());
     assert!(report_none.halted_triggers.is_empty());
     assert!(report_none.state.active);
+}
+
+#[test]
+fn list_route_scope_settings_bounded_filters_project_orders_and_truncates() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut db, clock, _path) = open_db(&dir);
+    let draft = |project: &str,
+                 scope: RouteScopeKind,
+                 scope_ref: &str,
+                 route_mode: RouteMode,
+                 policy: ProjectPolicy| RouteScopeSettingDraft {
+        project_id: project.to_string(),
+        scope,
+        scope_ref: scope_ref.to_string(),
+        route_mode,
+        policy,
+        local_only: false,
+        allowed_providers: None,
+        pinned_provider: None,
+        pinned_model: None,
+        paid_fallback_authorized: None,
+        pin_change_approved: true,
+    };
+    db.set_route_scope_setting(
+        &draft(
+            "project-a",
+            RouteScopeKind::Project,
+            "project-a",
+            RouteMode::Balanced,
+            ProjectPolicy::Standard,
+        ),
+        &clock,
+    )
+    .unwrap();
+    for index in 0..256 {
+        let scope_ref = format!("task-{index:03}");
+        db.set_route_scope_setting(
+            &draft(
+                "project-a",
+                RouteScopeKind::Task,
+                &scope_ref,
+                RouteMode::Automatic,
+                ProjectPolicy::Standard,
+            ),
+            &clock,
+        )
+        .unwrap();
+    }
+    db.set_route_scope_setting(
+        &draft(
+            "project-b",
+            RouteScopeKind::Project,
+            "project-b",
+            RouteMode::Economy,
+            ProjectPolicy::Restricted,
+        ),
+        &clock,
+    )
+    .unwrap();
+
+    let (settings_a, truncated_a) = db.list_route_scope_settings_bounded("project-a").unwrap();
+    assert!(truncated_a);
+    assert_eq!(settings_a.len(), 256);
+    assert!(
+        settings_a
+            .iter()
+            .all(|setting| setting.project_id == "project-a")
+    );
+    assert_eq!(settings_a[0].scope, RouteScopeKind::Project);
+    assert_eq!(settings_a[0].scope_ref, "project-a");
+    assert_eq!(settings_a[1].scope, RouteScopeKind::Task);
+    assert_eq!(settings_a[1].scope_ref, "task-000");
+    assert!(settings_a.windows(2).all(|pair| {
+        (pair[0].scope.as_str(), pair[0].scope_ref.as_str())
+            < (pair[1].scope.as_str(), pair[1].scope_ref.as_str())
+    }));
+
+    let (settings_b, truncated_b) = db.list_route_scope_settings_bounded("project-b").unwrap();
+    assert!(!truncated_b);
+    assert_eq!(settings_b.len(), 1);
+    assert_eq!(settings_b[0].project_id, "project-b");
+    assert_eq!(settings_b[0].route_mode, RouteMode::Economy);
+    assert_eq!(settings_b[0].policy, ProjectPolicy::Restricted);
+
+    let (settings_empty, truncated_empty) =
+        db.list_route_scope_settings_bounded("project-c").unwrap();
+    assert!(!truncated_empty);
+    assert!(settings_empty.is_empty());
+
+    assert!(matches!(
+        db.list_route_scope_settings_bounded(""),
+        Err(StorageError::RoutePolicy("route_scope_identity"))
+    ));
 }

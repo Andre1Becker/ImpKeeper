@@ -31,12 +31,19 @@ use crate::product_api::{
     PRODUCT_ERROR_RESYNC_REQUIRED, PRODUCT_ERROR_SOURCE_UNAVAILABLE, PRODUCT_EVENT_KEYS,
     PRODUCT_FRAME_KEYS, PRODUCT_MAX_EMERGENCY_SELECTION, PRODUCT_MAX_EXPECTED_VERSION,
     PRODUCT_MAX_GOAL_CHARS, PRODUCT_MAX_NOTE_CHARS, PRODUCT_MAX_STEER_ITEMS, PRODUCT_MAX_STEP,
-    PRODUCT_SELECTION_TOKEN_MAX_CHARS, PRODUCT_TASK_ID_MAX_BYTES, PRODUCT_TASK_KEYS,
-    PRODUCT_TASK_LIST_LIMIT, PRODUCT_WRITE_RESPONSE_KEYS, ProductApproval, ProductApprovalDecision,
+    PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS, PRODUCT_ROUTE_SCOPE_LIST_LIMIT,
+    PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS, PRODUCT_ROUTE_SCOPE_PIN_MODEL_CHARS,
+    PRODUCT_ROUTE_SCOPE_PIN_PROVIDER_CHARS, PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT,
+    PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS, PRODUCT_ROUTE_SCOPE_REF_CHARS,
+    PRODUCT_ROUTE_SCOPE_SET_BODY_KEYS, PRODUCT_ROUTE_SCOPE_SETTING_KEYS,
+    PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS, PRODUCT_SELECTION_TOKEN_MAX_CHARS,
+    PRODUCT_TASK_ID_MAX_BYTES, PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT,
+    PRODUCT_WRITE_RESPONSE_KEYS, ProductApproval, ProductApprovalDecision,
     ProductApprovalDecisionRequest, ProductApprovalError, ProductApprovalSource,
     ProductControlAction, ProductControlError, ProductControlSource, ProductDataError,
     ProductDataSource, ProductEmergencyReport, ProductEvent, ProductPauseCheckpoint, ProductReplay,
-    ProductSteerUpdate, ProductTask, has_exact_keys,
+    ProductRouteScopeList, ProductRouteScopeSetDraft, ProductRouteScopeSetting, ProductSteerUpdate,
+    ProductTask, has_exact_keys,
 };
 
 pub const API_VERSION: &str = "v1";
@@ -963,6 +970,7 @@ fn is_product_read_path(path: &str) -> bool {
         ["api", "v1", "projects", _, "tasks"]
             | ["api", "v1", "projects", _, "tasks", _]
             | ["api", "v1", "projects", _, "tasks", _, "events"]
+            | ["api", "v1", "projects", _, "route-scope"]
             | ["api", "v1", "emergency-stop"]
     )
 }
@@ -1446,6 +1454,20 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome, _peer: &str
             segments[5],
             path,
         );
+    }
+    if durable_product_mode(shared)
+        && segments.len() == 5
+        && segments[4] == "route-scope"
+        && request.method == "GET"
+    {
+        return handle_product_route_scope_list(shared, request, auth, project_id, path);
+    }
+    if durable_product_mode(shared)
+        && segments.len() == 5
+        && segments[4] == "route-scope"
+        && request.method == "POST"
+    {
+        return handle_product_route_scope_write(shared, request, auth, project_id, path);
     }
     if segments[4] == "tasks" && segments.len() >= 6 {
         let task_id = segments[5];
@@ -2578,6 +2600,487 @@ fn product_emergency_stop_response(
         "emergency_stop",
         &PRODUCT_EMERGENCY_STOP_KEYS,
     )
+}
+
+const PRODUCT_ROUTE_MODES: [&str; 8] = [
+    "automatic",
+    "quality",
+    "balanced",
+    "economy",
+    "subscription_first",
+    "local_first",
+    "manual",
+    "pinned",
+];
+const PRODUCT_ROUTE_POLICIES: [&str; 5] = [
+    "local_only",
+    "approved_providers",
+    "standard",
+    "restricted",
+    "custom",
+];
+const PRODUCT_ROUTE_SCOPES: [&str; 3] = ["project", "agent", "task"];
+
+fn valid_product_route_scope_token(value: &str, max_chars: usize) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= max_chars
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
+}
+
+fn valid_product_route_scope_providers(providers: &[String]) -> bool {
+    if providers.len() > PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT {
+        return false;
+    }
+    let mut seen: Vec<&str> = Vec::with_capacity(providers.len());
+    for provider in providers {
+        if !valid_product_route_scope_token(provider, PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS)
+            || seen.contains(&provider.as_str())
+        {
+            return false;
+        }
+        seen.push(provider.as_str());
+    }
+    true
+}
+
+/// Exact-shape gate of one ten-key route-scope setting entry. A `project`
+/// scope row must reference the authorized project itself and provider lists
+/// must be unique.
+fn product_route_scope_setting_shape_ok(setting: &Value, project_id: &str) -> bool {
+    let scope = setting.get("scope").and_then(Value::as_str);
+    has_exact_keys(setting, &PRODUCT_ROUTE_SCOPE_SETTING_KEYS)
+        && scope.is_some_and(|scope| PRODUCT_ROUTE_SCOPES.contains(&scope))
+        && setting
+            .get("scope_ref")
+            .and_then(Value::as_str)
+            .is_some_and(|scope_ref| {
+                valid_product_route_scope_token(scope_ref, PRODUCT_ROUTE_SCOPE_REF_CHARS)
+                    && (scope != Some("project") || scope_ref == project_id)
+            })
+        && setting
+            .get("route_mode")
+            .and_then(Value::as_str)
+            .is_some_and(|route_mode| PRODUCT_ROUTE_MODES.contains(&route_mode))
+        && setting
+            .get("policy")
+            .and_then(Value::as_str)
+            .is_some_and(|policy| PRODUCT_ROUTE_POLICIES.contains(&policy))
+        && setting.get("local_only").is_some_and(Value::is_boolean)
+        && setting.get("allowed_providers").is_some_and(|value| {
+            value.is_null()
+                || value.as_array().is_some_and(|items| {
+                    let mut seen: Vec<&str> = Vec::with_capacity(items.len());
+                    items.len() <= PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT
+                        && items.iter().all(|item| {
+                            item.as_str().is_some_and(|provider| {
+                                valid_product_route_scope_token(
+                                    provider,
+                                    PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS,
+                                ) && !seen.contains(&provider)
+                                    && {
+                                        seen.push(provider);
+                                        true
+                                    }
+                            })
+                        })
+                })
+        })
+        && setting.get("pinned_provider").is_some_and(|value| {
+            value.is_null()
+                || value.as_str().is_some_and(|provider| {
+                    valid_product_route_scope_token(
+                        provider,
+                        PRODUCT_ROUTE_SCOPE_PIN_PROVIDER_CHARS,
+                    )
+                })
+        })
+        && setting.get("pinned_model").is_some_and(|value| {
+            value.is_null()
+                || value.as_str().is_some_and(|model| {
+                    valid_product_route_scope_token(model, PRODUCT_ROUTE_SCOPE_PIN_MODEL_CHARS)
+                })
+        })
+        && setting
+            .get("paid_fallback_authorized")
+            .is_some_and(|value| value.is_null() || value.is_boolean())
+        && setting.get("updated_at").is_some_and(Value::is_i64)
+}
+
+/// Contract-version-8 project route-scope read: owner session (no fresh
+/// reauthentication), empty query, bounded listing of the project's stored
+/// settings for the session's allowed project. Allowed reads are not audited.
+fn handle_product_route_scope_list(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+) -> HttpResponse {
+    if auth.session.role != Role::Owner {
+        shared.audit(
+            Some(project_id),
+            &auth.session.device_id,
+            AuditAction::BlockedAction,
+            path,
+            "denied",
+            json!({"reason": PRODUCT_ERROR_OWNER_REQUIRED}),
+        );
+        return HttpResponse::json(403, json!({"error": PRODUCT_ERROR_OWNER_REQUIRED}));
+    }
+    if !request.query.is_empty() {
+        shared.audit(
+            Some(project_id),
+            &auth.session.device_id,
+            AuditAction::BlockedAction,
+            path,
+            "denied",
+            json!({"reason": PRODUCT_ERROR_INVALID_QUERY}),
+        );
+        return HttpResponse::json(400, json!({"error": PRODUCT_ERROR_INVALID_QUERY}));
+    }
+    let Some(product) = shared.product.as_ref() else {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    };
+    match product.route_scope_settings(project_id) {
+        Ok(list) => product_route_scope_list_response(shared, auth, project_id, path, list),
+        Err(_) => product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        ),
+    }
+}
+
+fn product_route_scope_list_response(
+    shared: &Shared,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+    list: ProductRouteScopeList,
+) -> HttpResponse {
+    let body = list.to_json(project_id);
+    let shapes_ok = has_exact_keys(&body, &PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS)
+        && body.get("project_id").and_then(Value::as_str) == Some(project_id)
+        && body
+            .get("settings")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items.len() <= PRODUCT_ROUTE_SCOPE_LIST_LIMIT
+                    && items
+                        .iter()
+                        .all(|setting| product_route_scope_setting_shape_ok(setting, project_id))
+            })
+        && body
+            .get("truncated")
+            .and_then(Value::as_bool)
+            .is_some_and(|truncated| {
+                !truncated
+                    || body
+                        .get("settings")
+                        .and_then(Value::as_array)
+                        .is_some_and(|items| items.len() == PRODUCT_ROUTE_SCOPE_LIST_LIMIT)
+            });
+    if !shapes_ok
+        || !shared
+            .redactor
+            .redact_json(&body)
+            .is_ok_and(|redacted| redacted == body)
+    {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    }
+    HttpResponse::json(200, body)
+}
+
+fn product_route_scope_write_body(
+    action: &str,
+    setting: Option<&ProductRouteScopeSetting>,
+) -> Value {
+    json!({
+        "contract_version": PRODUCT_API_CONTRACT_VERSION,
+        "action": action,
+        "setting": setting.map(ProductRouteScopeSetting::to_json),
+    })
+}
+
+/// Exact-shape and redaction gate of one route-scope set/clear response body.
+fn product_route_scope_write_body_ok(
+    shared: &Shared,
+    project_id: &str,
+    action: &str,
+    body: &Value,
+) -> bool {
+    let shapes_ok = has_exact_keys(body, &PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS)
+        && body.get("action").and_then(Value::as_str) == Some(action)
+        && body.get("setting").is_some_and(|value| {
+            if value.is_null() {
+                action == "clear"
+            } else {
+                product_route_scope_setting_shape_ok(value, project_id)
+            }
+        });
+    shapes_ok
+        && shared
+            .redactor
+            .redact_json(body)
+            .is_ok_and(|redacted| *body == redacted)
+}
+
+fn route_scope_invalid_body(
+    shared: &Shared,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+) -> HttpResponse {
+    product_write_denial(
+        shared,
+        auth,
+        Some(project_id),
+        path,
+        400,
+        PRODUCT_ERROR_INVALID_BODY,
+    )
+}
+
+/// Contract-version-8 project route-scope set/clear write: owner session,
+/// fresh reauthentication, Origin/CSRF, empty query and an exact-key body
+/// validated with the storage route-scope bounds before any write. Any pin
+/// change is refused with `409 pin_approval_required` and no row change.
+fn handle_product_route_scope_write(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+) -> HttpResponse {
+    if let Some(response) = product_write_authority(shared, auth, Some(project_id), path) {
+        return response;
+    }
+    if !request.query.is_empty() {
+        return route_scope_invalid_body(shared, auth, project_id, path);
+    }
+    let Ok(body) = serde_json::from_slice::<Value>(&request.body) else {
+        return route_scope_invalid_body(shared, auth, project_id, path);
+    };
+    let Some(object) = body.as_object() else {
+        return route_scope_invalid_body(shared, auth, project_id, path);
+    };
+    let (Some(action), Some(scope), Some(scope_ref)) = (
+        object.get("action").and_then(Value::as_str),
+        object.get("scope").and_then(Value::as_str),
+        object.get("scope_ref").and_then(Value::as_str),
+    ) else {
+        return route_scope_invalid_body(shared, auth, project_id, path);
+    };
+    if !PRODUCT_ROUTE_SCOPES.contains(&scope)
+        || !valid_product_route_scope_token(scope_ref, PRODUCT_ROUTE_SCOPE_REF_CHARS)
+        || (scope == "project" && scope_ref != project_id)
+    {
+        return route_scope_invalid_body(shared, auth, project_id, path);
+    }
+    match action {
+        "set" => {
+            let keys_ok = object
+                .keys()
+                .all(|key| PRODUCT_ROUTE_SCOPE_SET_BODY_KEYS.contains(&key.as_str()))
+                && [
+                    "action",
+                    "scope",
+                    "scope_ref",
+                    "route_mode",
+                    "policy",
+                    "local_only",
+                ]
+                .iter()
+                .all(|key| object.contains_key(*key));
+            let route_mode = object.get("route_mode").and_then(Value::as_str);
+            let policy = object.get("policy").and_then(Value::as_str);
+            let local_only = object.get("local_only").and_then(Value::as_bool);
+            if !keys_ok {
+                return route_scope_invalid_body(shared, auth, project_id, path);
+            }
+            let (Some(route_mode), Some(policy), Some(local_only)) =
+                (route_mode, policy, local_only)
+            else {
+                return route_scope_invalid_body(shared, auth, project_id, path);
+            };
+            if !PRODUCT_ROUTE_MODES.contains(&route_mode)
+                || !PRODUCT_ROUTE_POLICIES.contains(&policy)
+            {
+                return route_scope_invalid_body(shared, auth, project_id, path);
+            }
+            let allowed_providers = match object.get("allowed_providers") {
+                None | Some(Value::Null) => None,
+                Some(Value::Array(items)) => {
+                    let Some(list) = items
+                        .iter()
+                        .map(|item| item.as_str().map(str::to_string))
+                        .collect::<Option<Vec<String>>>()
+                    else {
+                        return route_scope_invalid_body(shared, auth, project_id, path);
+                    };
+                    if !valid_product_route_scope_providers(&list) {
+                        return route_scope_invalid_body(shared, auth, project_id, path);
+                    }
+                    Some(list)
+                }
+                Some(_) => return route_scope_invalid_body(shared, auth, project_id, path),
+            };
+            let pinned_provider = match object.get("pinned_provider") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(value))
+                    if valid_product_route_scope_token(
+                        value,
+                        PRODUCT_ROUTE_SCOPE_PIN_PROVIDER_CHARS,
+                    ) =>
+                {
+                    Some(value.clone())
+                }
+                Some(_) => return route_scope_invalid_body(shared, auth, project_id, path),
+            };
+            let pinned_model = match object.get("pinned_model") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(value))
+                    if valid_product_route_scope_token(
+                        value,
+                        PRODUCT_ROUTE_SCOPE_PIN_MODEL_CHARS,
+                    ) =>
+                {
+                    Some(value.clone())
+                }
+                Some(_) => return route_scope_invalid_body(shared, auth, project_id, path),
+            };
+            let paid_fallback_authorized = match object.get("paid_fallback_authorized") {
+                None | Some(Value::Null) => None,
+                Some(Value::Bool(value)) => Some(*value),
+                Some(_) => return route_scope_invalid_body(shared, auth, project_id, path),
+            };
+            let Some(control) = shared.product_control.as_ref() else {
+                return product_write_denial(
+                    shared,
+                    auth,
+                    Some(project_id),
+                    path,
+                    503,
+                    PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+                );
+            };
+            let draft = ProductRouteScopeSetDraft {
+                project_id: project_id.to_string(),
+                scope: scope.to_string(),
+                scope_ref: scope_ref.to_string(),
+                route_mode: route_mode.to_string(),
+                policy: policy.to_string(),
+                local_only,
+                allowed_providers,
+                pinned_provider,
+                pinned_model,
+                paid_fallback_authorized,
+            };
+            match control.set_route_scope_setting(&draft) {
+                Ok(setting) => {
+                    let body = product_route_scope_write_body("set", Some(&setting));
+                    if !product_route_scope_write_body_ok(shared, project_id, "set", &body) {
+                        return product_write_denial(
+                            shared,
+                            auth,
+                            Some(project_id),
+                            path,
+                            503,
+                            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+                        );
+                    }
+                    shared.audit(
+                        Some(project_id),
+                        &auth.session.device_id,
+                        AuditAction::RemoteSession,
+                        path,
+                        "allowed",
+                        json!({
+                            "action": "route_scope_set",
+                            "scope": scope,
+                            "scope_ref": scope_ref,
+                        }),
+                    );
+                    HttpResponse::json(200, body)
+                }
+                Err(error) => {
+                    product_control_error_response(shared, auth, Some(project_id), path, &error)
+                }
+            }
+        }
+        "clear" => {
+            let keys_ok = object
+                .keys()
+                .all(|key| PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS.contains(&key.as_str()))
+                && PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS
+                    .iter()
+                    .all(|key| object.contains_key(*key));
+            if !keys_ok {
+                return route_scope_invalid_body(shared, auth, project_id, path);
+            }
+            let Some(control) = shared.product_control.as_ref() else {
+                return product_write_denial(
+                    shared,
+                    auth,
+                    Some(project_id),
+                    path,
+                    503,
+                    PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+                );
+            };
+            match control.clear_route_scope_setting(project_id, scope, scope_ref) {
+                Ok(removed) => {
+                    let body = product_route_scope_write_body("clear", removed.as_ref());
+                    if !product_route_scope_write_body_ok(shared, project_id, "clear", &body) {
+                        return product_write_denial(
+                            shared,
+                            auth,
+                            Some(project_id),
+                            path,
+                            503,
+                            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+                        );
+                    }
+                    shared.audit(
+                        Some(project_id),
+                        &auth.session.device_id,
+                        AuditAction::RemoteSession,
+                        path,
+                        "allowed",
+                        json!({
+                            "action": "route_scope_clear",
+                            "scope": scope,
+                            "scope_ref": scope_ref,
+                        }),
+                    );
+                    HttpResponse::json(200, body)
+                }
+                Err(error) => {
+                    product_control_error_response(shared, auth, Some(project_id), path, &error)
+                }
+            }
+        }
+        _ => route_scope_invalid_body(shared, auth, project_id, path),
+    }
 }
 
 /// Contract-version-7 instance-level emergency-stop read/report. Available on
@@ -4249,19 +4752,24 @@ mod tests {
             PRODUCT_EMERGENCY_STOP_KEYS, PRODUCT_EMERGENCY_TRIGGER_KEYS, PRODUCT_EVENT_KEYS,
             PRODUCT_FRAME_KEYS, PRODUCT_MAX_GOAL_CHARS, PRODUCT_PAUSE_MAX_ITEM_CHARS,
             PRODUCT_PAUSE_MAX_LIST_ITEMS, PRODUCT_PAUSE_MAX_TEXT_CHARS,
-            PRODUCT_PAUSE_MAX_TOKEN_CHARS, PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT,
+            PRODUCT_PAUSE_MAX_TOKEN_CHARS, PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS,
+            PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT, PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS,
+            PRODUCT_ROUTE_SCOPE_REF_CHARS, PRODUCT_ROUTE_SCOPE_SETTING_KEYS,
+            PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS, PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT,
             PRODUCT_WRITE_RESPONSE_KEYS, ProductApprovalSource, ProductEmergencyHaltedTask,
             ProductEmergencyReport, ProductEmergencyStopState, ProductEmergencyTriggerRef,
-            ProductTask, StorageProductControl, StorageProductData,
+            ProductRouteScopeList, ProductRouteScopeSetting, ProductTask, StorageProductControl,
+            StorageProductData,
         };
         use crate::remote::{product_event_frame, product_resync_frame};
         use std::sync::Mutex;
         use synapbench_core::cursor::encode_cursor;
         use synapbench_core::event::{EventType, NewEvent};
         use synapbench_core::ids::DeterministicRandom;
+        use synapbench_core::quota::{ProjectPolicy, RouteMode, RouteScopeKind};
         use synapbench_core::task::TaskStatus;
         use synapbench_storage::eta::MAX_AGENT_ESTIMATE_SECONDS;
-        use synapbench_storage::{Database, Transition};
+        use synapbench_storage::{Database, RouteScopeSettingDraft, Transition};
         use synapbench_storage::{MissedPolicy, TriggerControl, TriggerDraft, TriggerKind};
 
         fn open_writer(clock: &FixedClock, db_path: &Path, seed: u64) -> Database {
@@ -6243,6 +6751,947 @@ mod tests {
                 json!({"error": "not found"})
             );
             fixture_server.shutdown();
+        }
+
+        fn route_scope_set_body(
+            scope: &str,
+            scope_ref: &str,
+            route_mode: &str,
+            policy: &str,
+        ) -> Value {
+            json!({
+                "action": "set",
+                "scope": scope,
+                "scope_ref": scope_ref,
+                "route_mode": route_mode,
+                "policy": policy,
+                "local_only": false,
+            })
+        }
+
+        #[test]
+        fn product_api_route_scope_owner_reads_sets_clears_and_refuses_pin_changes() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let writer = open_writer(&clock, &db_path, 91);
+            drop(writer);
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let audit_path = audit_dir.path().join("audit.db");
+
+            // No fresh reauthentication is required for the read, and an
+            // allowed read adds no audit row.
+            let allowed_before_read = allowed_audit_rows(&audit_path);
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(
+                status,
+                200,
+                "route scope list: {}",
+                String::from_utf8_lossy(&response)
+            );
+            assert_eq!(allowed_audit_rows(&audit_path), allowed_before_read);
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_keys(&value, &PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS);
+            assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_eq!(value["project_id"], "project-a");
+            assert_eq!(value["settings"], json!([]));
+            assert_eq!(value["truncated"], false);
+
+            reauth(&mut owner);
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                route_scope_set_body("project", "project-a", "balanced", "standard")
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert_eq!(
+                status,
+                200,
+                "set project scope: {}",
+                String::from_utf8_lossy(&response)
+            );
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_keys(&value, &PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS);
+            assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_eq!(value["action"], "set");
+            assert_keys(&value["setting"], &PRODUCT_ROUTE_SCOPE_SETTING_KEYS);
+            assert_eq!(value["setting"]["scope"], "project");
+            assert_eq!(value["setting"]["scope_ref"], "project-a");
+            assert_eq!(value["setting"]["route_mode"], "balanced");
+            assert_eq!(value["setting"]["policy"], "standard");
+            assert_eq!(value["setting"]["local_only"], false);
+            assert_eq!(value["setting"]["allowed_providers"], Value::Null);
+            assert_eq!(value["setting"]["pinned_provider"], Value::Null);
+            assert_eq!(value["setting"]["pinned_model"], Value::Null);
+            assert_eq!(value["setting"]["paid_fallback_authorized"], Value::Null);
+            assert!(value["setting"]["updated_at"].is_i64());
+
+            let mut agent_body = route_scope_set_body("agent", "agent-1", "economy", "restricted");
+            agent_body["local_only"] = json!(true);
+            agent_body["allowed_providers"] = json!(["provider-a", "provider-b"]);
+            agent_body["paid_fallback_authorized"] = json!(true);
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                agent_body.to_string().as_bytes(),
+            );
+            assert_eq!(
+                status,
+                200,
+                "set agent scope: {}",
+                String::from_utf8_lossy(&response)
+            );
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(value["setting"]["scope"], "agent");
+            assert_eq!(value["setting"]["local_only"], true);
+            assert_eq!(
+                value["setting"]["allowed_providers"],
+                json!(["provider-a", "provider-b"])
+            );
+            assert_eq!(value["setting"]["paid_fallback_authorized"], true);
+
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                route_scope_set_body("task", "task-1", "manual", "custom")
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert_eq!(
+                status,
+                200,
+                "set task scope: {}",
+                String::from_utf8_lossy(&response)
+            );
+
+            // Listing returns the exact ten-key rows in ascending scope order.
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 200);
+            let listed: Value = serde_json::from_slice(&response).unwrap();
+            let settings = listed["settings"].as_array().unwrap();
+            assert_eq!(settings.len(), 3);
+            for setting in settings {
+                assert_keys(setting, &PRODUCT_ROUTE_SCOPE_SETTING_KEYS);
+            }
+            assert_eq!(settings[0]["scope"], "agent");
+            assert_eq!(settings[0]["scope_ref"], "agent-1");
+            assert_eq!(settings[1]["scope"], "project");
+            assert_eq!(settings[2]["scope"], "task");
+            assert_eq!(settings[2]["route_mode"], "manual");
+            assert_eq!(settings[2]["policy"], "custom");
+            assert_eq!(listed["truncated"], false);
+
+            // A session scoped to project-b sees no project-a settings.
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .allowed_projects = vec!["project-b".into()];
+            }
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-b/route-scope", &[], b"");
+            assert_eq!(status, 200);
+            let other: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(other["project_id"], "project-b");
+            assert_eq!(other["settings"], json!([]));
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "project not allowed"})
+            );
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                route_scope_set_body("task", "task-2", "automatic", "standard")
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "project not allowed"})
+            );
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .allowed_projects = vec!["project-a".into(), "project-b".into()];
+            }
+
+            // A pin change is refused with no row change; an invalid body is
+            // refused with no row change.
+            let (status, _, before_pin) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 200);
+            let before_pin: Value = serde_json::from_slice(&before_pin).unwrap();
+            let mut pinned_body = route_scope_set_body("task", "task-1", "pinned", "custom");
+            pinned_body["pinned_provider"] = json!("provider-a");
+            pinned_body["pinned_model"] = json!("model-x");
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                pinned_body.to_string().as_bytes(),
+            );
+            assert_eq!(status, 409);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "pin_approval_required"})
+            );
+            let mut invalid_body = route_scope_set_body("task", "task-1", "manual", "custom");
+            invalid_body.as_object_mut().unwrap().remove("policy");
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                invalid_body.to_string().as_bytes(),
+            );
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_body"})
+            );
+            let (status, _, after_denials) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 200);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&after_denials).unwrap(),
+                before_pin
+            );
+
+            // Clear removes the non-pinned row and is idempotent when absent.
+            let clear_body = json!({"action": "clear", "scope": "agent", "scope_ref": "agent-1"});
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                clear_body.to_string().as_bytes(),
+            );
+            assert_eq!(
+                status,
+                200,
+                "clear agent scope: {}",
+                String::from_utf8_lossy(&response)
+            );
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_keys(&value, &PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS);
+            assert_eq!(value["action"], "clear");
+            assert_keys(&value["setting"], &PRODUCT_ROUTE_SCOPE_SETTING_KEYS);
+            assert_eq!(value["setting"]["scope"], "agent");
+            assert_eq!(value["setting"]["scope_ref"], "agent-1");
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                clear_body.to_string().as_bytes(),
+            );
+            assert_eq!(status, 200);
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(value["action"], "clear");
+            assert_eq!(value["setting"], Value::Null);
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 200);
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(value["settings"].as_array().unwrap().len(), 2);
+            server.shutdown();
+
+            let audit = rusqlite::Connection::open(&audit_path).expect("open audit db");
+            let allowed_set: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'remote_session'
+                     AND outcome = 'allowed' AND detail_json LIKE '%route_scope_set%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(allowed_set, 3);
+            let allowed_clear: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'remote_session'
+                     AND outcome = 'allowed' AND detail_json LIKE '%route_scope_clear%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(allowed_clear, 2);
+            let detail: String = audit
+                .query_row(
+                    "SELECT detail_json FROM audit_log WHERE action = 'remote_session'
+                     AND outcome = 'allowed' AND detail_json LIKE '%route_scope_set%'
+                     ORDER BY seq ASC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let detail: Value = serde_json::from_str(&detail).unwrap();
+            assert_keys(&detail, &["action", "scope", "scope_ref"]);
+            let leaked: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE outcome = 'allowed'
+                     AND detail_json LIKE '%provider-a%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(leaked, 0, "allowed audit rows stay metadata-only");
+            let pin_denied: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE '%\"reason\":\"pin_approval_required\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(pin_denied, 1);
+            let project_denied: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE '%project_not_allowed%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(project_denied, 2);
+            let invalid_body: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE '%\"reason\":\"invalid_body\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(invalid_body, 1);
+        }
+
+        fn pinned_scope_draft() -> RouteScopeSettingDraft {
+            RouteScopeSettingDraft {
+                project_id: "project-a".into(),
+                scope: RouteScopeKind::Task,
+                scope_ref: "task-pinned".into(),
+                route_mode: RouteMode::Pinned,
+                policy: ProjectPolicy::Restricted,
+                local_only: true,
+                allowed_providers: Some(vec!["provider-a".into()]),
+                pinned_provider: Some("provider-a".into()),
+                pinned_model: Some("model-x".into()),
+                paid_fallback_authorized: Some(true),
+                pin_change_approved: true,
+            }
+        }
+
+        #[test]
+        fn product_api_route_scope_refusals_pin_guards_read_only_and_redaction() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 93);
+            writer
+                .set_route_scope_setting(&pinned_scope_draft(), clock.as_ref())
+                .unwrap();
+            let (server, cert_dir, _audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 200);
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            let settings = value["settings"].as_array().unwrap();
+            assert_eq!(settings.len(), 1);
+            assert_keys(&settings[0], &PRODUCT_ROUTE_SCOPE_SETTING_KEYS);
+            assert_eq!(settings[0]["scope"], "task");
+            assert_eq!(settings[0]["scope_ref"], "task-pinned");
+            assert_eq!(settings[0]["route_mode"], "pinned");
+            assert_eq!(settings[0]["policy"], "restricted");
+            assert_eq!(settings[0]["local_only"], true);
+            assert_eq!(settings[0]["allowed_providers"], json!(["provider-a"]));
+            assert_eq!(settings[0]["pinned_provider"], "provider-a");
+            assert_eq!(settings[0]["pinned_model"], "model-x");
+            assert_eq!(settings[0]["paid_fallback_authorized"], true);
+
+            // A session without fresh reauthentication is refused.
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .reauthenticated_at = None;
+            }
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                route_scope_set_body("task", "task-new", "automatic", "standard")
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "fresh_reauth_required"})
+            );
+
+            reauth(&mut owner);
+            // Keeping the stored pin pair allows a non-pin update.
+            let mut keep_pin = route_scope_set_body("task", "task-pinned", "pinned", "standard");
+            keep_pin["pinned_provider"] = json!("provider-a");
+            keep_pin["pinned_model"] = json!("model-x");
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                keep_pin.to_string().as_bytes(),
+            );
+            assert_eq!(
+                status,
+                200,
+                "keep-pin update: {}",
+                String::from_utf8_lossy(&response)
+            );
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(value["setting"]["policy"], "standard");
+            assert_eq!(value["setting"]["pinned_provider"], "provider-a");
+            assert_eq!(value["setting"]["pinned_model"], "model-x");
+
+            // Changing, clearing or omitting the pin pair is refused.
+            let mut changed_pin = route_scope_set_body("task", "task-pinned", "pinned", "standard");
+            changed_pin["pinned_provider"] = json!("provider-a");
+            changed_pin["pinned_model"] = json!("model-y");
+            for body in [
+                changed_pin,
+                route_scope_set_body("task", "task-pinned", "automatic", "standard"),
+                json!({"action": "clear", "scope": "task", "scope_ref": "task-pinned"}),
+            ] {
+                let (status, _, response) = owner.send_raw(
+                    "POST",
+                    "/api/v1/projects/project-a/route-scope",
+                    &[],
+                    body.to_string().as_bytes(),
+                );
+                assert_eq!(status, 409);
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response).unwrap(),
+                    json!({"error": "pin_approval_required"})
+                );
+            }
+
+            // Invalid bodies are refused with no row change.
+            let mut too_many_providers = route_scope_set_body("task", "t", "automatic", "standard");
+            too_many_providers["allowed_providers"] = json!(
+                (0..=PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT)
+                    .map(|i| format!("provider-{i}"))
+                    .collect::<Vec<_>>()
+            );
+            let mut duplicate_providers =
+                route_scope_set_body("task", "t", "automatic", "standard");
+            duplicate_providers["allowed_providers"] = json!(["provider-a", "provider-a"]);
+            let mut long_provider = route_scope_set_body("task", "t", "automatic", "standard");
+            long_provider["allowed_providers"] =
+                json!(["p".repeat(PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS + 1)]);
+            let mut long_pin_provider = route_scope_set_body("task", "t", "automatic", "standard");
+            long_pin_provider["pinned_provider"] = json!("p".repeat(65));
+            let mut long_pin_model = route_scope_set_body("task", "t", "automatic", "standard");
+            long_pin_model["pinned_model"] = json!("m".repeat(PRODUCT_ROUTE_SCOPE_REF_CHARS + 1));
+            let mut extra_key = route_scope_set_body("task", "t", "automatic", "standard");
+            extra_key["note"] = json!("nope");
+            let mut clear_extra = json!({"action": "clear", "scope": "task", "scope_ref": "t"});
+            clear_extra["route_mode"] = json!("automatic");
+            let mut local_only_string = route_scope_set_body("task", "t", "automatic", "standard");
+            local_only_string["local_only"] = json!("false");
+            let mut providers_string = route_scope_set_body("task", "t", "automatic", "standard");
+            providers_string["allowed_providers"] = json!("provider-a");
+            let mut paid_string = route_scope_set_body("task", "t", "automatic", "standard");
+            paid_string["paid_fallback_authorized"] = json!("yes");
+            let mut missing_action = route_scope_set_body("task", "t", "automatic", "standard");
+            missing_action.as_object_mut().unwrap().remove("action");
+            let mut unknown_action = route_scope_set_body("task", "t", "automatic", "standard");
+            unknown_action["action"] = json!("remove");
+            let mut global_scope = route_scope_set_body("global", "", "automatic", "standard");
+            global_scope["action"] = json!("clear");
+            global_scope.as_object_mut().unwrap().remove("route_mode");
+            global_scope.as_object_mut().unwrap().remove("policy");
+            global_scope.as_object_mut().unwrap().remove("local_only");
+            let mut request_scope =
+                route_scope_set_body("request", "task-pinned", "automatic", "standard");
+            request_scope["scope_ref"] = json!("task-pinned");
+            let wrong_project_ref =
+                route_scope_set_body("project", "project-b", "automatic", "standard");
+            let bad_token_ref = route_scope_set_body("task", "bad/ref", "automatic", "standard");
+            let long_ref = route_scope_set_body(
+                "task",
+                &"r".repeat(PRODUCT_ROUTE_SCOPE_REF_CHARS + 1),
+                "automatic",
+                "standard",
+            );
+            let unknown_mode = route_scope_set_body("task", "t", "turbo", "standard");
+            let unknown_policy = route_scope_set_body("task", "t", "automatic", "open");
+            let missing_policy = {
+                let mut body = route_scope_set_body("task", "t", "automatic", "standard");
+                body.as_object_mut().unwrap().remove("policy");
+                body
+            };
+            for body in [
+                too_many_providers,
+                duplicate_providers,
+                long_provider,
+                long_pin_provider,
+                long_pin_model,
+                extra_key,
+                clear_extra,
+                local_only_string,
+                providers_string,
+                paid_string,
+                missing_action,
+                unknown_action,
+                global_scope,
+                request_scope,
+                wrong_project_ref,
+                bad_token_ref,
+                long_ref,
+                unknown_mode,
+                unknown_policy,
+                missing_policy,
+            ] {
+                let (status, _, response) = owner.send_raw(
+                    "POST",
+                    "/api/v1/projects/project-a/route-scope",
+                    &[],
+                    body.to_string().as_bytes(),
+                );
+                assert_eq!(status, 400, "body {body}: {response:?}");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response).unwrap(),
+                    json!({"error": "invalid_body"})
+                );
+            }
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope?x=1",
+                &[],
+                route_scope_set_body("task", "t", "automatic", "standard")
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_body"})
+            );
+            let (status, _, response) = owner.send_raw(
+                "GET",
+                "/api/v1/projects/project-a/route-scope?x=1",
+                &[],
+                b"",
+            );
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_query"})
+            );
+            // Role and session guards.
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions.get_mut(&owner.session_id).expect("session").role = Role::Member;
+            }
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "owner_required"})
+            );
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                route_scope_set_body("task", "t", "automatic", "standard")
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "owner_required"})
+            );
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions.get_mut(&owner.session_id).expect("session").role = Role::Owner;
+            }
+            let mut anonymous = connect_tls(&server, cert_dir.path(), "localhost");
+            let (status, _, _) =
+                anonymous.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 401);
+            // The stored row is unchanged after every refusal.
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 200);
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            let settings = value["settings"].as_array().unwrap();
+            assert_eq!(settings.len(), 1);
+            assert_eq!(settings[0]["policy"], "standard");
+            assert_eq!(settings[0]["pinned_model"], "model-x");
+            server.shutdown();
+
+            // A read-only instantiation serves the listing and refuses the write.
+            let readonly_db = open_writer(&clock, &db_path, 95);
+            let (readonly_server, readonly_cert, _) = start_product_server_with_scope(
+                Arc::clone(&clock),
+                Arc::new(StorageProductData::new(readonly_db)),
+                &[],
+                vec!["project-a".into()],
+                true,
+            );
+            let mut readonly = connect_tls(&readonly_server, readonly_cert.path(), "localhost");
+            readonly.enroll();
+            let (status, _, response) =
+                readonly.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 200);
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(value["settings"].as_array().unwrap().len(), 1);
+            let (status, _, response) = readonly.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                route_scope_set_body("task", "t", "automatic", "standard")
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "route_not_allowed"})
+            );
+            readonly_server.shutdown();
+
+            // A redactor matching a stored scope token fails the read closed.
+            const CANARY: &str = "CANARY_ROUTE_SCOPE_WP13_77C9";
+            let canary_path = dir.path().join("canary.sqlite");
+            let mut canary_writer = open_writer(&clock, &canary_path, 97);
+            canary_writer
+                .set_route_scope_setting(
+                    &RouteScopeSettingDraft {
+                        scope_ref: CANARY.into(),
+                        ..pinned_scope_draft()
+                    },
+                    clock.as_ref(),
+                )
+                .unwrap();
+            let (canary_server, canary_cert, canary_audit) =
+                start_product_control_server(Arc::clone(&clock), &canary_path, &[CANARY]);
+            let mut canary_client = connect_tls(&canary_server, canary_cert.path(), "localhost");
+            canary_client.enroll();
+            let (status, _, response) =
+                canary_client.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            assert!(!String::from_utf8_lossy(&response).contains(CANARY));
+            reauth(&mut canary_client);
+            let (status, _, _) = canary_client.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                route_scope_set_body("task", "task-canary-new", "automatic", "standard")
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert_eq!(status, 200);
+            canary_server.shutdown();
+            let audit = rusqlite::Connection::open(canary_audit.path().join("audit.db")).unwrap();
+            let blocked: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(blocked, 1);
+
+            // A data source without route-scope data answers source_unavailable.
+            struct NoRouteScopeSource;
+            impl ProductDataSource for NoRouteScopeSource {
+                fn list_tasks(
+                    &self,
+                    _project_id: &str,
+                ) -> Result<Vec<ProductTask>, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn get_task(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                ) -> Result<ProductTask, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn replay_events(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                    _cursor: Option<&str>,
+                ) -> Result<ProductReplay, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+            }
+            let (unavailable_server, unavailable_cert, _) = start_product_server_with_scope(
+                Arc::clone(&clock),
+                Arc::new(NoRouteScopeSource),
+                &[],
+                vec!["project-a".into()],
+                false,
+            );
+            let mut unavailable =
+                connect_tls(&unavailable_server, unavailable_cert.path(), "localhost");
+            unavailable.enroll();
+            reauth(&mut unavailable);
+            let (status, _, response) =
+                unavailable.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            let (status, _, response) = unavailable.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                route_scope_set_body("task", "t", "automatic", "standard")
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            unavailable_server.shutdown();
+
+            // The in-memory fixture server keeps its unknown-route 404.
+            let (fixture_server, fixture_cert, _) = start_tls(Arc::clone(&clock));
+            let mut fixture = connect_tls(&fixture_server, fixture_cert.path(), "localhost");
+            fixture.enroll();
+            let (status, _, response) =
+                fixture.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 404);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "not found"})
+            );
+            fixture_server.shutdown();
+        }
+
+        #[test]
+        fn product_api_route_scope_constants_match_storage_and_core() {
+            assert_eq!(
+                PRODUCT_ROUTE_SCOPE_LIST_LIMIT,
+                synapbench_storage::MAX_ROUTE_LIST
+            );
+            assert_eq!(
+                PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT,
+                synapbench_storage::MAX_ROUTE_PROVIDER_LIST
+            );
+            assert_eq!(
+                PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS,
+                synapbench_storage::MAX_ROUTE_PROVIDER_TOKEN_CHARS
+            );
+            assert_eq!(
+                PRODUCT_ROUTE_SCOPE_PIN_PROVIDER_CHARS,
+                synapbench_storage::MAX_ROUTE_PROVIDER_TOKEN_CHARS
+            );
+            assert_eq!(
+                PRODUCT_ROUTE_SCOPE_PIN_MODEL_CHARS,
+                synapbench_storage::MAX_ROUTE_PIN_TOKEN_CHARS
+            );
+            assert_eq!(
+                PRODUCT_ROUTE_SCOPE_REF_CHARS,
+                synapbench_storage::MAX_ROUTE_SCOPE_REF_CHARS
+            );
+            assert_eq!(
+                crate::remote::PRODUCT_ROUTE_MODES,
+                [
+                    RouteMode::Automatic,
+                    RouteMode::Quality,
+                    RouteMode::Balanced,
+                    RouteMode::Economy,
+                    RouteMode::SubscriptionFirst,
+                    RouteMode::LocalFirst,
+                    RouteMode::Manual,
+                    RouteMode::Pinned,
+                ]
+                .map(RouteMode::as_str)
+            );
+            assert_eq!(
+                crate::remote::PRODUCT_ROUTE_POLICIES,
+                [
+                    ProjectPolicy::LocalOnly,
+                    ProjectPolicy::ApprovedProviders,
+                    ProjectPolicy::Standard,
+                    ProjectPolicy::Restricted,
+                    ProjectPolicy::Custom,
+                ]
+                .map(ProjectPolicy::as_str)
+            );
+            assert_eq!(
+                crate::remote::PRODUCT_ROUTE_SCOPES,
+                [
+                    RouteScopeKind::Project,
+                    RouteScopeKind::Agent,
+                    RouteScopeKind::Task,
+                ]
+                .map(RouteScopeKind::as_str)
+            );
+        }
+
+        #[test]
+        fn product_api_route_scope_write_response_redaction_and_shape_drift_fail_closed() {
+            const CANARY: &str = "CANARY_ROUTE_SCOPE_PROVIDER_88D1";
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("redact-write.sqlite");
+            let writer = open_writer(&clock, &db_path, 99);
+            drop(writer);
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[CANARY]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            reauth(&mut owner);
+            let mut body = route_scope_set_body("agent", "agent-1", "automatic", "standard");
+            body["allowed_providers"] = json!([CANARY]);
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                body.to_string().as_bytes(),
+            );
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            assert!(!String::from_utf8_lossy(&response).contains(CANARY));
+            server.shutdown();
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let allowed_sets: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'remote_session'
+                     AND outcome = 'allowed' AND detail_json LIKE '%route_scope_set%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                allowed_sets, 0,
+                "no allowed audit row when the response fails closed"
+            );
+            let blocked: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(blocked, 1);
+            let db = rusqlite::Connection::open(&db_path).unwrap();
+            let committed: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM route_scope_settings
+                     WHERE project_id = 'project-a' AND scope = 'agent'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                committed, 1,
+                "the row commits before the response fails closed"
+            );
+
+            // A source returning a drifted setting shape fails closed.
+            struct DriftSource;
+            impl ProductDataSource for DriftSource {
+                fn list_tasks(
+                    &self,
+                    _project_id: &str,
+                ) -> Result<Vec<ProductTask>, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn get_task(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                ) -> Result<ProductTask, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn replay_events(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                    _cursor: Option<&str>,
+                ) -> Result<ProductReplay, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn emergency_stop_report(
+                    &self,
+                    _allowed_projects: &[String],
+                ) -> Result<ProductEmergencyReport, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn route_scope_settings(
+                    &self,
+                    _project_id: &str,
+                ) -> Result<ProductRouteScopeList, ProductDataError> {
+                    Ok(ProductRouteScopeList {
+                        settings: vec![ProductRouteScopeSetting {
+                            scope: "task".into(),
+                            scope_ref: "task-1".into(),
+                            route_mode: "turbo".into(),
+                            policy: "standard".into(),
+                            local_only: false,
+                            allowed_providers: None,
+                            pinned_provider: None,
+                            pinned_model: None,
+                            paid_fallback_authorized: None,
+                            updated_at: NOW,
+                        }],
+                        truncated: false,
+                    })
+                }
+            }
+            let (drift_server, drift_cert, _) = start_product_server_with_scope(
+                Arc::clone(&clock),
+                Arc::new(DriftSource),
+                &[],
+                vec!["project-a".into()],
+                false,
+            );
+            let mut drift = connect_tls(&drift_server, drift_cert.path(), "localhost");
+            drift.enroll();
+            let (status, _, response) =
+                drift.send_raw("GET", "/api/v1/projects/project-a/route-scope", &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            drift_server.shutdown();
         }
 
         fn allowed_audit_rows(path: &std::path::Path) -> i64 {

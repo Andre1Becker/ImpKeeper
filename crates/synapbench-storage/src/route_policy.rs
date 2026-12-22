@@ -437,6 +437,40 @@ impl Database {
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
     }
+
+    /// Bounded read-only listing for the product API: the stored settings of
+    /// one project in ascending `scope`/`scope_ref` order, at most
+    /// `MAX_ROUTE_LIST` rows, plus a truncation flag derived by fetching one
+    /// extra row. The project id must be a non-empty token.
+    pub fn list_route_scope_settings_bounded(
+        &self,
+        project_id: &str,
+    ) -> Result<(Vec<RouteScopeSetting>, bool), StorageError> {
+        require_route_policy_schema(&self.conn)?;
+        validate_token(
+            "route_scope_identity",
+            project_id,
+            MAX_ROUTE_SCOPE_REF_CHARS,
+        )?;
+        let mut stmt = self.conn.prepare(&format!(
+            "{SETTING_SELECT}
+             WHERE project_id = ?1
+             ORDER BY scope ASC, scope_ref ASC
+             LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(
+            params![project_id, MAX_ROUTE_LIST as i64 + 1],
+            setting_from_row,
+        )?;
+        let mut settings = rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)?;
+        let truncated = settings.len() > MAX_ROUTE_LIST;
+        if truncated {
+            settings.truncate(MAX_ROUTE_LIST);
+        }
+        Ok((settings, truncated))
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 //! WP13 product API read model and write/control boundary, contract versions
-//! 1, 2, 3, 4, 5, 6 and 7.
+//! 1, 2, 3, 4, 5, 6, 7 and 8.
 //!
 //! Durable task listing/detail and stored-event replay behind the WP02 remote
 //! boundary, plus the contract-version-2 task submission and stop/cancel/resume
@@ -7,8 +7,9 @@
 //! source, the contract-version-4 approval inbox and decision source, the
 //! contract-version-5 optional goal binding on task submission, the
 //! contract-version-6 pause control with a runner-supplied safe-point
-//! checkpoint and the contract-version-7 instance-level emergency-stop
-//! read/report route filtered to the session's allowed projects. The
+//! checkpoint, the contract-version-7 instance-level emergency-stop
+//! read/report route filtered to the session's allowed projects and the
+//! contract-version-8 project route-scope read and set/clear routes. The
 //! traits keep the HTTP/auth boundary independent from storage; `StorageProductData`
 //! maps the existing `Database::list_tasks`, `Database::get_task` and
 //! `Database::replay` read paths, `StorageProductControl` maps the existing
@@ -19,25 +20,29 @@
 //! the accepted in-memory WP02 `ApprovalStore` into the fixed approval summary
 //! and decision boundary.
 
+use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use synapbench_core::clock::Clock;
 use synapbench_core::cursor::{CursorError, encode_cursor};
+use synapbench_core::quota::{ProjectPolicy, RouteMode, RouteScopeKind};
 use synapbench_core::redaction::Redactor;
 use synapbench_storage::Database;
+use synapbench_storage::RouteScopeSettingDraft;
 use synapbench_storage::db::{ReplayOutcome, Task};
 use synapbench_storage::emergency_stop::{EmergencyStopState, EmergencyTaskRef};
 use synapbench_storage::error::StorageError;
 use synapbench_storage::eta::{MAX_AGENT_ESTIMATE_SECONDS, validate_eta_model};
 use synapbench_storage::orchestrator::SteerUpdate;
+use synapbench_storage::route_policy::RouteScopeSetting;
 
 use crate::approvals::{
     Approval, ApprovalError, ApprovalStatus, ApprovalStore, OwnerPrincipal, ReauthProof,
 };
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 7;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 8;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -59,6 +64,7 @@ pub const PRODUCT_ERROR_FRESH_REAUTH_REQUIRED: &str = "fresh_reauth_required";
 pub const PRODUCT_ERROR_OWNER_REQUIRED: &str = "owner_required";
 pub const PRODUCT_ERROR_SCOPE_MISMATCH: &str = "scope_mismatch";
 pub const PRODUCT_ERROR_APPROVAL_EXPIRED: &str = "approval_expired";
+pub const PRODUCT_ERROR_PIN_APPROVAL_REQUIRED: &str = "pin_approval_required";
 
 /// Exact approval-summary keys shared by the contract-version-4 inbox listing
 /// and decision response. `decided_at` and `decided_by` are `null` unless the
@@ -293,6 +299,130 @@ impl ProductDataError {
     }
 }
 
+/// Contract-version-8 project route-scope bounds, exact key sets and the
+/// body key sets of the set/clear write. The bounds mirror the storage
+/// route-scope validation (`MAX_ROUTE_LIST`, provider list/token sizes and
+/// the 128-character scope reference); the setting listing is capped at
+/// `PRODUCT_ROUTE_SCOPE_LIST_LIMIT = 256` rows with a truncation flag.
+pub const PRODUCT_ROUTE_SCOPE_LIST_LIMIT: usize = 256;
+pub const PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT: usize = 32;
+pub const PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS: usize = 64;
+pub const PRODUCT_ROUTE_SCOPE_PIN_PROVIDER_CHARS: usize = 64;
+pub const PRODUCT_ROUTE_SCOPE_PIN_MODEL_CHARS: usize = 128;
+pub const PRODUCT_ROUTE_SCOPE_REF_CHARS: usize = 128;
+pub const PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS: [&str; 4] =
+    ["contract_version", "project_id", "settings", "truncated"];
+pub const PRODUCT_ROUTE_SCOPE_SETTING_KEYS: [&str; 10] = [
+    "scope",
+    "scope_ref",
+    "route_mode",
+    "policy",
+    "local_only",
+    "allowed_providers",
+    "pinned_provider",
+    "pinned_model",
+    "paid_fallback_authorized",
+    "updated_at",
+];
+pub const PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS: [&str; 3] =
+    ["contract_version", "action", "setting"];
+pub const PRODUCT_ROUTE_SCOPE_SET_BODY_KEYS: [&str; 10] = [
+    "action",
+    "scope",
+    "scope_ref",
+    "route_mode",
+    "policy",
+    "local_only",
+    "allowed_providers",
+    "pinned_provider",
+    "pinned_model",
+    "paid_fallback_authorized",
+];
+pub const PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS: [&str; 3] = ["action", "scope", "scope_ref"];
+
+/// Contract-version-8 project route-scope setting DTO with the fixed ten-key
+/// shape (no `project_id` inside the row; the path carries it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductRouteScopeSetting {
+    pub scope: String,
+    pub scope_ref: String,
+    pub route_mode: String,
+    pub policy: String,
+    pub local_only: bool,
+    pub allowed_providers: Option<Vec<String>>,
+    pub pinned_provider: Option<String>,
+    pub pinned_model: Option<String>,
+    pub paid_fallback_authorized: Option<bool>,
+    pub updated_at: i64,
+}
+
+impl ProductRouteScopeSetting {
+    fn from_storage(setting: RouteScopeSetting) -> Self {
+        Self {
+            scope: setting.scope.as_str().to_string(),
+            scope_ref: setting.scope_ref,
+            route_mode: setting.route_mode.as_str().to_string(),
+            policy: setting.policy.as_str().to_string(),
+            local_only: setting.local_only,
+            allowed_providers: setting.allowed_providers,
+            pinned_provider: setting.pinned_provider,
+            pinned_model: setting.pinned_model,
+            paid_fallback_authorized: setting.paid_fallback_authorized,
+            updated_at: setting.updated_at,
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "scope": self.scope,
+            "scope_ref": self.scope_ref,
+            "route_mode": self.route_mode,
+            "policy": self.policy,
+            "local_only": self.local_only,
+            "allowed_providers": self.allowed_providers,
+            "pinned_provider": self.pinned_provider,
+            "pinned_model": self.pinned_model,
+            "paid_fallback_authorized": self.paid_fallback_authorized,
+            "updated_at": self.updated_at,
+        })
+    }
+}
+
+/// Contract-version-8 bounded project route-scope listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductRouteScopeList {
+    pub settings: Vec<ProductRouteScopeSetting>,
+    pub truncated: bool,
+}
+
+impl ProductRouteScopeList {
+    pub fn to_json(&self, project_id: &str) -> Value {
+        json!({
+            "contract_version": PRODUCT_API_CONTRACT_VERSION,
+            "project_id": project_id,
+            "settings": self.settings.iter().map(ProductRouteScopeSetting::to_json).collect::<Vec<_>>(),
+            "truncated": self.truncated,
+        })
+    }
+}
+
+/// Contract-version-8 validated set request passed to the control source. The
+/// product API always passes `pin_change_approved = false`, so a request that
+/// would set, change or clear a pin is refused with `pin_approval_required`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductRouteScopeSetDraft {
+    pub project_id: String,
+    pub scope: String,
+    pub scope_ref: String,
+    pub route_mode: String,
+    pub policy: String,
+    pub local_only: bool,
+    pub allowed_providers: Option<Vec<String>>,
+    pub pinned_provider: Option<String>,
+    pub pinned_model: Option<String>,
+    pub paid_fallback_authorized: Option<bool>,
+}
+
 pub trait ProductDataSource: Send + Sync {
     /// Returns at most `PRODUCT_TASK_LIST_LIMIT + 1` tasks in ascending
     /// `task_id` order (the caller derives the truncation flag and the cap).
@@ -311,6 +441,15 @@ pub trait ProductDataSource: Send + Sync {
         &self,
         _allowed_projects: &[String],
     ) -> Result<ProductEmergencyReport, ProductDataError> {
+        Err(ProductDataError::Unavailable)
+    }
+    /// Contract-version-8 bounded project route-scope listing in ascending
+    /// `scope`/`scope_ref` order. A source without route-scope data answers
+    /// `Unavailable`.
+    fn route_scope_settings(
+        &self,
+        _project_id: &str,
+    ) -> Result<ProductRouteScopeList, ProductDataError> {
         Err(ProductDataError::Unavailable)
     }
 }
@@ -443,6 +582,23 @@ impl ProductDataSource for StorageProductData {
             truncated,
         })
     }
+
+    fn route_scope_settings(
+        &self,
+        project_id: &str,
+    ) -> Result<ProductRouteScopeList, ProductDataError> {
+        let db = self.db.lock().map_err(|_| ProductDataError::Unavailable)?;
+        let (settings, truncated) = db
+            .list_route_scope_settings_bounded(project_id)
+            .map_err(map_storage_error)?;
+        Ok(ProductRouteScopeList {
+            settings: settings
+                .into_iter()
+                .map(ProductRouteScopeSetting::from_storage)
+                .collect(),
+            truncated,
+        })
+    }
 }
 
 /// Fixed task-control actions exposed by the product API write route.
@@ -488,6 +644,7 @@ pub enum ProductControlError {
     MissingCheckpoint,
     Blocked,
     InvalidBody,
+    PinApprovalRequired,
     Unavailable,
 }
 
@@ -501,6 +658,7 @@ impl ProductControlError {
             Self::MissingCheckpoint => PRODUCT_ERROR_MISSING_CHECKPOINT,
             Self::Blocked => PRODUCT_ERROR_CONTROL_BLOCKED,
             Self::InvalidBody => PRODUCT_ERROR_INVALID_BODY,
+            Self::PinApprovalRequired => PRODUCT_ERROR_PIN_APPROVAL_REQUIRED,
             Self::Unavailable => PRODUCT_ERROR_SOURCE_UNAVAILABLE,
         }
     }
@@ -513,7 +671,8 @@ impl ProductControlError {
             | Self::VersionConflict
             | Self::InvalidTransition
             | Self::MissingCheckpoint
-            | Self::Blocked => 409,
+            | Self::Blocked
+            | Self::PinApprovalRequired => 409,
             Self::Unavailable => 503,
         }
     }
@@ -879,6 +1038,23 @@ pub trait ProductControlSource: Send + Sync {
         expected_version: u32,
         selected: &[(String, String)],
     ) -> Result<ProductEmergencyStopState, ProductControlError>;
+    /// Contract-version-8 project route-scope set: stores one project, agent
+    /// or task scope row through `Database::set_route_scope_setting` with
+    /// `pin_change_approved = false`, so a differing stored pin pair answers
+    /// `pin_approval_required` with the row unchanged.
+    fn set_route_scope_setting(
+        &self,
+        draft: &ProductRouteScopeSetDraft,
+    ) -> Result<ProductRouteScopeSetting, ProductControlError>;
+    /// Contract-version-8 project route-scope clear: removes one stored row
+    /// with `pin_change_approved = false` (a pinned row answers
+    /// `pin_approval_required`); idempotent when absent (`Ok(None)`).
+    fn clear_route_scope_setting(
+        &self,
+        project_id: &str,
+        scope: &str,
+        scope_ref: &str,
+    ) -> Result<Option<ProductRouteScopeSetting>, ProductControlError>;
 }
 
 /// Durable SQLite-backed control source over the existing storage task-control
@@ -903,6 +1079,14 @@ impl StorageProductControl {
 
 fn map_control_error(error: StorageError) -> ProductControlError {
     match error {
+        // Route-scope pin changes always arrive with `pin_change_approved =
+        // false`, so a differing stored pin pair is refused with the fixed
+        // `pin_approval_required` label; every other route-scope validation
+        // refusal mirrors the handler pre-validation.
+        StorageError::RoutePolicy("pin_approval_required") => {
+            ProductControlError::PinApprovalRequired
+        }
+        StorageError::RoutePolicy(_) => ProductControlError::InvalidBody,
         StorageError::TaskNotFound { .. } | StorageError::ProjectMismatch { .. } => {
             ProductControlError::NotFound
         }
@@ -1113,6 +1297,57 @@ impl ProductControlSource for StorageProductControl {
             .release_emergency_stop(actor, expected_version, &refs, self.clock.as_ref())
             .map_err(map_control_error)?;
         Ok(ProductEmergencyStopState::from_storage(report.state))
+    }
+
+    fn set_route_scope_setting(
+        &self,
+        draft: &ProductRouteScopeSetDraft,
+    ) -> Result<ProductRouteScopeSetting, ProductControlError> {
+        let scope =
+            RouteScopeKind::from_str(&draft.scope).map_err(|_| ProductControlError::InvalidBody)?;
+        let route_mode =
+            RouteMode::from_str(&draft.route_mode).map_err(|_| ProductControlError::InvalidBody)?;
+        let policy =
+            ProjectPolicy::from_str(&draft.policy).map_err(|_| ProductControlError::InvalidBody)?;
+        let storage_draft = RouteScopeSettingDraft {
+            project_id: draft.project_id.clone(),
+            scope,
+            scope_ref: draft.scope_ref.clone(),
+            route_mode,
+            policy,
+            local_only: draft.local_only,
+            allowed_providers: draft.allowed_providers.clone(),
+            pinned_provider: draft.pinned_provider.clone(),
+            pinned_model: draft.pinned_model.clone(),
+            paid_fallback_authorized: draft.paid_fallback_authorized,
+            pin_change_approved: false,
+        };
+        let mut db = self
+            .db
+            .lock()
+            .map_err(|_| ProductControlError::Unavailable)?;
+        let setting = db
+            .set_route_scope_setting(&storage_draft, self.clock.as_ref())
+            .map_err(map_control_error)?;
+        Ok(ProductRouteScopeSetting::from_storage(setting))
+    }
+
+    fn clear_route_scope_setting(
+        &self,
+        project_id: &str,
+        scope: &str,
+        scope_ref: &str,
+    ) -> Result<Option<ProductRouteScopeSetting>, ProductControlError> {
+        let scope =
+            RouteScopeKind::from_str(scope).map_err(|_| ProductControlError::InvalidBody)?;
+        let mut db = self
+            .db
+            .lock()
+            .map_err(|_| ProductControlError::Unavailable)?;
+        let removed = db
+            .clear_route_scope_setting(project_id, scope, scope_ref, false, self.clock.as_ref())
+            .map_err(map_control_error)?;
+        Ok(removed.map(ProductRouteScopeSetting::from_storage))
     }
 }
 

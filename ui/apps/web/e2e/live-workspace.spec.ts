@@ -91,7 +91,7 @@ function goldenBlocks(): { first: string; second: string; third: string } {
       .slice('data: '.length),
   ) as { event: { payload: Record<string, unknown> } };
   const third = `id: 3\nevent: task_event\ndata: ${JSON.stringify({
-    contract_version: 7,
+    contract_version: 8,
     cursor: 'v1.browser-cursor-frame-3',
     event: { ...payload.event, seq: 3, state_version: 3 },
   })}\n\n`;
@@ -107,7 +107,7 @@ interface LiveRequests {
 
 function createdTaskFrame(): string {
   return `id: 1\nevent: task_event\ndata: ${JSON.stringify({
-    contract_version: 7,
+    contract_version: 8,
     cursor: 'v1.browser-cursor-task-gamma-1',
     event: {
       seq: 1,
@@ -174,7 +174,7 @@ async function installLiveRoutes(page: Page): Promise<LiveRequests> {
           status: 200,
           headers: { 'content-type': 'text/event-stream' },
           body: `event: resync\ndata: ${JSON.stringify({
-            contract_version: 7,
+            contract_version: 8,
             error: 'resync_required',
             min_seq: 6,
           })}\n\n`,
@@ -308,7 +308,7 @@ test('live workspace passes accessibility, keyboard selection and reduced-motion
           status: 200,
           headers: { 'content-type': 'text/event-stream' },
           body: `event: resync\ndata: ${JSON.stringify({
-            contract_version: 7,
+            contract_version: 8,
             error: 'resync_required',
             min_seq: 6,
           })}\n\n`,
@@ -410,7 +410,7 @@ test('live writer submits a task after owner reauthentication and explicit confi
           status: 200,
           headers: { 'content-type': 'text/event-stream' },
           body: `event: resync\ndata: ${JSON.stringify({
-            contract_version: 7,
+            contract_version: 8,
             error: 'resync_required',
             min_seq: 2,
           })}\n\n`,
@@ -423,7 +423,7 @@ test('live writer submits a task after owner reauthentication and explicit confi
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 7,
+          contract_version: 8,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -553,7 +553,7 @@ test('live writer keeps refusals visible, never retries and passes accessibility
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 7,
+          contract_version: 8,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
