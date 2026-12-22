@@ -21,16 +21,19 @@ const golden = JSON.parse(
   task_id: string;
   task_list: unknown;
   event_stream: { body: string };
+  write: Record<string, { status: number; body: unknown }>;
 };
 
 let externalRequests: string[] = [];
 let pageErrors: string[] = [];
 let consoleErrors: string[] = [];
+let expectedConsoleErrors: string[] = [];
 
 test.beforeEach(async ({ page }) => {
   externalRequests = [];
   pageErrors = [];
   consoleErrors = [];
+  expectedConsoleErrors = [];
   page.on('request', (request) => {
     const url = request.url();
     if (!url.startsWith(BASE_URL) && !url.startsWith('data:')) {
@@ -48,7 +51,13 @@ test.beforeEach(async ({ page }) => {
 test.afterEach(() => {
   expect(externalRequests, 'external network requests').toEqual([]);
   expect(pageErrors, 'page errors').toEqual([]);
-  expect(consoleErrors, 'console errors').toEqual([]);
+  const unexpectedConsoleErrors = consoleErrors.filter(
+    (message) => !expectedConsoleErrors.includes(message),
+  );
+  expect(unexpectedConsoleErrors, 'console errors').toEqual([]);
+  if (expectedConsoleErrors.length > 0) {
+    expect([...consoleErrors].sort()).toEqual([...expectedConsoleErrors].sort());
+  }
 });
 
 function withHiddenPayload(block: string): string {
@@ -94,6 +103,23 @@ interface LiveRequests {
   streamUrls: string[];
   streamHeaders: Array<Record<string, string>>;
   enrollHeaders: Array<Record<string, string>>;
+}
+
+function createdTaskFrame(): string {
+  return `id: 1\nevent: task_event\ndata: ${JSON.stringify({
+    contract_version: 4,
+    cursor: 'v1.browser-cursor-task-gamma-1',
+    event: {
+      seq: 1,
+      project_id: golden.project_id,
+      task_id: 'task-gamma',
+      type: 'task_created',
+      payload: { project_id: golden.project_id, task_id: 'task-gamma' },
+      state_version: 1,
+      created_at: 1767225600,
+      schema_version: 1,
+    },
+  })}\n\n`;
 }
 
 async function installLiveRoutes(page: Page): Promise<LiveRequests> {
@@ -313,6 +339,294 @@ test('live workspace passes accessibility, keyboard selection and reduced-motion
   expect(phaseText.trim().length).toBeGreaterThan(0);
   expect(await page.locator('body').innerText()).not.toContain(HIDDEN);
   expect(await page.content()).not.toContain(HIDDEN);
+
+  const metrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    verticalOverflow: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+  }));
+  expect(metrics.horizontalOverflow).toBeLessThanOrEqual(1);
+  expect(metrics.verticalOverflow).toBeLessThanOrEqual(1);
+  const axe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(axe.violations).toEqual([]);
+
+  await page.setViewportSize({ width: 640, height: 450 });
+  const zoomMetrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  }));
+  expect(zoomMetrics.horizontalOverflow).toBeLessThanOrEqual(1);
+  const zoomAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(zoomAxe.violations).toEqual([]);
+});
+
+test('live writer submits a task after owner reauthentication and explicit confirmation', async ({
+  page,
+}) => {
+  const writeLog: {
+    reauth: Array<{ headers: Record<string, string>; body: unknown }>;
+    submit: Array<{ headers: Record<string, string>; body: unknown }>;
+  } = { reauth: [], submit: [] };
+  const paths: string[] = [];
+  let gammaStreamCalls = 0;
+  await page.route(/\/api\/v1\//, async (route: Route) => {
+    const request = route.request();
+    const url = request.url();
+    const pathname = new URL(url).pathname;
+    paths.push(pathname);
+    if (url.endsWith('/api/v1/auth/enroll')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        }),
+      });
+      return;
+    }
+    if (url.endsWith('/api/v1/auth/reauth')) {
+      writeLog.reauth.push({ headers: request.headers(), body: request.postDataJSON() });
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(golden.write.reauth_success!.body),
+      });
+      return;
+    }
+    if (url.endsWith(`/tasks/task-gamma/events`)) {
+      gammaStreamCalls += 1;
+      if (gammaStreamCalls === 1) {
+        await route.fulfill({
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+          body: createdTaskFrame(),
+        });
+      } else {
+        await route.fulfill({
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+          body: `event: resync\ndata: ${JSON.stringify({
+            contract_version: 4,
+            error: 'resync_required',
+            min_seq: 2,
+          })}\n\n`,
+        });
+      }
+      return;
+    }
+    if (url.includes('/events')) {
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+        body: `event: resync\ndata: ${JSON.stringify({
+          contract_version: 4,
+          error: 'resync_required',
+          min_seq: 2,
+        })}\n\n`,
+      });
+      return;
+    }
+    if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+      if (request.method() === 'POST') {
+        writeLog.submit.push({ headers: request.headers(), body: request.postDataJSON() });
+        await route.fulfill({
+          status: 201,
+          contentType: 'application/json',
+          body: JSON.stringify(golden.write.submit_created!.body),
+        });
+      } else {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(golden.task_list),
+        });
+      }
+      return;
+    }
+    await route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'not_found' }),
+    });
+  });
+
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await connect(page);
+  await expect(page.getByTestId('live-reauth-state')).toHaveAttribute('data-reauth', 'none');
+  await expect(page.getByTestId('live-reauth-state')).toContainText('Not reauthenticated');
+
+  const secret = 'owner-reauth-fixture-secret';
+  await page.getByTestId('live-reauth-secret-input').fill(secret);
+  await page.getByTestId('live-reauth-button').click();
+  await expect(page.getByTestId('live-reauth-state')).toHaveAttribute('data-reauth', 'fresh');
+  await expect(page.getByTestId('live-reauth-state')).toContainText(
+    'Fresh reauthentication recorded',
+  );
+  expect(writeLog.reauth).toHaveLength(1);
+  expect(writeLog.reauth[0]!.body).toEqual({ password: secret });
+  expect(writeLog.reauth[0]!.headers['x-csrf-token']).toBe(CSRF);
+  expect(writeLog.reauth[0]!.headers['origin']).toBe(BASE_URL);
+  expect(writeLog.reauth[0]!.headers['content-type']).toContain('application/json');
+  await expect(page.getByTestId('live-reauth-secret-input')).toHaveValue('');
+  expect(await page.content()).not.toContain(secret);
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(secret);
+
+  await page.getByTestId('live-task-id-input').fill('task-gamma');
+  await page.getByTestId('live-submit-review').click();
+  await expect(page.getByTestId('live-submit-confirm-panel')).toContainText('task-gamma');
+  await expect(page.getByTestId('live-submit-confirm-panel')).toContainText(golden.project_id);
+  expect(writeLog.submit).toHaveLength(0);
+  await page.getByTestId('live-submit-close').click();
+  await expect(page.getByTestId('live-submit-confirm-panel')).toHaveCount(0);
+  expect(writeLog.submit).toHaveLength(0);
+
+  await page.getByTestId('live-submit-review').click();
+  await page.getByTestId('live-submit-confirm').click();
+  await expect(page.getByTestId('live-task-task-gamma')).toContainText('Queued');
+  await expect(page.getByTestId('live-task-task-gamma')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('live-write-status')).toContainText(
+    'Task task-gamma submitted (queued).',
+  );
+  await expect(page.getByTestId('live-task-id-input')).toHaveValue('');
+  expect(writeLog.submit).toHaveLength(1);
+  expect(writeLog.submit[0]!.body).toEqual({ task_id: 'task-gamma' });
+  expect(writeLog.submit[0]!.headers['x-csrf-token']).toBe(CSRF);
+  expect(writeLog.submit[0]!.headers['origin']).toBe(BASE_URL);
+  expect(writeLog.submit[0]!.headers['content-type']).toContain('application/json');
+  await expect(page.getByTestId('live-event-1')).toContainText('Task created');
+  expect(
+    paths.filter(
+      (pathname) =>
+        pathname !== '/api/v1/auth/enroll' &&
+        pathname !== '/api/v1/auth/reauth' &&
+        pathname !== `/api/v1/projects/${golden.project_id}/tasks` &&
+        !pathname.startsWith(`/api/v1/projects/${golden.project_id}/tasks/`),
+    ),
+  ).toEqual([]);
+});
+
+test('live writer keeps refusals visible, never retries and passes accessibility', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
+  expectedConsoleErrors = [
+    'Failed to load resource: the server responded with a status of 403 (Forbidden)',
+    'Failed to load resource: the server responded with a status of 409 (Conflict)',
+    'Failed to load resource: the server responded with a status of 400 (Bad Request)',
+  ];
+  const secret = 'owner-reauth-fixture-secret';
+  let submitCalls = 0;
+  const responses = [
+    golden.write.submit_before_reauth!,
+    golden.write.submit_duplicate!,
+    golden.write.submit_invalid_body!,
+    golden.write.submit_invalid_body!,
+  ];
+  await page.route(/\/api\/v1\//, async (route: Route) => {
+    const url = route.request().url();
+    if (url.endsWith('/api/v1/auth/enroll')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        }),
+      });
+      return;
+    }
+    if (url.endsWith('/api/v1/auth/reauth')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(golden.write.reauth_success!.body),
+      });
+      return;
+    }
+    if (url.includes('/events')) {
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+        body: `event: resync\ndata: ${JSON.stringify({
+          contract_version: 4,
+          error: 'resync_required',
+          min_seq: 2,
+        })}\n\n`,
+      });
+      return;
+    }
+    if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+      if (route.request().method() === 'POST') {
+        submitCalls += 1;
+        const response = responses[Math.min(submitCalls - 1, responses.length - 1)]!;
+        await route.fulfill({
+          status: response.status,
+          contentType: 'application/json',
+          body: JSON.stringify(response.body),
+        });
+      } else {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(golden.task_list),
+        });
+      }
+      return;
+    }
+    await route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'not_found' }),
+    });
+  });
+
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await connect(page);
+  await page.getByTestId('live-reauth-secret-input').fill(secret);
+  await page.getByTestId('live-reauth-button').click();
+  await expect(page.getByTestId('live-reauth-state')).toHaveAttribute('data-reauth', 'fresh');
+
+  await page.getByTestId('live-task-id-input').fill('task-gamma');
+  await page.getByTestId('live-submit-review').click();
+  await page.getByTestId('live-submit-confirm').click();
+  await expect(page.getByTestId('live-write-error')).toContainText(
+    'Fresh reauthentication required',
+  );
+  await expect(page.getByTestId('live-reauth-state')).toHaveAttribute('data-reauth', 'none');
+  await expect(page.getByTestId('live-task-id-input')).toHaveValue('task-gamma');
+  await expect(page.getByTestId('live-submit-confirm-panel')).toHaveCount(0);
+  expect(submitCalls).toBe(1);
+  await page.waitForTimeout(600);
+  expect(submitCalls).toBe(1);
+  expect(await page.content()).not.toContain(secret);
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(secret);
+
+  await page.getByTestId('live-reauth-secret-input').fill(secret);
+  await page.getByTestId('live-reauth-button').click();
+  await expect(page.getByTestId('live-reauth-state')).toHaveAttribute('data-reauth', 'fresh');
+  await page.getByTestId('live-submit-review').click();
+  await page.getByTestId('live-submit-confirm').click();
+  await expect(page.getByTestId('live-write-error')).toContainText('Task already exists');
+  await expect(page.getByTestId('live-reauth-state')).toHaveAttribute('data-reauth', 'fresh');
+  expect(submitCalls).toBe(2);
+  await expect(page.getByTestId('live-task-task-gamma')).toHaveCount(0);
+  await expect(page.getByTestId('live-task-task-alpha')).toContainText('Running');
+  await expect(page.getByTestId('live-task-task-beta')).toContainText('Queued');
+
+  // Keyboard submission: Enter on the review and confirm controls only sends
+  // after the explicit confirmation step.
+  await page.getByTestId('live-submit-review').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-submit-confirm-panel')).toBeVisible();
+  await page.getByTestId('live-submit-confirm').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-write-error')).toContainText('Request body rejected');
+  expect(submitCalls).toBe(3);
 
   const metrics = await page.evaluate(() => ({
     horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,

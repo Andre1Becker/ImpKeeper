@@ -4,9 +4,13 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   LIVE_DRAFT_INVALID,
+  LIVE_ERROR_ALREADY_EXISTS,
+  LIVE_ERROR_FRESH_REAUTH,
+  LIVE_ERROR_INVALID_BODY,
   LIVE_FRAME_KEYS,
   LIVE_PAYLOAD_INVALID,
   LIVE_PRODUCT_API_CONTRACT_VERSION,
+  LIVE_REAUTH_KEYS,
   LIVE_SSE_BUFFER_MAX_CHARS,
   LIVE_STREAM_EVENT_LIMIT,
   LIVE_CONTRACT_VERSION,
@@ -17,6 +21,7 @@ import {
   LIVE_EVENT_KEYS,
   LIVE_API_BASE_INVALID,
   LIVE_ERROR_RESYNC_REQUIRED,
+  LIVE_WRITE_RESPONSE_KEYS,
   activityItem,
   createSseDecoder,
   enrollLiveDevice,
@@ -24,6 +29,7 @@ import {
   formatLiveTimestamp,
   groupActivity,
   initialLiveStreamState,
+  isLiveReauthSecret,
   liveDraftKey,
   liveErrorLabel,
   liveStreamClosed,
@@ -33,15 +39,20 @@ import {
   liveStreamOpen,
   liveStreamResync,
   liveStreamRetryDelayMs,
+  mergeLiveTask,
   parseLiveEnrollment,
   parseLiveErrorResponse,
   parseLiveEventFrame,
+  parseLiveReauthResponse,
   parseLiveResyncFrame,
+  parseLiveSubmitResponse,
   parseLiveTaskDetail,
   parseLiveTaskList,
   parseLiveTaskSummary,
   readLiveDraft,
+  reauthLiveOwner,
   runLiveTaskStream,
+  submitLiveTask,
   validateLiveApiBase,
   writeLiveDraft,
   type LiveDraftStorage,
@@ -69,6 +80,7 @@ const golden = JSON.parse(readFileSync(goldenPath, 'utf8')) as {
   event_stream: { status: number; content_type: string; body: string };
   resync_stream_frame: string;
   errors: Record<string, { status: number; body: unknown }>;
+  write: Record<string, { status: number; body: unknown; content_type: string }>;
 };
 
 function rustNumberConst(source: string, name: string): string {
@@ -169,8 +181,15 @@ describe('live product API contract binding', () => {
     expect(rustStringArray(productApiSource, 'PRODUCT_TASK_KEYS')).toEqual([...LIVE_TASK_KEYS]);
     expect(rustStringArray(productApiSource, 'PRODUCT_EVENT_KEYS')).toEqual([...LIVE_EVENT_KEYS]);
     expect(rustStringArray(productApiSource, 'PRODUCT_FRAME_KEYS')).toEqual([...LIVE_FRAME_KEYS]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_WRITE_RESPONSE_KEYS')).toEqual([
+      ...LIVE_WRITE_RESPONSE_KEYS,
+    ]);
+    expect(LIVE_REAUTH_KEYS).toEqual(['reauthenticated']);
     expect(LIVE_RESYNC_KEYS).toEqual(['contract_version', 'error', 'min_seq']);
     expect(LIVE_ERROR_RESYNC_REQUIRED).toBe('resync_required');
+    expect(LIVE_ERROR_FRESH_REAUTH).toBe('fresh_reauth_required');
+    expect(LIVE_ERROR_ALREADY_EXISTS).toBe('task_already_exists');
+    expect(LIVE_ERROR_INVALID_BODY).toBe('invalid_body');
     expect(LIVE_PRODUCT_API_CONTRACT_VERSION).toBe(4);
     for (const [name, label] of [
       ['PRODUCT_ERROR_NOT_FOUND', 'not_found'],
@@ -179,6 +198,10 @@ describe('live product API contract binding', () => {
       ['PRODUCT_ERROR_RESYNC_REQUIRED', 'resync_required'],
       ['PRODUCT_ERROR_SOURCE_UNAVAILABLE', 'source_unavailable'],
       ['PRODUCT_ERROR_INVALID_QUERY', 'invalid_query'],
+      ['PRODUCT_ERROR_INVALID_BODY', 'invalid_body'],
+      ['PRODUCT_ERROR_TASK_ALREADY_EXISTS', 'task_already_exists'],
+      ['PRODUCT_ERROR_FRESH_REAUTH_REQUIRED', 'fresh_reauth_required'],
+      ['PRODUCT_ERROR_OWNER_REQUIRED', 'owner_required'],
     ] as const) {
       const match = new RegExp(`pub const ${name}: &str = "([a-z_]+)";`).exec(productApiSource);
       expect(match?.[1], name).toBe(label);
@@ -191,8 +214,14 @@ describe('live product API contract binding', () => {
       'session expired or revoked',
       'project not allowed',
       'route_not_allowed',
+      'reauthentication failed',
+      'csrf or origin check failed',
     ]) {
       expect(remoteSource, label).toContain(label);
+    }
+    expect(remoteSource).toContain('json!({"reauthenticated": true})');
+    for (const label of ['malformed json', 'reauthentication failed']) {
+      expect(remoteSource, label).toContain(`json!({"error": "${label}"})`);
     }
   });
 
@@ -305,7 +334,22 @@ describe('live product API contract binding', () => {
     );
     expect(unavailable.ok && unavailable.value.kind).toBe('unavailable');
     expect(liveErrorLabel('authentication required')).toBe('Not signed in');
+    expect(liveErrorLabel('reauthentication failed')).toBe('Reauthentication failed');
+    expect(liveErrorLabel('owner_required')).toBe('Owner session required');
+    expect(liveErrorLabel('csrf or origin check failed')).toBe('Origin or CSRF check failed');
+    expect(liveErrorLabel('fresh_reauth_required')).toBe('Fresh reauthentication required');
+    expect(liveErrorLabel('task_already_exists')).toBe('Task already exists');
+    expect(liveErrorLabel('invalid_body')).toBe('Request body rejected');
+    expect(liveErrorLabel('malformed json')).toBe('Request body rejected');
     expect(liveErrorLabel('invented')).toBe('Unexpected response');
+    expect(parseLiveErrorResponse(403, { error: 'owner_required' })).toEqual({
+      ok: true,
+      value: { kind: 'denied', status: 403, error: 'owner_required' },
+    });
+    expect(parseLiveErrorResponse(403, { error: 'csrf or origin check failed' })).toEqual({
+      ok: true,
+      value: { kind: 'denied', status: 403, error: 'csrf or origin check failed' },
+    });
 
     for (const [status, body] of [
       [500, { error: 'not_found' }],
@@ -313,12 +357,393 @@ describe('live product API contract binding', () => {
       [403, { message: 'project not allowed' }],
       [409, { error: 'resync_required', min_seq: 0 }],
       [409, { error: 'resync_required', min_seq: 2, extra: 1 }],
+      [409, { error: 'resync_required' }],
+      [409, { error: 'fresh_reauth_required' }],
     ] as const) {
       expect(parseLiveErrorResponse(status, body), JSON.stringify(body)).toEqual({
         ok: false,
         label: LIVE_PAYLOAD_INVALID,
       });
     }
+  });
+
+  it('parses every Rust-generated write response and fails closed on malformed variants', () => {
+    const created = parseLiveSubmitResponse(golden.write.submit_created!.body, 'task-gamma');
+    expect(created.ok).toBe(true);
+    if (created.ok) {
+      expect(created.value.task_id).toBe('task-gamma');
+      expect(created.value.status).toBe('queued');
+      expect(created.value.step).toBe(0);
+      expect(created.value.version).toBe(1);
+    }
+    for (const [body, expectedId, label] of [
+      [golden.write.submit_created!.body, 'task-other', LIVE_PAYLOAD_INVALID],
+      [
+        { ...(golden.write.submit_created!.body as Record<string, unknown>), extra: true },
+        'task-gamma',
+        LIVE_PAYLOAD_INVALID,
+      ],
+      [
+        {
+          contract_version: 3,
+          task: (golden.write.submit_created!.body as { task: unknown }).task,
+        },
+        'task-gamma',
+        LIVE_CONTRACT_VERSION,
+      ],
+      [
+        { contract_version: 4, task: { task_id: 'task-gamma' } },
+        'task-gamma',
+        LIVE_PAYLOAD_INVALID,
+      ],
+      [golden.write.submit_created!.body, 'bad id', LIVE_PAYLOAD_INVALID],
+      [null, 'task-gamma', LIVE_PAYLOAD_INVALID],
+    ] as const) {
+      expect(parseLiveSubmitResponse(body, expectedId), JSON.stringify(body)).toEqual({
+        ok: false,
+        label,
+      });
+    }
+
+    expect(parseLiveReauthResponse(golden.write.reauth_success!.body)).toEqual({
+      ok: true,
+      value: true,
+    });
+    for (const body of [
+      { reauthenticated: false },
+      { reauthenticated: true, extra: 1 },
+      { reauthenticated: 'true' },
+      {},
+      null,
+    ]) {
+      expect(parseLiveReauthResponse(body)).toEqual({
+        ok: false,
+        label: LIVE_PAYLOAD_INVALID,
+      });
+    }
+
+    expect(
+      parseLiveErrorResponse(
+        golden.write.reauth_wrong_secret!.status,
+        golden.write.reauth_wrong_secret!.body,
+      ),
+    ).toEqual({ ok: true, value: { kind: 'auth', status: 401, error: 'reauthentication failed' } });
+    expect(
+      parseLiveErrorResponse(
+        golden.write.submit_before_reauth!.status,
+        golden.write.submit_before_reauth!.body,
+      ),
+    ).toEqual({
+      ok: true,
+      value: { kind: 'reauth', status: 403, error: 'fresh_reauth_required' },
+    });
+    expect(
+      parseLiveErrorResponse(
+        golden.write.submit_invalid_body!.status,
+        golden.write.submit_invalid_body!.body,
+      ),
+    ).toEqual({ ok: true, value: { kind: 'protocol', status: 400, error: 'invalid_body' } });
+    expect(
+      parseLiveErrorResponse(
+        golden.write.submit_duplicate!.status,
+        golden.write.submit_duplicate!.body,
+      ),
+    ).toEqual({ ok: true, value: { kind: 'protocol', status: 409, error: 'task_already_exists' } });
+    expect(
+      parseLiveErrorResponse(
+        golden.write.submit_unauthenticated!.status,
+        golden.write.submit_unauthenticated!.body,
+      ),
+    ).toEqual({ ok: true, value: { kind: 'auth', status: 401, error: 'authentication required' } });
+    expect(
+      parseLiveErrorResponse(
+        golden.write.submit_bad_csrf!.status,
+        golden.write.submit_bad_csrf!.body,
+      ),
+    ).toEqual({
+      ok: true,
+      value: { kind: 'denied', status: 403, error: 'csrf or origin check failed' },
+    });
+  });
+});
+
+describe('live write client helpers', () => {
+  it('submits one task with the exact body, CSRF header and a single request', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return fakeJsonResponse(201, golden.write.submit_created!.body);
+    }) as unknown as typeof fetch;
+    const result = await submitLiveTask({
+      apiBase: '/proxy',
+      projectId: golden.project_id,
+      taskId: 'task-gamma',
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl,
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.task_id).toBe('task-gamma');
+      expect(result.value.status).toBe('queued');
+    }
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe(`/proxy/api/v1/projects/${golden.project_id}/tasks`);
+    expect(calls[0]!.init.method).toBe('POST');
+    expect(calls[0]!.init.credentials).toBe('same-origin');
+    expect(calls[0]!.init.headers).toMatchObject({
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': 'csrf-token-0123456789',
+    });
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ task_id: 'task-gamma' });
+
+    // A refusal performs exactly one request too (no automatic retry).
+    let refusedCalls = 0;
+    const refused = await submitLiveTask({
+      apiBase: '',
+      projectId: golden.project_id,
+      taskId: 'task-gamma',
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl: (async () => {
+        refusedCalls += 1;
+        return fakeJsonResponse(403, golden.write.submit_before_reauth!.body);
+      }) as unknown as typeof fetch,
+    });
+    expect(refused).toEqual({ ok: false, label: 'fresh_reauth_required' });
+    expect(refusedCalls).toBe(1);
+
+    // Invalid inputs never reach the network.
+    let invalidCalls = 0;
+    const noNetwork = (async () => {
+      invalidCalls += 1;
+      return fakeJsonResponse(201, golden.write.submit_created!.body);
+    }) as unknown as typeof fetch;
+    expect(
+      await submitLiveTask({
+        apiBase: '',
+        projectId: golden.project_id,
+        taskId: 'bad id',
+        csrfToken: 'csrf-token-0123456789',
+        fetchImpl: noNetwork,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      await submitLiveTask({
+        apiBase: '',
+        projectId: golden.project_id,
+        taskId: 'task-gamma',
+        csrfToken: '',
+        fetchImpl: noNetwork,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(invalidCalls).toBe(0);
+  });
+
+  it('reauthenticates the owner once with the secret only in the JSON body', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const secret = 'owner-reauth-fixture-secret';
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return fakeJsonResponse(200, golden.write.reauth_success!.body);
+    }) as unknown as typeof fetch;
+    const result = await reauthLiveOwner({
+      apiBase: '',
+      csrfToken: 'csrf-token-0123456789',
+      secret,
+      fetchImpl,
+    });
+    expect(result).toEqual({ ok: true, value: true });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe('/api/v1/auth/reauth');
+    expect(calls[0]!.url).not.toContain(secret);
+    expect(calls[0]!.init.method).toBe('POST');
+    expect(calls[0]!.init.credentials).toBe('same-origin');
+    expect(calls[0]!.init.headers).toMatchObject({
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': 'csrf-token-0123456789',
+    });
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ password: secret });
+
+    let wrongCalls = 0;
+    const wrong = await reauthLiveOwner({
+      apiBase: '',
+      csrfToken: 'csrf-token-0123456789',
+      secret: 'wrong-secret',
+      fetchImpl: (async () => {
+        wrongCalls += 1;
+        return fakeJsonResponse(401, golden.write.reauth_wrong_secret!.body);
+      }) as unknown as typeof fetch,
+    });
+    expect(wrong).toEqual({ ok: false, label: 'reauthentication failed' });
+    expect(wrongCalls).toBe(1);
+
+    let invalidCalls = 0;
+    const noNetwork = (async () => {
+      invalidCalls += 1;
+      return fakeJsonResponse(200, golden.write.reauth_success!.body);
+    }) as unknown as typeof fetch;
+    for (const badSecret of ['', 'x'.repeat(513), 'line\nbreak', 'tab\tsecret', 'null\0byte']) {
+      expect(
+        await reauthLiveOwner({
+          apiBase: '',
+          csrfToken: 'csrf-token-0123456789',
+          secret: badSecret,
+          fetchImpl: noNetwork,
+        }),
+      ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    }
+    expect(invalidCalls).toBe(0);
+    expect(isLiveReauthSecret('valid-secret')).toBe(true);
+    expect(isLiveReauthSecret('')).toBe(false);
+    expect(isLiveReauthSecret('tab\tsecret')).toBe(false);
+  });
+
+  it('requires the documented success statuses and fails closed on write-route resync bodies', async () => {
+    const submitCreated = golden.write.submit_created!.body;
+    const reauthOk = golden.write.reauth_success!.body;
+    expect(
+      await submitLiveTask({
+        apiBase: '',
+        projectId: golden.project_id,
+        taskId: 'task-gamma',
+        csrfToken: 'csrf-token-0123456789',
+        fetchImpl: (async () => fakeJsonResponse(200, submitCreated)) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      await reauthLiveOwner({
+        apiBase: '',
+        csrfToken: 'csrf-token-0123456789',
+        secret: 'owner-reauth-fixture-secret',
+        fetchImpl: (async () => fakeJsonResponse(201, reauthOk)) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      await submitLiveTask({
+        apiBase: '',
+        projectId: golden.project_id,
+        taskId: 'task-gamma',
+        csrfToken: 'csrf-token-0123456789',
+        fetchImpl: (async () =>
+          fakeJsonResponse(409, {
+            error: 'resync_required',
+            min_seq: 2,
+          })) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      await submitLiveTask({
+        apiBase: '',
+        projectId: golden.project_id,
+        taskId: 'task-gamma',
+        csrfToken: 'csrf-token-0123456789',
+        fetchImpl: (async () =>
+          fakeJsonResponse(403, golden.write.submit_bad_csrf!.body)) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: 'csrf or origin check failed' });
+  });
+
+  it('maps a network failure once and keeps the merged task list sorted and capped', async () => {
+    let networkCalls = 0;
+    const offline = (async () => {
+      networkCalls += 1;
+      throw new Error('offline');
+    }) as unknown as typeof fetch;
+    expect(
+      await submitLiveTask({
+        apiBase: '',
+        projectId: golden.project_id,
+        taskId: 'task-gamma',
+        csrfToken: 'csrf-token-0123456789',
+        fetchImpl: offline,
+      }),
+    ).toEqual({ ok: false, label: 'network_error' });
+    expect(networkCalls).toBe(1);
+
+    const list = {
+      project_id: golden.project_id,
+      tasks: [
+        {
+          task_id: 'task-alpha',
+          status: 'running',
+          step: 1,
+          version: 2,
+          attempt: 1,
+          wait_reason: null,
+          resume_policy: 'auto' as const,
+          next_eligible_at: null,
+          updated_at: 1767225600,
+        },
+        {
+          task_id: 'task-beta',
+          status: 'queued',
+          step: 0,
+          version: 1,
+          attempt: 1,
+          wait_reason: null,
+          resume_policy: 'auto' as const,
+          next_eligible_at: null,
+          updated_at: 1767225600,
+        },
+      ],
+      truncated: false,
+    };
+    const created = {
+      task_id: 'task-gamma',
+      status: 'queued',
+      step: 0,
+      version: 1,
+      attempt: 1,
+      wait_reason: null,
+      resume_policy: 'auto' as const,
+      next_eligible_at: null,
+      updated_at: 1767225600,
+    };
+    const merged = mergeLiveTask(list, created);
+    expect(merged.tasks.map((task) => task.task_id)).toEqual([
+      'task-alpha',
+      'task-beta',
+      'task-gamma',
+    ]);
+    expect(merged.truncated).toBe(false);
+    expect(list.tasks).toHaveLength(2);
+    const replaced = mergeLiveTask(list, { ...created, task_id: 'task-beta', version: 2 });
+    expect(replaced.tasks.map((task) => task.task_id)).toEqual(['task-alpha', 'task-beta']);
+    expect(replaced.tasks[1]!.version).toBe(2);
+    const middle = mergeLiveTask(list, { ...created, task_id: 'task-aardvark' });
+    expect(middle.tasks.map((task) => task.task_id)).toEqual([
+      'task-aardvark',
+      'task-alpha',
+      'task-beta',
+    ]);
+
+    const full = {
+      project_id: golden.project_id,
+      tasks: Array.from({ length: LIVE_TASK_LIST_LIMIT }, (_, index) => ({
+        ...created,
+        task_id: `task-${String(index).padStart(3, '0')}`,
+      })),
+      truncated: false,
+    };
+    const capped = mergeLiveTask(full, { ...created, task_id: 'task-zzz' });
+    expect(capped.tasks).toHaveLength(LIVE_TASK_LIST_LIMIT);
+    expect(capped.truncated).toBe(true);
+    expect(capped.tasks[0]!.task_id).toBe('task-000');
+    expect(capped.tasks[capped.tasks.length - 1]!.task_id).toBe('task-255');
+    const alreadyTruncated = mergeLiveTask(
+      {
+        project_id: golden.project_id,
+        tasks: Array.from({ length: LIVE_TASK_LIST_LIMIT }, (_, index) => ({
+          ...created,
+          task_id: `task-${String(index).padStart(3, '0')}`,
+        })),
+        truncated: true,
+      },
+      { ...created, task_id: 'task-aardvark' },
+    );
+    expect(alreadyTruncated.truncated).toBe(true);
+    expect(alreadyTruncated.tasks).toHaveLength(LIVE_TASK_LIST_LIMIT);
   });
 });
 

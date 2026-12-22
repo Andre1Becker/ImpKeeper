@@ -22,10 +22,12 @@ use synapbench_core::redaction::Redactor;
 use synapbench_core::task::TaskStatus;
 use synapbench_security::audit::AuditLog;
 use synapbench_security::product_api::{
-    ProductDataError, ProductDataSource, ProductReplay, ProductTask, StorageProductData,
+    ProductControlSource, ProductDataError, ProductDataSource, ProductReplay, ProductTask,
+    StorageProductControl, StorageProductData,
 };
 use synapbench_security::remote::{
-    BindMode, RemoteConfig, RunningServer, start_server_with_product_data,
+    BindMode, RemoteConfig, RunningServer, start_server_with_product_api,
+    start_server_with_product_data,
 };
 use synapbench_storage::{Database, Transition};
 
@@ -33,6 +35,8 @@ const PROJECT: &str = "golden-project";
 const TASK: &str = "task-alpha";
 const NOW: i64 = 1_767_225_600;
 const ENROLL_TOKEN: &str = "golden-enrollment-token-0123456789";
+const WRITE_ENROLL_TOKEN: &str = "golden-write-enrollment-token-0123456789";
+const OWNER_REAUTH_SECRET: &str = "golden-owner-reauth-secret";
 const ORIGIN: &str = "http://127.0.0.1:4173";
 const GOLDEN_NAME: &str = "live-api-rust-golden.json";
 
@@ -139,6 +143,47 @@ fn json_body(response: &RawResponse) -> Value {
     serde_json::from_slice(&response.body).expect("json body")
 }
 
+fn response_record(response: &RawResponse) -> Value {
+    json!({
+        "status": response.status,
+        "body": json_body(response),
+        "content_type": response.headers.get("content-type").cloned().unwrap_or_default(),
+    })
+}
+
+/// Browser-shaped state-changing request: allowlisted `Origin`, the session
+/// `X-CSRF-Token` header and an exact JSON body.
+fn post_json(
+    addr: SocketAddr,
+    path: &str,
+    cookie: Option<&str>,
+    csrf: Option<&str>,
+    body: &str,
+) -> RawResponse {
+    let mut head = format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n");
+    if let Some(cookie) = cookie {
+        head.push_str(&format!("Cookie: {cookie}\r\n"));
+    }
+    head.push_str(&format!(
+        "Origin: {ORIGIN}\r\nContent-Type: application/json\r\n"
+    ));
+    if let Some(csrf) = csrf {
+        head.push_str(&format!("X-CSRF-Token: {csrf}\r\n"));
+    }
+    head.push_str(&format!(
+        "Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    ));
+    let text = send(addr, &head);
+    let (head, body) = text.split_once("\r\n\r\n").expect("http response");
+    let (status, headers) = parse_head(head);
+    RawResponse {
+        status,
+        headers,
+        body: body.as_bytes().to_vec(),
+    }
+}
+
 fn stream_frames(addr: SocketAddr, path: &str, cookie: &str, csrf: &str, want: usize) -> String {
     let mut stream = TcpStream::connect(addr).expect("connect");
     stream
@@ -207,8 +252,12 @@ fn start_product_server(
 }
 
 fn enroll(addr: SocketAddr) -> (String, String) {
+    enroll_with_token(addr, ENROLL_TOKEN)
+}
+
+fn enroll_with_token(addr: SocketAddr, token: &str) -> (String, String) {
     let raw = format!(
-        "POST /api/v1/auth/enroll HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Enrollment-Token: {ENROLL_TOKEN}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        "POST /api/v1/auth/enroll HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Enrollment-Token: {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
     let text = send(addr, &raw);
     let (head, body) = text.split_once("\r\n\r\n").expect("enroll response");
@@ -222,6 +271,135 @@ fn enroll(addr: SocketAddr) -> (String, String) {
         .expect("csrf token")
         .to_string();
     (cookie, csrf)
+}
+
+/// Real write-route wire responses from a durable WP02 loopback product server
+/// with both the product data and product control sources.
+fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("product-write.sqlite");
+    let mut random = DeterministicRandom::new(17);
+    let redactor = Redactor::empty();
+    let mut writer = Database::open_migrated(&db_path, clock.as_ref(), &mut random)?;
+    writer.create_task(PROJECT, TASK, clock.as_ref(), &redactor)?;
+    let read_db = Database::open_migrated(&db_path, clock.as_ref(), &mut random)?;
+    let control_db = Database::open_migrated(&db_path, clock.as_ref(), &mut random)?;
+    let clock_dyn: Arc<dyn Clock> = Arc::new(SharedClock(Arc::clone(clock)));
+    let audit_dir = tempfile::tempdir()?;
+    let audit = Arc::new(AuditLog::open(
+        &audit_dir.path().join("audit.db"),
+        Arc::clone(&clock_dyn),
+    )?);
+    let product: Arc<dyn ProductDataSource> = Arc::new(StorageProductData::new(read_db));
+    let control: Arc<dyn ProductControlSource> = Arc::new(StorageProductControl::new(
+        control_db,
+        Arc::clone(&clock_dyn),
+        redactor,
+    ));
+    let config = RemoteConfig {
+        mode: Some(BindMode::Loopback),
+        bind_addr: Some("127.0.0.1:0".parse()?),
+        tls: None,
+        trusted_proxies: vec![],
+        allowed_hosts: vec![],
+        allowed_origins: vec![ORIGIN.into()],
+        allowed_projects: vec![PROJECT.into()],
+        product_read_only: false,
+        socket_path: None,
+        allow_wildcard_with_tls: false,
+    };
+    let server = start_server_with_product_api(
+        config,
+        Arc::clone(&clock_dyn),
+        audit,
+        Redactor::empty(),
+        OWNER_REAUTH_SECRET.into(),
+        WRITE_ENROLL_TOKEN.into(),
+        product,
+        Some(control),
+        None,
+    )?;
+    let addr = server.address().expect("tcp address");
+    let (cookie, csrf) = enroll_with_token(addr, WRITE_ENROLL_TOKEN);
+    let submit_path = format!("/api/v1/projects/{PROJECT}/tasks");
+    let reauth_path = "/api/v1/auth/reauth";
+
+    let reauth_wrong = post_json(
+        addr,
+        reauth_path,
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"password":"wrong-owner-secret"}"#,
+    );
+    assert_eq!(reauth_wrong.status, 401, "wrong reauth secret");
+    let submit_before_reauth = post_json(
+        addr,
+        &submit_path,
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"task_id":"task-beta"}"#,
+    );
+    assert_eq!(submit_before_reauth.status, 403, "submit before reauth");
+    let reauth_success = post_json(
+        addr,
+        reauth_path,
+        Some(&cookie),
+        Some(&csrf),
+        &format!(r#"{{"password":"{OWNER_REAUTH_SECRET}"}}"#),
+    );
+    assert_eq!(reauth_success.status, 200, "owner reauth");
+    let submit_bad_csrf = post_json(
+        addr,
+        &submit_path,
+        Some(&cookie),
+        Some("wrong-csrf-token"),
+        r#"{"task_id":"task-epsilon"}"#,
+    );
+    assert_eq!(submit_bad_csrf.status, 403, "wrong csrf token");
+    let submit_invalid = post_json(
+        addr,
+        &submit_path,
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"task_id":"bad id"}"#,
+    );
+    assert_eq!(submit_invalid.status, 400, "invalid task id");
+    let submit_duplicate = post_json(
+        addr,
+        &submit_path,
+        Some(&cookie),
+        Some(&csrf),
+        &format!(r#"{{"task_id":"{TASK}"}}"#),
+    );
+    assert_eq!(submit_duplicate.status, 409, "duplicate task id");
+    let submit_created = post_json(
+        addr,
+        &submit_path,
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"task_id":"task-gamma"}"#,
+    );
+    assert_eq!(submit_created.status, 201, "task created");
+    let submit_unauthenticated = post_json(
+        addr,
+        &submit_path,
+        None,
+        None,
+        r#"{"task_id":"task-delta"}"#,
+    );
+    assert_eq!(submit_unauthenticated.status, 401, "unauthenticated submit");
+
+    server.shutdown();
+    Ok(json!({
+        "reauth_success": response_record(&reauth_success),
+        "reauth_wrong_secret": response_record(&reauth_wrong),
+        "submit_before_reauth": response_record(&submit_before_reauth),
+        "submit_bad_csrf": response_record(&submit_bad_csrf),
+        "submit_invalid_body": response_record(&submit_invalid),
+        "submit_duplicate": response_record(&submit_duplicate),
+        "submit_created": response_record(&submit_created),
+        "submit_unauthenticated": response_record(&submit_unauthenticated),
+    }))
 }
 
 fn generate(clock: Arc<FixedClock>) -> Result<Value, Box<dyn std::error::Error>> {
@@ -404,13 +582,8 @@ fn generate(clock: Arc<FixedClock>) -> Result<Value, Box<dyn std::error::Error>>
     );
     assert_eq!(source_unavailable.status, 503);
 
-    let error = |response: &RawResponse| {
-        json!({
-            "status": response.status,
-            "body": json_body(response),
-            "content_type": response.headers.get("content-type").cloned().unwrap_or_default(),
-        })
-    };
+    let error = |response: &RawResponse| response_record(response);
+    let write = generate_write(&clock)?;
     let record = json!({
         "generated_by": "cargo test -p synapbench-security --test product_api_ui_golden (UPDATE_LIVE_GOLDEN=1)",
         "contract": "docs/contracts/product-api-contracts.md",
@@ -433,6 +606,7 @@ fn generate(clock: Arc<FixedClock>) -> Result<Value, Box<dyn std::error::Error>>
             "resync_required": error(&resync_required),
             "source_unavailable": error(&source_unavailable),
         },
+        "write": write,
     });
     server.shutdown();
     unavailable_server.shutdown();

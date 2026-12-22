@@ -1989,7 +1989,8 @@ pre {
 
 /* ---------- WP12 live product API workspace ---------- */
 .sb-live {
-  min-height: 100vh;
+  height: 100vh;
+  overflow-y: auto;
   margin: 0;
   padding: 18px 20px 32px;
   display: flex;
@@ -2258,6 +2259,15 @@ pre {
   gap: 6px;
   padding-top: 8px;
   border-top: 1px dashed var(--line);
+}
+.sb-live-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--control, var(--line));
+  border-radius: 8px;
+  background: var(--panel-2);
 }
 @media (max-width: 860px) {
   .sb-live-grid {

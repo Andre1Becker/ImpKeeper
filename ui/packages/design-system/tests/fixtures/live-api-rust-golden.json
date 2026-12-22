@@ -103,5 +103,74 @@
       }
     ],
     "truncated": false
+  },
+  "write": {
+    "reauth_success": {
+      "body": {
+        "reauthenticated": true
+      },
+      "content_type": "application/json",
+      "status": 200
+    },
+    "reauth_wrong_secret": {
+      "body": {
+        "error": "reauthentication failed"
+      },
+      "content_type": "application/json",
+      "status": 401
+    },
+    "submit_bad_csrf": {
+      "body": {
+        "error": "csrf or origin check failed"
+      },
+      "content_type": "application/json",
+      "status": 403
+    },
+    "submit_before_reauth": {
+      "body": {
+        "error": "fresh_reauth_required"
+      },
+      "content_type": "application/json",
+      "status": 403
+    },
+    "submit_created": {
+      "body": {
+        "contract_version": 4,
+        "task": {
+          "attempt": 1,
+          "next_eligible_at": null,
+          "resume_policy": "auto",
+          "status": "queued",
+          "step": 0,
+          "task_id": "task-gamma",
+          "updated_at": 1767225600,
+          "version": 1,
+          "wait_reason": null
+        }
+      },
+      "content_type": "application/json",
+      "status": 201
+    },
+    "submit_duplicate": {
+      "body": {
+        "error": "task_already_exists"
+      },
+      "content_type": "application/json",
+      "status": 409
+    },
+    "submit_invalid_body": {
+      "body": {
+        "error": "invalid_body"
+      },
+      "content_type": "application/json",
+      "status": 400
+    },
+    "submit_unauthenticated": {
+      "body": {
+        "error": "authentication required"
+      },
+      "content_type": "application/json",
+      "status": 401
+    }
   }
 }

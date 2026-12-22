@@ -16,6 +16,7 @@ const golden = JSON.parse(
   task_id: string;
   task_list: unknown;
   event_stream: { body: string };
+  write: Record<string, { status: number; body: unknown }>;
 };
 
 const ENROLL_TOKEN = 'enrollment-token-0123456789';
@@ -397,5 +398,481 @@ describe('live product API workspace', () => {
     }) as unknown as typeof fetch;
     render(<LiveWorkspace apiBase="https://evil.example" fetchImpl={fetchImpl} />);
     expect(screen.getByTestId('live-error').textContent).toContain('interface_live_api_base');
+  });
+
+  it('submits a task only after review and confirmation with fresh owner reauthentication', async () => {
+    const storage = memoryStorage();
+    const calls: Call[] = [];
+    const reauthResponses = [jsonResponse(200, golden.write.reauth_success!.body)];
+    const submitResponses = [jsonResponse(201, golden.write.submit_created!.body)];
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        return jsonResponse(200, {
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        });
+      }
+      if (url.endsWith('/api/v1/auth/reauth')) {
+        return reauthResponses.shift()!;
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        if (init.method === 'POST') {
+          return submitResponses.shift()!;
+        }
+        return jsonResponse(200, golden.task_list);
+      }
+      return jsonResponse(404, { error: 'not_found' });
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('none');
+    expect(screen.getByTestId('live-reauth-state').textContent).toContain('Not reauthenticated');
+    const postsBefore = calls.filter((call) => call.init.method === 'POST').length;
+    expect(postsBefore).toBe(1);
+
+    // An empty or invalid secret never reaches the network.
+    fireEvent.click(screen.getByTestId('live-reauth-button'));
+    await settle();
+    expect(screen.getByTestId('live-write-error').textContent).toContain(
+      'Enter the owner reauthentication secret',
+    );
+    expect(calls.filter((call) => call.url.endsWith('/api/v1/auth/reauth'))).toHaveLength(0);
+
+    const secret = 'owner-reauth-fixture-secret';
+    fireEvent.change(screen.getByTestId('live-reauth-secret-input'), {
+      target: { value: secret },
+    });
+    fireEvent.click(screen.getByTestId('live-reauth-button'));
+    await settle();
+    const reauthCalls = calls.filter((call) => call.url.endsWith('/api/v1/auth/reauth'));
+    expect(reauthCalls).toHaveLength(1);
+    expect(reauthCalls[0]!.init.method).toBe('POST');
+    expect(reauthCalls[0]!.init.credentials).toBe('same-origin');
+    expect((reauthCalls[0]!.init.headers as Record<string, string>)['X-CSRF-Token']).toBe(CSRF);
+    expect(JSON.parse(String(reauthCalls[0]!.init.body))).toEqual({ password: secret });
+    expect(reauthCalls[0]!.url).not.toContain(secret);
+    expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('fresh');
+    expect(screen.getByTestId('live-reauth-state').textContent).toContain(
+      'Fresh reauthentication recorded',
+    );
+    expect((screen.getByTestId('live-reauth-secret-input') as HTMLInputElement).value).toBe('');
+    expect(document.body.textContent).not.toContain(secret);
+    expect(document.body.innerHTML).not.toContain(secret);
+    expect(JSON.stringify(storage.map)).not.toContain(secret);
+
+    // Review opens the confirmation; nothing is submitted until confirmed.
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-gamma' },
+    });
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    expect(screen.getByTestId('live-submit-confirm-panel').textContent).toContain('task-gamma');
+    expect(screen.getByTestId('live-submit-confirm-panel').textContent).toContain(
+      golden.project_id,
+    );
+    expect(calls.filter((call) => call.init.method === 'POST')).toHaveLength(2);
+    fireEvent.click(screen.getByTestId('live-submit-close'));
+    expect(screen.queryByTestId('live-submit-confirm-panel')).toBeNull();
+    expect(calls.filter((call) => call.init.method === 'POST')).toHaveLength(2);
+
+    // Invalid task id is refused client-side without a request.
+    fireEvent.change(screen.getByTestId('live-task-id-input'), { target: { value: 'bad id' } });
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    expect(screen.queryByTestId('live-submit-confirm-panel')).toBeNull();
+    expect(screen.getByTestId('live-write-error').textContent).toContain('Enter a task id');
+    expect(calls.filter((call) => call.init.method === 'POST')).toHaveLength(2);
+
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-gamma' },
+    });
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    fireEvent.click(screen.getByTestId('live-submit-confirm'));
+    await settle();
+    const submitCalls = calls.filter(
+      (call) =>
+        call.url.endsWith(`/projects/${golden.project_id}/tasks`) && call.init.method === 'POST',
+    );
+    expect(submitCalls).toHaveLength(1);
+    expect(submitCalls[0]!.init.credentials).toBe('same-origin');
+    expect((submitCalls[0]!.init.headers as Record<string, string>)['X-CSRF-Token']).toBe(CSRF);
+    expect(JSON.parse(String(submitCalls[0]!.init.body))).toEqual({ task_id: 'task-gamma' });
+    expect(screen.queryByTestId('live-submit-confirm-panel')).toBeNull();
+    expect(screen.getByTestId('live-task-task-gamma').textContent).toContain('Queued');
+    expect(screen.getByTestId('live-task-task-gamma').getAttribute('aria-pressed')).toBe('true');
+    expect((screen.getByTestId('live-task-id-input') as HTMLInputElement).value).toBe('');
+    expect(screen.getByTestId('live-write-status').textContent).toContain(
+      'Task task-gamma submitted (queued).',
+    );
+    expect(
+      screen.getAllByTestId(/^live-task-task-/).map((node) => node.getAttribute('data-testid')),
+    ).toEqual(['live-task-task-alpha', 'live-task-task-beta', 'live-task-task-gamma']);
+
+    // Disconnect clears the fresh reauthentication state.
+    fireEvent.click(screen.getByTestId('live-disconnect'));
+    connectForm();
+    await settle();
+    expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('none');
+  });
+
+  it('keeps refusals visible without losing input, clears reauth and never retries', async () => {
+    const storage = memoryStorage();
+    const calls: Call[] = [];
+    let submitResponse: () => ReturnType<typeof jsonResponse> = () =>
+      jsonResponse(403, golden.write.submit_before_reauth!.body);
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        return jsonResponse(200, {
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        });
+      }
+      if (url.endsWith('/api/v1/auth/reauth')) {
+        return jsonResponse(200, golden.write.reauth_success!.body);
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        if (init.method === 'POST') {
+          return submitResponse();
+        }
+        return jsonResponse(200, golden.task_list);
+      }
+      return jsonResponse(404, { error: 'not_found' });
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    fireEvent.change(screen.getByTestId('live-reauth-secret-input'), {
+      target: { value: 'owner-reauth-fixture-secret' },
+    });
+    fireEvent.click(screen.getByTestId('live-reauth-button'));
+    await settle();
+    expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('fresh');
+
+    fireEvent.change(screen.getByTestId('live-reauth-secret-input'), {
+      target: { value: 'typed-pending-secret' },
+    });
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-gamma' },
+    });
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    fireEvent.click(screen.getByTestId('live-submit-confirm'));
+    await settle(60);
+    expect(screen.getByTestId('live-write-error').textContent).toContain(
+      'Fresh reauthentication required',
+    );
+    expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('none');
+    expect((screen.getByTestId('live-reauth-secret-input') as HTMLInputElement).value).toBe('');
+    expect((screen.getByTestId('live-task-id-input') as HTMLInputElement).value).toBe('task-gamma');
+    expect(screen.queryByTestId('live-submit-confirm-panel')).toBeNull();
+    expect(
+      calls.filter(
+        (call) =>
+          call.url.endsWith(`/projects/${golden.project_id}/tasks`) && call.init.method === 'POST',
+      ),
+    ).toHaveLength(1);
+    expect(screen.queryByTestId('live-task-task-gamma')).toBeNull();
+
+    // Duplicate task id keeps the refusal label and the existing list.
+    fireEvent.change(screen.getByTestId('live-reauth-secret-input'), {
+      target: { value: 'owner-reauth-fixture-secret' },
+    });
+    fireEvent.click(screen.getByTestId('live-reauth-button'));
+    await settle();
+    expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('fresh');
+    submitResponse = () => jsonResponse(409, golden.write.submit_duplicate!.body);
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    fireEvent.click(screen.getByTestId('live-submit-confirm'));
+    await settle(60);
+    expect(screen.getByTestId('live-write-error').textContent).toContain('Task already exists');
+    expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('fresh');
+    expect(screen.queryByTestId('live-task-task-gamma')).toBeNull();
+    expect(
+      screen.getAllByTestId(/^live-task-task-/).map((node) => node.getAttribute('data-testid')),
+    ).toEqual(['live-task-task-alpha', 'live-task-task-beta']);
+    expect(
+      calls.filter(
+        (call) =>
+          call.url.endsWith(`/projects/${golden.project_id}/tasks`) && call.init.method === 'POST',
+      ),
+    ).toHaveLength(2);
+
+    // Invalid body keeps the fixed request-body label.
+    submitResponse = () => jsonResponse(400, golden.write.submit_invalid_body!.body);
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    fireEvent.click(screen.getByTestId('live-submit-confirm'));
+    await settle(60);
+    expect(screen.getByTestId('live-write-error').textContent).toContain('Request body rejected');
+    expect(
+      calls.filter(
+        (call) =>
+          call.url.endsWith(`/projects/${golden.project_id}/tasks`) && call.init.method === 'POST',
+      ),
+    ).toHaveLength(3);
+  });
+
+  it('reports failed reauthentication, refuses invalid secret format and sends one request per activation', async () => {
+    const storage = memoryStorage();
+    const calls: Call[] = [];
+    let reauthMode: 'fail' | 'pending' = 'fail';
+    let resolvePending: ((response: unknown) => void) | null = null;
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        return jsonResponse(200, {
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        });
+      }
+      if (url.endsWith('/api/v1/auth/reauth')) {
+        if (reauthMode === 'pending') {
+          return await new Promise<unknown>((resolve) => {
+            resolvePending = resolve;
+          });
+        }
+        return jsonResponse(401, golden.write.reauth_wrong_secret!.body);
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      return jsonResponse(200, golden.task_list);
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+
+    fireEvent.change(screen.getByTestId('live-reauth-secret-input'), {
+      target: { value: 'bad\tsecret' },
+    });
+    fireEvent.click(screen.getByTestId('live-reauth-button'));
+    expect(screen.getByTestId('live-write-error').textContent).toContain(
+      '1-512 characters without control characters',
+    );
+    expect(calls.filter((call) => call.url.endsWith('/api/v1/auth/reauth'))).toHaveLength(0);
+
+    fireEvent.change(screen.getByTestId('live-reauth-secret-input'), {
+      target: { value: 'wrong-secret' },
+    });
+    fireEvent.click(screen.getByTestId('live-reauth-button'));
+    await settle();
+    expect(screen.getByTestId('live-write-error').textContent).toContain('Reauthentication failed');
+    expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('none');
+    expect((screen.getByTestId('live-reauth-secret-input') as HTMLInputElement).value).toBe(
+      'wrong-secret',
+    );
+    expect(calls.filter((call) => call.url.endsWith('/api/v1/auth/reauth'))).toHaveLength(1);
+
+    reauthMode = 'pending';
+    fireEvent.click(screen.getByTestId('live-reauth-button'));
+    fireEvent.click(screen.getByTestId('live-reauth-button'));
+    await settle();
+    expect(calls.filter((call) => call.url.endsWith('/api/v1/auth/reauth'))).toHaveLength(2);
+    resolvePending!(jsonResponse(200, golden.write.reauth_success!.body));
+    await settle();
+    expect(calls.filter((call) => call.url.endsWith('/api/v1/auth/reauth'))).toHaveLength(2);
+    expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('fresh');
+    expect((screen.getByTestId('live-reauth-secret-input') as HTMLInputElement).value).toBe('');
+  });
+
+  it('keeps the 256-entry list window authoritative for a submitted task beyond the cap', async () => {
+    const storage = memoryStorage();
+    const calls: Call[] = [];
+    const task = (taskId: string) => ({
+      task_id: taskId,
+      status: 'queued',
+      step: 0,
+      version: 1,
+      attempt: 1,
+      wait_reason: null,
+      resume_policy: 'auto',
+      next_eligible_at: null,
+      updated_at: 1767225600,
+    });
+    const fullList = {
+      contract_version: 4,
+      project_id: golden.project_id,
+      truncated: false,
+      tasks: Array.from({ length: 256 }, (_, index) =>
+        task(`task-${String(index).padStart(3, '0')}`),
+      ),
+    };
+    const created = { contract_version: 4, task: task('task-zzz') };
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        return jsonResponse(200, {
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        });
+      }
+      if (url.endsWith('/api/v1/auth/reauth')) {
+        return jsonResponse(200, golden.write.reauth_success!.body);
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        if (init.method === 'POST') {
+          return jsonResponse(201, created);
+        }
+        return jsonResponse(200, fullList);
+      }
+      return jsonResponse(404, { error: 'not_found' });
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    fireEvent.change(screen.getByTestId('live-reauth-secret-input'), {
+      target: { value: 'owner-reauth-fixture-secret' },
+    });
+    fireEvent.click(screen.getByTestId('live-reauth-button'));
+    await settle();
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-zzz' },
+    });
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    fireEvent.click(screen.getByTestId('live-submit-confirm'));
+    await settle();
+    expect(screen.queryByTestId('live-task-task-zzz')).toBeNull();
+    expect(screen.getAllByTestId(/^live-task-task-/)).toHaveLength(256);
+    expect(screen.getByTestId('live-task-task-000').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('live-write-status').textContent).toContain(
+      'beyond the 256-entry list window',
+    );
+    expect(screen.getByTestId('live-task-list-truncated').textContent).toContain('capped at 256');
+    expect(calls.some((call) => call.url.includes('/tasks/task-zzz/events'))).toBe(false);
+  });
+
+  it('ignores stale write responses after disconnect and reconnect', async () => {
+    const storage = memoryStorage();
+    const calls: Call[] = [];
+    let enrollCount = 0;
+    let holdReauth = false;
+    let holdSubmit = false;
+    let reauthPending: ((response: unknown) => void) | null = null;
+    let submitPending: ((response: unknown) => void) | null = null;
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        enrollCount += 1;
+        return jsonResponse(200, {
+          session_id: `session-${enrollCount}`,
+          cookie_value: `tok-${enrollCount}`,
+          csrf_token: CSRF,
+        });
+      }
+      if (url.endsWith('/api/v1/auth/reauth')) {
+        if (holdReauth) {
+          return await new Promise<unknown>((resolve) => {
+            reauthPending = resolve;
+          });
+        }
+        return jsonResponse(200, golden.write.reauth_success!.body);
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        if (init.method === 'POST') {
+          if (holdSubmit) {
+            return await new Promise<unknown>((resolve) => {
+              submitPending = resolve;
+            });
+          }
+          return jsonResponse(201, golden.write.submit_created!.body);
+        }
+        return jsonResponse(200, golden.task_list);
+      }
+      return jsonResponse(404, { error: 'not_found' });
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+
+    // A stale reauth success from the previous connection is ignored.
+    holdReauth = true;
+    fireEvent.change(screen.getByTestId('live-reauth-secret-input'), {
+      target: { value: 'owner-reauth-fixture-secret' },
+    });
+    fireEvent.click(screen.getByTestId('live-reauth-button'));
+    await settle();
+    fireEvent.click(screen.getByTestId('live-disconnect'));
+    holdReauth = false;
+    connectForm();
+    await settle();
+    reauthPending!(jsonResponse(200, golden.write.reauth_success!.body));
+    await settle();
+    expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('none');
+
+    // A stale submission from the previous connection neither replaces the
+    // new list nor selects a task in it.
+    fireEvent.change(screen.getByTestId('live-reauth-secret-input'), {
+      target: { value: 'owner-reauth-fixture-secret' },
+    });
+    fireEvent.click(screen.getByTestId('live-reauth-button'));
+    await settle();
+    expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('fresh');
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-gamma' },
+    });
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    holdSubmit = true;
+    fireEvent.click(screen.getByTestId('live-submit-confirm'));
+    await settle();
+    fireEvent.click(screen.getByTestId('live-disconnect'));
+    holdSubmit = false;
+    connectForm();
+    await settle();
+    submitPending!(jsonResponse(201, golden.write.submit_created!.body));
+    await settle();
+    expect(screen.queryByTestId('live-task-task-gamma')).toBeNull();
+    expect(screen.getByTestId('live-task-task-alpha').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.queryByTestId('live-write-status')).toBeNull();
+    expect(calls.some((call) => call.url.includes('/tasks/task-gamma/events'))).toBe(false);
   });
 });

@@ -52,7 +52,9 @@
     "scenario end states keep the request pending and advance only on simulated approval",
     "scenario end states keep the goal blocked until the prerequisite and pass accessibility",
     "live workspace connects, replays with cursor reconnect, keeps drafts and shows resync",
-    "live workspace passes accessibility, keyboard selection and reduced-motion checks"
+    "live workspace passes accessibility, keyboard selection and reduced-motion checks",
+    "live writer submits a task after owner reauthentication and explicit confirmation",
+    "live writer keeps refusals visible, never retries and passes accessibility"
   ],
   "quarantined": []
 }

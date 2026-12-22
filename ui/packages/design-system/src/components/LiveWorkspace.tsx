@@ -1,12 +1,15 @@
 /**
- * WP12 read-only live product API workspace.
+ * WP12 live product API workspace.
  *
  * Connects this browser to the same-origin WP13 product API with a one-time
  * enrollment token (sent in the `X-Enrollment-Token` header, never stored),
  * keeps the CSRF token in memory only and renders the live task list plus the
  * stored task event stream over fetch-based SSE with cursor reconnect, replay
- * and an explicit visible resync state. Composer drafts are kept in local
- * storage per project and task and are never sent automatically.
+ * and an explicit visible resync state. The owner write section records a
+ * fresh reauthentication and submits one task id after an explicit
+ * confirmation (one request per user action, never retried automatically).
+ * Composer drafts are kept in local storage per project and task and are
+ * never sent.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
@@ -14,6 +17,7 @@ import {
   LIVE_API_BASE_INVALID,
   LIVE_CONTRACT_VERSION,
   LIVE_DRAFT_INVALID,
+  LIVE_ERROR_FRESH_REAUTH,
   LIVE_PAYLOAD_INVALID,
   LIVE_SOURCE_LABEL,
   LIVE_STREAM_EVENT_LIMIT,
@@ -23,9 +27,14 @@ import {
   formatLiveTimestamp,
   initialLiveStreamState,
   isLiveProjectToken,
+  isLiveReauthSecret,
+  isLiveTaskToken,
   liveErrorLabel,
+  mergeLiveTask,
   readLiveDraft,
+  reauthLiveOwner,
   runLiveTaskStream,
+  submitLiveTask,
   validateLiveApiBase,
   writeLiveDraft,
   type LiveDraftStorage,
@@ -118,6 +127,19 @@ function failureText(failure: string | null): string {
   return liveErrorLabel(failure);
 }
 
+function writeErrorText(label: string): string {
+  if (label === 'network_error') {
+    return 'The product API is not reachable.';
+  }
+  if (label === LIVE_PAYLOAD_INVALID) {
+    return 'Unexpected product API response.';
+  }
+  if (label === LIVE_CONTRACT_VERSION || label === LIVE_API_BASE_INVALID) {
+    return label;
+  }
+  return liveErrorLabel(label);
+}
+
 function taskMeta(task: LiveTaskSummary): string[] {
   const parts = [
     `Step ${task.step}`,
@@ -163,6 +185,29 @@ export function LiveWorkspace({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  const [reauthSecret, setReauthSecret] = useState('');
+  const [reauthActive, setReauthActive] = useState(false);
+  const [taskIdInput, setTaskIdInput] = useState('');
+  const [pendingSubmit, setPendingSubmit] = useState<string | null>(null);
+  const [writeError, setWriteError] = useState<string | null>(null);
+  const [writeStatus, setWriteStatus] = useState<string | null>(null);
+  const [writeBusy, setWriteBusy] = useState(false);
+  const writeBusyRef = useRef(false);
+  const sessionEpochRef = useRef(0);
+  const taskListRef = useRef<LiveTaskList | null>(null);
+
+  useEffect(() => {
+    taskListRef.current = taskList;
+  }, [taskList]);
+
+  const resetWriteState = useCallback(() => {
+    setReauthSecret('');
+    setReauthActive(false);
+    setTaskIdInput('');
+    setPendingSubmit(null);
+    setWriteError(null);
+    setWriteStatus(null);
+  }, []);
 
   const systemDark = useMemo(() => prefersDark(), []);
   const template = useMemo(
@@ -201,7 +246,7 @@ export function LiveWorkspace({
   }, []);
 
   const loadTasks = useCallback(
-    async (project: string) => {
+    async (project: string): Promise<LiveTaskList | null> => {
       setBusy(true);
       const result = await fetchLiveTaskList({ apiBase: base, projectId: project, fetchImpl });
       setBusy(false);
@@ -209,7 +254,7 @@ export function LiveWorkspace({
         setTaskList(null);
         setSelectedTaskId(null);
         setError(failureText(result.label));
-        return;
+        return null;
       }
       setTaskList(result.value);
       setError(null);
@@ -219,6 +264,7 @@ export function LiveWorkspace({
         }
         return result.value.tasks[0]?.task_id ?? null;
       });
+      return result.value;
     },
     [base, fetchImpl],
   );
@@ -232,6 +278,7 @@ export function LiveWorkspace({
       setError('Enter a project id of 1-64 letters, digits, underscores or hyphens.');
       return;
     }
+    sessionEpochRef.current += 1;
     setBusy(true);
     setError(null);
     const enrolled = await enrollLiveDevice({
@@ -256,10 +303,12 @@ export function LiveWorkspace({
     setConnectedProject(projectInput);
     setTaskList(null);
     setSelectedTaskId(null);
+    resetWriteState();
     await loadTasks(projectInput);
   };
 
   const disconnect = () => {
+    sessionEpochRef.current += 1;
     setCsrfToken(null);
     setConnectedProject(null);
     setTaskList(null);
@@ -269,6 +318,124 @@ export function LiveWorkspace({
     setDraft('');
     setDraftLabel(null);
     setError(null);
+    resetWriteState();
+  };
+
+  const reauthenticate = async () => {
+    if (csrfToken === null || writeBusyRef.current) {
+      return;
+    }
+    if (reauthSecret.length === 0) {
+      setWriteError('Enter the owner reauthentication secret.');
+      return;
+    }
+    if (!isLiveReauthSecret(reauthSecret)) {
+      setWriteError('Reauthentication secret must be 1-512 characters without control characters.');
+      return;
+    }
+    const epoch = sessionEpochRef.current;
+    writeBusyRef.current = true;
+    setWriteBusy(true);
+    setWriteError(null);
+    setWriteStatus(null);
+    const result = await reauthLiveOwner({
+      apiBase: base,
+      csrfToken,
+      secret: reauthSecret,
+      fetchImpl,
+    });
+    writeBusyRef.current = false;
+    setWriteBusy(false);
+    if (sessionEpochRef.current !== epoch) {
+      return;
+    }
+    if (!result.ok) {
+      setWriteError(writeErrorText(result.label));
+      return;
+    }
+    setReauthSecret('');
+    setReauthActive(true);
+    setWriteStatus('Fresh reauthentication recorded.');
+  };
+
+  const reviewSubmit = () => {
+    if (!isLiveTaskToken(taskIdInput)) {
+      setPendingSubmit(null);
+      setWriteError('Enter a task id of 1-64 letters, digits, underscores or hyphens.');
+      return;
+    }
+    setWriteError(null);
+    setWriteStatus(null);
+    setPendingSubmit(taskIdInput);
+  };
+
+  const confirmSubmit = async () => {
+    if (
+      csrfToken === null ||
+      connectedProject === null ||
+      pendingSubmit === null ||
+      writeBusyRef.current
+    ) {
+      return;
+    }
+    const project = connectedProject;
+    const epoch = sessionEpochRef.current;
+    const taskId = pendingSubmit;
+    writeBusyRef.current = true;
+    setWriteBusy(true);
+    setWriteError(null);
+    setWriteStatus(null);
+    const result = await submitLiveTask({
+      apiBase: base,
+      projectId: project,
+      taskId,
+      csrfToken,
+      fetchImpl,
+    });
+    writeBusyRef.current = false;
+    setWriteBusy(false);
+    if (sessionEpochRef.current !== epoch) {
+      return;
+    }
+    setPendingSubmit(null);
+    if (!result.ok) {
+      if (result.label === LIVE_ERROR_FRESH_REAUTH) {
+        setReauthActive(false);
+        setReauthSecret('');
+      }
+      setWriteError(writeErrorText(result.label));
+      return;
+    }
+    const created = result.value;
+    setTaskIdInput('');
+    const current = taskListRef.current;
+    if (current === null || current.project_id !== project) {
+      // The list was never loaded or belongs to another scope: refresh it
+      // authoritatively instead of inventing a truncated view.
+      const refreshed = await loadTasks(project);
+      if (sessionEpochRef.current !== epoch) {
+        return;
+      }
+      if (refreshed !== null && refreshed.tasks.some((task) => task.task_id === created.task_id)) {
+        setSelectedTaskId(created.task_id);
+        setWriteStatus(`Task ${created.task_id} submitted (${created.status}).`);
+      } else {
+        setWriteStatus(
+          `Task ${created.task_id} submitted (${created.status}); reload the task list to view it.`,
+        );
+      }
+      return;
+    }
+    const merged = mergeLiveTask(current, created);
+    setTaskList(merged);
+    if (merged.tasks.some((task) => task.task_id === created.task_id)) {
+      setSelectedTaskId(created.task_id);
+      setWriteStatus(`Task ${created.task_id} submitted (${created.status}).`);
+    } else {
+      setWriteStatus(
+        `Task ${created.task_id} submitted (${created.status}); it lies beyond the 256-entry list window.`,
+      );
+    }
   };
 
   useEffect(() => {
@@ -379,8 +546,9 @@ export function LiveWorkspace({
           </span>
         </div>
         <p className="sb-live-note" data-testid="live-note">
-          Read-only live view: the task list and stored task events arrive from the product API.
-          Commands, approvals, steering and configuration stay outside this view.
+          Live view: the task list and stored task events arrive from the product API. An owner can
+          re-authenticate and submit a task id here; task controls, approvals, steering and
+          configuration stay outside this view.
         </p>
       </header>
 
@@ -504,6 +672,136 @@ export function LiveWorkspace({
                 <span className="ph ph-warning-circle" aria-hidden="true" />
                 <span>{error}</span>
               </div>
+            ) : null}
+          </section>
+
+          <section className="sb-live-card" aria-label="Owner task submission">
+            <h2>Submit a task (owner)</h2>
+            <p className="sb-live-hint" data-testid="live-write-note">
+              Writing requires an owner session and fresh reauthentication within the server window.
+              Only the task id is sent; the free-text draft stays on this device.
+            </p>
+            <form
+              className="sb-live-form"
+              data-testid="live-reauth-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void reauthenticate();
+              }}
+            >
+              <label className="sb-live-field">
+                <span>Owner reauthentication secret</span>
+                <input
+                  type="password"
+                  name="owner-reauth-secret"
+                  data-testid="live-reauth-secret-input"
+                  value={reauthSecret}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(event) => setReauthSecret(event.target.value)}
+                />
+              </label>
+              <div className="sb-live-actions">
+                <button
+                  type="submit"
+                  className="sb-live-button"
+                  data-testid="live-reauth-button"
+                  disabled={writeBusy}
+                >
+                  Re-authenticate owner
+                </button>
+                <span
+                  className="sb-live-conn-state"
+                  data-testid="live-reauth-state"
+                  data-reauth={reauthActive ? 'fresh' : 'none'}
+                >
+                  <span
+                    className={`ph ${reauthActive ? 'ph-check-circle' : 'ph-lock-simple'}`}
+                    aria-hidden="true"
+                  />
+                  {reauthActive ? 'Fresh reauthentication recorded' : 'Not reauthenticated'}
+                </span>
+              </div>
+            </form>
+            <form
+              className="sb-live-form"
+              data-testid="live-submit-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                reviewSubmit();
+              }}
+            >
+              <label className="sb-live-field">
+                <span>Task id</span>
+                <input
+                  type="text"
+                  name="task-id"
+                  data-testid="live-task-id-input"
+                  value={taskIdInput}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(event) => setTaskIdInput(event.target.value)}
+                />
+              </label>
+              <div className="sb-live-actions">
+                <button
+                  type="submit"
+                  className="sb-live-primary"
+                  data-testid="live-submit-review"
+                  disabled={writeBusy}
+                >
+                  Review submission
+                </button>
+              </div>
+            </form>
+            {pendingSubmit !== null ? (
+              <div
+                className="sb-live-confirm"
+                role="group"
+                aria-label="Confirm task submission"
+                data-testid="live-submit-confirm-panel"
+              >
+                <p data-testid="live-submit-confirm-text">
+                  Submit task <code>{pendingSubmit}</code> to project{' '}
+                  <code>{connectedProject}</code>? This creates a queued task in the product API.
+                </p>
+                <div className="sb-live-actions">
+                  <button
+                    type="button"
+                    className="sb-live-primary"
+                    data-testid="live-submit-confirm"
+                    disabled={writeBusy}
+                    onClick={() => {
+                      void confirmSubmit();
+                    }}
+                  >
+                    Confirm submit task
+                  </button>
+                  <button
+                    type="button"
+                    className="sb-live-button"
+                    data-testid="live-submit-close"
+                    disabled={writeBusy}
+                    onClick={() => {
+                      setPendingSubmit(null);
+                      setWriteError(null);
+                    }}
+                  >
+                    Close confirmation
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            {writeError !== null ? (
+              <div className="sb-live-banner" role="alert" data-testid="live-write-error">
+                <span className="ph ph-warning-circle" aria-hidden="true" />
+                <span>{writeError}</span>
+              </div>
+            ) : null}
+            {writeStatus !== null ? (
+              <p className="sb-live-status" role="status" data-testid="live-write-status">
+                {writeStatus}
+              </p>
             ) : null}
           </section>
 
@@ -648,8 +946,8 @@ export function LiveWorkspace({
                     />
                     <p className="sb-live-hint" data-testid="live-draft-note">
                       Drafts stay on this device per project and task and are never sent
-                      automatically. Sending a task requires a write-enabled service and stays
-                      outside this read-only view.
+                      automatically. Submitting from the write section sends only the task id; the
+                      free-text draft is not transmitted.
                     </p>
                     {draftLabel !== null ? (
                       <div className="sb-live-banner" role="alert" data-testid="live-draft-error">

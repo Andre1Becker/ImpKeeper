@@ -3,9 +3,11 @@
  * decoder, a read-only stream state machine and same-origin fetch helpers for
  * the accepted WP13 product API contract version 4.
  *
- * The client never writes task state, approvals or configuration, never puts
- * a credential in a URL or storage, and never renders payload free text:
- * activity labels come from the shared whitelist in `activity.ts`.
+ * The client writes only one task id after an explicit confirmation and
+ * records an owner reauthentication with the secret kept only in the request
+ * body, never in a URL or storage; it never writes approvals, controls or
+ * configuration and never renders payload free text: activity labels come
+ * from the shared whitelist in `activity.ts`.
  */
 
 import {
@@ -42,11 +44,17 @@ export const LIVE_EVENT_KEYS = [
 ] as const;
 export const LIVE_FRAME_KEYS = ['contract_version', 'cursor', 'event'] as const;
 export const LIVE_RESYNC_KEYS = ['contract_version', 'error', 'min_seq'] as const;
+export const LIVE_WRITE_RESPONSE_KEYS = ['contract_version', 'task'] as const;
+export const LIVE_REAUTH_KEYS = ['reauthenticated'] as const;
 export const LIVE_RESUME_POLICIES = ['auto', 'manual'] as const;
 export type LiveResumePolicy = (typeof LIVE_RESUME_POLICIES)[number];
 
 export const LIVE_SOURCE_LABEL = 'Live product API';
 export const LIVE_ERROR_RESYNC_REQUIRED = 'resync_required';
+export const LIVE_ERROR_FRESH_REAUTH = 'fresh_reauth_required';
+export const LIVE_ERROR_ALREADY_EXISTS = 'task_already_exists';
+export const LIVE_ERROR_INVALID_BODY = 'invalid_body';
+export const LIVE_REAUTH_SECRET_MAX_CHARS = 512;
 export const LIVE_PAYLOAD_INVALID = 'interface_live_payload';
 export const LIVE_CONTRACT_VERSION = 'interface_live_contract_version';
 export const LIVE_STREAM_PROTOCOL = 'interface_live_stream_protocol';
@@ -69,16 +77,23 @@ const ERROR_LABELS: Record<string, { status: number; kind: LiveErrorKind }> = {
   'session expired or revoked': { status: 401, kind: 'auth' },
   'invalid or already used enrollment token': { status: 401, kind: 'auth' },
   'too many authentication failures': { status: 429, kind: 'auth' },
+  'reauthentication failed': { status: 401, kind: 'auth' },
   'project not allowed': { status: 403, kind: 'denied' },
   route_not_allowed: { status: 403, kind: 'denied' },
+  owner_required: { status: 403, kind: 'denied' },
+  'csrf or origin check failed': { status: 403, kind: 'denied' },
+  fresh_reauth_required: { status: 403, kind: 'reauth' },
   cursor_binding_mismatch: { status: 403, kind: 'protocol' },
   not_found: { status: 404, kind: 'denied' },
   invalid_cursor: { status: 400, kind: 'protocol' },
   invalid_query: { status: 400, kind: 'protocol' },
+  invalid_body: { status: 400, kind: 'protocol' },
+  'malformed json': { status: 400, kind: 'protocol' },
+  task_already_exists: { status: 409, kind: 'protocol' },
   source_unavailable: { status: 503, kind: 'unavailable' },
 };
 
-export type LiveErrorKind = 'auth' | 'denied' | 'protocol' | 'unavailable';
+export type LiveErrorKind = 'auth' | 'denied' | 'protocol' | 'reauth' | 'unavailable';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -257,6 +272,81 @@ export function parseLiveTaskDetail(
   return task;
 }
 
+/**
+ * Parses the `201` task-submission response (`contract_version` plus the
+ * nine-key task summary). The returned task id must echo the submitted id.
+ */
+export function parseLiveSubmitResponse(
+  input: unknown,
+  expectedTaskId: string,
+): ParseResult<LiveTaskSummary> {
+  if (!isRecord(input) || !hasExactKeys(input, LIVE_WRITE_RESPONSE_KEYS)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.contract_version !== LIVE_PRODUCT_API_CONTRACT_VERSION) {
+    return { ok: false, label: LIVE_CONTRACT_VERSION };
+  }
+  const task = parseLiveTaskSummary(input.task);
+  if (!task.ok) {
+    return task;
+  }
+  if (!isLiveTaskToken(expectedTaskId) || task.value.task_id !== expectedTaskId) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return task;
+}
+
+/** Parses the owner reauthentication response (`{"reauthenticated":true}`). */
+export function parseLiveReauthResponse(input: unknown): ParseResult<true> {
+  if (
+    !isRecord(input) ||
+    !hasExactKeys(input, LIVE_REAUTH_KEYS) ||
+    input.reauthenticated !== true
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return { ok: true, value: true };
+}
+
+/** Validates a reauthentication secret before it is sent to the server. */
+export function isLiveReauthSecret(value: unknown): value is string {
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > LIVE_REAUTH_SECRET_MAX_CHARS
+  ) {
+    return false;
+  }
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 0x20 || code === 0x7f) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Merges a parsed task summary (for example a `201` submission response) into
+ * a validated task list in ascending task-id order, keeping the 256-entry cap:
+ * `truncated` stays true when the list was already truncated or the cap drops
+ * an entry. Returns a new object and never mutates the inputs.
+ */
+export function mergeLiveTask(list: LiveTaskList, task: LiveTaskSummary): LiveTaskList {
+  const tasks = list.tasks.filter((entry) => entry.task_id !== task.task_id);
+  tasks.push(task);
+  tasks.sort((left, right) =>
+    left.task_id < right.task_id ? -1 : left.task_id > right.task_id ? 1 : 0,
+  );
+  const dropped = tasks.length > LIVE_TASK_LIST_LIMIT;
+  const capped = dropped ? tasks.slice(0, LIVE_TASK_LIST_LIMIT) : tasks;
+  return {
+    project_id: list.project_id,
+    tasks: capped,
+    truncated: list.truncated || dropped,
+  };
+}
+
 export interface LiveEventFrame {
   contract_version: number;
   cursor: string;
@@ -346,12 +436,11 @@ export function parseLiveErrorResponse(
   status: number,
   body: unknown,
 ): ParseResult<LiveErrorResponse> {
-  if (status === 409) {
-    // The HTTP 409 error body carries only `error` and `min_seq`; the
-    // `contract_version` key belongs to the SSE resync frame.
+  if (status === 409 && isRecord(body) && hasExactKeys(body, ['error', 'min_seq'])) {
+    // The HTTP 409 resync error body carries only `error` and `min_seq`; the
+    // `contract_version` key belongs to the SSE resync frame. Other 409 bodies
+    // (for example `task_already_exists`) carry only the fixed `error` label.
     if (
-      !isRecord(body) ||
-      !hasExactKeys(body, ['error', 'min_seq']) ||
       body.error !== LIVE_ERROR_RESYNC_REQUIRED ||
       !isSafeNonNegativeInteger(body.min_seq) ||
       body.min_seq < 1
@@ -384,10 +473,23 @@ export function liveErrorLabel(error: string): string {
       return 'Enrollment token invalid or already used';
     case 'too many authentication failures':
       return 'Too many authentication attempts';
+    case 'reauthentication failed':
+      return 'Reauthentication failed';
     case 'project not allowed':
       return 'Project not allowed';
     case 'route_not_allowed':
       return 'Route not allowed';
+    case 'owner_required':
+      return 'Owner session required';
+    case 'csrf or origin check failed':
+      return 'Origin or CSRF check failed';
+    case 'fresh_reauth_required':
+      return 'Fresh reauthentication required';
+    case 'invalid_body':
+    case 'malformed json':
+      return 'Request body rejected';
+    case 'task_already_exists':
+      return 'Task already exists';
     case 'not_found':
       return 'Not found';
     case 'source_unavailable':
@@ -783,6 +885,116 @@ export async function fetchLiveTaskList(input: {
     return { ok: false, label: LIVE_PAYLOAD_INVALID };
   }
   return parseLiveTaskList(body.value, input.projectId);
+}
+
+function mapLiveWriteFailure(status: number, body: JsonBodyResult): { ok: false; label: string } {
+  if (!body.ok) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const mapped = parseLiveErrorResponse(status, body.value);
+  if (!mapped.ok) {
+    return mapped;
+  }
+  return {
+    ok: false,
+    label: mapped.value.kind === 'resync' ? LIVE_PAYLOAD_INVALID : mapped.value.error,
+  };
+}
+
+/**
+ * Records a fresh owner reauthentication (`POST /api/v1/auth/reauth`) with the
+ * session CSRF token in the header. The secret travels only in the exact-key
+ * JSON body, is never placed in a URL or storage, and the helper performs
+ * exactly one request per explicit user action (no automatic retry).
+ */
+export async function reauthLiveOwner(input: {
+  apiBase: string;
+  csrfToken: string;
+  secret: string;
+  fetchImpl?: typeof fetch;
+}): Promise<ParseResult<true>> {
+  const base = validateLiveApiBase(input.apiBase);
+  if (!base.ok) {
+    return base;
+  }
+  if (input.csrfToken.length === 0 || !isLiveReauthSecret(input.secret)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  let response: Response;
+  try {
+    response = await (input.fetchImpl ?? fetch)(apiPath(base.value, '/api/v1/auth/reauth'), {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': input.csrfToken,
+      },
+      body: JSON.stringify({ password: input.secret }),
+    });
+  } catch {
+    return { ok: false, label: 'network_error' };
+  }
+  const body = await readJsonBody(response);
+  if (!response.ok) {
+    return mapLiveWriteFailure(response.status, body);
+  }
+  if (response.status !== 200 || !body.ok) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return parseLiveReauthResponse(body.value);
+}
+
+/**
+ * Submits one task id (`POST /api/v1/projects/{project}/tasks`) with the
+ * session CSRF token in the header and the exact-key JSON body. Called only
+ * after an explicit confirmation; performs exactly one request and never
+ * retries automatically.
+ */
+export async function submitLiveTask(input: {
+  apiBase: string;
+  projectId: string;
+  taskId: string;
+  csrfToken: string;
+  fetchImpl?: typeof fetch;
+}): Promise<ParseResult<LiveTaskSummary>> {
+  const base = validateLiveApiBase(input.apiBase);
+  if (!base.ok) {
+    return base;
+  }
+  if (
+    !isLiveProjectToken(input.projectId) ||
+    !isLiveTaskToken(input.taskId) ||
+    input.csrfToken.length === 0
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  let response: Response;
+  try {
+    response = await (input.fetchImpl ?? fetch)(
+      apiPath(base.value, `/api/v1/projects/${input.projectId}/tasks`),
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': input.csrfToken,
+        },
+        body: JSON.stringify({ task_id: input.taskId }),
+      },
+    );
+  } catch {
+    return { ok: false, label: 'network_error' };
+  }
+  const body = await readJsonBody(response);
+  if (!response.ok) {
+    return mapLiveWriteFailure(response.status, body);
+  }
+  if (response.status !== 201 || !body.ok) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return parseLiveSubmitResponse(body.value, input.taskId);
 }
 
 /**
