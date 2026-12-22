@@ -20,13 +20,17 @@ use thiserror::Error;
 
 use crate::audit::{AuditAction, AuditInput, AuditLog};
 use crate::product_api::{
-    PRODUCT_API_CONTRACT_VERSION, PRODUCT_ERROR_CURSOR_BINDING_MISMATCH,
-    PRODUCT_ERROR_FRESH_REAUTH_REQUIRED, PRODUCT_ERROR_INVALID_BODY, PRODUCT_ERROR_INVALID_CURSOR,
-    PRODUCT_ERROR_INVALID_QUERY, PRODUCT_ERROR_NOT_FOUND, PRODUCT_ERROR_OWNER_REQUIRED,
-    PRODUCT_ERROR_RESYNC_REQUIRED, PRODUCT_ERROR_SOURCE_UNAVAILABLE, PRODUCT_EVENT_KEYS,
-    PRODUCT_FRAME_KEYS, PRODUCT_MAX_EXPECTED_VERSION, PRODUCT_TASK_ID_MAX_BYTES,
-    PRODUCT_TASK_LIST_LIMIT, ProductControlAction, ProductControlError, ProductControlSource,
-    ProductDataError, ProductDataSource, ProductEvent, ProductReplay, ProductTask, has_exact_keys,
+    PRODUCT_API_CONTRACT_VERSION, PRODUCT_EMERGENCY_STOP_KEYS,
+    PRODUCT_ERROR_CURSOR_BINDING_MISMATCH, PRODUCT_ERROR_FRESH_REAUTH_REQUIRED,
+    PRODUCT_ERROR_INVALID_BODY, PRODUCT_ERROR_INVALID_CURSOR, PRODUCT_ERROR_INVALID_QUERY,
+    PRODUCT_ERROR_NOT_FOUND, PRODUCT_ERROR_OWNER_REQUIRED, PRODUCT_ERROR_RESYNC_REQUIRED,
+    PRODUCT_ERROR_SOURCE_UNAVAILABLE, PRODUCT_EVENT_KEYS, PRODUCT_FRAME_KEYS,
+    PRODUCT_MAX_EMERGENCY_SELECTION, PRODUCT_MAX_EXPECTED_VERSION, PRODUCT_MAX_NOTE_CHARS,
+    PRODUCT_MAX_STEER_ITEMS, PRODUCT_MAX_STEP, PRODUCT_SELECTION_TOKEN_MAX_CHARS,
+    PRODUCT_TASK_ID_MAX_BYTES, PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT,
+    PRODUCT_WRITE_RESPONSE_KEYS, ProductControlAction, ProductControlError, ProductControlSource,
+    ProductDataError, ProductDataSource, ProductEvent, ProductReplay, ProductSteerUpdate,
+    ProductTask, has_exact_keys,
 };
 
 pub const API_VERSION: &str = "v1";
@@ -281,10 +285,11 @@ struct Shared {
     auth_failures: Mutex<HashMap<String, Vec<i64>>>,
     shutdown: AtomicBool,
     next_id: Mutex<u64>,
-    /// Optional durable product data source (WP13 contract version 2). When
+    /// Optional durable product data source (WP13 product API). When
     /// absent, the original in-memory fixture event source is used unchanged.
     product: Option<Arc<dyn ProductDataSource>>,
-    /// Optional durable product control source (WP13 contract version 2). When
+    /// Optional durable product control source (WP13 contract versions 2 and 3
+    /// write routes). When
     /// absent, the write routes are unavailable and the fixture control route
     /// keeps its unchanged behaviour.
     product_control: Option<Arc<dyn ProductControlSource>>,
@@ -412,7 +417,8 @@ pub fn start_server_with_product_data(
 }
 
 /// Start the remote boundary with a durable product data source and the
-/// optional durable product control source (contract version 2 write routes).
+/// optional durable product control source (contract versions 2 and 3 write
+/// routes).
 #[allow(clippy::too_many_arguments)]
 pub fn start_server_with_product_api(
     config: RemoteConfig,
@@ -1307,6 +1313,23 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome, _peer: &str
 
     // Routes with /api/v1/projects/{project}/... prefix.
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    // Instance-level product controls (contract version 3): the global
+    // emergency stop is not project-scoped, so these routes are dispatched
+    // before the project-prefix check. Only durable product servers expose
+    // product write routes; the in-memory fixture server keeps its unchanged
+    // unknown-route answer.
+    if durable_product_mode(shared)
+        && request.method == "POST"
+        && segments.as_slice() == ["api", "v1", "emergency-stop"]
+    {
+        return handle_product_emergency_stop_activate(shared, request, auth, path);
+    }
+    if durable_product_mode(shared)
+        && request.method == "POST"
+        && segments.as_slice() == ["api", "v1", "emergency-stop", "release"]
+    {
+        return handle_product_emergency_stop_release(shared, request, auth, path);
+    }
     if segments.len() < 5
         || segments[0] != "api"
         || segments[1] != "v1"
@@ -1379,6 +1402,13 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome, _peer: &str
                 return handle_product_control(shared, request, auth, project_id, task_id, path);
             }
             return handle_control(shared, request, auth, project_id, task_id, path);
+        }
+        if segments.len() == 7
+            && segments[6] == "steer"
+            && request.method == "POST"
+            && durable_product_mode(shared)
+        {
+            return handle_product_steer(shared, request, auth, project_id, task_id, path);
         }
     }
     if segments.len() == 6
@@ -1909,6 +1939,53 @@ fn valid_product_task_id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// Token grammar of the trusted-host steering approval ids and emergency-stop
+/// release-selection tokens: `[A-Za-z0-9_.:-]` bounded by `max_chars`. It
+/// mirrors the storage token rules, so an approval id or halted project/task
+/// accepted by storage can always be named through the product API.
+fn valid_product_control_token(value: &str, max_chars: usize) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= max_chars
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+}
+
+/// Deserializes a present optional string field; an explicit `null` is refused
+/// so only an absent key means "no note".
+fn present_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(Some)
+}
+
+/// Builds a product write response with the exact documented key set and the
+/// fail-closed redaction check: the configured redactor must not change any
+/// field of the fixed-shape response, otherwise the route answers `503`.
+fn product_write_json_response(
+    shared: &Shared,
+    status: u16,
+    body: Value,
+    body_keys: &[&str],
+    nested_key: &str,
+    nested_keys: &[&str],
+) -> HttpResponse {
+    let keys_ok = has_exact_keys(&body, body_keys)
+        && body
+            .get(nested_key)
+            .is_some_and(|nested| has_exact_keys(nested, nested_keys));
+    let redacted_ok = keys_ok
+        && shared
+            .redactor
+            .redact_json(&body)
+            .is_ok_and(|redacted| redacted == body);
+    if !redacted_ok {
+        return HttpResponse::json(503, json!({"error": PRODUCT_ERROR_SOURCE_UNAVAILABLE}));
+    }
+    HttpResponse::json(status, body)
+}
+
 /// A server carrying a durable product data or control source routes the
 /// product write paths to the product handlers (missing control source fails
 /// closed with `source_unavailable`); the in-memory fixture server keeps its
@@ -1920,12 +1997,12 @@ fn durable_product_mode(shared: &Shared) -> bool {
 fn product_write_authority(
     shared: &Shared,
     auth: &AuthOutcome,
-    project_id: &str,
+    project_id: Option<&str>,
     path: &str,
 ) -> Option<HttpResponse> {
     if auth.session.role != Role::Owner {
         shared.audit(
-            Some(project_id),
+            project_id,
             &auth.session.device_id,
             AuditAction::BlockedAction,
             path,
@@ -1940,7 +2017,7 @@ fn product_write_authority(
     let now = shared.clock.now_unix_seconds();
     if !auth.session.fresh_reauth(now) {
         shared.audit(
-            Some(project_id),
+            project_id,
             &auth.session.device_id,
             AuditAction::BlockedAction,
             path,
@@ -1958,13 +2035,13 @@ fn product_write_authority(
 fn product_write_denial(
     shared: &Shared,
     auth: &AuthOutcome,
-    project_id: &str,
+    project_id: Option<&str>,
     path: &str,
     status: u16,
     label: &str,
 ) -> HttpResponse {
     shared.audit(
-        Some(project_id),
+        project_id,
         &auth.session.device_id,
         AuditAction::BlockedAction,
         path,
@@ -1977,7 +2054,7 @@ fn product_write_denial(
 fn product_control_error_response(
     shared: &Shared,
     auth: &AuthOutcome,
-    project_id: &str,
+    project_id: Option<&str>,
     path: &str,
     error: &ProductControlError,
 ) -> HttpResponse {
@@ -1998,7 +2075,7 @@ fn handle_product_submit(
     project_id: &str,
     path: &str,
 ) -> HttpResponse {
-    if let Some(response) = product_write_authority(shared, auth, project_id, path) {
+    if let Some(response) = product_write_authority(shared, auth, Some(project_id), path) {
         return response;
     }
     #[derive(Deserialize)]
@@ -2015,7 +2092,7 @@ fn handle_product_submit(
         return product_write_denial(
             shared,
             auth,
-            project_id,
+            Some(project_id),
             path,
             400,
             PRODUCT_ERROR_INVALID_BODY,
@@ -2025,7 +2102,7 @@ fn handle_product_submit(
         return product_write_denial(
             shared,
             auth,
-            project_id,
+            Some(project_id),
             path,
             400,
             PRODUCT_ERROR_INVALID_BODY,
@@ -2035,7 +2112,7 @@ fn handle_product_submit(
         return product_write_denial(
             shared,
             auth,
-            project_id,
+            Some(project_id),
             path,
             503,
             PRODUCT_ERROR_SOURCE_UNAVAILABLE,
@@ -2051,15 +2128,19 @@ fn handle_product_submit(
                 "allowed",
                 json!({"task_id": body.task_id, "action": "submit"}),
             );
-            HttpResponse::json(
+            product_write_json_response(
+                shared,
                 201,
                 json!({
                     "contract_version": PRODUCT_API_CONTRACT_VERSION,
                     "task": task.to_json()
                 }),
+                &PRODUCT_WRITE_RESPONSE_KEYS,
+                "task",
+                &PRODUCT_TASK_KEYS,
             )
         }
-        Err(error) => product_control_error_response(shared, auth, project_id, path, &error),
+        Err(error) => product_control_error_response(shared, auth, Some(project_id), path, &error),
     }
 }
 
@@ -2071,14 +2152,14 @@ fn handle_product_control(
     task_id: &str,
     path: &str,
 ) -> HttpResponse {
-    if let Some(response) = product_write_authority(shared, auth, project_id, path) {
+    if let Some(response) = product_write_authority(shared, auth, Some(project_id), path) {
         return response;
     }
     if !valid_product_task_id(task_id) {
         return product_write_denial(
             shared,
             auth,
-            project_id,
+            Some(project_id),
             path,
             400,
             PRODUCT_ERROR_INVALID_BODY,
@@ -2099,7 +2180,7 @@ fn handle_product_control(
         return product_write_denial(
             shared,
             auth,
-            project_id,
+            Some(project_id),
             path,
             400,
             PRODUCT_ERROR_INVALID_BODY,
@@ -2109,7 +2190,7 @@ fn handle_product_control(
         return product_write_denial(
             shared,
             auth,
-            project_id,
+            Some(project_id),
             path,
             400,
             PRODUCT_ERROR_INVALID_BODY,
@@ -2119,7 +2200,7 @@ fn handle_product_control(
         return product_write_denial(
             shared,
             auth,
-            project_id,
+            Some(project_id),
             path,
             400,
             PRODUCT_ERROR_INVALID_BODY,
@@ -2129,7 +2210,7 @@ fn handle_product_control(
         return product_write_denial(
             shared,
             auth,
-            project_id,
+            Some(project_id),
             path,
             503,
             PRODUCT_ERROR_SOURCE_UNAVAILABLE,
@@ -2145,15 +2226,325 @@ fn handle_product_control(
                 "allowed",
                 json!({"task_id": task_id, "action": action.as_str()}),
             );
-            HttpResponse::json(
+            product_write_json_response(
+                shared,
                 200,
                 json!({
                     "contract_version": PRODUCT_API_CONTRACT_VERSION,
                     "task": task.to_json()
                 }),
+                &PRODUCT_WRITE_RESPONSE_KEYS,
+                "task",
+                &PRODUCT_TASK_KEYS,
             )
         }
-        Err(error) => product_control_error_response(shared, auth, project_id, path, &error),
+        Err(error) => product_control_error_response(shared, auth, Some(project_id), path, &error),
+    }
+}
+
+/// Contract-version-3 steering route: validates the body (mirroring the
+/// storage steering validation) before any storage call and records the
+/// steering through `Database::steer_task`. The note is redacted by the
+/// storage path through the injected redactor.
+fn handle_product_steer(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    project_id: &str,
+    task_id: &str,
+    path: &str,
+) -> HttpResponse {
+    if let Some(response) = product_write_authority(shared, auth, Some(project_id), path) {
+        return response;
+    }
+    if !valid_product_task_id(task_id) {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            400,
+            PRODUCT_ERROR_INVALID_BODY,
+        );
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SteerRequest {
+        expected_version: u32,
+        from_step: i64,
+        invalidated_steps: Vec<i64>,
+        invalidated_approvals: Vec<String>,
+        #[serde(default, deserialize_with = "present_string")]
+        note: Option<String>,
+    }
+    let body = request
+        .query
+        .is_empty()
+        .then(|| serde_json::from_slice::<SteerRequest>(&request.body).ok())
+        .flatten();
+    let Some(body) = body else {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            400,
+            PRODUCT_ERROR_INVALID_BODY,
+        );
+    };
+    let invalid = || {
+        product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            400,
+            PRODUCT_ERROR_INVALID_BODY,
+        )
+    };
+    if body.expected_version == 0 || body.expected_version > PRODUCT_MAX_EXPECTED_VERSION {
+        return invalid();
+    }
+    if !(0..=PRODUCT_MAX_STEP).contains(&body.from_step) {
+        return invalid();
+    }
+    if body.invalidated_steps.len() > PRODUCT_MAX_STEER_ITEMS
+        || body.invalidated_approvals.len() > PRODUCT_MAX_STEER_ITEMS
+    {
+        return invalid();
+    }
+    let mut seen_steps: Vec<i64> = Vec::with_capacity(body.invalidated_steps.len());
+    for step in &body.invalidated_steps {
+        if *step < body.from_step || seen_steps.contains(step) {
+            return invalid();
+        }
+        seen_steps.push(*step);
+    }
+    if !body
+        .invalidated_approvals
+        .iter()
+        .all(|id| valid_product_control_token(id, PRODUCT_TASK_ID_MAX_BYTES))
+    {
+        return invalid();
+    }
+    if body.note.as_deref().is_some_and(|note| {
+        note.is_empty()
+            || note.chars().count() > PRODUCT_MAX_NOTE_CHARS
+            || note.chars().any(char::is_control)
+    }) {
+        return invalid();
+    }
+    if body.invalidated_steps.is_empty()
+        && body.invalidated_approvals.is_empty()
+        && body.note.is_none()
+    {
+        return invalid();
+    }
+    let Some(control) = &shared.product_control else {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    };
+    let update = ProductSteerUpdate {
+        from_step: body.from_step,
+        invalidated_steps: body.invalidated_steps,
+        invalidated_approvals: body.invalidated_approvals,
+        note: body.note,
+    };
+    match control.steer_task(project_id, task_id, body.expected_version, &update) {
+        Ok(task) => {
+            shared.audit(
+                Some(project_id),
+                &auth.session.device_id,
+                AuditAction::RemoteSession,
+                path,
+                "allowed",
+                json!({"task_id": task_id, "action": "steer"}),
+            );
+            product_write_json_response(
+                shared,
+                200,
+                json!({
+                    "contract_version": PRODUCT_API_CONTRACT_VERSION,
+                    "task": task.to_json()
+                }),
+                &PRODUCT_WRITE_RESPONSE_KEYS,
+                "task",
+                &PRODUCT_TASK_KEYS,
+            )
+        }
+        Err(error) => product_control_error_response(shared, auth, Some(project_id), path, &error),
+    }
+}
+
+/// Fixed product actor string recorded on emergency-stop history rows.
+fn product_emergency_actor(auth: &AuthOutcome) -> String {
+    format!("remote:{}", auth.session.device_id)
+}
+
+fn product_emergency_stop_response(
+    shared: &Shared,
+    state: crate::product_api::ProductEmergencyStopState,
+) -> HttpResponse {
+    product_write_json_response(
+        shared,
+        200,
+        json!({
+            "contract_version": PRODUCT_API_CONTRACT_VERSION,
+            "emergency_stop": state.to_json()
+        }),
+        &["contract_version", "emergency_stop"],
+        "emergency_stop",
+        &PRODUCT_EMERGENCY_STOP_KEYS,
+    )
+}
+
+/// Contract-version-3 instance-level emergency-stop activation. The body must
+/// be an empty JSON object; the response carries only the seven-key state, so
+/// no per-task halted snapshot, uncertain effect or trigger from another
+/// project reaches a project-scoped session.
+fn handle_product_emergency_stop_activate(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    path: &str,
+) -> HttpResponse {
+    if let Some(response) = product_write_authority(shared, auth, None, path) {
+        return response;
+    }
+    let empty_object = request.query.is_empty()
+        && serde_json::from_slice::<Value>(&request.body)
+            .ok()
+            .and_then(|value| value.as_object().map(|object| object.is_empty()))
+            .unwrap_or(false);
+    if !empty_object {
+        return product_write_denial(shared, auth, None, path, 400, PRODUCT_ERROR_INVALID_BODY);
+    }
+    let Some(control) = &shared.product_control else {
+        return product_write_denial(
+            shared,
+            auth,
+            None,
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    };
+    let actor = product_emergency_actor(auth);
+    match control.activate_emergency_stop(&actor) {
+        Ok(state) => {
+            shared.audit(
+                None,
+                &auth.session.device_id,
+                AuditAction::RemoteSession,
+                path,
+                "allowed",
+                json!({"action": "emergency_stop_activate"}),
+            );
+            product_emergency_stop_response(shared, state)
+        }
+        Err(error) => product_control_error_response(shared, auth, None, path, &error),
+    }
+}
+
+/// Contract-version-3 instance-level emergency-stop release with an explicit
+/// bounded selection. Every selected project must be inside the session's
+/// allowed-project scope before any storage call.
+fn handle_product_emergency_stop_release(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    path: &str,
+) -> HttpResponse {
+    if let Some(response) = product_write_authority(shared, auth, None, path) {
+        return response;
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ReleaseRequest {
+        expected_version: u32,
+        selected: Vec<SelectedTask>,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SelectedTask {
+        project_id: String,
+        task_id: String,
+    }
+    let body = request
+        .query
+        .is_empty()
+        .then(|| serde_json::from_slice::<ReleaseRequest>(&request.body).ok())
+        .flatten();
+    let Some(body) = body else {
+        return product_write_denial(shared, auth, None, path, 400, PRODUCT_ERROR_INVALID_BODY);
+    };
+    if body.expected_version == 0
+        || body.expected_version > PRODUCT_MAX_EXPECTED_VERSION
+        || body.selected.len() > PRODUCT_MAX_EMERGENCY_SELECTION
+    {
+        return product_write_denial(shared, auth, None, path, 400, PRODUCT_ERROR_INVALID_BODY);
+    }
+    let mut pairs: Vec<(String, String)> = Vec::with_capacity(body.selected.len());
+    for item in &body.selected {
+        if !valid_product_control_token(&item.project_id, PRODUCT_SELECTION_TOKEN_MAX_CHARS)
+            || !valid_product_control_token(&item.task_id, PRODUCT_SELECTION_TOKEN_MAX_CHARS)
+        {
+            return product_write_denial(shared, auth, None, path, 400, PRODUCT_ERROR_INVALID_BODY);
+        }
+        let pair = (item.project_id.clone(), item.task_id.clone());
+        if pairs.contains(&pair) {
+            return product_write_denial(shared, auth, None, path, 400, PRODUCT_ERROR_INVALID_BODY);
+        }
+        pairs.push(pair);
+    }
+    for item in &body.selected {
+        if !auth
+            .session
+            .allowed_projects
+            .iter()
+            .any(|project| project == &item.project_id)
+        {
+            shared.audit(
+                Some(item.project_id.as_str()),
+                &auth.session.device_id,
+                AuditAction::BlockedAction,
+                path,
+                "denied",
+                json!({"reason": "project_not_allowed"}),
+            );
+            return HttpResponse::json(403, json!({"error": "project not allowed"}));
+        }
+    }
+    let Some(control) = &shared.product_control else {
+        return product_write_denial(
+            shared,
+            auth,
+            None,
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    };
+    let actor = product_emergency_actor(auth);
+    match control.release_emergency_stop(&actor, body.expected_version, &pairs) {
+        Ok(state) => {
+            shared.audit(
+                None,
+                &auth.session.device_id,
+                AuditAction::RemoteSession,
+                path,
+                "allowed",
+                json!({"action": "emergency_stop_release", "selected": pairs.len()}),
+            );
+            product_emergency_stop_response(shared, state)
+        }
+        Err(error) => product_control_error_response(shared, auth, None, path, &error),
     }
 }
 
@@ -3236,9 +3627,9 @@ mod tests {
     mod product_api_tests {
         use super::*;
         use crate::product_api::{
-            PRODUCT_API_CONTRACT_VERSION, PRODUCT_EVENT_KEYS, PRODUCT_FRAME_KEYS,
-            PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT, PRODUCT_WRITE_RESPONSE_KEYS, ProductTask,
-            StorageProductControl, StorageProductData,
+            PRODUCT_API_CONTRACT_VERSION, PRODUCT_EMERGENCY_STOP_KEYS, PRODUCT_EVENT_KEYS,
+            PRODUCT_FRAME_KEYS, PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT,
+            PRODUCT_WRITE_RESPONSE_KEYS, ProductTask, StorageProductControl, StorageProductData,
         };
         use crate::remote::{product_event_frame, product_resync_frame};
         use std::sync::Mutex;
@@ -3402,7 +3793,7 @@ mod tests {
 
             // Read-only surface: every write, admin, reauth, unknown and
             // non-GET route is refused.
-            let denied_routes: [(&str, &str, &str); 11] = [
+            let denied_routes: [(&str, &str, &str); 14] = [
                 (
                     "POST",
                     "/api/v1/projects/project-x/tasks/task-x/control",
@@ -3412,6 +3803,17 @@ mod tests {
                     "POST",
                     "/api/v1/projects/project-x/tasks",
                     r#"{"task_id":"task-new"}"#,
+                ),
+                (
+                    "POST",
+                    "/api/v1/projects/project-x/tasks/task-x/steer",
+                    r#"{"expected_version":1,"from_step":0,"invalidated_steps":[],"invalidated_approvals":[],"note":"steer"}"#,
+                ),
+                ("POST", "/api/v1/emergency-stop", "{}"),
+                (
+                    "POST",
+                    "/api/v1/emergency-stop/release",
+                    r#"{"expected_version":1,"selected":[]}"#,
                 ),
                 ("POST", "/api/v1/auth/reauth", r#"{"password":"owner"}"#),
                 ("POST", "/api/v1/admin/device-enrollments", "{}"),
@@ -4549,7 +4951,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&body).unwrap();
             assert_keys(&value, &PRODUCT_WRITE_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 2);
+            assert_eq!(value["contract_version"], 3);
             assert_keys(&value["task"], &PRODUCT_TASK_KEYS);
             assert_eq!(value["task"]["task_id"], "task-new");
             assert_eq!(value["task"]["status"], "queued");
@@ -5003,6 +5405,34 @@ mod tests {
                 serde_json::from_slice::<Value>(&body).unwrap(),
                 json!({"error": "source_unavailable"})
             );
+            let (status, _, body) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/tasks/task-1/steer",
+                &[],
+                br#"{"expected_version":1,"from_step":0,"invalidated_steps":[0],"invalidated_approvals":[]}"#,
+            );
+            assert_eq!(status, 503, "{}", String::from_utf8_lossy(&body));
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            let (status, _, body) = owner.send_raw("POST", "/api/v1/emergency-stop", &[], b"{}");
+            assert_eq!(status, 503, "{}", String::from_utf8_lossy(&body));
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            let (status, _, body) = owner.send_raw(
+                "POST",
+                "/api/v1/emergency-stop/release",
+                &[],
+                br#"{"expected_version":1,"selected":[]}"#,
+            );
+            assert_eq!(status, 503, "{}", String::from_utf8_lossy(&body));
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
             server.shutdown();
             let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
             let count: i64 = audit
@@ -5012,7 +5442,1118 @@ mod tests {
                     |row| row.get(0),
                 )
                 .unwrap();
-            assert_eq!(count, 2);
+            assert_eq!(count, 5);
+        }
+
+        #[test]
+        fn product_api_fixture_server_has_no_product_write_routes() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let (server, cert_dir, _audit_dir) = start_tls(Arc::clone(&clock));
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            reauth(&mut owner);
+            for (path, body) in [
+                ("/api/v1/emergency-stop", "{}"),
+                (
+                    "/api/v1/emergency-stop/release",
+                    r#"{"expected_version":1,"selected":[]}"#,
+                ),
+                (
+                    "/api/v1/projects/project-a/tasks/task-1/steer",
+                    r#"{"expected_version":1,"from_step":0,"invalidated_steps":[0],"invalidated_approvals":[]}"#,
+                ),
+            ] {
+                let (status, _, response) = owner.send_raw("POST", path, &[], body.as_bytes());
+                assert_eq!(status, 404, "fixture server path {path}");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response).unwrap(),
+                    json!({"error": "not found"}),
+                    "fixture server path {path}"
+                );
+            }
+            // The in-memory fixture control route keeps its unchanged surface.
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/tasks/task-1/control",
+                &[],
+                br#"{"action":"resume","expected_version":1}"#,
+            );
+            assert_eq!(status, 200);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"accepted": true})
+            );
+            server.shutdown();
+        }
+
+        #[test]
+        fn product_api_steering_records_versioned_steering_and_fixed_labels() {
+            const CANARY: &str = "CANARY_PRODUCT_STEER_WP13_4A90";
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 61);
+            writer
+                .create_task(
+                    "project-a",
+                    "task-steer",
+                    clock.as_ref(),
+                    &Redactor::empty(),
+                )
+                .unwrap();
+            writer
+                .create_task("project-a", "task-note", clock.as_ref(), &Redactor::empty())
+                .unwrap();
+            writer
+                .create_task("project-a", "task-done", clock.as_ref(), &Redactor::empty())
+                .unwrap();
+            writer
+                .cancel_task(
+                    "project-a",
+                    "task-done",
+                    1,
+                    clock.as_ref(),
+                    &Redactor::empty(),
+                )
+                .unwrap();
+            writer
+                .create_task("project-b", "task-b", clock.as_ref(), &Redactor::empty())
+                .unwrap();
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[CANARY]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+
+            // No fresh reauthentication: refused before body parsing or storage.
+            let (status, _, body) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/tasks/task-steer/steer",
+                &[],
+                b"not json",
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "fresh_reauth_required"})
+            );
+            reauth(&mut owner);
+            // A non-owner session is refused before body parsing or storage.
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions.get_mut(&owner.session_id).expect("session").role = Role::Member;
+            }
+            let (status, _, body) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/tasks/task-steer/steer",
+                &[],
+                b"not json",
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "owner_required"})
+            );
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions.get_mut(&owner.session_id).expect("session").role = Role::Owner;
+            }
+
+            // Anonymous and revoked sessions are rejected on the new route.
+            let mut anonymous = connect_tls(&server, cert_dir.path(), "localhost");
+            let anonymous_body =
+                br#"{"expected_version":1,"from_step":0,"invalidated_steps":[0],"invalidated_approvals":[]}"#;
+            let (status, _, _) = anonymous.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/tasks/task-steer/steer",
+                &[],
+                anonymous_body,
+            );
+            assert_eq!(status, 401);
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .revoked = true;
+            }
+            let (status, _, _) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/tasks/task-steer/steer",
+                &[],
+                anonymous_body,
+            );
+            assert_eq!(status, 401);
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .revoked = false;
+            }
+
+            let steer =
+                |owner: &mut TlsClient, target: &str, body: &str| -> (u16, Value, Vec<u8>) {
+                    let (status, _, body) = owner.send_raw(
+                        "POST",
+                        &format!("/api/v1/projects/project-a/tasks/{target}/steer"),
+                        &[],
+                        body.as_bytes(),
+                    );
+                    let value: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    (status, value, body)
+                };
+
+            // A valid steering records the row and event; the canary note is
+            // redacted before storage and never reaches the response.
+            let valid = json!({
+                "expected_version": 1,
+                "from_step": 2,
+                "invalidated_steps": [2, 3],
+                "invalidated_approvals": ["approval-1", "approval:2"],
+                "note": format!("steer note {CANARY}"),
+            })
+            .to_string();
+            let (status, value, body) = steer(&mut owner, "task-steer", &valid);
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            assert_keys(&value, &PRODUCT_WRITE_RESPONSE_KEYS);
+            assert_keys(&value["task"], &PRODUCT_TASK_KEYS);
+            assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_eq!(value["contract_version"], 3);
+            assert_eq!(value["task"]["task_id"], "task-steer");
+            assert_eq!(value["task"]["status"], "queued");
+            assert_eq!(value["task"]["version"], 2);
+            assert!(!String::from_utf8_lossy(&body).contains(CANARY));
+            let stored = writer.get_task("project-a", "task-steer").unwrap();
+            assert_eq!(stored.version, 2);
+            assert_eq!(stored.steering_version, 1);
+            let record = writer
+                .latest_steering("project-a", "task-steer")
+                .unwrap()
+                .expect("steering record");
+            assert_eq!(record.version, 1);
+            assert_eq!(record.from_step, 2);
+            assert_eq!(record.invalidated_steps, vec![2, 3]);
+            assert_eq!(
+                record.invalidated_approvals,
+                vec!["approval-1".to_string(), "approval:2".to_string()]
+            );
+            let stored_note = record.note.expect("stored note");
+            assert!(stored_note.contains("[REDACTED]"), "note {stored_note}");
+            assert!(!stored_note.contains(CANARY));
+            let synapbench_storage::ReplayOutcome::Events(page) =
+                writer.replay("project-a", "task-steer", None).unwrap()
+            else {
+                panic!("expected replay events");
+            };
+            let steered: Vec<_> = page
+                .events
+                .iter()
+                .filter(|event| event.event_type == EventType::TaskSteered)
+                .collect();
+            assert_eq!(steered.len(), 1);
+            assert_eq!(steered[0].payload["from_step"], 2);
+            assert_eq!(steered[0].payload["invalidated_steps"], json!([2, 3]));
+            assert!(!steered[0].payload.to_string().contains(CANARY));
+            assert!(
+                !page
+                    .events
+                    .iter()
+                    .any(|event| event.payload.to_string().contains(CANARY))
+            );
+
+            // A note-only steering with a later clock records updated_at.
+            clock.set(NOW + 5);
+            let (status, value, body) = steer(
+                &mut owner,
+                "task-note",
+                &json!({
+                    "expected_version": 1,
+                    "from_step": 0,
+                    "invalidated_steps": [],
+                    "invalidated_approvals": [],
+                    "note": "refresh the failing test scope",
+                })
+                .to_string(),
+            );
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            assert_keys(&value, &PRODUCT_WRITE_RESPONSE_KEYS);
+            assert_keys(&value["task"], &PRODUCT_TASK_KEYS);
+            assert_eq!(value["task"]["version"], 2);
+            assert_eq!(value["task"]["updated_at"], NOW + 5);
+
+            // Stale expected_version conflicts; terminal tasks are invalid.
+            let (status, value, _) = steer(
+                &mut owner,
+                "task-steer",
+                &json!({
+                    "expected_version": 1,
+                    "from_step": 0,
+                    "invalidated_steps": [0],
+                    "invalidated_approvals": [],
+                })
+                .to_string(),
+            );
+            assert_eq!(status, 409);
+            assert_eq!(value, json!({"error": "version_conflict"}));
+            let (status, value, _) = steer(
+                &mut owner,
+                "task-done",
+                &json!({
+                    "expected_version": 2,
+                    "from_step": 0,
+                    "invalidated_steps": [0],
+                    "invalidated_approvals": [],
+                })
+                .to_string(),
+            );
+            assert_eq!(status, 409);
+            assert_eq!(value, json!({"error": "invalid_transition"}));
+
+            // Unknown and foreign-project tasks answer the same 404 without an oracle.
+            for target in ["task-missing", "task-b"] {
+                let (status, value, _) = steer(
+                    &mut owner,
+                    target,
+                    &json!({
+                        "expected_version": 1,
+                        "from_step": 0,
+                        "invalidated_steps": [0],
+                        "invalidated_approvals": [],
+                    })
+                    .to_string(),
+                );
+                assert_eq!(status, 404, "target {target}");
+                assert_eq!(value, json!({"error": "not_found"}));
+            }
+
+            // Malformed, forged and out-of-range bodies keep the fixed
+            // invalid_body label and write no steering row.
+            let oversized_note = "a".repeat(257);
+            let oversized_approval = "a".repeat(65);
+            let seventeen_steps: Vec<i64> = (0..17).collect();
+            let seventeen_approvals: Vec<String> =
+                (0..17).map(|n| format!("approval-{n}")).collect();
+            let mut invalid_bodies = vec![
+                "not json".to_string(),
+                json!({
+                    "expected_version": 2,
+                    "from_step": 0,
+                    "invalidated_steps": [],
+                    "invalidated_approvals": [],
+                })
+                .to_string(),
+                json!({
+                    "expected_version": 2,
+                    "from_step": 0,
+                    "invalidated_steps": [0, 0],
+                    "invalidated_approvals": [],
+                })
+                .to_string(),
+                json!({
+                    "expected_version": 2,
+                    "from_step": 3,
+                    "invalidated_steps": [2],
+                    "invalidated_approvals": [],
+                })
+                .to_string(),
+                json!({
+                    "expected_version": 2,
+                    "from_step": 0,
+                    "invalidated_steps": [0],
+                    "invalidated_approvals": [],
+                    "note": "",
+                })
+                .to_string(),
+                json!({
+                    "expected_version": 2,
+                    "from_step": 0,
+                    "invalidated_steps": [],
+                    "invalidated_approvals": [],
+                    "note": "bad\nnote",
+                })
+                .to_string(),
+                json!({
+                    "expected_version": 2,
+                    "from_step": 0,
+                    "invalidated_steps": [],
+                    "invalidated_approvals": [],
+                    "note": oversized_note,
+                })
+                .to_string(),
+                json!({
+                    "expected_version": 2,
+                    "from_step": 0,
+                    "invalidated_steps": [0],
+                    "invalidated_approvals": [],
+                    "note": null,
+                })
+                .to_string(),
+                json!({
+                    "expected_version": 2,
+                    "from_step": 0,
+                    "invalidated_steps": [],
+                    "invalidated_approvals": [oversized_approval],
+                })
+                .to_string(),
+                json!({
+                    "expected_version": 2,
+                    "from_step": 0,
+                    "invalidated_steps": seventeen_steps,
+                    "invalidated_approvals": [],
+                })
+                .to_string(),
+                json!({
+                    "expected_version": 2,
+                    "from_step": 0,
+                    "invalidated_steps": [],
+                    "invalidated_approvals": seventeen_approvals,
+                })
+                .to_string(),
+                json!({
+                    "expected_version": 2,
+                    "from_step": 0,
+                    "invalidated_steps": [],
+                    "invalidated_approvals": ["bad approval"],
+                })
+                .to_string(),
+                json!({
+                    "expected_version": 0,
+                    "from_step": 0,
+                    "invalidated_steps": [0],
+                    "invalidated_approvals": [],
+                })
+                .to_string(),
+                json!({
+                    "expected_version": 1_000_001,
+                    "from_step": 0,
+                    "invalidated_steps": [0],
+                    "invalidated_approvals": [],
+                })
+                .to_string(),
+                json!({
+                    "expected_version": 2,
+                    "from_step": -1,
+                    "invalidated_steps": [],
+                    "invalidated_approvals": [],
+                    "note": "x",
+                })
+                .to_string(),
+                json!({
+                    "expected_version": 2,
+                    "from_step": 1_000_001,
+                    "invalidated_steps": [],
+                    "invalidated_approvals": [],
+                    "note": "x",
+                })
+                .to_string(),
+                json!({
+                    "expected_version": 2,
+                    "from_step": 0,
+                    "invalidated_steps": [0],
+                    "invalidated_approvals": [],
+                    "step": 1,
+                })
+                .to_string(),
+                json!({
+                    "expected_version": 2,
+                    "from_step": 0,
+                    "invalidated_steps": [0],
+                })
+                .to_string(),
+            ];
+            let query_body = json!({
+                "expected_version": 2,
+                "from_step": 0,
+                "invalidated_steps": [0],
+                "invalidated_approvals": [],
+            })
+            .to_string();
+            let mut invalid: Vec<(String, &str)> =
+                invalid_bodies.drain(..).map(|body| (body, "")).collect();
+            invalid.push((query_body.clone(), "?x=1"));
+            let oversized_id = "a".repeat(65);
+            for target in ["bad!id", oversized_id.as_str()] {
+                // Invalid path tokens are refused before body parsing.
+                let (status, _, body) = owner.send_raw(
+                    "POST",
+                    &format!("/api/v1/projects/project-a/tasks/{target}/steer"),
+                    &[],
+                    query_body.as_bytes(),
+                );
+                assert_eq!(status, 400, "path target {target}");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body).unwrap(),
+                    json!({"error": "invalid_body"})
+                );
+            }
+            for (body_text, query) in invalid {
+                let path = format!("/api/v1/projects/project-a/tasks/task-steer/steer{query}");
+                let (status, _, response) =
+                    owner.send_raw("POST", &path, &[], body_text.as_bytes());
+                assert_eq!(status, 400, "body {body_text} query {query}");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response).unwrap(),
+                    json!({"error": "invalid_body"}),
+                    "body {body_text} query {query}"
+                );
+            }
+            // Route validation precedes the storage lookup: an invalid body on
+            // an unknown task answers `invalid_body`, not `not_found`.
+            let (status, value, _) = steer(
+                &mut owner,
+                "task-missing",
+                &json!({
+                    "expected_version": 1,
+                    "from_step": 0,
+                    "invalidated_steps": [],
+                    "invalidated_approvals": [],
+                })
+                .to_string(),
+            );
+            assert_eq!(status, 400);
+            assert_eq!(value, json!({"error": "invalid_body"}));
+            let unchanged = writer.get_task("project-a", "task-steer").unwrap();
+            assert_eq!(unchanged.version, 2);
+            assert_eq!(unchanged.steering_version, 1);
+            assert_eq!(
+                writer
+                    .list_steering("project-a", "task-steer")
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert_eq!(
+                writer
+                    .list_steering("project-a", "task-note")
+                    .unwrap()
+                    .len(),
+                1
+            );
+
+            // An unauthorized project keeps the inherited denial.
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-c/tasks/task-steer/steer",
+                &[],
+                query_body.as_bytes(),
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "project not allowed"})
+            );
+
+            // A stale reauthentication is refused before body parsing.
+            clock.set(NOW + REAUTH_WINDOW_SECONDS + 1);
+            for body in [query_body.as_bytes(), b"not json".as_slice()] {
+                let (status, _, response) = owner.send_raw(
+                    "POST",
+                    "/api/v1/projects/project-a/tasks/task-steer/steer",
+                    &[],
+                    body,
+                );
+                assert_eq!(status, 403);
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response).unwrap(),
+                    json!({"error": "fresh_reauth_required"})
+                );
+            }
+            let unchanged = writer.get_task("project-a", "task-steer").unwrap();
+            assert_eq!(unchanged.version, 2);
+            assert_eq!(unchanged.steering_version, 1);
+
+            server.shutdown();
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let allowed: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'remote_session' AND outcome = 'allowed' AND detail_json LIKE '%\"action\":\"steer\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(allowed, 2);
+            let steer_detail: String = audit
+                .query_row(
+                    "SELECT detail_json FROM audit_log WHERE action = 'remote_session' AND outcome = 'allowed' AND detail_json LIKE '%\"action\":\"steer\"%' ORDER BY seq ASC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let steer_detail: Value = serde_json::from_str(&steer_detail).unwrap();
+            assert!(
+                steer_detail
+                    .as_object()
+                    .is_some_and(|object| object.len() == 2
+                        && object.get("task_id") == Some(&json!("task-steer"))
+                        && object.get("action") == Some(&json!("steer")))
+            );
+            for reason in [
+                "fresh_reauth_required",
+                "owner_required",
+                "invalid_body",
+                "not_found",
+                "version_conflict",
+                "invalid_transition",
+                "project_not_allowed",
+            ] {
+                let count: i64 = audit
+                    .query_row(
+                        "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action' AND detail_json LIKE ?1",
+                        [format!("%\"reason\":\"{reason}\"%")],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert!(count >= 1, "missing audit reason {reason}");
+            }
+            let mut stmt = audit.prepare("SELECT detail_json FROM audit_log").unwrap();
+            let details: Vec<String> = stmt
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert!(details.iter().all(|detail| !detail.contains(CANARY)));
+            for entry in std::fs::read_dir(audit_dir.path()).unwrap() {
+                let path = entry.unwrap().path();
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                assert!(
+                    !String::from_utf8_lossy(&bytes).contains(CANARY),
+                    "canary found in audit storage {path:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn product_api_emergency_stop_activation_release_and_fixed_labels() {
+            const CANARY: &str = "CANARY_PRODUCT_ESTOP_WP13_6B12";
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 67);
+            for (project, task) in [
+                ("project-a", "task-one"),
+                ("project-a", "task-two"),
+                ("project-a", "task-done"),
+                ("project-a", "task.dot"),
+                ("project-b", "task-b"),
+            ] {
+                writer
+                    .create_task(project, task, clock.as_ref(), &Redactor::empty())
+                    .unwrap();
+            }
+            writer
+                .cancel_task(
+                    "project-a",
+                    "task-done",
+                    1,
+                    clock.as_ref(),
+                    &Redactor::empty(),
+                )
+                .unwrap();
+            // A stored checkpoint canary (positive control) must never reach
+            // an emergency-stop response or the audit trail.
+            writer
+                .pause_task_with_checkpoint(
+                    "project-a",
+                    "task-two",
+                    1,
+                    1,
+                    &json!({"goal": "emergency stop fixture", "note": CANARY}),
+                    clock.as_ref(),
+                    &Redactor::empty(),
+                )
+                .unwrap();
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[CANARY]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let device_id = {
+                let sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get(&owner.session_id)
+                    .expect("session")
+                    .device_id
+                    .clone()
+            };
+            let actor = format!("remote:{device_id}");
+
+            let activate = |owner: &mut TlsClient, body: &str| -> (u16, Value, Vec<u8>) {
+                let (status, _, body) =
+                    owner.send_raw("POST", "/api/v1/emergency-stop", &[], body.as_bytes());
+                let value: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                (status, value, body)
+            };
+            let release = |owner: &mut TlsClient, body: &str| -> (u16, Value, Vec<u8>) {
+                let (status, _, body) = owner.send_raw(
+                    "POST",
+                    "/api/v1/emergency-stop/release",
+                    &[],
+                    body.as_bytes(),
+                );
+                let value: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                (status, value, body)
+            };
+
+            // Anonymous and revoked sessions are rejected on the new routes.
+            let mut anonymous = connect_tls(&server, cert_dir.path(), "localhost");
+            let (status, _, _) = anonymous.send_raw("POST", "/api/v1/emergency-stop", &[], b"{}");
+            assert_eq!(status, 401);
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .revoked = true;
+            }
+            let (status, _, _) = owner.send_raw(
+                "POST",
+                "/api/v1/emergency-stop/release",
+                &[],
+                br#"{"expected_version":1,"selected":[]}"#,
+            );
+            assert_eq!(status, 401);
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .revoked = false;
+            }
+
+            // Missing fresh reauthentication (a malformed body proves the check
+            // precedes body parsing) and non-owner roles are refused; the stop
+            // stays inactive.
+            let (status, value, _) = activate(&mut owner, "not json");
+            assert_eq!(status, 403);
+            assert_eq!(value, json!({"error": "fresh_reauth_required"}));
+            reauth(&mut owner);
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions.get_mut(&owner.session_id).expect("session").role = Role::Member;
+            }
+            let (status, value, _) = activate(&mut owner, "not json");
+            assert_eq!(status, 403);
+            assert_eq!(value, json!({"error": "owner_required"}));
+            let (status, value, _) = release(
+                &mut owner,
+                &json!({"expected_version": 1, "selected": []}).to_string(),
+            );
+            assert_eq!(status, 403);
+            assert_eq!(value, json!({"error": "owner_required"}));
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions.get_mut(&owner.session_id).expect("session").role = Role::Owner;
+            }
+            assert!(!writer.emergency_stop_state().unwrap().active);
+
+            // Malformed and non-empty-object activation bodies are refused.
+            for body in ["not json", "[]", r#"{"x":1}"#, "null", ""] {
+                let (status, value, _) = activate(&mut owner, body);
+                assert_eq!(status, 400, "body {body}");
+                assert_eq!(value, json!({"error": "invalid_body"}), "body {body}");
+            }
+            let (status, _, response) =
+                owner.send_raw("POST", "/api/v1/emergency-stop?x=1", &[], b"{}");
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_body"})
+            );
+            assert!(!writer.emergency_stop_state().unwrap().active);
+
+            // A valid activation records the state, history and halted snapshot.
+            let (status, value, body) = activate(&mut owner, "{}");
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            assert_keys(&value, &["contract_version", "emergency_stop"]);
+            assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_eq!(value["contract_version"], 3);
+            assert_keys(&value["emergency_stop"], &PRODUCT_EMERGENCY_STOP_KEYS);
+            assert_eq!(value["emergency_stop"]["active"], true);
+            assert_eq!(value["emergency_stop"]["version"], 1);
+            assert_eq!(value["emergency_stop"]["stop_epoch"], 1);
+            assert_eq!(value["emergency_stop"]["last_actor"], actor);
+            assert_eq!(value["emergency_stop"]["activated_at"], NOW);
+            assert!(value["emergency_stop"]["released_at"].is_null());
+            assert_eq!(value["emergency_stop"]["updated_at"], NOW);
+            assert!(!String::from_utf8_lossy(&body).contains(CANARY));
+            let state = writer.emergency_stop_state().unwrap();
+            assert!(state.active);
+            assert_eq!(state.version, 1);
+            assert_eq!(state.stop_epoch, 1);
+            let history = writer.emergency_stop_history().unwrap();
+            assert_eq!(history.len(), 1);
+            assert_eq!(history[0].action, "activated");
+            assert_eq!(history[0].actor, actor);
+
+            // A second activation is a guard refusal with the state unchanged.
+            let (status, value, _) = activate(&mut owner, "{}");
+            assert_eq!(status, 409);
+            assert_eq!(value, json!({"error": "control_blocked"}));
+            assert_eq!(writer.emergency_stop_state().unwrap().version, 1);
+
+            // Release validation: stale version, malformed bodies and selection
+            // rules answer their fixed labels without changing the state.
+            let (status, value, _) = release(
+                &mut owner,
+                &json!({
+                    "expected_version": 99,
+                    "selected": [{"project_id": "project-a", "task_id": "task-one"}],
+                })
+                .to_string(),
+            );
+            assert_eq!(status, 409);
+            assert_eq!(value, json!({"error": "version_conflict"}));
+            // A dotted task token passes validation and reaches storage.
+            let (status, value, _) = release(
+                &mut owner,
+                &json!({
+                    "expected_version": 99,
+                    "selected": [{"project_id": "project-a", "task_id": "task.dot"}],
+                })
+                .to_string(),
+            );
+            assert_eq!(status, 409);
+            assert_eq!(value, json!({"error": "version_conflict"}));
+            let oversized_token = "a".repeat(129);
+            let oversized_selection: Vec<Value> = (0..65)
+                .map(|n| json!({"project_id": "project-a", "task_id": format!("task-{n}")}))
+                .collect();
+            let mut invalid_release = vec![
+                "not json".to_string(),
+                json!({
+                    "expected_version": 1,
+                    "selected": [
+                        {"project_id": "project-a", "task_id": "task-one"},
+                        {"project_id": "project-a", "task_id": "task-one"},
+                    ],
+                })
+                .to_string(),
+                json!({"expected_version": 1}).to_string(),
+                json!({
+                    "expected_version": 1,
+                    "selected": [{"project_id": "project-a"}],
+                })
+                .to_string(),
+                json!({
+                    "expected_version": 1,
+                    "selected": [],
+                    "extra": 1,
+                })
+                .to_string(),
+                json!({
+                    "expected_version": 0,
+                    "selected": [],
+                })
+                .to_string(),
+                json!({
+                    "expected_version": 1_000_001,
+                    "selected": [],
+                })
+                .to_string(),
+                json!({
+                    "expected_version": 1,
+                    "selected": oversized_selection,
+                })
+                .to_string(),
+                json!({
+                    "expected_version": 1,
+                    "selected": [{"project_id": "project a", "task_id": "task-one"}],
+                })
+                .to_string(),
+                json!({
+                    "expected_version": 1,
+                    "selected": [{"project_id": "project-a", "task_id": oversized_token}],
+                })
+                .to_string(),
+            ];
+            for body_text in invalid_release.drain(..) {
+                let (status, value, _) = release(&mut owner, &body_text);
+                assert_eq!(status, 400, "body {body_text}");
+                assert_eq!(value, json!({"error": "invalid_body"}), "body {body_text}");
+            }
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/emergency-stop/release?x=1",
+                &[],
+                json!({"expected_version": 1, "selected": []})
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_body"})
+            );
+            for target in ["task-ghost", "task-done"] {
+                let (status, value, _) = release(
+                    &mut owner,
+                    &json!({
+                        "expected_version": 1,
+                        "selected": [{"project_id": "project-a", "task_id": target}],
+                    })
+                    .to_string(),
+                );
+                assert_eq!(status, 409, "target {target}");
+                assert_eq!(
+                    value,
+                    json!({"error": "control_blocked"}),
+                    "target {target}"
+                );
+            }
+            assert!(writer.emergency_stop_state().unwrap().active);
+            assert_eq!(writer.emergency_stop_state().unwrap().version, 1);
+
+            // A project-scoped session cannot select another project's task;
+            // body validation still precedes the scope check.
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .allowed_projects = vec!["project-a".into()];
+            }
+            let (status, _, response) = release(
+                &mut owner,
+                &json!({
+                    "expected_version": 1,
+                    "selected": [{"project_id": "project-b", "task_id": "task-b"}],
+                })
+                .to_string(),
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "project not allowed"})
+            );
+            // A mixed allowed+foreign selection is refused before storage, so
+            // the allowed entry is not released.
+            let (status, _, response) = release(
+                &mut owner,
+                &json!({
+                    "expected_version": 1,
+                    "selected": [
+                        {"project_id": "project-a", "task_id": "task-one"},
+                        {"project_id": "project-b", "task_id": "task-b"},
+                    ],
+                })
+                .to_string(),
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "project not allowed"})
+            );
+            let (status, value, _) = release(
+                &mut owner,
+                &json!({
+                    "expected_version": 1,
+                    "selected": [{"project_id": "project-b", "task_id": "bad id"}],
+                })
+                .to_string(),
+            );
+            assert_eq!(status, 400);
+            assert_eq!(value, json!({"error": "invalid_body"}));
+            assert!(writer.emergency_stop_state().unwrap().active);
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .allowed_projects = vec!["project-a".into(), "project-b".into()];
+            }
+
+            // A valid release selects one halted task; the others stay halted.
+            let (status, value, body) = release(
+                &mut owner,
+                &json!({
+                    "expected_version": 1,
+                    "selected": [{"project_id": "project-a", "task_id": "task-one"}],
+                })
+                .to_string(),
+            );
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            assert_keys(&value, &["contract_version", "emergency_stop"]);
+            assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_keys(&value["emergency_stop"], &PRODUCT_EMERGENCY_STOP_KEYS);
+            assert_eq!(value["emergency_stop"]["active"], false);
+            assert_eq!(value["emergency_stop"]["version"], 2);
+            assert_eq!(value["emergency_stop"]["stop_epoch"], 1);
+            assert_eq!(value["emergency_stop"]["last_actor"], actor);
+            assert_eq!(value["emergency_stop"]["released_at"], NOW);
+            assert!(!String::from_utf8_lossy(&body).contains(CANARY));
+            let state = writer.emergency_stop_state().unwrap();
+            assert!(!state.active);
+            assert_eq!(state.version, 2);
+            let history = writer.emergency_stop_history().unwrap();
+            assert_eq!(history.len(), 2);
+            assert_eq!(history[1].action, "released");
+            assert_eq!(
+                writer
+                    .emergency_start_block("project-a", "task-one")
+                    .unwrap(),
+                None
+            );
+            assert_eq!(
+                writer
+                    .emergency_start_block("project-a", "task-two")
+                    .unwrap(),
+                Some("emergency_stop_not_released")
+            );
+            assert_eq!(
+                writer.emergency_start_block("project-b", "task-b").unwrap(),
+                Some("emergency_stop_not_released")
+            );
+            // Releasing an inactive stop is a guard refusal.
+            let (status, value, _) = release(
+                &mut owner,
+                &json!({"expected_version": 2, "selected": []}).to_string(),
+            );
+            assert_eq!(status, 409);
+            assert_eq!(value, json!({"error": "control_blocked"}));
+
+            // An empty selection after a second activation releases the global
+            // state while every halted task stays halted.
+            let (status, value, _) = activate(&mut owner, "{}");
+            assert_eq!(status, 200);
+            assert_eq!(value["emergency_stop"]["active"], true);
+            assert_eq!(value["emergency_stop"]["version"], 3);
+            assert_eq!(value["emergency_stop"]["stop_epoch"], 2);
+            let (status, value, _) = release(
+                &mut owner,
+                &json!({"expected_version": 3, "selected": []}).to_string(),
+            );
+            assert_eq!(status, 200);
+            assert_eq!(value["emergency_stop"]["active"], false);
+            assert_eq!(value["emergency_stop"]["version"], 4);
+            assert_eq!(value["emergency_stop"]["stop_epoch"], 2);
+            let state = writer.emergency_stop_state().unwrap();
+            assert!(!state.active);
+            assert_eq!(state.version, 4);
+            assert_eq!(
+                writer
+                    .emergency_start_block("project-a", "task-one")
+                    .unwrap(),
+                Some("emergency_stop_not_released")
+            );
+            assert_eq!(
+                writer.emergency_start_block("project-b", "task-b").unwrap(),
+                Some("emergency_stop_not_released")
+            );
+
+            // A stale reauthentication is refused before body parsing and
+            // leaves the stop state unchanged.
+            clock.set(NOW + REAUTH_WINDOW_SECONDS + 1);
+            for (path, body) in [
+                ("/api/v1/emergency-stop", "{}"),
+                ("/api/v1/emergency-stop", "not json"),
+                (
+                    "/api/v1/emergency-stop/release",
+                    r#"{"expected_version":4,"selected":[]}"#,
+                ),
+            ] {
+                let (status, _, response) = owner.send_raw("POST", path, &[], body.as_bytes());
+                assert_eq!(status, 403, "path {path} body {body}");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response).unwrap(),
+                    json!({"error": "fresh_reauth_required"})
+                );
+            }
+            let state = writer.emergency_stop_state().unwrap();
+            assert!(!state.active);
+            assert_eq!(state.version, 4);
+
+            server.shutdown();
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            for (action, expected) in [
+                ("emergency_stop_activate", 2i64),
+                ("emergency_stop_release", 2),
+            ] {
+                let count: i64 = audit
+                    .query_row(
+                        "SELECT COUNT(*) FROM audit_log WHERE action = 'remote_session' AND outcome = 'allowed' AND detail_json LIKE ?1",
+                        [format!("%\"action\":\"{action}\"%")],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(count, expected, "allowed audit action {action}");
+            }
+            let release_detail: String = audit
+                .query_row(
+                    "SELECT detail_json FROM audit_log WHERE action = 'remote_session' AND outcome = 'allowed' AND detail_json LIKE '%\"action\":\"emergency_stop_release\"%' ORDER BY seq ASC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let release_detail: Value = serde_json::from_str(&release_detail).unwrap();
+            assert!(
+                release_detail
+                    .as_object()
+                    .is_some_and(|object| object.len() == 2
+                        && object.contains_key("action")
+                        && object.get("selected") == Some(&json!(1)))
+            );
+            let activate_detail: String = audit
+                .query_row(
+                    "SELECT detail_json FROM audit_log WHERE action = 'remote_session' AND outcome = 'allowed' AND detail_json LIKE '%\"action\":\"emergency_stop_activate\"%' ORDER BY seq ASC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let activate_detail: Value = serde_json::from_str(&activate_detail).unwrap();
+            assert!(
+                activate_detail
+                    .as_object()
+                    .is_some_and(|object| object.len() == 1 && object.contains_key("action"))
+            );
+            for reason in [
+                "fresh_reauth_required",
+                "owner_required",
+                "invalid_body",
+                "version_conflict",
+                "control_blocked",
+                "project_not_allowed",
+            ] {
+                let count: i64 = audit
+                    .query_row(
+                        "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action' AND detail_json LIKE ?1",
+                        [format!("%\"reason\":\"{reason}\"%")],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert!(count >= 1, "missing audit reason {reason}");
+            }
+            let mut stmt = audit.prepare("SELECT detail_json FROM audit_log").unwrap();
+            let details: Vec<String> = stmt
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert!(details.iter().all(|detail| !detail.contains(CANARY)));
+            let mut stored_canary = false;
+            for entry in std::fs::read_dir(dir.path()).unwrap() {
+                let path = entry.unwrap().path();
+                if path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("product.sqlite"))
+                {
+                    let bytes = std::fs::read(&path).unwrap_or_default();
+                    if String::from_utf8_lossy(&bytes).contains(CANARY) {
+                        stored_canary = true;
+                    }
+                }
+            }
+            assert!(
+                stored_canary,
+                "positive control: the stored checkpoint carries the canary"
+            );
+            for entry in std::fs::read_dir(audit_dir.path()).unwrap() {
+                let path = entry.unwrap().path();
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                assert!(
+                    !String::from_utf8_lossy(&bytes).contains(CANARY),
+                    "canary found in audit storage {path:?}"
+                );
+            }
         }
     }
 }

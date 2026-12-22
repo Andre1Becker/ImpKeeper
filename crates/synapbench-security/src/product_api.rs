@@ -1,13 +1,16 @@
 //! WP13 product API read model and write/control boundary, contract versions
-//! 1 and 2.
+//! 1, 2 and 3.
 //!
 //! Durable task listing/detail and stored-event replay behind the WP02 remote
 //! boundary, plus the contract-version-2 task submission and stop/cancel/resume
-//! control source. The traits keep the HTTP/auth boundary independent from
-//! storage; `StorageProductData` maps the existing `Database::list_tasks`,
-//! `Database::get_task` and `Database::replay` read paths and
-//! `StorageProductControl` maps the existing storage task-control APIs into
-//! fixed product DTOs and fixed error labels without schema changes.
+//! control source and the contract-version-3 steering and global emergency-stop
+//! source. The traits keep the HTTP/auth boundary independent from storage;
+//! `StorageProductData` maps the existing `Database::list_tasks`,
+//! `Database::get_task` and `Database::replay` read paths, `StorageProductControl`
+//! maps the existing storage task-control APIs into fixed product DTOs and fixed
+//! error labels, `steer_task` maps `Database::steer_task`, and
+//! `activate_emergency_stop`/`release_emergency_stop` map the existing storage
+//! emergency-stop APIs without schema changes.
 
 use std::sync::{Arc, Mutex};
 
@@ -17,9 +20,11 @@ use synapbench_core::cursor::{CursorError, encode_cursor};
 use synapbench_core::redaction::Redactor;
 use synapbench_storage::Database;
 use synapbench_storage::db::{ReplayOutcome, Task};
+use synapbench_storage::emergency_stop::{EmergencyStopState, EmergencyTaskRef};
 use synapbench_storage::error::StorageError;
+use synapbench_storage::orchestrator::SteerUpdate;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 2;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 3;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -44,6 +49,28 @@ pub const PRODUCT_ERROR_OWNER_REQUIRED: &str = "owner_required";
 pub const PRODUCT_WRITE_RESPONSE_KEYS: [&str; 2] = ["contract_version", "task"];
 pub const PRODUCT_TASK_ID_MAX_BYTES: usize = 64;
 pub const PRODUCT_MAX_EXPECTED_VERSION: u32 = 1_000_000;
+/// Contract-version-3 steering limits mirroring the storage steering
+/// validation: at most 16 invalidated steps and approvals, an optional note of
+/// 1..=256 characters and a non-negative `from_step` up to `PRODUCT_MAX_STEP`.
+pub const PRODUCT_MAX_STEER_ITEMS: usize = 16;
+pub const PRODUCT_MAX_NOTE_CHARS: usize = 256;
+pub const PRODUCT_MAX_STEP: i64 = 1_000_000;
+/// Contract-version-3 emergency-stop release selection cap.
+pub const PRODUCT_MAX_EMERGENCY_SELECTION: usize = 64;
+/// Maximum character length of one release-selection token; mirrors the
+/// trusted-host emergency-stop actor/token bound so a halted task or project
+/// accepted by storage can always be named in a release selection.
+pub const PRODUCT_SELECTION_TOKEN_MAX_CHARS: usize = 128;
+/// Exact response body keys for the emergency-stop state object.
+pub const PRODUCT_EMERGENCY_STOP_KEYS: [&str; 7] = [
+    "active",
+    "version",
+    "stop_epoch",
+    "last_actor",
+    "activated_at",
+    "released_at",
+    "updated_at",
+];
 
 /// Task summary keys shared by the list and detail resources. The body
 /// wrapper key (`tasks` vs `task`) is added by the route layer.
@@ -314,6 +341,7 @@ pub enum ProductControlError {
     InvalidTransition,
     MissingCheckpoint,
     Blocked,
+    InvalidBody,
     Unavailable,
 }
 
@@ -326,6 +354,7 @@ impl ProductControlError {
             Self::InvalidTransition => PRODUCT_ERROR_INVALID_TRANSITION,
             Self::MissingCheckpoint => PRODUCT_ERROR_MISSING_CHECKPOINT,
             Self::Blocked => PRODUCT_ERROR_CONTROL_BLOCKED,
+            Self::InvalidBody => PRODUCT_ERROR_INVALID_BODY,
             Self::Unavailable => PRODUCT_ERROR_SOURCE_UNAVAILABLE,
         }
     }
@@ -333,6 +362,7 @@ impl ProductControlError {
     pub fn status(&self) -> u16 {
         match self {
             Self::NotFound => 404,
+            Self::InvalidBody => 400,
             Self::AlreadyExists
             | Self::VersionConflict
             | Self::InvalidTransition
@@ -340,6 +370,55 @@ impl ProductControlError {
             | Self::Blocked => 409,
             Self::Unavailable => 503,
         }
+    }
+}
+
+/// Contract-version-3 steering update passed to `Database::steer_task`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductSteerUpdate {
+    pub from_step: i64,
+    pub invalidated_steps: Vec<i64>,
+    pub invalidated_approvals: Vec<String>,
+    pub note: Option<String>,
+}
+
+/// Contract-version-3 emergency-stop state DTO with the fixed seven-key shape.
+/// The per-task halted snapshot, uncertain effects and triggers stay out of
+/// the product API so no foreign-project task or journal data leaks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductEmergencyStopState {
+    pub active: bool,
+    pub version: u32,
+    pub stop_epoch: u32,
+    pub last_actor: String,
+    pub activated_at: Option<i64>,
+    pub released_at: Option<i64>,
+    pub updated_at: i64,
+}
+
+impl ProductEmergencyStopState {
+    fn from_storage(state: EmergencyStopState) -> Self {
+        Self {
+            active: state.active,
+            version: state.version,
+            stop_epoch: state.stop_epoch,
+            last_actor: state.last_actor,
+            activated_at: state.activated_at,
+            released_at: state.released_at,
+            updated_at: state.updated_at,
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "active": self.active,
+            "version": self.version,
+            "stop_epoch": self.stop_epoch,
+            "last_actor": self.last_actor,
+            "activated_at": self.activated_at,
+            "released_at": self.released_at,
+            "updated_at": self.updated_at,
+        })
     }
 }
 
@@ -358,6 +437,23 @@ pub trait ProductControlSource: Send + Sync {
         action: ProductControlAction,
         expected_version: u32,
     ) -> Result<ProductTask, ProductControlError>;
+    fn steer_task(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        expected_version: u32,
+        update: &ProductSteerUpdate,
+    ) -> Result<ProductTask, ProductControlError>;
+    fn activate_emergency_stop(
+        &self,
+        actor: &str,
+    ) -> Result<ProductEmergencyStopState, ProductControlError>;
+    fn release_emergency_stop(
+        &self,
+        actor: &str,
+        expected_version: u32,
+        selected: &[(String, String)],
+    ) -> Result<ProductEmergencyStopState, ProductControlError>;
 }
 
 /// Durable SQLite-backed control source over the existing storage task-control
@@ -389,10 +485,21 @@ fn map_control_error(error: StorageError) -> ProductControlError {
         StorageError::VersionConflict { .. } => ProductControlError::VersionConflict,
         StorageError::InvalidTaskTransition { .. } => ProductControlError::InvalidTransition,
         StorageError::MissingCheckpoint { .. } => ProductControlError::MissingCheckpoint,
-        StorageError::Loop(_)
-        | StorageError::Drift(_)
-        | StorageError::Emergency(_)
-        | StorageError::Quota(_) => ProductControlError::Blocked,
+        StorageError::InvalidSteer(_) => ProductControlError::InvalidBody,
+        StorageError::Emergency(label) => match label {
+            "emergency_stop_version_conflict" => ProductControlError::VersionConflict,
+            "emergency_stop_selection"
+            | "emergency_stop_selection_duplicate"
+            | "emergency_stop_actor" => ProductControlError::InvalidBody,
+            // `emergency_stop_active`, `emergency_stop_not_released`,
+            // `emergency_stop_already_active`, `emergency_stop_not_active`,
+            // `emergency_stop_task_ineligible` and every other stop guard are
+            // trusted-host refusals answered as `control_blocked`.
+            _ => ProductControlError::Blocked,
+        },
+        StorageError::Loop(_) | StorageError::Drift(_) | StorageError::Quota(_) => {
+            ProductControlError::Blocked
+        }
         _ => ProductControlError::Unavailable,
     }
 }
@@ -455,6 +562,78 @@ impl ProductControlSource for StorageProductControl {
         }
         .map_err(map_control_error)?;
         Ok(ProductTask::from_storage(task))
+    }
+
+    fn steer_task(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        expected_version: u32,
+        update: &ProductSteerUpdate,
+    ) -> Result<ProductTask, ProductControlError> {
+        let mut db = self
+            .db
+            .lock()
+            .map_err(|_| ProductControlError::Unavailable)?;
+        // Resolve the task before the steering validation so unknown and
+        // foreign-project tasks always answer `not_found` (no existence oracle
+        // from a different guard precedence).
+        db.get_task(project_id, task_id)
+            .map_err(map_control_error)?;
+        let steer = SteerUpdate {
+            from_step: update.from_step,
+            invalidated_steps: update.invalidated_steps.clone(),
+            invalidated_approvals: update.invalidated_approvals.clone(),
+            note: update.note.clone(),
+        };
+        let (_record, task) = db
+            .steer_task(
+                project_id,
+                task_id,
+                expected_version,
+                &steer,
+                self.clock.as_ref(),
+                &self.redactor,
+            )
+            .map_err(map_control_error)?;
+        Ok(ProductTask::from_storage(task))
+    }
+
+    fn activate_emergency_stop(
+        &self,
+        actor: &str,
+    ) -> Result<ProductEmergencyStopState, ProductControlError> {
+        let mut db = self
+            .db
+            .lock()
+            .map_err(|_| ProductControlError::Unavailable)?;
+        let report = db
+            .activate_emergency_stop(actor, self.clock.as_ref())
+            .map_err(map_control_error)?;
+        Ok(ProductEmergencyStopState::from_storage(report.state))
+    }
+
+    fn release_emergency_stop(
+        &self,
+        actor: &str,
+        expected_version: u32,
+        selected: &[(String, String)],
+    ) -> Result<ProductEmergencyStopState, ProductControlError> {
+        let mut db = self
+            .db
+            .lock()
+            .map_err(|_| ProductControlError::Unavailable)?;
+        let refs: Vec<EmergencyTaskRef> = selected
+            .iter()
+            .map(|(project_id, task_id)| EmergencyTaskRef {
+                project_id: project_id.clone(),
+                task_id: task_id.clone(),
+            })
+            .collect();
+        let report = db
+            .release_emergency_stop(actor, expected_version, &refs, self.clock.as_ref())
+            .map_err(map_control_error)?;
+        Ok(ProductEmergencyStopState::from_storage(report.state))
     }
 }
 
