@@ -1,0 +1,10 @@
+# Contracts
+
+Public contracts between SynapBench packages. The format is decided in [ADR 0116](../adr/0116-contract-document-format.md):
+
+- A contract document states only the current contract: a short field table (constants, schema, owner, latest change, history links), a scope section and topic sections. A slice edits the affected topic section; it does not append a per-version section or extend a status line.
+- Version history lives in `changelog/<contract-file-name>.md`, one table row per version.
+- A contract does not restate another package's contract; it lists the integration in a `Cross-package integration` section and links the owning contract.
+- Before committing a restructure, run `scripts/check-contract-restructure.py` against the base revision and the owning documents; it must report `OK`.
+
+Contracts already in this format: [orchestrator](orchestrator-contracts.md) ([changelog](changelog/orchestrator-contracts.md)). The other contracts still use the earlier append-only format and move over in separate slices.
