@@ -28,6 +28,8 @@ Round 23 (2026-12-21) decides the read-only installation doctor `synapbench doct
 
 Round 26 (2026-12-22) records the owner amendment for compression-compatibility detection and a per-action compression opt-out when a model reports compressed input or output as unusable; its planned checks are appended to the context acceptance section and are not results.
 
+Round 28 (2026-12-22) decides interface levels (Chat, Focus, Workbench, Control Center, Custom), contextual surfacing with the "plop" appearance motion and records the owner amendment that the interface adapts to user habits (remaining recommendations accepted); its planned checks are appended to the interface acceptance section and are not results.
+
 ## MVP acceptance scenario — recover a coding task remotely
 
 The current ordered task list toward this gate is the [MVP task list](mvp-task-list.md).

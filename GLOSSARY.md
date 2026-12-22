@@ -163,3 +163,9 @@ The guided setup (CLI first, UI later over the same step contract) that runs whe
 
 **Setup manifest**:
 The versioned file passed to `synapbench setup --manifest` by another harness or provisioning tool to run the same setup steps non-interactively (with `--dry-run` preview). It contains only references to secrets, never secret values, and completes the same setup record so the first-run wizard does not appear.
+
+**Interface level**:
+A named bundle of presentation settings — workspace preset, activity density, visual density and panel visibility, and contextual-surfacing mode — selected in one step: Chat, Focus, Workbench (default), Control Center or Custom (any individually changed axis). It changes presentation only, never permissions, autonomy, approvals or behaviour; pending approvals, emergency stop, active project and running/blocked state stay visible on every level. The interface may adapt the level to the user's habits (Round 28 Q323).
+
+**Contextual surfacing**:
+Showing an interface element only while its backing state exists (for example the session list when two or more sessions are active), in a reserved edge zone that never reflows the reading area, takes focus or opens the inspector; users can pin or mute each element. Appearance uses the "plop" spring motion on real state changes only.
