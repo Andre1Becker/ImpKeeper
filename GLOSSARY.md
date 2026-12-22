@@ -40,6 +40,9 @@ Continuing a task through a different authorized account or provider when the cu
 **Quota**:
 A provider-imposed usage allowance. Its remaining amount or reset time may be unknown.
 
+**Plan quota window**:
+A provider-limited usage window of a subscription plan (for example a rolling five-hour window or a weekly limit) with its reported usage and reset. Distinct from a SynapBench session.
+
 **Budget**:
 A user-defined limit on the resources a task may consume. Available quota does not override a budget.
 
