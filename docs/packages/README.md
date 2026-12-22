@@ -1,6 +1,6 @@
 # Work package briefs
 
-Per-package briefs with scope, acceptance tests and per-slice evidence. Create `WPxx-<slug>.md` here when a package starts and keep it updated at completion. Current package state and open work are tracked in the [roadmap](../roadmap.md); removed index narrative is in the [package index history archive](../archive/packages-index-history.md); acceptance checks are in the [work plan](../work-plan.md).
+Per-package briefs with scope, acceptance tests and the current slice. Create `WPxx-<slug>.md` here when a package starts and keep it updated at completion. Accepted slice proposals and per-slice results live in [`evidence/`](evidence/) (see the brief size rule below). Current package state and open work are tracked in the [roadmap](../roadmap.md); removed index narrative is in the [package index history archive](../archive/packages-index-history.md); acceptance checks are in the [work plan](../work-plan.md).
 
 | Brief | State |
 |---|---|
@@ -40,6 +40,13 @@ Observable checks mapped to the work plan and the relevant decision rounds.
 ## Budget
 Time, token or cost limits agreed before execution.
 
+## Slice history
+One link per accepted slice into `evidence/WPxx-<slug>-slices.md`.
+
 ## Result
-Changes, tests actually run, measurements, unresolved risks and next steps. Separate fixtures from live evidence and estimates from measurements.
+One link per slice result into the evidence file.
 ```
+
+### Brief size rule
+
+Keep the brief to the current state: a one- or two-sentence status with the open remainder, objective, scope, acceptance tests, budget and the proposed or in-progress slice. When a slice is accepted, move its proposal section and its result block verbatim to [`evidence/WPxx-<slug>-slices.md`](evidence/) under unchanged headings (so anchors keep their slugs), add one line each to `## Slice history` and `## Result` in the brief, and point inbound links at the evidence file. Changes, tests actually run, measurements, unresolved risks and next steps stay recorded in the evidence file; separate fixtures from live evidence and estimates from measurements.

@@ -6,7 +6,7 @@
 
 ## Context
 
-Scope item 5 of the owner-approved [shell slice](../packages/WP12-interface.md#shell-slice--workbench-shell-over-wp01-contracts) requires one UI package to serve the browser client and a Tauri 2 desktop wrapper, a Linux WebKitGTK smoke test running the three scenarios on both engines, and release resource measurements (binary size, startup, memory, responsiveness) recorded as build evidence per [ADR 0012](0012-ui-resource-measurement.md) — never inferred from debug builds. Sub-slice 1 had only validated the stack in a throwaway spike; sub-slices 2 and 3 built the real `ui/` workspace with the design system and the fixture replay binding, but carried desktop parity forward.
+Scope item 5 of the owner-approved [shell slice](../packages/evidence/WP12-interface-slices.md#shell-slice--workbench-shell-over-wp01-contracts) requires one UI package to serve the browser client and a Tauri 2 desktop wrapper, a Linux WebKitGTK smoke test running the three scenarios on both engines, and release resource measurements (binary size, startup, memory, responsiveness) recorded as build evidence per [ADR 0012](0012-ui-resource-measurement.md) — never inferred from debug builds. Sub-slice 1 had only validated the stack in a throwaway spike; sub-slices 2 and 3 built the real `ui/` workspace with the design system and the fixture replay binding, but carried desktop parity forward.
 
 ## Decision
 

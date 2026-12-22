@@ -1,6 +1,6 @@
 # ADR 0035 — Validate the shared UI stack and choose CodeMirror 6 for editor and diff views
 
-- Status: accepted 2026-12-17; records the first sub-slice of the owner-approved [WP12 shell slice](../packages/WP12-interface.md#shell-slice--workbench-shell-over-wp01-contracts), owner accepted 2026-12-18 under the standing owner approval based on local fixture/build evidence and remote CI run 50078291496 on `faa25ff`
+- Status: accepted 2026-12-17; records the first sub-slice of the owner-approved [WP12 shell slice](../packages/evidence/WP12-interface-slices.md#shell-slice--workbench-shell-over-wp01-contracts), owner accepted 2026-12-18 under the standing owner approval based on local fixture/build evidence and remote CI run 50078291496 on `faa25ff`
 - Decision scope: WP12 shell sub-slice 1 (stack validation, editor/diff component choice); no product shell code or gate closure
 
 ## Context
