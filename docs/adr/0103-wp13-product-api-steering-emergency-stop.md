@@ -1,6 +1,6 @@
 # ADR 0103 — WP13 product API steering and emergency-stop/release routes
 
-- Status: recorded 2026-12-22; implemented, independently reviewed (findings applied) and locally verified under the standing owner approval; implementation CI pending
+- Status: accepted under the standing owner approval after implementation CI [51031294778](https://github.com/Andre1Becker/SynapBench/actions/runs/51031294778) passed on `6aee980`; independently reviewed (findings applied) and locally verified
 - Decision scope: the WP02 remote boundary product API steering route (`POST /api/v1/projects/{project}/tasks/{task}/steer`) and instance-level emergency-stop routes (`POST /api/v1/emergency-stop`, `POST /api/v1/emergency-stop/release`), `synapbench_security::product_api` types (`ProductSteerUpdate`, `ProductEmergencyStopState`, extended `ProductControlSource` and `StorageProductControl`); [product API contract](../contracts/product-api-contracts.md) version 3 (`PRODUCT_API_CONTRACT_VERSION = 3`); `API_SCHEMA_VERSION = 1`, schema 32, runner contract 11 and cursor version 1 unchanged
 
 ## Context
