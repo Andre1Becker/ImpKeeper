@@ -1,6 +1,6 @@
 # ADR 0112 — WP05 operator provider route file with vault/broker credentials in the headless CLI
 
-- Status: proposed 2026-12-22 under the standing owner approval; implementation, independent review and local/remote CI evidence follow
+- Status: accepted under the standing owner approval after implementation CI [51147284158](https://github.com/Andre1Becker/SynapBench/actions/runs/51147284158) passed on `955657c`; [proposal CI 51140448906](https://github.com/Andre1Becker/SynapBench/actions/runs/51140448906) passed on `4313cbc`; independently reviewed (findings applied) and locally verified
 - Decision scope: the operator provider route file module (`crates/synapbench-cli/src/provider_route.rs`), the `--provider-route` flag group and wiring in `synapbench run`/`synapbench serve` (`crates/synapbench-cli/src/run.rs`, `crates/synapbench-cli/src/serve.rs`), the durable broker grant store and broker wiring (`crates/synapbench-security/src/broker.rs`), the `synapbench broker-grant` command (`crates/synapbench-cli/src/broker_grant.rs`, `crates/synapbench-cli/src/main.rs`), the explicit PEM root constructor (`crates/synapbench-providers/src/live_transport.rs`), [runner contract](../contracts/runner-contracts.md) version 15 (`RUNNER_CONTRACT_VERSION = 15`) and the CLI/security tests; product API contract version 5, `API_SCHEMA_VERSION = 1`, `CURSOR_VERSION = 1`, orchestrator contract 37 and schema 32 unchanged
 
 ## Context
