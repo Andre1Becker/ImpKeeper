@@ -190,7 +190,7 @@ describe('live product API contract binding', () => {
     expect(LIVE_ERROR_FRESH_REAUTH).toBe('fresh_reauth_required');
     expect(LIVE_ERROR_ALREADY_EXISTS).toBe('task_already_exists');
     expect(LIVE_ERROR_INVALID_BODY).toBe('invalid_body');
-    expect(LIVE_PRODUCT_API_CONTRACT_VERSION).toBe(5);
+    expect(LIVE_PRODUCT_API_CONTRACT_VERSION).toBe(6);
     for (const [name, label] of [
       ['PRODUCT_ERROR_NOT_FOUND', 'not_found'],
       ['PRODUCT_ERROR_INVALID_CURSOR', 'invalid_cursor'],
@@ -251,7 +251,7 @@ describe('live product API contract binding', () => {
       'task_created',
       'task_status_changed',
     ]);
-    expect(frames.every((frame) => frame.contract_version === 5)).toBe(true);
+    expect(frames.every((frame) => frame.contract_version === 6)).toBe(true);
     expect(frames.every((frame) => frame.cursor.startsWith('v1.'))).toBe(true);
     let state = liveStreamOpen(liveStreamConnecting(initialLiveStreamState()));
     for (const frame of frames) {
@@ -270,7 +270,7 @@ describe('live product API contract binding', () => {
     const resyncFrame = parseLiveResyncFrame(JSON.parse(resyncFrames[0]!.data));
     expect(resyncFrame).toEqual({
       ok: true,
-      value: { contract_version: 5, error: 'resync_required', min_seq: 4 },
+      value: { contract_version: 6, error: 'resync_required', min_seq: 4 },
     });
     if (resyncFrame.ok) {
       const resynced = liveStreamResync(state, resyncFrame.value.min_seq);
@@ -392,7 +392,7 @@ describe('live product API contract binding', () => {
         LIVE_CONTRACT_VERSION,
       ],
       [
-        { contract_version: 5, task: { task_id: 'task-gamma' } },
+        { contract_version: 6, task: { task_id: 'task-gamma' } },
         'task-gamma',
         LIVE_PAYLOAD_INVALID,
       ],
@@ -793,7 +793,7 @@ describe('live payload validation', () => {
 
   it('validates list and detail wrappers, contract version, order and truncation', () => {
     const list = {
-      contract_version: 5,
+      contract_version: 6,
       project_id: 'project-a',
       tasks: [validTask, { ...validTask, task_id: 'task-beta' }],
       truncated: false,
@@ -839,19 +839,19 @@ describe('live payload validation', () => {
 
     expect(
       parseLiveTaskDetail(
-        { contract_version: 5, task: validTask },
+        { contract_version: 6, task: validTask },
         { projectId: 'project-a', taskId: 'task-alpha' },
       ).ok,
     ).toBe(true);
     expect(
       parseLiveTaskDetail(
-        { contract_version: 5, task: { ...validTask, task_id: 'task-beta' } },
+        { contract_version: 6, task: { ...validTask, task_id: 'task-beta' } },
         { projectId: 'project-a', taskId: 'task-alpha' },
       ),
     ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
     expect(
       parseLiveTaskDetail(
-        { contract_version: 5, task: validTask, extra: 1 },
+        { contract_version: 6, task: validTask, extra: 1 },
         { projectId: 'project-a', taskId: 'task-alpha' },
       ),
     ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
@@ -907,15 +907,15 @@ describe('live payload validation', () => {
     ).toEqual({ ok: false, label: 'interface_unknown_event_type' });
 
     expect(
-      parseLiveResyncFrame({ contract_version: 5, error: 'resync_required', min_seq: 5 }),
+      parseLiveResyncFrame({ contract_version: 6, error: 'resync_required', min_seq: 5 }),
     ).toEqual({
       ok: true,
-      value: { contract_version: 5, error: 'resync_required', min_seq: 5 },
+      value: { contract_version: 6, error: 'resync_required', min_seq: 5 },
     });
     expect(
-      parseLiveResyncFrame({ contract_version: 5, error: 'resync_required', min_seq: 0 }),
+      parseLiveResyncFrame({ contract_version: 6, error: 'resync_required', min_seq: 0 }),
     ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
-    expect(parseLiveResyncFrame({ contract_version: 5, error: 'other', min_seq: 5 })).toEqual({
+    expect(parseLiveResyncFrame({ contract_version: 6, error: 'other', min_seq: 5 })).toEqual({
       ok: false,
       label: LIVE_PAYLOAD_INVALID,
     });
@@ -988,7 +988,7 @@ describe('SSE decoder', () => {
     const frames = decodeAll(golden.event_stream.body);
     expect(frames.map((frame) => frame.event)).toEqual(['task_event', 'task_event']);
     expect(frames[0]!.id).toBe('1');
-    expect(JSON.parse(frames[0]!.data).contract_version).toBe(5);
+    expect(JSON.parse(frames[0]!.data).contract_version).toBe(6);
 
     const resyncFrames = decodeAll(
       'event: resync\ndata: {"contract_version":5,"error":"resync_required","min_seq":3}\n\n',
@@ -1206,11 +1206,11 @@ describe('live API base, enrollment, task list and stream transport', () => {
       gapCalls += 1;
       return fakeStreamResponse([
         `id: 1\nevent: task_event\ndata: ${JSON.stringify({
-          contract_version: 5,
+          contract_version: 6,
           cursor: frames[0]!.cursor,
           event: frames[0]!.event,
         })}\n\nid: 1\nevent: task_event\ndata: ${JSON.stringify({
-          contract_version: 5,
+          contract_version: 6,
           cursor: frames[0]!.cursor,
           event: frames[0]!.event,
         })}\n\n`,
@@ -1244,7 +1244,7 @@ describe('live API base, enrollment, task list and stream transport', () => {
         fakeStreamResponse(
           [
             `id: 7\nevent: task_event\ndata: ${JSON.stringify({
-              contract_version: 5,
+              contract_version: 6,
               cursor: 'v1.sparse-cursor',
               event: { ...frames[0]!.event, seq: 7 },
             })}\n\n`,

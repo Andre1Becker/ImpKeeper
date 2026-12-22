@@ -1,11 +1,13 @@
 //! WP13 product API read model and write/control boundary, contract versions
-//! 1, 2, 3, 4 and 5.
+//! 1, 2, 3, 4, 5 and 6.
 //!
 //! Durable task listing/detail and stored-event replay behind the WP02 remote
 //! boundary, plus the contract-version-2 task submission and stop/cancel/resume
 //! control source, the contract-version-3 steering and global emergency-stop
-//! source, the contract-version-4 approval inbox and decision source and the
-//! contract-version-5 optional goal binding on task submission. The
+//! source, the contract-version-4 approval inbox and decision source, the
+//! contract-version-5 optional goal binding on task submission and the
+//! contract-version-6 pause control with a runner-supplied safe-point
+//! checkpoint. The
 //! traits keep the HTTP/auth boundary independent from storage; `StorageProductData`
 //! maps the existing `Database::list_tasks`, `Database::get_task` and
 //! `Database::replay` read paths, `StorageProductControl` maps the existing
@@ -18,6 +20,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use synapbench_core::clock::Clock;
 use synapbench_core::cursor::{CursorError, encode_cursor};
@@ -26,13 +29,14 @@ use synapbench_storage::Database;
 use synapbench_storage::db::{ReplayOutcome, Task};
 use synapbench_storage::emergency_stop::{EmergencyStopState, EmergencyTaskRef};
 use synapbench_storage::error::StorageError;
+use synapbench_storage::eta::{MAX_AGENT_ESTIMATE_SECONDS, validate_eta_model};
 use synapbench_storage::orchestrator::SteerUpdate;
 
 use crate::approvals::{
     Approval, ApprovalError, ApprovalStatus, ApprovalStore, OwnerPrincipal, ReauthProof,
 };
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 5;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 6;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -116,6 +120,17 @@ pub const PRODUCT_EMERGENCY_STOP_KEYS: [&str; 7] = [
     "released_at",
     "updated_at",
 ];
+
+/// Contract-version-6 pause safe-point checkpoint limits mirroring the
+/// orchestrator `CheckpointDraft` validation bounds: goal/next-step text of
+/// 1..=512 characters, list items of 1..=256 characters, at most 16 list
+/// entries and tokens of `[A-Za-z0-9_.:-]` up to 128 bytes.
+pub const PRODUCT_PAUSE_MAX_TEXT_CHARS: usize = 512;
+pub const PRODUCT_PAUSE_MAX_ITEM_CHARS: usize = 256;
+pub const PRODUCT_PAUSE_MAX_LIST_ITEMS: usize = 16;
+pub const PRODUCT_PAUSE_MAX_TOKEN_CHARS: usize = 128;
+/// Stored checkpoint state schema version added to the pause draft state.
+pub const PRODUCT_PAUSE_CHECKPOINT_SCHEMA_VERSION: u32 = 1;
 
 /// Task summary keys shared by the list and detail resources. The body
 /// wrapper key (`tasks` vs `task`) is added by the route layer.
@@ -356,6 +371,10 @@ pub enum ProductControlAction {
     Stop,
     Cancel,
     Resume,
+    /// Contract-version-6 pause at a safe point; handled by
+    /// `ProductControlSource::pause_task` with the runner-supplied checkpoint
+    /// draft. `control_task` refuses `Pause` as `invalid_body`.
+    Pause,
 }
 
 impl ProductControlAction {
@@ -364,6 +383,7 @@ impl ProductControlAction {
             "stop" => Some(Self::Stop),
             "cancel" => Some(Self::Cancel),
             "resume" => Some(Self::Resume),
+            "pause" => Some(Self::Pause),
             _ => None,
         }
     }
@@ -373,6 +393,7 @@ impl ProductControlAction {
             Self::Stop => "stop",
             Self::Cancel => "cancel",
             Self::Resume => "resume",
+            Self::Pause => "pause",
         }
     }
 }
@@ -467,10 +488,173 @@ impl ProductEmergencyStopState {
     }
 }
 
+/// Contract-version-6 runner-supplied safe-point checkpoint for the pause
+/// control. It mirrors the orchestrator `CheckpointDraft` field set, exact
+/// keys and bounds; a checkpoint never carries authority, credentials or hidden
+/// reasoning. `to_state` adds the stored `schema_version: 1` marker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProductPauseCheckpoint {
+    pub step: i64,
+    pub goal: String,
+    pub progress: Vec<String>,
+    pub remaining_work: Vec<String>,
+    pub decisions: Vec<String>,
+    pub dependencies: Vec<String>,
+    pub artifacts: Vec<ProductPauseArtifact>,
+    pub verification: Vec<String>,
+    pub usage: ProductPauseUsage,
+    pub pending_approvals: Vec<String>,
+    pub external_effects: Vec<String>,
+    pub next_step: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_estimate: Option<ProductPauseAgentEstimate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProductPauseArtifact {
+    pub reference: String,
+    pub integrity: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProductPauseUsage {
+    pub estimated_tokens: u64,
+    pub estimated_cost_micros_eur: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProductPauseAgentEstimate {
+    pub remaining_seconds: u64,
+    pub model: String,
+}
+
+impl ProductPauseCheckpoint {
+    /// Validates the draft with the same bounds as the orchestrator checkpoint
+    /// validation (`step >= 0`, text, token, artifact and agent-estimate
+    /// rules) and returns the failing field label on a refusal; the labels
+    /// mirror the orchestrator labels (`token` for an invalid artifact
+    /// integrity) and are not part of the HTTP contract (the route answers
+    /// `invalid_body`).
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.step < 0 {
+            return Err("step");
+        }
+        valid_pause_text(&self.goal, PRODUCT_PAUSE_MAX_TEXT_CHARS).map_err(|_| "goal")?;
+        valid_pause_text(&self.next_step, PRODUCT_PAUSE_MAX_TEXT_CHARS).map_err(|_| "next_step")?;
+        valid_pause_text_list(&self.progress).map_err(|_| "progress")?;
+        valid_pause_text_list(&self.remaining_work).map_err(|_| "remaining_work")?;
+        valid_pause_text_list(&self.decisions).map_err(|_| "decisions")?;
+        valid_pause_text_list(&self.verification).map_err(|_| "verification")?;
+        valid_pause_token_list(&self.dependencies).map_err(|_| "dependencies")?;
+        valid_pause_token_list(&self.pending_approvals).map_err(|_| "pending_approvals")?;
+        valid_pause_token_list(&self.external_effects).map_err(|_| "external_effects")?;
+        if self.artifacts.len() > PRODUCT_PAUSE_MAX_LIST_ITEMS {
+            return Err("artifacts");
+        }
+        for artifact in &self.artifacts {
+            valid_pause_reference(&artifact.reference).map_err(|_| "artifact_reference")?;
+            // Mirrors the orchestrator `validate_checkpoint` label for an
+            // invalid artifact integrity token (`token`).
+            valid_pause_token(&artifact.integrity).map_err(|_| "token")?;
+        }
+        if let Some(estimate) = &self.agent_estimate {
+            if estimate.remaining_seconds == 0
+                || estimate.remaining_seconds > MAX_AGENT_ESTIMATE_SECONDS
+            {
+                return Err("agent_estimate");
+            }
+            if !validate_eta_model(&estimate.model) {
+                return Err("agent_model");
+            }
+        }
+        Ok(())
+    }
+
+    /// The stored checkpoint state value: the draft JSON plus the
+    /// `schema_version: 1` marker, matching the orchestrator
+    /// `checkpoint_state` serialization.
+    pub fn to_state(&self) -> Value {
+        let mut value = serde_json::to_value(self).expect("pause checkpoint serializes");
+        if let Value::Object(map) = &mut value {
+            map.insert(
+                "schema_version".to_string(),
+                json!(PRODUCT_PAUSE_CHECKPOINT_SCHEMA_VERSION),
+            );
+        }
+        value
+    }
+}
+
+fn valid_pause_text(value: &str, max: usize) -> Result<(), ()> {
+    if value.is_empty() || value.chars().count() > max || value.chars().any(char::is_control) {
+        return Err(());
+    }
+    Ok(())
+}
+
+fn valid_pause_text_list(items: &[String]) -> Result<(), ()> {
+    if items.len() > PRODUCT_PAUSE_MAX_LIST_ITEMS {
+        return Err(());
+    }
+    for item in items {
+        valid_pause_text(item, PRODUCT_PAUSE_MAX_ITEM_CHARS)?;
+    }
+    Ok(())
+}
+
+fn valid_pause_token(value: &str) -> Result<(), ()> {
+    if value.is_empty()
+        || value.len() > PRODUCT_PAUSE_MAX_TOKEN_CHARS
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+    {
+        return Err(());
+    }
+    Ok(())
+}
+
+fn valid_pause_token_list(items: &[String]) -> Result<(), ()> {
+    if items.len() > PRODUCT_PAUSE_MAX_LIST_ITEMS {
+        return Err(());
+    }
+    for item in items {
+        valid_pause_token(item)?;
+    }
+    Ok(())
+}
+
+fn valid_pause_reference(value: &str) -> Result<(), ()> {
+    if value.is_empty()
+        || value.len() > PRODUCT_PAUSE_MAX_ITEM_CHARS
+        || value.starts_with('/')
+        || value.chars().any(char::is_control)
+    {
+        return Err(());
+    }
+    for segment in value.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Err(());
+        }
+        if !segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+        {
+            return Err(());
+        }
+    }
+    Ok(())
+}
+
 /// Trusted-host task submission and control boundary. The HTTP layer never
 /// infers the expected task version and never fabricates a mid-run checkpoint;
-/// the only checkpoint it can create is the documented initial step-0 goal
-/// binding of a goal-bearing task submission.
+/// the only checkpoint it can create are the documented initial step-0 goal
+/// binding of a goal-bearing task submission and the contract-version-6 pause
+/// safe-point checkpoint supplied in the control request.
 pub trait ProductControlSource: Send + Sync {
     fn submit_task(
         &self,
@@ -484,6 +668,16 @@ pub trait ProductControlSource: Send + Sync {
         task_id: &str,
         action: ProductControlAction,
         expected_version: u32,
+    ) -> Result<ProductTask, ProductControlError>;
+    /// Contract-version-6 pause at a safe point: commits the runner-supplied
+    /// checkpoint draft, its events, the status transition and lease release
+    /// in one storage transaction (`Database::pause_task_with_checkpoint`).
+    fn pause_task(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        expected_version: u32,
+        checkpoint: &ProductPauseCheckpoint,
     ) -> Result<ProductTask, ProductControlError>;
     fn steer_task(
         &self,
@@ -628,8 +822,41 @@ impl ProductControlSource for StorageProductControl {
                 self.clock.as_ref(),
                 &self.redactor,
             ),
+            // Pause requires the runner-supplied safe-point checkpoint and is
+            // served by `pause_task`; the plain control call refuses it.
+            ProductControlAction::Pause => return Err(ProductControlError::InvalidBody),
         }
         .map_err(map_control_error)?;
+        Ok(ProductTask::from_storage(task))
+    }
+
+    fn pause_task(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        expected_version: u32,
+        checkpoint: &ProductPauseCheckpoint,
+    ) -> Result<ProductTask, ProductControlError> {
+        let mut db = self
+            .db
+            .lock()
+            .map_err(|_| ProductControlError::Unavailable)?;
+        // Resolve the task before the pause guard, consistent with the sibling
+        // `control_task`/`steer_task` methods; an unknown or foreign-project
+        // task answers `not_found` with no existence oracle.
+        db.get_task(project_id, task_id)
+            .map_err(map_control_error)?;
+        let (_checkpoint, task) = db
+            .pause_task_with_checkpoint(
+                project_id,
+                task_id,
+                expected_version,
+                checkpoint.step,
+                &checkpoint.to_state(),
+                self.clock.as_ref(),
+                &self.redactor,
+            )
+            .map_err(map_control_error)?;
         Ok(ProductTask::from_storage(task))
     }
 
@@ -973,4 +1200,154 @@ pub fn has_exact_keys(value: &Value, expected: &[&str]) -> bool {
     value.as_object().is_some_and(|object| {
         object.len() == expected.len() && expected.iter().all(|k| object.contains_key(*k))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn max_checkpoint() -> ProductPauseCheckpoint {
+        ProductPauseCheckpoint {
+            step: 1_000_000,
+            goal: "g".repeat(PRODUCT_PAUSE_MAX_TEXT_CHARS),
+            progress: vec!["p".repeat(PRODUCT_PAUSE_MAX_ITEM_CHARS)],
+            remaining_work: vec!["r".repeat(PRODUCT_PAUSE_MAX_ITEM_CHARS)],
+            decisions: vec!["d".repeat(PRODUCT_PAUSE_MAX_ITEM_CHARS)],
+            dependencies: vec!["t".repeat(PRODUCT_PAUSE_MAX_TOKEN_CHARS)],
+            artifacts: vec![ProductPauseArtifact {
+                reference: "a".repeat(PRODUCT_PAUSE_MAX_ITEM_CHARS),
+                integrity: "i".repeat(PRODUCT_PAUSE_MAX_TOKEN_CHARS),
+            }],
+            verification: vec!["v".repeat(PRODUCT_PAUSE_MAX_ITEM_CHARS)],
+            usage: ProductPauseUsage {
+                estimated_tokens: u64::MAX,
+                estimated_cost_micros_eur: u64::MAX,
+            },
+            pending_approvals: vec!["approval:1".into()],
+            external_effects: vec!["effect.1".into()],
+            next_step: "n".repeat(PRODUCT_PAUSE_MAX_TEXT_CHARS),
+            agent_estimate: Some(ProductPauseAgentEstimate {
+                remaining_seconds: MAX_AGENT_ESTIMATE_SECONDS,
+                model: "deepseek-v3".into(),
+            }),
+        }
+    }
+
+    #[test]
+    fn product_pause_checkpoint_accepts_orchestrator_bounds_and_refuses_one_past() {
+        let max = max_checkpoint();
+        assert_eq!(max.validate(), Ok(()));
+        let mut list = max.clone();
+        list.progress =
+            vec!["p".repeat(PRODUCT_PAUSE_MAX_ITEM_CHARS); PRODUCT_PAUSE_MAX_LIST_ITEMS];
+        assert_eq!(list.validate(), Ok(()));
+
+        let mut over_goal = max.clone();
+        over_goal.goal = "g".repeat(PRODUCT_PAUSE_MAX_TEXT_CHARS + 1);
+        assert_eq!(over_goal.validate(), Err("goal"));
+        let mut over_item = max.clone();
+        over_item.next_step = "n".repeat(PRODUCT_PAUSE_MAX_TEXT_CHARS + 1);
+        assert_eq!(over_item.validate(), Err("next_step"));
+        let mut over_items = max.clone();
+        over_items.progress =
+            vec!["p".repeat(PRODUCT_PAUSE_MAX_ITEM_CHARS); PRODUCT_PAUSE_MAX_LIST_ITEMS + 1];
+        assert_eq!(over_items.validate(), Err("progress"));
+        let mut over_token = max.clone();
+        over_token.dependencies = vec!["t".repeat(PRODUCT_PAUSE_MAX_TOKEN_CHARS + 1)];
+        assert_eq!(over_token.validate(), Err("dependencies"));
+        let mut over_tokens = max.clone();
+        over_tokens.external_effects =
+            vec!["e".repeat(PRODUCT_PAUSE_MAX_TOKEN_CHARS); PRODUCT_PAUSE_MAX_LIST_ITEMS + 1];
+        assert_eq!(over_tokens.validate(), Err("external_effects"));
+        let mut over_reference = max.clone();
+        over_reference.artifacts[0].reference = "a".repeat(PRODUCT_PAUSE_MAX_ITEM_CHARS + 1);
+        assert_eq!(over_reference.validate(), Err("artifact_reference"));
+        let mut bad_integrity = max.clone();
+        bad_integrity.artifacts[0].integrity = "bad token".into();
+        assert_eq!(bad_integrity.validate(), Err("token"));
+        let mut negative_step = max.clone();
+        negative_step.step = -1;
+        assert_eq!(negative_step.validate(), Err("step"));
+        let mut zero_estimate = max.clone();
+        zero_estimate.agent_estimate = Some(ProductPauseAgentEstimate {
+            remaining_seconds: 0,
+            model: "m".into(),
+        });
+        assert_eq!(zero_estimate.validate(), Err("agent_estimate"));
+        let mut over_estimate = max.clone();
+        over_estimate.agent_estimate = Some(ProductPauseAgentEstimate {
+            remaining_seconds: MAX_AGENT_ESTIMATE_SECONDS + 1,
+            model: "m".into(),
+        });
+        assert_eq!(over_estimate.validate(), Err("agent_estimate"));
+        let mut bad_model = max.clone();
+        bad_model.agent_estimate = Some(ProductPauseAgentEstimate {
+            remaining_seconds: 1,
+            model: "bad model".into(),
+        });
+        assert_eq!(bad_model.validate(), Err("agent_model"));
+    }
+
+    #[test]
+    fn product_pause_checkpoint_state_shape_and_explicit_null_agent_estimate() {
+        let state = max_checkpoint().to_state();
+        assert_eq!(
+            state,
+            json!({
+                "step": 1_000_000,
+                "goal": "g".repeat(PRODUCT_PAUSE_MAX_TEXT_CHARS),
+                "progress": ["p".repeat(PRODUCT_PAUSE_MAX_ITEM_CHARS)],
+                "remaining_work": ["r".repeat(PRODUCT_PAUSE_MAX_ITEM_CHARS)],
+                "decisions": ["d".repeat(PRODUCT_PAUSE_MAX_ITEM_CHARS)],
+                "dependencies": ["t".repeat(PRODUCT_PAUSE_MAX_TOKEN_CHARS)],
+                "artifacts": [{
+                    "reference": "a".repeat(PRODUCT_PAUSE_MAX_ITEM_CHARS),
+                    "integrity": "i".repeat(PRODUCT_PAUSE_MAX_TOKEN_CHARS),
+                }],
+                "verification": ["v".repeat(PRODUCT_PAUSE_MAX_ITEM_CHARS)],
+                "usage": {
+                    "estimated_tokens": u64::MAX,
+                    "estimated_cost_micros_eur": u64::MAX,
+                },
+                "pending_approvals": ["approval:1"],
+                "external_effects": ["effect.1"],
+                "next_step": "n".repeat(PRODUCT_PAUSE_MAX_TEXT_CHARS),
+                "agent_estimate": {
+                    "remaining_seconds": MAX_AGENT_ESTIMATE_SECONDS,
+                    "model": "deepseek-v3",
+                },
+                "schema_version": 1,
+            })
+        );
+        // An explicit `null` agent_estimate is treated as absent, matching the
+        // orchestrator `CheckpointDraft` serde default, and `to_state` omits it.
+        let explicit_null: ProductPauseCheckpoint = serde_json::from_value(json!({
+            "step": 0,
+            "goal": "g",
+            "progress": [],
+            "remaining_work": [],
+            "decisions": [],
+            "dependencies": [],
+            "artifacts": [],
+            "verification": [],
+            "usage": {"estimated_tokens": 0, "estimated_cost_micros_eur": 0},
+            "pending_approvals": [],
+            "external_effects": [],
+            "next_step": "n",
+            "agent_estimate": null,
+        }))
+        .expect("explicit null agent_estimate deserializes as absent");
+        assert_eq!(explicit_null.agent_estimate, None);
+        let state = explicit_null.to_state();
+        assert!(state.get("agent_estimate").is_none());
+        assert_eq!(state["schema_version"], 1);
+        assert_eq!(state.as_object().unwrap().len(), 13);
+        // Unknown and missing keys fail closed at deserialization.
+        let mut with_extra = serde_json::to_value(max_checkpoint()).unwrap();
+        with_extra["extra"] = json!(1);
+        assert!(serde_json::from_value::<ProductPauseCheckpoint>(with_extra).is_err());
+        let mut missing = serde_json::to_value(max_checkpoint()).unwrap();
+        missing.as_object_mut().unwrap().remove("usage");
+        assert!(serde_json::from_value::<ProductPauseCheckpoint>(missing).is_err());
+    }
 }

@@ -32,8 +32,8 @@ use crate::product_api::{
     PRODUCT_TASK_LIST_LIMIT, PRODUCT_WRITE_RESPONSE_KEYS, ProductApproval, ProductApprovalDecision,
     ProductApprovalDecisionRequest, ProductApprovalError, ProductApprovalSource,
     ProductControlAction, ProductControlError, ProductControlSource, ProductDataError,
-    ProductDataSource, ProductEvent, ProductReplay, ProductSteerUpdate, ProductTask,
-    has_exact_keys,
+    ProductDataSource, ProductEvent, ProductPauseCheckpoint, ProductReplay, ProductSteerUpdate,
+    ProductTask, has_exact_keys,
 };
 
 pub const API_VERSION: &str = "v1";
@@ -2023,6 +2023,18 @@ where
     String::deserialize(deserializer).map(Some)
 }
 
+/// Deserializes a present optional contract-version-6 pause checkpoint; an
+/// explicit `null` becomes `Some(None)` so the control route can refuse it,
+/// while an absent key stays `None`.
+fn present_pause_checkpoint<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<ProductPauseCheckpoint>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<ProductPauseCheckpoint>::deserialize(deserializer).map(Some)
+}
+
 /// Builds a product write response with the exact documented key set and the
 /// fail-closed redaction check: the configured redactor must not change any
 /// field of the fixed-shape response, otherwise the route answers `503`.
@@ -2255,6 +2267,11 @@ fn handle_product_control(
     struct ControlRequest {
         action: String,
         expected_version: u32,
+        /// Contract-version-6 pause checkpoint: absent for stop/cancel/resume
+        /// and a required object for pause; an explicit `null` is preserved so
+        /// every action refuses it as `invalid_body`.
+        #[serde(default, deserialize_with = "present_pause_checkpoint")]
+        checkpoint: Option<Option<ProductPauseCheckpoint>>,
     }
     let body = request
         .query
@@ -2291,6 +2308,61 @@ fn handle_product_control(
             PRODUCT_ERROR_INVALID_BODY,
         );
     }
+    let checkpoint = match (action, body.checkpoint) {
+        (ProductControlAction::Pause, Some(Some(checkpoint))) => {
+            if checkpoint.validate().is_err() {
+                return product_write_denial(
+                    shared,
+                    auth,
+                    Some(project_id),
+                    path,
+                    400,
+                    PRODUCT_ERROR_INVALID_BODY,
+                );
+            }
+            // A secret-shaped safe-point checkpoint is never stored in
+            // silently redacted form: the configured redactor must leave the
+            // full checkpoint state unchanged, otherwise the route answers
+            // `invalid_body` before any storage call.
+            let state = checkpoint.to_state();
+            if !shared
+                .redactor
+                .redact_json(&state)
+                .is_ok_and(|redacted| redacted == state)
+            {
+                return product_write_denial(
+                    shared,
+                    auth,
+                    Some(project_id),
+                    path,
+                    400,
+                    PRODUCT_ERROR_INVALID_BODY,
+                );
+            }
+            Some(checkpoint)
+        }
+        (ProductControlAction::Pause, _) => {
+            return product_write_denial(
+                shared,
+                auth,
+                Some(project_id),
+                path,
+                400,
+                PRODUCT_ERROR_INVALID_BODY,
+            );
+        }
+        (_, Some(_)) => {
+            return product_write_denial(
+                shared,
+                auth,
+                Some(project_id),
+                path,
+                400,
+                PRODUCT_ERROR_INVALID_BODY,
+            );
+        }
+        (_, None) => None,
+    };
     let Some(control) = &shared.product_control else {
         return product_write_denial(
             shared,
@@ -2301,7 +2373,16 @@ fn handle_product_control(
             PRODUCT_ERROR_SOURCE_UNAVAILABLE,
         );
     };
-    match control.control_task(project_id, task_id, action, body.expected_version) {
+    let result = match action {
+        ProductControlAction::Pause => control.pause_task(
+            project_id,
+            task_id,
+            body.expected_version,
+            checkpoint.as_ref().expect("validated pause checkpoint"),
+        ),
+        other => control.control_task(project_id, task_id, other, body.expected_version),
+    };
+    match result {
         Ok(task) => {
             shared.audit(
                 Some(project_id),
@@ -4022,7 +4103,9 @@ mod tests {
             ApprovalStoreSource, PRODUCT_API_CONTRACT_VERSION, PRODUCT_APPROVAL_KEYS,
             PRODUCT_APPROVAL_LIST_KEYS, PRODUCT_APPROVAL_LIST_LIMIT,
             PRODUCT_APPROVAL_RESPONSE_KEYS, PRODUCT_EMERGENCY_STOP_KEYS, PRODUCT_EVENT_KEYS,
-            PRODUCT_FRAME_KEYS, PRODUCT_MAX_GOAL_CHARS, PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT,
+            PRODUCT_FRAME_KEYS, PRODUCT_MAX_GOAL_CHARS, PRODUCT_PAUSE_MAX_ITEM_CHARS,
+            PRODUCT_PAUSE_MAX_LIST_ITEMS, PRODUCT_PAUSE_MAX_TEXT_CHARS,
+            PRODUCT_PAUSE_MAX_TOKEN_CHARS, PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT,
             PRODUCT_WRITE_RESPONSE_KEYS, ProductApprovalSource, ProductTask, StorageProductControl,
             StorageProductData,
         };
@@ -4032,6 +4115,7 @@ mod tests {
         use synapbench_core::event::{EventType, NewEvent};
         use synapbench_core::ids::DeterministicRandom;
         use synapbench_core::task::TaskStatus;
+        use synapbench_storage::eta::MAX_AGENT_ESTIMATE_SECONDS;
         use synapbench_storage::{Database, Transition};
 
         fn open_writer(clock: &FixedClock, db_path: &Path, seed: u64) -> Database {
@@ -5526,6 +5610,724 @@ mod tests {
             assert_eq!(status, 200, "reauth: {}", String::from_utf8_lossy(&body));
         }
 
+        fn sample_pause_checkpoint() -> Value {
+            json!({
+                "step": 2,
+                "goal": "identify the failing test",
+                "progress": ["read the saved report"],
+                "remaining_work": ["cite the failing line"],
+                "decisions": ["stay read-only"],
+                "dependencies": [],
+                "artifacts": [{
+                    "reference": "reports/a/failing.txt",
+                    "integrity": "sha256:abc123",
+                }],
+                "verification": ["report fixture checked"],
+                "usage": {"estimated_tokens": 12, "estimated_cost_micros_eur": 0},
+                "pending_approvals": [],
+                "external_effects": [],
+                "next_step": "resume at the citation step",
+                "agent_estimate": {"remaining_seconds": 300, "model": "deepseek-v3"},
+            })
+        }
+
+        fn pause_body(mutate: impl FnOnce(&mut Value)) -> Value {
+            let mut checkpoint = sample_pause_checkpoint();
+            mutate(&mut checkpoint);
+            json!({"action": "pause", "expected_version": 1, "checkpoint": checkpoint})
+        }
+
+        #[test]
+        fn product_api_pause_route_pauses_at_runner_supplied_safe_point_checkpoint() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 61);
+            writer
+                .create_task(
+                    "project-a",
+                    "task-pause",
+                    clock.as_ref(),
+                    &Redactor::empty(),
+                )
+                .unwrap();
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            reauth(&mut owner);
+            let body = json!({
+                "action": "pause",
+                "expected_version": 1,
+                "checkpoint": sample_pause_checkpoint(),
+            })
+            .to_string();
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/tasks/task-pause/control",
+                &[],
+                body.as_bytes(),
+            );
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&response));
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_keys(&value, &PRODUCT_WRITE_RESPONSE_KEYS);
+            assert_keys(&value["task"], &PRODUCT_TASK_KEYS);
+            assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_eq!(value["task"]["task_id"], "task-pause");
+            assert_eq!(value["task"]["status"], "paused");
+            assert_eq!(value["task"]["step"], 2);
+            assert_eq!(value["task"]["version"], 3);
+            assert!(value["task"]["wait_reason"].is_null());
+            assert!(value["task"]["next_eligible_at"].is_null());
+            let stored = writer.get_task("project-a", "task-pause").unwrap();
+            assert_eq!(stored.status, TaskStatus::Paused);
+            assert_eq!(stored.step, 2);
+            assert_eq!(stored.version, 3);
+            let history = writer
+                .list_checkpoint_history("project-a", "task-pause")
+                .unwrap();
+            assert_eq!(history.len(), 1);
+            assert_eq!(history[0].step, 2);
+            assert_eq!(history[0].version, 1);
+            let state = history[0]
+                .state
+                .as_object()
+                .expect("checkpoint state object");
+            assert_eq!(state.len(), 14);
+            for key in [
+                "step",
+                "goal",
+                "progress",
+                "remaining_work",
+                "decisions",
+                "dependencies",
+                "artifacts",
+                "verification",
+                "usage",
+                "pending_approvals",
+                "external_effects",
+                "next_step",
+                "agent_estimate",
+                "schema_version",
+            ] {
+                assert!(state.contains_key(key), "checkpoint state missing {key}");
+            }
+            assert_eq!(history[0].state["schema_version"], 1);
+            assert_eq!(history[0].state["goal"], "identify the failing test");
+            assert_eq!(history[0].state["next_step"], "resume at the citation step");
+            assert_eq!(history[0].state["agent_estimate"]["remaining_seconds"], 300);
+            assert!(!String::from_utf8_lossy(&response).contains("identify the failing test"));
+            assert!(!String::from_utf8_lossy(&response).contains("resume at the citation step"));
+            let synapbench_storage::ReplayOutcome::Events(page) =
+                writer.replay("project-a", "task-pause", None).unwrap()
+            else {
+                panic!("expected replay events");
+            };
+            let types: Vec<EventType> = page.events.iter().map(|event| event.event_type).collect();
+            assert_eq!(
+                types,
+                vec![
+                    EventType::TaskCreated,
+                    EventType::CheckpointSaved,
+                    EventType::TaskStatusChanged,
+                ]
+            );
+            assert_eq!(page.events[1].payload["step"], 2);
+            assert_eq!(page.events[1].payload["checkpoint_version"], 1);
+            assert_eq!(page.events[2].payload["to"], "paused");
+            assert_eq!(page.events[2].payload["reason"], "paused");
+            for event in &page.events {
+                let payload = event.payload.to_string();
+                assert!(!payload.contains("identify the failing test"));
+                assert!(!payload.contains("resume at the citation step"));
+            }
+            // A paused task cannot pause again.
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/tasks/task-pause/control",
+                &[],
+                json!({
+                    "action": "pause",
+                    "expected_version": 3,
+                    "checkpoint": sample_pause_checkpoint(),
+                })
+                .to_string()
+                .as_bytes(),
+            );
+            assert_eq!(status, 409);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_transition"})
+            );
+            server.shutdown();
+            // The allowed pause audit entry carries fixed metadata only.
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let mut stmt = audit
+                .prepare(
+                    "SELECT detail_json FROM audit_log
+                     WHERE action = 'remote_session' AND outcome = 'allowed'",
+                )
+                .unwrap();
+            let details: Vec<String> = stmt
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(details.len(), 1);
+            let detail: Value = serde_json::from_str(&details[0]).unwrap();
+            assert_eq!(detail, json!({"action": "pause", "task_id": "task-pause"}));
+        }
+
+        #[test]
+        fn product_api_pause_route_refuses_invalid_checkpoints_and_guards() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 67);
+            for (project, task) in [
+                ("project-a", "task-pause-bad"),
+                ("project-a", "task-pause-done"),
+                ("project-b", "task-pause-foreign"),
+            ] {
+                writer
+                    .create_task(project, task, clock.as_ref(), &Redactor::empty())
+                    .unwrap();
+            }
+            writer
+                .cancel_task(
+                    "project-a",
+                    "task-pause-done",
+                    1,
+                    clock.as_ref(),
+                    &Redactor::empty(),
+                )
+                .unwrap();
+            let (server, cert_dir, _audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            reauth(&mut owner);
+            let path = "/api/v1/projects/project-a/tasks/task-pause-bad/control";
+            let control_body_with_checkpoint = json!({
+                "action": "stop",
+                "expected_version": 1,
+                "checkpoint": sample_pause_checkpoint(),
+            })
+            .to_string();
+            let overlong = "x".repeat(PRODUCT_PAUSE_MAX_TEXT_CHARS + 1);
+            let too_many: Vec<String> = (0..=PRODUCT_PAUSE_MAX_LIST_ITEMS)
+                .map(|index| format!("item-{index}"))
+                .collect();
+            let long_item = "y".repeat(PRODUCT_PAUSE_MAX_ITEM_CHARS + 1);
+            let invalid_bodies: Vec<(&str, Vec<u8>)> = vec![
+                (
+                    "missing checkpoint for pause",
+                    json!({"action": "pause", "expected_version": 1})
+                        .to_string()
+                        .into_bytes(),
+                ),
+                (
+                    "null checkpoint for pause",
+                    json!({"action": "pause", "expected_version": 1, "checkpoint": null})
+                        .to_string()
+                        .into_bytes(),
+                ),
+                (
+                    "checkpoint with stop",
+                    control_body_with_checkpoint.into_bytes(),
+                ),
+                (
+                    "null checkpoint with stop",
+                    json!({"action": "stop", "expected_version": 1, "checkpoint": null})
+                        .to_string()
+                        .into_bytes(),
+                ),
+                (
+                    "unknown request key",
+                    json!({
+                        "action": "pause",
+                        "expected_version": 1,
+                        "checkpoint": sample_pause_checkpoint(),
+                        "extra": true,
+                    })
+                    .to_string()
+                    .into_bytes(),
+                ),
+                (
+                    "unknown checkpoint key",
+                    pause_body(|cp| cp["extra"] = json!(1))
+                        .to_string()
+                        .into_bytes(),
+                ),
+                (
+                    "missing goal",
+                    pause_body(|cp| {
+                        cp.as_object_mut().unwrap().remove("goal");
+                    })
+                    .to_string()
+                    .into_bytes(),
+                ),
+                (
+                    "negative step",
+                    pause_body(|cp| cp["step"] = json!(-1))
+                        .to_string()
+                        .into_bytes(),
+                ),
+                (
+                    "empty goal",
+                    pause_body(|cp| cp["goal"] = json!(""))
+                        .to_string()
+                        .into_bytes(),
+                ),
+                (
+                    "control character goal",
+                    pause_body(|cp| cp["goal"] = json!("line\nbreak"))
+                        .to_string()
+                        .into_bytes(),
+                ),
+                (
+                    "overlong goal",
+                    pause_body(|cp| cp["goal"] = json!(overlong))
+                        .to_string()
+                        .into_bytes(),
+                ),
+                (
+                    "overlong list item",
+                    pause_body(|cp| cp["progress"] = json!([long_item]))
+                        .to_string()
+                        .into_bytes(),
+                ),
+                (
+                    "too many list items",
+                    pause_body(|cp| cp["progress"] = json!(too_many))
+                        .to_string()
+                        .into_bytes(),
+                ),
+                (
+                    "invalid dependency token",
+                    pause_body(|cp| cp["dependencies"] = json!(["has space"]))
+                        .to_string()
+                        .into_bytes(),
+                ),
+                (
+                    "absolute artifact reference",
+                    pause_body(|cp| cp["artifacts"][0]["reference"] = json!("/abs/path"))
+                        .to_string()
+                        .into_bytes(),
+                ),
+                (
+                    "parent artifact reference",
+                    pause_body(|cp| cp["artifacts"][0]["reference"] = json!("../escape"))
+                        .to_string()
+                        .into_bytes(),
+                ),
+                (
+                    "invalid artifact integrity",
+                    pause_body(|cp| cp["artifacts"][0]["integrity"] = json!("bad!"))
+                        .to_string()
+                        .into_bytes(),
+                ),
+                (
+                    "too many artifacts",
+                    pause_body(|cp| {
+                        let artifact = cp["artifacts"][0].clone();
+                        cp["artifacts"] = json!(vec![artifact; PRODUCT_PAUSE_MAX_LIST_ITEMS + 1]);
+                    })
+                    .to_string()
+                    .into_bytes(),
+                ),
+                (
+                    "unknown usage key",
+                    pause_body(|cp| cp["usage"]["extra"] = json!(1))
+                        .to_string()
+                        .into_bytes(),
+                ),
+                (
+                    "zero agent estimate",
+                    pause_body(|cp| cp["agent_estimate"]["remaining_seconds"] = json!(0))
+                        .to_string()
+                        .into_bytes(),
+                ),
+                (
+                    "overlarge agent estimate",
+                    pause_body(|cp| {
+                        cp["agent_estimate"]["remaining_seconds"] =
+                            json!(MAX_AGENT_ESTIMATE_SECONDS + 1);
+                    })
+                    .to_string()
+                    .into_bytes(),
+                ),
+                (
+                    "invalid agent model",
+                    pause_body(|cp| cp["agent_estimate"]["model"] = json!("bad model"))
+                        .to_string()
+                        .into_bytes(),
+                ),
+                (
+                    "string step",
+                    pause_body(|cp| cp["step"] = json!("2"))
+                        .to_string()
+                        .into_bytes(),
+                ),
+                (
+                    "string progress list",
+                    pause_body(|cp| cp["progress"] = json!("not-a-list"))
+                        .to_string()
+                        .into_bytes(),
+                ),
+                (
+                    "string usage",
+                    pause_body(|cp| cp["usage"] = json!("bad"))
+                        .to_string()
+                        .into_bytes(),
+                ),
+                (
+                    "missing usage key",
+                    pause_body(|cp| {
+                        cp["usage"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("estimated_tokens");
+                    })
+                    .to_string()
+                    .into_bytes(),
+                ),
+                (
+                    "missing artifact integrity",
+                    pause_body(|cp| {
+                        cp["artifacts"][0]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("integrity");
+                    })
+                    .to_string()
+                    .into_bytes(),
+                ),
+                (
+                    "missing verification list",
+                    pause_body(|cp| {
+                        cp.as_object_mut().unwrap().remove("verification");
+                    })
+                    .to_string()
+                    .into_bytes(),
+                ),
+                (
+                    "overlong token",
+                    pause_body(|cp| {
+                        cp["dependencies"] = json!(["t".repeat(PRODUCT_PAUSE_MAX_TOKEN_CHARS + 1)]);
+                    })
+                    .to_string()
+                    .into_bytes(),
+                ),
+                (
+                    "too many tokens",
+                    pause_body(|cp| {
+                        cp["dependencies"] = json!(vec!["tok"; PRODUCT_PAUSE_MAX_LIST_ITEMS + 1]);
+                    })
+                    .to_string()
+                    .into_bytes(),
+                ),
+                (
+                    "overlong artifact reference",
+                    pause_body(|cp| {
+                        cp["artifacts"][0]["reference"] =
+                            json!("a".repeat(PRODUCT_PAUSE_MAX_ITEM_CHARS + 1));
+                    })
+                    .to_string()
+                    .into_bytes(),
+                ),
+            ];
+            for (label, body_text) in invalid_bodies {
+                let (status, _, response) = owner.send_raw("POST", path, &[], &body_text);
+                assert_eq!(
+                    status,
+                    400,
+                    "{label}: {}",
+                    String::from_utf8_lossy(&response)
+                );
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response).unwrap(),
+                    json!({"error": "invalid_body"}),
+                    "{label}"
+                );
+            }
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/tasks/task-pause-bad/control?force=1",
+                &[],
+                json!({
+                    "action": "pause",
+                    "expected_version": 1,
+                    "checkpoint": sample_pause_checkpoint(),
+                })
+                .to_string()
+                .as_bytes(),
+            );
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_body"})
+            );
+            // Every invalid body above left the task and checkpoint history untouched.
+            let untouched = writer.get_task("project-a", "task-pause-bad").unwrap();
+            assert_eq!(untouched.status, TaskStatus::Queued);
+            assert_eq!(untouched.version, 1);
+            assert!(
+                writer
+                    .list_checkpoint_history("project-a", "task-pause-bad")
+                    .unwrap()
+                    .is_empty()
+            );
+
+            let pause = |owner: &mut TlsClient, path: &str, expected: u32| -> (u16, Value) {
+                let body_text = json!({
+                    "action": "pause",
+                    "expected_version": expected,
+                    "checkpoint": sample_pause_checkpoint(),
+                })
+                .to_string();
+                let (status, _, response) = owner.send_raw("POST", path, &[], body_text.as_bytes());
+                (
+                    status,
+                    serde_json::from_slice::<Value>(&response).unwrap_or(Value::Null),
+                )
+            };
+            // Stale expected version and terminal/foreign/unknown tasks.
+            let (status, value) = pause(&mut owner, path, 2);
+            assert_eq!(status, 409);
+            assert_eq!(value, json!({"error": "version_conflict"}));
+            let (status, value) = pause(
+                &mut owner,
+                "/api/v1/projects/project-a/tasks/task-pause-done/control",
+                2,
+            );
+            assert_eq!(status, 409);
+            assert_eq!(value, json!({"error": "invalid_transition"}));
+            let (status, value) = pause(
+                &mut owner,
+                "/api/v1/projects/project-a/tasks/task-pause-foreign/control",
+                1,
+            );
+            assert_eq!(status, 404);
+            assert_eq!(value, json!({"error": "not_found"}));
+            let (status, value) = pause(
+                &mut owner,
+                "/api/v1/projects/project-a/tasks/task-pause-missing/control",
+                1,
+            );
+            assert_eq!(status, 404);
+            assert_eq!(value, json!({"error": "not_found"}));
+            // Body validation precedes the storage lookup and the control-source
+            // check: an invalid checkpoint for an unknown task answers 400.
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/tasks/task-pause-missing/control",
+                &[],
+                json!({"action": "pause", "expected_version": 1})
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_body"})
+            );
+            let (status, value) = pause(
+                &mut owner,
+                "/api/v1/projects/project-c/tasks/task-pause-bad/control",
+                1,
+            );
+            assert_eq!(status, 403);
+            assert_eq!(value, json!({"error": "project not allowed"}));
+
+            // Authority order: anonymous, stale reauthentication and non-owner
+            // role are refused before body parsing or storage.
+            let mut anonymous = connect_tls(&server, cert_dir.path(), "localhost");
+            let (status, _, _) = anonymous.send_raw("POST", path, &[], b"not json");
+            assert_eq!(status, 401);
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions.get_mut(&owner.session_id).expect("session").role = Role::Member;
+            }
+            let (status, _, response) = owner.send_raw("POST", path, &[], b"not json");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "owner_required"})
+            );
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions.get_mut(&owner.session_id).expect("session").role = Role::Owner;
+            }
+            // A valid pause still works after the non-owner refusal above left
+            // no state behind.
+            let stale_dir = tempfile::tempdir().unwrap();
+            let stale_db_path = stale_dir.path().join("stale.sqlite");
+            let stale_server_clock = Arc::clone(&clock);
+            let stale_writer = open_writer(&stale_server_clock, &stale_db_path, 68);
+            let (stale_server, stale_cert_dir, _) =
+                start_product_control_server(Arc::clone(&clock), &stale_db_path, &[]);
+            let mut stale = connect_tls(&stale_server, stale_cert_dir.path(), "localhost");
+            stale.enroll();
+            let (status, _, response) = stale.send_raw("POST", path, &[], b"not json");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "fresh_reauth_required"})
+            );
+            stale_server.shutdown();
+            assert!(matches!(
+                stale_writer.get_task("project-a", "task-pause-bad"),
+                Err(synapbench_storage::error::StorageError::TaskNotFound { .. })
+            ));
+            server.shutdown();
+
+            // Missing control source fails closed; a read-only instance refuses
+            // the route before dispatch.
+            let readonly_clock = Arc::clone(&clock);
+            let data_only = open_writer(&readonly_clock, &db_path, 69);
+            let (readonly_server, readonly_cert_dir, _) = start_product_server_with_scope(
+                Arc::clone(&clock),
+                Arc::new(StorageProductData::new(data_only)),
+                &[],
+                vec!["project-a".into(), "project-b".into()],
+                true,
+            );
+            let mut readonly = connect_tls(&readonly_server, readonly_cert_dir.path(), "localhost");
+            readonly.enroll();
+            let (status, _, response) = readonly.send_raw(
+                "POST",
+                path,
+                &[],
+                json!({
+                    "action": "pause",
+                    "expected_version": 1,
+                    "checkpoint": sample_pause_checkpoint(),
+                })
+                .to_string()
+                .as_bytes(),
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "route_not_allowed"})
+            );
+            readonly_server.shutdown();
+
+            let no_control_db = open_writer(&clock, &db_path, 71);
+            let (no_control_server, no_control_cert_dir, _) = start_product_server(
+                Arc::clone(&clock),
+                Arc::new(StorageProductData::new(no_control_db)),
+                &[],
+            );
+            let mut no_control =
+                connect_tls(&no_control_server, no_control_cert_dir.path(), "localhost");
+            no_control.enroll();
+            reauth(&mut no_control);
+            let (status, _, response) = no_control.send_raw(
+                "POST",
+                path,
+                &[],
+                json!({
+                    "action": "pause",
+                    "expected_version": 1,
+                    "checkpoint": sample_pause_checkpoint(),
+                })
+                .to_string()
+                .as_bytes(),
+            );
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            let (status, _, response) = no_control.send_raw(
+                "POST",
+                path,
+                &[],
+                json!({"action": "pause", "expected_version": 1})
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_body"})
+            );
+            no_control_server.shutdown();
+            // No storage call happened: the durable task is still queued.
+            let untouched = writer.get_task("project-a", "task-pause-bad").unwrap();
+            assert_eq!(untouched.status, TaskStatus::Queued);
+            assert_eq!(untouched.version, 1);
+        }
+
+        #[test]
+        fn product_api_pause_route_refuses_secret_shaped_checkpoint_fail_closed() {
+            const CANARY: &str = "CANARY_PRODUCT_PAUSE_WP13_91C4";
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 73);
+            writer
+                .create_task(
+                    "project-a",
+                    "task-pause",
+                    clock.as_ref(),
+                    &Redactor::empty(),
+                )
+                .unwrap();
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[CANARY]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            reauth(&mut owner);
+            let checkpoint = pause_body(|cp| cp["goal"] = json!(format!("note {CANARY}")));
+            // Positive control: the configured redactor changes this checkpoint
+            // state, so the refusal below is the fail-closed route guard.
+            let parsed: ProductPauseCheckpoint =
+                serde_json::from_value(checkpoint["checkpoint"].clone()).unwrap();
+            let state = parsed.to_state();
+            let redactor = Redactor::new(vec![CANARY.to_string()]).unwrap();
+            assert_ne!(redactor.redact_json(&state).unwrap(), state);
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/tasks/task-pause/control",
+                &[],
+                checkpoint.to_string().as_bytes(),
+            );
+            assert_eq!(status, 400, "{}", String::from_utf8_lossy(&response));
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_body"})
+            );
+            let stored = writer.get_task("project-a", "task-pause").unwrap();
+            assert_eq!(stored.status, TaskStatus::Queued);
+            assert_eq!(stored.version, 1);
+            assert!(
+                writer
+                    .list_checkpoint_history("project-a", "task-pause")
+                    .unwrap()
+                    .is_empty()
+            );
+            server.shutdown();
+            for entry in std::fs::read_dir(dir.path()).unwrap() {
+                let path = entry.unwrap().path();
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                assert!(
+                    !String::from_utf8_lossy(&bytes).contains(CANARY),
+                    "canary checkpoint reached database storage {path:?}"
+                );
+            }
+            for entry in std::fs::read_dir(audit_dir.path()).unwrap() {
+                let path = entry.unwrap().path();
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                assert!(
+                    !String::from_utf8_lossy(&bytes).contains(CANARY),
+                    "canary checkpoint reached audit storage {path:?}"
+                );
+            }
+        }
+
         #[test]
         fn product_api_task_submission_requires_fresh_reauth_and_validates_body() {
             let clock = Arc::new(FixedClock::new(NOW));
@@ -5581,7 +6383,6 @@ mod tests {
             let value: Value = serde_json::from_slice(&body).unwrap();
             assert_keys(&value, &PRODUCT_WRITE_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 5);
             assert_keys(&value["task"], &PRODUCT_TASK_KEYS);
             assert_eq!(value["task"]["task_id"], "task-new");
             assert_eq!(value["task"]["status"], "queued");
@@ -5727,7 +6528,6 @@ mod tests {
             let value: Value = serde_json::from_slice(&body).unwrap();
             assert_keys(&value, &PRODUCT_WRITE_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 5);
             assert_keys(&value["task"], &PRODUCT_TASK_KEYS);
             assert_eq!(value["task"]["task_id"], "task-goal");
             assert_eq!(value["task"]["status"], "queued");
@@ -5818,7 +6618,7 @@ mod tests {
             );
             assert_eq!(status, 201, "{}", String::from_utf8_lossy(&body));
             let value: Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(value["contract_version"], 5);
+            assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
             assert_eq!(value["task"]["status"], "queued");
             assert_eq!(value["task"]["step"], 0);
             assert_eq!(value["task"]["version"], 1);
@@ -6490,7 +7290,6 @@ mod tests {
             assert_keys(&value, &PRODUCT_WRITE_RESPONSE_KEYS);
             assert_keys(&value["task"], &PRODUCT_TASK_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 5);
             assert_eq!(value["task"]["task_id"], "task-steer");
             assert_eq!(value["task"]["status"], "queued");
             assert_eq!(value["task"]["version"], 2);
@@ -7037,7 +7836,6 @@ mod tests {
             assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
             assert_keys(&value, &["contract_version", "emergency_stop"]);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 5);
             assert_keys(&value["emergency_stop"], &PRODUCT_EMERGENCY_STOP_KEYS);
             assert_eq!(value["emergency_stop"]["active"], true);
             assert_eq!(value["emergency_stop"]["version"], 1);
@@ -7607,7 +8405,7 @@ mod tests {
             );
             let value: Value = serde_json::from_slice(&body).unwrap();
             assert_keys(&value, &PRODUCT_APPROVAL_LIST_KEYS);
-            assert_eq!(value["contract_version"], 5);
+            assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
             assert_eq!(value["project_id"], "project-a");
             assert_eq!(value["truncated"], false);
             let approvals = value["approvals"].as_array().unwrap();
@@ -7946,7 +8744,7 @@ mod tests {
                 approval_decision(&mut owner, "project-a", &low, "approve", &low_hash);
             assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
             assert_keys(&value, &PRODUCT_APPROVAL_RESPONSE_KEYS);
-            assert_eq!(value["contract_version"], 5);
+            assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
             assert_keys(&value["approval"], &PRODUCT_APPROVAL_KEYS);
             assert_eq!(value["approval"]["approval_id"], low.as_str());
             assert_eq!(value["approval"]["status"], "approved");

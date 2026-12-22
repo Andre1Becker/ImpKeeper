@@ -664,7 +664,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
         thread::sleep(Duration::from_millis(20));
     };
     assert_exact_keys(&list, &LIST_KEYS, "task list");
-    assert_eq!(list["contract_version"], 5);
+    assert_eq!(list["contract_version"], 6);
     assert_eq!(list["project_id"], PROJECT);
     assert_eq!(list["truncated"], false);
     assert_absent("task list body", &list.to_string());
@@ -729,7 +729,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
     let (status, detail) = get_json(address, "/api/v1/projects/project-a/tasks/task-1", &cookie);
     assert_eq!(status, 200, "task detail: {detail}");
     assert_exact_keys(&detail, &DETAIL_KEYS, "task detail");
-    assert_eq!(detail["contract_version"], 5);
+    assert_eq!(detail["contract_version"], 6);
     assert_exact_keys(&detail["task"], &TASK_KEYS, "task detail task");
     assert_absent("task detail body", &detail.to_string());
 
@@ -767,7 +767,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
     let mut seqs = Vec::new();
     for frame in &frames {
         assert_exact_keys(frame, &FRAME_KEYS, "event frame");
-        assert_eq!(frame["contract_version"], 5);
+        assert_eq!(frame["contract_version"], 6);
         assert!(frame["cursor"].as_str().is_some_and(|c| !c.is_empty()));
         assert_exact_keys(&frame["event"], &EVENT_KEYS, "event envelope");
         assert!(frame["event"].get("thinking").is_none());
@@ -1760,7 +1760,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
     let (status, list) = get_json(address, "/api/v1/projects/project-a/tasks", &cookie);
     assert_eq!(status, 200, "task list: {list}");
     assert_exact_keys(&list, &LIST_KEYS, "task list");
-    assert_eq!(list["contract_version"], 5);
+    assert_eq!(list["contract_version"], 6);
     assert_eq!(list["tasks"].as_array().map(Vec::len), Some(0));
 
     // A write without fresh owner reauthentication is refused.
@@ -1821,7 +1821,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
         &["contract_version", "emergency_stop"],
         "emergency stop response",
     );
-    assert_eq!(body["contract_version"], 5);
+    assert_eq!(body["contract_version"], 6);
     let state = &body["emergency_stop"];
     assert_exact_keys(
         state,
@@ -1854,7 +1854,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
         &["contract_version", "emergency_stop"],
         "emergency stop release response",
     );
-    assert_eq!(body["contract_version"], 5);
+    assert_eq!(body["contract_version"], 6);
     let released = &body["emergency_stop"];
     assert_exact_keys(
         released,
@@ -1883,7 +1883,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
     );
     assert_eq!(status, 201, "submit task: {body}");
     assert_exact_keys(&body, &["contract_version", "task"], "submit response");
-    assert_eq!(body["contract_version"], 5);
+    assert_eq!(body["contract_version"], 6);
     let task = &body["task"];
     assert_exact_keys(task, &TASK_KEYS, "submitted task");
     assert_eq!(task["task_id"], "task-api");
@@ -1968,7 +1968,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
         &["contract_version", "project_id", "approvals", "truncated"],
         "approval inbox",
     );
-    assert_eq!(body["contract_version"], 5);
+    assert_eq!(body["contract_version"], 6);
     assert_eq!(body["project_id"], "project-a");
     assert_eq!(body["approvals"], json!([]));
     assert_eq!(body["truncated"], false);
@@ -1990,7 +1990,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
     let (status, list) = get_json(address, "/api/v1/projects/project-a/tasks", &cookie);
     assert_eq!(status, 200, "task list after writes: {list}");
     assert_exact_keys(&list, &LIST_KEYS, "task list after writes");
-    assert_eq!(list["contract_version"], 5);
+    assert_eq!(list["contract_version"], 6);
     assert_eq!(list["tasks"].as_array().map(Vec::len), Some(1));
     assert_eq!(list["tasks"][0]["task_id"], "task-api");
     assert_eq!(list["tasks"][0]["status"], "cancelled");
@@ -2251,6 +2251,194 @@ fn cli_serve_api_write_goal_less_task_stays_polling_and_is_cancellable_via_api()
 }
 
 #[test]
+fn cli_serve_api_write_pause_route_pauses_goal_less_task_at_safe_point_checkpoint() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("write-pause.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    copy_fixture_project("project-a", &root);
+    let token_file = dir.path().join("enroll.token");
+    fs::write(&token_file, ENROLL_TOKEN).expect("token file");
+    let reauth_file = dir.path().join("owner.reauth");
+    fs::write(&reauth_file, OWNER_REAUTH).expect("reauth file");
+    let audit_db = dir.path().join("audit.db");
+    let stop_file = dir.path().join("service.stop");
+
+    let mut srv = spawn_api_serve(
+        &db,
+        &root,
+        20,
+        &stop_file,
+        &audit_db,
+        &token_file,
+        &reauth_file,
+        "http://127.0.0.1:9",
+        false,
+        true,
+    );
+    let address = srv.address;
+    let (cookie, csrf) = enroll(address, ENROLL_TOKEN);
+    let reauth_body = format!(r#"{{"password":"{OWNER_REAUTH}"}}"#);
+    let (status, body) =
+        post_with_session(address, "/api/v1/auth/reauth", &cookie, &csrf, &reauth_body);
+    assert_eq!(status, 200, "owner reauth: {body}");
+    let (status, body) = post_with_session(
+        address,
+        "/api/v1/projects/project-a/tasks",
+        &cookie,
+        &csrf,
+        r#"{"task_id":"task-pause"}"#,
+    );
+    assert_eq!(status, 201, "submit task: {body}");
+    assert_eq!(body["contract_version"], 6);
+    assert_eq!(body["task"]["status"], "queued");
+    assert_eq!(body["task"]["version"], 1);
+
+    // Wait until the loop has seen the goal-less task; it stays the queued head.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let line = srv
+            .rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("tick line");
+        srv.stdout_lines.push(line.clone());
+        let value: Value = serde_json::from_str(&line).expect("tick JSON");
+        if value["kind"] == "busy" && value["reason"] == "goal_missing" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "goal-less task never reported busy/goal_missing"
+        );
+    }
+
+    // Pause the queued task with a runner-supplied safe-point checkpoint.
+    let pause_body = json!({
+        "action": "pause",
+        "expected_version": 1,
+        "checkpoint": {
+            "step": 2,
+            "goal": "pause fixture goal",
+            "progress": ["read the saved report"],
+            "remaining_work": ["cite the failing line"],
+            "decisions": ["stay read-only"],
+            "dependencies": [],
+            "artifacts": [{"reference": "reports/a/failing.txt", "integrity": "sha256:abc123"}],
+            "verification": ["report fixture checked"],
+            "usage": {"estimated_tokens": 12, "estimated_cost_micros_eur": 0},
+            "pending_approvals": [],
+            "external_effects": [],
+            "next_step": "resume the citation step"
+        }
+    })
+    .to_string();
+    let (status, body) = post_with_session(
+        address,
+        "/api/v1/projects/project-a/tasks/task-pause/control",
+        &cookie,
+        &csrf,
+        &pause_body,
+    );
+    assert_eq!(status, 200, "pause control: {body}");
+    assert_exact_keys(&body, &["contract_version", "task"], "pause response");
+    assert_eq!(body["contract_version"], 6);
+    assert_eq!(body["task"]["status"], "paused");
+    assert_eq!(body["task"]["step"], 2);
+    assert_eq!(body["task"]["version"], 3);
+
+    // Detail route reflects the paused task; the loop returns to idle ticks
+    // because a paused task is never a claim candidate.
+    let (status, detail) = get_json(
+        address,
+        "/api/v1/projects/project-a/tasks/task-pause",
+        &cookie,
+    );
+    assert_eq!(status, 200, "task detail: {detail}");
+    assert_eq!(detail["task"]["status"], "paused");
+    assert_eq!(detail["task"]["step"], 2);
+    assert_eq!(detail["task"]["version"], 3);
+    let mut idle_seen = false;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !idle_seen {
+        let line = srv
+            .rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("tick line");
+        srv.stdout_lines.push(line.clone());
+        let value: Value = serde_json::from_str(&line).expect("tick JSON");
+        if value.get("stop_reason").is_some() {
+            break;
+        }
+        assert_eq!(value["contract_version"], 15);
+        if value["kind"] == "idle" && value["task_id"].is_null() {
+            idle_seen = true;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "loop never returned to idle after the pause"
+        );
+    }
+    assert!(
+        idle_seen,
+        "loop must return to idle after the task is paused"
+    );
+
+    fs::write(&stop_file, b"stop").expect("stop file");
+    let summary = read_api_summary(&mut srv.stdout_lines, &srv.rx);
+    assert_eq!(summary["stop_reason"], "stop_requested");
+    let exit = srv.child.wait();
+    assert!(exit.success(), "serve must exit zero after stop_requested");
+    for line in srv.rx.try_iter() {
+        srv.stdout_lines.push(line);
+    }
+    let stderr_text = srv
+        .stderr
+        .take()
+        .expect("stderr handle")
+        .join()
+        .expect("stderr thread");
+    assert_absent("stdout", &srv.stdout_lines.join("\n"));
+    assert_absent("stderr", &stderr_text);
+    assert_no_secrets_in_file_set("service database", &db);
+    assert_no_secrets_in_file_set("audit database", &audit_db);
+
+    let conn = rusqlite::Connection::open(&db).expect("open service db");
+    let (task_status, step, version): (String, i64, i64) = conn
+        .query_row(
+            "SELECT status, step, version FROM tasks WHERE task_id = 'task-pause'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("paused task row");
+    assert_eq!(task_status, "paused");
+    assert_eq!(step, 2);
+    assert_eq!(version, 3);
+    let history: (i64, String) = conn
+        .query_row(
+            "SELECT step, state_json FROM checkpoint_history
+             WHERE project_id = 'project-a' AND task_id = 'task-pause'
+             ORDER BY version DESC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("pause checkpoint row");
+    assert_eq!(history.0, 2);
+    let state: Value = serde_json::from_str(&history.1).expect("checkpoint state json");
+    assert_eq!(state["schema_version"], 1);
+    assert_eq!(state["goal"], "pause fixture goal");
+    assert_eq!(state["step"], 2);
+    let audit = rusqlite::Connection::open(&audit_db).expect("open audit db");
+    let allowed: i64 = audit
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE action = 'remote_session' AND outcome = 'allowed' AND detail_json LIKE '%\"action\":\"pause\"%'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("allowed pause audit row");
+    assert_eq!(allowed, 1, "the committed pause is audited");
+}
+
+#[test]
 fn cli_serve_api_write_goal_submission_executes_through_the_service_loop() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("write-goal-run.sqlite");
@@ -2298,7 +2486,7 @@ fn cli_serve_api_write_goal_submission_executes_through_the_service_loop() {
     );
     assert_eq!(status, 201, "submit task with goal: {body}");
     assert_exact_keys(&body, &["contract_version", "task"], "submit response");
-    assert_eq!(body["contract_version"], 5);
+    assert_eq!(body["contract_version"], 6);
     assert_exact_keys(&body["task"], &TASK_KEYS, "submit task");
     assert_eq!(body["task"]["task_id"], "task-goal");
     assert_eq!(body["task"]["status"], "queued");
@@ -2570,7 +2758,7 @@ fn cli_serve_api_write_shared_approval_source_decides_waiting_task() {
         &["contract_version", "project_id", "approvals", "truncated"],
         "approval inbox",
     );
-    assert_eq!(inbox["contract_version"], 5);
+    assert_eq!(inbox["contract_version"], 6);
     assert_eq!(inbox["project_id"], "project-a");
     assert_eq!(inbox["truncated"], false);
     let approvals = inbox["approvals"].as_array().expect("approvals array");
@@ -2643,7 +2831,7 @@ fn cli_serve_api_write_shared_approval_source_decides_waiting_task() {
         &["contract_version", "approval"],
         "decision response",
     );
-    assert_eq!(decided["contract_version"], 5);
+    assert_eq!(decided["contract_version"], 6);
     assert_exact_keys(&decided["approval"], &approval_keys, "decided approval");
     assert_eq!(decided["approval"]["status"], "approved");
     assert!(decided["approval"]["decided_at"].as_i64().is_some());
@@ -3191,7 +3379,7 @@ fn cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anony
     );
     let list: Value = serde_json::from_str(&body).expect("task list JSON");
     assert_exact_keys(&list, &LIST_KEYS, "task list");
-    assert_eq!(list["contract_version"], 5);
+    assert_eq!(list["contract_version"], 6);
     assert_eq!(list["project_id"], PROJECT);
     assert_eq!(list["tasks"].as_array().map(Vec::len), Some(0));
 
@@ -3303,7 +3491,7 @@ fn cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anony
         .expect("SSE data frame");
     let frame: Value = serde_json::from_str(frame_line).expect("SSE frame JSON");
     assert_exact_keys(&frame, &FRAME_KEYS, "SSE frame");
-    assert_eq!(frame["contract_version"], 5);
+    assert_eq!(frame["contract_version"], 6);
     assert_eq!(frame["event"]["type"], "task_created");
     assert_absent("tls stream", &stream_text);
 
@@ -3655,7 +3843,7 @@ fn cli_serve_api_lan_tls_read_only_mode_serves_reads_and_refuses_write_routes() 
     );
     let list: Value = serde_json::from_str(&body).expect("task list JSON");
     assert_exact_keys(&list, &LIST_KEYS, "read-only task list");
-    assert_eq!(list["contract_version"], 5);
+    assert_eq!(list["contract_version"], 6);
     assert_eq!(list["project_id"], PROJECT);
 
     let reauth_body = format!(r#"{{"password":"{OWNER_REAUTH}"}}"#);

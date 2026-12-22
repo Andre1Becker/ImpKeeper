@@ -19,7 +19,7 @@ import {
   type ParseResult,
 } from './events';
 
-export const LIVE_PRODUCT_API_CONTRACT_VERSION = 5;
+export const LIVE_PRODUCT_API_CONTRACT_VERSION = 6;
 export const LIVE_TASK_LIST_LIMIT = 256;
 export const LIVE_TASK_KEYS = [
   'task_id',
