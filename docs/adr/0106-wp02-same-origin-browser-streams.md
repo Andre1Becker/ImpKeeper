@@ -1,6 +1,6 @@
 # ADR 0106 — WP02 same-origin browser stream acceptance
 
-- Status: proposed under the standing owner approval; independently reviewed (findings applied) and locally verified; implementation CI pending
+- Status: accepted under the standing owner approval after implementation CI [51051039181](https://github.com/Andre1Becker/SynapBench/actions/runs/51051039181) passed on `b5e35cb`; independently reviewed (findings applied) and locally verified
 - Decision scope: the WP02 remote boundary CSRF/Origin check for GET stream subscriptions (`crates/synapbench-security/src/remote.rs` `authenticate`), the [security contracts](../contracts/security-contracts.md) remote boundary wording and the [product API contracts](../contracts/product-api-contracts.md) authorization-boundary wording; no product API wire version, schema, event type or crate dependency change
 
 ## Context

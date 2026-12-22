@@ -1,6 +1,6 @@
 # ADR 0105 — WP12 live product API connection (read-only task list and event stream)
 
-- Status: proposed under the standing owner approval; independently reviewed (findings applied) and locally verified; implementation CI pending
+- Status: accepted under the standing owner approval after implementation CI [51051039181](https://github.com/Andre1Becker/SynapBench/actions/runs/51051039181) passed on `b5e35cb`; independently reviewed (findings applied) and locally verified
 - Decision scope: the WP12 UI workspace live binding (`ui/packages/design-system/src/live.ts`, `ui/packages/design-system/src/components/LiveWorkspace.tsx`, `ui/apps/web/src/App.tsx`, `ui/apps/web/index.html` CSP, `ui/packages/design-system/src/activity.ts` canonical WP01 payload fields), [interface contract](../contracts/interface-contracts.md) version 14 (`UI_CONTRACT_VERSION = 14`), the Rust-generated product API golden (`crates/synapbench-security/tests/product_api_ui_golden.rs`, `ui/packages/design-system/tests/fixtures/live-api-rust-golden.json`); the product API contract 4 wire shapes and schema 32 unchanged
 
 ## Context
