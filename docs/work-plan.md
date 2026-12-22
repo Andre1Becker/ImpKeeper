@@ -1,6 +1,6 @@
 # SynapBench work plan
 
-**Plan purpose:** this plan holds the scope sequence, acceptance checks, MVP scenario and delivery gates. Current package status, phases and gates are tracked in the [roadmap](roadmap.md); detailed slice history, test counts and CI runs are in the [roadmap history archive](archive/roadmap-history.md) and the [package briefs](packages/README.md). Topic acceptance checks live in the files under [`work-plan/`](work-plan/) linked below. See [Round 1](round-1-decisions.md) for scope and [Round 2](round-2-decisions.md) for the architecture direction and Apache-2.0 license. This plan sequences the [project brief](agent-harness-project-brief.md); its full acceptance criteria still apply as amended by the round decisions. Nothing here authorizes implementation, live account use or spending.
+**Plan purpose:** this plan holds the scope sequence, acceptance checks, MVP scenario and delivery gates. Current package status, phases and gates are tracked in the [roadmap](roadmap.md); detailed slice history, test counts and CI runs are in the [roadmap history archive](archive/roadmap-history.md), the [work plan history archive](archive/work-plan-history.md) and the [package briefs](packages/README.md). Topic acceptance checks live in the files under [`work-plan/`](work-plan/) linked below. See [Round 1](round-1-decisions.md) for scope and [Round 2](round-2-decisions.md) for the architecture direction and Apache-2.0 license. This plan sequences the [project brief](agent-harness-project-brief.md); its full acceptance criteria still apply as amended by the round decisions. Nothing here authorizes implementation, live account use or spending.
 
 For provider scope and consent, follow [Round 3](round-3-decisions.md). Experimental routes are in scope for investigation even without official support. The MVP still needs two authorized generative routes. Interface behavior follows [Round 9](round-9-decisions.md).
 
@@ -22,12 +22,9 @@ For provider scope and consent, follow [Round 3](round-3-decisions.md). Experime
 | Development and release acceptance checks | [development-release.md](work-plan/development-release.md) |
 
 Architecture extensions supplied 2026-12-21 are decided in [Round 22](round-22-decisions.md) (all recommendations accepted) and analysed in the [gap analysis](architecture-extensions-gap-analysis.md); their planned checks are appended to the listed sections and are not results.
+Round 23 (2026-12-21) decides the read-only installation doctor `synapbench doctor` (all recommendations accepted); its planned checks are appended to the listed sections and are not results; the WP01 core slice is accepted fixture-backed ([WP01 brief](packages/WP01-foundation.md)), the remaining checks stay planned.
 Round 25 (2026-12-21) decides the first-run wizard, the non-interactive `synapbench setup --manifest` path, the agent profile concept, the `project new`/`profile new` wizards and the autonomy/override defaults (template catalogue deferred) (all recommendations accepted); its planned checks are appended to the listed sections and are not results.
-
-Round 23 (2026-12-21) decides the read-only installation doctor `synapbench doctor` (all recommendations accepted); its planned checks are appended to the listed sections and are not results. The WP01 core slice (command, doctor contract v1 and core checks, ADR 0098) is accepted 2026-12-21 under the standing owner approval with local fixture/gate evidence and passing remote CI run 50921110767 on `dbe10f4` recorded in the [WP01 brief](packages/WP01-foundation.md#accepted-slice--round-23-installation-doctor-core-checks-synapbench-doctor); the remaining checks stay planned.
-
 Round 26 (2026-12-22) records the owner amendment for compression-compatibility detection and a per-action compression opt-out when a model reports compressed input or output as unusable; its planned checks are appended to the context acceptance section and are not results.
-
 Round 28 (2026-12-22) decides interface levels (Chat, Focus, Workbench, Control Center, Custom), contextual surfacing with the "plop" appearance motion and records the owner amendment that the interface adapts to user habits (remaining recommendations accepted); its planned checks are appended to the interface acceptance section and are not results.
 
 ## MVP acceptance scenario — recover a coding task remotely
@@ -60,6 +57,6 @@ The original gates describe **full package completion**. The proposed MVP uses o
 
 ## Decisions to resolve
 
-- Live-test accounts and ceilings are recorded in [Round 20](round-20-decisions.md) (2026-12-20): mixed, currency-neutral API-key/subscription ceilings, OpenAI/Anthropic subscription routes under ADR 0009 and a DeepSeek API key; the live smoke runs themselves remain unexecuted. Before optimization: agree on benchmark tasks, quality thresholds and baseline measurements.
+- Live-test accounts and ceilings are recorded in [Round 20](round-20-decisions.md) (2026-12-20): mixed, currency-neutral API-key/subscription ceilings, OpenAI/Anthropic subscription routes under ADR 0009 and a DeepSeek API key. The authorized live smoke runs are executed and recorded in the [WP03 brief](packages/WP03-provider-adapters.md); the MVP demonstration and its live route evidence remain open. Before optimization: agree on benchmark tasks, quality thresholds and baseline measurements.
 
 For each package, record scope, dependencies, permitted tools and files, budget, acceptance checks, actual results, unresolved risks and reviewer. Compare quality, duration, tokens and cost per successful task against the baseline. Do not claim savings from fewer calls alone.
