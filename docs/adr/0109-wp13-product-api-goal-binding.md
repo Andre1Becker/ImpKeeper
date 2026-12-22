@@ -1,6 +1,6 @@
 # ADR 0109 — WP13 product API goal binding on task submission
 
-- Status: recorded 2026-12-22 under the standing owner approval; implementation CI pending
+- Status: accepted 2026-12-22 under the standing owner approval after implementation CI [51088590464](https://github.com/Andre1Becker/SynapBench/actions/runs/51088590464) passed on `40e5bf9`
 - Decision scope: the product API task-submission route and control source (`crates/synapbench-security/src/product_api.rs`, `crates/synapbench-security/src/remote.rs`), the atomic storage goal-binding task creation (`crates/synapbench-storage/src/db.rs`), the product API contract version constant (`PRODUCT_API_CONTRACT_VERSION = 5`), the [product API contract](../contracts/product-api-contracts.md) version 5, the [interface contract](../contracts/interface-contracts.md) version 16 live-client mirror (`ui/packages/design-system/src/live.ts`, `ui/packages/design-system/src/events.ts` and the regenerated Rust golden) and the storage, product API fixture and real-process service tests; `API_SCHEMA_VERSION = 1`, `CURSOR_VERSION = 1`, `DB_SCHEMA_VERSION = 32`, `ORCHESTRATOR_CONTRACT_VERSION = 37` and `RUNNER_CONTRACT_VERSION = 12` unchanged
 
 ## Context
