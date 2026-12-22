@@ -1,16 +1,19 @@
 //! WP13 product API read model and write/control boundary, contract versions
-//! 1, 2 and 3.
+//! 1, 2, 3 and 4.
 //!
 //! Durable task listing/detail and stored-event replay behind the WP02 remote
 //! boundary, plus the contract-version-2 task submission and stop/cancel/resume
-//! control source and the contract-version-3 steering and global emergency-stop
-//! source. The traits keep the HTTP/auth boundary independent from storage;
-//! `StorageProductData` maps the existing `Database::list_tasks`,
-//! `Database::get_task` and `Database::replay` read paths, `StorageProductControl`
-//! maps the existing storage task-control APIs into fixed product DTOs and fixed
-//! error labels, `steer_task` maps `Database::steer_task`, and
+//! control source, the contract-version-3 steering and global emergency-stop
+//! source and the contract-version-4 approval inbox and decision source. The
+//! traits keep the HTTP/auth boundary independent from storage; `StorageProductData`
+//! maps the existing `Database::list_tasks`, `Database::get_task` and
+//! `Database::replay` read paths, `StorageProductControl` maps the existing
+//! storage task-control APIs into fixed product DTOs and fixed error labels,
+//! `steer_task` maps `Database::steer_task`,
 //! `activate_emergency_stop`/`release_emergency_stop` map the existing storage
-//! emergency-stop APIs without schema changes.
+//! emergency-stop APIs without schema changes, and `ApprovalStoreSource` maps
+//! the accepted in-memory WP02 `ApprovalStore` into the fixed approval summary
+//! and decision boundary.
 
 use std::sync::{Arc, Mutex};
 
@@ -24,7 +27,11 @@ use synapbench_storage::emergency_stop::{EmergencyStopState, EmergencyTaskRef};
 use synapbench_storage::error::StorageError;
 use synapbench_storage::orchestrator::SteerUpdate;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 3;
+use crate::approvals::{
+    Approval, ApprovalError, ApprovalStatus, ApprovalStore, OwnerPrincipal, ReauthProof,
+};
+
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 4;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -44,6 +51,40 @@ pub const PRODUCT_ERROR_MISSING_CHECKPOINT: &str = "missing_checkpoint";
 pub const PRODUCT_ERROR_CONTROL_BLOCKED: &str = "control_blocked";
 pub const PRODUCT_ERROR_FRESH_REAUTH_REQUIRED: &str = "fresh_reauth_required";
 pub const PRODUCT_ERROR_OWNER_REQUIRED: &str = "owner_required";
+pub const PRODUCT_ERROR_SCOPE_MISMATCH: &str = "scope_mismatch";
+pub const PRODUCT_ERROR_APPROVAL_EXPIRED: &str = "approval_expired";
+
+/// Exact approval-summary keys shared by the contract-version-4 inbox listing
+/// and decision response. `decided_at` and `decided_by` are `null` unless the
+/// approval is approved or denied.
+pub const PRODUCT_APPROVAL_KEYS: [&str; 16] = [
+    "approval_id",
+    "project_id",
+    "task_id",
+    "tool",
+    "operation",
+    "target",
+    "parameters",
+    "credential_scope",
+    "risk",
+    "scope_hash",
+    "status",
+    "created_at",
+    "expires_at",
+    "one_time",
+    "decided_at",
+    "decided_by",
+];
+/// Exact response body keys for the approval inbox listing route.
+pub const PRODUCT_APPROVAL_LIST_KEYS: [&str; 4] =
+    ["contract_version", "project_id", "approvals", "truncated"];
+/// Exact response body keys for the approval decision route.
+pub const PRODUCT_APPROVAL_RESPONSE_KEYS: [&str; 2] = ["contract_version", "approval"];
+/// Bounded approval-inbox listing cap; a project with more pending approvals
+/// returns the first `PRODUCT_APPROVAL_LIST_LIMIT` entries with `truncated: true`.
+pub const PRODUCT_APPROVAL_LIST_LIMIT: usize = 256;
+/// Length of the lowercase hexadecimal approval scope hash.
+pub const PRODUCT_APPROVAL_HASH_CHARS: usize = 64;
 
 /// Exact response body keys for the task submission and control routes.
 pub const PRODUCT_WRITE_RESPONSE_KEYS: [&str; 2] = ["contract_version", "task"];
@@ -634,6 +675,268 @@ impl ProductControlSource for StorageProductControl {
             .release_emergency_stop(actor, expected_version, &refs, self.clock.as_ref())
             .map_err(map_control_error)?;
         Ok(ProductEmergencyStopState::from_storage(report.state))
+    }
+}
+
+/// Fixed approval decision values accepted by the contract-version-4 decision
+/// route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProductApprovalDecision {
+    Approve,
+    Deny,
+}
+
+impl ProductApprovalDecision {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "approve" => Some(Self::Approve),
+            "deny" => Some(Self::Deny),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Approve => "approve",
+            Self::Deny => "deny",
+        }
+    }
+
+    /// Fixed audit action label for an allowed decision.
+    pub fn audit_action(self) -> &'static str {
+        match self {
+            Self::Approve => "approval_approve",
+            Self::Deny => "approval_deny",
+        }
+    }
+}
+
+/// Fixed approval refusal labels mapped to HTTP statuses by the route layer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProductApprovalError {
+    NotFound,
+    ScopeMismatch,
+    InvalidTransition,
+    Expired,
+    FreshReauthRequired,
+    Unavailable,
+}
+
+impl ProductApprovalError {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::NotFound => PRODUCT_ERROR_NOT_FOUND,
+            Self::ScopeMismatch => PRODUCT_ERROR_SCOPE_MISMATCH,
+            Self::InvalidTransition => PRODUCT_ERROR_INVALID_TRANSITION,
+            Self::Expired => PRODUCT_ERROR_APPROVAL_EXPIRED,
+            Self::FreshReauthRequired => PRODUCT_ERROR_FRESH_REAUTH_REQUIRED,
+            Self::Unavailable => PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        }
+    }
+
+    pub fn status(&self) -> u16 {
+        match self {
+            Self::NotFound => 404,
+            Self::FreshReauthRequired => 403,
+            Self::ScopeMismatch | Self::InvalidTransition | Self::Expired => 409,
+            Self::Unavailable => 503,
+        }
+    }
+}
+
+/// Contract-version-4 approval summary DTO with the fixed sixteen-key shape.
+/// `decided_at` and `decided_by` stay `null` unless the approval is approved
+/// or denied.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProductApproval {
+    pub approval_id: String,
+    pub project_id: String,
+    pub task_id: String,
+    pub tool: String,
+    pub operation: String,
+    pub target: String,
+    pub parameters: Value,
+    pub credential_scope: Vec<String>,
+    pub risk: String,
+    pub scope_hash: String,
+    pub status: String,
+    pub created_at: i64,
+    pub expires_at: Option<i64>,
+    pub one_time: bool,
+    pub decided_at: Option<i64>,
+    pub decided_by: Option<String>,
+}
+
+impl ProductApproval {
+    fn from_store(approval: Approval) -> Self {
+        let (status, decided_at, decided_by) = match &approval.status {
+            ApprovalStatus::Pending => ("pending", None, None),
+            ApprovalStatus::Approved {
+                decided_by,
+                decided_at,
+                ..
+            } => ("approved", Some(*decided_at), Some(decided_by.clone())),
+            ApprovalStatus::Denied { decided_at } => ("denied", Some(*decided_at), None),
+            ApprovalStatus::Invalidated { .. } => ("invalidated", None, None),
+            ApprovalStatus::Consumed { .. } => ("consumed", None, None),
+            ApprovalStatus::Expired { .. } => ("expired", None, None),
+        };
+        Self {
+            approval_id: approval.id,
+            project_id: approval.scope.project_id,
+            task_id: approval.scope.task_id,
+            tool: approval.scope.tool,
+            operation: approval.scope.operation,
+            target: approval.scope.target,
+            parameters: approval.scope.parameters,
+            credential_scope: approval.scope.credential_scope,
+            risk: approval.scope.risk.as_str().to_string(),
+            scope_hash: approval.scope_hash,
+            status: status.to_string(),
+            created_at: approval.created_at,
+            expires_at: approval.expires_at,
+            one_time: approval.one_time,
+            decided_at,
+            decided_by,
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "approval_id": self.approval_id,
+            "project_id": self.project_id,
+            "task_id": self.task_id,
+            "tool": self.tool,
+            "operation": self.operation,
+            "target": self.target,
+            "parameters": self.parameters,
+            "credential_scope": self.credential_scope,
+            "risk": self.risk,
+            "scope_hash": self.scope_hash,
+            "status": self.status,
+            "created_at": self.created_at,
+            "expires_at": self.expires_at,
+            "one_time": self.one_time,
+            "decided_at": self.decided_at,
+            "decided_by": self.decided_by,
+        })
+    }
+}
+
+/// Typed trusted-host input of one approval decision. The HTTP layer supplies
+/// the authenticated session's id and fresh reauthentication timestamp; the
+/// adapter derives the `ReauthProof` inside the security crate so model or
+/// tool input cannot fabricate authority.
+pub struct ProductApprovalDecisionRequest<'a> {
+    pub project_id: &'a str,
+    pub approval_id: &'a str,
+    pub decision: ProductApprovalDecision,
+    pub expected_scope_hash: &'a str,
+    pub actor: &'a str,
+    pub session_id: &'a str,
+    pub reauthenticated_at: i64,
+}
+
+/// Trusted-host approval inbox and decision boundary. Reading never
+/// authorizes; only `decide` can change an approval in the WP02 store.
+pub trait ProductApprovalSource: Send + Sync {
+    /// Pending approvals whose scope project is `project_id`, sorted ascending
+    /// by `approval_id`.
+    fn list_pending(&self, project_id: &str) -> Result<Vec<ProductApproval>, ProductApprovalError>;
+    fn decide(
+        &self,
+        request: &ProductApprovalDecisionRequest<'_>,
+    ) -> Result<ProductApproval, ProductApprovalError>;
+}
+
+/// Approval source over the accepted in-memory WP02 `ApprovalStore`.
+pub struct ApprovalStoreSource {
+    store: Arc<ApprovalStore>,
+}
+
+impl ApprovalStoreSource {
+    pub fn new(store: Arc<ApprovalStore>) -> Self {
+        Self { store }
+    }
+}
+
+fn map_approval_error(error: ApprovalError) -> ProductApprovalError {
+    match error {
+        ApprovalError::NotFound => ProductApprovalError::NotFound,
+        ApprovalError::NotPending | ApprovalError::NotApproved | ApprovalError::AlreadyConsumed => {
+            ProductApprovalError::InvalidTransition
+        }
+        ApprovalError::Expired => ProductApprovalError::Expired,
+        ApprovalError::MaterialChange => ProductApprovalError::ScopeMismatch,
+        ApprovalError::ReauthRequired => ProductApprovalError::FreshReauthRequired,
+        ApprovalError::ModelAuthorityDenied => ProductApprovalError::Unavailable,
+    }
+}
+
+impl ProductApprovalSource for ApprovalStoreSource {
+    fn list_pending(&self, project_id: &str) -> Result<Vec<ProductApproval>, ProductApprovalError> {
+        let mut pending: Vec<Approval> = self
+            .store
+            .list_pending()
+            .into_iter()
+            .filter(|approval| approval.scope.project_id == project_id)
+            .collect();
+        pending.sort_by(|left, right| left.id.cmp(&right.id));
+        Ok(pending
+            .into_iter()
+            .map(ProductApproval::from_store)
+            .collect())
+    }
+
+    fn decide(
+        &self,
+        request: &ProductApprovalDecisionRequest<'_>,
+    ) -> Result<ProductApproval, ProductApprovalError> {
+        let approval = self
+            .store
+            .get(request.approval_id)
+            .ok_or(ProductApprovalError::NotFound)?;
+        // An approval of another project is indistinguishable from a missing
+        // one (no cross-project existence oracle).
+        if approval.scope.project_id != request.project_id {
+            return Err(ProductApprovalError::NotFound);
+        }
+        // The decision is bound to the exact scope hash the owner saw; a
+        // mismatch leaves the stored approval untouched.
+        if approval.scope_hash != request.expected_scope_hash {
+            return Err(ProductApprovalError::ScopeMismatch);
+        }
+        if !matches!(approval.status, ApprovalStatus::Pending) {
+            return Err(ProductApprovalError::InvalidTransition);
+        }
+        let now = self.store.now_unix_seconds();
+        if approval
+            .expires_at
+            .is_some_and(|expires_at| now >= expires_at)
+        {
+            return Err(ProductApprovalError::Expired);
+        }
+        match request.decision {
+            ProductApprovalDecision::Approve => {
+                let principal = OwnerPrincipal::owner();
+                let proof = ReauthProof::from_authenticated_session(
+                    &principal,
+                    request.session_id,
+                    request.reauthenticated_at,
+                );
+                self.store
+                    .approve(&approval.id, &approval.scope, request.actor, Some(&proof))
+                    .map_err(map_approval_error)?;
+            }
+            ProductApprovalDecision::Deny => {
+                self.store.deny(&approval.id).map_err(map_approval_error)?;
+            }
+        }
+        let decided = self
+            .store
+            .get(&approval.id)
+            .ok_or(ProductApprovalError::Unavailable)?;
+        Ok(ProductApproval::from_store(decided))
     }
 }
 

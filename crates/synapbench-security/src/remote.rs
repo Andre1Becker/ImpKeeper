@@ -20,17 +20,20 @@ use thiserror::Error;
 
 use crate::audit::{AuditAction, AuditInput, AuditLog};
 use crate::product_api::{
-    PRODUCT_API_CONTRACT_VERSION, PRODUCT_EMERGENCY_STOP_KEYS,
-    PRODUCT_ERROR_CURSOR_BINDING_MISMATCH, PRODUCT_ERROR_FRESH_REAUTH_REQUIRED,
-    PRODUCT_ERROR_INVALID_BODY, PRODUCT_ERROR_INVALID_CURSOR, PRODUCT_ERROR_INVALID_QUERY,
-    PRODUCT_ERROR_NOT_FOUND, PRODUCT_ERROR_OWNER_REQUIRED, PRODUCT_ERROR_RESYNC_REQUIRED,
-    PRODUCT_ERROR_SOURCE_UNAVAILABLE, PRODUCT_EVENT_KEYS, PRODUCT_FRAME_KEYS,
-    PRODUCT_MAX_EMERGENCY_SELECTION, PRODUCT_MAX_EXPECTED_VERSION, PRODUCT_MAX_NOTE_CHARS,
-    PRODUCT_MAX_STEER_ITEMS, PRODUCT_MAX_STEP, PRODUCT_SELECTION_TOKEN_MAX_CHARS,
-    PRODUCT_TASK_ID_MAX_BYTES, PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT,
-    PRODUCT_WRITE_RESPONSE_KEYS, ProductControlAction, ProductControlError, ProductControlSource,
-    ProductDataError, ProductDataSource, ProductEvent, ProductReplay, ProductSteerUpdate,
-    ProductTask, has_exact_keys,
+    PRODUCT_API_CONTRACT_VERSION, PRODUCT_APPROVAL_HASH_CHARS, PRODUCT_APPROVAL_KEYS,
+    PRODUCT_APPROVAL_LIST_KEYS, PRODUCT_APPROVAL_LIST_LIMIT, PRODUCT_APPROVAL_RESPONSE_KEYS,
+    PRODUCT_EMERGENCY_STOP_KEYS, PRODUCT_ERROR_CURSOR_BINDING_MISMATCH,
+    PRODUCT_ERROR_FRESH_REAUTH_REQUIRED, PRODUCT_ERROR_INVALID_BODY, PRODUCT_ERROR_INVALID_CURSOR,
+    PRODUCT_ERROR_INVALID_QUERY, PRODUCT_ERROR_NOT_FOUND, PRODUCT_ERROR_OWNER_REQUIRED,
+    PRODUCT_ERROR_RESYNC_REQUIRED, PRODUCT_ERROR_SOURCE_UNAVAILABLE, PRODUCT_EVENT_KEYS,
+    PRODUCT_FRAME_KEYS, PRODUCT_MAX_EMERGENCY_SELECTION, PRODUCT_MAX_EXPECTED_VERSION,
+    PRODUCT_MAX_NOTE_CHARS, PRODUCT_MAX_STEER_ITEMS, PRODUCT_MAX_STEP,
+    PRODUCT_SELECTION_TOKEN_MAX_CHARS, PRODUCT_TASK_ID_MAX_BYTES, PRODUCT_TASK_KEYS,
+    PRODUCT_TASK_LIST_LIMIT, PRODUCT_WRITE_RESPONSE_KEYS, ProductApproval, ProductApprovalDecision,
+    ProductApprovalDecisionRequest, ProductApprovalError, ProductApprovalSource,
+    ProductControlAction, ProductControlError, ProductControlSource, ProductDataError,
+    ProductDataSource, ProductEvent, ProductReplay, ProductSteerUpdate, ProductTask,
+    has_exact_keys,
 };
 
 pub const API_VERSION: &str = "v1";
@@ -293,6 +296,10 @@ struct Shared {
     /// absent, the write routes are unavailable and the fixture control route
     /// keeps its unchanged behaviour.
     product_control: Option<Arc<dyn ProductControlSource>>,
+    /// Optional contract-version-4 approval inbox and decision source over the
+    /// WP02 `ApprovalStore`. When absent, the approval routes answer
+    /// `503 source_unavailable`.
+    product_approvals: Option<Arc<dyn ProductApprovalSource>>,
 }
 
 impl Shared {
@@ -390,6 +397,7 @@ pub fn start_server(
         enrollment_token,
         None,
         None,
+        None,
     )
 }
 
@@ -413,12 +421,13 @@ pub fn start_server_with_product_data(
         enrollment_token,
         Some(product),
         None,
+        None,
     )
 }
 
-/// Start the remote boundary with a durable product data source and the
-/// optional durable product control source (contract versions 2 and 3 write
-/// routes).
+/// Start the remote boundary with a durable product data source, the optional
+/// durable product control source (contract versions 2 and 3 write routes) and
+/// the optional contract-version-4 approval inbox and decision source.
 #[allow(clippy::too_many_arguments)]
 pub fn start_server_with_product_api(
     config: RemoteConfig,
@@ -429,6 +438,7 @@ pub fn start_server_with_product_api(
     enrollment_token: String,
     product: Arc<dyn ProductDataSource>,
     product_control: Option<Arc<dyn ProductControlSource>>,
+    product_approvals: Option<Arc<dyn ProductApprovalSource>>,
 ) -> Result<RunningServer, RemoteError> {
     start_server_with_product(
         config,
@@ -439,6 +449,7 @@ pub fn start_server_with_product_api(
         enrollment_token,
         Some(product),
         product_control,
+        product_approvals,
     )
 }
 
@@ -452,6 +463,7 @@ fn start_server_with_product(
     enrollment_token: String,
     product: Option<Arc<dyn ProductDataSource>>,
     product_control: Option<Arc<dyn ProductControlSource>>,
+    product_approvals: Option<Arc<dyn ProductApprovalSource>>,
 ) -> Result<RunningServer, RemoteError> {
     let plan = validate_config(&config, clock.now_unix_seconds())?;
     let shared = Arc::new(Shared {
@@ -473,6 +485,7 @@ fn start_server_with_product(
         next_id: Mutex::new(1),
         product,
         product_control,
+        product_approvals,
     });
     match &plan {
         StartupPlan::UnixSocket(path) => {
@@ -1384,6 +1397,28 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome, _peer: &str
     {
         return handle_product_submit(shared, request, auth, project_id, path);
     }
+    if durable_product_mode(shared)
+        && request.method == "GET"
+        && segments.len() == 5
+        && segments[4] == "approvals"
+    {
+        return handle_product_approval_inbox(shared, request, auth, project_id, path);
+    }
+    if durable_product_mode(shared)
+        && request.method == "POST"
+        && segments.len() == 7
+        && segments[4] == "approvals"
+        && segments[6] == "decision"
+    {
+        return handle_product_approval_decision(
+            shared,
+            request,
+            auth,
+            project_id,
+            segments[5],
+            path,
+        );
+    }
     if segments[4] == "tasks" && segments.len() >= 6 {
         let task_id = segments[5];
         if !durable_product_mode(shared) && task_id == "task-b" && project_id == "project-a" {
@@ -1963,6 +1998,23 @@ where
 /// Builds a product write response with the exact documented key set and the
 /// fail-closed redaction check: the configured redactor must not change any
 /// field of the fixed-shape response, otherwise the route answers `503`.
+fn product_fixed_redaction_ok(
+    shared: &Shared,
+    body: &Value,
+    body_keys: &[&str],
+    nested_key: &str,
+    nested_keys: &[&str],
+) -> bool {
+    has_exact_keys(body, body_keys)
+        && body
+            .get(nested_key)
+            .is_some_and(|nested| has_exact_keys(nested, nested_keys))
+        && shared
+            .redactor
+            .redact_json(body)
+            .is_ok_and(|redacted| redacted == *body)
+}
+
 fn product_write_json_response(
     shared: &Shared,
     status: u16,
@@ -1971,16 +2023,7 @@ fn product_write_json_response(
     nested_key: &str,
     nested_keys: &[&str],
 ) -> HttpResponse {
-    let keys_ok = has_exact_keys(&body, body_keys)
-        && body
-            .get(nested_key)
-            .is_some_and(|nested| has_exact_keys(nested, nested_keys));
-    let redacted_ok = keys_ok
-        && shared
-            .redactor
-            .redact_json(&body)
-            .is_ok_and(|redacted| redacted == body);
-    if !redacted_ok {
+    if !product_fixed_redaction_ok(shared, &body, body_keys, nested_key, nested_keys) {
         return HttpResponse::json(503, json!({"error": PRODUCT_ERROR_SOURCE_UNAVAILABLE}));
     }
     HttpResponse::json(status, body)
@@ -2545,6 +2588,289 @@ fn handle_product_emergency_stop_release(
             product_emergency_stop_response(shared, state)
         }
         Err(error) => product_control_error_response(shared, auth, None, path, &error),
+    }
+}
+
+/// Lowercase hexadecimal approval scope hash (64 characters).
+fn valid_product_approval_hash(value: &str) -> bool {
+    value.len() == PRODUCT_APPROVAL_HASH_CHARS
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn product_approval_error_response(
+    shared: &Shared,
+    auth: &AuthOutcome,
+    project_id: Option<&str>,
+    path: &str,
+    error: &ProductApprovalError,
+) -> HttpResponse {
+    product_write_denial(
+        shared,
+        auth,
+        project_id,
+        path,
+        error.status(),
+        error.label(),
+    )
+}
+
+fn product_approval_list_response(
+    shared: &Shared,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+    pending: &[ProductApproval],
+) -> HttpResponse {
+    let truncated = pending.len() > PRODUCT_APPROVAL_LIST_LIMIT;
+    let approvals: Vec<Value> = pending
+        .iter()
+        .take(PRODUCT_APPROVAL_LIST_LIMIT)
+        .map(ProductApproval::to_json)
+        .collect();
+    let body = json!({
+        "contract_version": PRODUCT_API_CONTRACT_VERSION,
+        "project_id": project_id,
+        "approvals": approvals,
+        "truncated": truncated,
+    });
+    let exact = has_exact_keys(&body, &PRODUCT_APPROVAL_LIST_KEYS)
+        && body["approvals"].as_array().is_some_and(|items| {
+            items
+                .iter()
+                .all(|item| has_exact_keys(item, &PRODUCT_APPROVAL_KEYS))
+        });
+    let redacted_ok = exact
+        && shared
+            .redactor
+            .redact_json(&body)
+            .is_ok_and(|redacted| redacted == body);
+    if !redacted_ok {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    }
+    HttpResponse::json(200, body)
+}
+
+/// `GET /api/v1/projects/{project}/approvals` (contract version 4): pending
+/// approval inbox for the authorized project. Reading never authorizes.
+fn handle_product_approval_inbox(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+) -> HttpResponse {
+    if !request.query.is_empty() {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            400,
+            PRODUCT_ERROR_INVALID_QUERY,
+        );
+    }
+    let Some(source) = &shared.product_approvals else {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    };
+    match source.list_pending(project_id) {
+        Ok(pending) => product_approval_list_response(shared, auth, project_id, path, &pending),
+        Err(error) => product_approval_error_response(shared, auth, Some(project_id), path, &error),
+    }
+}
+
+/// `POST /api/v1/projects/{project}/approvals/{approval}/decision` (contract
+/// version 4): explicit owner decision bound to the exact scope hash.
+fn handle_product_approval_decision(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    project_id: &str,
+    approval_id: &str,
+    path: &str,
+) -> HttpResponse {
+    if let Some(response) = product_write_authority(shared, auth, Some(project_id), path) {
+        return response;
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct DecisionBody {
+        decision: String,
+        expected_scope_hash: String,
+    }
+    let body = request
+        .query
+        .is_empty()
+        .then(|| serde_json::from_slice::<DecisionBody>(&request.body).ok())
+        .flatten();
+    let Some(body) = body else {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            400,
+            PRODUCT_ERROR_INVALID_BODY,
+        );
+    };
+    let Some(decision) = ProductApprovalDecision::parse(&body.decision) else {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            400,
+            PRODUCT_ERROR_INVALID_BODY,
+        );
+    };
+    if !valid_product_approval_hash(&body.expected_scope_hash)
+        || !valid_product_control_token(approval_id, PRODUCT_TASK_ID_MAX_BYTES)
+    {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            400,
+            PRODUCT_ERROR_INVALID_BODY,
+        );
+    }
+    let Some(source) = &shared.product_approvals else {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    };
+    // A missing fresh-reauthentication timestamp is refused instead of being
+    // replaced by a fabricated timestamp.
+    let Some(reauthenticated_at) = auth.session.reauthenticated_at else {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            403,
+            PRODUCT_ERROR_FRESH_REAUTH_REQUIRED,
+        );
+    };
+    let actor = format!("remote:{}", auth.session.device_id);
+    // Fail closed before any store mutation when the configured redactor would
+    // change the fixed-shape response of this decision (for example a secret in
+    // the request parameters, the status label or the actor string). A source
+    // read failure also fails closed; a non-pending or foreign approval is left
+    // to `decide` so its fixed labels stay unchanged.
+    let pending = match source.list_pending(project_id) {
+        Ok(pending) => pending,
+        Err(_) => {
+            return product_write_denial(
+                shared,
+                auth,
+                Some(project_id),
+                path,
+                503,
+                PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+            );
+        }
+    };
+    if let Some(approval) = pending
+        .iter()
+        .find(|approval| approval.approval_id == approval_id)
+    {
+        let mut prospective = approval.to_json();
+        let status = match decision {
+            ProductApprovalDecision::Approve => "approved",
+            ProductApprovalDecision::Deny => "denied",
+        };
+        prospective["status"] = json!(status);
+        prospective["decided_at"] = json!(shared.clock.now_unix_seconds());
+        if matches!(decision, ProductApprovalDecision::Approve) {
+            prospective["decided_by"] = json!(actor);
+        }
+        let wrapper = json!({
+            "contract_version": PRODUCT_API_CONTRACT_VERSION,
+            "approval": prospective,
+        });
+        if !product_fixed_redaction_ok(
+            shared,
+            &wrapper,
+            &PRODUCT_APPROVAL_RESPONSE_KEYS,
+            "approval",
+            &PRODUCT_APPROVAL_KEYS,
+        ) {
+            return product_write_denial(
+                shared,
+                auth,
+                Some(project_id),
+                path,
+                503,
+                PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+            );
+        }
+    }
+    let decision_request = ProductApprovalDecisionRequest {
+        project_id,
+        approval_id,
+        decision,
+        expected_scope_hash: &body.expected_scope_hash,
+        actor: &actor,
+        session_id: &auth.session.id,
+        reauthenticated_at,
+    };
+    match source.decide(&decision_request) {
+        Ok(approval) => {
+            let body = json!({
+                "contract_version": PRODUCT_API_CONTRACT_VERSION,
+                "approval": approval.to_json(),
+            });
+            // The decision has already committed in the store; a response that
+            // would be changed by the configured redactor fails closed with a
+            // denial audit entry instead of claiming the decision was allowed.
+            if !product_fixed_redaction_ok(
+                shared,
+                &body,
+                &PRODUCT_APPROVAL_RESPONSE_KEYS,
+                "approval",
+                &PRODUCT_APPROVAL_KEYS,
+            ) {
+                return product_write_denial(
+                    shared,
+                    auth,
+                    Some(project_id),
+                    path,
+                    503,
+                    PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+                );
+            }
+            shared.audit(
+                Some(project_id),
+                &auth.session.device_id,
+                AuditAction::RemoteSession,
+                path,
+                "allowed",
+                json!({"approval_id": approval_id, "action": decision.audit_action()}),
+            );
+            HttpResponse::json(200, body)
+        }
+        Err(error) => product_approval_error_response(shared, auth, Some(project_id), path, &error),
     }
 }
 
@@ -3626,10 +3952,15 @@ mod tests {
 
     mod product_api_tests {
         use super::*;
+        use crate::approvals::{ApprovalOutcome, ApprovalScope, ApprovalStatus, ApprovalStore};
+        use crate::policy::RiskTier;
         use crate::product_api::{
-            PRODUCT_API_CONTRACT_VERSION, PRODUCT_EMERGENCY_STOP_KEYS, PRODUCT_EVENT_KEYS,
+            ApprovalStoreSource, PRODUCT_API_CONTRACT_VERSION, PRODUCT_APPROVAL_KEYS,
+            PRODUCT_APPROVAL_LIST_KEYS, PRODUCT_APPROVAL_LIST_LIMIT,
+            PRODUCT_APPROVAL_RESPONSE_KEYS, PRODUCT_EMERGENCY_STOP_KEYS, PRODUCT_EVENT_KEYS,
             PRODUCT_FRAME_KEYS, PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT,
-            PRODUCT_WRITE_RESPONSE_KEYS, ProductTask, StorageProductControl, StorageProductData,
+            PRODUCT_WRITE_RESPONSE_KEYS, ProductApprovalSource, ProductTask, StorageProductControl,
+            StorageProductData,
         };
         use crate::remote::{product_event_frame, product_resync_frame};
         use std::sync::Mutex;
@@ -4881,6 +5212,7 @@ mod tests {
                     clock_control,
                     redactor,
                 ))),
+                None,
             )
             .unwrap();
             (server, cert_dir, audit_dir)
@@ -4951,7 +5283,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&body).unwrap();
             assert_keys(&value, &PRODUCT_WRITE_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 3);
+            assert_eq!(value["contract_version"], 4);
             assert_keys(&value["task"], &PRODUCT_TASK_KEYS);
             assert_eq!(value["task"]["task_id"], "task-new");
             assert_eq!(value["task"]["status"], "queued");
@@ -5618,7 +5950,7 @@ mod tests {
             assert_keys(&value, &PRODUCT_WRITE_RESPONSE_KEYS);
             assert_keys(&value["task"], &PRODUCT_TASK_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 3);
+            assert_eq!(value["contract_version"], 4);
             assert_eq!(value["task"]["task_id"], "task-steer");
             assert_eq!(value["task"]["status"], "queued");
             assert_eq!(value["task"]["version"], 2);
@@ -6165,7 +6497,7 @@ mod tests {
             assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
             assert_keys(&value, &["contract_version", "emergency_stop"]);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 3);
+            assert_eq!(value["contract_version"], 4);
             assert_keys(&value["emergency_stop"], &PRODUCT_EMERGENCY_STOP_KEYS);
             assert_eq!(value["emergency_stop"]["active"], true);
             assert_eq!(value["emergency_stop"]["version"], 1);
@@ -6554,6 +6886,1017 @@ mod tests {
                     "canary found in audit storage {path:?}"
                 );
             }
+        }
+
+        fn box_clock(clock: &Arc<FixedClock>) -> Box<dyn Clock> {
+            struct BoxedClock(Arc<FixedClock>);
+            impl Clock for BoxedClock {
+                fn now_unix_seconds(&self) -> i64 {
+                    self.0.now_unix_seconds()
+                }
+            }
+            Box::new(BoxedClock(Arc::clone(clock)))
+        }
+
+        fn approval_scope(
+            project_id: &str,
+            task_id: &str,
+            risk: RiskTier,
+            parameters: Value,
+        ) -> ApprovalScope {
+            ApprovalScope {
+                project_id: project_id.into(),
+                task_id: task_id.into(),
+                tool: "read_test_report".into(),
+                operation: "read".into(),
+                target: "tests/report.txt".into(),
+                parameters,
+                credential_scope: vec!["loopback-fixture-key".into()],
+                risk,
+            }
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn start_product_approval_server(
+            clock: Arc<FixedClock>,
+            db_path: &Path,
+            redactor_secrets: &[&str],
+            allowed_projects: Vec<String>,
+            product_read_only: bool,
+            approvals: Arc<dyn ProductApprovalSource>,
+        ) -> (RunningServer, TempDir, TempDir) {
+            let product_db = open_writer(&clock, db_path, 71);
+            let control_db = open_writer(&clock, db_path, 73);
+            let cert_dir = tempfile::tempdir().unwrap();
+            let audit_dir = tempfile::tempdir().unwrap();
+            let clock_dyn = dyn_clock(&clock);
+            let clock_control = dyn_clock(&clock);
+            let audit = Arc::new(
+                AuditLog::open(&audit_dir.path().join("audit.db"), clock_dyn.clone()).unwrap(),
+            );
+            let tls = gen_cert(cert_dir.path(), false);
+            let config = RemoteConfig {
+                mode: Some(BindMode::Lan),
+                bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+                tls: Some(tls),
+                trusted_proxies: vec![],
+                allowed_hosts: vec!["localhost".into()],
+                allowed_origins: vec!["https://localhost".into()],
+                allowed_projects,
+                product_read_only,
+                socket_path: None,
+                allow_wildcard_with_tls: false,
+            };
+            let secrets: Vec<String> = redactor_secrets.iter().map(|s| (*s).to_string()).collect();
+            let redactor = Redactor::new(secrets).unwrap();
+            let server = start_server_with_product_api(
+                config,
+                clock_dyn,
+                audit,
+                redactor.clone(),
+                OWNER_REAUTH.into(),
+                ENROLL_TOKEN.into(),
+                Arc::new(StorageProductData::new(product_db)),
+                Some(Arc::new(StorageProductControl::new(
+                    control_db,
+                    clock_control,
+                    redactor,
+                ))),
+                Some(approvals),
+            )
+            .unwrap();
+            (server, cert_dir, audit_dir)
+        }
+
+        fn decision_body(decision: &str, hash: &str) -> String {
+            json!({"decision": decision, "expected_scope_hash": hash}).to_string()
+        }
+
+        fn approval_decision(
+            client: &mut TlsClient,
+            project_id: &str,
+            approval_id: &str,
+            decision: &str,
+            hash: &str,
+        ) -> (u16, Value, Vec<u8>) {
+            let path = format!("/api/v1/projects/{project_id}/approvals/{approval_id}/decision");
+            let (status, _, body) =
+                client.send_raw("POST", &path, &[], decision_body(decision, hash).as_bytes());
+            (
+                status,
+                serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
+                body,
+            )
+        }
+
+        #[test]
+        fn product_api_approval_inbox_lists_pending_without_authorizing() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let store = Arc::new(ApprovalStore::new(box_clock(&clock)));
+            let scope_a1 = approval_scope(
+                "project-a",
+                "task-1",
+                RiskTier::R1Low,
+                json!({"report": "tests/report.txt"}),
+            );
+            let scope_a2 = approval_scope(
+                "project-a",
+                "task-2",
+                RiskTier::R3Sensitive,
+                json!({"report": "tests/report.txt", "step": 2}),
+            );
+            let scope_b1 = approval_scope(
+                "project-b",
+                "task-b",
+                RiskTier::R1Low,
+                json!({"report": "b/report.txt"}),
+            );
+            let a1 = store.submit(scope_a1.clone(), None, true).unwrap();
+            let a2 = store.submit(scope_a2.clone(), None, false).unwrap();
+            let b1 = store.submit(scope_b1.clone(), None, true).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let (server, cert_dir, audit_dir) = start_product_approval_server(
+                Arc::clone(&clock),
+                &db_path,
+                &[],
+                vec!["project-a".into()],
+                false,
+                Arc::new(ApprovalStoreSource::new(Arc::clone(&store))),
+            );
+            // Anonymous and revoked sessions are rejected.
+            let mut anonymous = connect_tls(&server, cert_dir.path(), "localhost");
+            let (status, _, _) =
+                anonymous.send_raw("GET", "/api/v1/projects/project-a/approvals", &[], b"");
+            assert_eq!(status, 401);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            // A revoked owner session is rejected on the inbox route.
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .revoked = true;
+            }
+            let (status, _, _) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/approvals", &[], b"");
+            assert_eq!(status, 401);
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .revoked = false;
+            }
+            // The inbox read needs no fresh reauthentication and no CSRF token,
+            // and a successful read is not audited.
+            let audit_before: i64 = audit
+                .query_row("SELECT COUNT(*) FROM audit_log", [], |row| row.get(0))
+                .unwrap();
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/approvals", &[], b"");
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            let audit_after: i64 = audit
+                .query_row("SELECT COUNT(*) FROM audit_log", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(
+                audit_after, audit_before,
+                "allowed inbox reads are not audited"
+            );
+            let value: Value = serde_json::from_slice(&body).unwrap();
+            assert_keys(&value, &PRODUCT_APPROVAL_LIST_KEYS);
+            assert_eq!(value["contract_version"], 4);
+            assert_eq!(value["project_id"], "project-a");
+            assert_eq!(value["truncated"], false);
+            let approvals = value["approvals"].as_array().unwrap();
+            assert_eq!(approvals.len(), 2);
+            assert_eq!(approvals[0]["approval_id"], a1.as_str());
+            assert_eq!(approvals[1]["approval_id"], a2.as_str());
+            for item in approvals {
+                assert_keys(item, &PRODUCT_APPROVAL_KEYS);
+                assert_eq!(item["status"], "pending");
+                assert!(item["decided_at"].is_null());
+                assert!(item["decided_by"].is_null());
+                assert_eq!(item["project_id"], "project-a");
+            }
+            assert_eq!(approvals[0]["risk"], "R1_low");
+            assert_eq!(approvals[0]["tool"], "read_test_report");
+            assert_eq!(approvals[0]["operation"], "read");
+            assert_eq!(approvals[0]["target"], "tests/report.txt");
+            assert_eq!(
+                approvals[0]["parameters"],
+                json!({"report": "tests/report.txt"})
+            );
+            assert_eq!(
+                approvals[0]["credential_scope"],
+                json!(["loopback-fixture-key"])
+            );
+            assert_eq!(approvals[0]["scope_hash"], scope_a1.request_hash());
+            assert_eq!(approvals[0]["one_time"], true);
+            assert_eq!(approvals[0]["created_at"], NOW);
+            assert_eq!(approvals[1]["risk"], "R3_sensitive");
+            assert_eq!(approvals[1]["one_time"], false);
+            // The other project's approval is never listed.
+            assert!(!body.windows(b1.len()).any(|window| window == b1.as_bytes()));
+
+            // Reading the inbox never authorizes: every approval stays pending.
+            for (id, scope) in [(&a1, &scope_a1), (&a2, &scope_a2)] {
+                assert!(matches!(
+                    store.get(id).unwrap().status,
+                    ApprovalStatus::Pending
+                ));
+                assert_eq!(
+                    store.revalidate(id, scope).unwrap(),
+                    ApprovalOutcome::AwaitingDecision
+                );
+            }
+            assert!(matches!(
+                store.get(&b1).unwrap().status,
+                ApprovalStatus::Pending
+            ));
+
+            // Unknown query parameters and foreign projects are rejected.
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/approvals?x=1", &[], b"");
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "invalid_query"})
+            );
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/projects/project-b/approvals", &[], b"");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "project not allowed"})
+            );
+            for reason in ["invalid_query", "project_not_allowed"] {
+                let count: i64 = audit
+                    .query_row(
+                        "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action' AND detail_json LIKE ?1",
+                        [format!("%\"reason\":\"{reason}\"%")],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert!(count >= 1, "missing audit reason {reason}");
+            }
+            server.shutdown();
+        }
+
+        #[test]
+        fn product_api_approval_inbox_truncates_at_the_fixed_cap() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let store = Arc::new(ApprovalStore::new(box_clock(&clock)));
+            for index in 0..=PRODUCT_APPROVAL_LIST_LIMIT {
+                let scope = approval_scope(
+                    "project-a",
+                    &format!("task-{index:03}"),
+                    RiskTier::R1Low,
+                    json!({"report": "r.txt"}),
+                );
+                store.submit(scope, None, true).unwrap();
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let (server, cert_dir, _audit_dir) = start_product_approval_server(
+                Arc::clone(&clock),
+                &db_path,
+                &[],
+                vec!["project-a".into()],
+                false,
+                Arc::new(ApprovalStoreSource::new(Arc::clone(&store))),
+            );
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/approvals", &[], b"");
+            assert_eq!(status, 200);
+            let value: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(value["truncated"], true);
+            let approvals = value["approvals"].as_array().unwrap();
+            assert_eq!(approvals.len(), PRODUCT_APPROVAL_LIST_LIMIT);
+            assert_eq!(approvals[0]["approval_id"], "approval-000001");
+            assert_eq!(
+                approvals[PRODUCT_APPROVAL_LIST_LIMIT - 1]["approval_id"],
+                format!("approval-{:06}", PRODUCT_APPROVAL_LIST_LIMIT)
+            );
+            let last = format!("approval-{:06}", PRODUCT_APPROVAL_LIST_LIMIT + 1);
+            assert!(
+                !body
+                    .windows(last.len())
+                    .any(|window| window == last.as_bytes())
+            );
+            server.shutdown();
+        }
+
+        #[test]
+        fn product_api_approval_decision_requires_fresh_reauth_and_binds_the_scope_hash() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let store = Arc::new(ApprovalStore::new(box_clock(&clock)));
+            let scope_low = approval_scope(
+                "project-a",
+                "task-low",
+                RiskTier::R1Low,
+                json!({"report": "r.txt"}),
+            );
+            let scope_high = approval_scope(
+                "project-a",
+                "task-high",
+                RiskTier::R3Sensitive,
+                json!({"report": "r.txt"}),
+            );
+            let scope_deny = approval_scope(
+                "project-a",
+                "task-deny",
+                RiskTier::R1Low,
+                json!({"report": "r.txt"}),
+            );
+            let scope_hash = approval_scope(
+                "project-a",
+                "task-hash",
+                RiskTier::R1Low,
+                json!({"report": "r.txt"}),
+            );
+            let scope_expired = approval_scope(
+                "project-a",
+                "task-expired",
+                RiskTier::R1Low,
+                json!({"report": "r.txt"}),
+            );
+            let scope_invalid = approval_scope(
+                "project-a",
+                "task-invalid",
+                RiskTier::R1Low,
+                json!({"report": "r.txt"}),
+            );
+            let scope_foreign = approval_scope(
+                "project-b",
+                "task-foreign",
+                RiskTier::R1Low,
+                json!({"report": "r.txt"}),
+            );
+            let low = store.submit(scope_low.clone(), None, true).unwrap();
+            let high = store.submit(scope_high.clone(), None, true).unwrap();
+            let deny_id = store.submit(scope_deny.clone(), None, false).unwrap();
+            let hash_id = store.submit(scope_hash.clone(), None, true).unwrap();
+            let expired_id = store
+                .submit(scope_expired.clone(), Some(NOW + 10), true)
+                .unwrap();
+            let invalid_id = store.submit(scope_invalid.clone(), None, true).unwrap();
+            let foreign_id = store.submit(scope_foreign.clone(), None, true).unwrap();
+            store.withdraw(&invalid_id).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let (server, cert_dir, audit_dir) = start_product_approval_server(
+                Arc::clone(&clock),
+                &db_path,
+                &[],
+                vec!["project-a".into()],
+                false,
+                Arc::new(ApprovalStoreSource::new(Arc::clone(&store))),
+            );
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let low_hash = scope_low.request_hash();
+            let path = format!("/api/v1/projects/project-a/approvals/{low}/decision");
+
+            // No fresh reauthentication: refused before body parsing or store access.
+            let (status, _, body) = owner.send_raw("POST", &path, &[], b"not json");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "fresh_reauth_required"})
+            );
+            assert!(matches!(
+                store.get(&low).unwrap().status,
+                ApprovalStatus::Pending
+            ));
+            reauth(&mut owner);
+            // A non-owner session is refused before body parsing or store access.
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions.get_mut(&owner.session_id).expect("session").role = Role::Member;
+            }
+            let (status, _, body) = owner.send_raw("POST", &path, &[], b"not json");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "owner_required"})
+            );
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions.get_mut(&owner.session_id).expect("session").role = Role::Owner;
+            }
+            // Anonymous and revoked sessions are rejected on the decision route.
+            let mut anonymous = connect_tls(&server, cert_dir.path(), "localhost");
+            let (status, _, _) = anonymous.send_raw(
+                "POST",
+                &path,
+                &[],
+                decision_body("approve", &low_hash).as_bytes(),
+            );
+            assert_eq!(status, 401);
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .revoked = true;
+            }
+            let (status, _, _) = owner.send_raw(
+                "POST",
+                &path,
+                &[],
+                decision_body("approve", &low_hash).as_bytes(),
+            );
+            assert_eq!(status, 401);
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .revoked = false;
+            }
+
+            // Malformed, forged and invalid bodies keep the fixed invalid_body label.
+            let invalid_bodies = vec![
+                "not json".to_string(),
+                json!({"decision": "maybe", "expected_scope_hash": low_hash}).to_string(),
+                json!({"decision": "approve"}).to_string(),
+                json!({"expected_scope_hash": low_hash}).to_string(),
+                json!({"decision": "approve", "expected_scope_hash": low_hash, "extra": 1})
+                    .to_string(),
+                json!({"decision": "approve", "expected_scope_hash": low_hash.to_uppercase()})
+                    .to_string(),
+                json!({"decision": "approve", "expected_scope_hash": &low_hash[..63]}).to_string(),
+                json!({
+                    "decision": "approve",
+                    "expected_scope_hash": low_hash,
+                    "task_id": "forged"
+                })
+                .to_string(),
+            ];
+            for bad in invalid_bodies {
+                let (status, _, response) = owner.send_raw("POST", &path, &[], bad.as_bytes());
+                assert_eq!(status, 400, "body {bad}");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response).unwrap(),
+                    json!({"error": "invalid_body"})
+                );
+            }
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                &format!("{path}?x=1"),
+                &[],
+                decision_body("approve", &low_hash).as_bytes(),
+            );
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_body"})
+            );
+            let long_id = "a".repeat(65);
+            for bad_id in ["bad!id", long_id.as_str()] {
+                let bad_path = format!("/api/v1/projects/project-a/approvals/{bad_id}/decision");
+                let (status, _, response) = owner.send_raw(
+                    "POST",
+                    &bad_path,
+                    &[],
+                    decision_body("approve", &low_hash).as_bytes(),
+                );
+                assert_eq!(status, 400, "id {bad_id}");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response).unwrap(),
+                    json!({"error": "invalid_body"})
+                );
+            }
+            // Body validation precedes the store lookup: invalid body on an unknown approval.
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/approvals/approval-999999/decision",
+                &[],
+                b"not json",
+            );
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_body"})
+            );
+            assert!(matches!(
+                store.get(&low).unwrap().status,
+                ApprovalStatus::Pending
+            ));
+
+            // Wrong scope hash: the approval stays pending.
+            let wrong_hash = "0".repeat(64);
+            assert_ne!(wrong_hash, low_hash);
+            let (status, value, _) =
+                approval_decision(&mut owner, "project-a", &low, "approve", &wrong_hash);
+            assert_eq!(status, 409);
+            assert_eq!(value, json!({"error": "scope_mismatch"}));
+            assert!(matches!(
+                store.get(&low).unwrap().status,
+                ApprovalStatus::Pending
+            ));
+
+            // Approve with the exact scope hash and fresh reauthentication.
+            let (status, value, body) =
+                approval_decision(&mut owner, "project-a", &low, "approve", &low_hash);
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            assert_keys(&value, &PRODUCT_APPROVAL_RESPONSE_KEYS);
+            assert_eq!(value["contract_version"], 4);
+            assert_keys(&value["approval"], &PRODUCT_APPROVAL_KEYS);
+            assert_eq!(value["approval"]["approval_id"], low.as_str());
+            assert_eq!(value["approval"]["status"], "approved");
+            assert_eq!(value["approval"]["decided_at"], NOW);
+            let decided_by = value["approval"]["decided_by"].as_str().unwrap();
+            assert!(decided_by.starts_with("remote:device-"), "{decided_by}");
+            assert_eq!(value["approval"]["parameters"], json!({"report": "r.txt"}));
+            assert_eq!(value["approval"]["scope_hash"], low_hash);
+            let stored = store.get(&low).unwrap();
+            assert!(matches!(
+                stored.status,
+                ApprovalStatus::Approved {
+                    high_assurance: false,
+                    ..
+                }
+            ));
+            // A second decision on a decided approval is invalid_transition.
+            let (status, value, _) =
+                approval_decision(&mut owner, "project-a", &low, "deny", &low_hash);
+            assert_eq!(status, 409);
+            assert_eq!(value, json!({"error": "invalid_transition"}));
+
+            // High-assurance R3 approval succeeds with the fresh reauth proof.
+            let high_hash = scope_high.request_hash();
+            let (status, value, _) =
+                approval_decision(&mut owner, "project-a", &high, "approve", &high_hash);
+            assert_eq!(status, 200);
+            assert_eq!(value["approval"]["status"], "approved");
+            assert!(matches!(
+                store.get(&high).unwrap().status,
+                ApprovalStatus::Approved {
+                    high_assurance: true,
+                    ..
+                }
+            ));
+
+            // Deny records the decision; a decided approval fails a second decision.
+            let deny_hash = scope_deny.request_hash();
+            let (status, value, _) =
+                approval_decision(&mut owner, "project-a", &deny_id, "deny", &deny_hash);
+            assert_eq!(status, 200);
+            assert_eq!(value["approval"]["status"], "denied");
+            assert_eq!(value["approval"]["decided_at"], NOW);
+            assert!(value["approval"]["decided_by"].is_null());
+            assert!(matches!(
+                store.get(&deny_id).unwrap().status,
+                ApprovalStatus::Denied { decided_at } if decided_at == NOW
+            ));
+
+            // Unknown and foreign-project approvals are indistinguishable.
+            let zeros = "0".repeat(64);
+            for (target, hash) in [
+                ("approval-999999", zeros.as_str()),
+                (foreign_id.as_str(), scope_foreign.request_hash().as_str()),
+            ] {
+                let (status, value, _) =
+                    approval_decision(&mut owner, "project-a", target, "approve", hash);
+                assert_eq!(status, 404, "target {target}");
+                assert_eq!(value, json!({"error": "not_found"}));
+            }
+            // A foreign approval with a wrong hash still answers not_found.
+            let (status, value, _) =
+                approval_decision(&mut owner, "project-a", &foreign_id, "approve", &zeros);
+            assert_eq!(status, 404);
+            assert_eq!(value, json!({"error": "not_found"}));
+            assert!(matches!(
+                store.get(&foreign_id).unwrap().status,
+                ApprovalStatus::Pending
+            ));
+
+            // A withdrawn (invalidated) approval → invalid_transition.
+            let invalid_hash = scope_invalid.request_hash();
+            let (status, value, _) = approval_decision(
+                &mut owner,
+                "project-a",
+                &invalid_id,
+                "approve",
+                &invalid_hash,
+            );
+            assert_eq!(status, 409);
+            assert_eq!(value, json!({"error": "invalid_transition"}));
+
+            // A pending approval past its expiry → approval_expired, store unchanged.
+            clock.advance(11);
+            let expired_hash = scope_expired.request_hash();
+            let (status, value, _) =
+                approval_decision(&mut owner, "project-a", &expired_id, "deny", &expired_hash);
+            assert_eq!(status, 409);
+            assert_eq!(value, json!({"error": "approval_expired"}));
+            assert!(matches!(
+                store.get(&expired_id).unwrap().status,
+                ApprovalStatus::Pending
+            ));
+
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let approve_detail: String = audit
+                .query_row(
+                    "SELECT detail_json FROM audit_log WHERE action = 'remote_session' AND outcome = 'allowed' AND detail_json LIKE '%\"action\":\"approval_approve\"%' ORDER BY seq ASC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let approve_detail: Value = serde_json::from_str(&approve_detail).unwrap();
+            assert!(
+                approve_detail
+                    .as_object()
+                    .is_some_and(|object| object.len() == 2
+                        && object.get("approval_id") == Some(&json!(low))
+                        && object.get("action") == Some(&json!("approval_approve")))
+            );
+            let deny_detail: String = audit
+                .query_row(
+                    "SELECT detail_json FROM audit_log WHERE action = 'remote_session' AND outcome = 'allowed' AND detail_json LIKE '%\"action\":\"approval_deny\"%' ORDER BY seq ASC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let deny_detail: Value = serde_json::from_str(&deny_detail).unwrap();
+            assert!(
+                deny_detail
+                    .as_object()
+                    .is_some_and(|object| object.len() == 2
+                        && object.get("approval_id") == Some(&json!(deny_id))
+                        && object.get("action") == Some(&json!("approval_deny")))
+            );
+            for reason in [
+                "fresh_reauth_required",
+                "owner_required",
+                "invalid_body",
+                "scope_mismatch",
+                "invalid_transition",
+                "approval_expired",
+                "not_found",
+            ] {
+                let count: i64 = audit
+                    .query_row(
+                        "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action' AND detail_json LIKE ?1",
+                        [format!("%\"reason\":\"{reason}\"%")],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert!(count >= 1, "missing audit reason {reason}");
+            }
+            let mut stmt = audit.prepare("SELECT detail_json FROM audit_log").unwrap();
+            let details: Vec<String> = stmt
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert!(
+                details
+                    .iter()
+                    .all(|detail| !detail.contains("tests/report.txt")
+                        && !detail.contains("loopback-fixture-key"))
+            );
+
+            // Stale reauthentication is refused before body parsing or store access.
+            clock.advance(REAUTH_WINDOW_SECONDS + 1);
+            let (status, value, _) = approval_decision(
+                &mut owner,
+                "project-a",
+                &hash_id,
+                "approve",
+                &scope_hash.request_hash(),
+            );
+            assert_eq!(status, 403);
+            assert_eq!(value, json!({"error": "fresh_reauth_required"}));
+            assert!(matches!(
+                store.get(&hash_id).unwrap().status,
+                ApprovalStatus::Pending
+            ));
+            server.shutdown();
+        }
+
+        #[test]
+        fn product_api_approval_routes_fail_closed_without_source_and_on_read_only() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let store = Arc::new(ApprovalStore::new(box_clock(&clock)));
+            let scope = approval_scope(
+                "project-a",
+                "task-1",
+                RiskTier::R1Low,
+                json!({"report": "r.txt"}),
+            );
+            let approval = store.submit(scope.clone(), None, true).unwrap();
+            let hash = scope.request_hash();
+            // Durable product-data server without an approval source answers 503.
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/approvals", &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            reauth(&mut owner);
+            let (status, value, _) =
+                approval_decision(&mut owner, "project-a", &approval, "approve", &hash);
+            assert_eq!(status, 503);
+            assert_eq!(value, json!({"error": "source_unavailable"}));
+            assert!(matches!(
+                store.get(&approval).unwrap().status,
+                ApprovalStatus::Pending
+            ));
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let count: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action' AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(count >= 2);
+            server.shutdown();
+
+            // A product_read_only instance rejects both routes with route_not_allowed.
+            let dir2 = tempfile::tempdir().unwrap();
+            let db_path2 = dir2.path().join("product.sqlite");
+            let (server2, cert_dir2, _audit_dir2) = start_product_approval_server(
+                Arc::clone(&clock),
+                &db_path2,
+                &[],
+                vec!["project-a".into()],
+                true,
+                Arc::new(ApprovalStoreSource::new(Arc::clone(&store))),
+            );
+            let mut readonly = connect_tls(&server2, cert_dir2.path(), "localhost");
+            readonly.enroll();
+            let (status, _, body) =
+                readonly.send_raw("GET", "/api/v1/projects/project-a/approvals", &[], b"");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "route_not_allowed"})
+            );
+            let (status, value, _) =
+                approval_decision(&mut readonly, "project-a", &approval, "approve", &hash);
+            assert_eq!(status, 403);
+            assert_eq!(value, json!({"error": "route_not_allowed"}));
+            assert!(matches!(
+                store.get(&approval).unwrap().status,
+                ApprovalStatus::Pending
+            ));
+            server2.shutdown();
+
+            // The in-memory fixture server keeps its unknown-route 404.
+            let (server3, cert_dir3, _) = start_tls(Arc::clone(&clock));
+            let mut fixture = connect_tls(&server3, cert_dir3.path(), "localhost");
+            fixture.enroll();
+            reauth(&mut fixture);
+            let (status, _, body) =
+                fixture.send_raw("GET", "/api/v1/projects/project-a/approvals", &[], b"");
+            assert_eq!(status, 404);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "not found"})
+            );
+            let (status, _, body) = fixture.send_raw(
+                "POST",
+                &format!("/api/v1/projects/project-a/approvals/{approval}/decision"),
+                &[],
+                decision_body("approve", &hash).as_bytes(),
+            );
+            assert_eq!(status, 404);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "not found"})
+            );
+            server3.shutdown();
+        }
+
+        #[test]
+        fn product_api_approval_summary_fails_closed_when_redaction_would_change_it() {
+            const CANARY: &str = "CANARY_PRODUCT_APPROVAL_WP13_9D31";
+            let clock = Arc::new(FixedClock::new(NOW));
+            let store = Arc::new(ApprovalStore::new(box_clock(&clock)));
+            let scope = approval_scope(
+                "project-a",
+                "task-canary",
+                RiskTier::R1Low,
+                json!({"note": CANARY}),
+            );
+            let approval = store.submit(scope.clone(), None, true).unwrap();
+            let hash = scope.request_hash();
+            let dir = tempfile::tempdir().unwrap();
+            // Positive control: without a matching redactor the flow carries the canary.
+            let db_plain = dir.path().join("plain.sqlite");
+            let (plain_server, plain_cert, _) = start_product_approval_server(
+                Arc::clone(&clock),
+                &db_plain,
+                &[],
+                vec!["project-a".into()],
+                false,
+                Arc::new(ApprovalStoreSource::new(Arc::clone(&store))),
+            );
+            let mut plain_owner = connect_tls(&plain_server, plain_cert.path(), "localhost");
+            plain_owner.enroll();
+            let (status, _, body) =
+                plain_owner.send_raw("GET", "/api/v1/projects/project-a/approvals", &[], b"");
+            assert_eq!(status, 200);
+            assert!(String::from_utf8_lossy(&body).contains(CANARY));
+            plain_server.shutdown();
+
+            // With a redactor matching the canary the summary fails closed.
+            let db_redacting = dir.path().join("redacting.sqlite");
+            let (redacting_server, redacting_cert, redacting_audit) = start_product_approval_server(
+                Arc::clone(&clock),
+                &db_redacting,
+                &[CANARY],
+                vec!["project-a".into()],
+                false,
+                Arc::new(ApprovalStoreSource::new(Arc::clone(&store))),
+            );
+            let mut owner = connect_tls(&redacting_server, redacting_cert.path(), "localhost");
+            owner.enroll();
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/approvals", &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            assert!(!String::from_utf8_lossy(&body).contains(CANARY));
+            reauth(&mut owner);
+            // The decision fails closed before any store mutation.
+            let (status, value, body) =
+                approval_decision(&mut owner, "project-a", &approval, "approve", &hash);
+            assert_eq!(status, 503);
+            assert_eq!(value, json!({"error": "source_unavailable"}));
+            assert!(!String::from_utf8_lossy(&body).contains(CANARY));
+            assert!(matches!(
+                store.get(&approval).unwrap().status,
+                ApprovalStatus::Pending
+            ));
+            let audit =
+                rusqlite::Connection::open(redacting_audit.path().join("audit.db")).unwrap();
+            let mut stmt = audit.prepare("SELECT detail_json FROM audit_log").unwrap();
+            let details: Vec<String> = stmt
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert!(details.iter().all(|detail| !detail.contains(CANARY)));
+            redacting_server.shutdown();
+        }
+
+        #[test]
+        fn product_api_approval_decision_maps_stale_store_reauth_proof() {
+            let server_clock = Arc::new(FixedClock::new(NOW));
+            let store_clock = Arc::new(FixedClock::new(NOW + REAUTH_WINDOW_SECONDS + 60));
+            let store = Arc::new(ApprovalStore::new(box_clock(&store_clock)));
+            let scope = approval_scope(
+                "project-a",
+                "task-high",
+                RiskTier::R3Sensitive,
+                json!({"report": "r.txt"}),
+            );
+            let high = store.submit(scope.clone(), None, true).unwrap();
+            let hash = scope.request_hash();
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let (server, cert_dir, _audit_dir) = start_product_approval_server(
+                Arc::clone(&server_clock),
+                &db_path,
+                &[],
+                vec!["project-a".into()],
+                false,
+                Arc::new(ApprovalStoreSource::new(Arc::clone(&store))),
+            );
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            reauth(&mut owner);
+            // The server-side fresh reauthentication passes, but the store's own
+            // clock judges the proof stale for the high-assurance R3 approval.
+            let (status, value, _) =
+                approval_decision(&mut owner, "project-a", &high, "approve", &hash);
+            assert_eq!(status, 403);
+            assert_eq!(value, json!({"error": "fresh_reauth_required"}));
+            assert!(matches!(
+                store.get(&high).unwrap().status,
+                ApprovalStatus::Pending
+            ));
+            server.shutdown();
+        }
+
+        #[test]
+        fn product_api_approval_decision_prechecks_the_decided_summary_redaction() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let store = Arc::new(ApprovalStore::new(box_clock(&clock)));
+            let scope = approval_scope(
+                "project-a",
+                "task-1",
+                RiskTier::R1Low,
+                json!({"report": "r.txt"}),
+            );
+            let approval = store.submit(scope.clone(), None, true).unwrap();
+            let hash = scope.request_hash();
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            // The configured redactor matches the status label of the decided
+            // summary, so the decision fails closed before any store mutation.
+            let (server, cert_dir, _audit_dir) = start_product_approval_server(
+                Arc::clone(&clock),
+                &db_path,
+                &["approved"],
+                vec!["project-a".into()],
+                false,
+                Arc::new(ApprovalStoreSource::new(Arc::clone(&store))),
+            );
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            reauth(&mut owner);
+            let (status, value, _) =
+                approval_decision(&mut owner, "project-a", &approval, "approve", &hash);
+            assert_eq!(status, 503);
+            assert_eq!(value, json!({"error": "source_unavailable"}));
+            assert!(matches!(
+                store.get(&approval).unwrap().status,
+                ApprovalStatus::Pending
+            ));
+            server.shutdown();
+        }
+
+        #[test]
+        fn product_api_approval_decision_fails_closed_when_the_source_read_fails() {
+            struct FailingSource {
+                decided: std::sync::atomic::AtomicUsize,
+            }
+            impl ProductApprovalSource for FailingSource {
+                fn list_pending(
+                    &self,
+                    _project_id: &str,
+                ) -> Result<Vec<ProductApproval>, ProductApprovalError> {
+                    Err(ProductApprovalError::Unavailable)
+                }
+                fn decide(
+                    &self,
+                    _request: &ProductApprovalDecisionRequest<'_>,
+                ) -> Result<ProductApproval, ProductApprovalError> {
+                    self.decided
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Err(ProductApprovalError::Unavailable)
+                }
+            }
+            let clock = Arc::new(FixedClock::new(NOW));
+            let concrete = Arc::new(FailingSource {
+                decided: std::sync::atomic::AtomicUsize::new(0),
+            });
+            let source: Arc<dyn ProductApprovalSource> = concrete.clone();
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let (server, cert_dir, _audit_dir) = start_product_approval_server(
+                Arc::clone(&clock),
+                &db_path,
+                &[],
+                vec!["project-a".into()],
+                false,
+                source,
+            );
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            reauth(&mut owner);
+            let zeros = "0".repeat(64);
+            let (status, value, _) = approval_decision(
+                &mut owner,
+                "project-a",
+                "approval-000001",
+                "approve",
+                &zeros,
+            );
+            assert_eq!(status, 503);
+            assert_eq!(value, json!({"error": "source_unavailable"}));
+            assert_eq!(
+                concrete.decided.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "decide must not be called when the source read fails"
+            );
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/approvals", &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            server.shutdown();
         }
     }
 }

@@ -662,7 +662,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
         thread::sleep(Duration::from_millis(20));
     };
     assert_exact_keys(&list, &LIST_KEYS, "task list");
-    assert_eq!(list["contract_version"], 3);
+    assert_eq!(list["contract_version"], 4);
     assert_eq!(list["project_id"], PROJECT);
     assert_eq!(list["truncated"], false);
     assert_absent("task list body", &list.to_string());
@@ -727,7 +727,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
     let (status, detail) = get_json(address, "/api/v1/projects/project-a/tasks/task-1", &cookie);
     assert_eq!(status, 200, "task detail: {detail}");
     assert_exact_keys(&detail, &DETAIL_KEYS, "task detail");
-    assert_eq!(detail["contract_version"], 3);
+    assert_eq!(detail["contract_version"], 4);
     assert_exact_keys(&detail["task"], &TASK_KEYS, "task detail task");
     assert_absent("task detail body", &detail.to_string());
 
@@ -765,7 +765,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
     let mut seqs = Vec::new();
     for frame in &frames {
         assert_exact_keys(frame, &FRAME_KEYS, "event frame");
-        assert_eq!(frame["contract_version"], 3);
+        assert_eq!(frame["contract_version"], 4);
         assert!(frame["cursor"].as_str().is_some_and(|c| !c.is_empty()));
         assert_exact_keys(&frame["event"], &EVENT_KEYS, "event envelope");
         assert!(frame["event"].get("thinking").is_none());

@@ -205,14 +205,16 @@ impl ApprovalStore {
         let now = self.clock.now_unix_seconds();
         let mut state = self.inner.lock().expect("approval store lock");
         let approval = state.approvals.get_mut(id).ok_or(ApprovalError::NotFound)?;
+        // A decided approval keeps its recorded status; expiry only applies to
+        // a pending request.
+        if !matches!(approval.status, ApprovalStatus::Pending) {
+            return Err(ApprovalError::NotPending);
+        }
         if let Some(expires_at) = approval.expires_at
             && now >= expires_at
         {
             approval.status = ApprovalStatus::Expired { at: now };
             return Err(ApprovalError::Expired);
-        }
-        if !matches!(approval.status, ApprovalStatus::Pending) {
-            return Err(ApprovalError::NotPending);
         }
         if approval.scope_hash != presented_scope.request_hash() {
             approval.status = ApprovalStatus::Invalidated {
@@ -239,12 +241,22 @@ impl ApprovalStore {
         Ok(())
     }
 
+    /// Denies a pending approval. A pending approval past its `expires_at`
+    /// becomes `Expired` and is refused instead of being denied.
     pub fn deny(&self, id: &str) -> Result<(), ApprovalError> {
         let now = self.clock.now_unix_seconds();
         let mut state = self.inner.lock().expect("approval store lock");
         let approval = state.approvals.get_mut(id).ok_or(ApprovalError::NotFound)?;
+        // A decided approval keeps its recorded status; expiry only applies to
+        // a pending request.
         if !matches!(approval.status, ApprovalStatus::Pending) {
             return Err(ApprovalError::NotPending);
+        }
+        if let Some(expires_at) = approval.expires_at
+            && now >= expires_at
+        {
+            approval.status = ApprovalStatus::Expired { at: now };
+            return Err(ApprovalError::Expired);
         }
         approval.status = ApprovalStatus::Denied { decided_at: now };
         Ok(())
@@ -311,6 +323,11 @@ impl ApprovalStore {
             | ApprovalStatus::Invalidated { .. }
             | ApprovalStatus::Expired { .. } => Err(ApprovalError::NotApproved),
         }
+    }
+
+    /// Current time of the store's injected clock (read-only).
+    pub fn now_unix_seconds(&self) -> i64 {
+        self.clock.now_unix_seconds()
     }
 
     pub fn get(&self, id: &str) -> Option<Approval> {
@@ -486,6 +503,53 @@ mod tests {
             .filter(|r| matches!(r, Err(ApprovalError::AlreadyConsumed)))
             .count();
         assert_eq!(consumed, 1);
+    }
+
+    #[test]
+    fn deny_past_expiry_marks_expired_without_denying() {
+        let clock = Arc::new(FixedClock::new(1000));
+        let store = ApprovalStore::new(Box::new(SharedClock(clock.clone())));
+        let s = scope(RiskTier::R2Modify);
+        let id = store.submit(s, Some(2000), false).unwrap();
+        clock.set(2001);
+        assert_eq!(store.deny(&id), Err(ApprovalError::Expired));
+        assert!(matches!(
+            store.get(&id).unwrap().status,
+            ApprovalStatus::Expired { at: 2001 }
+        ));
+    }
+
+    #[test]
+    fn decided_approval_past_expiry_keeps_its_status() {
+        let clock = Arc::new(FixedClock::new(1000));
+        let store = ApprovalStore::new(Box::new(SharedClock(clock.clone())));
+        let s = scope(RiskTier::R2Modify);
+        let approved = store.submit(s.clone(), Some(2000), false).unwrap();
+        let fresh = owner_reauth(1000);
+        store.approve(&approved, &s, "owner", Some(&fresh)).unwrap();
+        let denied = store.submit(s.clone(), Some(2000), false).unwrap();
+        store.deny(&denied).unwrap();
+        clock.set(2001);
+        // A decided approval keeps its recorded status and refuses further
+        // decisions with `NotPending` instead of being overwritten as Expired.
+        assert_eq!(store.deny(&approved), Err(ApprovalError::NotPending));
+        assert_eq!(
+            store.approve(&approved, &s, "owner", Some(&fresh)),
+            Err(ApprovalError::NotPending)
+        );
+        assert_eq!(store.deny(&denied), Err(ApprovalError::NotPending));
+        assert_eq!(
+            store.approve(&denied, &s, "owner", Some(&fresh)),
+            Err(ApprovalError::NotPending)
+        );
+        assert!(matches!(
+            store.get(&approved).unwrap().status,
+            ApprovalStatus::Approved { .. }
+        ));
+        assert!(matches!(
+            store.get(&denied).unwrap().status,
+            ApprovalStatus::Denied { .. }
+        ));
     }
 
     #[test]
