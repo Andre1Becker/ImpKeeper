@@ -1,6 +1,6 @@
 # ADR 0110 — WP05 shared approval source for the write-capable service
 
-- Status: implemented under the standing owner approval; independently reviewed and locally verified; implementation CI pending
+- Status: accepted under the standing owner approval after implementation CI [51097395780](https://github.com/Andre1Becker/SynapBench/actions/runs/51097395780) passed on `9d4ac4f`; independently reviewed (findings applied) and locally verified
 - Decision scope: the shared process-local `ApprovalStore` wiring of `synapbench serve --api-write` (`crates/synapbench-cli/src/serve.rs`, `crates/synapbench-orchestrator/src/service.rs`, `crates/synapbench-orchestrator/src/runner.rs`), the `ApprovalStore::resolve_or_submit` scope-reuse method (`crates/synapbench-security/src/approvals.rs`), [runner contract](../contracts/runner-contracts.md) version 13 (`RUNNER_CONTRACT_VERSION = 13`) and the orchestrator/CLI service tests; product API contract version 5, `API_SCHEMA_VERSION = 1`, `CURSOR_VERSION = 1`, orchestrator contract 37 and schema 32 unchanged
 
 ## Context
