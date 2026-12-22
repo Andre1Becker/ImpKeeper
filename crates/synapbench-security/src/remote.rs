@@ -22,7 +22,10 @@ use crate::audit::{AuditAction, AuditInput, AuditLog};
 use crate::product_api::{
     PRODUCT_API_CONTRACT_VERSION, PRODUCT_APPROVAL_HASH_CHARS, PRODUCT_APPROVAL_KEYS,
     PRODUCT_APPROVAL_LIST_KEYS, PRODUCT_APPROVAL_LIST_LIMIT, PRODUCT_APPROVAL_RESPONSE_KEYS,
-    PRODUCT_EMERGENCY_STOP_KEYS, PRODUCT_ERROR_CURSOR_BINDING_MISMATCH,
+    PRODUCT_EMERGENCY_EFFECT_KEYS, PRODUCT_EMERGENCY_HALTED_TASK_KEYS,
+    PRODUCT_EMERGENCY_REPORT_KEYS, PRODUCT_EMERGENCY_REPORT_LIMIT,
+    PRODUCT_EMERGENCY_REPORT_RESPONSE_KEYS, PRODUCT_EMERGENCY_STOP_KEYS,
+    PRODUCT_EMERGENCY_TRIGGER_KEYS, PRODUCT_ERROR_CURSOR_BINDING_MISMATCH,
     PRODUCT_ERROR_FRESH_REAUTH_REQUIRED, PRODUCT_ERROR_INVALID_BODY, PRODUCT_ERROR_INVALID_CURSOR,
     PRODUCT_ERROR_INVALID_QUERY, PRODUCT_ERROR_NOT_FOUND, PRODUCT_ERROR_OWNER_REQUIRED,
     PRODUCT_ERROR_RESYNC_REQUIRED, PRODUCT_ERROR_SOURCE_UNAVAILABLE, PRODUCT_EVENT_KEYS,
@@ -32,8 +35,8 @@ use crate::product_api::{
     PRODUCT_TASK_LIST_LIMIT, PRODUCT_WRITE_RESPONSE_KEYS, ProductApproval, ProductApprovalDecision,
     ProductApprovalDecisionRequest, ProductApprovalError, ProductApprovalSource,
     ProductControlAction, ProductControlError, ProductControlSource, ProductDataError,
-    ProductDataSource, ProductEvent, ProductPauseCheckpoint, ProductReplay, ProductSteerUpdate,
-    ProductTask, has_exact_keys,
+    ProductDataSource, ProductEmergencyReport, ProductEvent, ProductPauseCheckpoint, ProductReplay,
+    ProductSteerUpdate, ProductTask, has_exact_keys,
 };
 
 pub const API_VERSION: &str = "v1";
@@ -960,6 +963,7 @@ fn is_product_read_path(path: &str) -> bool {
         ["api", "v1", "projects", _, "tasks"]
             | ["api", "v1", "projects", _, "tasks", _]
             | ["api", "v1", "projects", _, "tasks", _, "events"]
+            | ["api", "v1", "emergency-stop"]
     )
 }
 
@@ -1354,6 +1358,12 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome, _peer: &str
         && segments.as_slice() == ["api", "v1", "emergency-stop"]
     {
         return handle_product_emergency_stop_activate(shared, request, auth, path);
+    }
+    if durable_product_mode(shared)
+        && request.method == "GET"
+        && segments.as_slice() == ["api", "v1", "emergency-stop"]
+    {
+        return handle_product_emergency_stop_report(shared, request, auth, path);
     }
     if durable_product_mode(shared)
         && request.method == "POST"
@@ -2568,6 +2578,137 @@ fn product_emergency_stop_response(
         "emergency_stop",
         &PRODUCT_EMERGENCY_STOP_KEYS,
     )
+}
+
+/// Contract-version-7 instance-level emergency-stop read/report. Available on
+/// both read-only and write-capable durable product servers; requires an
+/// active owner session (no fresh reauthentication for a read), an empty query
+/// and answers the seven-key state plus the bounded report filtered to the
+/// session's allowed projects. Allowed reads are not audited.
+fn handle_product_emergency_stop_report(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    path: &str,
+) -> HttpResponse {
+    if auth.session.role != Role::Owner {
+        shared.audit(
+            None,
+            &auth.session.device_id,
+            AuditAction::BlockedAction,
+            path,
+            "denied",
+            json!({"reason": PRODUCT_ERROR_OWNER_REQUIRED}),
+        );
+        return HttpResponse::json(403, json!({"error": PRODUCT_ERROR_OWNER_REQUIRED}));
+    }
+    if !request.query.is_empty() {
+        shared.audit(
+            None,
+            &auth.session.device_id,
+            AuditAction::BlockedAction,
+            path,
+            "denied",
+            json!({"reason": PRODUCT_ERROR_INVALID_QUERY}),
+        );
+        return HttpResponse::json(400, json!({"error": PRODUCT_ERROR_INVALID_QUERY}));
+    }
+    let Some(product) = shared.product.as_ref() else {
+        shared.audit(
+            None,
+            &auth.session.device_id,
+            AuditAction::BlockedAction,
+            path,
+            "denied",
+            json!({"reason": PRODUCT_ERROR_SOURCE_UNAVAILABLE}),
+        );
+        return HttpResponse::json(503, json!({"error": PRODUCT_ERROR_SOURCE_UNAVAILABLE}));
+    };
+    match product.emergency_stop_report(&auth.session.allowed_projects) {
+        Ok(report) => product_emergency_report_response(shared, auth, path, report),
+        Err(_) => {
+            shared.audit(
+                None,
+                &auth.session.device_id,
+                AuditAction::BlockedAction,
+                path,
+                "denied",
+                json!({"reason": PRODUCT_ERROR_SOURCE_UNAVAILABLE}),
+            );
+            HttpResponse::json(503, json!({"error": PRODUCT_ERROR_SOURCE_UNAVAILABLE}))
+        }
+    }
+}
+
+/// True when the named report list is present and holds at most
+/// `PRODUCT_EMERGENCY_REPORT_LIMIT` entries.
+fn list_bounds_ok(report: &Value, key: &str) -> bool {
+    report
+        .get(key)
+        .and_then(Value::as_array)
+        .is_some_and(|items| items.len() <= PRODUCT_EMERGENCY_REPORT_LIMIT)
+}
+
+/// Fails closed when the fixed report shape drifts or the configured redactor
+/// would change any field of the response.
+fn product_emergency_report_response(
+    shared: &Shared,
+    auth: &AuthOutcome,
+    path: &str,
+    report: ProductEmergencyReport,
+) -> HttpResponse {
+    let body = report.to_json();
+    let shapes_ok = has_exact_keys(&body, &PRODUCT_EMERGENCY_REPORT_RESPONSE_KEYS)
+        && body
+            .get("emergency_stop")
+            .is_some_and(|state| has_exact_keys(state, &PRODUCT_EMERGENCY_STOP_KEYS))
+        && body.get("report").is_some_and(|report| {
+            has_exact_keys(report, &PRODUCT_EMERGENCY_REPORT_KEYS)
+                && report
+                    .get("halted_tasks")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| {
+                        items
+                            .iter()
+                            .all(|item| has_exact_keys(item, &PRODUCT_EMERGENCY_HALTED_TASK_KEYS))
+                    })
+                && report
+                    .get("halted_triggers")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| {
+                        items
+                            .iter()
+                            .all(|item| has_exact_keys(item, &PRODUCT_EMERGENCY_TRIGGER_KEYS))
+                    })
+                && report
+                    .get("uncertain_effects")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| {
+                        items
+                            .iter()
+                            .all(|item| has_exact_keys(item, &PRODUCT_EMERGENCY_EFFECT_KEYS))
+                    })
+                && list_bounds_ok(report, "halted_tasks")
+                && list_bounds_ok(report, "halted_triggers")
+                && list_bounds_ok(report, "uncertain_effects")
+                && report.get("truncated").is_some_and(Value::is_boolean)
+        });
+    if !shapes_ok
+        || !shared
+            .redactor
+            .redact_json(&body)
+            .is_ok_and(|redacted| redacted == body)
+    {
+        return product_write_denial(
+            shared,
+            auth,
+            None,
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    }
+    HttpResponse::json(200, body)
 }
 
 /// Contract-version-3 instance-level emergency-stop activation. The body must
@@ -4102,12 +4243,16 @@ mod tests {
         use crate::product_api::{
             ApprovalStoreSource, PRODUCT_API_CONTRACT_VERSION, PRODUCT_APPROVAL_KEYS,
             PRODUCT_APPROVAL_LIST_KEYS, PRODUCT_APPROVAL_LIST_LIMIT,
-            PRODUCT_APPROVAL_RESPONSE_KEYS, PRODUCT_EMERGENCY_STOP_KEYS, PRODUCT_EVENT_KEYS,
+            PRODUCT_APPROVAL_RESPONSE_KEYS, PRODUCT_EMERGENCY_EFFECT_KEYS,
+            PRODUCT_EMERGENCY_HALTED_TASK_KEYS, PRODUCT_EMERGENCY_REPORT_KEYS,
+            PRODUCT_EMERGENCY_REPORT_LIMIT, PRODUCT_EMERGENCY_REPORT_RESPONSE_KEYS,
+            PRODUCT_EMERGENCY_STOP_KEYS, PRODUCT_EMERGENCY_TRIGGER_KEYS, PRODUCT_EVENT_KEYS,
             PRODUCT_FRAME_KEYS, PRODUCT_MAX_GOAL_CHARS, PRODUCT_PAUSE_MAX_ITEM_CHARS,
             PRODUCT_PAUSE_MAX_LIST_ITEMS, PRODUCT_PAUSE_MAX_TEXT_CHARS,
             PRODUCT_PAUSE_MAX_TOKEN_CHARS, PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT,
-            PRODUCT_WRITE_RESPONSE_KEYS, ProductApprovalSource, ProductTask, StorageProductControl,
-            StorageProductData,
+            PRODUCT_WRITE_RESPONSE_KEYS, ProductApprovalSource, ProductEmergencyHaltedTask,
+            ProductEmergencyReport, ProductEmergencyStopState, ProductEmergencyTriggerRef,
+            ProductTask, StorageProductControl, StorageProductData,
         };
         use crate::remote::{product_event_frame, product_resync_frame};
         use std::sync::Mutex;
@@ -4117,6 +4262,7 @@ mod tests {
         use synapbench_core::task::TaskStatus;
         use synapbench_storage::eta::MAX_AGENT_ESTIMATE_SECONDS;
         use synapbench_storage::{Database, Transition};
+        use synapbench_storage::{MissedPolicy, TriggerControl, TriggerDraft, TriggerKind};
 
         fn open_writer(clock: &FixedClock, db_path: &Path, seed: u64) -> Database {
             let mut random = DeterministicRandom::new(seed);
@@ -5608,6 +5754,517 @@ mod tests {
                 json!({"password": OWNER_REAUTH}).to_string().as_bytes(),
             );
             assert_eq!(status, 200, "reauth: {}", String::from_utf8_lossy(&body));
+        }
+
+        #[test]
+        fn product_api_emergency_stop_report_is_owner_project_scoped_and_redaction_checked() {
+            use synapbench_storage::NewEffect;
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 75);
+            for (project, task, idem, effect, uncertain) in [
+                ("project-a", "task-a1", "idem-a", "effect-a", true),
+                ("project-a", "task-a2", "idem-a2", "effect-a2", false),
+                ("project-b", "task-b1", "idem-b", "effect-b", true),
+            ] {
+                writer
+                    .create_task(project, task, clock.as_ref(), &Redactor::empty())
+                    .unwrap();
+                writer
+                    .prepare_effect(
+                        &NewEffect {
+                            project_id: project,
+                            task_id: task,
+                            idem_key: idem,
+                            effect_id: effect,
+                            payload: &json!({"tool": "report"}),
+                        },
+                        clock.as_ref(),
+                        &Redactor::empty(),
+                    )
+                    .unwrap();
+                writer
+                    .mark_dispatched(idem, clock.as_ref(), &Redactor::empty())
+                    .unwrap();
+                if uncertain {
+                    writer
+                        .mark_effect_uncertain(idem, "timeout", clock.as_ref(), &Redactor::empty())
+                        .unwrap();
+                }
+            }
+            for (project, trigger) in [("project-a", "trigger-a"), ("project-b", "trigger-b")] {
+                let created = writer
+                    .create_trigger(
+                        project,
+                        &TriggerDraft {
+                            trigger_id: trigger,
+                            kind: TriggerKind::Interval,
+                            timezone: "UTC",
+                            local_date: None,
+                            local_time: None,
+                            interval_seconds: Some(3600),
+                            window_start: None,
+                            window_end: None,
+                            missed_policy: MissedPolicy::Skip,
+                            template: "run the report",
+                            budget_tokens: None,
+                            tokens_per_firing: None,
+                            deadline_seconds: None,
+                        },
+                        clock.as_ref(),
+                        &Redactor::empty(),
+                    )
+                    .unwrap();
+                writer
+                    .activate_trigger(
+                        TriggerControl {
+                            project_id: project,
+                            trigger_id: trigger,
+                            expected_version: created.version,
+                            actor: "owner",
+                        },
+                        clock.as_ref(),
+                    )
+                    .unwrap();
+            }
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            // No fresh reauthentication is required for the read route.
+            let allowed_before_read = allowed_audit_rows(&audit_dir.path().join("audit.db"));
+            let (status, _, response) = owner.send_raw("GET", "/api/v1/emergency-stop", &[], b"");
+            assert_eq!(
+                status,
+                200,
+                "report before activation: {}",
+                String::from_utf8_lossy(&response)
+            );
+            assert_eq!(
+                allowed_audit_rows(&audit_dir.path().join("audit.db")),
+                allowed_before_read,
+                "an allowed report read adds no audit row"
+            );
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_keys(&value, &PRODUCT_EMERGENCY_REPORT_RESPONSE_KEYS);
+            assert_keys(&value["emergency_stop"], &PRODUCT_EMERGENCY_STOP_KEYS);
+            assert_keys(&value["report"], &PRODUCT_EMERGENCY_REPORT_KEYS);
+            assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_eq!(value["emergency_stop"]["active"], false);
+            assert_eq!(value["report"]["halted_tasks"], json!([]));
+            assert_eq!(value["report"]["halted_triggers"], json!([]));
+            assert_eq!(value["report"]["truncated"], false);
+            let effects = value["report"]["uncertain_effects"].as_array().unwrap();
+            assert_eq!(effects.len(), 2);
+            for effect in effects {
+                assert_keys(effect, &PRODUCT_EMERGENCY_EFFECT_KEYS);
+            }
+            reauth(&mut owner);
+            let (status, _, response) =
+                owner.send_raw("POST", "/api/v1/emergency-stop", &[], b"{}");
+            assert_eq!(
+                status,
+                200,
+                "activate: {}",
+                String::from_utf8_lossy(&response)
+            );
+            let (status, _, response) = owner.send_raw("GET", "/api/v1/emergency-stop", &[], b"");
+            assert_eq!(status, 200);
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(value["emergency_stop"]["active"], true);
+            let halted = value["report"]["halted_tasks"].as_array().unwrap();
+            assert_eq!(halted.len(), 3);
+            let ids: Vec<&str> = halted
+                .iter()
+                .map(|task| task["task_id"].as_str().unwrap())
+                .collect();
+            assert_eq!(ids, vec!["task-a1", "task-a2", "task-b1"]);
+            assert_keys(&value, &PRODUCT_EMERGENCY_REPORT_RESPONSE_KEYS);
+            assert_keys(&value["emergency_stop"], &PRODUCT_EMERGENCY_STOP_KEYS);
+            assert_keys(&value["report"], &PRODUCT_EMERGENCY_REPORT_KEYS);
+            let halted_triggers = value["report"]["halted_triggers"].as_array().unwrap();
+            assert_eq!(halted_triggers.len(), 2);
+            for trigger in halted_triggers {
+                assert_keys(trigger, &PRODUCT_EMERGENCY_TRIGGER_KEYS);
+            }
+            let trigger_ids: Vec<&str> = halted_triggers
+                .iter()
+                .map(|trigger| trigger["trigger_id"].as_str().unwrap())
+                .collect();
+            assert_eq!(trigger_ids, vec!["trigger-a", "trigger-b"]);
+            for task in halted {
+                assert_keys(task, &PRODUCT_EMERGENCY_HALTED_TASK_KEYS);
+                let expected_status = if task["uncertain_effect"] == true {
+                    "reconciling"
+                } else {
+                    "queued"
+                };
+                assert_eq!(task["status"], expected_status);
+                assert_eq!(task["released"], false);
+            }
+            assert!(
+                halted.iter().any(|task| {
+                    task["task_id"] == "task-a1" && task["uncertain_effect"] == true
+                })
+            );
+            assert!(
+                halted.iter().any(|task| {
+                    task["task_id"] == "task-a2" && task["uncertain_effect"] == false
+                })
+            );
+            // Project scope filters the report: only project-a rows reach a
+            // project-a session.
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .allowed_projects = vec!["project-a".into()];
+            }
+            let (status, _, response) = owner.send_raw("GET", "/api/v1/emergency-stop", &[], b"");
+            assert_eq!(status, 200);
+            let scoped: Value = serde_json::from_slice(&response).unwrap();
+            let tasks = scoped["report"]["halted_tasks"].as_array().unwrap();
+            assert_eq!(tasks.len(), 2);
+            assert!(tasks.iter().all(|task| task["project_id"] == "project-a"));
+            let effects = scoped["report"]["uncertain_effects"].as_array().unwrap();
+            assert_eq!(effects.len(), 1);
+            assert_eq!(effects[0]["idem_key"], "idem-a");
+            assert!(
+                effects
+                    .iter()
+                    .all(|effect| effect["project_id"] == "project-a")
+            );
+            assert!(!String::from_utf8_lossy(&response).contains("task-b1"));
+            assert_eq!(scoped["report"]["truncated"], false);
+            assert_keys(&scoped, &PRODUCT_EMERGENCY_REPORT_RESPONSE_KEYS);
+            assert_keys(&scoped["emergency_stop"], &PRODUCT_EMERGENCY_STOP_KEYS);
+            assert_keys(&scoped["report"], &PRODUCT_EMERGENCY_REPORT_KEYS);
+            let scoped_triggers = scoped["report"]["halted_triggers"].as_array().unwrap();
+            assert_eq!(scoped_triggers.len(), 1);
+            assert_eq!(
+                scoped_triggers[0],
+                json!({"project_id": "project-a", "trigger_id": "trigger-a"})
+            );
+            assert!(!String::from_utf8_lossy(&response).contains("trigger-b"));
+            // Release one project-a task and read the released flag through the report.
+            let version = scoped["emergency_stop"]["version"].as_u64().unwrap();
+            let release_body = json!({
+                "expected_version": version,
+                "selected": [{"project_id": "project-a", "task_id": "task-a1"}],
+            })
+            .to_string();
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/emergency-stop/release",
+                &[],
+                release_body.as_bytes(),
+            );
+            assert_eq!(
+                status,
+                200,
+                "release: {}",
+                String::from_utf8_lossy(&response)
+            );
+            let (status, _, response) = owner.send_raw("GET", "/api/v1/emergency-stop", &[], b"");
+            assert_eq!(status, 200);
+            let released: Value = serde_json::from_slice(&response).unwrap();
+            let tasks = released["report"]["halted_tasks"].as_array().unwrap();
+            assert_eq!(tasks.len(), 2);
+            assert_eq!(tasks[0]["task_id"], "task-a1");
+            assert_eq!(tasks[0]["released"], true);
+            assert_keys(&released, &PRODUCT_EMERGENCY_REPORT_RESPONSE_KEYS);
+            assert_keys(&released["emergency_stop"], &PRODUCT_EMERGENCY_STOP_KEYS);
+            assert_keys(&released["report"], &PRODUCT_EMERGENCY_REPORT_KEYS);
+            assert_eq!(tasks[1]["task_id"], "task-a2");
+            assert_eq!(tasks[1]["released"], false);
+            // Query, role and session refusals.
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/emergency-stop?x=1", &[], b"");
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_query"})
+            );
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions.get_mut(&owner.session_id).expect("session").role = Role::Member;
+            }
+            let (status, _, response) = owner.send_raw("GET", "/api/v1/emergency-stop", &[], b"");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "owner_required"})
+            );
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions.get_mut(&owner.session_id).expect("session").role = Role::Owner;
+            }
+            let mut anonymous = connect_tls(&server, cert_dir.path(), "localhost");
+            let (status, _, _) = anonymous.send_raw("GET", "/api/v1/emergency-stop", &[], b"");
+            assert_eq!(status, 401);
+            // A successful report read adds no allowed audit row.
+            let allowed_before_final = allowed_audit_rows(&audit_dir.path().join("audit.db"));
+            let (status, _, _) = owner.send_raw("GET", "/api/v1/emergency-stop", &[], b"");
+            assert_eq!(status, 200);
+            assert_eq!(
+                allowed_audit_rows(&audit_dir.path().join("audit.db")),
+                allowed_before_final
+            );
+            server.shutdown();
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let invalid_query: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log
+                     WHERE action = 'blocked_action'
+                       AND detail_json LIKE '%\"reason\":\"invalid_query\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(invalid_query, 1);
+            let owner_required: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log
+                     WHERE action = 'blocked_action'
+                       AND detail_json LIKE '%\"reason\":\"owner_required\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(owner_required, 1);
+        }
+
+        #[test]
+        fn product_api_emergency_stop_report_on_read_only_unavailable_and_redacted_sources() {
+            const CANARY: &str = "CANARY_ES_REPORT_WP13_55A7";
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 77);
+            writer
+                .create_task("project-a", CANARY, clock.as_ref(), &Redactor::empty())
+                .unwrap();
+            writer
+                .create_task("project-b", "task-b", clock.as_ref(), &Redactor::empty())
+                .unwrap();
+            writer
+                .activate_emergency_stop("owner", clock.as_ref())
+                .unwrap();
+            // A read-only product server exposes the read route for its
+            // allowed projects only and still refuses writes.
+            let readonly_db = open_writer(&clock, &db_path, 79);
+            let (server, cert_dir, _) = start_product_server_with_scope(
+                Arc::clone(&clock),
+                Arc::new(StorageProductData::new(readonly_db)),
+                &[],
+                vec!["project-a".into()],
+                true,
+            );
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let (status, _, response) = owner.send_raw("GET", "/api/v1/emergency-stop", &[], b"");
+            assert_eq!(
+                status,
+                200,
+                "read-only report: {}",
+                String::from_utf8_lossy(&response)
+            );
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(value["emergency_stop"]["active"], true);
+            let tasks = value["report"]["halted_tasks"].as_array().unwrap();
+            assert_eq!(tasks.len(), 1);
+            assert_eq!(tasks[0]["task_id"], CANARY);
+            assert!(!String::from_utf8_lossy(&response).contains("task-b"));
+            let (status, _, _) = owner.send_raw("POST", "/api/v1/emergency-stop", &[], b"{}");
+            assert_eq!(status, 403);
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/emergency-stop/release",
+                &[],
+                b"{\"expected_version\":1,\"selected\":[]}",
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "route_not_allowed"})
+            );
+            server.shutdown();
+
+            // A redactor matching a halted task id fails the report closed.
+            let (redacted_server, redacted_cert, redacted_audit) = start_product_server_with_scope(
+                Arc::clone(&clock),
+                Arc::new(StorageProductData::new(open_writer(&clock, &db_path, 81))),
+                &[CANARY],
+                vec!["project-a".into()],
+                true,
+            );
+            let mut redacted = connect_tls(&redacted_server, redacted_cert.path(), "localhost");
+            redacted.enroll();
+            let (status, _, response) =
+                redacted.send_raw("GET", "/api/v1/emergency-stop", &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            assert!(!String::from_utf8_lossy(&response).contains(CANARY));
+            redacted_server.shutdown();
+            let audit = rusqlite::Connection::open(redacted_audit.path().join("audit.db")).unwrap();
+            let blocked: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log
+                     WHERE action = 'blocked_action'
+                       AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(blocked, 1);
+
+            // A data source without emergency-stop data answers
+            // source_unavailable (default trait method).
+            struct NoReportSource;
+            impl ProductDataSource for NoReportSource {
+                fn list_tasks(
+                    &self,
+                    _project_id: &str,
+                ) -> Result<Vec<ProductTask>, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn get_task(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                ) -> Result<ProductTask, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn replay_events(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                    _cursor: Option<&str>,
+                ) -> Result<ProductReplay, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+            }
+            let (unavailable_server, unavailable_cert, _) =
+                start_product_server(Arc::clone(&clock), Arc::new(NoReportSource), &[]);
+            let mut unavailable =
+                connect_tls(&unavailable_server, unavailable_cert.path(), "localhost");
+            unavailable.enroll();
+            let (status, _, response) =
+                unavailable.send_raw("GET", "/api/v1/emergency-stop", &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            unavailable_server.shutdown();
+
+            // An over-limit report fails closed to source_unavailable.
+            struct OverLimitSource;
+            impl ProductDataSource for OverLimitSource {
+                fn list_tasks(
+                    &self,
+                    _project_id: &str,
+                ) -> Result<Vec<ProductTask>, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn get_task(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                ) -> Result<ProductTask, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn replay_events(
+                    &self,
+                    _project_id: &str,
+                    _task_id: &str,
+                    _cursor: Option<&str>,
+                ) -> Result<ProductReplay, ProductDataError> {
+                    Err(ProductDataError::Unavailable)
+                }
+                fn emergency_stop_report(
+                    &self,
+                    _allowed_projects: &[String],
+                ) -> Result<ProductEmergencyReport, ProductDataError> {
+                    Ok(ProductEmergencyReport {
+                        emergency_stop: ProductEmergencyStopState {
+                            active: false,
+                            version: 0,
+                            stop_epoch: 0,
+                            last_actor: String::new(),
+                            activated_at: None,
+                            released_at: None,
+                            updated_at: NOW,
+                        },
+                        halted_tasks: (0..=PRODUCT_EMERGENCY_REPORT_LIMIT)
+                            .map(|index| ProductEmergencyHaltedTask {
+                                project_id: "project-a".into(),
+                                task_id: format!("task-{index:03}"),
+                                status: "queued".into(),
+                                wait_reason: None,
+                                released: false,
+                                uncertain_effect: false,
+                            })
+                            .collect(),
+                        halted_triggers: vec![ProductEmergencyTriggerRef {
+                            project_id: "project-a".into(),
+                            trigger_id: "trigger-a".into(),
+                        }],
+                        uncertain_effects: Vec::new(),
+                        truncated: true,
+                    })
+                }
+            }
+            let (over_server, over_cert, _) =
+                start_product_server(Arc::clone(&clock), Arc::new(OverLimitSource), &[]);
+            let mut over = connect_tls(&over_server, over_cert.path(), "localhost");
+            over.enroll();
+            let (status, _, response) = over.send_raw("GET", "/api/v1/emergency-stop", &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            over_server.shutdown();
+
+            // The in-memory fixture server keeps its unknown-route 404.
+            let (fixture_server, fixture_cert, _) = start_tls(Arc::clone(&clock));
+            let mut fixture = connect_tls(&fixture_server, fixture_cert.path(), "localhost");
+            fixture.enroll();
+            let (status, _, response) = fixture.send_raw("GET", "/api/v1/emergency-stop", &[], b"");
+            assert_eq!(status, 404);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "not found"})
+            );
+            fixture_server.shutdown();
+        }
+
+        fn allowed_audit_rows(path: &std::path::Path) -> i64 {
+            let conn = rusqlite::Connection::open_with_flags(
+                path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .expect("open audit db");
+            conn.query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE outcome = 'allowed'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count allowed audit rows")
+        }
+
+        #[test]
+        fn product_emergency_report_limit_matches_the_storage_bound() {
+            assert_eq!(
+                PRODUCT_EMERGENCY_REPORT_LIMIT,
+                synapbench_storage::emergency_stop::MAX_EMERGENCY_REPORT_ROWS
+            );
         }
 
         fn sample_pause_checkpoint() -> Value {

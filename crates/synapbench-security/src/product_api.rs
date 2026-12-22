@@ -1,13 +1,14 @@
 //! WP13 product API read model and write/control boundary, contract versions
-//! 1, 2, 3, 4, 5 and 6.
+//! 1, 2, 3, 4, 5, 6 and 7.
 //!
 //! Durable task listing/detail and stored-event replay behind the WP02 remote
 //! boundary, plus the contract-version-2 task submission and stop/cancel/resume
 //! control source, the contract-version-3 steering and global emergency-stop
 //! source, the contract-version-4 approval inbox and decision source, the
-//! contract-version-5 optional goal binding on task submission and the
+//! contract-version-5 optional goal binding on task submission, the
 //! contract-version-6 pause control with a runner-supplied safe-point
-//! checkpoint. The
+//! checkpoint and the contract-version-7 instance-level emergency-stop
+//! read/report route filtered to the session's allowed projects. The
 //! traits keep the HTTP/auth boundary independent from storage; `StorageProductData`
 //! maps the existing `Database::list_tasks`, `Database::get_task` and
 //! `Database::replay` read paths, `StorageProductControl` maps the existing
@@ -36,7 +37,7 @@ use crate::approvals::{
     Approval, ApprovalError, ApprovalStatus, ApprovalStore, OwnerPrincipal, ReauthProof,
 };
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 6;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 7;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -131,6 +132,32 @@ pub const PRODUCT_PAUSE_MAX_LIST_ITEMS: usize = 16;
 pub const PRODUCT_PAUSE_MAX_TOKEN_CHARS: usize = 128;
 /// Stored checkpoint state schema version added to the pause draft state.
 pub const PRODUCT_PAUSE_CHECKPOINT_SCHEMA_VERSION: u32 = 1;
+
+/// Contract-version-7 instance-level emergency-stop read/report bounds and
+/// exact key sets. Every report list is bounded to
+/// `PRODUCT_EMERGENCY_REPORT_LIMIT = 256` entries (mirroring the storage
+/// `MAX_EMERGENCY_REPORT_ROWS`) and filtered to the session's allowed projects;
+/// `truncated` is true when any such list hit the bound.
+pub const PRODUCT_EMERGENCY_REPORT_LIMIT: usize = 256;
+pub const PRODUCT_EMERGENCY_REPORT_RESPONSE_KEYS: [&str; 3] =
+    ["contract_version", "emergency_stop", "report"];
+pub const PRODUCT_EMERGENCY_REPORT_KEYS: [&str; 4] = [
+    "halted_tasks",
+    "halted_triggers",
+    "uncertain_effects",
+    "truncated",
+];
+pub const PRODUCT_EMERGENCY_HALTED_TASK_KEYS: [&str; 6] = [
+    "project_id",
+    "task_id",
+    "status",
+    "wait_reason",
+    "released",
+    "uncertain_effect",
+];
+pub const PRODUCT_EMERGENCY_TRIGGER_KEYS: [&str; 2] = ["project_id", "trigger_id"];
+pub const PRODUCT_EMERGENCY_EFFECT_KEYS: [&str; 4] =
+    ["project_id", "task_id", "idem_key", "effect_id"];
 
 /// Task summary keys shared by the list and detail resources. The body
 /// wrapper key (`tasks` vs `task`) is added by the route layer.
@@ -277,6 +304,15 @@ pub trait ProductDataSource: Send + Sync {
         task_id: &str,
         cursor: Option<&str>,
     ) -> Result<ProductReplay, ProductDataError>;
+    /// Contract-version-7 instance-level emergency-stop read/report filtered
+    /// to the session's allowed projects. A source without emergency-stop data
+    /// (for example a fixture test double) answers `Unavailable`.
+    fn emergency_stop_report(
+        &self,
+        _allowed_projects: &[String],
+    ) -> Result<ProductEmergencyReport, ProductDataError> {
+        Err(ProductDataError::Unavailable)
+    }
 }
 
 /// Durable SQLite-backed product data source over the existing storage read
@@ -362,6 +398,50 @@ impl ProductDataSource for StorageProductData {
             }
             Err(error) => Err(map_storage_error(error)),
         }
+    }
+
+    fn emergency_stop_report(
+        &self,
+        allowed_projects: &[String],
+    ) -> Result<ProductEmergencyReport, ProductDataError> {
+        let db = self.db.lock().map_err(|_| ProductDataError::Unavailable)?;
+        let (report, truncated) = db
+            .emergency_stop_report_scoped(allowed_projects)
+            .map_err(map_storage_error)?;
+        Ok(ProductEmergencyReport {
+            emergency_stop: ProductEmergencyStopState::from_storage(report.state),
+            halted_tasks: report
+                .interrupted
+                .into_iter()
+                .map(|task| ProductEmergencyHaltedTask {
+                    project_id: task.project_id,
+                    task_id: task.task_id,
+                    status: task.status.as_str().to_string(),
+                    wait_reason: task.wait_reason,
+                    released: task.released,
+                    uncertain_effect: task.uncertain_effect,
+                })
+                .collect(),
+            halted_triggers: report
+                .halted_triggers
+                .into_iter()
+                .map(|trigger| ProductEmergencyTriggerRef {
+                    project_id: trigger.project_id,
+                    trigger_id: trigger.trigger_id,
+                })
+                .collect(),
+            uncertain_effects: report
+                .uncertain_effects
+                .into_iter()
+                .map(|effect| ProductEmergencyUncertainEffect {
+                    project_id: effect.project_id,
+                    task_id: effect.task_id,
+                    idem_key: effect.idem_key,
+                    effect_id: effect.effect_id,
+                })
+                .collect(),
+            truncated,
+        })
     }
 }
 
@@ -648,6 +728,109 @@ fn valid_pause_reference(value: &str) -> Result<(), ()> {
         }
     }
     Ok(())
+}
+
+/// Contract-version-7 halted task entry in the project-scoped emergency-stop
+/// report (six keys; no foreign-project task and no journal payload).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductEmergencyHaltedTask {
+    pub project_id: String,
+    pub task_id: String,
+    pub status: String,
+    pub wait_reason: Option<String>,
+    pub released: bool,
+    pub uncertain_effect: bool,
+}
+
+impl ProductEmergencyHaltedTask {
+    fn to_json(&self) -> Value {
+        json!({
+            "project_id": self.project_id,
+            "task_id": self.task_id,
+            "status": self.status,
+            "wait_reason": self.wait_reason,
+            "released": self.released,
+            "uncertain_effect": self.uncertain_effect,
+        })
+    }
+}
+
+/// Contract-version-7 halted trigger entry in the emergency-stop report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductEmergencyTriggerRef {
+    pub project_id: String,
+    pub trigger_id: String,
+}
+
+impl ProductEmergencyTriggerRef {
+    fn to_json(&self) -> Value {
+        json!({
+            "project_id": self.project_id,
+            "trigger_id": self.trigger_id,
+        })
+    }
+}
+
+/// Contract-version-7 uncertain journal effect entry in the emergency-stop
+/// report (identifiers only, no payload or receipt).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductEmergencyUncertainEffect {
+    pub project_id: String,
+    pub task_id: String,
+    pub idem_key: String,
+    pub effect_id: String,
+}
+
+impl ProductEmergencyUncertainEffect {
+    fn to_json(&self) -> Value {
+        json!({
+            "project_id": self.project_id,
+            "task_id": self.task_id,
+            "idem_key": self.idem_key,
+            "effect_id": self.effect_id,
+        })
+    }
+}
+
+/// Contract-version-7 instance-level emergency-stop read/report filtered to
+/// the session's allowed projects: the seven-key state plus bounded project
+/// lists. Foreign-project halted tasks, triggers and uncertain effects are
+/// absent and the payload/halted-snapshot internals stay out of the product
+/// API.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductEmergencyReport {
+    pub emergency_stop: ProductEmergencyStopState,
+    pub halted_tasks: Vec<ProductEmergencyHaltedTask>,
+    pub halted_triggers: Vec<ProductEmergencyTriggerRef>,
+    pub uncertain_effects: Vec<ProductEmergencyUncertainEffect>,
+    pub truncated: bool,
+}
+
+impl ProductEmergencyReport {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "contract_version": PRODUCT_API_CONTRACT_VERSION,
+            "emergency_stop": self.emergency_stop.to_json(),
+            "report": {
+                "halted_tasks": self
+                    .halted_tasks
+                    .iter()
+                    .map(ProductEmergencyHaltedTask::to_json)
+                    .collect::<Vec<_>>(),
+                "halted_triggers": self
+                    .halted_triggers
+                    .iter()
+                    .map(ProductEmergencyTriggerRef::to_json)
+                    .collect::<Vec<_>>(),
+                "uncertain_effects": self
+                    .uncertain_effects
+                    .iter()
+                    .map(ProductEmergencyUncertainEffect::to_json)
+                    .collect::<Vec<_>>(),
+                "truncated": self.truncated,
+            },
+        })
+    }
 }
 
 /// Trusted-host task submission and control boundary. The HTTP layer never

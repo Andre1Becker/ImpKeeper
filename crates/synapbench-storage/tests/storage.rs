@@ -9,9 +9,9 @@ use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::redaction::{PayloadRedactor, RedactionError, Redactor};
 use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use synapbench_storage::{
-    Database, EffectReceiver, FinishOutcome, JournalState, LeaseProof, NewEffect, ReadBackMode,
-    RecoveryOutcome, ReplayOutcome, SqliteEffectReceiver, SteerUpdate, StorageError, Transition,
-    WaitRequest, migrations,
+    Database, EffectReceiver, FinishOutcome, JournalState, LeaseProof, MissedPolicy, NewEffect,
+    ReadBackMode, RecoveryOutcome, ReplayOutcome, SqliteEffectReceiver, SteerUpdate, StorageError,
+    Transition, TriggerControl, TriggerDraft, TriggerKind, WaitRequest, migrations,
 };
 
 const NOW: i64 = 1_767_225_600;
@@ -1637,4 +1637,199 @@ fn create_task_with_goal_rolls_back_when_redaction_fails_mid_transaction() {
             "{table} must be empty after the rolled-back transaction"
         );
     }
+}
+
+#[test]
+fn emergency_stop_report_scoped_filters_projects_and_truncates() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut db, clock, _path) = open_db(&dir);
+    let redactor = Redactor::empty();
+    for (project, task, idem, effect) in [
+        ("project-a", "task-000", "idem-a", "effect-a"),
+        ("project-b", "task-b", "idem-b", "effect-b"),
+    ] {
+        db.create_task(project, task, &clock, &redactor).unwrap();
+        db.prepare_effect(
+            &NewEffect {
+                project_id: project,
+                task_id: task,
+                idem_key: idem,
+                effect_id: effect,
+                payload: &json!({"tool": "report"}),
+            },
+            &clock,
+            &redactor,
+        )
+        .unwrap();
+        db.mark_dispatched(idem, &clock, &redactor).unwrap();
+        db.mark_effect_uncertain(idem, "timeout", &clock, &redactor)
+            .unwrap();
+    }
+    for index in 1..=256 {
+        db.create_task("project-a", &format!("task-{index:03}"), &clock, &redactor)
+            .unwrap();
+    }
+    for index in 0..=256 {
+        let trigger = format!("trigger-{index:03}");
+        let created = db
+            .create_trigger(
+                "project-a",
+                &TriggerDraft {
+                    trigger_id: &trigger,
+                    kind: TriggerKind::Interval,
+                    timezone: "UTC",
+                    local_date: None,
+                    local_time: None,
+                    interval_seconds: Some(3600),
+                    window_start: None,
+                    window_end: None,
+                    missed_policy: MissedPolicy::Skip,
+                    template: "run the report",
+                    budget_tokens: None,
+                    tokens_per_firing: None,
+                    deadline_seconds: None,
+                },
+                &clock,
+                &redactor,
+            )
+            .unwrap();
+        db.activate_trigger(
+            TriggerControl {
+                project_id: "project-a",
+                trigger_id: &trigger,
+                expected_version: created.version,
+                actor: "owner",
+            },
+            &clock,
+        )
+        .unwrap();
+    }
+    let created = db
+        .create_trigger(
+            "project-b",
+            &TriggerDraft {
+                trigger_id: "trigger-b",
+                kind: TriggerKind::Interval,
+                timezone: "UTC",
+                local_date: None,
+                local_time: None,
+                interval_seconds: Some(3600),
+                window_start: None,
+                window_end: None,
+                missed_policy: MissedPolicy::Skip,
+                template: "run the report",
+                budget_tokens: None,
+                tokens_per_firing: None,
+                deadline_seconds: None,
+            },
+            &clock,
+            &redactor,
+        )
+        .unwrap();
+    db.activate_trigger(
+        TriggerControl {
+            project_id: "project-b",
+            trigger_id: "trigger-b",
+            expected_version: created.version,
+            actor: "owner",
+        },
+        &clock,
+    )
+    .unwrap();
+    db.activate_emergency_stop("owner", &clock).unwrap();
+
+    let (report_a, truncated_a) = db
+        .emergency_stop_report_scoped(&["project-a".to_string()])
+        .unwrap();
+    assert!(truncated_a);
+    assert_eq!(report_a.interrupted.len(), 256);
+    assert!(
+        report_a
+            .interrupted
+            .iter()
+            .all(|task| task.project_id == "project-a")
+    );
+    assert!(
+        report_a
+            .interrupted
+            .iter()
+            .any(|task| { task.task_id == "task-000" && task.uncertain_effect && !task.released })
+    );
+    assert!(
+        report_a
+            .interrupted
+            .iter()
+            .all(|task| task.task_id != "task-b")
+    );
+    assert_eq!(report_a.uncertain_effects.len(), 1);
+    assert_eq!(report_a.uncertain_effects[0].idem_key, "idem-a");
+    assert_eq!(report_a.halted_triggers.len(), 256);
+    assert!(
+        report_a
+            .halted_triggers
+            .iter()
+            .all(|trigger| trigger.project_id == "project-a" && trigger.trigger_id != "trigger-b")
+    );
+    assert!(
+        report_a
+            .interrupted
+            .windows(2)
+            .all(|pair| pair[0].task_id < pair[1].task_id)
+    );
+    assert!(
+        report_a
+            .halted_triggers
+            .windows(2)
+            .all(|pair| pair[0].trigger_id < pair[1].trigger_id)
+    );
+    assert!(report_a.state.active);
+
+    let (report_b, truncated_b) = db
+        .emergency_stop_report_scoped(&["project-b".to_string()])
+        .unwrap();
+    assert!(!truncated_b);
+    assert_eq!(report_b.interrupted.len(), 1);
+    assert_eq!(report_b.interrupted[0].task_id, "task-b");
+    assert!(
+        !report_b
+            .interrupted
+            .iter()
+            .any(|task| task.project_id == "project-a")
+    );
+    assert_eq!(report_b.uncertain_effects.len(), 1);
+    assert_eq!(report_b.uncertain_effects[0].idem_key, "idem-b");
+    assert_eq!(
+        report_b.halted_triggers,
+        vec![synapbench_storage::EmergencyTriggerRef {
+            project_id: "project-b".into(),
+            trigger_id: "trigger-b".into(),
+        }]
+    );
+
+    let (report_both, truncated_both) = db
+        .emergency_stop_report_scoped(&["project-a".into(), "project-b".into()])
+        .unwrap();
+    assert!(truncated_both);
+    assert_eq!(report_both.interrupted.len(), 256);
+    assert!(
+        report_both
+            .interrupted
+            .iter()
+            .all(|task| task.project_id == "project-a")
+    );
+    assert_eq!(report_both.halted_triggers.len(), 256);
+    assert!(
+        report_both
+            .halted_triggers
+            .iter()
+            .all(|trigger| trigger.project_id == "project-a")
+    );
+    assert_eq!(report_both.uncertain_effects.len(), 2);
+
+    let (report_none, truncated_none) = db.emergency_stop_report_scoped(&[]).unwrap();
+    assert!(!truncated_none);
+    assert!(report_none.interrupted.is_empty());
+    assert!(report_none.uncertain_effects.is_empty());
+    assert!(report_none.halted_triggers.is_empty());
+    assert!(report_none.state.active);
 }

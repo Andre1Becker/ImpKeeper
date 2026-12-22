@@ -670,6 +670,163 @@ impl Database {
         })
     }
 
+    /// Read-only report over one consistent snapshot, filtered to the given
+    /// allowed projects and bounded per list to `MAX_EMERGENCY_REPORT_ROWS`.
+    /// `truncated` is true when any allowed-project list hit the row cap.
+    pub fn emergency_stop_report_scoped(
+        &self,
+        allowed_projects: &[String],
+    ) -> Result<(EmergencyStopReport, bool), StorageError> {
+        require_emergency_schema(&self.conn)?;
+        let tx = self.conn.unchecked_transaction()?;
+        let state = load_state_conn(&tx)?.unwrap_or_else(EmergencyStopState::inert);
+        let mut interrupted = Vec::new();
+        let mut halted_triggers = Vec::new();
+        let mut uncertain_effects = Vec::new();
+        let mut truncated = false;
+        if !allowed_projects.is_empty() {
+            let placeholders = vec!["?"; allowed_projects.len()].join(", ");
+            let limit = MAX_EMERGENCY_REPORT_ROWS as i64 + 1;
+            let epoch = i64::from(state.stop_epoch);
+            if state.stop_epoch > 0 {
+                let sql = format!(
+                    "SELECT h.project_id, h.task_id,
+                            COALESCE(t.status, h.status_at_stop),
+                            t.wait_reason,
+                            CASE WHEN s.task_id IS NULL THEN 0 ELSE 1 END,
+                            CASE WHEN EXISTS (
+                                SELECT 1 FROM journal j
+                                WHERE j.project_id = h.project_id AND j.task_id = h.task_id
+                                  AND j.state = 'uncertain'
+                            ) THEN 1 ELSE 0 END
+                     FROM emergency_stop_halted_tasks h
+                     LEFT JOIN tasks t
+                       ON t.project_id = h.project_id AND t.task_id = h.task_id
+                     LEFT JOIN emergency_stop_release_selections s
+                       ON s.stop_epoch = h.stop_epoch
+                      AND s.project_id = h.project_id AND s.task_id = h.task_id
+                     WHERE h.stop_epoch = ?1 AND h.project_id IN ({placeholders})
+                     ORDER BY h.project_id ASC, h.task_id ASC
+                     LIMIT ?{}",
+                    allowed_projects.len() + 2
+                );
+                let mut parameters: Vec<rusqlite::types::Value> =
+                    Vec::with_capacity(allowed_projects.len() + 2);
+                parameters.push(rusqlite::types::Value::Integer(epoch));
+                for project in allowed_projects {
+                    parameters.push(rusqlite::types::Value::Text(project.clone()));
+                }
+                parameters.push(rusqlite::types::Value::Integer(limit));
+                let mut stmt = tx.prepare(&sql)?;
+                let rows =
+                    stmt.query_map(rusqlite::params_from_iter(parameters.iter()), |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, Option<String>>(3)?,
+                            row.get::<_, i64>(4)?,
+                            row.get::<_, i64>(5)?,
+                        ))
+                    })?;
+                let mut collected: Vec<(String, String, String, Option<String>, i64, i64)> =
+                    rows.collect::<Result<Vec<_>, _>>()?;
+                if collected.len() > MAX_EMERGENCY_REPORT_ROWS {
+                    collected.truncate(MAX_EMERGENCY_REPORT_ROWS);
+                    truncated = true;
+                }
+                for (project_id, task_id, status, wait_reason, released, uncertain) in collected {
+                    interrupted.push(EmergencyInterruptedTask {
+                        project_id,
+                        task_id,
+                        status: TaskStatus::from_str(&status)
+                            .map_err(|_| StorageError::InvalidStoredValue("task_status".into()))?,
+                        wait_reason,
+                        released: released != 0,
+                        uncertain_effect: uncertain != 0,
+                    });
+                }
+                let sql = format!(
+                    "SELECT project_id, trigger_id FROM emergency_stop_halted_triggers
+                     WHERE stop_epoch = ?1 AND project_id IN ({placeholders})
+                     ORDER BY project_id ASC, trigger_id ASC
+                     LIMIT ?{}",
+                    allowed_projects.len() + 2
+                );
+                let mut parameters: Vec<rusqlite::types::Value> =
+                    Vec::with_capacity(allowed_projects.len() + 2);
+                parameters.push(rusqlite::types::Value::Integer(epoch));
+                for project in allowed_projects {
+                    parameters.push(rusqlite::types::Value::Text(project.clone()));
+                }
+                parameters.push(rusqlite::types::Value::Integer(limit));
+                let mut stmt = tx.prepare(&sql)?;
+                let rows = stmt
+                    .query_map(rusqlite::params_from_iter(parameters.iter()), |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })?;
+                let mut collected = rows.collect::<Result<Vec<_>, _>>()?;
+                if collected.len() > MAX_EMERGENCY_REPORT_ROWS {
+                    collected.truncate(MAX_EMERGENCY_REPORT_ROWS);
+                    truncated = true;
+                }
+                for (project_id, trigger_id) in collected {
+                    halted_triggers.push(EmergencyTriggerRef {
+                        project_id,
+                        trigger_id,
+                    });
+                }
+            }
+            let sql = format!(
+                "SELECT project_id, task_id, idem_key, effect_id FROM journal
+                 WHERE state = 'uncertain' AND project_id IN ({placeholders})
+                 ORDER BY project_id ASC, task_id ASC, idem_key ASC
+                 LIMIT ?{}",
+                allowed_projects.len() + 1
+            );
+            let mut parameters: Vec<rusqlite::types::Value> =
+                Vec::with_capacity(allowed_projects.len() + 1);
+            for project in allowed_projects {
+                parameters.push(rusqlite::types::Value::Text(project.clone()));
+            }
+            parameters.push(rusqlite::types::Value::Integer(limit));
+            let mut stmt = tx.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(parameters.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })?;
+            let mut collected = rows.collect::<Result<Vec<_>, _>>()?;
+            if collected.len() > MAX_EMERGENCY_REPORT_ROWS {
+                collected.truncate(MAX_EMERGENCY_REPORT_ROWS);
+                truncated = true;
+            }
+            uncertain_effects = collected
+                .into_iter()
+                .map(
+                    |(project_id, task_id, idem_key, effect_id)| EmergencyUncertainEffect {
+                        project_id,
+                        task_id,
+                        idem_key,
+                        effect_id,
+                    },
+                )
+                .collect();
+        }
+        Ok((
+            EmergencyStopReport {
+                state,
+                interrupted,
+                uncertain_effects,
+                halted_triggers,
+            },
+            truncated,
+        ))
+    }
+
     /// Bounded read-only activation/release history (the 64 most recent rows,
     /// oldest first) with the tasks selected by each release.
     pub fn emergency_stop_history(&self) -> Result<Vec<EmergencyStopHistoryEntry>, StorageError> {
