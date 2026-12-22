@@ -110,7 +110,7 @@ enum Command {
     /// Run one eligible durable task through the headless runner on a loopback provider route.
     Run(run::RunArgs),
     /// Run the long-running single-project service loop over the durable queue on a loopback provider route.
-    Serve(serve::ServeArgs),
+    Serve(Box<serve::ServeArgs>),
     /// Run the offline WP04 MCP client fixture.
     McpFixture {
         #[arg(long, value_enum, default_value = "stdio-discover")]

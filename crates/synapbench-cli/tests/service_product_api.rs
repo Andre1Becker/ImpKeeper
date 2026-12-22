@@ -621,12 +621,12 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
     stdout_lines.push(ready_line.clone());
     assert!(
         ready_line
-            .starts_with("{\"contract_version\":13,\"kind\":\"product_api_ready\",\"address\":\""),
+            .starts_with("{\"contract_version\":14,\"kind\":\"product_api_ready\",\"address\":\""),
         "ready line shape and key order: {ready_line}"
     );
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_exact_keys(&ready, &READY_KEYS, "ready line");
-    assert_eq!(ready["contract_version"], 13);
+    assert_eq!(ready["contract_version"], 14);
     assert_eq!(ready["kind"], "product_api_ready");
     let address: SocketAddr = ready["address"]
         .as_str()
@@ -912,10 +912,10 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
             break value;
         }
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 13);
+        assert_eq!(value["contract_version"], 14);
     };
     assert_exact_keys(&summary, &SUMMARY_KEYS, "summary line");
-    assert_eq!(summary["contract_version"], 13);
+    assert_eq!(summary["contract_version"], 14);
     assert_eq!(summary["stop_reason"], "stop_requested");
     assert_eq!(summary["completed"], 1);
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -1045,6 +1045,12 @@ fn cli_serve_refuses_invalid_product_api_inputs_before_opening_the_database() {
     fs::write(&control_reauth, b"owner\nsecret-value-long").unwrap();
     let oversized_reauth = dir.path().join("large.reauth");
     fs::write(&oversized_reauth, "a".repeat(513)).unwrap();
+    let tls = write_tls_cert(&dir.path().join("tls-material"), false);
+    let tls_dir = dir.path().join("tls-material");
+    let cert_link = dir.path().join("cert-link.pem");
+    std::os::unix::fs::symlink(&tls.cert_path, &cert_link).expect("cert symlink");
+    let key_link = dir.path().join("key-link.pem");
+    std::os::unix::fs::symlink(&tls.key_path, &key_link).expect("key symlink");
 
     type ArgEdit = Box<dyn Fn(&mut Vec<String>)>;
     let cases: Vec<(&str, ArgEdit)> = vec![
@@ -1242,6 +1248,212 @@ fn cli_serve_refuses_invalid_product_api_inputs_before_opening_the_database() {
                 move |args| replace_flag_value(args, "--api-owner-reauth-file", &path)
             }),
         ),
+        (
+            "api_tls",
+            Box::new({
+                let cert = tls.cert_path.display().to_string();
+                move |args| args.extend(["--api-tls-cert".into(), cert.clone()])
+            }),
+        ),
+        (
+            "api_tls",
+            Box::new({
+                let key = tls.key_path.display().to_string();
+                move |args| args.extend(["--api-tls-key".into(), key.clone()])
+            }),
+        ),
+        (
+            "api_tls",
+            Box::new({
+                let key = tls.key_path.display().to_string();
+                move |args| {
+                    args.extend([
+                        "--api-tls-cert".into(),
+                        "/nonexistent/tls-cert.pem".into(),
+                        "--api-tls-key".into(),
+                        key.clone(),
+                    ]);
+                }
+            }),
+        ),
+        (
+            "api_tls",
+            Box::new({
+                let dir_path = tls_dir.display().to_string();
+                let key = tls.key_path.display().to_string();
+                move |args| {
+                    args.extend([
+                        "--api-tls-cert".into(),
+                        dir_path.clone(),
+                        "--api-tls-key".into(),
+                        key.clone(),
+                    ]);
+                }
+            }),
+        ),
+        (
+            "api_tls",
+            Box::new({
+                let key = tls.key_path.display().to_string();
+                move |args| {
+                    args.extend([
+                        "--api-tls-cert".into(),
+                        "bad\npath".into(),
+                        "--api-tls-key".into(),
+                        key.clone(),
+                    ]);
+                }
+            }),
+        ),
+        (
+            "api_tls",
+            Box::new({
+                let key = tls.key_path.display().to_string();
+                move |args| {
+                    args.extend([
+                        "--api-tls-cert".into(),
+                        "a".repeat(1025),
+                        "--api-tls-key".into(),
+                        key.clone(),
+                    ]);
+                }
+            }),
+        ),
+        (
+            "api_addr",
+            Box::new({
+                let cert = tls.cert_path.display().to_string();
+                let key = tls.key_path.display().to_string();
+                move |args| {
+                    replace_flag_value(args, "--api-addr", "0.0.0.0:0");
+                    args.extend([
+                        "--api-tls-cert".into(),
+                        cert.clone(),
+                        "--api-tls-key".into(),
+                        key.clone(),
+                    ]);
+                }
+            }),
+        ),
+        (
+            "api_addr",
+            Box::new({
+                let cert = tls.cert_path.display().to_string();
+                let key = tls.key_path.display().to_string();
+                move |args| {
+                    replace_flag_value(args, "--api-addr", "[::]:0");
+                    args.extend([
+                        "--api-tls-cert".into(),
+                        cert.clone(),
+                        "--api-tls-key".into(),
+                        key.clone(),
+                    ]);
+                }
+            }),
+        ),
+        (
+            "api_addr",
+            Box::new({
+                let cert = tls.cert_path.display().to_string();
+                let key = tls.key_path.display().to_string();
+                move |args| {
+                    replace_flag_value(args, "--api-addr", "[::ffff:0.0.0.0]:8443");
+                    args.extend([
+                        "--api-tls-cert".into(),
+                        cert.clone(),
+                        "--api-tls-key".into(),
+                        key.clone(),
+                    ]);
+                }
+            }),
+        ),
+        (
+            "api_tls",
+            Box::new({
+                let link = cert_link.display().to_string();
+                let key = tls.key_path.display().to_string();
+                move |args| {
+                    args.extend([
+                        "--api-tls-cert".into(),
+                        link.clone(),
+                        "--api-tls-key".into(),
+                        key.clone(),
+                    ]);
+                }
+            }),
+        ),
+        (
+            "api_tls",
+            Box::new({
+                let cert = tls.cert_path.display().to_string();
+                let link = key_link.display().to_string();
+                move |args| {
+                    args.extend([
+                        "--api-tls-cert".into(),
+                        cert.clone(),
+                        "--api-tls-key".into(),
+                        link.clone(),
+                    ]);
+                }
+            }),
+        ),
+        (
+            "api_tls",
+            Box::new({
+                let cert = tls.cert_path.display().to_string();
+                let key_path = tls_dir.display().to_string();
+                move |args| {
+                    args.extend([
+                        "--api-tls-cert".into(),
+                        cert.clone(),
+                        "--api-tls-key".into(),
+                        key_path.clone(),
+                    ]);
+                }
+            }),
+        ),
+        (
+            "api_tls",
+            Box::new({
+                let cert = tls.cert_path.display().to_string();
+                move |args| {
+                    args.extend([
+                        "--api-tls-cert".into(),
+                        cert.clone(),
+                        "--api-tls-key".into(),
+                        "bad\nkey".into(),
+                    ]);
+                }
+            }),
+        ),
+        (
+            "api_tls",
+            Box::new({
+                let cert = tls.cert_path.display().to_string();
+                move |args| {
+                    args.extend([
+                        "--api-tls-cert".into(),
+                        cert.clone(),
+                        "--api-tls-key".into(),
+                        "a".repeat(1025),
+                    ]);
+                }
+            }),
+        ),
+        (
+            "api_tls",
+            Box::new({
+                let cert = tls.cert_path.display().to_string();
+                move |args| {
+                    args.extend([
+                        "--api-tls-cert".into(),
+                        cert.clone(),
+                        "--api-tls-key".into(),
+                        "/nonexistent/tls-key.pem".into(),
+                    ]);
+                }
+            }),
+        ),
     ];
 
     for (index, (label, edit)) in cases.into_iter().enumerate() {
@@ -1427,12 +1639,12 @@ fn spawn_api_serve(
         .expect("read product API ready line");
     assert!(
         ready_line
-            .starts_with("{\"contract_version\":13,\"kind\":\"product_api_ready\",\"address\":\""),
+            .starts_with("{\"contract_version\":14,\"kind\":\"product_api_ready\",\"address\":\""),
         "ready line shape and key order: {ready_line}"
     );
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_exact_keys(&ready, &READY_KEYS, "ready line");
-    assert_eq!(ready["contract_version"], 13);
+    assert_eq!(ready["contract_version"], 14);
     assert_eq!(ready["kind"], "product_api_ready");
     let address: SocketAddr = ready["address"]
         .as_str()
@@ -1449,7 +1661,7 @@ fn spawn_api_serve(
     let tick_value: Value = serde_json::from_str(&first_tick)
         .unwrap_or_else(|_| panic!("non-JSON first stdout line: {first_tick}"));
     assert_exact_keys(&tick_value, &TICK_KEYS, "first tick line");
-    assert_eq!(tick_value["contract_version"], 13);
+    assert_eq!(tick_value["contract_version"], 14);
     assert_eq!(tick_value["tick"], 1);
     assert_eq!(tick_value["kind"], "idle");
     stdout_lines.push(first_tick);
@@ -1472,11 +1684,11 @@ fn read_api_summary(lines: &mut Vec<String>, rx: &Receiver<String>) -> Value {
             serde_json::from_str(&line).unwrap_or_else(|_| panic!("non-JSON stdout line: {line}"));
         if value.get("stop_reason").is_some() {
             assert_exact_keys(&value, &SUMMARY_KEYS, "summary line");
-            assert_eq!(value["contract_version"], 13);
+            assert_eq!(value["contract_version"], 14);
             return value;
         }
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 13);
+        assert_eq!(value["contract_version"], 14);
     }
 }
 
@@ -1909,7 +2121,7 @@ fn cli_serve_api_write_goal_less_task_stays_polling_and_is_cancellable_via_api()
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 13);
+        assert_eq!(value["contract_version"], 14);
         if value["kind"] == "busy" && value["reason"] == "goal_missing" {
             busy_tick = Some(value);
         }
@@ -1952,7 +2164,7 @@ fn cli_serve_api_write_goal_less_task_stays_polling_and_is_cancellable_via_api()
             break;
         }
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 13);
+        assert_eq!(value["contract_version"], 14);
         if value["kind"] == "idle" && value["task_id"].is_null() {
             idle_seen = true;
         }
@@ -2077,7 +2289,7 @@ fn cli_serve_api_write_goal_submission_executes_through_the_service_loop() {
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 13);
+        assert_eq!(value["contract_version"], 14);
         if value["kind"] == "ran" && value["task_id"] == "task-goal" {
             ran = Some(value);
         }
@@ -2089,7 +2301,7 @@ fn cli_serve_api_write_goal_submission_executes_through_the_service_loop() {
     let ran = ran.expect("ran tick");
     assert_eq!(ran["reason"], Value::Null);
     let runner = &ran["runner"];
-    assert_eq!(runner["contract_version"], 13);
+    assert_eq!(runner["contract_version"], 14);
     assert_eq!(runner["project_id"], PROJECT);
     assert_eq!(runner["task_id"], "task-goal");
     assert_eq!(runner["outcome"], "completed");
@@ -2292,7 +2504,7 @@ fn cli_serve_api_write_shared_approval_source_decides_waiting_task() {
             srv.stdout_lines.push(line.clone());
             let value: Value = serde_json::from_str(&line).expect("tick JSON");
             assert_exact_keys(&value, &TICK_KEYS, "tick line");
-            assert_eq!(value["contract_version"], 13);
+            assert_eq!(value["contract_version"], 14);
             if value["kind"] == "ran"
                 && value["task_id"] == task
                 && value["runner"]["outcome"] == expected_outcome
@@ -2632,4 +2844,522 @@ fn cli_serve_api_write_flag_alone_is_refused_as_api_flags() {
         !db.exists(),
         "partial api_flags refusal must happen before the database is created"
     );
+}
+
+struct TestTlsMaterial {
+    cert_path: PathBuf,
+    key_path: PathBuf,
+    cert_der: Vec<u8>,
+}
+
+fn write_tls_cert(dir: &Path, expired: bool) -> TestTlsMaterial {
+    fs::create_dir_all(dir).expect("tls dir");
+    let key = rcgen::KeyPair::generate().expect("tls key");
+    let mut params =
+        rcgen::CertificateParams::new(vec!["localhost".to_string()]).expect("tls params");
+    if expired {
+        params.not_before = rcgen::date_time_ymd(2020, 1, 1);
+        params.not_after = rcgen::date_time_ymd(2021, 1, 1);
+    } else {
+        params.not_before = rcgen::date_time_ymd(2020, 1, 1);
+        params.not_after = rcgen::date_time_ymd(2035, 1, 1);
+    }
+    let cert = params.self_signed(&key).expect("self-signed cert");
+    let cert_path = dir.join(if expired {
+        "expired-cert.pem"
+    } else {
+        "lan-cert.pem"
+    });
+    let key_path = dir.join(if expired {
+        "expired-key.pem"
+    } else {
+        "lan-key.pem"
+    });
+    fs::write(&cert_path, cert.pem()).expect("write tls cert");
+    fs::write(&key_path, key.serialize_pem()).expect("write tls key");
+    TestTlsMaterial {
+        cert_path,
+        key_path,
+        cert_der: cert.der().as_ref().to_vec(),
+    }
+}
+
+fn test_tls_client_config(cert_der: &[u8]) -> Arc<rustls::ClientConfig> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(rustls::pki_types::CertificateDer::from(cert_der.to_vec()))
+        .expect("add test root certificate");
+    // ring matches the server's provider choice; post-quantum suites are not
+    // required for this loopback fixture.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("tls versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Arc::new(config)
+}
+
+struct TlsApi {
+    config: Arc<rustls::ClientConfig>,
+    addr: SocketAddr,
+    cookie: String,
+    csrf: String,
+    session_id: String,
+}
+
+impl TlsApi {
+    fn new(addr: SocketAddr, config: Arc<rustls::ClientConfig>) -> Self {
+        Self {
+            config,
+            addr,
+            cookie: String::new(),
+            csrf: String::new(),
+            session_id: String::new(),
+        }
+    }
+
+    fn open(
+        &self,
+        read_timeout: Duration,
+    ) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
+        let tcp = TcpStream::connect(self.addr).expect("tls connect");
+        tcp.set_read_timeout(Some(read_timeout))
+            .expect("tls read timeout");
+        tcp.set_write_timeout(Some(Duration::from_secs(10)))
+            .expect("tls write timeout");
+        let server_name =
+            rustls::pki_types::ServerName::try_from("localhost".to_string()).expect("server name");
+        let conn = rustls::ClientConnection::new(Arc::clone(&self.config), server_name)
+            .expect("client connection");
+        rustls::StreamOwned::new(conn, tcp)
+    }
+
+    fn request(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> (u16, String) {
+        let mut stream = self.open(Duration::from_secs(10));
+        let mut head =
+            format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nOrigin: https://localhost\r\n");
+        if !self.cookie.is_empty() {
+            head.push_str(&format!("Cookie: synapbench_session={}\r\n", self.cookie));
+        }
+        if !self.csrf.is_empty() {
+            head.push_str(&format!("X-CSRF-Token: {}\r\n", self.csrf));
+        }
+        for (name, value) in headers {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+        head.push_str(&format!(
+            "Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        ));
+        stream.write_all(head.as_bytes()).expect("write tls head");
+        stream.write_all(body.as_bytes()).expect("write tls body");
+        let _ = stream.flush();
+        let mut raw = Vec::new();
+        let _ = stream.read_to_end(&mut raw);
+        let text = String::from_utf8_lossy(&raw).to_string();
+        let (response_head, response_body) =
+            text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+        let status = response_head
+            .split_whitespace()
+            .nth(1)
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
+        (status, response_body.to_string())
+    }
+
+    fn enroll(&mut self, token: &str) -> u16 {
+        let (status, body) = self.request(
+            "POST",
+            "/api/v1/auth/enroll",
+            &[
+                ("X-Enrollment-Token", token),
+                ("X-Device-Name", "lan-device"),
+            ],
+            "",
+        );
+        if status == 200 {
+            let value: Value = serde_json::from_str(&body).expect("enroll JSON");
+            self.cookie = value["cookie_value"]
+                .as_str()
+                .expect("cookie value")
+                .to_string();
+            self.csrf = value["csrf_token"]
+                .as_str()
+                .expect("csrf token")
+                .to_string();
+            self.session_id = value["session_id"]
+                .as_str()
+                .expect("session id")
+                .to_string();
+        }
+        status
+    }
+}
+
+#[test]
+fn cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anonymous() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("lan-tls.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    copy_fixture_project("project-a", &root);
+    let token_file = dir.path().join("enroll.token");
+    fs::write(&token_file, ENROLL_TOKEN).expect("token file");
+    let reauth_file = dir.path().join("owner.reauth");
+    fs::write(&reauth_file, OWNER_REAUTH).expect("reauth file");
+    let audit_db = dir.path().join("audit.db");
+    let stop_file = dir.path().join("service.stop");
+    let tls = write_tls_cert(&dir.path().join("tls"), false);
+    let client_config = test_tls_client_config(&tls.cert_der);
+
+    let mut args = serve_args(&db, &root, "http://127.0.0.1:9", false);
+    args.extend([
+        "--poll-millis".to_string(),
+        "20".to_string(),
+        "--stop-file".to_string(),
+        stop_file.display().to_string(),
+    ]);
+    args.extend(api_args(
+        "127.0.0.1:0",
+        "https://localhost",
+        &audit_db,
+        &token_file,
+        &reauth_file,
+    ));
+    args.extend([
+        "--api-tls-cert".into(),
+        tls.cert_path.display().to_string(),
+        "--api-tls-key".into(),
+        tls.key_path.display().to_string(),
+        "--api-write".into(),
+    ]);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_synapbench"))
+        .args(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve");
+    let stdout = child.stdout.take().expect("stdout");
+    let stderr = child.stderr.take().expect("stderr");
+    let mut child = ChildGuard::new(child);
+    let (tx, rx): (_, Receiver<String>) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let stderr_thread = thread::spawn(move || {
+        let mut text = String::new();
+        let _ = BufReader::new(stderr).read_to_string(&mut text);
+        text
+    });
+
+    let mut stdout_lines: Vec<String> = Vec::new();
+    let ready_line = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("read product API ready line");
+    stdout_lines.push(ready_line.clone());
+    assert!(
+        ready_line
+            .starts_with("{\"contract_version\":14,\"kind\":\"product_api_ready\",\"address\":\""),
+        "ready line shape and key order: {ready_line}"
+    );
+    let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
+    assert_exact_keys(&ready, &READY_KEYS, "ready line");
+    assert_eq!(ready["contract_version"], 14);
+    assert_eq!(ready["kind"], "product_api_ready");
+    let address: SocketAddr = ready["address"]
+        .as_str()
+        .expect("bound address")
+        .parse()
+        .expect("socket address");
+    assert!(address.ip().is_loopback());
+
+    // A plaintext client against the TLS port gets no HTTP response or data.
+    let (status, head, body) = raw_http(
+        address,
+        "GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(status, 0, "plaintext request must not get an HTTP status");
+    assert!(
+        !head.contains("HTTP/") && !body.contains("HTTP/"),
+        "plaintext request must get no HTTP response: {head} {body}"
+    );
+
+    // Anonymous access over TLS is denied.
+    let mut anonymous = TlsApi::new(address, Arc::clone(&client_config));
+    let (status, body) = anonymous.request("GET", "/api/v1/projects/project-a/tasks", &[], "");
+    assert_eq!(status, 401, "anonymous request must be denied: {body}");
+
+    // One-time enrollment over TLS yields the session cookie and CSRF token.
+    let mut api = TlsApi::new(address, Arc::clone(&client_config));
+    assert_eq!(
+        api.enroll(ENROLL_TOKEN),
+        200,
+        "first enrollment must succeed"
+    );
+    assert!(!api.cookie.is_empty() && !api.csrf.is_empty());
+    let mut second_device = TlsApi::new(address, Arc::clone(&client_config));
+    assert_eq!(
+        second_device.enroll(ENROLL_TOKEN),
+        401,
+        "a consumed enrollment token must be refused"
+    );
+
+    let (status, body) = api.request("GET", "/api/v1/projects/project-a/tasks", &[], "");
+    assert_eq!(status, 200, "task list with session cookie: {body}");
+    let list: Value = serde_json::from_str(&body).expect("task list JSON");
+    assert_exact_keys(&list, &LIST_KEYS, "task list");
+    assert_eq!(list["contract_version"], 5);
+    assert_eq!(list["project_id"], PROJECT);
+    assert_eq!(list["tasks"].as_array().map(Vec::len), Some(0));
+
+    let reauth_body = format!(r#"{{"password":"{OWNER_REAUTH}"}}"#);
+    let (status, body) = api.request("POST", "/api/v1/auth/reauth", &[], &reauth_body);
+    assert_eq!(status, 200, "owner reauth over TLS: {body}");
+    let (status, body) = api.request(
+        "POST",
+        "/api/v1/projects/project-a/tasks",
+        &[],
+        r#"{"task_id":"task-1"}"#,
+    );
+    assert_eq!(status, 201, "submit task over TLS: {body}");
+    let submitted: Value = serde_json::from_str(&body).expect("submit JSON");
+    assert_eq!(submitted["task"]["task_id"], "task-1");
+    assert_eq!(submitted["task"]["status"], "queued");
+
+    let (status, body) = api.request("GET", "/api/v1/projects/project-a/tasks/task-1", &[], "");
+    assert_eq!(status, 200, "task detail over TLS: {body}");
+
+    // Subscribe to the event stream over TLS with the session cookie and the
+    // allowlisted https origin, then revoke the session and watch it close.
+    let mut stream_api = TlsApi::new(address, Arc::clone(&client_config));
+    stream_api.cookie = api.cookie.clone();
+    stream_api.csrf = api.csrf.clone();
+    let mut stream = stream_api.open(Duration::from_millis(100));
+    let stream_request = format!(
+        "GET /api/v1/projects/project-a/tasks/task-1/events HTTP/1.1\r\nHost: localhost\r\nOrigin: https://localhost\r\nCookie: synapbench_session={}\r\nX-CSRF-Token: {}\r\nConnection: close\r\n\r\n",
+        stream_api.cookie, stream_api.csrf
+    );
+    stream
+        .write_all(stream_request.as_bytes())
+        .expect("write stream request");
+    let _ = stream.flush();
+    let received = Arc::new(Mutex::new(String::new()));
+    let received_reader = Arc::clone(&received);
+    let reader = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut buffer = [0u8; 4096];
+        while Instant::now() < deadline {
+            match stream.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => received_reader
+                    .lock()
+                    .expect("stream buffer")
+                    .push_str(&String::from_utf8_lossy(&buffer[..n])),
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
+                Err(_) => break,
+            }
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if received
+            .lock()
+            .expect("stream buffer")
+            .contains("task_created")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "stream never replayed the task_created event: {}",
+            received.lock().expect("stream buffer")
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let revoke_body = format!(r#"{{"session_id":"{}"}}"#, api.session_id);
+    let (status, body) = api.request("POST", "/api/v1/auth/revoke-session", &[], &revoke_body);
+    assert_eq!(status, 200, "session revocation: {body}");
+    let revoked_at = Instant::now();
+    reader
+        .join()
+        .expect("stream reader exits when the stream closes");
+    assert!(
+        revoked_at.elapsed() < Duration::from_secs(5),
+        "revocation must close the active stream promptly (the reader deadline is 15 s)"
+    );
+    let stream_text = received.lock().expect("stream buffer").clone();
+    assert!(
+        stream_text.contains("task_created"),
+        "stream must replay the task event: {stream_text}"
+    );
+    assert_absent("tls stream", &stream_text);
+
+    // The revoked session cookie is refused on the next request.
+    let (status, body) = api.request("GET", "/api/v1/projects/project-a/tasks", &[], "");
+    assert_eq!(status, 401, "revoked session must be refused: {body}");
+
+    let audit = rusqlite::Connection::open(&audit_db).expect("open audit db");
+    let closed: i64 = audit
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE outcome = 'stream_closed' AND detail_json LIKE '%session_inactive%'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("stream_closed audit row");
+    assert_eq!(
+        closed, 1,
+        "revoking the session must close the active event stream"
+    );
+
+    fs::write(&stop_file, b"stop").expect("stop file");
+    let summary = read_api_summary(&mut stdout_lines, &rx);
+    assert_eq!(summary["stop_reason"], "stop_requested");
+    let exit = child.wait();
+    assert!(
+        exit.success(),
+        "serve must exit zero after stop_requested: {exit:?}"
+    );
+    for line in rx.try_iter() {
+        stdout_lines.push(line);
+    }
+    let stderr_text = stderr_thread.join().expect("stderr thread");
+    assert_absent("stdout", &stdout_lines.join("\n"));
+    assert_absent("stderr", &stderr_text);
+    assert_no_secrets_in_file_set("service database", &db);
+    assert_no_secrets_in_file_set("audit database", &audit_db);
+}
+
+#[test]
+fn cli_serve_api_refuses_expired_tls_certificate_before_any_write() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("expired-tls.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    copy_fixture_project("project-a", &root);
+    let token_file = dir.path().join("enroll.token");
+    fs::write(&token_file, ENROLL_TOKEN).expect("token file");
+    let reauth_file = dir.path().join("owner.reauth");
+    fs::write(&reauth_file, OWNER_REAUTH).expect("reauth file");
+    let audit_db = dir.path().join("audit.db");
+    let tls = write_tls_cert(&dir.path().join("expired-tls"), true);
+
+    let mut args = serve_args(&db, &root, "http://127.0.0.1:9", false);
+    args.extend(["--task".into(), TASK.into(), "--goal".into(), GOAL.into()]);
+    args.extend(api_args(
+        "127.0.0.1:0",
+        "https://localhost",
+        &audit_db,
+        &token_file,
+        &reauth_file,
+    ));
+    args.extend([
+        "--api-tls-cert".into(),
+        tls.cert_path.display().to_string(),
+        "--api-tls-key".into(),
+        tls.key_path.display().to_string(),
+    ]);
+    let output = Command::new(env!("CARGO_BIN_EXE_synapbench"))
+        .args(&args)
+        .output()
+        .expect("run serve");
+    assert!(
+        !output.status.success(),
+        "expired TLS certificate must refuse startup"
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "startup refusal must print no ready or tick line: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("product API startup failed"),
+        "startup refusal message missing: {stderr}"
+    );
+    let conn = rusqlite::Connection::open(&db).expect("open db");
+    let tasks: i64 = conn
+        .query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0))
+        .expect("task count");
+    let events: i64 = conn
+        .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
+        .expect("event count");
+    assert_eq!(tasks, 0, "startup refusal must not create a task");
+    assert_eq!(events, 0, "startup refusal must not record events");
+}
+
+#[test]
+fn cli_serve_api_refuses_mismatched_tls_certificate_and_key_before_any_write() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("mismatched-tls.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    copy_fixture_project("project-a", &root);
+    let token_file = dir.path().join("enroll.token");
+    fs::write(&token_file, ENROLL_TOKEN).expect("token file");
+    let reauth_file = dir.path().join("owner.reauth");
+    fs::write(&reauth_file, OWNER_REAUTH).expect("reauth file");
+    let audit_db = dir.path().join("audit.db");
+    let tls = write_tls_cert(&dir.path().join("pair-a"), false);
+    let other = write_tls_cert(&dir.path().join("pair-b"), false);
+
+    let mut args = serve_args(&db, &root, "http://127.0.0.1:9", false);
+    args.extend(["--task".into(), TASK.into(), "--goal".into(), GOAL.into()]);
+    args.extend(api_args(
+        "127.0.0.1:0",
+        "https://localhost",
+        &audit_db,
+        &token_file,
+        &reauth_file,
+    ));
+    args.extend([
+        "--api-tls-cert".into(),
+        tls.cert_path.display().to_string(),
+        "--api-tls-key".into(),
+        other.key_path.display().to_string(),
+    ]);
+    let output = Command::new(env!("CARGO_BIN_EXE_synapbench"))
+        .args(&args)
+        .output()
+        .expect("run serve");
+    assert!(
+        !output.status.success(),
+        "a mismatched TLS certificate and key must refuse startup"
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "startup refusal must print no ready or tick line: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("product API startup failed"),
+        "startup refusal message missing: {stderr}"
+    );
+    let conn = rusqlite::Connection::open(&db).expect("open db");
+    let tasks: i64 = conn
+        .query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0))
+        .expect("task count");
+    let events: i64 = conn
+        .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
+        .expect("event count");
+    assert_eq!(tasks, 0, "startup refusal must not create a task");
+    assert_eq!(events, 0, "startup refusal must not record events");
 }

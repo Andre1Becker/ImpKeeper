@@ -20,7 +20,8 @@ use synapbench_security::product_api::{
     StorageProductControl, StorageProductData,
 };
 use synapbench_security::remote::{
-    BindMode, RemoteConfig, start_server_with_product_api, start_server_with_product_data,
+    BindMode, RemoteConfig, TlsConfig, start_server_with_product_api,
+    start_server_with_product_data,
 };
 use synapbench_storage::Database;
 
@@ -43,7 +44,8 @@ impl Clock for ArcClock {
 /// Long-running single-project worker loop over the durable queue on an
 /// explicit loopback openai-compatible provider route, with optional product-API
 /// exposure on an explicit loopback remote boundary (read-only by default, write
-/// and control routes behind `--api-write`).
+/// and control routes behind `--api-write`) or on an explicit LAN TLS remote
+/// boundary when `--api-tls-cert` and `--api-tls-key` are given.
 #[derive(Debug, Args)]
 pub struct ServeArgs {
     /// SQLite database path (opened and migrated).
@@ -100,7 +102,7 @@ pub struct ServeArgs {
     /// Graceful stop request file; the loop stops before the next tick when it exists.
     #[arg(long)]
     pub stop_file: Option<PathBuf>,
-    /// Loopback socket address of the read-only product API (e.g. 127.0.0.1:8080 or 127.0.0.1:0).
+    /// Socket address of the product API: loopback only for the plain-HTTP default, any unicast address with the TLS pair (e.g. 127.0.0.1:0 or 192.0.2.10:8443).
     #[arg(long)]
     pub api_addr: Option<String>,
     /// Allowed browser Origin for product-API stream subscriptions (repeatable; at least one).
@@ -118,6 +120,12 @@ pub struct ServeArgs {
     /// Enable the write/control product API surface (requires the API flag group).
     #[arg(long)]
     pub api_write: bool,
+    /// TLS certificate PEM file for the LAN product API (requires --api-tls-key).
+    #[arg(long)]
+    pub api_tls_cert: Option<PathBuf>,
+    /// TLS private key PEM file for the LAN product API (requires --api-tls-cert).
+    #[arg(long)]
+    pub api_tls_key: Option<PathBuf>,
 }
 
 struct ProductApiOptions {
@@ -127,6 +135,7 @@ struct ProductApiOptions {
     enrollment_token: String,
     owner_reauth_secret: String,
     write_enabled: bool,
+    tls: Option<TlsConfig>,
 }
 
 #[derive(Serialize)]
@@ -225,6 +234,33 @@ fn read_secret_file(
     Ok(trimmed.to_string())
 }
 
+/// True for the IPv4 unspecified address and for the IPv4-mapped IPv6
+/// unspecified address (`::ffff:0.0.0.0`), which binds every IPv4 interface.
+fn unspecified_bind(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_unspecified(),
+        std::net::IpAddr::V6(v6) => {
+            v6.is_unspecified()
+                || v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|mapped| mapped.is_unspecified())
+        }
+    }
+}
+
+fn validate_tls_pem_path(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let text = path.to_str().ok_or_else(|| invalid_api_input("api_tls"))?;
+    if text.is_empty() || text.len() > MAX_API_PATH_CHARS || text.chars().any(char::is_control) {
+        return Err(invalid_api_input("api_tls"));
+    }
+    let metadata = std::fs::symlink_metadata(path).map_err(|_| invalid_api_input("api_tls"))?;
+    if !metadata.file_type().is_file() {
+        return Err(invalid_api_input("api_tls"));
+    }
+    std::fs::File::open(path).map_err(|_| invalid_api_input("api_tls"))?;
+    Ok(())
+}
+
 fn validate_product_api_args(
     args: &ServeArgs,
 ) -> Result<Option<ProductApiOptions>, Box<dyn std::error::Error>> {
@@ -233,7 +269,9 @@ fn validate_product_api_args(
         || args.api_audit_db.is_some()
         || args.api_enrollment_token_file.is_some()
         || args.api_owner_reauth_file.is_some()
-        || args.api_write;
+        || args.api_write
+        || args.api_tls_cert.is_some()
+        || args.api_tls_key.is_some();
     if !group_present {
         return Ok(None);
     }
@@ -245,11 +283,30 @@ fn validate_product_api_args(
     if !complete {
         return Err(invalid_api_input("api_flags"));
     }
+    let tls = match (args.api_tls_cert.as_deref(), args.api_tls_key.as_deref()) {
+        (None, None) => None,
+        (Some(cert_pem), Some(key_pem)) => {
+            validate_tls_pem_path(cert_pem)?;
+            validate_tls_pem_path(key_pem)?;
+            Some(TlsConfig {
+                cert_pem: cert_pem.to_path_buf(),
+                key_pem: key_pem.to_path_buf(),
+            })
+        }
+        _ => return Err(invalid_api_input("api_tls")),
+    };
     let addr_text = args.api_addr.as_deref().unwrap_or_default();
     let addr: SocketAddr = addr_text
         .parse()
         .map_err(|_| invalid_api_input("api_addr"))?;
-    if !addr.ip().is_loopback() {
+    if tls.is_some() {
+        // LAN TLS mode refuses the wildcard bind: `allow_wildcard_with_tls`
+        // stays false, so an unspecified address (including the IPv4-mapped
+        // IPv6 form `::ffff:0.0.0.0`) is refused up front.
+        if unspecified_bind(addr.ip()) {
+            return Err(invalid_api_input("api_addr"));
+        }
+    } else if !addr.ip().is_loopback() {
         return Err(invalid_api_input("api_addr"));
     }
     for origin in &args.api_allowed_origins {
@@ -287,6 +344,7 @@ fn validate_product_api_args(
         enrollment_token,
         owner_reauth_secret,
         write_enabled: args.api_write,
+        tls,
     }))
 }
 
@@ -367,9 +425,13 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
             let product_db = Database::open_migrated(&args.db, clock.as_ref(), &mut random)?;
             let product: Arc<dyn ProductDataSource> = Arc::new(StorageProductData::new(product_db));
             let config = RemoteConfig {
-                mode: Some(BindMode::Loopback),
+                mode: Some(if options.tls.is_some() {
+                    BindMode::Lan
+                } else {
+                    BindMode::Loopback
+                }),
                 bind_addr: Some(options.addr),
-                tls: None,
+                tls: options.tls.clone(),
                 trusted_proxies: vec![],
                 allowed_hosts: vec![],
                 allowed_origins: options.allowed_origins.clone(),

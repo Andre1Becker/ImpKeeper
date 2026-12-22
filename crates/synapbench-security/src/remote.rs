@@ -136,6 +136,20 @@ pub enum StartupPlan {
     },
 }
 
+/// True for the IPv4 unspecified address and for the IPv4-mapped IPv6
+/// unspecified address (`::ffff:0.0.0.0`), which binds every IPv4 interface.
+fn unspecified_bind(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_unspecified(),
+        IpAddr::V6(v6) => {
+            v6.is_unspecified()
+                || v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|mapped| mapped.is_unspecified())
+        }
+    }
+}
+
 fn load_cert_validity(cert_pem: &Path, now: i64) -> Result<(), RemoteError> {
     let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert_pem)
         .map_err(|_| RemoteError::TlsConfig)?
@@ -196,7 +210,7 @@ pub fn validate_config(config: &RemoteConfig, now: i64) -> Result<StartupPlan, R
                 return Err(RemoteError::TlsRequired);
             };
             load_cert_validity(&tls.cert_pem, now)?;
-            if addr.ip().is_unspecified() && !config.allow_wildcard_with_tls {
+            if unspecified_bind(addr.ip()) && !config.allow_wildcard_with_tls {
                 return Err(RemoteError::WildcardBindRefused);
             }
             Ok(StartupPlan::Tcp {
@@ -3290,6 +3304,18 @@ mod tests {
             validate_config(&config, NOW),
             Err(RemoteError::WildcardBindRefused)
         );
+        config.bind_addr = Some("[::]:8080".parse().unwrap());
+        assert_eq!(
+            validate_config(&config, NOW),
+            Err(RemoteError::WildcardBindRefused)
+        );
+        // An IPv4-mapped IPv6 unspecified address binds every IPv4 interface.
+        config.bind_addr = Some("[::ffff:0.0.0.0]:8080".parse().unwrap());
+        assert_eq!(
+            validate_config(&config, NOW),
+            Err(RemoteError::WildcardBindRefused)
+        );
+        config.bind_addr = Some("0.0.0.0:8080".parse().unwrap());
         config.allow_wildcard_with_tls = true;
         assert!(validate_config(&config, NOW).is_ok());
 
