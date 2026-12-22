@@ -21,11 +21,12 @@ use synapbench_core::clock::Clock;
 use synapbench_core::redaction::PayloadRedactor;
 use synapbench_core::task::{ResumePolicy, TaskStatus};
 use synapbench_runtime::ToolJob;
+use synapbench_security::approvals::ApprovalStore;
 use synapbench_storage::{StorageError, Task};
 
 use crate::runner::{
     RUNNER_CONTRACT_VERSION, RunnerError, RunnerFailover, RunnerOutcome, RunnerProviderAuth,
-    RunnerRequest, RunnerRoute, run_next_task, validate_request,
+    RunnerRequest, RunnerRoute, run_next_task_with_approvals, validate_request,
 };
 use crate::{
     Orchestrator, OrchestratorError, QuotaResumeDraft, TaskAuthorityRefs, TaskRevalidation,
@@ -64,6 +65,9 @@ pub struct ServeRequest<'a> {
     pub provider_auth: RunnerProviderAuth,
     /// Optional failover configuration forwarded unchanged to every tick.
     pub failover: Option<RunnerFailover<'a>>,
+    /// Optional host-shared approval store forwarded unchanged to every tick's
+    /// runner invocation; `None` keeps the accepted per-invocation store.
+    pub approvals: Option<&'a ApprovalStore>,
     pub seed: Option<ServeSeed<'a>>,
     pub poll_interval_millis: u64,
     pub max_ticks: Option<u32>,
@@ -517,7 +521,7 @@ fn tick_once(
         }
     };
     let runner_req = runner_request(request, &task_id, &goal);
-    match run_next_task(orch, &runner_req, job, clock, redactor) {
+    match run_next_task_with_approvals(orch, &runner_req, job, clock, redactor, request.approvals) {
         Ok(outcome) => tick(
             tick_index,
             "ran",

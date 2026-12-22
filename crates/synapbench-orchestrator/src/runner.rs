@@ -43,7 +43,8 @@ use synapbench_runtime::{
     run_report_continuation,
 };
 use synapbench_security::approvals::{
-    ApprovalScope, ApprovalStore, ReauthProof, reject_model_authority,
+    ApprovalError, ApprovalScope, ApprovalStatus, ApprovalStore, ReauthProof,
+    reject_model_authority,
 };
 use synapbench_security::broker::Broker;
 use synapbench_security::policy::{PolicyEngine, RiskTier};
@@ -60,7 +61,7 @@ use crate::{
 };
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 12;
+pub const RUNNER_CONTRACT_VERSION: u32 = 13;
 /// Synthetic account id used by the loopback fixture route.
 pub const RUNNER_LOOPBACK_ACCOUNT: &str = "loopback-fixture";
 /// Maximum goal length accepted by the runner and stored in a checkpoint.
@@ -1215,6 +1216,24 @@ pub fn run_next_task(
     clock: Arc<dyn Clock>,
     redactor: &dyn PayloadRedactor,
 ) -> Result<RunnerOutcome, RunnerError> {
+    run_next_task_with_approvals(orch, request, job, clock, redactor, None)
+}
+
+/// Runs one runner invocation with an optional host-shared approval store.
+/// Without a shared store the fresh phase binds its one-time approval scope in
+/// a per-invocation in-memory store (the accepted single-invocation
+/// behaviour); with a shared store it reuses the most recent approval for the
+/// exact scope hash instead of submitting a new pending request on every
+/// invocation.
+#[allow(clippy::too_many_arguments)]
+pub fn run_next_task_with_approvals(
+    orch: &mut Orchestrator,
+    request: &RunnerRequest<'_>,
+    job: ToolJob,
+    clock: Arc<dyn Clock>,
+    redactor: &dyn PayloadRedactor,
+    approvals: Option<&ApprovalStore>,
+) -> Result<RunnerOutcome, RunnerError> {
     validate_request(request)?;
     if redaction_would_change(redactor, &json!({"goal": request.goal})) {
         return Err(RunnerError::InvalidInput("redaction_failed"));
@@ -1373,6 +1392,7 @@ pub fn run_next_task(
             attempt,
             phase,
             &failover_scheduled,
+            approvals,
         );
         if result.is_err()
             && let Ok(task) = orch
@@ -1430,6 +1450,7 @@ fn run_claimed(
     attempt: u32,
     phase: Phase,
     failover_scheduled: &Cell<bool>,
+    approvals: Option<&ApprovalStore>,
 ) -> Result<RunnerOutcome, RunnerError> {
     let proof = LeaseProof {
         owner: request.owner,
@@ -1456,6 +1477,7 @@ fn run_claimed(
                 out,
                 &active,
                 failover_scheduled,
+                approvals,
             )
         }
         Phase::ReconcileUnconfirmed { idem_key } => {
@@ -1506,6 +1528,7 @@ fn run_fresh(
     mut out: RunnerOutcome,
     active: &ActiveRoute,
     failover_scheduled: &Cell<bool>,
+    shared_approvals: Option<&ApprovalStore>,
 ) -> Result<RunnerOutcome, RunnerError> {
     let effect_id = idem_key.clone();
 
@@ -1526,21 +1549,37 @@ fn run_fresh(
     let saved_checkpoint_version = Cell::new(Some(first_checkpoint.version));
 
     let project_root = canonical_project_root(request)?;
-    let approvals = ApprovalStore::new(Box::new(ArcClock(clock.clone())));
+    let owned_approvals;
+    let approvals: &ApprovalStore = match shared_approvals {
+        Some(store) => store,
+        None => {
+            owned_approvals = ApprovalStore::new(Box::new(ArcClock(clock.clone())));
+            &owned_approvals
+        }
+    };
     let scope = approval_scope(request, &project_root);
     let approval_id = approvals
-        .submit(scope.clone(), None, true)
+        .resolve_or_submit(scope.clone(), None, true)
         .map_err(|_| RunnerError::Approval)?;
-    if request.approve_read {
+    let pending = approvals
+        .get(&approval_id)
+        .is_some_and(|approval| matches!(approval.status, ApprovalStatus::Pending));
+    if request.approve_read && pending {
         let principal = reject_model_authority("owner").map_err(|_| RunnerError::Approval)?;
         let proof = ReauthProof::from_authenticated_session(
             &principal,
             "headless-owner-session",
             clock.now_unix_seconds(),
         );
-        approvals
-            .approve(&approval_id, &scope, "owner", Some(&proof))
-            .map_err(|_| RunnerError::Approval)?;
+        match approvals.approve(&approval_id, &scope, "owner", Some(&proof)) {
+            Ok(()) => {}
+            // A concurrent owner decision or expiry moved the record between
+            // the pending read and the decision: revalidation below decides
+            // the outcome (approved reuse, waiting, denial or consumption)
+            // instead of aborting the tick with an approval error.
+            Err(ApprovalError::NotPending | ApprovalError::Expired) => {}
+            Err(_) => return Err(RunnerError::Approval),
+        }
     }
     let policy = PolicyEngine::new();
 
@@ -1688,7 +1727,7 @@ fn run_fresh(
         isolation_required: false,
         isolation_satisfied: true,
         approval: Some(ApprovalCheck {
-            store: &approvals,
+            store: approvals,
             approval_id: approval_id.as_str(),
             presented_scope: &scope,
         }),

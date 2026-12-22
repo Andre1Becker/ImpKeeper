@@ -1337,6 +1337,7 @@ fn invalid_failover_inputs_fail_with_failover_config_before_writes() {
         route: tls.route.clone(),
         provider_auth: tls.provider_auth.clone(),
         failover: tls.failover.clone(),
+        approvals: None,
         seed: Some(ServeSeed {
             task_id: TASK,
             goal: GOAL,
@@ -1950,6 +1951,7 @@ fn service_loop_forwards_failover_and_completes_through_route_b() {
         },
         provider_auth: broker_auth(&broker, dyn_gate(&registry)),
         failover: Some(failover),
+        approvals: None,
         seed: Some(ServeSeed {
             task_id: TASK,
             goal: GOAL,
@@ -2015,6 +2017,7 @@ fn run_service_tick(
         provider_auth: broker_auth(broker, dyn_gate(registry)),
         failover,
         seed,
+        approvals: None,
         poll_interval_millis: 0,
         max_ticks: Some(1),
         stop_file: None,

@@ -13,9 +13,11 @@ use synapbench_orchestrator::service::{
     ServeRequest, ServeSeed, ServeTick, serve_loop, validate_serve_request,
 };
 use synapbench_orchestrator::{Orchestrator, TaskRevalidation};
+use synapbench_security::approvals::ApprovalStore;
 use synapbench_security::audit::AuditLog;
 use synapbench_security::product_api::{
-    ProductControlSource, ProductDataSource, StorageProductControl, StorageProductData,
+    ApprovalStoreSource, ProductApprovalSource, ProductControlSource, ProductDataSource,
+    StorageProductControl, StorageProductData,
 };
 use synapbench_security::remote::{
     BindMode, RemoteConfig, start_server_with_product_api, start_server_with_product_data,
@@ -29,6 +31,14 @@ const MIN_API_SECRET_BYTES: usize = 16;
 const MAX_API_SECRET_BYTES: usize = 512;
 const MAX_API_PATH_CHARS: usize = 1024;
 const PRODUCT_API_READY_KIND: &str = "product_api_ready";
+
+struct ArcClock(Arc<dyn Clock>);
+
+impl Clock for ArcClock {
+    fn now_unix_seconds(&self) -> i64 {
+        self.0.now_unix_seconds()
+    }
+}
 
 /// Long-running single-project worker loop over the durable queue on an
 /// explicit loopback openai-compatible provider route, with optional product-API
@@ -291,7 +301,8 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
     }
     let project_root = std::fs::canonicalize(&args.project_root)?;
     let worker = report_worker_binary(args.worker.as_ref())?;
-    let request = ServeRequest {
+    let approvals: Option<Arc<ApprovalStore>>;
+    let mut request = ServeRequest {
         project_id: &args.project,
         project_root: &project_root,
         report: &args.report,
@@ -307,6 +318,7 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
         },
         provider_auth: RunnerProviderAuth::LoopbackFixture,
         failover: None,
+        approvals: None,
         seed,
         poll_interval_millis: args.poll_millis,
         max_ticks: args.max_ticks,
@@ -319,6 +331,15 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
     })?;
     let product_api = validate_product_api_args(args)?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    // The write-capable service shares one process-local approval store between
+    // the service loop (runner invocations) and the product-API approval routes.
+    approvals = match &product_api {
+        Some(options) if options.write_enabled => Some(Arc::new(ApprovalStore::new(Box::new(
+            ArcClock(clock.clone()),
+        )))),
+        _ => None,
+    };
+    request.approvals = approvals.as_deref();
     let redactor = match &product_api {
         Some(options) => Redactor::new([
             options.enrollment_token.clone(),
@@ -373,7 +394,10 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
                     options.enrollment_token.clone(),
                     product,
                     Some(control),
-                    None,
+                    approvals.as_ref().map(|store| {
+                        Arc::new(ApprovalStoreSource::new(Arc::clone(store)))
+                            as Arc<dyn ProductApprovalSource>
+                    }),
                 )
             } else {
                 start_server_with_product_data(

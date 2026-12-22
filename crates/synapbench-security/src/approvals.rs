@@ -137,6 +137,12 @@ pub struct ApprovalStore {
     clock: Box<dyn Clock>,
 }
 
+impl std::fmt::Debug for ApprovalStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApprovalStore").finish_non_exhaustive()
+    }
+}
+
 struct StoreState {
     approvals: HashMap<String, Approval>,
     counter: u64,
@@ -172,6 +178,43 @@ impl ApprovalStore {
         let approval = Approval {
             id: id.clone(),
             scope_hash: scope.request_hash(),
+            scope,
+            status: ApprovalStatus::Pending,
+            created_at: now,
+            expires_at,
+            one_time,
+        };
+        state.approvals.insert(id.clone(), approval);
+        Ok(id)
+    }
+
+    /// Return the most recently created approval whose scope hash equals the
+    /// presented scope hash, whatever its status, and submit a new pending
+    /// request only when none exists. A later invocation for the exact same
+    /// scope therefore reuses the owner's recorded decision instead of
+    /// creating a duplicate request.
+    pub fn resolve_or_submit(
+        &self,
+        scope: ApprovalScope,
+        expires_at: Option<i64>,
+        one_time: bool,
+    ) -> Result<String, ApprovalError> {
+        let now = self.clock.now_unix_seconds();
+        let scope_hash = scope.request_hash();
+        let mut state = self.inner.lock().expect("approval store lock");
+        if let Some(existing) = state
+            .approvals
+            .values()
+            .filter(|approval| approval.scope_hash == scope_hash)
+            .max_by_key(|approval| approval_counter(&approval.id))
+        {
+            return Ok(existing.id.clone());
+        }
+        state.counter += 1;
+        let id = format!("approval-{:06}", state.counter);
+        let approval = Approval {
+            id: id.clone(),
+            scope_hash,
             scope,
             status: ApprovalStatus::Pending,
             created_at: now,
@@ -334,6 +377,13 @@ impl ApprovalStore {
         let state = self.inner.lock().expect("approval store lock");
         state.approvals.get(id).cloned()
     }
+}
+
+/// Monotonic creation sequence of a store-generated approval id.
+fn approval_counter(id: &str) -> u64 {
+    id.strip_prefix("approval-")
+        .and_then(|suffix| suffix.parse().ok())
+        .unwrap_or(0)
 }
 
 /// Reject attempts to turn model/tool text into an owner principal.
@@ -550,6 +600,128 @@ mod tests {
             store.get(&denied).unwrap().status,
             ApprovalStatus::Denied { .. }
         ));
+    }
+
+    #[test]
+    fn resolve_or_submit_reuses_the_exact_scope_record_across_statuses() {
+        let store = ApprovalStore::new(Box::new(FixedClock::new(1000)));
+        let original = scope(RiskTier::R2Modify);
+        let first = store
+            .resolve_or_submit(original.clone(), None, true)
+            .unwrap();
+        // An identical scope reuses the pending request instead of adding one.
+        assert_eq!(
+            store
+                .resolve_or_submit(original.clone(), None, true)
+                .unwrap(),
+            first
+        );
+        assert_eq!(store.list_pending().len(), 1);
+        let fresh = owner_reauth(1000);
+        store
+            .approve(&first, &original, "owner", Some(&fresh))
+            .unwrap();
+        // An approved record is still the same record, never re-submitted.
+        assert_eq!(
+            store
+                .resolve_or_submit(original.clone(), None, true)
+                .unwrap(),
+            first
+        );
+        assert_eq!(store.list_pending().len(), 0);
+        // A material scope change gets a separate record.
+        let mut changed = original.clone();
+        changed.target = "api.other.test:443".into();
+        let second = store
+            .resolve_or_submit(changed.clone(), None, true)
+            .unwrap();
+        assert_ne!(second, first);
+        assert_eq!(store.list_pending().len(), 1);
+        // A denied record is returned as-is, never replaced by a new request.
+        store.deny(&second).unwrap();
+        assert_eq!(
+            store.resolve_or_submit(changed, None, true).unwrap(),
+            second
+        );
+        assert_eq!(store.list_pending().len(), 0);
+        // `submit` keeps creating independent pending requests.
+        let one = store.submit(original.clone(), None, true).unwrap();
+        let two = store.submit(original, None, true).unwrap();
+        assert_ne!(one, two);
+        assert_eq!(store.list_pending().len(), 2);
+    }
+
+    #[test]
+    fn resolve_or_submit_picks_the_latest_record_for_a_scope() {
+        let store = ApprovalStore::new(Box::new(FixedClock::new(1000)));
+        let s = scope(RiskTier::R2Modify);
+        let older = store.submit(s.clone(), None, true).unwrap();
+        let newer = store.submit(s.clone(), Some(5000), true).unwrap();
+        // The newest record for the exact scope wins even when the older one
+        // was decided or expired.
+        store.deny(&older).unwrap();
+        assert_eq!(
+            store.resolve_or_submit(s.clone(), None, true).unwrap(),
+            newer
+        );
+        assert_eq!(store.get(&newer).unwrap().expires_at, Some(5000));
+        let mut fresh_scope = scope(RiskTier::R2Modify);
+        fresh_scope.task_id = "task-2".into();
+        let created = store
+            .resolve_or_submit(fresh_scope.clone(), Some(6000), false)
+            .unwrap();
+        let record = store.get(&created).unwrap();
+        assert_eq!(record.expires_at, Some(6000));
+        assert!(!record.one_time);
+        assert_eq!(record.scope, fresh_scope);
+        // Numeric comparison keeps the latest record after six digits.
+        assert!(approval_counter("approval-1000000") > approval_counter("approval-999999"));
+    }
+
+    #[test]
+    fn resolve_or_submit_reuses_consumed_invalidated_and_expired_records() {
+        let clock = Arc::new(FixedClock::new(1000));
+        let store = ApprovalStore::new(Box::new(SharedClock(clock.clone())));
+        let fresh = owner_reauth(1000);
+
+        let original = scope(RiskTier::R2Modify);
+        let consumed = store
+            .resolve_or_submit(original.clone(), None, true)
+            .unwrap();
+        store
+            .approve(&consumed, &original, "owner", Some(&fresh))
+            .unwrap();
+        assert!(matches!(
+            store.revalidate(&consumed, &original),
+            Ok(ApprovalOutcome::Approved { .. })
+        ));
+        assert_eq!(
+            store.resolve_or_submit(original, None, true).unwrap(),
+            consumed
+        );
+        assert!(store.list_pending().is_empty());
+
+        let mut second = scope(RiskTier::R2Modify);
+        second.task_id = "task-2".into();
+        let withdrawn = store.resolve_or_submit(second.clone(), None, true).unwrap();
+        store.withdraw(&withdrawn).unwrap();
+        assert_eq!(
+            store.resolve_or_submit(second, None, true).unwrap(),
+            withdrawn
+        );
+
+        let mut third = scope(RiskTier::R2Modify);
+        third.task_id = "task-3".into();
+        let expired = store
+            .resolve_or_submit(third.clone(), Some(2000), true)
+            .unwrap();
+        clock.set(2001);
+        assert_eq!(
+            store.approve(&expired, &third, "owner", Some(&fresh)),
+            Err(ApprovalError::Expired)
+        );
+        assert_eq!(store.resolve_or_submit(third, None, true).unwrap(), expired);
+        assert!(store.list_pending().is_empty());
     }
 
     #[test]

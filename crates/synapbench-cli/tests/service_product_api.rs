@@ -621,12 +621,12 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
     stdout_lines.push(ready_line.clone());
     assert!(
         ready_line
-            .starts_with("{\"contract_version\":12,\"kind\":\"product_api_ready\",\"address\":\""),
+            .starts_with("{\"contract_version\":13,\"kind\":\"product_api_ready\",\"address\":\""),
         "ready line shape and key order: {ready_line}"
     );
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_exact_keys(&ready, &READY_KEYS, "ready line");
-    assert_eq!(ready["contract_version"], 12);
+    assert_eq!(ready["contract_version"], 13);
     assert_eq!(ready["kind"], "product_api_ready");
     let address: SocketAddr = ready["address"]
         .as_str()
@@ -832,6 +832,9 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
         assert_eq!(status, 403, "read-only route {path}");
         assert_eq!(body, json!({"error": "route_not_allowed"}), "route {path}");
     }
+    let (status, body) = get_json(address, "/api/v1/projects/project-a/approvals", &cookie);
+    assert_eq!(status, 403, "read-only approval inbox");
+    assert_eq!(body, json!({"error": "route_not_allowed"}));
 
     // A reconnect carrying a recorded cursor replays only later events.
     assert!(
@@ -909,10 +912,10 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
             break value;
         }
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 12);
+        assert_eq!(value["contract_version"], 13);
     };
     assert_exact_keys(&summary, &SUMMARY_KEYS, "summary line");
-    assert_eq!(summary["contract_version"], 12);
+    assert_eq!(summary["contract_version"], 13);
     assert_eq!(summary["stop_reason"], "stop_requested");
     assert_eq!(summary["completed"], 1);
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -984,7 +987,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
             |row| row.get(0),
         )
         .expect("route denial audit rows");
-    assert_eq!(route_denials, 5, "read-only route denials are audited");
+    assert_eq!(route_denials, 6, "read-only route denials are audited");
 }
 
 fn valid_api_command(dir: &tempfile::TempDir, db: &Path, root: &Path, addr: &str) -> Vec<String> {
@@ -1424,12 +1427,12 @@ fn spawn_api_serve(
         .expect("read product API ready line");
     assert!(
         ready_line
-            .starts_with("{\"contract_version\":12,\"kind\":\"product_api_ready\",\"address\":\""),
+            .starts_with("{\"contract_version\":13,\"kind\":\"product_api_ready\",\"address\":\""),
         "ready line shape and key order: {ready_line}"
     );
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_exact_keys(&ready, &READY_KEYS, "ready line");
-    assert_eq!(ready["contract_version"], 12);
+    assert_eq!(ready["contract_version"], 13);
     assert_eq!(ready["kind"], "product_api_ready");
     let address: SocketAddr = ready["address"]
         .as_str()
@@ -1446,7 +1449,7 @@ fn spawn_api_serve(
     let tick_value: Value = serde_json::from_str(&first_tick)
         .unwrap_or_else(|_| panic!("non-JSON first stdout line: {first_tick}"));
     assert_exact_keys(&tick_value, &TICK_KEYS, "first tick line");
-    assert_eq!(tick_value["contract_version"], 12);
+    assert_eq!(tick_value["contract_version"], 13);
     assert_eq!(tick_value["tick"], 1);
     assert_eq!(tick_value["kind"], "idle");
     stdout_lines.push(first_tick);
@@ -1469,11 +1472,11 @@ fn read_api_summary(lines: &mut Vec<String>, rx: &Receiver<String>) -> Value {
             serde_json::from_str(&line).unwrap_or_else(|_| panic!("non-JSON stdout line: {line}"));
         if value.get("stop_reason").is_some() {
             assert_exact_keys(&value, &SUMMARY_KEYS, "summary line");
-            assert_eq!(value["contract_version"], 12);
+            assert_eq!(value["contract_version"], 13);
             return value;
         }
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 12);
+        assert_eq!(value["contract_version"], 13);
     }
 }
 
@@ -1712,10 +1715,19 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
     assert_eq!(status, 409, "second cancel: {body}");
     assert_eq!(body["error"], "invalid_transition");
 
-    // Approval routes have no source on the service and fail closed.
+    // Approval routes are backed by the shared service store: the empty inbox
+    // lists no pending request, and an unknown decision target is not found.
     let (status, body) = get_json(address, "/api/v1/projects/project-a/approvals", &cookie);
-    assert_eq!(status, 503, "approval inbox without source: {body}");
-    assert_eq!(body["error"], "source_unavailable");
+    assert_eq!(status, 200, "empty approval inbox: {body}");
+    assert_exact_keys(
+        &body,
+        &["contract_version", "project_id", "approvals", "truncated"],
+        "approval inbox",
+    );
+    assert_eq!(body["contract_version"], 5);
+    assert_eq!(body["project_id"], "project-a");
+    assert_eq!(body["approvals"], json!([]));
+    assert_eq!(body["truncated"], false);
     let decision_body = format!(
         r#"{{"decision":"approve","expected_scope_hash":"{}"}}"#,
         "a".repeat(64)
@@ -1727,8 +1739,8 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
         &csrf,
         &decision_body,
     );
-    assert_eq!(status, 503, "approval decision without source: {body}");
-    assert_eq!(body["error"], "source_unavailable");
+    assert_eq!(status, 404, "unknown approval decision: {body}");
+    assert_eq!(body["error"], "not_found");
 
     // The submitted task is visible in the bounded task list.
     let (status, list) = get_json(address, "/api/v1/projects/project-a/tasks", &cookie);
@@ -1820,9 +1832,14 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
         "the second cancel denial is audited"
     );
     assert_eq!(
+        denial_count("not_found"),
+        1,
+        "the unknown approval decision denial is audited"
+    );
+    assert_eq!(
         denial_count("source_unavailable"),
-        2,
-        "both source-less approval denials are audited"
+        0,
+        "the write-enabled service no longer answers source_unavailable on approval routes"
     );
     let note_rows: i64 = audit
         .query_row(
@@ -1892,7 +1909,7 @@ fn cli_serve_api_write_goal_less_task_stays_polling_and_is_cancellable_via_api()
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 12);
+        assert_eq!(value["contract_version"], 13);
         if value["kind"] == "busy" && value["reason"] == "goal_missing" {
             busy_tick = Some(value);
         }
@@ -1935,7 +1952,7 @@ fn cli_serve_api_write_goal_less_task_stays_polling_and_is_cancellable_via_api()
             break;
         }
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 12);
+        assert_eq!(value["contract_version"], 13);
         if value["kind"] == "idle" && value["task_id"].is_null() {
             idle_seen = true;
         }
@@ -2060,7 +2077,7 @@ fn cli_serve_api_write_goal_submission_executes_through_the_service_loop() {
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 12);
+        assert_eq!(value["contract_version"], 13);
         if value["kind"] == "ran" && value["task_id"] == "task-goal" {
             ran = Some(value);
         }
@@ -2072,7 +2089,7 @@ fn cli_serve_api_write_goal_submission_executes_through_the_service_loop() {
     let ran = ran.expect("ran tick");
     assert_eq!(ran["reason"], Value::Null);
     let runner = &ran["runner"];
-    assert_eq!(runner["contract_version"], 12);
+    assert_eq!(runner["contract_version"], 13);
     assert_eq!(runner["project_id"], PROJECT);
     assert_eq!(runner["task_id"], "task-goal");
     assert_eq!(runner["outcome"], "completed");
@@ -2203,6 +2220,356 @@ fn cli_serve_api_write_goal_submission_executes_through_the_service_loop() {
             "goal text found in audit storage {path:?}"
         );
     }
+}
+
+#[test]
+fn cli_serve_api_write_shared_approval_source_decides_waiting_task() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("write-approval.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    copy_fixture_project("project-a", &root);
+    let token_file = dir.path().join("enroll.token");
+    fs::write(&token_file, ENROLL_TOKEN).expect("token file");
+    let reauth_file = dir.path().join("owner.reauth");
+    fs::write(&reauth_file, OWNER_REAUTH).expect("reauth file");
+    let audit_db = dir.path().join("audit.db");
+    let stop_file = dir.path().join("service.stop");
+
+    // Two invocations per task (initial wait and approved/denied resume): the
+    // approved task then asks for one continuation answer.
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+    ]);
+    let base_url = server.base_url();
+    let mut srv = spawn_api_serve(
+        &db,
+        &root,
+        20,
+        &stop_file,
+        &audit_db,
+        &token_file,
+        &reauth_file,
+        &base_url,
+        false,
+        true,
+    );
+    let address = srv.address;
+    let (cookie, csrf) = enroll(address, ENROLL_TOKEN);
+    let reauth_body = format!(r#"{{"password":"{OWNER_REAUTH}"}}"#);
+    let (status, body) =
+        post_with_session(address, "/api/v1/auth/reauth", &cookie, &csrf, &reauth_body);
+    assert_eq!(status, 200, "owner reauth: {body}");
+
+    let approval_keys: [&str; 16] = [
+        "approval_id",
+        "project_id",
+        "task_id",
+        "tool",
+        "operation",
+        "target",
+        "parameters",
+        "credential_scope",
+        "risk",
+        "scope_hash",
+        "status",
+        "created_at",
+        "expires_at",
+        "one_time",
+        "decided_at",
+        "decided_by",
+    ];
+    let wait_ran = |srv: &mut ApiServe, task: &str, expected_outcome: &str| -> Value {
+        loop {
+            let line = srv
+                .rx
+                .recv_timeout(Duration::from_secs(30))
+                .expect("tick line");
+            srv.stdout_lines.push(line.clone());
+            let value: Value = serde_json::from_str(&line).expect("tick JSON");
+            assert_exact_keys(&value, &TICK_KEYS, "tick line");
+            assert_eq!(value["contract_version"], 13);
+            if value["kind"] == "ran"
+                && value["task_id"] == task
+                && value["runner"]["outcome"] == expected_outcome
+            {
+                return value;
+            }
+        }
+    };
+
+    // Approved flow: submit a goal-bearing task; the next tick waits approval.
+    let submit_body = json!({"task_id": "task-approve", "goal": GOAL}).to_string();
+    let (status, body) = post_with_session(
+        address,
+        "/api/v1/projects/project-a/tasks",
+        &cookie,
+        &csrf,
+        &submit_body,
+    );
+    assert_eq!(status, 201, "submit task-approve: {body}");
+    let ran = wait_ran(&mut srv, "task-approve", "waiting");
+    let runner = &ran["runner"];
+    assert_eq!(runner["wait_reason"], "approval");
+    assert_eq!(runner["reason"], "approval");
+    assert_eq!(runner["tool_dispatched"], false);
+    assert_eq!(runner["provider_turns"], 1);
+
+    let (status, inbox) = get_json(address, "/api/v1/projects/project-a/approvals", &cookie);
+    assert_eq!(status, 200, "pending approval inbox: {inbox}");
+    assert_exact_keys(
+        &inbox,
+        &["contract_version", "project_id", "approvals", "truncated"],
+        "approval inbox",
+    );
+    assert_eq!(inbox["contract_version"], 5);
+    assert_eq!(inbox["project_id"], "project-a");
+    assert_eq!(inbox["truncated"], false);
+    let approvals = inbox["approvals"].as_array().expect("approvals array");
+    assert_eq!(approvals.len(), 1);
+    let summary = &approvals[0];
+    assert_exact_keys(summary, &approval_keys, "approval summary");
+    assert_eq!(summary["project_id"], "project-a");
+    assert_eq!(summary["task_id"], "task-approve");
+    assert_eq!(summary["tool"], "read_test_report");
+    assert_eq!(summary["operation"], "read_test_report");
+    assert_eq!(summary["target"], "project-a:reports/test-report.json");
+    assert_eq!(summary["credential_scope"], json!([]));
+    assert_eq!(summary["risk"], "R0_observe");
+    assert_eq!(summary["status"], "pending");
+    assert_eq!(summary["expires_at"], Value::Null);
+    assert_eq!(summary["one_time"], true);
+    assert_eq!(summary["decided_at"], Value::Null);
+    assert_eq!(summary["decided_by"], Value::Null);
+    assert_eq!(summary["parameters"]["project"], "project-a");
+    assert_eq!(summary["parameters"]["report"], "reports/test-report.json");
+    let approval_id = summary["approval_id"]
+        .as_str()
+        .expect("approval id")
+        .to_string();
+    let scope_hash = summary["scope_hash"]
+        .as_str()
+        .expect("scope hash")
+        .to_string();
+    assert_eq!(scope_hash.len(), 64);
+    assert!(
+        scope_hash
+            .chars()
+            .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase())
+    );
+
+    // A wrong scope hash leaves the pending request unchanged.
+    let wrong_hash = format!(
+        r#"{{"decision":"approve","expected_scope_hash":"{}"}}"#,
+        "0".repeat(64)
+    );
+    let (status, body) = post_with_session(
+        address,
+        &format!("/api/v1/projects/project-a/approvals/{approval_id}/decision"),
+        &cookie,
+        &csrf,
+        &wrong_hash,
+    );
+    assert_eq!(status, 409, "wrong scope hash: {body}");
+    assert_eq!(body["error"], "scope_mismatch");
+    let (status, inbox) = get_json(address, "/api/v1/projects/project-a/approvals", &cookie);
+    assert_eq!(status, 200);
+    assert_eq!(inbox["approvals"].as_array().map(Vec::len), Some(1));
+    assert_eq!(inbox["approvals"][0]["status"], "pending");
+
+    // Freshly reauthenticated owner approval of the exact scope hash.
+    let (status, body) =
+        post_with_session(address, "/api/v1/auth/reauth", &cookie, &csrf, &reauth_body);
+    assert_eq!(status, 200, "fresh owner reauth: {body}");
+    let approve_body = format!(r#"{{"decision":"approve","expected_scope_hash":"{scope_hash}"}}"#);
+    let (status, decided) = post_with_session(
+        address,
+        &format!("/api/v1/projects/project-a/approvals/{approval_id}/decision"),
+        &cookie,
+        &csrf,
+        &approve_body,
+    );
+    assert_eq!(status, 200, "approve decision: {decided}");
+    assert_exact_keys(
+        &decided,
+        &["contract_version", "approval"],
+        "decision response",
+    );
+    assert_eq!(decided["contract_version"], 5);
+    assert_exact_keys(&decided["approval"], &approval_keys, "decided approval");
+    assert_eq!(decided["approval"]["status"], "approved");
+    assert!(decided["approval"]["decided_at"].as_i64().is_some());
+    assert!(
+        decided["approval"]["decided_by"]
+            .as_str()
+            .is_some_and(|actor| actor.starts_with("remote:"))
+    );
+    let (status, detail) = get_json(
+        address,
+        "/api/v1/projects/project-a/tasks/task-approve",
+        &cookie,
+    );
+    assert_eq!(status, 200, "waiting task detail: {detail}");
+    assert_eq!(detail["task"]["status"], "waiting");
+    assert_eq!(detail["task"]["wait_reason"], "approval");
+    assert_eq!(detail["task"]["resume_policy"], "manual");
+
+    // Resume reuses the approved record, consumes it once and completes.
+    let resume_body = json!({
+        "action": "resume",
+        "expected_version": detail["task"]["version"],
+    })
+    .to_string();
+    let (status, body) = post_with_session(
+        address,
+        "/api/v1/projects/project-a/tasks/task-approve/control",
+        &cookie,
+        &csrf,
+        &resume_body,
+    );
+    assert_eq!(status, 200, "resume approved task: {body}");
+    assert_eq!(body["task"]["status"], "queued");
+    let ran = wait_ran(&mut srv, "task-approve", "completed");
+    let runner = &ran["runner"];
+    assert_eq!(runner["answer"], ANSWER);
+    assert_eq!(runner["status"], "completed");
+    assert_eq!(runner["wait_reason"], Value::Null);
+    assert_eq!(runner["tool_dispatched"], true);
+    assert_eq!(runner["journal_state"], "confirmed");
+    assert_eq!(runner["provider_turns"], 2);
+    assert_eq!(server.request_count(), 3);
+    let (status, inbox) = get_json(address, "/api/v1/projects/project-a/approvals", &cookie);
+    assert_eq!(status, 200);
+    assert_eq!(inbox["approvals"], json!([]));
+
+    // Denied flow: a second goal task waits, is denied, and its resume fails
+    // with approval_invalid without a new pending request or report read.
+    let submit_body = json!({"task_id": "task-deny", "goal": GOAL}).to_string();
+    let (status, body) = post_with_session(
+        address,
+        "/api/v1/projects/project-a/tasks",
+        &cookie,
+        &csrf,
+        &submit_body,
+    );
+    assert_eq!(status, 201, "submit task-deny: {body}");
+    let ran = wait_ran(&mut srv, "task-deny", "waiting");
+    assert_eq!(ran["runner"]["wait_reason"], "approval");
+    let (status, inbox) = get_json(address, "/api/v1/projects/project-a/approvals", &cookie);
+    assert_eq!(status, 200);
+    let approvals = inbox["approvals"].as_array().expect("approvals array");
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0]["task_id"], "task-deny");
+    let deny_id = approvals[0]["approval_id"]
+        .as_str()
+        .expect("deny id")
+        .to_string();
+    let deny_hash = approvals[0]["scope_hash"]
+        .as_str()
+        .expect("deny hash")
+        .to_string();
+    assert_ne!(deny_id, approval_id);
+    let (status, body) =
+        post_with_session(address, "/api/v1/auth/reauth", &cookie, &csrf, &reauth_body);
+    assert_eq!(status, 200, "owner reauth before deny: {body}");
+    let deny_body = format!(r#"{{"decision":"deny","expected_scope_hash":"{deny_hash}"}}"#);
+    let (status, decided) = post_with_session(
+        address,
+        &format!("/api/v1/projects/project-a/approvals/{deny_id}/decision"),
+        &cookie,
+        &csrf,
+        &deny_body,
+    );
+    assert_eq!(status, 200, "deny decision: {decided}");
+    assert_eq!(decided["approval"]["status"], "denied");
+    assert!(decided["approval"]["decided_at"].as_i64().is_some());
+    assert_eq!(decided["approval"]["decided_by"], Value::Null);
+    let (status, detail) = get_json(
+        address,
+        "/api/v1/projects/project-a/tasks/task-deny",
+        &cookie,
+    );
+    assert_eq!(status, 200);
+    assert_eq!(detail["task"]["status"], "waiting");
+    let resume_body = json!({
+        "action": "resume",
+        "expected_version": detail["task"]["version"],
+    })
+    .to_string();
+    let (status, body) = post_with_session(
+        address,
+        "/api/v1/projects/project-a/tasks/task-deny/control",
+        &cookie,
+        &csrf,
+        &resume_body,
+    );
+    assert_eq!(status, 200, "resume denied task: {body}");
+    let ran = wait_ran(&mut srv, "task-deny", "failed");
+    let runner = &ran["runner"];
+    assert_eq!(runner["reason"], "approval_invalid");
+    assert_eq!(runner["status"], "failed");
+    assert_eq!(runner["tool_dispatched"], false);
+    assert_eq!(server.request_count(), 5);
+    let (status, inbox) = get_json(address, "/api/v1/projects/project-a/approvals", &cookie);
+    assert_eq!(status, 200);
+    assert_eq!(inbox["approvals"], json!([]));
+    let (status, detail) = get_json(
+        address,
+        "/api/v1/projects/project-a/tasks/task-deny",
+        &cookie,
+    );
+    assert_eq!(status, 200);
+    assert_eq!(detail["task"]["status"], "failed");
+
+    fs::write(&stop_file, b"stop").expect("stop file");
+    let summary = read_api_summary(&mut srv.stdout_lines, &srv.rx);
+    assert_eq!(summary["stop_reason"], "stop_requested");
+    assert_eq!(summary["completed"], 1);
+    assert_eq!(summary["failed"], 1);
+    let exit = srv.child.wait();
+    assert!(exit.success(), "serve must exit zero after stop_requested");
+    for line in srv.rx.try_iter() {
+        srv.stdout_lines.push(line);
+    }
+    let stderr_text = srv
+        .stderr
+        .take()
+        .expect("stderr handle")
+        .join()
+        .expect("stderr thread");
+    assert_absent("stdout", &srv.stdout_lines.join("\n"));
+    assert_absent("stderr", &stderr_text);
+    assert_no_secrets_in_file_set("service database", &db);
+    assert_no_secrets_in_file_set("audit database", &audit_db);
+
+    let audit = rusqlite::Connection::open(&audit_db).expect("open audit db");
+    let decision_rows: Vec<String> = audit
+        .prepare(
+            "SELECT detail_json FROM audit_log
+             WHERE action = 'remote_session' AND outcome = 'allowed'
+               AND (detail_json LIKE '%approval_approve%' OR detail_json LIKE '%approval_deny%')",
+        )
+        .expect("audit query")
+        .query_map([], |row| row.get(0))
+        .expect("decision rows")
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(decision_rows.len(), 2);
+    let mut seen_actions = Vec::new();
+    for detail_json in &decision_rows {
+        let detail: Value = serde_json::from_str(detail_json).expect("audit detail");
+        assert_exact_keys(&detail, &["action", "approval_id"], "decision audit detail");
+        assert!(!detail_json.contains(&scope_hash));
+        assert!(!detail_json.contains(&deny_hash));
+        assert!(!detail_json.contains("test-report.json"));
+        seen_actions.push(detail["action"].as_str().expect("action").to_string());
+    }
+    seen_actions.sort();
+    assert_eq!(seen_actions, vec!["approval_approve", "approval_deny"]);
 }
 
 #[test]

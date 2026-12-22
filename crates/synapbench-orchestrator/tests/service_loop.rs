@@ -18,6 +18,9 @@ use synapbench_orchestrator::service::{
 use synapbench_orchestrator::{CheckpointDraft, Orchestrator, TaskRevalidation};
 use synapbench_providers::fixture_server::{FixtureResponse, FixtureServer};
 use synapbench_runtime::{MAX_REPORT_BYTES, ToolContext, ToolJob};
+use synapbench_security::approvals::{
+    ApprovalOutcome, ApprovalStatus, ApprovalStore, ReauthProof, reject_model_authority,
+};
 use synapbench_storage::{JournalState, ReplayOutcome, Task, WaitRequest};
 
 const PROJECT: &str = "project-a";
@@ -102,6 +105,7 @@ fn service_request<'a>(
         provider_auth: RunnerProviderAuth::LoopbackFixture,
         failover: None,
         seed,
+        approvals: None,
         poll_interval_millis: 0,
         max_ticks: None,
         stop_file: None,
@@ -2391,4 +2395,190 @@ fn crashed_candidate_with_expired_lease_runs_before_a_later_due_waiting_task() {
         "completed"
     );
     assert_eq!(summary.completed, 2);
+}
+
+struct StoreClock(Arc<dyn Clock>);
+
+impl Clock for StoreClock {
+    fn now_unix_seconds(&self) -> i64 {
+        self.0.now_unix_seconds()
+    }
+}
+
+#[test]
+fn shared_approval_store_reuses_the_scope_record_and_consumes_one_decision() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("shared-approval.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let fixed = Arc::new(FixedClock::new(1_000));
+    let clock: Arc<dyn Clock> = fixed.clone();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    create_task(&mut orch, TASK, clock.as_ref(), &redactor);
+    save_goal_checkpoint(&mut orch, TASK, GOAL, clock.as_ref(), &redactor);
+
+    let server = FixtureServer::start(vec![
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(CITATION_TURN.to_vec()),
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+        FixtureResponse::sse(TOOL_TURN.to_vec()),
+    ]);
+    let base_url = server.base_url();
+    let store = ApprovalStore::new(Box::new(StoreClock(clock.clone())));
+    let mut request = service_request(&root, &base_url, false, None);
+    request.approvals = Some(&store);
+    request.max_ticks = Some(1);
+
+    // First tick reaches the approval gate and waits with one pending request.
+    let (ticks, _) = run_loop(&mut orch, &request, &root, clock.clone(), &redactor, None);
+    assert_eq!(ticks.len(), 1);
+    let outcome = ticks[0].runner.as_ref().expect("runner outcome");
+    assert_eq!(outcome.outcome, "waiting");
+    assert_eq!(outcome.wait_reason.as_deref(), Some("approval"));
+    assert!(!outcome.tool_dispatched);
+    let pending = store.list_pending();
+    assert_eq!(pending.len(), 1);
+    let approval_id = pending[0].id.clone();
+    assert_eq!(pending[0].scope.task_id, TASK);
+    assert_eq!(pending[0].scope.operation, "read_test_report");
+
+    // Resuming while still pending reuses the same request (no duplicate).
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    orch.database_mut()
+        .resume_task(PROJECT, TASK, task.version, clock.as_ref(), &redactor)
+        .expect("resume pending");
+    let (ticks, _) = run_loop(&mut orch, &request, &root, clock.clone(), &redactor, None);
+    let outcome = ticks[0].runner.as_ref().expect("runner outcome");
+    assert_eq!(outcome.outcome, "waiting");
+    assert_eq!(outcome.wait_reason.as_deref(), Some("approval"));
+    let pending = store.list_pending();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, approval_id);
+
+    // Owner approval on the shared record is consumed exactly once on resume.
+    let scope = pending[0].scope.clone();
+    let principal = reject_model_authority("owner").expect("owner");
+    let proof = ReauthProof::from_authenticated_session(&principal, "test-owner", 1_000);
+    store
+        .approve(&approval_id, &scope, "owner", Some(&proof))
+        .expect("approve");
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    orch.database_mut()
+        .resume_task(PROJECT, TASK, task.version, clock.as_ref(), &redactor)
+        .expect("resume approved");
+    let (ticks, _) = run_loop(&mut orch, &request, &root, clock.clone(), &redactor, None);
+    let outcome = ticks[0].runner.as_ref().expect("runner outcome");
+    assert_eq!(outcome.outcome, "completed", "outcome: {outcome:?}");
+    assert_eq!(outcome.answer.as_deref(), Some(ANSWER));
+    assert!(outcome.tool_dispatched);
+    assert_eq!(outcome.journal_state, Some("confirmed"));
+    assert_eq!(store.list_pending().len(), 0);
+    assert!(matches!(
+        store.get(&approval_id).unwrap().status,
+        ApprovalStatus::Consumed { .. }
+    ));
+    assert_eq!(
+        replay_events(&orch, TASK)
+            .iter()
+            .filter(|(kind, _)| kind == "effect_confirmed")
+            .count(),
+        1
+    );
+
+    // A second task is denied: resume fails without a new pending request and
+    // without dispatching the report read.
+    create_task(&mut orch, "task-deny", clock.as_ref(), &redactor);
+    save_goal_checkpoint(&mut orch, "task-deny", GOAL, clock.as_ref(), &redactor);
+    let (ticks, _) = run_loop(&mut orch, &request, &root, clock.clone(), &redactor, None);
+    let outcome = ticks[0].runner.as_ref().expect("runner outcome");
+    assert_eq!(outcome.outcome, "waiting");
+    let pending = store.list_pending();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].scope.task_id, "task-deny");
+    let deny_id = pending[0].id.clone();
+    store.deny(&deny_id).expect("deny");
+    let task = orch
+        .database()
+        .get_task(PROJECT, "task-deny")
+        .expect("task");
+    orch.database_mut()
+        .resume_task(
+            PROJECT,
+            "task-deny",
+            task.version,
+            clock.as_ref(),
+            &redactor,
+        )
+        .expect("resume denied");
+    let (ticks, _) = run_loop(&mut orch, &request, &root, clock.clone(), &redactor, None);
+    let outcome = ticks[0].runner.as_ref().expect("runner outcome");
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(outcome.reason.as_deref(), Some("approval_invalid"));
+    assert!(!outcome.tool_dispatched);
+    assert_eq!(store.list_pending().len(), 0);
+    assert!(matches!(
+        store.get(&deny_id).unwrap().status,
+        ApprovalStatus::Denied { .. }
+    ));
+    assert_eq!(
+        replay_events(&orch, "task-deny")
+            .iter()
+            .filter(|(kind, _)| kind == "effect_confirmed")
+            .count(),
+        0
+    );
+    // A record already consumed by an earlier dispatch fails on resume with
+    // approval_consumed, no new pending request and no dispatch.
+    create_task(&mut orch, "task-consumed", clock.as_ref(), &redactor);
+    save_goal_checkpoint(&mut orch, "task-consumed", GOAL, clock.as_ref(), &redactor);
+    let (ticks, _) = run_loop(&mut orch, &request, &root, clock.clone(), &redactor, None);
+    let outcome = ticks[0].runner.as_ref().expect("runner outcome");
+    assert_eq!(outcome.outcome, "waiting");
+    let pending = store.list_pending();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].scope.task_id, "task-consumed");
+    let consumed_id = pending[0].id.clone();
+    let consumed_scope = pending[0].scope.clone();
+    store
+        .approve(&consumed_id, &consumed_scope, "owner", Some(&proof))
+        .expect("approve consumed fixture");
+    assert!(matches!(
+        store.revalidate(&consumed_id, &consumed_scope),
+        Ok(ApprovalOutcome::Approved { .. })
+    ));
+    let task = orch
+        .database()
+        .get_task(PROJECT, "task-consumed")
+        .expect("task");
+    orch.database_mut()
+        .resume_task(
+            PROJECT,
+            "task-consumed",
+            task.version,
+            clock.as_ref(),
+            &redactor,
+        )
+        .expect("resume consumed");
+    let (ticks, _) = run_loop(&mut orch, &request, &root, clock.clone(), &redactor, None);
+    let outcome = ticks[0].runner.as_ref().expect("runner outcome");
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(outcome.reason.as_deref(), Some("approval_consumed"));
+    assert!(!outcome.tool_dispatched);
+    assert_eq!(store.list_pending().len(), 0);
+    assert!(matches!(
+        store.get(&consumed_id).unwrap().status,
+        ApprovalStatus::Consumed { .. }
+    ));
+    assert_eq!(
+        replay_events(&orch, "task-consumed")
+            .iter()
+            .filter(|(kind, _)| kind == "effect_confirmed")
+            .count(),
+        0
+    );
+    assert_eq!(server.request_count(), 8);
 }
