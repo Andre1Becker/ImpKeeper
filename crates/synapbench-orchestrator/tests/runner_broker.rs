@@ -306,6 +306,269 @@ fn assert_absent(path: &Path, needle: &str) {
     }
 }
 
+#[allow(deprecated)] // Match the existing ring-only WP03 transport fixture.
+fn tls_material(
+    name: &str,
+) -> (
+    rustls::pki_types::CertificateDer<'static>,
+    rustls::ServerConfig,
+) {
+    let issued =
+        rcgen::generate_simple_self_signed(vec![name.to_string()]).expect("TLS certificate");
+    let cert = issued.cert.der().clone();
+    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(issued.signing_key.serialize_der());
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("TLS versions")
+    .with_no_client_auth()
+    .with_single_cert(vec![cert.clone()], key.into())
+    .expect("TLS configuration");
+    (cert, config)
+}
+
+fn tls_auth(
+    fixture: &BrokerFixture,
+    registry: &Arc<CapabilityRegistry>,
+    cert: rustls::pki_types::CertificateDer<'static>,
+) -> RunnerProviderAuth {
+    let transport =
+        synapbench_providers::live_transport::LiveHttpsTransport::with_root_certificates(
+            vec![cert],
+            2_000,
+            65_536,
+        )
+        .expect("TLS transport");
+    RunnerProviderAuth::BrokerLoopbackTls {
+        broker: fixture.broker.clone(),
+        gate: dyn_gate(registry),
+        account_id: ACCOUNT.to_string(),
+        credential_ref: CREDENTIAL_REF.to_string(),
+        transport,
+    }
+}
+
+// Read and answer only inside the TLS stream. Accept with a finite deadline so
+// a regression before connect does not strand a worker in the test process.
+fn tls_exchange(
+    listener: &std::net::TcpListener,
+    config: &Arc<rustls::ServerConfig>,
+    reply: &[u8],
+) -> std::io::Result<(String, serde_json::Value)> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::time::{Duration, Instant};
+    let timeout = Duration::from_secs(3);
+    let until = Instant::now() + timeout;
+    listener.set_nonblocking(true)?;
+    let socket = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < until => {
+                std::thread::park_timeout(Duration::from_millis(5));
+            }
+            Err(err) => return Err(err),
+        }
+    };
+    socket.set_nonblocking(false)?;
+    socket.set_read_timeout(Some(timeout))?;
+    socket.set_write_timeout(Some(timeout))?;
+    let connection = rustls::ServerConnection::new(config.clone()).expect("TLS server");
+    let mut stream = BufReader::new(rustls::StreamOwned::new(connection, socket));
+    let mut head = String::new();
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        if stream.read_line(&mut line)? == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        if let Some(size) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = size.trim().parse::<usize>().expect("request length");
+            assert!(length <= 65_536);
+        }
+        head.push_str(&line);
+        if line == "\r\n" {
+            break;
+        }
+    }
+    let mut body = vec![0; length];
+    stream.read_exact(&mut body)?;
+    let body = serde_json::from_slice(&body).expect("provider request JSON");
+    let tls = stream.get_mut();
+    tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")?;
+    // Force the parser to assemble SSE records across HTTP chunks.
+    let mid = reply.len() / 2;
+    for chunk in [&reply[..mid], &reply[mid..]] {
+        write!(tls, "{:x}\r\n", chunk.len())?;
+        tls.write_all(chunk)?;
+        tls.write_all(b"\r\n")?;
+    }
+    tls.write_all(b"0\r\n\r\n")?;
+    tls.flush()?;
+    Ok((head, body))
+}
+
+#[test]
+fn service_streams_over_verified_loopback_tls_with_broker_credentials() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let mut orch = open_orchestrator(&db, clock.as_ref());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("local address");
+    let (cert, config) = tls_material("127.0.0.1");
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    fixture
+        .broker
+        .store_grant(grant(addr.port(), false))
+        .expect("grant");
+    let registry = registry_fixture(dir.path(), &fixed, true);
+    let base_url = format!("https://{addr}");
+    let req = service_request(
+        &root,
+        &base_url,
+        tls_auth(&fixture, &registry, cert),
+        Some(ServeSeed {
+            task_id: TASK,
+            goal: GOAL,
+        }),
+    );
+    let server = std::thread::spawn(move || {
+        let config = Arc::new(config);
+        [TOOL_TURN, CITATION_TURN].map(|reply| tls_exchange(&listener, &config, reply))
+    });
+    let tick = synapbench_orchestrator::service::serve_tick(
+        &mut orch,
+        &req,
+        file_job(&root),
+        clock,
+        &Redactor::empty(),
+        1,
+    )
+    .expect("serve tick");
+    let received = server.join().expect("server thread");
+    let outcome = tick.runner.expect("runner outcome");
+    assert_eq!(outcome.outcome, "completed");
+    assert_eq!(outcome.answer.as_deref(), Some(ANSWER));
+    assert_eq!(outcome.provider_turns, 2);
+    assert_eq!(outcome.journal_state, Some("confirmed"));
+    assert!(outcome.tool_dispatched);
+    for head in received {
+        let (head, body) = head.expect("TLS request");
+        assert_eq!(body["stream"], true);
+        assert!(
+            head.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"),
+            "wrong request target"
+        );
+        assert!(
+            head.lines().any(|line| line
+                .split_once(": ")
+                .is_some_and(|(key, value)| key.eq_ignore_ascii_case("authorization")
+                    && value == format!("Bearer {SECRET}"))),
+            "vault credential missing"
+        );
+    }
+    assert!(
+        !serde_json::to_string(&outcome)
+            .expect("serialize")
+            .contains(SECRET)
+    );
+    assert_absent(&db, SECRET);
+    assert_absent(&fixture.audit_path, SECRET);
+}
+
+#[test]
+fn loopback_tls_rejects_bad_endpoints_and_denied_consent_before_connect() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let mut orch = open_orchestrator(&dir.path().join("runner.sqlite"), clock.as_ref());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let addr = listener.local_addr().expect("local address");
+    let (cert, _) = tls_material("127.0.0.1");
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    fixture
+        .broker
+        .store_grant(grant(addr.port(), false))
+        .expect("grant");
+    let registry = registry_fixture(dir.path(), &fixed, false);
+    let auth = tls_auth(&fixture, &registry, cert);
+    for url in [
+        "http://127.0.0.1:443",
+        "https://localhost:443",
+        "https://192.0.2.1:443",
+        "https://127.0.0.1:0",
+        "https://127.0.0.1:443?x=y",
+    ] {
+        let req = request(&root, url, TASK, auth.clone());
+        let outcome = run_next_task(
+            &mut orch,
+            &req,
+            file_job(&root),
+            clock.clone(),
+            &Redactor::empty(),
+        );
+        assert_eq!(outcome.expect_err("invalid endpoint").label(), "base_url");
+    }
+    assert!(
+        orch.database()
+            .list_tasks(PROJECT)
+            .expect("tasks")
+            .is_empty()
+    );
+    let base_url = format!("https://{addr}");
+    let plain = request(&root, &base_url, TASK, RunnerProviderAuth::LoopbackFixture);
+    assert_eq!(
+        validate_request(&plain)
+            .expect_err("HTTPS is opt-in")
+            .label(),
+        "base_url"
+    );
+    let req = request(&root, &base_url, TASK, auth);
+    let outcome = run_next_task(&mut orch, &req, file_job(&root), clock, &Redactor::empty())
+        .expect("runner result");
+    assert_eq!(outcome.reason.as_deref(), Some("consent_required"));
+    assert!(!outcome.tool_dispatched);
+    assert_eq!(
+        listener.accept().expect_err("no connection").kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn loopback_tls_never_sends_http_to_an_untrusted_peer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let mut orch = open_orchestrator(&dir.path().join("runner.sqlite"), clock.as_ref());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("local address");
+    let (cert, _) = tls_material("127.0.0.1");
+    let (_, untrusted) = tls_material("127.0.0.1");
+    let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
+    fixture
+        .broker
+        .store_grant(grant(addr.port(), false))
+        .expect("grant");
+    let registry = registry_fixture(dir.path(), &fixed, true);
+    let base_url = format!("https://{addr}");
+    let req = request(&root, &base_url, TASK, tls_auth(&fixture, &registry, cert));
+    let server =
+        std::thread::spawn(move || tls_exchange(&listener, &Arc::new(untrusted), TOOL_TURN));
+    let outcome = run_next_task(&mut orch, &req, file_job(&root), clock, &Redactor::empty())
+        .expect("runner result");
+    let err = server
+        .join()
+        .expect("server thread")
+        .expect_err("no HTTP request");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(outcome.outcome, "failed");
+    assert!(!outcome.tool_dispatched);
+    assert_eq!(outcome.journal_state, None);
+}
+
 #[test]
 fn broker_route_completes_and_never_exposes_the_vault_secret() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -335,8 +598,8 @@ fn broker_route_completes_and_never_exposes_the_vault_secret() {
     let outcome = run_next_task(&mut orch, &req, file_job(&root), clock.clone(), &redactor)
         .expect("run task");
 
-    assert_eq!(RUNNER_CONTRACT_VERSION, 9);
-    assert_eq!(outcome.contract_version, 9);
+    assert_eq!(RUNNER_CONTRACT_VERSION, 10);
+    assert_eq!(outcome.contract_version, 10);
     assert_eq!(outcome.outcome, "completed");
     assert_eq!(outcome.reason, None);
     assert_eq!(outcome.answer.as_deref(), Some(ANSWER));

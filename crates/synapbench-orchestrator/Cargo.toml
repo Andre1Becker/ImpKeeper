@@ -21,3 +21,5 @@ synapbench-runtime = { path = "../synapbench-runtime", version = "0.1.0" }
 [dev-dependencies]
 tempfile.workspace = true
 rusqlite.workspace = true
+rustls.workspace = true
+rcgen.workspace = true

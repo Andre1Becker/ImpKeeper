@@ -1321,7 +1321,9 @@ dependencies = [
 name = "synapbench-orchestrator"
 version = "0.1.0"
 dependencies = [
+ "rcgen",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "synapbench-context",

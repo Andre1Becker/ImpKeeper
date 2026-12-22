@@ -11,7 +11,7 @@ use crate::transport::{
     exchange_http_streaming, validate_request_target,
 };
 
-/// Live HTTPS transport for explicit live-smoke runs only. Accepts only
+/// HTTPS transport used by explicit live smoke and brokered loopback TLS. Accepts only
 /// `https` requests, refuses malformed request targets before any socket is
 /// opened, verifies the peer certificate and hostname with rustls against the
 /// configured root store, follows no redirects and uses no proxy.

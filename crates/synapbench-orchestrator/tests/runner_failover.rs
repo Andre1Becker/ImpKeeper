@@ -886,7 +886,7 @@ fn invalid_failover_inputs_fail_with_failover_config_before_writes() {
     let db_path = dir.path().join("runner-failover-validation.sqlite");
     let root = project_root(dir.path());
     let (_fixed, clock) = fixed_clock();
-    let orch = open_orchestrator(&db_path, clock.as_ref());
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
     let candidates = [candidate(ACCOUNT_B, MODEL_B, false)];
     let requirements = RouteRequirements::default();
     let policy = BackoffPolicy::default();
@@ -899,6 +899,82 @@ fn invalid_failover_inputs_fail_with_failover_config_before_writes() {
         Some(good.clone()),
     );
     validate_request(&ok).expect("valid failover config");
+
+    let fixture = broker_fixture(dir.path(), &_fixed);
+    let registry = registry_fixture(dir.path(), &_fixed);
+    let cert =
+        rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).expect("TLS certificate");
+    let transport =
+        synapbench_providers::live_transport::LiveHttpsTransport::with_root_certificates(
+            vec![cert.cert.der().clone()],
+            2_000,
+            65_536,
+        )
+        .expect("TLS transport");
+    let tls = request(
+        &root,
+        "https://127.0.0.1:8080",
+        RunnerProviderAuth::BrokerLoopbackTls {
+            broker: fixture,
+            gate: registry,
+            account_id: ACCOUNT_A.to_string(),
+            credential_ref: CREDENTIAL_A.to_string(),
+            transport,
+        },
+        Some(good.clone()),
+    );
+    let reads = Arc::new(AtomicU32::new(0));
+    let redactor = Redactor::empty();
+    let service = ServeRequest {
+        project_id: tls.project_id,
+        project_root: tls.project_root,
+        report: tls.report,
+        owner: tls.owner,
+        lease_seconds: tls.lease_seconds,
+        tool_deadline_seconds: tls.tool_deadline_seconds,
+        approve_read: tls.approve_read,
+        route: tls.route.clone(),
+        provider_auth: tls.provider_auth.clone(),
+        failover: tls.failover.clone(),
+        seed: Some(ServeSeed {
+            task_id: TASK,
+            goal: GOAL,
+        }),
+        poll_interval_millis: 0,
+        max_ticks: Some(1),
+        stop_file: None,
+        waiting_revalidation: None,
+    };
+    let run = run_next_task(
+        &mut orch,
+        &tls,
+        counting_job(&root, reads.clone()),
+        clock.clone(),
+        &redactor,
+    );
+    assert_eq!(
+        run.expect_err("runner rejects TLS with failover").label(),
+        "failover_config"
+    );
+    let tick = synapbench_orchestrator::service::serve_tick(
+        &mut orch,
+        &service,
+        counting_job(&root, reads.clone()),
+        clock.clone(),
+        &redactor,
+        1,
+    );
+    assert_eq!(
+        tick.expect_err("service rejects TLS with failover").label(),
+        "failover_config"
+    );
+    assert!(
+        orch.database()
+            .list_tasks(PROJECT)
+            .expect("empty queue")
+            .is_empty()
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
 
     let mut bad_routes = good_routes.clone();
     bad_routes[0].base_url = "https://example.test";
