@@ -1746,6 +1746,15 @@ pub struct ProductApprovalDecisionRequest<'a> {
     pub reauthenticated_at: i64,
 }
 
+/// Result of a contract-version-9 pin-change approval request: the approval
+/// summary plus whether this request created a new pending record (false when
+/// an existing matching pending record was reused).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProductPinChangeApproval {
+    pub approval: ProductApproval,
+    pub created: bool,
+}
+
 /// Trusted-host approval inbox and decision boundary. Reading never
 /// authorizes; only `decide` can change an approval in the WP02 store.
 pub trait ProductApprovalSource: Send + Sync {
@@ -1757,22 +1766,22 @@ pub trait ProductApprovalSource: Send + Sync {
         request: &ProductApprovalDecisionRequest<'_>,
     ) -> Result<ProductApproval, ProductApprovalError>;
     /// Contract-version-9 one-time pending pin-change approval request bound to
-    /// the canonical `pin_change_approval_scope`. A source without this
-    /// capability answers `Unavailable`.
+    /// the canonical `pin_change_approval_scope`. Reports whether a new
+    /// pending record was created so the caller withdraws only a record its own
+    /// request created. A source without this capability answers `Unavailable`.
     fn request_pin_change(
         &self,
         _request: &ProductPinChangeApprovalDraft,
-    ) -> Result<ProductApproval, ProductApprovalError> {
+    ) -> Result<ProductPinChangeApproval, ProductApprovalError> {
         Err(ProductApprovalError::Unavailable)
     }
     /// Fail-closed cleanup for a pin-change approval whose response cannot be
     /// returned safely (for example a response-redaction failure): withdraws
-    /// the just-created record so it neither lingers pending in the inbox nor
-    /// authorizes a later write. The default is a no-op for sources that do
-    /// not expose a withdraw operation.
-    fn withdraw_pin_change(&self, _approval_id: &str) -> Result<(), ProductApprovalError> {
-        Ok(())
-    }
+    /// only a still-`Pending` record created by the caller's own request so it
+    /// neither lingers pending in the inbox nor authorizes a later write, and
+    /// leaves a decided or reused record untouched. Implementations must
+    /// override this (there is no silent default no-op).
+    fn withdraw_pin_change(&self, approval_id: &str) -> Result<(), ProductApprovalError>;
 }
 
 /// Approval source over the accepted in-memory WP02 `ApprovalStore`.
@@ -1869,7 +1878,7 @@ impl ProductApprovalSource for ApprovalStoreSource {
     fn request_pin_change(
         &self,
         request: &ProductPinChangeApprovalDraft,
-    ) -> Result<ProductApproval, ProductApprovalError> {
+    ) -> Result<ProductPinChangeApproval, ProductApprovalError> {
         let scope = pin_change_approval_scope(
             &request.project_id,
             request.scope,
@@ -1877,10 +1886,12 @@ impl ProductApprovalSource for ApprovalStoreSource {
             request.pinned_provider.as_deref(),
             request.pinned_model.as_deref(),
         );
-        // Reuse an existing pending approval for the exact canonical scope
-        // hash and cap the global pending pin-change approvals in the shared
-        // store; no expiry is set for the in-memory store.
-        let id = self
+        // Reuse an existing pending approval only when the exact canonical
+        // scope hash, one_time and expires_at match, and cap the global
+        // pending pin-change approvals in the shared store; expired pending
+        // records are excluded from both reuse and the cap. No expiry is set
+        // for the in-memory store.
+        let (id, created) = self
             .store
             .submit_reusing_pending(scope, None, true, PRODUCT_PIN_APPROVAL_PENDING_LIMIT)
             .map_err(map_approval_error)?;
@@ -1888,11 +1899,16 @@ impl ProductApprovalSource for ApprovalStoreSource {
             .store
             .get(&id)
             .ok_or(ProductApprovalError::Unavailable)?;
-        Ok(ProductApproval::from_store(approval))
+        Ok(ProductPinChangeApproval {
+            approval: ProductApproval::from_store(approval),
+            created,
+        })
     }
 
     fn withdraw_pin_change(&self, approval_id: &str) -> Result<(), ProductApprovalError> {
-        self.store.withdraw(approval_id).map_err(map_approval_error)
+        self.store
+            .withdraw_pending(approval_id)
+            .map_err(map_approval_error)
     }
 }
 
@@ -2185,6 +2201,38 @@ mod tests {
 
         let store = Arc::new(ApprovalStore::new(Box::new(FixedClock::new(1000))));
         let source = ApprovalStoreSource::new(Arc::clone(&store));
+        // Unrelated pending approvals (other tool or other operation) do not
+        // count against the pin-change pending cap even at the same limit.
+        for index in 0..PRODUCT_PIN_APPROVAL_PENDING_LIMIT {
+            let mut other_tool = pin_change_approval_scope(
+                "project-a",
+                RouteScopeKind::Task,
+                &format!("unrelated-tool-{index}"),
+                None,
+                None,
+            );
+            other_tool.tool = "http".into();
+            other_tool.operation = "publish".into();
+            store.submit(other_tool, None, true).unwrap();
+            let mut other_operation = pin_change_approval_scope(
+                "project-a",
+                RouteScopeKind::Task,
+                &format!("unrelated-operation-{index}"),
+                None,
+                None,
+            );
+            other_operation.operation = "other_operation".into();
+            store.submit(other_operation, None, true).unwrap();
+        }
+        let pin_pending = || {
+            store
+                .list_pending()
+                .into_iter()
+                .filter(|approval| {
+                    approval.scope.tool == "route_scope" && approval.scope.operation == "pin_change"
+                })
+                .count()
+        };
         let draft = ProductPinChangeApprovalDraft {
             project_id: "project-a".into(),
             scope: RouteScopeKind::Task,
@@ -2193,41 +2241,85 @@ mod tests {
             pinned_model: Some("model-x".into()),
         };
         let first = source.request_pin_change(&draft).unwrap();
-        assert_eq!(first.status, "pending");
+        assert!(first.created);
+        assert_eq!(first.approval.status, "pending");
         // An identical pending request reuses the exact record.
         let again = source.request_pin_change(&draft).unwrap();
-        assert_eq!(again.approval_id, first.approval_id);
-        assert_eq!(store.list_pending().len(), 1);
+        assert!(!again.created);
+        assert_eq!(again.approval.approval_id, first.approval.approval_id);
+        assert_eq!(pin_pending(), 1);
 
         // Fill the pending budget with distinct scopes.
         for index in 1..PRODUCT_PIN_APPROVAL_PENDING_LIMIT {
             let mut next = draft.clone();
             next.scope_ref = format!("task-{index}");
-            source.request_pin_change(&next).unwrap();
+            assert!(source.request_pin_change(&next).unwrap().created);
         }
-        assert_eq!(
-            store.list_pending().len(),
-            PRODUCT_PIN_APPROVAL_PENDING_LIMIT
-        );
+        assert_eq!(pin_pending(), PRODUCT_PIN_APPROVAL_PENDING_LIMIT);
         let mut overflow = draft.clone();
         overflow.scope_ref = "task-overflow".into();
         let error = source.request_pin_change(&overflow).unwrap_err();
         assert_eq!(error.label(), "pin_approval_limit");
         assert_eq!(error.status(), 409);
-        assert_eq!(
-            store.list_pending().len(),
-            PRODUCT_PIN_APPROVAL_PENDING_LIMIT
-        );
+        assert_eq!(pin_pending(), PRODUCT_PIN_APPROVAL_PENDING_LIMIT);
         // Reusing an existing pending scope is still allowed at the cap.
-        assert_eq!(
-            source.request_pin_change(&draft).unwrap().approval_id,
-            first.approval_id
+        let reused = source.request_pin_change(&draft).unwrap();
+        assert!(!reused.created);
+        assert_eq!(reused.approval.approval_id, first.approval.approval_id);
+        // Withdrawing the created pending approval removes it from the inbox.
+        source
+            .withdraw_pin_change(&first.approval.approval_id)
+            .unwrap();
+        assert_eq!(pin_pending(), PRODUCT_PIN_APPROVAL_PENDING_LIMIT - 1);
+    }
+
+    #[test]
+    fn approval_store_source_does_not_reuse_mismatched_or_expired_pending_records() {
+        use std::sync::Arc;
+        use synapbench_core::clock::FixedClock;
+
+        let store = Arc::new(ApprovalStore::new(Box::new(FixedClock::new(1000))));
+        let source = ApprovalStoreSource::new(Arc::clone(&store));
+        let draft = ProductPinChangeApprovalDraft {
+            project_id: "project-a".into(),
+            scope: RouteScopeKind::Task,
+            scope_ref: "task-0".into(),
+            pinned_provider: Some("provider-a".into()),
+            pinned_model: Some("model-x".into()),
+        };
+        let scope = pin_change_approval_scope(
+            "project-a",
+            RouteScopeKind::Task,
+            "task-0",
+            Some("provider-a"),
+            Some("model-x"),
         );
-        // Withdrawing the just-created approval removes it from the inbox.
-        source.withdraw_pin_change(&first.approval_id).unwrap();
-        assert_eq!(
-            store.list_pending().len(),
-            PRODUCT_PIN_APPROVAL_PENDING_LIMIT - 1
+        // A pre-existing non-one-time pending record with the same scope hash
+        // is not reused for the one-time contract request.
+        let not_one_time = store.submit(scope.clone(), None, false).unwrap();
+        let first = source.request_pin_change(&draft).unwrap();
+        assert!(first.created);
+        assert_ne!(first.approval.approval_id, not_one_time);
+        assert!(first.approval.one_time);
+        assert!(first.approval.expires_at.is_none());
+        assert!(
+            !store.get(&not_one_time).unwrap().one_time,
+            "existing non-one-time record is left untouched"
         );
+        // Withdrawal via the source is compare-and-set: an approved record is
+        // never overwritten.
+        let principal = OwnerPrincipal::owner();
+        let proof = ReauthProof::from_authenticated_session(&principal, "session-owner", 1000);
+        store
+            .approve(&first.approval.approval_id, &scope, "owner", Some(&proof))
+            .unwrap();
+        assert_eq!(
+            source.withdraw_pin_change(&first.approval.approval_id),
+            Err(ProductApprovalError::InvalidTransition)
+        );
+        assert!(matches!(
+            store.get(&first.approval.approval_id).unwrap().status,
+            ApprovalStatus::Approved { .. }
+        ));
     }
 }

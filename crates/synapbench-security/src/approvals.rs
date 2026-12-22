@@ -227,33 +227,46 @@ impl ApprovalStore {
         Ok(id)
     }
 
-    /// Submit a pending approval while reusing an existing pending record for
-    /// the exact canonical scope hash and bounding the number of pending
-    /// records for the same `(tool, operation)` pair. A repeated request for
-    /// the same pending scope returns the existing record instead of growing
-    /// the store; once `max_pending` pending records exist for that tool and
-    /// operation (globally, across projects), a new scope is refused with
-    /// `ApprovalError::LimitReached`.
+    /// Submit a pending approval while reusing an existing pending record with
+    /// the exact canonical scope hash, `one_time` and `expires_at` values, and
+    /// bounding the number of pending records for the same `(tool, operation)`
+    /// pair. Pending records at or past `expires_at` are first transitioned to
+    /// `Expired`, so they are neither reused nor counted against the cap. A
+    /// repeated matching request returns `(existing_id, false)` instead of
+    /// growing the store; once `max_pending` pending records exist for that
+    /// tool and operation (globally, across projects), a new scope is refused
+    /// with `ApprovalError::LimitReached`. Returns `(id, created)`.
     pub fn submit_reusing_pending(
         &self,
         scope: ApprovalScope,
         expires_at: Option<i64>,
         one_time: bool,
         max_pending: usize,
-    ) -> Result<String, ApprovalError> {
+    ) -> Result<(String, bool), ApprovalError> {
         let now = self.clock.now_unix_seconds();
         let scope_hash = scope.request_hash();
         let mut state = self.inner.lock().expect("approval store lock");
+        for approval in state.approvals.values_mut() {
+            if matches!(approval.status, ApprovalStatus::Pending)
+                && approval
+                    .expires_at
+                    .is_some_and(|expires_at| now >= expires_at)
+            {
+                approval.status = ApprovalStatus::Expired { at: now };
+            }
+        }
         if let Some(existing) = state
             .approvals
             .values()
             .filter(|approval| {
                 matches!(approval.status, ApprovalStatus::Pending)
                     && approval.scope_hash == scope_hash
+                    && approval.one_time == one_time
+                    && approval.expires_at == expires_at
             })
             .max_by_key(|approval| approval_counter(&approval.id))
         {
-            return Ok(existing.id.clone());
+            return Ok((existing.id.clone(), false));
         }
         let pending = state
             .approvals
@@ -279,7 +292,7 @@ impl ApprovalStore {
             one_time,
         };
         state.approvals.insert(id.clone(), approval);
-        Ok(id)
+        Ok((id, true))
     }
 
     /// List pending requests for the approval inbox. This is read-only and
@@ -362,11 +375,31 @@ impl ApprovalStore {
         Ok(())
     }
 
-    /// Withdraw an approval before it is used.
+    /// Withdraw an approval before it is used. This unconditional form is kept
+    /// for the accepted WP02 callers that explicitly invalidate a decided
+    /// record; new cleanup paths must use [`Self::withdraw_pending`].
     pub fn withdraw(&self, id: &str) -> Result<(), ApprovalError> {
         let now = self.clock.now_unix_seconds();
         let mut state = self.inner.lock().expect("approval store lock");
         let approval = state.approvals.get_mut(id).ok_or(ApprovalError::NotFound)?;
+        approval.status = ApprovalStatus::Invalidated {
+            at: now,
+            reason: "withdrawn_by_owner".into(),
+        };
+        Ok(())
+    }
+
+    /// Compare-and-set withdrawal for cleanup paths: only a still-`Pending`
+    /// record is invalidated. An approved, denied, consumed, expired or
+    /// invalidated record keeps its recorded status and returns
+    /// `ApprovalError::NotPending`.
+    pub fn withdraw_pending(&self, id: &str) -> Result<(), ApprovalError> {
+        let now = self.clock.now_unix_seconds();
+        let mut state = self.inner.lock().expect("approval store lock");
+        let approval = state.approvals.get_mut(id).ok_or(ApprovalError::NotFound)?;
+        if !matches!(approval.status, ApprovalStatus::Pending) {
+            return Err(ApprovalError::NotPending);
+        }
         approval.status = ApprovalStatus::Invalidated {
             at: now,
             reason: "withdrawn_by_owner".into(),
@@ -387,7 +420,9 @@ impl ApprovalStore {
     }
 
     /// Revalidate at execution time. A material change invalidates the
-    /// approval; a one-time approval is consumed exactly once.
+    /// approval; a one-time approval is consumed exactly once. Expiry only
+    /// transitions a `Pending` or `Approved` record to `Expired`; a decided,
+    /// consumed or already-invalidated record keeps its recorded status.
     pub fn revalidate(
         &self,
         id: &str,
@@ -398,6 +433,10 @@ impl ApprovalStore {
         let approval = state.approvals.get_mut(id).ok_or(ApprovalError::NotFound)?;
         if let Some(expires_at) = approval.expires_at
             && now >= expires_at
+            && matches!(
+                approval.status,
+                ApprovalStatus::Pending | ApprovalStatus::Approved { .. }
+            )
         {
             approval.status = ApprovalStatus::Expired { at: now };
             return Err(ApprovalError::Expired);
@@ -785,19 +824,20 @@ mod tests {
     fn submit_reusing_pending_deduplicates_and_bounds_pending_records() {
         let store = ApprovalStore::new(Box::new(FixedClock::new(1000)));
         let original = scope(RiskTier::R2Modify);
-        let first = store
+        let (first, created) = store
             .submit_reusing_pending(original.clone(), None, true, 2)
             .unwrap();
-        assert_eq!(
-            store
-                .submit_reusing_pending(original.clone(), None, true, 2)
-                .unwrap(),
-            first
-        );
+        assert!(created);
+        let (reused, created) = store
+            .submit_reusing_pending(original.clone(), None, true, 2)
+            .unwrap();
+        assert_eq!(reused, first);
+        assert!(!created);
         assert_eq!(store.list_pending().len(), 1);
         let mut second = original.clone();
         second.task_id = "task-2".into();
-        let second_id = store.submit_reusing_pending(second, None, true, 2).unwrap();
+        let (second_id, created) = store.submit_reusing_pending(second, None, true, 2).unwrap();
+        assert!(created);
         assert_ne!(second_id, first);
         // A third distinct pending scope hits the cap for this tool/operation.
         let mut third = original.clone();
@@ -807,17 +847,188 @@ mod tests {
             Err(ApprovalError::LimitReached)
         );
         assert_eq!(store.list_pending().len(), 2);
-        // An existing pending scope is still reused at the cap.
+        // An existing matching pending scope is still reused at the cap.
         assert_eq!(
             store
                 .submit_reusing_pending(original, None, true, 2)
                 .unwrap(),
-            first
+            (first, false)
         );
         // A different tool/operation pair has its own pending budget.
         let mut other = third;
         other.tool = "other_tool".into();
         assert!(store.submit_reusing_pending(other, None, true, 1).is_ok());
+    }
+
+    #[test]
+    fn submit_reusing_pending_requires_matching_metadata_and_expires_stale_pending() {
+        let clock = Arc::new(FixedClock::new(1000));
+        let store = ApprovalStore::new(Box::new(SharedClock(clock.clone())));
+        let original = scope(RiskTier::R2Modify);
+        // A pending record with the same scope hash but different `one_time` is
+        // not reused for a one-time request.
+        let not_one_time = store.submit(original.clone(), None, false).unwrap();
+        let (created_one_time, created) = store
+            .submit_reusing_pending(original.clone(), None, true, 4)
+            .unwrap();
+        assert!(created);
+        assert_ne!(created_one_time, not_one_time);
+        assert!(!store.get(&not_one_time).unwrap().one_time);
+        assert!(store.get(&created_one_time).unwrap().one_time);
+
+        // Different `expires_at` also prevents reuse.
+        let mut expiring = original.clone();
+        expiring.task_id = "task-expiring".into();
+        let short = store.submit(expiring.clone(), Some(2000), true).unwrap();
+        let (long_lived, created) = store
+            .submit_reusing_pending(expiring.clone(), Some(5000), true, 4)
+            .unwrap();
+        assert!(created);
+        assert_ne!(long_lived, short);
+
+        // A pending record at or past expiry transitions to `Expired` and is
+        // neither reused nor counted against the cap.
+        let mut stale = original.clone();
+        stale.tool = "stale_tool".into();
+        let stale_id = store
+            .submit_reusing_pending(stale.clone(), Some(1500), true, 2)
+            .unwrap()
+            .0;
+        clock.set(1500);
+        let (fresh_id, created) = store
+            .submit_reusing_pending(stale.clone(), Some(1500), true, 2)
+            .unwrap();
+        assert!(created);
+        assert_ne!(fresh_id, stale_id);
+        assert!(matches!(
+            store.get(&stale_id).unwrap().status,
+            ApprovalStatus::Expired { at: 1500 }
+        ));
+        assert_eq!(
+            store.list_pending().len(),
+            5,
+            "five non-expired pending records remain"
+        );
+    }
+
+    #[test]
+    fn withdraw_pending_only_invalidates_a_pending_record() {
+        let store = ApprovalStore::new(Box::new(FixedClock::new(1000)));
+        let s = scope(RiskTier::R2Modify);
+        let fresh = owner_reauth(1000);
+
+        // Pending -> Invalidated.
+        let pending = store.submit(s.clone(), None, true).unwrap();
+        store.withdraw_pending(&pending).unwrap();
+        assert!(matches!(
+            store.get(&pending).unwrap().status,
+            ApprovalStatus::Invalidated { .. }
+        ));
+
+        // Approved keeps its status and refuses withdrawal.
+        let approved = store.submit(s.clone(), None, true).unwrap();
+        store.approve(&approved, &s, "owner", Some(&fresh)).unwrap();
+        assert_eq!(
+            store.withdraw_pending(&approved),
+            Err(ApprovalError::NotPending)
+        );
+        assert!(matches!(
+            store.get(&approved).unwrap().status,
+            ApprovalStatus::Approved { .. }
+        ));
+
+        // Denied keeps its status.
+        let denied = store.submit(s.clone(), None, true).unwrap();
+        store.deny(&denied).unwrap();
+        assert_eq!(
+            store.withdraw_pending(&denied),
+            Err(ApprovalError::NotPending)
+        );
+        assert!(matches!(
+            store.get(&denied).unwrap().status,
+            ApprovalStatus::Denied { .. }
+        ));
+
+        // Consumed keeps its status.
+        let consumed = store.submit(s.clone(), None, true).unwrap();
+        store.approve(&consumed, &s, "owner", Some(&fresh)).unwrap();
+        assert!(matches!(
+            store.revalidate(&consumed, &s),
+            Ok(ApprovalOutcome::Approved { .. })
+        ));
+        assert_eq!(
+            store.withdraw_pending(&consumed),
+            Err(ApprovalError::NotPending)
+        );
+        assert!(matches!(
+            store.get(&consumed).unwrap().status,
+            ApprovalStatus::Consumed { .. }
+        ));
+
+        // Expired keeps its status.
+        let expired = store.submit(s.clone(), Some(500), true).unwrap();
+        assert_eq!(store.deny(&expired), Err(ApprovalError::Expired));
+        assert!(matches!(
+            store.get(&expired).unwrap().status,
+            ApprovalStatus::Expired { .. }
+        ));
+        assert_eq!(
+            store.withdraw_pending(&expired),
+            Err(ApprovalError::NotPending)
+        );
+        assert!(matches!(
+            store.get(&expired).unwrap().status,
+            ApprovalStatus::Expired { .. }
+        ));
+        assert_eq!(
+            store.withdraw_pending("approval-missing"),
+            Err(ApprovalError::NotFound)
+        );
+    }
+
+    #[test]
+    fn withdrawn_or_decided_records_past_expiry_keep_their_status() {
+        let clock = Arc::new(FixedClock::new(1000));
+        let store = ApprovalStore::new(Box::new(SharedClock(clock.clone())));
+        let s = scope(RiskTier::R2Modify);
+        let fresh = owner_reauth(1000);
+
+        let denied = store.submit(s.clone(), Some(2000), false).unwrap();
+        store.deny(&denied).unwrap();
+        let invalidated = store.submit(s.clone(), Some(2000), false).unwrap();
+        store.withdraw_pending(&invalidated).unwrap();
+        let consumed = store.submit(s.clone(), Some(2000), true).unwrap();
+        store.approve(&consumed, &s, "owner", Some(&fresh)).unwrap();
+        assert!(matches!(
+            store.revalidate(&consumed, &s),
+            Ok(ApprovalOutcome::Approved { .. })
+        ));
+        clock.set(2001);
+        // Denied/invalidated/consumed stay decided even past expiry.
+        assert_eq!(
+            store.revalidate(&denied, &s),
+            Err(ApprovalError::NotApproved)
+        );
+        assert_eq!(
+            store.revalidate(&invalidated, &s),
+            Err(ApprovalError::NotApproved)
+        );
+        assert_eq!(
+            store.revalidate(&consumed, &s),
+            Err(ApprovalError::AlreadyConsumed)
+        );
+        assert!(matches!(
+            store.get(&denied).unwrap().status,
+            ApprovalStatus::Denied { .. }
+        ));
+        assert!(matches!(
+            store.get(&invalidated).unwrap().status,
+            ApprovalStatus::Invalidated { .. }
+        ));
+        assert!(matches!(
+            store.get(&consumed).unwrap().status,
+            ApprovalStatus::Consumed { .. }
+        ));
     }
 
     #[test]

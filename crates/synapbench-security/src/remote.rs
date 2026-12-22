@@ -2979,7 +2979,39 @@ fn handle_product_route_scope_pin_approval(
         pinned_model,
     };
     match source.request_pin_change(&draft) {
-        Ok(approval) => {
+        Ok(submission) => {
+            let approval = submission.approval;
+            // The source returns an approval for this request; verify it is
+            // actually bound to this project and canonical scope before using
+            // its id for cleanup or returning it. A mismatched record is never
+            // withdrawn (it may belong to another request) and fails closed.
+            let expected_hash = expected_scope.request_hash();
+            let bound_to_request = approval.project_id == expected_scope.project_id
+                && approval.task_id == expected_scope.task_id
+                && approval.tool == expected_scope.tool
+                && approval.operation == expected_scope.operation
+                && approval.target == expected_scope.target
+                && approval.parameters == expected_scope.parameters
+                && approval.credential_scope == expected_scope.credential_scope
+                && approval.risk == expected_scope.risk.as_str()
+                && approval.scope_hash == expected_hash
+                && approval.status == "pending"
+                && approval.one_time
+                && approval.expires_at.is_none();
+            if !bound_to_request {
+                shared.audit(
+                    Some(project_id),
+                    &auth.session.device_id,
+                    AuditAction::BlockedAction,
+                    path,
+                    "denied",
+                    json!({
+                        "reason": PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+                        "detail": "approval_not_bound_to_request",
+                    }),
+                );
+                return HttpResponse::json(503, json!({"error": PRODUCT_ERROR_SOURCE_UNAVAILABLE}));
+            }
             let body = json!({
                 "contract_version": PRODUCT_API_CONTRACT_VERSION,
                 "approval": approval.to_json(),
@@ -2991,18 +3023,34 @@ fn handle_product_route_scope_pin_approval(
                 "approval",
                 &PRODUCT_APPROVAL_KEYS,
             ) {
-                // Fail closed and withdraw the just-submitted pending approval
-                // so a response that cannot be returned safely leaves no
-                // orphan request in the shared inbox or a later usable grant.
-                let _ = source.withdraw_pin_change(&approval.approval_id);
-                return product_write_denial(
-                    shared,
-                    auth,
+                // Fail closed. Withdraw only a new pending record created by
+                // this request, and only through the compare-and-set pending
+                // withdrawal; a reused (or concurrently decided) record is
+                // left untouched. Report a failed withdrawal in the blocked
+                // audit detail while keeping the fixed 503 body.
+                let mut detail = None;
+                if submission.created {
+                    match source.withdraw_pin_change(&approval.approval_id) {
+                        Ok(()) => {}
+                        Err(_) => detail = Some("withdrawal_failed"),
+                    }
+                }
+                let detail_json = match detail {
+                    Some(detail) => json!({
+                        "reason": PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+                        "detail": detail,
+                    }),
+                    None => json!({"reason": PRODUCT_ERROR_SOURCE_UNAVAILABLE}),
+                };
+                shared.audit(
                     Some(project_id),
+                    &auth.session.device_id,
+                    AuditAction::BlockedAction,
                     path,
-                    503,
-                    PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+                    "denied",
+                    detail_json,
                 );
+                return HttpResponse::json(503, json!({"error": PRODUCT_ERROR_SOURCE_UNAVAILABLE}));
             }
             shared.audit(
                 Some(project_id),
@@ -4966,9 +5014,9 @@ mod tests {
             PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT, PRODUCT_WRITE_RESPONSE_KEYS,
             ProductApproval, ProductApprovalDecisionRequest, ProductApprovalError,
             ProductApprovalSource, ProductEmergencyHaltedTask, ProductEmergencyReport,
-            ProductEmergencyStopState, ProductEmergencyTriggerRef, ProductPinChangeApprovalDraft,
-            ProductRouteScopeList, ProductRouteScopeSetting, ProductTask, StorageProductControl,
-            StorageProductData, pin_change_approval_scope,
+            ProductEmergencyStopState, ProductEmergencyTriggerRef, ProductPinChangeApproval,
+            ProductPinChangeApprovalDraft, ProductRouteScopeList, ProductRouteScopeSetting,
+            ProductTask, StorageProductControl, StorageProductData, pin_change_approval_scope,
         };
         use crate::remote::{product_event_frame, product_resync_frame};
         use std::sync::Mutex;
@@ -11508,6 +11556,12 @@ mod tests {
                         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     Err(ProductApprovalError::Unavailable)
                 }
+                fn withdraw_pin_change(
+                    &self,
+                    _approval_id: &str,
+                ) -> Result<(), ProductApprovalError> {
+                    Err(ProductApprovalError::Unavailable)
+                }
             }
             let clock = Arc::new(FixedClock::new(NOW));
             let concrete = Arc::new(FailingSource {
@@ -12243,6 +12297,13 @@ mod tests {
                 serde_json::from_slice::<Value>(&response).unwrap(),
                 json!({"error": "pin_approval_expired"})
             );
+            assert!(
+                matches!(
+                    store.get(&expired_id).unwrap().status,
+                    ApprovalStatus::Expired { at } if at == NOW + 60
+                ),
+                "the expired approval transitions to `expired` on the refusal"
+            );
             clock.set(NOW);
             reauth(&mut owner);
 
@@ -12795,9 +12856,62 @@ mod tests {
             let (status, value, _) =
                 request_pin_approval(&mut owner, "project-a", &json!({"action": "clear"}));
             assert_eq!(status, 400, "invalid body before project guard: {value}");
-            // Pending pin-change approvals are bounded globally; an identical
-            // pending request is reused even at the cap and a new distinct
-            // scope over the cap is refused `pin_approval_limit`.
+            // Pending pin-change approvals are bounded globally by the request
+            // route; pending approvals for other `(tool, operation)` pairs are
+            // excluded from the pin cap even when the store is already at the
+            // limit. An identical pending request is reused even at the cap
+            // and a new distinct scope over the cap is refused
+            // `pin_approval_limit`.
+            for index in 0..PRODUCT_PIN_APPROVAL_PENDING_LIMIT {
+                let mut unrelated = pin_change_approval_scope(
+                    "project-a",
+                    RouteScopeKind::Task,
+                    &format!("unrelated-{index}"),
+                    None,
+                    None,
+                );
+                if index % 2 == 0 {
+                    unrelated.tool = "http".into();
+                    unrelated.operation = "publish".into();
+                } else {
+                    unrelated.operation = "other_operation".into();
+                }
+                store.submit(unrelated, None, true).unwrap();
+            }
+            let pin_pending_count = || {
+                store
+                    .list_pending()
+                    .into_iter()
+                    .filter(|approval| {
+                        approval.scope.tool == "route_scope"
+                            && approval.scope.operation == "pin_change"
+                    })
+                    .count()
+            };
+            assert_eq!(
+                store.list_pending().len(),
+                PRODUCT_PIN_APPROVAL_PENDING_LIMIT
+            );
+            assert_eq!(pin_pending_count(), 0);
+            let (status, probe, _) = request_pin_approval(
+                &mut owner,
+                "project-a",
+                &pin_request_body(
+                    "task",
+                    "task-limit-probe",
+                    Some("provider-a"),
+                    Some("model-x"),
+                ),
+            );
+            assert_eq!(
+                status, 200,
+                "unrelated pending approvals do not count against the pin cap: {probe}"
+            );
+            let probe_id = probe["approval"]["approval_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            store.withdraw_pending(&probe_id).unwrap();
             let seeded_ids: Vec<String> = (0..PRODUCT_PIN_APPROVAL_PENDING_LIMIT)
                 .map(|index| {
                     store
@@ -12815,9 +12929,11 @@ mod tests {
                         .unwrap()
                 })
                 .collect();
+            assert_eq!(pin_pending_count(), PRODUCT_PIN_APPROVAL_PENDING_LIMIT);
             assert_eq!(
                 store.list_pending().len(),
-                PRODUCT_PIN_APPROVAL_PENDING_LIMIT
+                PRODUCT_PIN_APPROVAL_PENDING_LIMIT * 2,
+                "unrelated pending approvals remain alongside the pin cap"
             );
             let (status, reused, _) = request_pin_approval(
                 &mut owner,
@@ -12826,9 +12942,10 @@ mod tests {
             );
             assert_eq!(status, 200, "reuse at cap: {reused}");
             assert_eq!(reused["approval"]["approval_id"], seeded_ids[0]);
+            assert_eq!(pin_pending_count(), PRODUCT_PIN_APPROVAL_PENDING_LIMIT);
             assert_eq!(
                 store.list_pending().len(),
-                PRODUCT_PIN_APPROVAL_PENDING_LIMIT
+                PRODUCT_PIN_APPROVAL_PENDING_LIMIT * 2
             );
             let (status, overflow, _) = request_pin_approval(
                 &mut owner,
@@ -12842,9 +12959,10 @@ mod tests {
             );
             assert_eq!(status, 409, "pending cap: {overflow}");
             assert_eq!(overflow, json!({"error": "pin_approval_limit"}));
+            assert_eq!(pin_pending_count(), PRODUCT_PIN_APPROVAL_PENDING_LIMIT);
             assert_eq!(
                 store.list_pending().len(),
-                PRODUCT_PIN_APPROVAL_PENDING_LIMIT
+                PRODUCT_PIN_APPROVAL_PENDING_LIMIT * 2
             );
             {
                 let mut sessions = server.shared.sessions.lock().expect("sessions lock");
@@ -12998,10 +13116,14 @@ mod tests {
                 .unwrap();
             assert_eq!(blocked, 1);
 
-            // Response-shape redaction failure after a source returns a
-            // canary-bearing approval fails closed with no allowed audit row.
+            // A source returning an approval not bound to the request (wrong
+            // scope hash, canary-bearing parameters) fails closed before any
+            // response is built or any withdrawal is attempted, with no
+            // allowed audit row and the mismatched id never withdrawn.
             const RESPONSE_CANARY: &str = "CANARY_PIN_RESPONSE_WP13_9D3A";
-            struct CanaryPinSource;
+            struct CanaryPinSource {
+                withdrawals: std::sync::atomic::AtomicUsize,
+            }
             impl ProductApprovalSource for CanaryPinSource {
                 fn list_pending(
                     &self,
@@ -13018,39 +13140,53 @@ mod tests {
                 fn request_pin_change(
                     &self,
                     request: &ProductPinChangeApprovalDraft,
-                ) -> Result<ProductApproval, ProductApprovalError> {
-                    Ok(ProductApproval {
-                        approval_id: "approval-000001".into(),
-                        project_id: request.project_id.clone(),
-                        task_id: String::new(),
-                        tool: "route_scope".into(),
-                        operation: "pin_change".into(),
-                        target: format!("{}:{}", request.scope.as_str(), request.scope_ref),
-                        parameters: json!({
-                            "scope": request.scope.as_str(),
-                            "scope_ref": request.scope_ref,
-                            "pinned_provider": RESPONSE_CANARY,
-                            "pinned_model": null,
-                        }),
-                        credential_scope: vec![],
-                        risk: "R2_modify".into(),
-                        scope_hash: "0".repeat(64),
-                        status: "pending".into(),
-                        created_at: NOW,
-                        expires_at: None,
-                        one_time: true,
-                        decided_at: None,
-                        decided_by: None,
+                ) -> Result<ProductPinChangeApproval, ProductApprovalError> {
+                    Ok(ProductPinChangeApproval {
+                        approval: ProductApproval {
+                            approval_id: "approval-000001".into(),
+                            project_id: request.project_id.clone(),
+                            task_id: String::new(),
+                            tool: "route_scope".into(),
+                            operation: "pin_change".into(),
+                            target: format!("{}:{}", request.scope.as_str(), request.scope_ref),
+                            parameters: json!({
+                                "scope": request.scope.as_str(),
+                                "scope_ref": request.scope_ref,
+                                "pinned_provider": RESPONSE_CANARY,
+                                "pinned_model": null,
+                            }),
+                            credential_scope: vec![],
+                            risk: "R2_modify".into(),
+                            scope_hash: "0".repeat(64),
+                            status: "pending".into(),
+                            created_at: NOW,
+                            expires_at: None,
+                            one_time: true,
+                            decided_at: None,
+                            decided_by: None,
+                        },
+                        created: true,
                     })
                 }
+                fn withdraw_pin_change(
+                    &self,
+                    _approval_id: &str,
+                ) -> Result<(), ProductApprovalError> {
+                    self.withdrawals
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(())
+                }
             }
+            let canary_source = Arc::new(CanaryPinSource {
+                withdrawals: std::sync::atomic::AtomicUsize::new(0),
+            });
             let (shape_server, shape_cert, shape_audit) = start_product_approval_server(
                 Arc::clone(&clock),
                 &db_path,
                 &[RESPONSE_CANARY],
                 vec!["project-a".into()],
                 false,
-                Arc::new(CanaryPinSource),
+                canary_source.clone(),
             );
             let mut shape = connect_tls(&shape_server, shape_cert.path(), "localhost");
             shape.enroll();
@@ -13060,9 +13196,16 @@ mod tests {
                 "project-a",
                 &pin_request_body("task", "task-shape", None, Some("model-x")),
             );
-            assert_eq!(status, 503, "response canary: {value}");
+            assert_eq!(status, 503, "unbound source approval: {value}");
             assert_eq!(value, json!({"error": "source_unavailable"}));
             assert!(!String::from_utf8_lossy(&response).contains(RESPONSE_CANARY));
+            assert_eq!(
+                canary_source
+                    .withdrawals
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "an approval not bound to the request is never withdrawn"
+            );
             shape_server.shutdown();
             let audit = rusqlite::Connection::open(shape_audit.path().join("audit.db")).unwrap();
             let allowed: i64 = audit
@@ -13077,7 +13220,8 @@ mod tests {
             let blocked: i64 = audit
                 .query_row(
                     "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
-                     AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'",
+                     AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'
+                     AND detail_json LIKE '%approval_not_bound_to_request%'",
                     [],
                     |row| row.get(0),
                 )
@@ -13145,6 +13289,169 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(blocked, 1);
+        }
+
+        #[test]
+        fn product_api_route_scope_pin_approval_response_redaction_failure_on_reused_pending_keeps_it()
+         {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("pin-redact-reused.sqlite");
+            let writer = open_writer(&clock, &db_path, 143);
+            drop(writer);
+            // The redactor matches only the response status label `pending`
+            // (absent from the canonical approval scope), so the response
+            // redaction check fails closed after submission.
+            let (server, cert_dir, audit_dir, store) =
+                start_product_pin_server(Arc::clone(&clock), &db_path, &["pending"]);
+            // Pre-existing pending record for the exact canonical scope: the
+            // route request reuses it (created == false).
+            let seeded_id = store
+                .submit(
+                    pin_change_approval_scope(
+                        "project-a",
+                        RouteScopeKind::Task,
+                        "task-reused",
+                        Some("provider-a"),
+                        Some("model-x"),
+                    ),
+                    None,
+                    true,
+                )
+                .unwrap();
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            reauth(&mut owner);
+            let (status, value, response) = request_pin_approval(
+                &mut owner,
+                "project-a",
+                &pin_request_body("task", "task-reused", Some("provider-a"), Some("model-x")),
+            );
+            assert_eq!(status, 503, "reused response redaction failure: {value}");
+            assert_eq!(value, json!({"error": "source_unavailable"}));
+            assert!(!String::from_utf8_lossy(&response).contains("pending"));
+            // The reused record was not created by this request and must stay
+            // pending and intact (not invalidated by the cleanup path).
+            let stored = store.get(&seeded_id).expect("existing record");
+            assert_eq!(stored.status, ApprovalStatus::Pending);
+            assert_eq!(store.list_pending().len(), 1);
+            server.shutdown();
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let allowed: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE outcome = 'allowed'
+                     AND detail_json LIKE '%route_scope_pin_approval_request%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(allowed, 0);
+            let blocked: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(blocked, 1);
+        }
+
+        #[test]
+        fn product_api_route_scope_pin_approval_withdrawal_failure_is_reported() {
+            struct FailingWithdrawSource;
+            fn bound_approval(request: &ProductPinChangeApprovalDraft) -> ProductApproval {
+                let scope = pin_change_approval_scope(
+                    &request.project_id,
+                    request.scope,
+                    &request.scope_ref,
+                    request.pinned_provider.as_deref(),
+                    request.pinned_model.as_deref(),
+                );
+                ProductApproval {
+                    approval_id: "approval-000001".into(),
+                    project_id: scope.project_id.clone(),
+                    task_id: scope.task_id.clone(),
+                    tool: scope.tool.clone(),
+                    operation: scope.operation.clone(),
+                    target: scope.target.clone(),
+                    parameters: scope.parameters.clone(),
+                    credential_scope: scope.credential_scope.clone(),
+                    risk: scope.risk.as_str().into(),
+                    scope_hash: scope.request_hash(),
+                    status: "pending".into(),
+                    created_at: NOW,
+                    expires_at: None,
+                    one_time: true,
+                    decided_at: None,
+                    decided_by: None,
+                }
+            }
+            impl ProductApprovalSource for FailingWithdrawSource {
+                fn list_pending(
+                    &self,
+                    _project_id: &str,
+                ) -> Result<Vec<ProductApproval>, ProductApprovalError> {
+                    Err(ProductApprovalError::Unavailable)
+                }
+                fn decide(
+                    &self,
+                    _request: &ProductApprovalDecisionRequest<'_>,
+                ) -> Result<ProductApproval, ProductApprovalError> {
+                    Err(ProductApprovalError::Unavailable)
+                }
+                fn request_pin_change(
+                    &self,
+                    request: &ProductPinChangeApprovalDraft,
+                ) -> Result<ProductPinChangeApproval, ProductApprovalError> {
+                    Ok(ProductPinChangeApproval {
+                        approval: bound_approval(request),
+                        created: true,
+                    })
+                }
+                fn withdraw_pin_change(
+                    &self,
+                    _approval_id: &str,
+                ) -> Result<(), ProductApprovalError> {
+                    Err(ProductApprovalError::Unavailable)
+                }
+            }
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("pin-withdraw-fail.sqlite");
+            let writer = open_writer(&clock, &db_path, 145);
+            drop(writer);
+            let (server, cert_dir, audit_dir) = start_product_approval_server(
+                Arc::clone(&clock),
+                &db_path,
+                &["pending"],
+                vec!["project-a".into()],
+                false,
+                Arc::new(FailingWithdrawSource),
+            );
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            reauth(&mut owner);
+            let (status, value, response) = request_pin_approval(
+                &mut owner,
+                "project-a",
+                &pin_request_body("task", "task-withdraw", Some("provider-a"), Some("model-x")),
+            );
+            assert_eq!(status, 503, "withdrawal failure: {value}");
+            assert_eq!(value, json!({"error": "source_unavailable"}));
+            assert!(!String::from_utf8_lossy(&response).contains("pending"));
+            server.shutdown();
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let failed: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'
+                     AND detail_json LIKE '%\"detail\":\"withdrawal_failed\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(failed, 1, "failed withdrawal is reported in the audit");
         }
 
         #[test]
