@@ -1,6 +1,6 @@
 # ADR 0100 — WP05 service wake of due `waiting_for_quota` tasks
 
-- Status: proposed under the standing owner approval with local fixture and gate evidence recorded; remote CI pending
+- Status: accepted under the standing owner approval with local fixture and gate evidence recorded and passing remote CI run [50994617452](https://github.com/Andre1Becker/SynapBench/actions/runs/50994617452) on `52d6ed2`; schema 32 unchanged
 - Decision scope: the WP05 headless service loop quota-wait wake (`discover` candidate rule, the `waiting_for_quota` wake branch through `Orchestrator::resume_quota_wait`, the refusal mapping and the `quota_wait_due` tick reason); [runner contract](../contracts/runner-contracts.md) version 9 (`RUNNER_CONTRACT_VERSION = 9`); orchestrator contract 37, quota/failover contract 6, schema 32 and provider contract unchanged
 
 ## Context
