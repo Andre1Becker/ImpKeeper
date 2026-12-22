@@ -1,6 +1,6 @@
 # ADR 0104 — WP13 product API approval inbox and decision routes
 
-- Status: implemented, independently reviewed (findings applied) and locally verified under the standing owner approval; implementation CI pending
+- Status: accepted under the standing owner approval after implementation CI [51039333162](https://github.com/Andre1Becker/SynapBench/actions/runs/51039333162) passed on `d3e4448`; independently reviewed (findings applied) and locally verified
 - Decision scope: the WP02 remote boundary product API approval routes (`GET /api/v1/projects/{project}/approvals`, `POST /api/v1/projects/{project}/approvals/{approval}/decision`), `synapbench_security::product_api` types (`ProductApproval`, `ProductApprovalDecision`, `ProductApprovalError`, `ProductApprovalDecisionRequest`, `ProductApprovalSource`, `ApprovalStoreSource`, the fixed approval key sets and the two new error labels) and the extended `start_server_with_product_api` signature; [product API contract](../contracts/product-api-contracts.md) version 4 (`PRODUCT_API_CONTRACT_VERSION = 4`); `API_SCHEMA_VERSION = 1`, schema 32, runner contract 11 and cursor version 1 unchanged
 
 ## Context
