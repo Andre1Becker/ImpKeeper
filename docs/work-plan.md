@@ -26,6 +26,8 @@ Round 25 (2026-12-21) decides the first-run wizard, the non-interactive `synapbe
 
 Round 23 (2026-12-21) decides the read-only installation doctor `synapbench doctor` (all recommendations accepted); its planned checks are appended to the listed sections and are not results. The WP01 core slice (command, doctor contract v1 and core checks, ADR 0098) is accepted 2026-12-21 under the standing owner approval with local fixture/gate evidence and passing remote CI run 50921110767 on `dbe10f4` recorded in the [WP01 brief](packages/WP01-foundation.md#accepted-slice--round-23-installation-doctor-core-checks-synapbench-doctor); the remaining checks stay planned.
 
+Round 26 (2026-12-22) records the owner amendment for compression-compatibility detection and a per-action compression opt-out when a model reports compressed input or output as unusable; its planned checks are appended to the context acceptance section and are not results.
+
 ## MVP acceptance scenario — recover a coding task remotely
 
 The current ordered task list toward this gate is the [MVP task list](mvp-task-list.md).
