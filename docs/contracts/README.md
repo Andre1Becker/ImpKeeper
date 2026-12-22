@@ -7,4 +7,9 @@ Public contracts between SynapBench packages. The format is decided in [ADR 0116
 - A contract does not restate another package's contract; it lists the integration in a `Cross-package integration` section and links the owning contract.
 - Before committing a restructure, run `scripts/check-contract-restructure.py` against the base revision and the owning documents; it must report `OK`.
 
-Contracts already in this format: [orchestrator](orchestrator-contracts.md) ([changelog](changelog/orchestrator-contracts.md)). The other contracts still use the earlier append-only format and move over in separate slices.
+Contracts already in this format:
+
+- [Orchestrator](orchestrator-contracts.md) ([changelog](changelog/orchestrator-contracts.md)).
+- [Interface](interface-contracts.md) ([changelog](changelog/interface-contracts.md)).
+
+The other contracts still use the earlier append-only format and move over in separate slices.
