@@ -1,6 +1,6 @@
 # ADR 0107 — WP12 live write-enabled composer (task submission with fresh owner reauthentication)
 
-- Status: implemented and locally verified under the standing owner approval; independently reviewed (findings applied); implementation CI pending
+- Status: accepted under the standing owner approval after implementation CI [51067582566](https://github.com/Andre1Becker/SynapBench/actions/runs/51067582566) passed on `f14352c`; independently reviewed (findings applied) and locally verified
 - Decision scope: the WP12 live write client and workspace (`ui/packages/design-system/src/live.ts`, `ui/packages/design-system/src/components/LiveWorkspace.tsx`, `ui/packages/design-system/src/styles/components.css`), [interface contract](../contracts/interface-contracts.md) version 15 (`UI_CONTRACT_VERSION = 15`), the Rust-generated write golden (`crates/synapbench-security/tests/product_api_ui_golden.rs`, `ui/packages/design-system/tests/fixtures/live-api-rust-golden.json`); the product API contract 4 wire shapes, the WP02 authority boundary and schema 32 unchanged
 
 ## Context
