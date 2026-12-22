@@ -100,6 +100,7 @@ fn service_request<'a>(
             max_output_tokens: Some(256),
         },
         provider_auth: RunnerProviderAuth::LoopbackFixture,
+        failover: None,
         seed,
         poll_interval_millis: 0,
         max_ticks: None,
@@ -242,6 +243,7 @@ fn crashed_after_confirmed_read(
             max_output_tokens: Some(256),
         },
         provider_auth: RunnerProviderAuth::LoopbackFixture,
+        failover: None,
     };
     let outcome = run_next_task(
         orch,

@@ -17,10 +17,13 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use serde_json::{Value, json};
+use synapbench_context::{MAX_CONTEXT_RESOURCE_TOKENS, RotationReason, RotationResource};
 use synapbench_core::clock::Clock;
+use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::redaction::PayloadRedactor;
 use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use synapbench_providers::adapters::ProviderAdapter;
+use synapbench_providers::backoff::BackoffPolicy;
 use synapbench_providers::capability::{
     ModelCapabilities, ProjectConstraints, ProviderRuntimeGate,
 };
@@ -32,6 +35,7 @@ use synapbench_providers::contract::{
     ErrorKind, Message, Modality, NormalizedEvent, ProviderKind, ProviderRequest, ResponseFormat,
     Role,
 };
+use synapbench_providers::quota_failover::{RouteCandidate, RouteRequirements};
 use synapbench_providers::transport::FixtureHttpTransport;
 use synapbench_runtime::{
     ApprovalCheck, Citation, DispatchControls, Outcome, RunResult, ToolJob, run_report,
@@ -43,14 +47,19 @@ use synapbench_security::approvals::{
 use synapbench_security::broker::Broker;
 use synapbench_security::policy::{PolicyEngine, RiskTier};
 use synapbench_storage::{
-    FinishOutcome, JournalEntry, JournalState, LeaseProof, NewEffect, StorageError, Task,
+    AttemptMode, ContextEntryDraft, FinishOutcome, HandoverKind, JournalEntry, JournalState,
+    LeaseProof, NewEffect, StorageError, Task, TaskHandover,
 };
 use thiserror::Error;
 
-use crate::{CheckpointDraft, FinishRequest, Orchestrator, OrchestratorError, WaitRequest};
+use crate::{
+    CheckpointDraft, FailoverHandoverBuildFields, FailoverHandoverFields, FailoverResolution,
+    FinishRequest, Orchestrator, OrchestratorError, ProviderFailureDraft, ProviderFailureInput,
+    TaskAuthorityRefs, WaitRequest, route_breaker_key,
+};
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 7;
+pub const RUNNER_CONTRACT_VERSION: u32 = 8;
 /// Synthetic account id used by the loopback fixture route.
 pub const RUNNER_LOOPBACK_ACCOUNT: &str = "loopback-fixture";
 /// Maximum goal length accepted by the runner and stored in a checkpoint.
@@ -124,6 +133,50 @@ pub struct RunnerRoute<'a> {
     pub max_output_tokens: Option<u32>,
 }
 
+/// Explicit loopback route entry resolving a selected failover target to a
+/// route endpoint and broker credential reference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunnerFailoverRoute<'a> {
+    pub provider: ProviderKind,
+    pub account_id: &'a str,
+    pub model: &'a str,
+    pub model_version: &'a str,
+    pub base_url: &'a str,
+    pub credential_ref: &'a str,
+}
+
+/// Bounded host-supplied failover configuration of one runner invocation.
+#[derive(Clone)]
+pub struct RunnerFailover<'a> {
+    pub source_provider: ProviderKind,
+    pub source_session: &'a str,
+    pub target_session: &'a str,
+    pub actor: &'a str,
+    pub decision_note: &'a str,
+    pub candidates: &'a [RouteCandidate],
+    pub requirements: &'a RouteRequirements,
+    pub routes: &'a [RunnerFailoverRoute<'a>],
+    pub breaker_failure_threshold: u32,
+    pub breaker_open_duration_s: i64,
+    pub wait_policy: &'a BackoffPolicy,
+    pub wait_attempt: u32,
+    pub wait_limit_seconds: i64,
+    pub wait_resume_policy: ResumePolicy,
+    pub rotation_tokens_before: u64,
+    pub rotation_tokens_after: u64,
+    pub target_context_tokens: u64,
+}
+
+impl std::fmt::Debug for RunnerFailover<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunnerFailover")
+            .field("source_provider", &self.source_provider)
+            .field("routes", &self.routes.len())
+            .field("candidates", &self.candidates.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Provider credential and consent boundary of one runner invocation.
 #[derive(Clone)]
 pub enum RunnerProviderAuth {
@@ -172,6 +225,7 @@ pub struct RunnerRequest<'a> {
     pub approve_read: bool,
     pub route: RunnerRoute<'a>,
     pub provider_auth: RunnerProviderAuth,
+    pub failover: Option<RunnerFailover<'a>>,
 }
 
 /// Fixed-key serializable result of one runner invocation.
@@ -297,17 +351,17 @@ fn valid_report_name(name: &str) -> Result<(), RunnerError> {
     Ok(())
 }
 
-fn valid_loopback_base_url(base_url: &str) -> Result<(), RunnerError> {
+fn valid_loopback_base_url_label(base_url: &str, label: &'static str) -> Result<(), RunnerError> {
     let rest = base_url
         .strip_prefix("http://")
-        .ok_or(RunnerError::InvalidInput("base_url"))?;
+        .ok_or(RunnerError::InvalidInput(label))?;
     if base_url.len() > MAX_MODEL_CHARS
         || !base_url.bytes().all(|b| {
             b.is_ascii_alphanumeric()
                 || matches!(b, b':' | b'/' | b'.' | b'_' | b'-' | b'[' | b']' | b'~')
         })
     {
-        return Err(RunnerError::InvalidInput("base_url"));
+        return Err(RunnerError::InvalidInput(label));
     }
     let authority = rest.split('/').next().unwrap_or("");
     let (host, port) = if let Some(port) = authority.strip_prefix("[::1]:") {
@@ -315,15 +369,118 @@ fn valid_loopback_base_url(base_url: &str) -> Result<(), RunnerError> {
     } else {
         authority
             .rsplit_once(':')
-            .ok_or(RunnerError::InvalidInput("base_url"))?
+            .ok_or(RunnerError::InvalidInput(label))?
     };
-    let port: u16 = port
-        .parse()
-        .map_err(|_| RunnerError::InvalidInput("base_url"))?;
+    let port: u16 = port.parse().map_err(|_| RunnerError::InvalidInput(label))?;
     if port == 0 || !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
-        return Err(RunnerError::InvalidInput("base_url"));
+        return Err(RunnerError::InvalidInput(label));
     }
     Ok(())
+}
+
+fn valid_loopback_base_url(base_url: &str) -> Result<(), RunnerError> {
+    valid_loopback_base_url_label(base_url, "base_url")
+}
+
+fn valid_failover(
+    failover: &RunnerFailover<'_>,
+    primary_account: &str,
+    primary_model: &str,
+) -> Result<(), RunnerError> {
+    let bad = || RunnerError::InvalidInput("failover_config");
+    valid_token("failover_config", failover.source_session, MAX_TOKEN_CHARS)?;
+    valid_token("failover_config", failover.target_session, MAX_TOKEN_CHARS)?;
+    valid_token("failover_config", failover.actor, MAX_TOKEN_CHARS)?;
+    if failover.source_provider != ProviderKind::OpenAiCompatible
+        || failover.decision_note.is_empty()
+        || failover.decision_note.chars().count() > 256
+        || failover.decision_note.chars().any(char::is_control)
+        || failover.breaker_failure_threshold == 0
+        || failover.breaker_failure_threshold > 1_000
+        || failover.breaker_open_duration_s <= 0
+        || failover.breaker_open_duration_s > 86_400
+        || failover.wait_attempt > 1_000_000
+        || failover.wait_limit_seconds <= 0
+        || failover.wait_limit_seconds > 86_400
+        || failover.rotation_tokens_before > MAX_CONTEXT_RESOURCE_TOKENS
+        || failover.rotation_tokens_after > failover.rotation_tokens_before
+        || failover.target_context_tokens == 0
+        || failover.target_context_tokens > MAX_CONTEXT_RESOURCE_TOKENS
+        || failover.candidates.is_empty()
+        || failover.candidates.len() > 64
+        || failover.routes.is_empty()
+        || failover.routes.len() > 16
+    {
+        return Err(bad());
+    }
+    for route in failover.routes {
+        if route.provider != ProviderKind::OpenAiCompatible {
+            return Err(bad());
+        }
+        valid_token("failover_config", route.account_id, MAX_TOKEN_CHARS)?;
+        valid_token("failover_config", route.credential_ref, MAX_TOKEN_CHARS)?;
+        if !valid_failover_model(route.model) {
+            return Err(bad());
+        }
+        valid_model_text("failover_config", route.model_version)?;
+        valid_loopback_base_url_label(route.base_url, "failover_config")?;
+    }
+    for (index, route) in failover.routes.iter().enumerate() {
+        if failover.routes[..index]
+            .iter()
+            .any(|earlier| earlier.provider == route.provider && earlier.model == route.model)
+        {
+            return Err(bad());
+        }
+    }
+    for candidate in failover.candidates {
+        let routed = failover.routes.iter().any(|route| {
+            route.provider == candidate.provider
+                && route.account_id == candidate.account_id
+                && route.model == candidate.model
+                && route.model_version == candidate.model_version
+        });
+        if !routed {
+            return Err(bad());
+        }
+    }
+    for route in failover.routes {
+        let candidate = failover.candidates.iter().any(|candidate| {
+            candidate.provider == route.provider
+                && candidate.account_id == route.account_id
+                && candidate.model == route.model
+                && candidate.model_version == route.model_version
+        });
+        if !candidate {
+            return Err(bad());
+        }
+    }
+    if !valid_failover_model(primary_model) {
+        return Err(bad());
+    }
+    let breaker_key = route_breaker_key(failover.source_provider, primary_account, primary_model);
+    if !breaker_key_is_token(&breaker_key) {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+fn breaker_key_is_token(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 128
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
+}
+
+/// Model names used by the failover decision and handover target must satisfy
+/// the storage route-token rule.
+fn valid_failover_model(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_MODEL_CHARS
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
 }
 
 /// Canonical absolute project root bound into the approval scope. The
@@ -385,6 +542,19 @@ pub fn validate_request(request: &RunnerRequest<'_>) -> Result<(), RunnerError> 
     {
         valid_token("provider_auth", account_id, MAX_TOKEN_CHARS)?;
         valid_token("provider_auth", credential_ref, MAX_TOKEN_CHARS)?;
+    }
+    if let Some(failover) = &request.failover {
+        let primary_account = match &request.provider_auth {
+            RunnerProviderAuth::LoopbackFixture => RUNNER_LOOPBACK_ACCOUNT,
+            RunnerProviderAuth::Broker { account_id, .. } => account_id.as_str(),
+        };
+        valid_failover(failover, primary_account, request.route.model_id)?;
+        // The canonical snapshot always holds at least the `objective` entry
+        // (kind 9 bytes plus the goal bytes), so a smaller capacity can never
+        // hold the protected context floor.
+        if failover.target_context_tokens < 9 + request.goal.len() as u64 {
+            return Err(RunnerError::InvalidInput("failover_config"));
+        }
     }
     Ok(())
 }
@@ -452,6 +622,27 @@ fn journal_state(
         .map(|entry| entry.state.as_str())
 }
 
+fn outcome_journal_state(
+    orch: &Orchestrator,
+    request: &RunnerRequest<'_>,
+    task: &Task,
+) -> Option<&'static str> {
+    let own = read_idem_key(request, task.attempt);
+    if let Some(state) = journal_state(orch, request.project_id, request.task_id, &own) {
+        return Some(state);
+    }
+    if task.attempt > 1
+        && handover_attempt(orch, request, task)
+            .ok()
+            .flatten()
+            .is_some()
+    {
+        let source = read_idem_key(request, task.attempt - 1);
+        return journal_state(orch, request.project_id, request.task_id, &source);
+    }
+    None
+}
+
 fn outcome_status(orch: &Orchestrator, project_id: &str, task_id: &str) -> Option<String> {
     orch.database()
         .get_task(project_id, task_id)
@@ -491,52 +682,150 @@ enum ResumeCheck {
     Outcome(RunnerOutcome),
 }
 
-fn runner_client(request: &RunnerRequest<'_>) -> (ProviderClient, CallContext) {
-    let adapter = ProviderAdapter::openai_compatible(request.route.base_url);
-    let (credentials, gate, context): (
-        Arc<dyn CredentialSource>,
-        Arc<dyn ProviderRuntimeGate>,
-        CallContext,
-    ) = match &request.provider_auth {
+/// Resolved provider route of the current attempt: the invocation route for an
+/// initial or fresh attempt, or the handover target route entry for a
+/// `handover` attempt.
+struct ActiveRoute {
+    base_url: String,
+    model_id: String,
+    model_version: String,
+    account_id: String,
+    credential_ref: String,
+}
+
+fn primary_active_route(request: &RunnerRequest<'_>) -> ActiveRoute {
+    let (account_id, credential_ref) = match &request.provider_auth {
         RunnerProviderAuth::LoopbackFixture => (
-            Arc::new(StaticCredentialSource::new(LOOPBACK_CREDENTIAL_VALUE)),
-            Arc::new(LoopbackFixtureGate {
-                model_id: request.route.model_id.to_string(),
-                model_version: request.route.model_version.to_string(),
-            }),
-            CallContext {
-                project_id: request.project_id.to_string(),
-                task_id: request.task_id.to_string(),
-                agent: "synapbench-runner".to_string(),
-                tool: "provider".to_string(),
-                operation: "generate".to_string(),
-                account_id: RUNNER_LOOPBACK_ACCOUNT.to_string(),
-                credential_ref: Some(LOOPBACK_CREDENTIAL_REF.to_string()),
-                credential_state: CredentialState::Valid,
-                workflow: None,
-            },
+            RUNNER_LOOPBACK_ACCOUNT.to_string(),
+            LOOPBACK_CREDENTIAL_REF.to_string(),
         ),
         RunnerProviderAuth::Broker {
-            broker,
-            gate,
             account_id,
             credential_ref,
-        } => (
-            Arc::new(BrokerCredentialSource::new(Arc::clone(broker))),
-            Arc::clone(gate),
-            CallContext {
-                project_id: request.project_id.to_string(),
-                task_id: request.task_id.to_string(),
-                agent: "synapbench-runner".to_string(),
-                tool: "provider".to_string(),
-                operation: "generate".to_string(),
-                account_id: account_id.clone(),
-                credential_ref: Some(credential_ref.clone()),
-                credential_state: CredentialState::Valid,
-                workflow: None,
-            },
+            ..
+        } => (account_id.clone(), credential_ref.clone()),
+    };
+    ActiveRoute {
+        base_url: request.route.base_url.to_string(),
+        model_id: request.route.model_id.to_string(),
+        model_version: request.route.model_version.to_string(),
+        account_id,
+        credential_ref,
+    }
+}
+
+/// Returns the stored handover row when the task's current attempt is a
+/// `handover` attempt. Read-only.
+fn handover_attempt(
+    orch: &Orchestrator,
+    request: &RunnerRequest<'_>,
+    task: &Task,
+) -> Result<Option<TaskHandover>, RunnerError> {
+    let attempts = orch
+        .database()
+        .list_attempts(request.project_id, request.task_id)?;
+    let Some(current) = attempts
+        .iter()
+        .find(|attempt| attempt.attempt_number == task.attempt)
+    else {
+        return Ok(None);
+    };
+    if current.mode != AttemptMode::Handover {
+        return Ok(None);
+    }
+    let seq = current
+        .handover_seq
+        .ok_or(RunnerError::InvalidInput("resume_binding_mismatch"))?;
+    let handover = orch
+        .list_handovers(request.project_id, request.task_id)?
+        .into_iter()
+        .find(|handover| handover.handover_seq == seq)
+        .ok_or(RunnerError::InvalidInput("resume_binding_mismatch"))?;
+    // The runner only resumes failover handover attempts; other handover kinds
+    // fail closed rather than being treated as fresh attempts.
+    if handover.kind != HandoverKind::Failover {
+        return Err(RunnerError::InvalidInput("resume_route_missing"));
+    }
+    Ok(Some(handover))
+}
+
+fn active_route_for_handover(
+    request: &RunnerRequest<'_>,
+    handover: &TaskHandover,
+) -> Result<ActiveRoute, RunnerError> {
+    let failover = request
+        .failover
+        .as_ref()
+        .ok_or(RunnerError::InvalidInput("resume_route_missing"))?;
+    let route = failover
+        .routes
+        .iter()
+        .find(|route| {
+            route.provider.as_str() == handover.target_provider
+                && route.model == handover.target_model
+        })
+        .ok_or(RunnerError::InvalidInput("resume_route_missing"))?;
+    let (account_id, credential_ref) = match &request.provider_auth {
+        RunnerProviderAuth::LoopbackFixture => (
+            RUNNER_LOOPBACK_ACCOUNT.to_string(),
+            LOOPBACK_CREDENTIAL_REF.to_string(),
+        ),
+        RunnerProviderAuth::Broker { .. } => (
+            route.account_id.to_string(),
+            route.credential_ref.to_string(),
         ),
     };
+    Ok(ActiveRoute {
+        base_url: route.base_url.to_string(),
+        model_id: route.model.to_string(),
+        model_version: route.model_version.to_string(),
+        account_id,
+        credential_ref,
+    })
+}
+
+fn active_route(
+    orch: &Orchestrator,
+    request: &RunnerRequest<'_>,
+    task: &Task,
+) -> Result<ActiveRoute, RunnerError> {
+    if let Some(handover) = handover_attempt(orch, request, task)? {
+        active_route_for_handover(request, &handover)
+    } else {
+        Ok(primary_active_route(request))
+    }
+}
+
+fn runner_client(
+    request: &RunnerRequest<'_>,
+    active: &ActiveRoute,
+) -> (ProviderClient, CallContext) {
+    let adapter = ProviderAdapter::openai_compatible(&active.base_url);
+    let context = CallContext {
+        project_id: request.project_id.to_string(),
+        task_id: request.task_id.to_string(),
+        agent: "synapbench-runner".to_string(),
+        tool: "provider".to_string(),
+        operation: "generate".to_string(),
+        account_id: active.account_id.clone(),
+        credential_ref: Some(active.credential_ref.clone()),
+        credential_state: CredentialState::Valid,
+        workflow: None,
+    };
+    let (credentials, gate): (Arc<dyn CredentialSource>, Arc<dyn ProviderRuntimeGate>) =
+        match &request.provider_auth {
+            RunnerProviderAuth::LoopbackFixture => (
+                Arc::new(StaticCredentialSource::new(LOOPBACK_CREDENTIAL_VALUE)),
+                Arc::new(LoopbackFixtureGate {
+                    model_id: active.model_id.clone(),
+                    model_version: active.model_version.clone(),
+                }),
+            ),
+            RunnerProviderAuth::Broker { broker, gate, .. } => (
+                Arc::new(BrokerCredentialSource::new(Arc::clone(broker))),
+                Arc::clone(gate),
+            ),
+        };
     let client = ProviderClient::new(
         adapter,
         Arc::new(FixtureHttpTransport::default()),
@@ -565,12 +854,16 @@ fn provider_call(
     }
 }
 
-fn provider_request(request: &RunnerRequest<'_>, messages: Vec<Message>) -> ProviderRequest {
+fn provider_request(
+    request: &RunnerRequest<'_>,
+    active: &ActiveRoute,
+    messages: Vec<Message>,
+) -> ProviderRequest {
     ProviderRequest {
         project_id: request.project_id.to_string(),
         task_id: request.task_id.to_string(),
-        model_id: request.route.model_id.to_string(),
-        model_version: request.route.model_version.to_string(),
+        model_id: active.model_id.clone(),
+        model_version: active.model_version.clone(),
         messages,
         tools: Vec::new(),
         response_format: ResponseFormat::Text,
@@ -596,6 +889,39 @@ fn resume_check(
     clock: &dyn Clock,
     redactor: &dyn PayloadRedactor,
 ) -> Result<ResumeCheck, RunnerError> {
+    if let Some(handover) = handover_attempt(orch, request, task)? {
+        let _ = active_route_for_handover(request, &handover)?;
+        let source_attempt = task
+            .attempt
+            .checked_sub(1)
+            .ok_or(RunnerError::InvalidInput("resume_binding_mismatch"))?;
+        let source_key = read_idem_key(request, source_attempt);
+        let entry = match orch.database().get_journal(&source_key) {
+            Ok(entry) => entry,
+            Err(_) => return Err(RunnerError::InvalidInput("resume_binding_mismatch")),
+        };
+        if entry.project_id != request.project_id || entry.task_id != request.task_id {
+            return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+        }
+        if !matches!(
+            entry.state,
+            JournalState::Confirmed | JournalState::Reconciled
+        ) {
+            return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+        }
+        let latest = orch
+            .database()
+            .latest_checkpoint_version(request.project_id, request.task_id)?
+            .ok_or(RunnerError::InvalidInput("resume_checkpoint_missing"))?;
+        // The handover references the retained step-2 checkpoint; a killed
+        // completion may already have saved the newer step-3 checkpoint, which
+        // resume_phase maps to Finalize.
+        if latest.version < handover.checkpoint_version {
+            return Err(RunnerError::InvalidInput("resume_checkpoint_missing"));
+        }
+        let phase = resume_phase(&entry, request, orch)?;
+        return Ok(ResumeCheck::Phase(phase));
+    }
     let idem_key = read_idem_key(request, task.attempt);
     let entry = match orch.database().get_journal(&idem_key) {
         Ok(entry) => entry,
@@ -741,6 +1067,29 @@ pub fn run_next_task(
     if redaction_would_change(redactor, &json!({"goal": request.goal})) {
         return Err(RunnerError::InvalidInput("redaction_failed"));
     }
+    if let Some(failover) = &request.failover {
+        let payload = json!({
+            "actor": failover.actor,
+            "source_session": failover.source_session,
+            "target_session": failover.target_session,
+            "decision_note": failover.decision_note,
+            "routes": failover
+                .routes
+                .iter()
+                .map(|route| {
+                    json!({
+                        "account_id": route.account_id,
+                        "model": route.model,
+                        "model_version": route.model_version,
+                        "credential_ref": route.credential_ref,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        });
+        if redaction_would_change(redactor, &payload) {
+            return Err(RunnerError::InvalidInput("failover_config"));
+        }
+    }
 
     let mut phase = Phase::Fresh;
     let existing = match orch
@@ -781,12 +1130,7 @@ pub fn run_next_task(
                         out.reason = Some("lease_active".to_string());
                         out.status = Some(task.status.as_str().to_string());
                         out.task_version = Some(task.version);
-                        out.journal_state = journal_state(
-                            orch,
-                            request.project_id,
-                            request.task_id,
-                            &read_idem_key(request, task.attempt),
-                        );
+                        out.journal_state = outcome_journal_state(orch, request, &task);
                         return Ok(out);
                     }
                     orch.database_mut().reclaim_stale_lease(
@@ -820,76 +1164,120 @@ pub fn run_next_task(
         }
     }
 
-    let Some(claimed) = orch.claim_next(
-        request.project_id,
-        request.owner,
-        request.lease_seconds,
-        clock.as_ref(),
-        redactor,
-    )?
-    else {
-        let mut out = RunnerOutcome::base(request);
-        out.outcome = "no_eligible_task";
-        out.status = outcome_status(orch, request.project_id, request.task_id);
-        return Ok(out);
-    };
-
-    if claimed.task.task_id != request.task_id {
-        orch.block(
+    let mut job = Some(job);
+    let mut accumulated_turns = 0u32;
+    let mut accumulated_checkpoints = 0u32;
+    let mut accumulated_tool = false;
+    loop {
+        let Some(claimed) = orch.claim_next(
             request.project_id,
-            &claimed.task.task_id,
-            claimed.task.version,
-            "queue_head_mismatch",
+            request.owner,
+            request.lease_seconds,
             clock.as_ref(),
             redactor,
-        )?;
-        let mut out = RunnerOutcome::base(request);
-        out.reason = Some("queue_head_mismatch".to_string());
-        out.status = outcome_status(orch, request.project_id, request.task_id);
-        return Ok(out);
-    }
+        )?
+        else {
+            let mut out = RunnerOutcome::base(request);
+            out.outcome = "no_eligible_task";
+            if let Ok(task) = current_task(orch, request.project_id, request.task_id) {
+                out.status = Some(task.status.as_str().to_string());
+                out.task_version = Some(task.version);
+                out.journal_state = outcome_journal_state(orch, request, &task);
+            }
+            out.provider_turns = accumulated_turns;
+            out.checkpoints = accumulated_checkpoints;
+            out.tool_dispatched = accumulated_tool;
+            return Ok(out);
+        };
 
-    let lease_epoch = claimed.lease.lease_epoch;
-    let attempt = claimed.attempt.attempt_number;
-    let result = run_claimed(
-        orch,
-        request,
-        job,
-        clock.clone(),
-        redactor,
-        lease_epoch,
-        attempt,
-        phase,
-    );
-    if result.is_err()
-        && let Ok(task) = orch
-            .database()
-            .get_task(request.project_id, request.task_id)
-        && !task.status.is_terminal()
-        && task.status != TaskStatus::Reconciling
-    {
-        let _ = orch.block(
-            request.project_id,
-            request.task_id,
-            task.version,
-            "runner_error",
-            clock.as_ref(),
+        if claimed.task.task_id != request.task_id {
+            orch.block(
+                request.project_id,
+                &claimed.task.task_id,
+                claimed.task.version,
+                "queue_head_mismatch",
+                clock.as_ref(),
+                redactor,
+            )?;
+            let mut out = RunnerOutcome::base(request);
+            out.reason = Some("queue_head_mismatch".to_string());
+            out.status = outcome_status(orch, request.project_id, request.task_id);
+            out.provider_turns = accumulated_turns;
+            out.checkpoints = accumulated_checkpoints;
+            out.tool_dispatched = accumulated_tool;
+            return Ok(out);
+        }
+
+        let lease_epoch = claimed.lease.lease_epoch;
+        let attempt = claimed.attempt.attempt_number;
+        let failover_scheduled = Cell::new(false);
+        let result = run_claimed(
+            orch,
+            request,
+            job.take(),
+            clock.clone(),
             redactor,
+            lease_epoch,
+            attempt,
+            phase,
+            &failover_scheduled,
         );
+        if result.is_err()
+            && let Ok(task) = orch
+                .database()
+                .get_task(request.project_id, request.task_id)
+            && !task.status.is_terminal()
+            && task.status != TaskStatus::Reconciling
+        {
+            let _ = orch.block(
+                request.project_id,
+                request.task_id,
+                task.version,
+                "runner_error",
+                clock.as_ref(),
+                redactor,
+            );
+        }
+        let mut out = result?;
+        if failover_scheduled.get() {
+            accumulated_turns += out.provider_turns;
+            accumulated_checkpoints += out.checkpoints;
+            accumulated_tool |= out.tool_dispatched;
+            let task = current_task(orch, request.project_id, request.task_id)?;
+            phase = match resume_check(orch, request, &task, clock.as_ref(), redactor)? {
+                ResumeCheck::Phase(resolved) => resolved,
+                ResumeCheck::Outcome(mut refused) => {
+                    refused.provider_turns += accumulated_turns;
+                    refused.checkpoints += accumulated_checkpoints;
+                    refused.tool_dispatched |= accumulated_tool;
+                    return Ok(refused);
+                }
+            };
+            continue;
+        }
+        out.provider_turns += accumulated_turns;
+        out.checkpoints += accumulated_checkpoints;
+        out.tool_dispatched |= accumulated_tool;
+        if out.journal_state.is_none()
+            && let Ok(task) = current_task(orch, request.project_id, request.task_id)
+        {
+            out.journal_state = outcome_journal_state(orch, request, &task);
+        }
+        return Ok(out);
     }
-    result
 }
 
 #[allow(clippy::too_many_arguments)]
 fn run_claimed(
     orch: &mut Orchestrator,
     request: &RunnerRequest<'_>,
-    job: ToolJob,
+    job: Option<ToolJob>,
     clock: Arc<dyn Clock>,
     redactor: &dyn PayloadRedactor,
     lease_epoch: u32,
     attempt: u32,
     phase: Phase,
+    failover_scheduled: &Cell<bool>,
 ) -> Result<RunnerOutcome, RunnerError> {
     let proof = LeaseProof {
         owner: request.owner,
@@ -899,13 +1287,44 @@ fn run_claimed(
     let mut out = RunnerOutcome::base(request);
     out.lease_epoch = Some(lease_epoch);
     match phase {
-        Phase::Fresh => run_fresh(orch, request, job, clock, redactor, proof, idem_key, out),
+        Phase::Fresh => {
+            let Some(job) = job else {
+                return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+            };
+            let task = current_task(orch, request.project_id, request.task_id)?;
+            let active = active_route(orch, request, &task)?;
+            run_fresh(
+                orch,
+                request,
+                job,
+                clock,
+                redactor,
+                proof,
+                idem_key,
+                out,
+                &active,
+                failover_scheduled,
+            )
+        }
         Phase::ReconcileUnconfirmed { idem_key } => {
             reconcile_unconfirmed(orch, request, clock, redactor, &idem_key, out)
         }
-        Phase::Continue { citation } => run_continue(
-            orch, request, clock, redactor, proof, idem_key, citation, out,
-        ),
+        Phase::Continue { citation } => {
+            let task = current_task(orch, request.project_id, request.task_id)?;
+            let active = active_route(orch, request, &task)?;
+            run_continue(
+                orch,
+                request,
+                clock,
+                redactor,
+                proof,
+                idem_key,
+                citation,
+                out,
+                &active,
+                failover_scheduled,
+            )
+        }
         Phase::Finalize {
             citation,
             checkpoint_version,
@@ -933,10 +1352,12 @@ fn run_fresh(
     proof: LeaseProof<'_>,
     idem_key: String,
     mut out: RunnerOutcome,
+    active: &ActiveRoute,
+    failover_scheduled: &Cell<bool>,
 ) -> Result<RunnerOutcome, RunnerError> {
     let effect_id = idem_key.clone();
 
-    let (client, context) = runner_client(request);
+    let (client, context) = runner_client(request, active);
     let initial = CheckpointDraft::minimal(
         1,
         request.goal,
@@ -1127,6 +1548,7 @@ fn run_fresh(
     };
     let initial_request = provider_request(
         request,
+        active,
         vec![Message {
             role: Role::User,
             content: request.goal.to_string(),
@@ -1186,7 +1608,19 @@ fn run_fresh(
                 .unwrap_or("provider");
             return finish_uncertain(orch, request, detail, out, clock, redactor, &idem_key);
         }
-        return finish_waiting(orch, request, clock, redactor, &result, &idem_key, out);
+        return finish_waiting(
+            orch,
+            request,
+            clock,
+            redactor,
+            &result,
+            &idem_key,
+            out,
+            proof,
+            active,
+            confirmed.get(),
+            failover_scheduled,
+        );
     }
 
     if result.outcome == Outcome::ToolDenied {
@@ -1280,8 +1714,10 @@ fn run_continue(
     idem_key: String,
     citation: Citation,
     mut out: RunnerOutcome,
+    active: &ActiveRoute,
+    failover_scheduled: &Cell<bool>,
 ) -> Result<RunnerOutcome, RunnerError> {
-    let (client, context) = runner_client(request);
+    let (client, context) = runner_client(request, active);
     let provider_failure_label: Cell<Option<&'static str>> = Cell::new(None);
     let provider_turns = Cell::new(0u32);
     let provider = |provider_request: &ProviderRequest| {
@@ -1297,6 +1733,7 @@ fn run_continue(
         .map_err(|_| RunnerError::InvalidInput("resume_binding_mismatch"))?;
     let request_message = provider_request(
         request,
+        active,
         vec![
             Message {
                 role: Role::User,
@@ -1321,6 +1758,8 @@ fn run_continue(
         result,
         provider_failure_label.get(),
         out,
+        active,
+        failover_scheduled,
     )
 }
 
@@ -1426,6 +1865,8 @@ fn finish_continuation(
     result: RunResult,
     provider_label: Option<&'static str>,
     out: RunnerOutcome,
+    active: &ActiveRoute,
+    failover_scheduled: &Cell<bool>,
 ) -> Result<RunnerOutcome, RunnerError> {
     if result.outcome == Outcome::Completed {
         let Some(answer) = result.answer.clone().filter(|value| !value.is_empty()) else {
@@ -1455,7 +1896,19 @@ fn finish_continuation(
         return finish_completed(orch, request, answer, idem_key, proof, out, clock, redactor);
     }
     if result.outcome == Outcome::Waiting {
-        return finish_waiting(orch, request, clock, redactor, &result, idem_key, out);
+        return finish_waiting(
+            orch,
+            request,
+            clock,
+            redactor,
+            &result,
+            idem_key,
+            out,
+            proof,
+            active,
+            true,
+            failover_scheduled,
+        );
     }
     let label = failure_label(&result, provider_label);
     finish_failed(orch, request, label, proof, out, clock, redactor, idem_key)
@@ -1470,7 +1923,32 @@ fn finish_waiting(
     result: &RunResult,
     idem_key: &str,
     out: RunnerOutcome,
+    proof: LeaseProof<'_>,
+    active: &ActiveRoute,
+    confirmed: bool,
+    failover_scheduled: &Cell<bool>,
 ) -> Result<RunnerOutcome, RunnerError> {
+    if confirmed
+        && let Some(failover) = request.failover.as_ref()
+        && matches!(result.provider_error, Some(ErrorKind::QuotaExhausted))
+        && orch
+            .list_handovers(request.project_id, request.task_id)?
+            .is_empty()
+    {
+        return finish_failover(
+            orch,
+            request,
+            clock,
+            redactor,
+            result,
+            idem_key,
+            out,
+            proof,
+            active,
+            failover,
+            failover_scheduled,
+        );
+    }
     let mut out = out;
     let wait_label = match result.wait_reason {
         Some("approval") => "approval",
@@ -1536,6 +2014,252 @@ fn finish_waiting(
     out.task_version = Some(waited.version);
     out.journal_state = journal_state(orch, request.project_id, request.task_id, idem_key);
     Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_failover(
+    orch: &mut Orchestrator,
+    request: &RunnerRequest<'_>,
+    clock: Arc<dyn Clock>,
+    redactor: &dyn PayloadRedactor,
+    result: &RunResult,
+    idem_key: &str,
+    out: RunnerOutcome,
+    proof: LeaseProof<'_>,
+    active: &ActiveRoute,
+    failover: &RunnerFailover<'_>,
+    failover_scheduled: &Cell<bool>,
+) -> Result<RunnerOutcome, RunnerError> {
+    let mut out = out;
+    let kind = result
+        .provider_error
+        .filter(|kind| matches!(kind, ErrorKind::QuotaExhausted))
+        .ok_or(RunnerError::InvalidInput("failover_config"))?;
+    let label = kind.as_str();
+    let task = current_task(orch, request.project_id, request.task_id)?;
+    let checkpoint_version = orch
+        .database()
+        .latest_checkpoint_version(request.project_id, request.task_id)?
+        .ok_or(RunnerError::InvalidInput("resume_checkpoint_missing"))?
+        .version;
+    let authority_entries = [ContextEntryDraft {
+        kind: "objective",
+        content: request.goal,
+    }];
+    let semantic_entries: [ContextEntryDraft<'_>; 0] = [];
+    let loss_notes: [&str; 0] = [];
+    let build = FailoverHandoverBuildFields {
+        rotation_reason: RotationReason::ProviderChange,
+        resource: RotationResource {
+            tokens_before: failover.rotation_tokens_before,
+            tokens_after: failover.rotation_tokens_after,
+        },
+        authority_entries: &authority_entries,
+        semantic_entries: &semantic_entries,
+        loss_notes: &loss_notes,
+    };
+    let note = failover.decision_note;
+    let handover_fields = FailoverHandoverFields {
+        source_provider: failover.source_provider.as_str(),
+        source_model: active.model_id.as_str(),
+        source_session: failover.source_session,
+        target_session: failover.target_session,
+        checkpoint_version,
+        context_version: 0,
+        target_context_tokens: Some(failover.target_context_tokens),
+        actor: failover.actor,
+        note,
+        build: Some(build),
+    };
+    // The failure handler applies a wait from the executing attempt state and
+    // a handover only from an eligible terminal state. Try the executing state
+    // first: a wait (fallback denied) commits atomically, while a selected
+    // handover is refused with `handover_task_state` and rolled back without
+    // any write; the attempt is then finished failed and the handler runs
+    // again over the same durable state.
+    let resolution = match invoke_failure_handler(
+        orch,
+        request,
+        clock.as_ref(),
+        redactor,
+        task.version,
+        kind,
+        result,
+        active,
+        failover,
+        &handover_fields,
+    ) {
+        Ok(resolution) => resolution,
+        Err(RunnerError::Orchestrator(OrchestratorError::Storage(StorageError::Handover(
+            "handover_task_state",
+        )))) => {
+            if let Err(error) = orch.heartbeat(
+                request.project_id,
+                request.task_id,
+                proof,
+                request.lease_seconds,
+                clock.as_ref(),
+            ) {
+                out.outcome = "failed";
+                out.reason = Some(error.label().to_string());
+                out.status = outcome_status(orch, request.project_id, request.task_id);
+                out.task_version = Some(task_version(orch, request)?);
+                out.journal_state =
+                    journal_state(orch, request.project_id, request.task_id, idem_key);
+                return Ok(out);
+            }
+            let mut failed = finish_failed(
+                orch,
+                request,
+                label,
+                proof,
+                out.clone(),
+                clock.clone(),
+                redactor,
+                idem_key,
+            )?;
+            let failed_task = current_task(orch, request.project_id, request.task_id)?;
+            if failed_task.status != TaskStatus::Failed {
+                return Ok(failed);
+            }
+            let resolution = match invoke_failure_handler(
+                orch,
+                request,
+                clock.as_ref(),
+                redactor,
+                failed_task.version,
+                kind,
+                result,
+                active,
+                failover,
+                &handover_fields,
+            ) {
+                Ok(resolution) => resolution,
+                Err(RunnerError::Orchestrator(OrchestratorError::Storage(
+                    StorageError::Handover(label)
+                    | StorageError::Quota(label)
+                    | StorageError::Context(label),
+                ))) => {
+                    // The attempt is already failed; a residual handover or
+                    // decision refusal (for example a protected context floor
+                    // above the host capacity or a redacted note) is reported
+                    // as the failed outcome with its fixed label.
+                    failed.outcome = "failed";
+                    failed.reason = Some(label.to_string());
+                    failed.status = Some(failed_task.status.as_str().to_string());
+                    failed.task_version = Some(failed_task.version);
+                    failed.journal_state =
+                        journal_state(orch, request.project_id, request.task_id, idem_key);
+                    return Ok(failed);
+                }
+                Err(error) => return Err(error),
+            };
+            if let FailoverResolution::Handover { outcome, .. } = &resolution {
+                failover_scheduled.set(true);
+                failed.outcome = "failed";
+                failed.status = Some(outcome.task.status.as_str().to_string());
+                failed.task_version = Some(outcome.task.version);
+                failed.reason = Some(label.to_string());
+                return Ok(failed);
+            }
+            resolution
+        }
+        Err(error) => return Err(error),
+    };
+    match resolution {
+        FailoverResolution::Handover { outcome, .. } => {
+            // Only reachable when the executing state already allowed the
+            // handover; keep the metadata for completeness.
+            failover_scheduled.set(true);
+            out.outcome = "failed";
+            out.status = Some(outcome.task.status.as_str().to_string());
+            out.task_version = Some(outcome.task.version);
+            out.reason = Some(label.to_string());
+            Ok(out)
+        }
+        FailoverResolution::Waiting { task: waited, .. } => {
+            out.outcome = "waiting";
+            out.status = Some(waited.status.as_str().to_string());
+            out.reason = Some(label.to_string());
+            out.wait_reason = Some(
+                waited
+                    .wait_reason
+                    .clone()
+                    .unwrap_or_else(|| "quota".to_string()),
+            );
+            out.task_version = Some(waited.version);
+            out.journal_state = journal_state(orch, request.project_id, request.task_id, idem_key);
+            Ok(out)
+        }
+        FailoverResolution::WaitExhausted(_) => finish_failed(
+            orch,
+            request,
+            "quota_wait_exhausted",
+            proof,
+            out,
+            clock,
+            redactor,
+            idem_key,
+        ),
+        FailoverResolution::Recorded(_) => {
+            finish_failed(orch, request, label, proof, out, clock, redactor, idem_key)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn invoke_failure_handler(
+    orch: &mut Orchestrator,
+    request: &RunnerRequest<'_>,
+    clock: &dyn Clock,
+    redactor: &dyn PayloadRedactor,
+    expected_task_version: u32,
+    kind: ErrorKind,
+    result: &RunResult,
+    active: &ActiveRoute,
+    failover: &RunnerFailover<'_>,
+    handover_fields: &FailoverHandoverFields<'_>,
+) -> Result<FailoverResolution, RunnerError> {
+    let breaker_key = route_breaker_key(
+        failover.source_provider,
+        &active.account_id,
+        &active.model_id,
+    );
+    let now = clock.now_unix_seconds();
+    let quota_reset_at = result
+        .reset_at
+        .or_else(|| result.retry_after_s.map(|seconds| now + seconds as i64));
+    let refs = TaskAuthorityRefs::default();
+    let mut random = DeterministicRandom::new(u64::from(failover.wait_attempt) + 1);
+    match orch.handle_provider_failure(
+        ProviderFailureDraft {
+            project_id: request.project_id,
+            task_id: request.task_id,
+            expected_task_version,
+            failure: ProviderFailureInput::Normalized(kind),
+            breaker_key: &breaker_key,
+            breaker_failure_threshold: failover.breaker_failure_threshold,
+            breaker_open_duration_s: failover.breaker_open_duration_s,
+            quota_reset_at,
+            wait_attempt: failover.wait_attempt,
+            wait_policy: failover.wait_policy,
+            wait_limit_seconds: failover.wait_limit_seconds,
+            wait_resume_policy: failover.wait_resume_policy,
+            candidates: failover.candidates,
+            requirements: failover.requirements,
+            handover: Some(handover_fields),
+            decision_note: failover.decision_note,
+            authority: None,
+            authority_refs: &refs,
+        },
+        clock,
+        &mut random,
+        redactor,
+    ) {
+        Ok(resolution) => Ok(resolution),
+        Err(OrchestratorError::Failover(label)) => Err(RunnerError::InvalidInput(label)),
+        Err(error) => Err(RunnerError::Orchestrator(error)),
+    }
 }
 
 fn finish_uncertain(

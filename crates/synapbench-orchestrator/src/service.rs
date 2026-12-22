@@ -5,8 +5,9 @@
 //! crashed-worker candidates and due auto waiting candidates in insertion order), resolves the durable
 //! goal of the selected task from its latest retained checkpoint, and runs at
 //! most one invocation of the accepted single-task runner. No product-API
-//! server, live HTTPS route, credential unlock or failover is reachable from
-//! here.
+//! server, live HTTPS route or credential unlock is reachable from here;
+//! failover is reachable only through the explicit host-supplied
+//! `RunnerFailover` forwarded from `ServeRequest`.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -20,8 +21,8 @@ use synapbench_runtime::ToolJob;
 use synapbench_storage::{StorageError, Task};
 
 use crate::runner::{
-    RUNNER_CONTRACT_VERSION, RunnerError, RunnerOutcome, RunnerProviderAuth, RunnerRequest,
-    RunnerRoute, run_next_task, validate_request,
+    RUNNER_CONTRACT_VERSION, RunnerError, RunnerFailover, RunnerOutcome, RunnerProviderAuth,
+    RunnerRequest, RunnerRoute, run_next_task, validate_request,
 };
 use crate::{Orchestrator, TaskRevalidation, WaitingResume};
 
@@ -55,6 +56,8 @@ pub struct ServeRequest<'a> {
     /// Provider credential and consent boundary forwarded unchanged to every
     /// tick's runner invocation.
     pub provider_auth: RunnerProviderAuth,
+    /// Optional failover configuration forwarded unchanged to every tick.
+    pub failover: Option<RunnerFailover<'a>>,
     pub seed: Option<ServeSeed<'a>>,
     pub poll_interval_millis: u64,
     pub max_ticks: Option<u32>,
@@ -165,6 +168,7 @@ fn runner_request<'a>(
         approve_read: request.approve_read,
         route: request.route.clone(),
         provider_auth: request.provider_auth.clone(),
+        failover: request.failover.clone(),
     }
 }
 

@@ -295,6 +295,7 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
             max_output_tokens: Some(args.max_output_tokens),
         },
         provider_auth: RunnerProviderAuth::LoopbackFixture,
+        failover: None,
         seed,
         poll_interval_millis: args.poll_millis,
         max_ticks: args.max_ticks,

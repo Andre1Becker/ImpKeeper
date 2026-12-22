@@ -83,6 +83,7 @@ fn request<'a>(
             max_output_tokens: Some(256),
         },
         provider_auth: RunnerProviderAuth::LoopbackFixture,
+        failover: None,
     }
 }
 
@@ -764,6 +765,7 @@ fn registered_canary_in_goal_fails_closed_before_any_write() {
             max_output_tokens: Some(256),
         },
         provider_auth: RunnerProviderAuth::LoopbackFixture,
+        failover: None,
     };
     let error = run_next_task(
         &mut orch,
@@ -815,6 +817,7 @@ fn registered_canary_in_read_result_fails_closed_before_confirmation() {
             max_output_tokens: Some(256),
         },
         provider_auth: RunnerProviderAuth::LoopbackFixture,
+        failover: None,
     };
     let outcome = run_next_task(
         &mut orch,
@@ -878,6 +881,7 @@ fn invalid_inputs_are_refused_before_any_task_state_change() {
                     max_output_tokens: Some(256),
                 },
                 provider_auth: RunnerProviderAuth::LoopbackFixture,
+                failover: None,
             },
             "report",
         ),
@@ -899,6 +903,7 @@ fn invalid_inputs_are_refused_before_any_task_state_change() {
                     max_output_tokens: Some(256),
                 },
                 provider_auth: RunnerProviderAuth::LoopbackFixture,
+                failover: None,
             },
             "base_url",
         ),
@@ -920,6 +925,7 @@ fn invalid_inputs_are_refused_before_any_task_state_change() {
                     max_output_tokens: Some(256),
                 },
                 provider_auth: RunnerProviderAuth::LoopbackFixture,
+                failover: None,
             },
             "lease_seconds",
         ),
@@ -941,6 +947,7 @@ fn invalid_inputs_are_refused_before_any_task_state_change() {
                     max_output_tokens: Some(256),
                 },
                 provider_auth: RunnerProviderAuth::LoopbackFixture,
+                failover: None,
             },
             "base_url",
         ),
@@ -962,6 +969,7 @@ fn invalid_inputs_are_refused_before_any_task_state_change() {
                     max_output_tokens: Some(256),
                 },
                 provider_auth: RunnerProviderAuth::LoopbackFixture,
+                failover: None,
             },
             "project_id",
         ),
@@ -1429,6 +1437,7 @@ fn resume_with_mismatched_goal_fails_closed_before_claim() {
             max_output_tokens: Some(256),
         },
         provider_auth: RunnerProviderAuth::LoopbackFixture,
+        failover: None,
     };
     let read = Arc::new(AtomicBool::new(false));
     let error = run_next_task(
@@ -1492,6 +1501,7 @@ fn resume_with_mismatched_report_binding_fails_closed() {
             max_output_tokens: Some(256),
         },
         provider_auth: RunnerProviderAuth::LoopbackFixture,
+        failover: None,
     };
     let error = run_next_task(
         &mut orch,
@@ -1656,6 +1666,7 @@ fn prepared_journal_with_mismatched_binding_fails_closed_before_claim() {
             max_output_tokens: Some(256),
         },
         provider_auth: RunnerProviderAuth::LoopbackFixture,
+        failover: None,
     };
     let read = Arc::new(AtomicBool::new(false));
     let error = run_next_task(

@@ -55,8 +55,9 @@ pub use route_policy::{
     pin_change_approval_scope,
 };
 pub use runner::{
-    MAX_GOAL_CHARS, RUNNER_CONTRACT_VERSION, RUNNER_LOOPBACK_ACCOUNT, RunnerError, RunnerOutcome,
-    RunnerProviderAuth, RunnerRequest, RunnerRoute, run_next_task, validate_request,
+    MAX_GOAL_CHARS, RUNNER_CONTRACT_VERSION, RUNNER_LOOPBACK_ACCOUNT, RunnerError, RunnerFailover,
+    RunnerFailoverRoute, RunnerOutcome, RunnerProviderAuth, RunnerRequest, RunnerRoute,
+    run_next_task, validate_request,
 };
 pub use synapbench_context::{
     Allocation, AllocationInput, AllocationLine, AllocationRequest, BenchmarkBaseline,

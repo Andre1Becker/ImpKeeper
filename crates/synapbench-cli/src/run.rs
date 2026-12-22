@@ -129,6 +129,7 @@ pub fn run_command(args: &RunArgs) -> Result<RunnerOutcome, Box<dyn std::error::
             max_output_tokens: Some(args.max_output_tokens),
         },
         provider_auth: RunnerProviderAuth::LoopbackFixture,
+        failover: None,
     };
     // Reject invalid inputs and unbound project roots before creating or migrating the database.
     synapbench_orchestrator::runner::validate_request(&request)?;
