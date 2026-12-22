@@ -232,17 +232,18 @@ impl ApprovalStore {
     /// bounding the number of pending records for the same `(tool, operation)`
     /// pair. Pending records at or past `expires_at` are first transitioned to
     /// `Expired`, so they are neither reused nor counted against the cap. A
-    /// repeated matching request returns `(existing_id, false)` instead of
+    /// repeated matching request returns `(existing_snapshot, false)` instead of
     /// growing the store; once `max_pending` pending records exist for that
     /// tool and operation (globally, across projects), a new scope is refused
-    /// with `ApprovalError::LimitReached`. Returns `(id, created)`.
+    /// with `ApprovalError::LimitReached`. Returns `(approval_snapshot, created)`
+    /// taken under the same lock, so callers never need a second lookup.
     pub fn submit_reusing_pending(
         &self,
         scope: ApprovalScope,
         expires_at: Option<i64>,
         one_time: bool,
         max_pending: usize,
-    ) -> Result<(String, bool), ApprovalError> {
+    ) -> Result<(Approval, bool), ApprovalError> {
         let now = self.clock.now_unix_seconds();
         let scope_hash = scope.request_hash();
         let mut state = self.inner.lock().expect("approval store lock");
@@ -266,7 +267,7 @@ impl ApprovalStore {
             })
             .max_by_key(|approval| approval_counter(&approval.id))
         {
-            return Ok((existing.id.clone(), false));
+            return Ok((existing.clone(), false));
         }
         let pending = state
             .approvals
@@ -291,8 +292,8 @@ impl ApprovalStore {
             expires_at,
             one_time,
         };
-        state.approvals.insert(id.clone(), approval);
-        Ok((id, true))
+        state.approvals.insert(id, approval.clone());
+        Ok((approval, true))
     }
 
     /// List pending requests for the approval inbox. This is read-only and
@@ -458,9 +459,12 @@ impl ApprovalStore {
             }
             ApprovalStatus::Consumed { .. } => Err(ApprovalError::AlreadyConsumed),
             ApprovalStatus::Pending => Ok(ApprovalOutcome::AwaitingDecision),
-            ApprovalStatus::Denied { .. }
-            | ApprovalStatus::Invalidated { .. }
-            | ApprovalStatus::Expired { .. } => Err(ApprovalError::NotApproved),
+            ApprovalStatus::Denied { .. } | ApprovalStatus::Invalidated { .. } => {
+                Err(ApprovalError::NotApproved)
+            }
+            // A record already transitioned to `expired` keeps its status and
+            // reports the fixed expiry error rather than a generic denial.
+            ApprovalStatus::Expired { .. } => Err(ApprovalError::Expired),
         }
     }
 
@@ -831,29 +835,29 @@ mod tests {
         let (reused, created) = store
             .submit_reusing_pending(original.clone(), None, true, 2)
             .unwrap();
-        assert_eq!(reused, first);
+        assert_eq!(reused.id, first.id);
         assert!(!created);
         assert_eq!(store.list_pending().len(), 1);
         let mut second = original.clone();
         second.task_id = "task-2".into();
-        let (second_id, created) = store.submit_reusing_pending(second, None, true, 2).unwrap();
+        let (second_approval, created) =
+            store.submit_reusing_pending(second, None, true, 2).unwrap();
         assert!(created);
-        assert_ne!(second_id, first);
+        assert_ne!(second_approval.id, first.id);
         // A third distinct pending scope hits the cap for this tool/operation.
         let mut third = original.clone();
         third.task_id = "task-3".into();
-        assert_eq!(
+        assert!(matches!(
             store.submit_reusing_pending(third.clone(), None, true, 2),
             Err(ApprovalError::LimitReached)
-        );
+        ));
         assert_eq!(store.list_pending().len(), 2);
         // An existing matching pending scope is still reused at the cap.
-        assert_eq!(
-            store
-                .submit_reusing_pending(original, None, true, 2)
-                .unwrap(),
-            (first, false)
-        );
+        let (again, created) = store
+            .submit_reusing_pending(original, None, true, 2)
+            .unwrap();
+        assert_eq!(again.id, first.id);
+        assert!(!created);
         // A different tool/operation pair has its own pending budget.
         let mut other = third;
         other.tool = "other_tool".into();
@@ -872,9 +876,9 @@ mod tests {
             .submit_reusing_pending(original.clone(), None, true, 4)
             .unwrap();
         assert!(created);
-        assert_ne!(created_one_time, not_one_time);
+        assert_ne!(created_one_time.id, not_one_time);
         assert!(!store.get(&not_one_time).unwrap().one_time);
-        assert!(store.get(&created_one_time).unwrap().one_time);
+        assert!(store.get(&created_one_time.id).unwrap().one_time);
 
         // Different `expires_at` also prevents reuse.
         let mut expiring = original.clone();
@@ -884,7 +888,7 @@ mod tests {
             .submit_reusing_pending(expiring.clone(), Some(5000), true, 4)
             .unwrap();
         assert!(created);
-        assert_ne!(long_lived, short);
+        assert_ne!(long_lived.id, short);
 
         // A pending record at or past expiry transitions to `Expired` and is
         // neither reused nor counted against the cap.
@@ -893,13 +897,14 @@ mod tests {
         let stale_id = store
             .submit_reusing_pending(stale.clone(), Some(1500), true, 2)
             .unwrap()
-            .0;
+            .0
+            .id;
         clock.set(1500);
-        let (fresh_id, created) = store
+        let (fresh_approval, created) = store
             .submit_reusing_pending(stale.clone(), Some(1500), true, 2)
             .unwrap();
         assert!(created);
-        assert_ne!(fresh_id, stale_id);
+        assert_ne!(fresh_approval.id, stale_id);
         assert!(matches!(
             store.get(&stale_id).unwrap().status,
             ApprovalStatus::Expired { at: 1500 }
@@ -999,6 +1004,8 @@ mod tests {
         store.withdraw_pending(&invalidated).unwrap();
         let consumed = store.submit(s.clone(), Some(2000), true).unwrap();
         store.approve(&consumed, &s, "owner", Some(&fresh)).unwrap();
+        let expiring = store.submit(s.clone(), Some(2000), false).unwrap();
+        store.approve(&expiring, &s, "owner", Some(&fresh)).unwrap();
         assert!(matches!(
             store.revalidate(&consumed, &s),
             Ok(ApprovalOutcome::Approved { .. })
@@ -1017,6 +1024,18 @@ mod tests {
             store.revalidate(&consumed, &s),
             Err(ApprovalError::AlreadyConsumed)
         );
+        // An approved record past expiry transitions to `expired`; a second
+        // revalidation keeps the fixed expiry error and the recorded status.
+        assert_eq!(store.revalidate(&expiring, &s), Err(ApprovalError::Expired));
+        assert!(matches!(
+            store.get(&expiring).unwrap().status,
+            ApprovalStatus::Expired { at: 2001 }
+        ));
+        assert_eq!(store.revalidate(&expiring, &s), Err(ApprovalError::Expired));
+        assert!(matches!(
+            store.get(&expiring).unwrap().status,
+            ApprovalStatus::Expired { at: 2001 }
+        ));
         assert!(matches!(
             store.get(&denied).unwrap().status,
             ApprovalStatus::Denied { .. }

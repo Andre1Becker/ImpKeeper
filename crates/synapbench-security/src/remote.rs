@@ -12304,6 +12304,33 @@ mod tests {
                 ),
                 "the expired approval transitions to `expired` on the refusal"
             );
+            // A second attempt against the already-`expired` record keeps the
+            // fixed expiry label and the recorded `expired` status.
+            let (status, _, response) = owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/route-scope",
+                &[],
+                pin_write_body(
+                    "task",
+                    "task-expired",
+                    "pinned",
+                    "custom",
+                    Some("provider-a"),
+                    Some("model-x"),
+                    Some(&expired_id),
+                )
+                .to_string()
+                .as_bytes(),
+            );
+            assert_eq!(status, 409);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "pin_approval_expired"})
+            );
+            assert!(matches!(
+                store.get(&expired_id).unwrap().status,
+                ApprovalStatus::Expired { at } if at == NOW + 60
+            ));
             clock.set(NOW);
             reauth(&mut owner);
 

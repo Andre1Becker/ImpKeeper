@@ -1891,14 +1891,10 @@ impl ProductApprovalSource for ApprovalStoreSource {
         // pending pin-change approvals in the shared store; expired pending
         // records are excluded from both reuse and the cap. No expiry is set
         // for the in-memory store.
-        let (id, created) = self
+        let (approval, created) = self
             .store
             .submit_reusing_pending(scope, None, true, PRODUCT_PIN_APPROVAL_PENDING_LIMIT)
             .map_err(map_approval_error)?;
-        let approval = self
-            .store
-            .get(&id)
-            .ok_or(ProductApprovalError::Unavailable)?;
         Ok(ProductPinChangeApproval {
             approval: ProductApproval::from_store(approval),
             created,
