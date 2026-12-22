@@ -1,6 +1,6 @@
 # ADR 0111 — WP05 LAN TLS product-API exposure in the service
 
-- Status: implemented under the standing owner approval; independently reviewed and locally verified; implementation CI pending
+- Status: accepted under the standing owner approval after implementation CI [51112976392](https://github.com/Andre1Becker/SynapBench/actions/runs/51112976392) passed on `d66d2c1`; independently reviewed (findings applied) and locally verified
 - Decision scope: the all-or-none LAN TLS API-group flags and their validation in `synapbench serve` (`crates/synapbench-cli/src/serve.rs`), the `BindMode::Lan` `RemoteConfig` wiring over the accepted WP02 remote boundary plus the refined wildcard check (`0.0.0.0`, `::` and `::ffff:0.0.0.0`) in `crates/synapbench-security/src/remote.rs`, [runner contract](../contracts/runner-contracts.md) version 14 (`RUNNER_CONTRACT_VERSION = 14`), the second-device setup runbook `docs/runbooks/lan-tls.md` and the CLI service tests; product API contract version 5, `API_SCHEMA_VERSION = 1`, `CURSOR_VERSION = 1`, orchestrator contract 37 and schema 32 unchanged
 
 ## Context
