@@ -1,6 +1,6 @@
 # ADR 0129 — WP05 service Unix-socket and reverse-proxy transport modes
 
-- Status: proposed under the standing owner approval ([proposal CI 51392560565](https://github.com/Andre1Becker/SynapBench/actions/runs/51392560565) on `5d80a45`); implemented, independently re-reviewed (round 2 READY FOR ACCEPTANCE, minor findings fixed) and locally gated; implementation CI pending
+- Status: accepted 2026-12-23 under the standing owner approval; implementation CI run [51398303564](https://github.com/Andre1Becker/SynapBench/actions/runs/51398303564) on `39f99ea` passed (commit-policy, checks, ui and desktop); the record commit adds the acceptance-commit CI
 - Decision scope: the transport selector flags and validation in `synapbench serve` (`crates/synapbench-cli/src/serve.rs`), the `BindMode::LocalSocket`/`BindMode::ReverseProxy` `RemoteConfig` wiring, [runner contract](../contracts/runner-contracts.md) version 18 (`RUNNER_CONTRACT_VERSION = 18`, `crates/synapbench-orchestrator/src/runner.rs`), the real-process CLI tests (`crates/synapbench-cli/tests/service_product_api.rs`) and the runbook `docs/runbooks/service-transports.md`; product API contract 11, schema 34, orchestrator contract 37 and UI contract 29 unchanged
 
 ## Context
