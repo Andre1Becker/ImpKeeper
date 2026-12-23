@@ -145,6 +145,37 @@ pub fn has_approvals_schema(conn: &Connection) -> Result<bool, StorageError> {
     if !suffix.trim().eq_ignore_ascii_case("STRICT") {
         return Err(approvals_error(APPROVALS_SCHEMA_REASON));
     }
+    // The unique `id` constraint and the two named lookup indexes are part of
+    // the contract as well: a hand-crafted table with the right columns but
+    // without them would allow duplicate ids and unindexed scans.
+    let mut index_stmt = conn.prepare("PRAGMA index_list(approvals)")?;
+    let indexes: Vec<(String, i64)> = index_stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(1)?, row.get::<_, i64>(2)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let has_named = |name: &str| indexes.iter().any(|(index_name, _)| index_name == name);
+    if !has_named("approvals_scope_hash_idx") || !has_named("approvals_status_idx") {
+        return Err(approvals_error(APPROVALS_SCHEMA_REASON));
+    }
+    let mut unique_id = false;
+    for (index_name, unique) in &indexes {
+        if *unique == 0 {
+            continue;
+        }
+        let escaped = index_name.replace('\'', "''");
+        let mut info = conn.prepare(&format!("PRAGMA index_info('{escaped}')"))?;
+        let columns: Vec<String> = info
+            .query_map([], |row| row.get::<_, String>(2))?
+            .collect::<Result<Vec<_>, _>>()?;
+        if columns.len() == 1 && columns[0] == "id" {
+            unique_id = true;
+            break;
+        }
+    }
+    if !unique_id {
+        return Err(approvals_error(APPROVALS_SCHEMA_REASON));
+    }
     Ok(true)
 }
 
@@ -573,16 +604,16 @@ impl DurableApprovalStore {
         Ok(format!("approval-{next:06}"))
     }
 
-    /// Insert one validated and redaction-checked record. The creation
-    /// sequence is allocated and the row is written inside one `BEGIN
-    /// IMMEDIATE` transaction, so concurrent connections cannot allocate the
-    /// same sequence; the unique id constraint rejects a losing duplicate id
-    /// fail closed.
+    /// Insert one validated and redaction-checked record and return the
+    /// store-assigned id. The creation sequence is allocated, the id derived
+    /// from it (`approval-NNNNNN`) and the row written inside one `BEGIN
+    /// IMMEDIATE` transaction, so concurrent connections or processes cannot
+    /// allocate the same sequence or id.
     pub fn insert(
         &mut self,
         record: &ApprovalRecord,
         redactor: &dyn PayloadRedactor,
-    ) -> Result<(), StorageError> {
+    ) -> Result<String, StorageError> {
         require_approvals_schema(&self.conn)?;
         validate_approval_record(record)?;
         require_approval_redaction_unchanged(record, redactor)?;
@@ -606,6 +637,7 @@ impl DurableApprovalStore {
                 [],
                 |row| row.get(0),
             )?;
+            let id = format!("approval-{next:06}");
             conn.execute(
                 "INSERT INTO approvals (
                     seq, id, project_id, task_id, tool, operation, target,
@@ -619,7 +651,7 @@ impl DurableApprovalStore {
                 )",
                 params![
                     next,
-                    record.id,
+                    id,
                     record.project_id,
                     record.task_id,
                     record.tool,
@@ -642,7 +674,7 @@ impl DurableApprovalStore {
                     expired_at
                 ],
             )?;
-            Ok(())
+            Ok(id)
         })
     }
 

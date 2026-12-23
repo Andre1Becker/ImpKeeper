@@ -209,7 +209,9 @@ trait ApprovalBackend {
     fn next_id(&mut self) -> Result<String, ApprovalError>;
     fn get(&mut self, id: &str) -> Result<Option<Approval>, ApprovalError>;
     fn list(&mut self) -> Result<Vec<Approval>, ApprovalError>;
-    fn insert(&mut self, approval: &Approval) -> Result<(), ApprovalError>;
+    /// Insert one record and return the store-assigned id (the durable store
+    /// derives it from the transaction's creation sequence).
+    fn insert(&mut self, approval: &Approval) -> Result<String, ApprovalError>;
     /// Compare-and-set a transition from `expected` to `approval.status`. A
     /// stale expected status fails closed with the current-state label.
     fn update(
@@ -233,9 +235,9 @@ impl ApprovalBackend for StoreState {
         Ok(self.approvals.values().cloned().collect())
     }
 
-    fn insert(&mut self, approval: &Approval) -> Result<(), ApprovalError> {
+    fn insert(&mut self, approval: &Approval) -> Result<String, ApprovalError> {
         self.approvals.insert(approval.id.clone(), approval.clone());
-        Ok(())
+        Ok(approval.id.clone())
     }
 
     fn update(
@@ -381,7 +383,7 @@ impl ApprovalBackend for DurableBackend {
             .collect()
     }
 
-    fn insert(&mut self, approval: &Approval) -> Result<(), ApprovalError> {
+    fn insert(&mut self, approval: &Approval) -> Result<String, ApprovalError> {
         let record = record_from_approval(approval)?;
         self.store
             .insert(&record, &self.redactor)
@@ -438,7 +440,7 @@ impl ApprovalBackend for StoreBackend {
         }
     }
 
-    fn insert(&mut self, approval: &Approval) -> Result<(), ApprovalError> {
+    fn insert(&mut self, approval: &Approval) -> Result<String, ApprovalError> {
         match self {
             StoreBackend::Memory(state) => state.insert(approval),
             StoreBackend::Durable(backend) => backend.insert(approval),
@@ -526,9 +528,9 @@ impl ApprovalStore {
     ) -> Result<String, ApprovalError> {
         let now = self.clock.now_unix_seconds();
         let mut backend = self.inner.lock().expect("approval store lock");
-        let id = backend.next_id()?;
+        let provisional = backend.next_id()?;
         let approval = Approval {
-            id: id.clone(),
+            id: provisional,
             scope_hash: scope.request_hash(),
             scope,
             status: ApprovalStatus::Pending,
@@ -536,8 +538,7 @@ impl ApprovalStore {
             expires_at,
             one_time,
         };
-        backend.insert(&approval)?;
-        Ok(id)
+        backend.insert(&approval)
     }
 
     /// Return the most recently created approval whose scope hash equals the
@@ -562,9 +563,9 @@ impl ApprovalStore {
         {
             return Ok(existing.id);
         }
-        let id = backend.next_id()?;
+        let provisional = backend.next_id()?;
         let approval = Approval {
-            id: id.clone(),
+            id: provisional,
             scope_hash,
             scope,
             status: ApprovalStatus::Pending,
@@ -572,8 +573,7 @@ impl ApprovalStore {
             expires_at,
             one_time,
         };
-        backend.insert(&approval)?;
-        Ok(id)
+        backend.insert(&approval)
     }
 
     /// Submit a pending approval while reusing an existing pending record with
@@ -630,9 +630,9 @@ impl ApprovalStore {
         if pending >= max_pending {
             return Err(ApprovalError::LimitReached);
         }
-        let id = backend.next_id()?;
-        let approval = Approval {
-            id,
+        let provisional = backend.next_id()?;
+        let mut approval = Approval {
+            id: provisional,
             scope_hash,
             scope,
             status: ApprovalStatus::Pending,
@@ -640,7 +640,7 @@ impl ApprovalStore {
             expires_at,
             one_time,
         };
-        backend.insert(&approval)?;
+        approval.id = backend.insert(&approval)?;
         Ok((approval, true))
     }
 
@@ -1815,5 +1815,43 @@ mod tests {
                 ApprovalStatus::Consumed { .. }
             ));
         }
+    }
+
+    #[test]
+    fn durable_backend_stale_cas_maps_to_the_current_state_label() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("stale-cas.sqlite");
+        migrate_database(&path, &FixedClock::new(1000));
+        let fresh = owner_reauth(1000);
+        let s = scope(RiskTier::R2Modify);
+        let first = ApprovalStore::open_durable(
+            &path,
+            Box::new(SharedClock(Arc::new(FixedClock::new(1000)))),
+            Redactor::empty(),
+        )
+        .expect("first durable store");
+        let second = ApprovalStore::open_durable(
+            &path,
+            Box::new(SharedClock(Arc::new(FixedClock::new(1000)))),
+            Redactor::empty(),
+        )
+        .expect("second durable store");
+        let id = first.submit(s.clone(), None, true).expect("submit");
+        first
+            .approve(&id, &s, "owner", Some(&fresh))
+            .expect("first decision");
+        // Force the compare-and-set conflict branch deterministically: the
+        // backend still expects `pending` while the persisted row is approved.
+        let mut stale = first.try_get(&id).expect("get").expect("record");
+        stale.status = ApprovalStatus::Pending;
+        let result = {
+            let mut backend = first.inner.lock().expect("approval store lock");
+            backend.update(&ApprovalStatus::Pending, &stale)
+        };
+        assert_eq!(result, Err(ApprovalError::NotPending));
+        assert!(matches!(
+            second.try_get(&id).expect("get").expect("record").status,
+            ApprovalStatus::Approved { .. }
+        ));
     }
 }

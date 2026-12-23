@@ -100,7 +100,8 @@ fn consume_pin_approval(
             Err(OrchestratorError::Failover("pin_approval_denied"))
         }
         // A durable-store failure fails closed without authorizing the pin
-        // change; the route layer reports its own source-unavailable label.
+        // change; the orchestrator pin-change bridge keeps the fixed
+        // `pin_approval_denied` label documented for this boundary.
         Err(
             ApprovalError::SchemaMismatch
             | ApprovalError::RedactionFailed
