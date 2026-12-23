@@ -1,6 +1,6 @@
 # ADR 0129 — WP05 service Unix-socket and reverse-proxy transport modes
 
-- Status: accepted 2026-12-23 under the standing owner approval; implementation CI run [51398303564](https://github.com/Andre1Becker/SynapBench/actions/runs/51398303564) on `39f99ea` passed (commit-policy, checks, ui and desktop); the record commit adds the acceptance-commit CI
+- Status: accepted 2026-12-23 under the standing owner approval; fixture-backed ([implementation CI 51398303564](https://github.com/Andre1Becker/SynapBench/actions/runs/51398303564) on `39f99eab71e69783a34b5c668243e07aae8ca0c9`; acceptance-commit CI [51399996505](https://github.com/Andre1Becker/SynapBench/actions/runs/51399996505) on `203af14c2696e641ca6c7bcd54ee884bc820123b` passed `commit-policy`, `checks`, `ui` and `desktop`). [WP05 evidence](../packages/evidence/WP05-orchestrator-slices.md#accepted-slice--reverse-proxy-and-unix-socket-service-modes-in-synapbench-serve) records scope and open items.
 - Decision scope: the transport selector flags and validation in `synapbench serve` (`crates/synapbench-cli/src/serve.rs`), the `BindMode::LocalSocket`/`BindMode::ReverseProxy` `RemoteConfig` wiring, [runner contract](../contracts/runner-contracts.md) version 18 (`RUNNER_CONTRACT_VERSION = 18`, `crates/synapbench-orchestrator/src/runner.rs`), the real-process CLI tests (`crates/synapbench-cli/tests/service_product_api.rs`) and the runbook `docs/runbooks/service-transports.md`; product API contract 11, schema 34, orchestrator contract 37 and UI contract 29 unchanged
 
 ## Context
