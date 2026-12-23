@@ -35,7 +35,7 @@ pub struct CertificateGenerateArgs {
     /// Validity in days (1..=365).
     #[arg(long, default_value_t = DEFAULT_VALIDITY_DAYS)]
     pub days: u32,
-    /// Certificate common name (1..=64 printable ASCII characters).
+    /// Certificate common name (1..=64 visible non-whitespace ASCII characters, 0x21..=0x7e).
     #[arg(long, default_value = DEFAULT_COMMON_NAME)]
     pub common_name: String,
 }
