@@ -3733,6 +3733,7 @@ describe('live product API workspace', () => {
     const pendingActivates: Array<(response: unknown) => void> = [];
     let enrollCount = 0;
     let activateCalls = 0;
+    let emergencyLoadCalls = 0;
     const fetchImpl = (async (url: string, init: RequestInit = {}) => {
       if (url.endsWith('/api/v1/auth/enroll')) {
         enrollCount += 1;
@@ -3750,6 +3751,7 @@ describe('live product API workspace', () => {
       }
       if (url.endsWith('/api/v1/emergency-stop')) {
         if ((init.method ?? 'GET') === 'GET') {
+          emergencyLoadCalls += 1;
           return jsonResponse(200, golden.write.emergency_stop_get!.body);
         }
         activateCalls += 1;
@@ -3780,6 +3782,13 @@ describe('live product API workspace', () => {
     expect(confirm.disabled).toBe(false);
     expect(confirm.getAttribute('aria-disabled')).toBe('true');
     expect(document.activeElement).toBe(confirm);
+    // A report load cannot start while the activation write is in flight.
+    const loadWhileBusy = screen.getByTestId('live-emergency-load') as HTMLButtonElement;
+    expect(loadWhileBusy.disabled).toBe(true);
+    expect(emergencyLoadCalls).toBe(1);
+    fireEvent.click(loadWhileBusy);
+    await settle();
+    expect(emergencyLoadCalls).toBe(1);
     const close = screen.getByTestId('live-emergency-activate-close') as HTMLButtonElement;
     expect(close.disabled).toBe(false);
     expect(close.getAttribute('aria-disabled')).toBe('true');

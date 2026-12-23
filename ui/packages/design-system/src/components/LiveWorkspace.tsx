@@ -1928,7 +1928,12 @@ export function LiveWorkspace({
   }, [emergencyReport, emergencySelectedKeys]);
 
   const loadEmergencyStop = async () => {
-    if (csrfToken === null || connectedProject === null || emergencyLoadBusyRef.current) {
+    if (
+      csrfToken === null ||
+      connectedProject === null ||
+      emergencyLoadBusyRef.current ||
+      emergencyBusyRef.current
+    ) {
       return;
     }
     const project = connectedProject;
@@ -3420,7 +3425,7 @@ export function LiveWorkspace({
                 className="sb-live-button"
                 data-testid="live-emergency-load"
                 ref={emergencyFallbackRef}
-                disabled={emergencyLoadBusy}
+                disabled={emergencyLoadBusy || emergencyBusy}
                 onClick={() => {
                   void loadEmergencyStop();
                 }}

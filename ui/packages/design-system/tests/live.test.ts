@@ -2398,6 +2398,43 @@ describe('live emergency stop contract binding, parsers and helpers', () => {
           : invalidReport,
       );
     }
+    const fullReport = {
+      ...reportBody,
+      report: {
+        ...reportBody.report,
+        halted_tasks: Array.from({ length: LIVE_EMERGENCY_REPORT_LIMIT }, (_, index) => ({
+          ...reportBody.report.halted_tasks[0]!,
+          project_id: 'golden-project',
+          task_id: `task-${String(index).padStart(3, '0')}`,
+        })),
+        truncated: true,
+      },
+    };
+    const fullParsed = parseLiveEmergencyStopReportResponse(fullReport);
+    expect(fullParsed.ok).toBe(true);
+    if (fullParsed.ok) {
+      expect(fullParsed.value.report.halted_tasks).toHaveLength(LIVE_EMERGENCY_REPORT_LIMIT);
+      expect(fullParsed.value.report.truncated).toBe(true);
+    }
+    expect(
+      parseLiveEmergencyStopReportResponse({
+        ...reportBody,
+        report: { ...fullReport.report, truncated: false },
+      }),
+    ).toEqual(invalidReport);
+    expect(
+      parseLiveEmergencyStopReportResponse({
+        ...reportBody,
+        report: {
+          ...reportBody.report,
+          halted_tasks: [
+            reportBody.report.halted_tasks[0]!,
+            { ...reportBody.report.halted_tasks[0]! },
+          ],
+          truncated: false,
+        },
+      }),
+    ).toEqual(invalidReport);
 
     for (const [key, status, error, kind] of [
       ['emergency_stop_activate_conflict', 409, 'control_blocked', 'protocol'],
