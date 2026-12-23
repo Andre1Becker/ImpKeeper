@@ -15,6 +15,7 @@ use synapbench_orchestrator::service::{
 use synapbench_orchestrator::{Orchestrator, TaskRevalidation};
 use synapbench_security::approvals::ApprovalStore;
 use synapbench_security::audit::AuditLog;
+use synapbench_security::enrollment::validate_enrollment_token_text;
 use synapbench_security::product_api::{
     ApprovalStoreSource, ProductApprovalSource, ProductControlSource, ProductDataSource,
     StorageProductControl, StorageProductData,
@@ -34,8 +35,6 @@ use crate::run::{report_job, report_worker_binary};
 
 const MAX_API_ORIGIN_BYTES: usize = 128;
 const MAX_API_HOST_BYTES: usize = 128;
-const MIN_API_SECRET_BYTES: usize = 16;
-const MAX_API_SECRET_BYTES: usize = 512;
 const MAX_API_PATH_CHARS: usize = 1024;
 const PRODUCT_API_READY_KIND: &str = "product_api_ready";
 
@@ -235,17 +234,9 @@ fn read_secret_file(
     label: &'static str,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let content = std::fs::read_to_string(path).map_err(|_| invalid_api_input(label))?;
-    let trimmed = content
-        .strip_suffix("\r\n")
-        .or_else(|| content.strip_suffix('\n'))
-        .unwrap_or(&content);
-    if trimmed.len() < MIN_API_SECRET_BYTES
-        || trimmed.len() > MAX_API_SECRET_BYTES
-        || !trimmed.bytes().all(|b| (0x21..=0x7e).contains(&b))
-    {
-        return Err(invalid_api_input(label));
-    }
-    Ok(trimmed.to_string())
+    validate_enrollment_token_text(&content)
+        .map(str::to_string)
+        .ok_or_else(|| invalid_api_input(label))
 }
 
 /// True for the IPv4 unspecified address and for the IPv4-mapped IPv6

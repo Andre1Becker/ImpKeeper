@@ -6,6 +6,7 @@ pub mod approvals;
 pub mod audit;
 pub mod broker;
 pub mod browser;
+pub mod enrollment;
 pub mod paths;
 pub mod policy;
 pub mod product_api;

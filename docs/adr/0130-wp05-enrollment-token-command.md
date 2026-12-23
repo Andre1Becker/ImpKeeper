@@ -1,0 +1,33 @@
+# ADR 0130 — WP05 enrollment-token command (issue, show, reissue)
+
+- Status: proposed under the standing owner approval ([proposal CI 51413089969](https://github.com/Andre1Becker/SynapBench/actions/runs/51413089969) on `5ed3728`); implemented, independently reviewed (findings fixed) and locally gated; implementation CI pending
+- Decision scope: the `synapbench enrollment` command group (`crates/synapbench-cli/src/enrollment.rs`, `crates/synapbench-cli/src/main.rs`), the shared token validation/generation helpers (`crates/synapbench-security/src/enrollment.rs`), [runner contract](../contracts/runner-contracts.md) version 19 (`RUNNER_CONTRACT_VERSION = 19`, `crates/synapbench-orchestrator/src/runner.rs`), the real-process CLI tests (`crates/synapbench-cli/tests/enrollment.rs`) and the runbooks `docs/runbooks/lan-tls.md` and `docs/runbooks/service-transports.md`; product API contract 11, schema 34, orchestrator contract 37 and UI contract 29 unchanged
+
+## Context
+
+The WP05 service exposes the product API over the accepted WP02 remote boundary and enrolls devices with one one-time token configured through `--api-enrollment-token-file`, which the service reads once at startup. Both runbooks (`docs/runbooks/lan-tls.md`, `docs/runbooks/service-transports.md`) still made the operator invent the token and write it with `printf`: there was no synapbench-owned command to generate a strong random token, retrieve the validated token for the `X-Enrollment-Token` header, or rotate the file after consumption or suspected leakage. A write-enabled service already offers `POST /api/v1/admin/device-enrollments` for additional in-memory one-time tokens, but the bootstrap token file stayed operator-managed. [MVP task list](../mvp-task-list.md) item 2 records the missing issuance, retrieval and reissue as open.
+
+## Decision
+
+- Add the `synapbench enrollment` command group with `issue`, `show` and `reissue` subcommands, each taking a required `--token-file <PATH>` (exactly one subcommand per invocation; argument errors exit with code 2).
+- Generate tokens from 32 bytes of OS randomness (`synapbench_core::ids::SystemRandom`, `/dev/urandom`) encoded as 64 lowercase hex characters prefixed `enroll-` (71 printable ASCII characters, valid under the accepted 16..512-byte printable token rule); `reissue` guarantees the new token differs from the replaced one. No clock, counter or predictable hash is used.
+- Share the token content rule and generation/file helpers in `synapbench_security::enrollment`; `synapbench serve` delegates its secret-file content validation to the same rule with its `api_enrollment_token_file`/`api_owner_reauth_file` labels unchanged, so a CLI-issued token file is consumed unchanged.
+- File rules: `issue` refuses an existing path of any type (file, symlink or directory), a missing or non-directory parent and invalid path text, and creates the file with `create_new`, mode 0600, `sync_all` and a parent-directory sync; `show` requires a regular non-symlink file opened non-blocking with `O_NOFOLLOW` (FIFOs and character devices are refused without blocking) within the read bound; `reissue` requires an existing valid regular non-symlink token file, writes the fresh token to an exclusive same-directory temp file (mode 0600, `sync_all`), renames it atomically over the target and syncs the parent directory; a failure before the rename leaves the previous file untouched and removes the temp file, and a post-rename directory sync failure reports `enrollment token write failed` with the new token in place. Path text must be valid UTF-8, non-empty, at most 1024 bytes and control-character-free.
+- Output and secret handling: one JSON line per subcommand. `issue` prints `token_file` and `issued` (`true`) and `reissue` prints `token_file` and `reissued` (`true`), never the token value; `show` is the explicit retrieval path and prints `token_file` and `enrollment_token`. Fixed error labels are `invalid enrollment input: enrollment_token_file`, `invalid enrollment input: enrollment_token_content`, `enrollment token generation failed` and `enrollment token write failed`, none carrying token content.
+- Service behavior is unchanged: `serve` reads the token file at startup only (no live reload, no new route); `reissue` is the offline rotation for a stopped or restart-bound service, while a running `--api-write` service keeps the accepted `POST /api/v1/admin/device-enrollments` issuance route. Both runbooks replace the `printf` token step and document the retrieval and rotation procedure.
+
+## Consequences
+
+- Operators get a validated, OS-random one-time token file plus explicit retrieval and atomic rotation instead of choosing and echoing a secret through the shell, and a reissued token file is accepted after the service restarts.
+- The runner contract version becomes 19 because the CLI surface of `synapbench` grows; no service route, response shape, schema, event type, crate or dependency changes, and the product API, API schema, cursor, DB schema, orchestrator and UI contract versions stay unchanged.
+- Residual risks recorded: fixture-backed local file-system and real-process evidence only (no live second-device demonstration); the token remains a host-managed file secret (mode 0600, outside the repository); rotation is offline and the running service keeps its startup token until restarted; no service-owned durable token store or admin retrieval/reissue route; the file rules rely on POSIX mode, `O_NOFOLLOW` and same-directory rename semantics.
+
+## Alternatives rejected
+
+- Adding a service-side admin retrieval/reissue route or live token-file reload in this slice: a service-owned token lifecycle changes the authority boundary and would need durable consumption state across restarts; it stays carried forward.
+- Keeping operator-chosen tokens or printing the generated token from `issue`/`reissue`: weak or unvalidated tokens and avoidable shell/log exposure; `show` is the single explicit retrieval path.
+- Following symlinks or overwriting an existing path on `issue`: a pre-existing target could redirect or replace a secret file; `create_new` and `O_NOFOLLOW` refuse it.
+
+## Follow-ups
+
+The owner-executed live second-device MVP demonstration over the real LAN, a certificate-generation helper, a service-owned durable enrollment-token store or admin token retrieval/reissue route, the remaining WP12 live UI binding (pause, emergency-stop UI, write-route wiring for `synapbench serve`, live browser evidence against a write-capable service), WP12/WP13 live browser and second-device evidence, WP10 analytics, the reproducible demo fixture/runbook, WP05/WP13/WP12 closure and Gates C/D remain open.

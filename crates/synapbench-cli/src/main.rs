@@ -14,6 +14,7 @@ mod broker_grant;
 mod browser_fixture;
 mod doctor;
 mod dry_run;
+mod enrollment;
 mod handoff_fixture;
 mod live_smoke;
 mod live_smoke_fixture;
@@ -115,6 +116,8 @@ enum Command {
     Serve(Box<serve::ServeArgs>),
     /// Add, revoke or list durable WP02 broker grants.
     BrokerGrant(broker_grant::BrokerGrantArgs),
+    /// Issue, show or reissue the one-time device enrollment token file for `synapbench serve`.
+    Enrollment(enrollment::EnrollmentArgs),
     /// Run the offline WP04 MCP client fixture.
     McpFixture {
         #[arg(long, value_enum, default_value = "stdio-discover")]
@@ -279,6 +282,10 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Command::BrokerGrant(args) => {
             let result = broker_grant::run(&args)?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
+        Command::Enrollment(args) => {
+            let result = enrollment::run(&args)?;
             println!("{}", serde_json::to_string(&result)?);
         }
         Command::McpFixture { scenario } => {
