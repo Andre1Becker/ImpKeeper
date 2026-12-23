@@ -1094,7 +1094,7 @@ test('live steering sends note-only steering only after confirmation and passes 
   await page.getByTestId('live-steer-note-input').fill('bad\u007fnote');
   await page.getByTestId('live-steer-review').click();
   await expect(page.getByTestId('live-steer-error')).toContainText(
-    'Steering note must not contain control characters.',
+    'Steering note must not contain control characters or unpaired surrogates.',
   );
   await expect(page.locator('[data-testid="live-steer-confirm-panel"]')).toHaveCount(0);
   expect(steerLog).toHaveLength(0);

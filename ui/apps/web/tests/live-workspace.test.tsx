@@ -1631,7 +1631,7 @@ describe('live product API workspace', () => {
     });
     fireEvent.click(screen.getByTestId('live-steer-review'));
     expect(screen.getByTestId('live-steer-error').textContent).toContain(
-      'Steering note must not contain control characters.',
+      'Steering note must not contain control characters or unpaired surrogates.',
     );
     expect(screen.queryByTestId('live-steer-confirm-panel')).toBeNull();
     expect(steerCalls).toBe(0);

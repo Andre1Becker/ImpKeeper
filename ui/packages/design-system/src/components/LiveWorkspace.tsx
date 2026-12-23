@@ -1227,7 +1227,7 @@ export function LiveWorkspace({
       return;
     }
     if (steerNote.length > 0 && !isLiveSteerNote(steerNote)) {
-      fail('Steering note must not contain control characters.', 'note');
+      fail('Steering note must not contain control characters or unpaired surrogates.', 'note');
       return;
     }
     const steps = parseSteerSteps(steerStepsInput, selectedTask.step);
