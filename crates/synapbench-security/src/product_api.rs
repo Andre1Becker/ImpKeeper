@@ -1,18 +1,20 @@
 //! WP13 product API read model and write/control boundary, contract versions
-//! 1, 2, 3, 4, 5, 6, 7, 8, 9 and 10.
+//! 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 11.
 //!
 //! Durable task listing/detail and stored-event replay behind the WP02 remote
 //! boundary, plus the contract-version-2 task submission and stop/cancel/resume
 //! control source, the contract-version-3 steering and global emergency-stop
 //! source, the contract-version-4 approval inbox and decision source, the
-//! contract-version-5 optional goal binding on task submission, the
+//! contract-version-5 optional goal binding on task submission (made required
+//! by contract version 11), the
 //! contract-version-6 pause control with a runner-supplied safe-point
 //! checkpoint, the contract-version-7 instance-level emergency-stop
 //! read/report route filtered to the session's allowed projects, the
 //! contract-version-8 project route-scope read and set/clear routes and the
 //! contract-version-9 route-scope pin-approval request and one-time approval
-//! consumption flow and the contract-version-10 project quota-usage read
-//! route exposing the latest recorded plan-quota usage snapshots. The
+//! consumption flow, the contract-version-10 project quota-usage read
+//! route exposing the latest recorded plan-quota usage snapshots and the
+//! contract-version-11 required bounded task-submission goal. The
 //! traits keep the HTTP/auth boundary independent from storage; `StorageProductData`
 //! maps the existing `Database::list_tasks`, `Database::get_task` and
 //! `Database::replay` read paths, `StorageProductControl` maps the existing
@@ -49,7 +51,7 @@ use crate::approvals::{
 };
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 10;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 11;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -122,7 +124,7 @@ pub const PRODUCT_PIN_APPROVAL_PENDING_LIMIT: usize = 64;
 /// Exact response body keys for the task submission and control routes.
 pub const PRODUCT_WRITE_RESPONSE_KEYS: [&str; 2] = ["contract_version", "task"];
 pub const PRODUCT_TASK_ID_MAX_BYTES: usize = 64;
-/// Maximum character length of the optional submission `goal`; mirrors the
+/// Maximum character length of the required submission `goal`; mirrors the
 /// runner's `MAX_GOAL_CHARS` and the storage goal-binding bound.
 pub const PRODUCT_MAX_GOAL_CHARS: usize = 512;
 pub const PRODUCT_MAX_EXPECTED_VERSION: u32 = 1_000_000;
@@ -1209,14 +1211,17 @@ impl ProductEmergencyReport {
 /// Trusted-host task submission and control boundary. The HTTP layer never
 /// infers the expected task version and never fabricates a mid-run checkpoint;
 /// the only checkpoint it can create are the documented initial step-0 goal
-/// binding of a goal-bearing task submission and the contract-version-6 pause
+/// binding of every task submission and the contract-version-6 pause
 /// safe-point checkpoint supplied in the control request.
 pub trait ProductControlSource: Send + Sync {
+    /// Contract-version-11 required goal submission: the goal is always
+    /// present and non-empty, and the storage task plus retained initial
+    /// step-0 checkpoint are created in one immediate transaction.
     fn submit_task(
         &self,
         project_id: &str,
         task_id: &str,
-        goal: Option<&str>,
+        goal: &str,
     ) -> Result<ProductTask, ProductControlError>;
     fn control_task(
         &self,
@@ -1430,26 +1435,20 @@ impl ProductControlSource for StorageProductControl {
         &self,
         project_id: &str,
         task_id: &str,
-        goal: Option<&str>,
+        goal: &str,
     ) -> Result<ProductTask, ProductControlError> {
         let mut db = self
             .db
             .lock()
             .map_err(|_| ProductControlError::Unavailable)?;
-        match goal {
-            Some(goal) => db
-                .create_task_with_goal(
-                    project_id,
-                    task_id,
-                    goal,
-                    self.clock.as_ref(),
-                    &self.redactor,
-                )
-                .map(|_| ()),
-            None => db
-                .create_task(project_id, task_id, self.clock.as_ref(), &self.redactor)
-                .map(|_| ()),
-        }
+        db.create_task_with_goal(
+            project_id,
+            task_id,
+            goal,
+            self.clock.as_ref(),
+            &self.redactor,
+        )
+        .map(|_| ())
         .map_err(map_control_error)?;
         db.get_task(project_id, task_id)
             .map(ProductTask::from_storage)

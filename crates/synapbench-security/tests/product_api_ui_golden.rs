@@ -337,7 +337,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         &submit_path,
         Some(&cookie),
         Some(&csrf),
-        r#"{"task_id":"task-beta"}"#,
+        r#"{"task_id":"task-beta","goal":"submit before reauth"}"#,
     );
     assert_eq!(submit_before_reauth.status, 403, "submit before reauth");
     let reauth_success = post_json(
@@ -353,7 +353,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         &submit_path,
         Some(&cookie),
         Some("wrong-csrf-token"),
-        r#"{"task_id":"task-epsilon"}"#,
+        r#"{"task_id":"task-epsilon","goal":"wrong csrf goal"}"#,
     );
     assert_eq!(submit_bad_csrf.status, 403, "wrong csrf token");
     let submit_invalid = post_json(
@@ -361,15 +361,31 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         &submit_path,
         Some(&cookie),
         Some(&csrf),
-        r#"{"task_id":"bad id"}"#,
+        r#"{"task_id":"bad id","goal":"valid goal"}"#,
     );
     assert_eq!(submit_invalid.status, 400, "invalid task id");
+    let submit_missing_goal = post_json(
+        addr,
+        &submit_path,
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"task_id":"task-zeta"}"#,
+    );
+    assert_eq!(submit_missing_goal.status, 400, "missing goal");
+    let submit_invalid_goal = post_json(
+        addr,
+        &submit_path,
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"task_id":"task-zeta","goal":"line\nbreak"}"#,
+    );
+    assert_eq!(submit_invalid_goal.status, 400, "control-character goal");
     let submit_duplicate = post_json(
         addr,
         &submit_path,
         Some(&cookie),
         Some(&csrf),
-        &format!(r#"{{"task_id":"{TASK}"}}"#),
+        &format!(r#"{{"task_id":"{TASK}","goal":"duplicate goal"}}"#),
     );
     assert_eq!(submit_duplicate.status, 409, "duplicate task id");
     let submit_created = post_json(
@@ -377,7 +393,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         &submit_path,
         Some(&cookie),
         Some(&csrf),
-        r#"{"task_id":"task-gamma"}"#,
+        r#"{"task_id":"task-gamma","goal":"summarize the fixture report"}"#,
     );
     assert_eq!(submit_created.status, 201, "task created");
     let submit_unauthenticated = post_json(
@@ -385,7 +401,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         &submit_path,
         None,
         None,
-        r#"{"task_id":"task-delta"}"#,
+        r#"{"task_id":"task-delta","goal":"unauthenticated goal"}"#,
     );
     assert_eq!(submit_unauthenticated.status, 401, "unauthenticated submit");
 
@@ -396,6 +412,8 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         "submit_before_reauth": response_record(&submit_before_reauth),
         "submit_bad_csrf": response_record(&submit_bad_csrf),
         "submit_invalid_body": response_record(&submit_invalid),
+        "submit_missing_goal": response_record(&submit_missing_goal),
+        "submit_invalid_goal": response_record(&submit_invalid_goal),
         "submit_duplicate": response_record(&submit_duplicate),
         "submit_created": response_record(&submit_created),
         "submit_unauthenticated": response_record(&submit_unauthenticated),

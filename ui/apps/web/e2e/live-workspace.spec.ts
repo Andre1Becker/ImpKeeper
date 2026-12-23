@@ -91,7 +91,7 @@ function goldenBlocks(): { first: string; second: string; third: string } {
       .slice('data: '.length),
   ) as { event: { payload: Record<string, unknown> } };
   const third = `id: 3\nevent: task_event\ndata: ${JSON.stringify({
-    contract_version: 10,
+    contract_version: 11,
     cursor: 'v1.browser-cursor-frame-3',
     event: { ...payload.event, seq: 3, state_version: 3 },
   })}\n\n`;
@@ -107,7 +107,7 @@ interface LiveRequests {
 
 function createdTaskFrame(): string {
   return `id: 1\nevent: task_event\ndata: ${JSON.stringify({
-    contract_version: 10,
+    contract_version: 11,
     cursor: 'v1.browser-cursor-task-gamma-1',
     event: {
       seq: 1,
@@ -174,7 +174,7 @@ async function installLiveRoutes(page: Page): Promise<LiveRequests> {
           status: 200,
           headers: { 'content-type': 'text/event-stream' },
           body: `event: resync\ndata: ${JSON.stringify({
-            contract_version: 10,
+            contract_version: 11,
             error: 'resync_required',
             min_seq: 6,
           })}\n\n`,
@@ -308,7 +308,7 @@ test('live workspace passes accessibility, keyboard selection and reduced-motion
           status: 200,
           headers: { 'content-type': 'text/event-stream' },
           body: `event: resync\ndata: ${JSON.stringify({
-            contract_version: 10,
+            contract_version: 11,
             error: 'resync_required',
             min_seq: 6,
           })}\n\n`,
@@ -410,7 +410,7 @@ test('live writer submits a task after owner reauthentication and explicit confi
           status: 200,
           headers: { 'content-type': 'text/event-stream' },
           body: `event: resync\ndata: ${JSON.stringify({
-            contract_version: 10,
+            contract_version: 11,
             error: 'resync_required',
             min_seq: 2,
           })}\n\n`,
@@ -423,7 +423,7 @@ test('live writer submits a task after owner reauthentication and explicit confi
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 10,
+          contract_version: 11,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -454,8 +454,15 @@ test('live writer submits a task after owner reauthentication and explicit confi
     });
   });
 
+  await page.addInitScript((projectId: string) => {
+    localStorage.setItem(`synapbench.live.goal.v1.${projectId}`, '{broken');
+  }, golden.project_id);
   await page.goto(`/?live=1&project=${golden.project_id}`);
   await connect(page);
+  await expect(page.getByTestId('live-goal-draft-error')).toContainText(
+    'interface_live_goal_draft',
+  );
+  await expect(page.getByTestId('live-goal-input')).toHaveValue('');
   await expect(page.getByTestId('live-reauth-state')).toHaveAttribute('data-reauth', 'none');
   await expect(page.getByTestId('live-reauth-state')).toContainText('Not reauthenticated');
 
@@ -476,9 +483,20 @@ test('live writer submits a task after owner reauthentication and explicit confi
   expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(secret);
 
   await page.getByTestId('live-task-id-input').fill('task-gamma');
+  await page.getByTestId('live-goal-input').fill('inspect the failing report');
+  await expect(page.getByTestId('live-goal-draft-error')).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      (projectId) => localStorage.getItem(`synapbench.live.goal.v1.${projectId}`),
+      golden.project_id,
+    ),
+  ).toBe(JSON.stringify({ version: 1, goal: 'inspect the failing report' }));
   await page.getByTestId('live-submit-review').click();
   await expect(page.getByTestId('live-submit-confirm-panel')).toContainText('task-gamma');
   await expect(page.getByTestId('live-submit-confirm-panel')).toContainText(golden.project_id);
+  await expect(page.getByTestId('live-submit-confirm-panel')).toContainText(
+    'inspect the failing report',
+  );
   expect(writeLog.submit).toHaveLength(0);
   await page.getByTestId('live-submit-close').click();
   await expect(page.getByTestId('live-submit-confirm-panel')).toHaveCount(0);
@@ -492,8 +510,18 @@ test('live writer submits a task after owner reauthentication and explicit confi
     'Task task-gamma submitted (queued).',
   );
   await expect(page.getByTestId('live-task-id-input')).toHaveValue('');
+  await expect(page.getByTestId('live-goal-input')).toHaveValue('');
+  expect(
+    await page.evaluate(
+      (projectId) => localStorage.getItem(`synapbench.live.goal.v1.${projectId}`),
+      golden.project_id,
+    ),
+  ).toBe(JSON.stringify({ version: 1, goal: '' }));
   expect(writeLog.submit).toHaveLength(1);
-  expect(writeLog.submit[0]!.body).toEqual({ task_id: 'task-gamma' });
+  expect(writeLog.submit[0]!.body).toEqual({
+    task_id: 'task-gamma',
+    goal: 'inspect the failing report',
+  });
   expect(writeLog.submit[0]!.headers['x-csrf-token']).toBe(CSRF);
   expect(writeLog.submit[0]!.headers['origin']).toBe(BASE_URL);
   expect(writeLog.submit[0]!.headers['content-type']).toContain('application/json');
@@ -553,7 +581,7 @@ test('live writer keeps refusals visible, never retries and passes accessibility
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 10,
+          contract_version: 11,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -591,7 +619,29 @@ test('live writer keeps refusals visible, never retries and passes accessibility
   await page.getByTestId('live-reauth-button').click();
   await expect(page.getByTestId('live-reauth-state')).toHaveAttribute('data-reauth', 'fresh');
 
+  // Empty, over-long and control-character goals are blocked client-side
+  // before any request.
   await page.getByTestId('live-task-id-input').fill('task-gamma');
+  await page.getByTestId('live-submit-review').click();
+  await expect(page.getByTestId('live-write-error')).toContainText('Enter a goal');
+  await page.getByTestId('live-goal-input').fill('   ');
+  await page.getByTestId('live-submit-review').click();
+  await expect(page.getByTestId('live-write-error')).toContainText('Enter a goal');
+  await page.getByTestId('live-goal-input').fill('x'.repeat(513));
+  await page.getByTestId('live-submit-review').click();
+  await expect(page.getByTestId('live-write-error')).toContainText('Goal must be 1-512 characters');
+  await page.getByTestId('live-goal-input').fill('tab\tgoal');
+  await page.getByTestId('live-submit-review').click();
+  await expect(page.getByTestId('live-write-error')).toContainText(
+    'Goal must not contain control characters',
+  );
+  await page.getByTestId('live-goal-input').fill('line\u2028separator');
+  await page.getByTestId('live-submit-review').click();
+  await expect(page.getByTestId('live-write-error')).toContainText(
+    'Goal must not contain control characters',
+  );
+  expect(submitCalls).toBe(0);
+  await page.getByTestId('live-goal-input').fill('inspect the failing report');
   await page.getByTestId('live-submit-review').click();
   await page.getByTestId('live-submit-confirm').click();
   await expect(page.getByTestId('live-write-error')).toContainText(
@@ -599,6 +649,7 @@ test('live writer keeps refusals visible, never retries and passes accessibility
   );
   await expect(page.getByTestId('live-reauth-state')).toHaveAttribute('data-reauth', 'none');
   await expect(page.getByTestId('live-task-id-input')).toHaveValue('task-gamma');
+  await expect(page.getByTestId('live-goal-input')).toHaveValue('inspect the failing report');
   await expect(page.getByTestId('live-submit-confirm-panel')).toHaveCount(0);
   expect(submitCalls).toBe(1);
   await page.waitForTimeout(600);

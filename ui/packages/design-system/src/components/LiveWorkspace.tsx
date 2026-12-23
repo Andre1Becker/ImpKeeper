@@ -6,10 +6,10 @@
  * keeps the CSRF token in memory only and renders the live task list plus the
  * stored task event stream over fetch-based SSE with cursor reconnect, replay
  * and an explicit visible resync state. The owner write section records a
- * fresh reauthentication and submits one task id after an explicit
- * confirmation (one request per user action, never retried automatically).
- * Composer drafts are kept in local storage per project and task and are
- * never sent.
+ * fresh reauthentication and submits one task id plus its required bounded goal
+ * after an explicit confirmation (one request per user action, never retried
+ * automatically). Composer drafts are kept in local storage per project and
+ * task and are never sent.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
@@ -18,6 +18,7 @@ import {
   LIVE_CONTRACT_VERSION,
   LIVE_DRAFT_INVALID,
   LIVE_ERROR_FRESH_REAUTH,
+  LIVE_GOAL_MAX_CHARS,
   LIVE_PAYLOAD_INVALID,
   LIVE_SOURCE_LABEL,
   LIVE_STREAM_EVENT_LIMIT,
@@ -26,17 +27,20 @@ import {
   fetchLiveTaskList,
   formatLiveTimestamp,
   initialLiveStreamState,
+  isLiveGoal,
   isLiveProjectToken,
   isLiveReauthSecret,
   isLiveTaskToken,
   liveErrorLabel,
   mergeLiveTask,
   readLiveDraft,
+  readLiveGoalDraft,
   reauthLiveOwner,
   runLiveTaskStream,
   submitLiveTask,
   validateLiveApiBase,
   writeLiveDraft,
+  writeLiveGoalDraft,
   type LiveDraftStorage,
   type LiveStreamSnapshot,
   type LiveTaskList,
@@ -188,7 +192,9 @@ export function LiveWorkspace({
   const [reauthSecret, setReauthSecret] = useState('');
   const [reauthActive, setReauthActive] = useState(false);
   const [taskIdInput, setTaskIdInput] = useState('');
-  const [pendingSubmit, setPendingSubmit] = useState<string | null>(null);
+  const [goalInput, setGoalInput] = useState('');
+  const [goalDraftLabel, setGoalDraftLabel] = useState<string | null>(null);
+  const [pendingSubmit, setPendingSubmit] = useState<{ taskId: string; goal: string } | null>(null);
   const [writeError, setWriteError] = useState<string | null>(null);
   const [writeStatus, setWriteStatus] = useState<string | null>(null);
   const [writeBusy, setWriteBusy] = useState(false);
@@ -204,6 +210,8 @@ export function LiveWorkspace({
     setReauthSecret('');
     setReauthActive(false);
     setTaskIdInput('');
+    setGoalInput('');
+    setGoalDraftLabel(null);
     setPendingSubmit(null);
     setWriteError(null);
     setWriteStatus(null);
@@ -304,10 +312,25 @@ export function LiveWorkspace({
     setTaskList(null);
     setSelectedTaskId(null);
     resetWriteState();
+    const storedGoal = readLiveGoalDraft(storage, projectInput);
+    if (storedGoal.ok) {
+      setGoalInput(storedGoal.value);
+      setGoalDraftLabel(null);
+    } else {
+      setGoalInput('');
+      setGoalDraftLabel(storedGoal.label);
+    }
     await loadTasks(projectInput);
   };
 
   const disconnect = () => {
+    let draftError: string | null = null;
+    if (connectedProject !== null) {
+      const cleared = writeLiveGoalDraft(storage, connectedProject, '');
+      if (!cleared.ok) {
+        draftError = `Goal draft storage rejected: ${cleared.label}`;
+      }
+    }
     sessionEpochRef.current += 1;
     setCsrfToken(null);
     setConnectedProject(null);
@@ -317,7 +340,7 @@ export function LiveWorkspace({
     setStreamTaskId(null);
     setDraft('');
     setDraftLabel(null);
-    setError(null);
+    setError(draftError);
     resetWriteState();
   };
 
@@ -364,9 +387,26 @@ export function LiveWorkspace({
       setWriteError('Enter a task id of 1-64 letters, digits, underscores or hyphens.');
       return;
     }
+    if (goalInput.trim().length === 0) {
+      setPendingSubmit(null);
+      setWriteError(
+        `Enter a goal of 1-${LIVE_GOAL_MAX_CHARS} characters without control characters.`,
+      );
+      return;
+    }
+    if (Array.from(goalInput).length > LIVE_GOAL_MAX_CHARS) {
+      setPendingSubmit(null);
+      setWriteError(`Goal must be 1-${LIVE_GOAL_MAX_CHARS} characters.`);
+      return;
+    }
+    if (!isLiveGoal(goalInput)) {
+      setPendingSubmit(null);
+      setWriteError('Goal must not contain control characters or line/paragraph separators.');
+      return;
+    }
     setWriteError(null);
     setWriteStatus(null);
-    setPendingSubmit(taskIdInput);
+    setPendingSubmit({ taskId: taskIdInput, goal: goalInput });
   };
 
   const confirmSubmit = async () => {
@@ -380,7 +420,8 @@ export function LiveWorkspace({
     }
     const project = connectedProject;
     const epoch = sessionEpochRef.current;
-    const taskId = pendingSubmit;
+    const taskId = pendingSubmit.taskId;
+    const goal = pendingSubmit.goal;
     writeBusyRef.current = true;
     setWriteBusy(true);
     setWriteError(null);
@@ -389,6 +430,7 @@ export function LiveWorkspace({
       apiBase: base,
       projectId: project,
       taskId,
+      goal,
       csrfToken,
       fetchImpl,
     });
@@ -408,6 +450,9 @@ export function LiveWorkspace({
     }
     const created = result.value;
     setTaskIdInput('');
+    setGoalInput('');
+    const cleared = writeLiveGoalDraft(storage, project, '');
+    setGoalDraftLabel(cleared.ok ? null : cleared.label);
     const current = taskListRef.current;
     if (current === null || current.project_id !== project) {
       // The list was never loaded or belongs to another scope: refresh it
@@ -496,6 +541,15 @@ export function LiveWorkspace({
     setDraftLabel(written.ok ? null : written.label);
   };
 
+  const changeGoal = (text: string) => {
+    setGoalInput(text);
+    if (connectedProject === null) {
+      return;
+    }
+    const written = writeLiveGoalDraft(storage, connectedProject, text);
+    setGoalDraftLabel(written.ok ? null : written.label);
+  };
+
   const restartStream = () => {
     setStream(initialLiveStreamState());
     setStreamTaskId(selectedTaskId);
@@ -547,8 +601,8 @@ export function LiveWorkspace({
         </div>
         <p className="sb-live-note" data-testid="live-note">
           Live view: the task list and stored task events arrive from the product API. An owner can
-          re-authenticate and submit a task id here; task controls, approvals, steering and
-          configuration stay outside this view.
+          re-authenticate and submit a task id and required goal here; task controls, approvals,
+          steering and configuration stay outside this view.
         </p>
       </header>
 
@@ -679,7 +733,9 @@ export function LiveWorkspace({
             <h2>Submit a task (owner)</h2>
             <p className="sb-live-hint" data-testid="live-write-note">
               Writing requires an owner session and fresh reauthentication within the server window.
-              Only the task id is sent; the free-text draft stays on this device.
+              The task id and a bounded goal (1-{LIVE_GOAL_MAX_CHARS} characters, non-blank on one
+              line, without control characters or line/paragraph separators) are sent after
+              confirmation; the per-task free-text draft stays on this device.
             </p>
             <form
               className="sb-live-form"
@@ -743,6 +799,30 @@ export function LiveWorkspace({
                   onChange={(event) => setTaskIdInput(event.target.value)}
                 />
               </label>
+              <label className="sb-live-field">
+                <span>Goal</span>
+                <input
+                  type="text"
+                  name="goal"
+                  data-testid="live-goal-input"
+                  value={goalInput}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-describedby="live-goal-note"
+                  onChange={(event) => changeGoal(event.target.value)}
+                />
+              </label>
+              <p className="sb-live-hint" id="live-goal-note" data-testid="live-goal-note">
+                Required free-text goal: 1-{LIVE_GOAL_MAX_CHARS} characters with non-whitespace
+                text, without control characters or U+2028/U+2029 line/paragraph separators. Stored
+                as a draft on this device per project and sent only after confirmation.
+              </p>
+              {goalDraftLabel !== null ? (
+                <div className="sb-live-banner" role="alert" data-testid="live-goal-draft-error">
+                  <span className="ph ph-warning-circle" aria-hidden="true" />
+                  <span>Goal draft storage rejected: {goalDraftLabel}</span>
+                </div>
+              ) : null}
               <div className="sb-live-actions">
                 <button
                   type="submit"
@@ -762,8 +842,9 @@ export function LiveWorkspace({
                 data-testid="live-submit-confirm-panel"
               >
                 <p data-testid="live-submit-confirm-text">
-                  Submit task <code>{pendingSubmit}</code> to project{' '}
-                  <code>{connectedProject}</code>? This creates a queued task in the product API.
+                  Submit task <code>{pendingSubmit.taskId}</code> to project{' '}
+                  <code>{connectedProject}</code>? This creates a queued task in the product API
+                  with the goal <code>{pendingSubmit.goal}</code>.
                 </p>
                 <div className="sb-live-actions">
                   <button
@@ -946,8 +1027,8 @@ export function LiveWorkspace({
                     />
                     <p className="sb-live-hint" data-testid="live-draft-note">
                       Drafts stay on this device per project and task and are never sent
-                      automatically. Submitting from the write section sends only the task id; the
-                      free-text draft is not transmitted.
+                      automatically. Use the goal field in the owner task submission section to send
+                      a goal; this per-task draft is not transmitted.
                     </p>
                     {draftLabel !== null ? (
                       <div className="sb-live-banner" role="alert" data-testid="live-draft-error">

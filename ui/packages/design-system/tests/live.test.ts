@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   LIVE_DRAFT_INVALID,
+  LIVE_GOAL_DRAFT_INVALID,
+  LIVE_GOAL_MAX_CHARS,
   LIVE_ERROR_ALREADY_EXISTS,
   LIVE_ERROR_FRESH_REAUTH,
   LIVE_ERROR_INVALID_BODY,
@@ -29,8 +31,10 @@ import {
   formatLiveTimestamp,
   groupActivity,
   initialLiveStreamState,
+  isLiveGoal,
   isLiveReauthSecret,
   liveDraftKey,
+  liveGoalDraftKey,
   liveErrorLabel,
   liveStreamClosed,
   liveStreamConnecting,
@@ -50,11 +54,13 @@ import {
   parseLiveTaskList,
   parseLiveTaskSummary,
   readLiveDraft,
+  readLiveGoalDraft,
   reauthLiveOwner,
   runLiveTaskStream,
   submitLiveTask,
   validateLiveApiBase,
   writeLiveDraft,
+  writeLiveGoalDraft,
   type LiveDraftStorage,
   type LiveEventFrame,
   type LiveStreamSnapshot,
@@ -190,7 +196,10 @@ describe('live product API contract binding', () => {
     expect(LIVE_ERROR_FRESH_REAUTH).toBe('fresh_reauth_required');
     expect(LIVE_ERROR_ALREADY_EXISTS).toBe('task_already_exists');
     expect(LIVE_ERROR_INVALID_BODY).toBe('invalid_body');
-    expect(LIVE_PRODUCT_API_CONTRACT_VERSION).toBe(10);
+    expect(LIVE_PRODUCT_API_CONTRACT_VERSION).toBe(11);
+    expect(rustNumberConst(productApiSource, 'PRODUCT_MAX_GOAL_CHARS')).toBe(
+      String(LIVE_GOAL_MAX_CHARS),
+    );
     for (const [name, label] of [
       ['PRODUCT_ERROR_NOT_FOUND', 'not_found'],
       ['PRODUCT_ERROR_INVALID_CURSOR', 'invalid_cursor'],
@@ -251,7 +260,7 @@ describe('live product API contract binding', () => {
       'task_created',
       'task_status_changed',
     ]);
-    expect(frames.every((frame) => frame.contract_version === 10)).toBe(true);
+    expect(frames.every((frame) => frame.contract_version === 11)).toBe(true);
     expect(frames.every((frame) => frame.cursor.startsWith('v1.'))).toBe(true);
     let state = liveStreamOpen(liveStreamConnecting(initialLiveStreamState()));
     for (const frame of frames) {
@@ -270,7 +279,7 @@ describe('live product API contract binding', () => {
     const resyncFrame = parseLiveResyncFrame(JSON.parse(resyncFrames[0]!.data));
     expect(resyncFrame).toEqual({
       ok: true,
-      value: { contract_version: 10, error: 'resync_required', min_seq: 4 },
+      value: { contract_version: 11, error: 'resync_required', min_seq: 4 },
     });
     if (resyncFrame.ok) {
       const resynced = liveStreamResync(state, resyncFrame.value.min_seq);
@@ -374,7 +383,7 @@ describe('live product API contract binding', () => {
       expect(created.value.task_id).toBe('task-gamma');
       expect(created.value.status).toBe('queued');
       expect(created.value.step).toBe(0);
-      expect(created.value.version).toBe(1);
+      expect(created.value.version).toBe(2);
     }
     for (const [body, expectedId, label] of [
       [golden.write.submit_created!.body, 'task-other', LIVE_PAYLOAD_INVALID],
@@ -392,7 +401,7 @@ describe('live product API contract binding', () => {
         LIVE_CONTRACT_VERSION,
       ],
       [
-        { contract_version: 10, task: { task_id: 'task-gamma' } },
+        { contract_version: 11, task: { task_id: 'task-gamma' } },
         'task-gamma',
         LIVE_PAYLOAD_INVALID,
       ],
@@ -443,6 +452,15 @@ describe('live product API contract binding', () => {
         golden.write.submit_invalid_body!.body,
       ),
     ).toEqual({ ok: true, value: { kind: 'protocol', status: 400, error: 'invalid_body' } });
+    for (const goldenError of [
+      golden.write.submit_missing_goal!,
+      golden.write.submit_invalid_goal!,
+    ]) {
+      expect(parseLiveErrorResponse(goldenError.status, goldenError.body)).toEqual({
+        ok: true,
+        value: { kind: 'protocol', status: 400, error: 'invalid_body' },
+      });
+    }
     expect(
       parseLiveErrorResponse(
         golden.write.submit_duplicate!.status,
@@ -478,6 +496,7 @@ describe('live write client helpers', () => {
       apiBase: '/proxy',
       projectId: golden.project_id,
       taskId: 'task-gamma',
+      goal: 'inspect the failing report',
       csrfToken: 'csrf-token-0123456789',
       fetchImpl,
     });
@@ -495,7 +514,13 @@ describe('live write client helpers', () => {
       'Content-Type': 'application/json',
       'X-CSRF-Token': 'csrf-token-0123456789',
     });
-    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ task_id: 'task-gamma' });
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+      task_id: 'task-gamma',
+      goal: 'inspect the failing report',
+    });
+    // The request producer emits each required JSON key exactly once.
+    expect(String(calls[0]!.init.body).match(/"task_id"/g)).toHaveLength(1);
+    expect(String(calls[0]!.init.body).match(/"goal"/g)).toHaveLength(1);
 
     // A refusal performs exactly one request too (no automatic retry).
     let refusedCalls = 0;
@@ -503,6 +528,7 @@ describe('live write client helpers', () => {
       apiBase: '',
       projectId: golden.project_id,
       taskId: 'task-gamma',
+      goal: 'inspect the failing report',
       csrfToken: 'csrf-token-0123456789',
       fetchImpl: (async () => {
         refusedCalls += 1;
@@ -523,6 +549,7 @@ describe('live write client helpers', () => {
         apiBase: '',
         projectId: golden.project_id,
         taskId: 'bad id',
+        goal: 'inspect the failing report',
         csrfToken: 'csrf-token-0123456789',
         fetchImpl: noNetwork,
       }),
@@ -532,11 +559,57 @@ describe('live write client helpers', () => {
         apiBase: '',
         projectId: golden.project_id,
         taskId: 'task-gamma',
+        goal: 'inspect the failing report',
         csrfToken: '',
         fetchImpl: noNetwork,
       }),
     ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    for (const badGoal of [
+      '',
+      ' ',
+      '\u00a0',
+      '\u3000',
+      'x'.repeat(LIVE_GOAL_MAX_CHARS + 1),
+      '😀'.repeat(LIVE_GOAL_MAX_CHARS + 1),
+      'line\nbreak',
+      'tab\tgoal',
+      'carriage\rreturn',
+      'del\u007fgoal',
+      'c1\u0085goal',
+      'line\u2028separator',
+      'paragraph\u2029separator',
+    ]) {
+      expect(
+        await submitLiveTask({
+          apiBase: '',
+          projectId: golden.project_id,
+          taskId: 'task-gamma',
+          goal: badGoal,
+          csrfToken: 'csrf-token-0123456789',
+          fetchImpl: noNetwork,
+        }),
+      ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    }
     expect(invalidCalls).toBe(0);
+    expect(isLiveGoal('inspect the failing report')).toBe(true);
+    expect(isLiveGoal(' padded goal ')).toBe(true);
+    expect(isLiveGoal('x'.repeat(LIVE_GOAL_MAX_CHARS))).toBe(true);
+    expect(isLiveGoal('é'.repeat(LIVE_GOAL_MAX_CHARS))).toBe(true);
+    expect(isLiveGoal('😀'.repeat(LIVE_GOAL_MAX_CHARS))).toBe(true);
+    expect(isLiveGoal('')).toBe(false);
+    expect(isLiveGoal(' ')).toBe(false);
+    expect(isLiveGoal('\u00a0')).toBe(false);
+    expect(isLiveGoal('\u3000')).toBe(false);
+    expect(isLiveGoal('x'.repeat(LIVE_GOAL_MAX_CHARS + 1))).toBe(false);
+    expect(isLiveGoal('😀'.repeat(LIVE_GOAL_MAX_CHARS + 1))).toBe(false);
+    expect(isLiveGoal('line\nbreak')).toBe(false);
+    expect(isLiveGoal('tab\tgoal')).toBe(false);
+    expect(isLiveGoal('carriage\rreturn')).toBe(false);
+    expect(isLiveGoal('del\u007fgoal')).toBe(false);
+    expect(isLiveGoal('c1\u0085goal')).toBe(false);
+    expect(isLiveGoal('line\u2028separator')).toBe(false);
+    expect(isLiveGoal('paragraph\u2029separator')).toBe(false);
+    expect(isLiveGoal(null)).toBe(false);
   });
 
   it('reauthenticates the owner once with the secret only in the JSON body', async () => {
@@ -607,6 +680,7 @@ describe('live write client helpers', () => {
         apiBase: '',
         projectId: golden.project_id,
         taskId: 'task-gamma',
+        goal: 'inspect the failing report',
         csrfToken: 'csrf-token-0123456789',
         fetchImpl: (async () => fakeJsonResponse(200, submitCreated)) as unknown as typeof fetch,
       }),
@@ -624,6 +698,7 @@ describe('live write client helpers', () => {
         apiBase: '',
         projectId: golden.project_id,
         taskId: 'task-gamma',
+        goal: 'inspect the failing report',
         csrfToken: 'csrf-token-0123456789',
         fetchImpl: (async () =>
           fakeJsonResponse(409, {
@@ -637,6 +712,7 @@ describe('live write client helpers', () => {
         apiBase: '',
         projectId: golden.project_id,
         taskId: 'task-gamma',
+        goal: 'inspect the failing report',
         csrfToken: 'csrf-token-0123456789',
         fetchImpl: (async () =>
           fakeJsonResponse(403, golden.write.submit_bad_csrf!.body)) as unknown as typeof fetch,
@@ -655,6 +731,7 @@ describe('live write client helpers', () => {
         apiBase: '',
         projectId: golden.project_id,
         taskId: 'task-gamma',
+        goal: 'inspect the failing report',
         csrfToken: 'csrf-token-0123456789',
         fetchImpl: offline,
       }),
@@ -793,7 +870,7 @@ describe('live payload validation', () => {
 
   it('validates list and detail wrappers, contract version, order and truncation', () => {
     const list = {
-      contract_version: 10,
+      contract_version: 11,
       project_id: 'project-a',
       tasks: [validTask, { ...validTask, task_id: 'task-beta' }],
       truncated: false,
@@ -839,19 +916,19 @@ describe('live payload validation', () => {
 
     expect(
       parseLiveTaskDetail(
-        { contract_version: 10, task: validTask },
+        { contract_version: 11, task: validTask },
         { projectId: 'project-a', taskId: 'task-alpha' },
       ).ok,
     ).toBe(true);
     expect(
       parseLiveTaskDetail(
-        { contract_version: 10, task: { ...validTask, task_id: 'task-beta' } },
+        { contract_version: 11, task: { ...validTask, task_id: 'task-beta' } },
         { projectId: 'project-a', taskId: 'task-alpha' },
       ),
     ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
     expect(
       parseLiveTaskDetail(
-        { contract_version: 10, task: validTask, extra: 1 },
+        { contract_version: 11, task: validTask, extra: 1 },
         { projectId: 'project-a', taskId: 'task-alpha' },
       ),
     ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
@@ -907,15 +984,15 @@ describe('live payload validation', () => {
     ).toEqual({ ok: false, label: 'interface_unknown_event_type' });
 
     expect(
-      parseLiveResyncFrame({ contract_version: 10, error: 'resync_required', min_seq: 5 }),
+      parseLiveResyncFrame({ contract_version: 11, error: 'resync_required', min_seq: 5 }),
     ).toEqual({
       ok: true,
-      value: { contract_version: 10, error: 'resync_required', min_seq: 5 },
+      value: { contract_version: 11, error: 'resync_required', min_seq: 5 },
     });
     expect(
-      parseLiveResyncFrame({ contract_version: 10, error: 'resync_required', min_seq: 0 }),
+      parseLiveResyncFrame({ contract_version: 11, error: 'resync_required', min_seq: 0 }),
     ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
-    expect(parseLiveResyncFrame({ contract_version: 10, error: 'other', min_seq: 5 })).toEqual({
+    expect(parseLiveResyncFrame({ contract_version: 11, error: 'other', min_seq: 5 })).toEqual({
       ok: false,
       label: LIVE_PAYLOAD_INVALID,
     });
@@ -988,7 +1065,7 @@ describe('SSE decoder', () => {
     const frames = decodeAll(golden.event_stream.body);
     expect(frames.map((frame) => frame.event)).toEqual(['task_event', 'task_event']);
     expect(frames[0]!.id).toBe('1');
-    expect(JSON.parse(frames[0]!.data).contract_version).toBe(10);
+    expect(JSON.parse(frames[0]!.data).contract_version).toBe(11);
 
     const resyncFrames = decodeAll(
       'event: resync\ndata: {"contract_version":5,"error":"resync_required","min_seq":3}\n\n',
@@ -1206,11 +1283,11 @@ describe('live API base, enrollment, task list and stream transport', () => {
       gapCalls += 1;
       return fakeStreamResponse([
         `id: 1\nevent: task_event\ndata: ${JSON.stringify({
-          contract_version: 10,
+          contract_version: 11,
           cursor: frames[0]!.cursor,
           event: frames[0]!.event,
         })}\n\nid: 1\nevent: task_event\ndata: ${JSON.stringify({
-          contract_version: 10,
+          contract_version: 11,
           cursor: frames[0]!.cursor,
           event: frames[0]!.event,
         })}\n\n`,
@@ -1244,7 +1321,7 @@ describe('live API base, enrollment, task list and stream transport', () => {
         fakeStreamResponse(
           [
             `id: 7\nevent: task_event\ndata: ${JSON.stringify({
-              contract_version: 10,
+              contract_version: 11,
               cursor: 'v1.sparse-cursor',
               event: { ...frames[0]!.event, seq: 7 },
             })}\n\n`,
@@ -1450,6 +1527,76 @@ describe('live draft retention and formatting', () => {
     expect(readLiveDraft(storage, 'project-a', 'task-4')).toEqual({
       ok: false,
       label: LIVE_DRAFT_INVALID,
+    });
+  });
+
+  it('stores the required goal draft per project and fails closed on malformed storage', () => {
+    const storage = memoryStorage();
+    expect(liveGoalDraftKey('project-a')).toEqual({
+      ok: true,
+      value: 'synapbench.live.goal.v1.project-a',
+    });
+    expect(liveGoalDraftKey('bad id')).toEqual({ ok: false, label: LIVE_GOAL_DRAFT_INVALID });
+    expect(readLiveGoalDraft(storage, 'project-a')).toEqual({ ok: true, value: '' });
+    expect(writeLiveGoalDraft(storage, 'project-a', 'inspect the failing report').ok).toBe(true);
+    expect(readLiveGoalDraft(storage, 'project-a')).toEqual({
+      ok: true,
+      value: 'inspect the failing report',
+    });
+    expect(readLiveGoalDraft(storage, 'project-b')).toEqual({ ok: true, value: '' });
+    expect(writeLiveGoalDraft(storage, 'project-a', '')).toEqual({ ok: true, value: '' });
+    expect(writeLiveGoalDraft(null, 'project-a', 'x')).toEqual({
+      ok: false,
+      label: LIVE_GOAL_DRAFT_INVALID,
+    });
+    expect(writeLiveGoalDraft(storage, 'project-a', 'x'.repeat(LIVE_GOAL_MAX_CHARS + 1))).toEqual({
+      ok: false,
+      label: LIVE_GOAL_DRAFT_INVALID,
+    });
+    for (const bad of [
+      'line\nbreak',
+      'tab\tgoal',
+      'bad\u0007text',
+      'carriage\rreturn',
+      'del\u007fgoal',
+      'c1\u0085goal',
+      'line\u2028separator',
+      'paragraph\u2029separator',
+    ]) {
+      expect(writeLiveGoalDraft(storage, 'project-a', bad)).toEqual({
+        ok: false,
+        label: LIVE_GOAL_DRAFT_INVALID,
+      });
+    }
+    const astralMax = '😀'.repeat(LIVE_GOAL_MAX_CHARS);
+    expect(writeLiveGoalDraft(storage, 'project-a', astralMax)).toEqual({
+      ok: true,
+      value: astralMax,
+    });
+    expect(readLiveGoalDraft(storage, 'project-a')).toEqual({ ok: true, value: astralMax });
+    expect(writeLiveGoalDraft(storage, 'project-a', '')).toEqual({ ok: true, value: '' });
+    storage.setItem('synapbench.live.goal.v1.project-a', '{not json');
+    expect(readLiveGoalDraft(storage, 'project-a')).toEqual({
+      ok: false,
+      label: LIVE_GOAL_DRAFT_INVALID,
+    });
+    storage.setItem('synapbench.live.goal.v1.project-a', '{"version":2,"goal":"x"}');
+    expect(readLiveGoalDraft(storage, 'project-a')).toEqual({
+      ok: false,
+      label: LIVE_GOAL_DRAFT_INVALID,
+    });
+    storage.setItem('synapbench.live.goal.v1.project-a', '{"version":1,"goal":"line\\nbreak"}');
+    expect(readLiveGoalDraft(storage, 'project-a')).toEqual({
+      ok: false,
+      label: LIVE_GOAL_DRAFT_INVALID,
+    });
+    storage.setItem(
+      'synapbench.live.goal.v1.project-a',
+      JSON.stringify({ version: 1, goal: 'line\u2028separator' }),
+    );
+    expect(readLiveGoalDraft(storage, 'project-a')).toEqual({
+      ok: false,
+      label: LIVE_GOAL_DRAFT_INVALID,
     });
   });
 

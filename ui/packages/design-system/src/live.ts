@@ -1,13 +1,13 @@
 /**
  * WP12 live product API connection: fail-closed parsers, an incremental SSE
  * decoder, a read-only stream state machine and same-origin fetch helpers for
- * the accepted WP13 product API contract version 10.
+ * the accepted WP13 product API contract version 11.
  *
- * The client writes only one task id after an explicit confirmation and
- * records an owner reauthentication with the secret kept only in the request
- * body, never in a URL or storage; it never writes approvals, controls or
- * configuration and never renders payload free text: activity labels come
- * from the shared whitelist in `activity.ts`.
+ * The client writes one task id and its required bounded goal after an explicit
+ * confirmation and records an owner reauthentication with the secret kept only
+ * in the request body, never in a URL or storage; it never writes approvals,
+ * controls or configuration and never renders payload free text: activity
+ * labels come from the shared whitelist in `activity.ts`.
  */
 
 import {
@@ -19,7 +19,7 @@ import {
   type ParseResult,
 } from './events';
 
-export const LIVE_PRODUCT_API_CONTRACT_VERSION = 10;
+export const LIVE_PRODUCT_API_CONTRACT_VERSION = 11;
 export const LIVE_TASK_LIST_LIMIT = 256;
 export const LIVE_TASK_KEYS = [
   'task_id',
@@ -55,17 +55,20 @@ export const LIVE_ERROR_FRESH_REAUTH = 'fresh_reauth_required';
 export const LIVE_ERROR_ALREADY_EXISTS = 'task_already_exists';
 export const LIVE_ERROR_INVALID_BODY = 'invalid_body';
 export const LIVE_REAUTH_SECRET_MAX_CHARS = 512;
+export const LIVE_GOAL_MAX_CHARS = 512;
 export const LIVE_PAYLOAD_INVALID = 'interface_live_payload';
 export const LIVE_CONTRACT_VERSION = 'interface_live_contract_version';
 export const LIVE_STREAM_PROTOCOL = 'interface_live_stream_protocol';
 export const LIVE_STREAM_EVENT_LIMIT = 'interface_live_stream_limit';
 export const LIVE_DRAFT_INVALID = 'interface_live_draft';
+export const LIVE_GOAL_DRAFT_INVALID = 'interface_live_goal_draft';
 export const LIVE_API_BASE_INVALID = 'interface_live_api_base';
 
 export const LIVE_SSE_BUFFER_MAX_CHARS = 262_144;
 export const LIVE_STREAM_MAX_EVENTS = 10_000;
 export const LIVE_DRAFT_KEY_PREFIX = 'synapbench.live.draft.v1';
 export const LIVE_DRAFT_MAX_CHARS = 4000;
+export const LIVE_GOAL_DRAFT_KEY_PREFIX = 'synapbench.live.goal.v1';
 export const LIVE_DEFAULT_RETRY_BASE_MS = 250;
 export const LIVE_DEFAULT_RETRY_MAX_MS = 2000;
 
@@ -324,6 +327,40 @@ export function isLiveReauthSecret(value: unknown): value is string {
     }
   }
   return true;
+}
+
+/**
+ * True for any Unicode Cc control character (C0, DEL or C1), including LF and
+ * tab, or the U+2028/U+2029 line/paragraph separators. Unicode Cf format
+ * characters (for example bidi controls) are not rejected.
+ */
+function hasForbiddenGoalCharacter(text: string): boolean {
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Validates the contract-version-11 required submission goal before it is
+ * sent: 1..=512 Unicode code points whose trimmed text is non-empty, with no
+ * Unicode Cc control character and no U+2028/U+2029 line/paragraph separator,
+ * matching the Rust `valid_product_goal` / `PRODUCT_MAX_GOAL_CHARS` rule.
+ */
+export function isLiveGoal(value: unknown): value is string {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const length = Array.from(value).length;
+  return (
+    value.trim().length > 0 &&
+    length >= 1 &&
+    length <= LIVE_GOAL_MAX_CHARS &&
+    !hasForbiddenGoalCharacter(value)
+  );
 }
 
 /**
@@ -946,15 +983,16 @@ export async function reauthLiveOwner(input: {
 }
 
 /**
- * Submits one task id (`POST /api/v1/projects/{project}/tasks`) with the
- * session CSRF token in the header and the exact-key JSON body. Called only
- * after an explicit confirmation; performs exactly one request and never
- * retries automatically.
+ * Submits one task id and its required bounded goal
+ * (`POST /api/v1/projects/{project}/tasks`) with the session CSRF token in the
+ * header and the exact-key JSON body. Called only after an explicit
+ * confirmation; performs exactly one request and never retries automatically.
  */
 export async function submitLiveTask(input: {
   apiBase: string;
   projectId: string;
   taskId: string;
+  goal: string;
   csrfToken: string;
   fetchImpl?: typeof fetch;
 }): Promise<ParseResult<LiveTaskSummary>> {
@@ -965,6 +1003,7 @@ export async function submitLiveTask(input: {
   if (
     !isLiveProjectToken(input.projectId) ||
     !isLiveTaskToken(input.taskId) ||
+    !isLiveGoal(input.goal) ||
     input.csrfToken.length === 0
   ) {
     return { ok: false, label: LIVE_PAYLOAD_INVALID };
@@ -981,7 +1020,7 @@ export async function submitLiveTask(input: {
           'Content-Type': 'application/json',
           'X-CSRF-Token': input.csrfToken,
         },
-        body: JSON.stringify({ task_id: input.taskId }),
+        body: JSON.stringify({ task_id: input.taskId, goal: input.goal }),
       },
     );
   } catch {
@@ -1295,6 +1334,83 @@ export function liveDraftKey(projectId: string, taskId: string): ParseResult<str
     return { ok: false, label: LIVE_DRAFT_INVALID };
   }
   return { ok: true, value: `${LIVE_DRAFT_KEY_PREFIX}.${projectId}.${taskId}` };
+}
+
+/** Local draft key for the live composer goal, per connected project. */
+export function liveGoalDraftKey(projectId: string): ParseResult<string> {
+  if (!isLiveProjectToken(projectId)) {
+    return { ok: false, label: LIVE_GOAL_DRAFT_INVALID };
+  }
+  return { ok: true, value: `${LIVE_GOAL_DRAFT_KEY_PREFIX}.${projectId}` };
+}
+
+/**
+ * Reads the stored goal draft for a project. A missing key yields `''`; any
+ * malformed record (wrong keys, version, type, over-long or control-character
+ * goal) fails closed with `interface_live_goal_draft`.
+ */
+export function readLiveGoalDraft(
+  storage: LiveDraftStorage | null,
+  projectId: string,
+): ParseResult<string> {
+  const key = liveGoalDraftKey(projectId);
+  if (!key.ok) {
+    return key;
+  }
+  if (storage === null) {
+    return { ok: false, label: LIVE_GOAL_DRAFT_INVALID };
+  }
+  let raw: string | null;
+  try {
+    raw = storage.getItem(key.value);
+  } catch {
+    return { ok: false, label: LIVE_GOAL_DRAFT_INVALID };
+  }
+  if (raw === null) {
+    return { ok: true, value: '' };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, label: LIVE_GOAL_DRAFT_INVALID };
+  }
+  if (
+    !isRecord(parsed) ||
+    !hasExactKeys(parsed, ['version', 'goal']) ||
+    parsed.version !== 1 ||
+    typeof parsed.goal !== 'string' ||
+    Array.from(parsed.goal).length > LIVE_GOAL_MAX_CHARS ||
+    hasForbiddenGoalCharacter(parsed.goal)
+  ) {
+    return { ok: false, label: LIVE_GOAL_DRAFT_INVALID };
+  }
+  return { ok: true, value: parsed.goal };
+}
+
+export function writeLiveGoalDraft(
+  storage: LiveDraftStorage | null,
+  projectId: string,
+  goal: string,
+): ParseResult<string> {
+  const key = liveGoalDraftKey(projectId);
+  if (!key.ok) {
+    return key;
+  }
+  if (
+    storage === null ||
+    typeof goal !== 'string' ||
+    Array.from(goal).length > LIVE_GOAL_MAX_CHARS ||
+    hasForbiddenGoalCharacter(goal)
+  ) {
+    return { ok: false, label: LIVE_GOAL_DRAFT_INVALID };
+  }
+  try {
+    storage.setItem(key.value, JSON.stringify({ version: 1, goal }));
+  } catch {
+    return { ok: false, label: LIVE_GOAL_DRAFT_INVALID };
+  }
+  return { ok: true, value: goal };
 }
 
 export function readLiveDraft(

@@ -99,7 +99,7 @@ function goldenFrameBlocks(): { first: string; second: string; third: string } {
   ) as { contract_version: number; cursor: string; event: Record<string, unknown> };
   const thirdEvent = { ...payload.event, seq: 3, state_version: 3 };
   const third = `id: 3\nevent: task_event\ndata: ${JSON.stringify({
-    contract_version: 10,
+    contract_version: 11,
     cursor: 'v1.synthetic-cursor-frame-3',
     event: thirdEvent,
   })}\n\n`;
@@ -348,6 +348,60 @@ describe('live product API workspace', () => {
     expect((screen.getByTestId('live-draft') as HTMLTextAreaElement).value).toBe('');
   });
 
+  it('keeps the goal draft per project across remounts and reports malformed goal storage', async () => {
+    const storage = memoryStorage();
+    const { fetchImpl } = apiHarness(() => streamResponse([], true));
+    const first = render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    const goalInput = screen.getByTestId('live-goal-input') as HTMLInputElement;
+    fireEvent.change(goalInput, { target: { value: 'inspect the failing report' } });
+    expect(storage.map.get('synapbench.live.goal.v1.golden-project')).toBe(
+      JSON.stringify({ version: 1, goal: 'inspect the failing report' }),
+    );
+    first.unmount();
+    cleanup();
+
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle(60);
+    expect((screen.getByTestId('live-goal-input') as HTMLInputElement).value).toBe(
+      'inspect the failing report',
+    );
+    cleanup();
+
+    const malformed = memoryStorage();
+    malformed.setItem('synapbench.live.goal.v1.golden-project', '{broken');
+    render(
+      <LiveWorkspace
+        storage={malformed}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    expect(screen.getByTestId('live-goal-draft-error').textContent).toContain(
+      'interface_live_goal_draft',
+    );
+    expect((screen.getByTestId('live-goal-input') as HTMLInputElement).value).toBe('');
+  });
+
   it('reports enrollment and task-list refusals and resets on disconnect', async () => {
     const storage = memoryStorage();
     const fetchImpl = (async (url: string) => {
@@ -388,8 +442,18 @@ describe('live product API workspace', () => {
     await settle();
     expect(screen.getByTestId('live-error').textContent).toContain('Project not allowed');
     expect(screen.queryByTestId('live-task-list')).toBeNull();
+    fireEvent.change(screen.getByTestId('live-goal-input'), {
+      target: { value: 'inspect the failing report' },
+    });
+    expect(storage.map.get('synapbench.live.goal.v1.golden-project')).toBe(
+      JSON.stringify({ version: 1, goal: 'inspect the failing report' }),
+    );
     fireEvent.click(screen.getByTestId('live-disconnect'));
     expect(screen.getByTestId('live-connect-form')).toBeTruthy();
+    expect((screen.queryByTestId('live-goal-input') as HTMLInputElement | null) ?? null).toBeNull();
+    expect(storage.map.get('synapbench.live.goal.v1.golden-project')).toBe(
+      JSON.stringify({ version: 1, goal: '' }),
+    );
   });
 
   it('refuses a cross-origin API base without making requests', () => {
@@ -477,10 +541,16 @@ describe('live product API workspace', () => {
     fireEvent.change(screen.getByTestId('live-task-id-input'), {
       target: { value: 'task-gamma' },
     });
+    fireEvent.change(screen.getByTestId('live-goal-input'), {
+      target: { value: 'inspect the failing report' },
+    });
     fireEvent.click(screen.getByTestId('live-submit-review'));
     expect(screen.getByTestId('live-submit-confirm-panel').textContent).toContain('task-gamma');
     expect(screen.getByTestId('live-submit-confirm-panel').textContent).toContain(
       golden.project_id,
+    );
+    expect(screen.getByTestId('live-submit-confirm-panel').textContent).toContain(
+      'inspect the failing report',
     );
     expect(calls.filter((call) => call.init.method === 'POST')).toHaveLength(2);
     fireEvent.click(screen.getByTestId('live-submit-close'));
@@ -497,6 +567,51 @@ describe('live product API workspace', () => {
     fireEvent.change(screen.getByTestId('live-task-id-input'), {
       target: { value: 'task-gamma' },
     });
+    // Empty, over-long and control-character goals are refused client-side
+    // without a request.
+    fireEvent.change(screen.getByTestId('live-goal-input'), { target: { value: '' } });
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    expect(screen.queryByTestId('live-submit-confirm-panel')).toBeNull();
+    expect(screen.getByTestId('live-write-error').textContent).toContain('Enter a goal');
+    fireEvent.change(screen.getByTestId('live-goal-input'), { target: { value: '   ' } });
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    expect(screen.queryByTestId('live-submit-confirm-panel')).toBeNull();
+    expect(screen.getByTestId('live-write-error').textContent).toContain('Enter a goal');
+    fireEvent.change(screen.getByTestId('live-goal-input'), { target: { value: '\u00a0' } });
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    expect(screen.queryByTestId('live-submit-confirm-panel')).toBeNull();
+    expect(screen.getByTestId('live-write-error').textContent).toContain('Enter a goal');
+    fireEvent.change(screen.getByTestId('live-goal-input'), {
+      target: { value: 'x'.repeat(513) },
+    });
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    expect(screen.queryByTestId('live-submit-confirm-panel')).toBeNull();
+    expect(screen.getByTestId('live-write-error').textContent).toContain(
+      'Goal must be 1-512 characters',
+    );
+    for (const controlGoal of [
+      'tab\tgoal',
+      'del\u007fgoal',
+      'c1\u0085goal',
+      'line\u2028separator',
+      'paragraph\u2029separator',
+    ]) {
+      fireEvent.change(screen.getByTestId('live-goal-input'), {
+        target: { value: controlGoal },
+      });
+      fireEvent.click(screen.getByTestId('live-submit-review'));
+      expect(screen.queryByTestId('live-submit-confirm-panel')).toBeNull();
+      expect(screen.getByTestId('live-write-error').textContent).toContain(
+        'Goal must not contain control characters',
+      );
+    }
+    expect(calls.filter((call) => call.init.method === 'POST')).toHaveLength(2);
+    fireEvent.change(screen.getByTestId('live-goal-input'), {
+      target: { value: 'inspect the failing report' },
+    });
+    expect(storage.map.get('synapbench.live.goal.v1.golden-project')).toBe(
+      JSON.stringify({ version: 1, goal: 'inspect the failing report' }),
+    );
     fireEvent.click(screen.getByTestId('live-submit-review'));
     fireEvent.click(screen.getByTestId('live-submit-confirm'));
     await settle();
@@ -507,11 +622,18 @@ describe('live product API workspace', () => {
     expect(submitCalls).toHaveLength(1);
     expect(submitCalls[0]!.init.credentials).toBe('same-origin');
     expect((submitCalls[0]!.init.headers as Record<string, string>)['X-CSRF-Token']).toBe(CSRF);
-    expect(JSON.parse(String(submitCalls[0]!.init.body))).toEqual({ task_id: 'task-gamma' });
+    expect(JSON.parse(String(submitCalls[0]!.init.body))).toEqual({
+      task_id: 'task-gamma',
+      goal: 'inspect the failing report',
+    });
     expect(screen.queryByTestId('live-submit-confirm-panel')).toBeNull();
     expect(screen.getByTestId('live-task-task-gamma').textContent).toContain('Queued');
     expect(screen.getByTestId('live-task-task-gamma').getAttribute('aria-pressed')).toBe('true');
     expect((screen.getByTestId('live-task-id-input') as HTMLInputElement).value).toBe('');
+    expect((screen.getByTestId('live-goal-input') as HTMLInputElement).value).toBe('');
+    expect(storage.map.get('synapbench.live.goal.v1.golden-project')).toBe(
+      JSON.stringify({ version: 1, goal: '' }),
+    );
     expect(screen.getByTestId('live-write-status').textContent).toContain(
       'Task task-gamma submitted (queued).',
     );
@@ -524,6 +646,89 @@ describe('live product API workspace', () => {
     connectForm();
     await settle();
     expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('none');
+  });
+
+  it('surfaces failed goal draft clearing on confirm and disconnect', async () => {
+    const base = memoryStorage();
+    const storage = {
+      map: base.map,
+      getItem: base.getItem,
+      setItem: (key: string, value: string) => {
+        if (
+          key === 'synapbench.live.goal.v1.golden-project' &&
+          value === JSON.stringify({ version: 1, goal: '' })
+        ) {
+          throw new Error('quota exceeded');
+        }
+        base.setItem(key, value);
+      },
+    };
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        return jsonResponse(200, {
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        });
+      }
+      if (url.endsWith('/api/v1/auth/reauth')) {
+        return jsonResponse(200, golden.write.reauth_success!.body);
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        if (init.method === 'POST') {
+          return jsonResponse(201, golden.write.submit_created!.body);
+        }
+        return jsonResponse(200, golden.task_list);
+      }
+      return jsonResponse(404, { error: 'not_found' });
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    fireEvent.change(screen.getByTestId('live-reauth-secret-input'), {
+      target: { value: 'owner-reauth-fixture-secret' },
+    });
+    fireEvent.click(screen.getByTestId('live-reauth-button'));
+    await settle();
+    fireEvent.change(screen.getByTestId('live-task-id-input'), {
+      target: { value: 'task-gamma' },
+    });
+    fireEvent.change(screen.getByTestId('live-goal-input'), {
+      target: { value: 'inspect the failing report' },
+    });
+    expect(storage.map.get('synapbench.live.goal.v1.golden-project')).toBe(
+      JSON.stringify({ version: 1, goal: 'inspect the failing report' }),
+    );
+    fireEvent.click(screen.getByTestId('live-submit-review'));
+    fireEvent.click(screen.getByTestId('live-submit-confirm'));
+    await settle();
+    expect(screen.getByTestId('live-goal-draft-error').textContent).toContain(
+      'interface_live_goal_draft',
+    );
+    expect((screen.getByTestId('live-goal-input') as HTMLInputElement).value).toBe('');
+    expect(storage.map.get('synapbench.live.goal.v1.golden-project')).toBe(
+      JSON.stringify({ version: 1, goal: 'inspect the failing report' }),
+    );
+
+    fireEvent.change(screen.getByTestId('live-goal-input'), {
+      target: { value: 'second goal' },
+    });
+    fireEvent.click(screen.getByTestId('live-disconnect'));
+    expect(screen.getByTestId('live-connect-form')).toBeTruthy();
+    expect(screen.getByTestId('live-error').textContent).toContain('interface_live_goal_draft');
+    expect(storage.map.get('synapbench.live.goal.v1.golden-project')).toBe(
+      JSON.stringify({ version: 1, goal: 'second goal' }),
+    );
   });
 
   it('keeps refusals visible without losing input, clears reauth and never retries', async () => {
@@ -577,6 +782,9 @@ describe('live product API workspace', () => {
     fireEvent.change(screen.getByTestId('live-task-id-input'), {
       target: { value: 'task-gamma' },
     });
+    fireEvent.change(screen.getByTestId('live-goal-input'), {
+      target: { value: 'inspect the failing report' },
+    });
     fireEvent.click(screen.getByTestId('live-submit-review'));
     fireEvent.click(screen.getByTestId('live-submit-confirm'));
     await settle(60);
@@ -586,6 +794,9 @@ describe('live product API workspace', () => {
     expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('none');
     expect((screen.getByTestId('live-reauth-secret-input') as HTMLInputElement).value).toBe('');
     expect((screen.getByTestId('live-task-id-input') as HTMLInputElement).value).toBe('task-gamma');
+    expect((screen.getByTestId('live-goal-input') as HTMLInputElement).value).toBe(
+      'inspect the failing report',
+    );
     expect(screen.queryByTestId('live-submit-confirm-panel')).toBeNull();
     expect(
       calls.filter(
@@ -719,14 +930,14 @@ describe('live product API workspace', () => {
       updated_at: 1767225600,
     });
     const fullList = {
-      contract_version: 10,
+      contract_version: 11,
       project_id: golden.project_id,
       truncated: false,
       tasks: Array.from({ length: 256 }, (_, index) =>
         task(`task-${String(index).padStart(3, '0')}`),
       ),
     };
-    const created = { contract_version: 10, task: task('task-zzz') };
+    const created = { contract_version: 11, task: task('task-zzz') };
     const fetchImpl = (async (url: string, init: RequestInit = {}) => {
       calls.push({ url, init });
       if (url.endsWith('/api/v1/auth/enroll')) {
@@ -767,6 +978,9 @@ describe('live product API workspace', () => {
     await settle();
     fireEvent.change(screen.getByTestId('live-task-id-input'), {
       target: { value: 'task-zzz' },
+    });
+    fireEvent.change(screen.getByTestId('live-goal-input'), {
+      target: { value: 'inspect the failing report' },
     });
     fireEvent.click(screen.getByTestId('live-submit-review'));
     fireEvent.click(screen.getByTestId('live-submit-confirm'));
@@ -859,6 +1073,9 @@ describe('live product API workspace', () => {
     expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('fresh');
     fireEvent.change(screen.getByTestId('live-task-id-input'), {
       target: { value: 'task-gamma' },
+    });
+    fireEvent.change(screen.getByTestId('live-goal-input'), {
+      target: { value: 'inspect the failing report' },
     });
     fireEvent.click(screen.getByTestId('live-submit-review'));
     holdSubmit = true;
