@@ -836,10 +836,11 @@ test('live task controls stop, cancel and resume only after confirmation and pas
   await expect(page.getByTestId('live-control-confirm-panel')).toHaveCount(0);
   expect(controlLog).toHaveLength(0);
 
-  // Keyboard operation: Enter on Stop opens the gate and moves focus to the
-  // confirm control, so Enter sends the one request without tabbing from the
-  // top; focus returns to the action button afterwards.
-  await page.getByTestId('live-control-stop').focus();
+  // Keyboard operation: closing the gate returned focus to the Stop action
+  // button, so Enter opens the gate and moves focus to the confirm control;
+  // Enter sends the one request without tabbing from the top, and focus
+  // returns to the action button afterwards.
+  await expect(page.getByTestId('live-control-stop')).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('live-control-confirm-panel')).toBeVisible();
   await expect(page.getByTestId('live-control-stop')).toBeEnabled();

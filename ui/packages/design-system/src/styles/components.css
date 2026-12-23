@@ -2274,7 +2274,9 @@ pre {
   font-weight: 600;
 }
 .sb-live-primary:disabled,
-.sb-live-button:disabled {
+.sb-live-button:disabled,
+.sb-live-primary[aria-disabled='true'],
+.sb-live-button[aria-disabled='true'] {
   opacity: 0.6;
   cursor: not-allowed;
 }

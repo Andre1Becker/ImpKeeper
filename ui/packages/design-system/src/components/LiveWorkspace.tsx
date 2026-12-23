@@ -242,6 +242,8 @@ export function LiveWorkspace({
     setPendingSubmit(null);
     setWriteError(null);
     setWriteStatus(null);
+    controlBusyRef.current = false;
+    setControlBusy(false);
     setPendingControl(null);
     setControlError(null);
     setControlStatus(null);
@@ -654,11 +656,14 @@ export function LiveWorkspace({
       csrfToken,
       fetchImpl,
     });
-    controlBusyRef.current = false;
-    setControlBusy(false);
+    // Only the request of the current connection epoch clears the busy state:
+    // disconnect/reconnect already reset it (resetWriteState), so a stale
+    // completion can never clear a newer in-flight control request.
     if (sessionEpochRef.current !== epoch) {
       return;
     }
+    controlBusyRef.current = false;
+    setControlBusy(false);
     setPendingControl(null);
     if (!result.ok) {
       if (result.label === LIVE_ERROR_FRESH_REAUTH) {
@@ -1066,7 +1071,7 @@ export function LiveWorkspace({
                       className="sb-live-primary"
                       data-testid="live-control-confirm"
                       ref={controlConfirmRef}
-                      disabled={controlBusy}
+                      aria-disabled={controlBusy}
                       onClick={() => {
                         void confirmControl();
                       }}
@@ -1077,7 +1082,7 @@ export function LiveWorkspace({
                       type="button"
                       className="sb-live-button"
                       data-testid="live-control-close"
-                      disabled={controlBusy}
+                      aria-disabled={controlBusy}
                       onClick={closeControlConfirm}
                     >
                       Close confirmation

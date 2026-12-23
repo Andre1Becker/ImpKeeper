@@ -1446,4 +1446,99 @@ describe('live product API workspace', () => {
     expect(pendingCount).toBe(1);
     expect(screen.getByTestId('live-task-task-alpha').textContent).toContain('Stopped');
   });
+
+  it('keeps the control confirmation focusable while busy and resets busy on disconnect', async () => {
+    const storage = memoryStorage();
+    const pendingControls: Array<(response: unknown) => void> = [];
+    let controlCalls = 0;
+    let enrollCount = 0;
+    const stopBody = {
+      contract_version: 11,
+      task: {
+        ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
+        task_id: 'task-alpha',
+      },
+    };
+    const fetchImpl = (async (url: string) => {
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        enrollCount += 1;
+        return jsonResponse(200, {
+          session_id: `session-${enrollCount}`,
+          cookie_value: `tok-${enrollCount}`,
+          csrf_token: CSRF,
+        });
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        return jsonResponse(200, golden.task_list);
+      }
+      if (/\/tasks\/[^/]+\/control$/.test(url)) {
+        controlCalls += 1;
+        return await new Promise<unknown>((resolve) => {
+          pendingControls.push(resolve);
+        });
+      }
+      return jsonResponse(404, { error: 'not_found' });
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+
+    // While the control request is in flight the confirm and close buttons
+    // stay focusable (aria-disabled with the guarded handlers) so focus never
+    // drops to the body and double activation is refused by the guard.
+    fireEvent.click(screen.getByTestId('live-control-stop'));
+    const confirm = screen.getByTestId('live-control-confirm') as HTMLButtonElement;
+    expect(document.activeElement).toBe(confirm);
+    fireEvent.click(confirm);
+    await settle();
+    expect(controlCalls).toBe(1);
+    expect(confirm.disabled).toBe(false);
+    expect(confirm.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(confirm);
+    const close = screen.getByTestId('live-control-close') as HTMLButtonElement;
+    expect(close.disabled).toBe(false);
+    expect(close.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(confirm);
+    fireEvent.click(close);
+    await settle();
+    expect(controlCalls).toBe(1);
+    expect(screen.getByTestId('live-control-confirm-panel')).toBeTruthy();
+
+    // Disconnect resets the in-flight busy state so the next connection's
+    // controls are usable before the stale promise settles.
+    fireEvent.click(screen.getByTestId('live-disconnect'));
+    connectForm();
+    await settle();
+    expect((screen.getByTestId('live-control-stop') as HTMLButtonElement).disabled).toBe(false);
+
+    // A newer request is in flight; the stale completion from the previous
+    // connection is ignored and never clears the newer busy state.
+    fireEvent.click(screen.getByTestId('live-control-stop'));
+    fireEvent.click(screen.getByTestId('live-control-confirm'));
+    await settle();
+    expect(controlCalls).toBe(2);
+    expect(screen.getByTestId('live-control-confirm').getAttribute('aria-disabled')).toBe('true');
+    pendingControls[0]!(jsonResponse(200, stopBody));
+    await settle();
+    expect(screen.queryByTestId('live-control-status')).toBeNull();
+    expect(screen.getByTestId('live-control-confirm-panel')).toBeTruthy();
+    expect(screen.getByTestId('live-control-confirm').getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByTestId('live-task-task-alpha').textContent).toContain('Running');
+    pendingControls[1]!(jsonResponse(200, stopBody));
+    await settle();
+    expect(screen.queryByTestId('live-control-confirm-panel')).toBeNull();
+    expect(screen.getByTestId('live-control-status').textContent).toBe(
+      'Task task-alpha stop accepted (stopped, version 3).',
+    );
+  });
 });
