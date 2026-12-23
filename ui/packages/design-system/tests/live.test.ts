@@ -13,6 +13,9 @@ import {
   LIVE_APPROVAL_RISK_LABELS,
   LIVE_APPROVAL_STATUSES,
   LIVE_CONTROL_ACTIONS,
+  LIVE_CURSOR_KEY_PREFIX,
+  LIVE_CURSOR_STORE_INVALID,
+  LIVE_CURSOR_STORE_KEYS,
   LIVE_DRAFT_INVALID,
   LIVE_EXPECTED_VERSION_MAX,
   LIVE_GOAL_DRAFT_INVALID,
@@ -86,6 +89,7 @@ import {
   LIVE_EMERGENCY_WRITE_RESPONSE_KEYS,
   activityItem,
   activateLiveEmergencyStop,
+  clearLiveCursor,
   clearLiveRouteScope,
   controlLiveTask,
   createSseDecoder,
@@ -100,6 +104,7 @@ import {
   isLiveApprovalScopeHash,
   isLiveApprovalToken,
   isLiveControlAction,
+  isLiveCursorToken,
   isLiveEmergencySelection,
   isLiveExpectedVersion,
   isLiveGoal,
@@ -115,6 +120,7 @@ import {
   listLiveApprovals,
   listLiveRouteScope,
   liveApprovalDecisionErrorLabel,
+  liveCursorKey,
   liveDraftKey,
   liveGoalDraftKey,
   liveErrorLabel,
@@ -149,6 +155,7 @@ import {
   parseLiveTaskDetail,
   parseLiveTaskList,
   parseLiveTaskSummary,
+  readLiveCursor,
   readLiveDraft,
   readLiveGoalDraft,
   reauthLiveOwner,
@@ -159,6 +166,7 @@ import {
   steerLiveTask,
   submitLiveTask,
   validateLiveApiBase,
+  writeLiveCursor,
   writeLiveDraft,
   writeLiveGoalDraft,
   type LiveDraftStorage,
@@ -5118,5 +5126,256 @@ describe('live route-scope client helpers', () => {
     expect(capped.settings).toHaveLength(LIVE_ROUTE_SCOPE_LIST_LIMIT);
     expect(capped.truncated).toBe(true);
     expect(capped.settings.at(-1)!.scope_ref).toBe('task-255');
+  });
+});
+
+describe('live cursor retention store', () => {
+  function cursorStorage(): LiveDraftStorage & { map: Map<string, string>; removed: string[] } {
+    const map = new Map<string, string>();
+    const removed: string[] = [];
+    return {
+      map,
+      removed,
+      getItem: (key) => map.get(key) ?? null,
+      setItem: (key, value) => {
+        map.set(key, value);
+      },
+      removeItem: (key) => {
+        map.delete(key);
+        removed.push(key);
+      },
+    };
+  }
+
+  it('derives one bounded key per project and task and refuses unsafe scopes', () => {
+    expect(LIVE_CURSOR_KEY_PREFIX).toBe('synapbench.live.cursor.v1');
+    expect(LIVE_CURSOR_STORE_KEYS).toEqual(['version', 'cursor']);
+    expect(LIVE_CURSOR_STORE_INVALID).toBe('interface_live_cursor');
+    expect(liveCursorKey('project-a', 'task-1')).toEqual({
+      ok: true,
+      value: 'synapbench.live.cursor.v1.project-a.task-1',
+    });
+    const unsafe: Array<[string, string]> = [
+      ['project/../other', 'task-1'],
+      ['project-a', 'task 1'],
+      ['', 'task-1'],
+      ['project-a', ''],
+      ['project-a', 'a.b'],
+      ['project-a', 'a/b'],
+      ['project a', 'task-1'],
+      ['project-a', 'x'.repeat(65)],
+      ['project-a', '.hidden'],
+      ['project-a', 'task\n1'],
+      ['project\\a', 'task-1'],
+    ];
+    for (const [project, task] of unsafe) {
+      expect(liveCursorKey(project, task)).toEqual({
+        ok: false,
+        label: LIVE_CURSOR_STORE_INVALID,
+      });
+    }
+  });
+
+  it('stores the exact two-key record per project and task and clears only that entry', () => {
+    const storage = cursorStorage();
+    expect(readLiveCursor(storage, 'project-a', 'task-1')).toEqual({ ok: true, value: null });
+    expect(readLiveCursor(storage, 'project-a', 'task-2')).toEqual({ ok: true, value: null });
+    expect(writeLiveCursor(storage, 'project-a', 'task-1', 'v1.cursor-token_1.x')).toEqual({
+      ok: true,
+      value: 'v1.cursor-token_1.x',
+    });
+    const raw = storage.map.get('synapbench.live.cursor.v1.project-a.task-1')!;
+    expect(raw).toBe(JSON.stringify({ version: 1, cursor: 'v1.cursor-token_1.x' }));
+    expect(Object.keys(JSON.parse(raw) as Record<string, unknown>).sort()).toEqual([
+      'cursor',
+      'version',
+    ]);
+    expect(readLiveCursor(storage, 'project-a', 'task-1')).toEqual({
+      ok: true,
+      value: 'v1.cursor-token_1.x',
+    });
+    expect(readLiveCursor(storage, 'project-a', 'task-2')).toEqual({ ok: true, value: null });
+    expect(readLiveCursor(storage, 'project-b', 'task-1')).toEqual({ ok: true, value: null });
+    expect(writeLiveCursor(storage, 'project-a', 'task-2', 'v1.other-task')).toEqual({
+      ok: true,
+      value: 'v1.other-task',
+    });
+    expect(clearLiveCursor(storage, 'project-a', 'task-1')).toEqual({ ok: true, value: true });
+    expect(storage.removed).toEqual(['synapbench.live.cursor.v1.project-a.task-1']);
+    expect(readLiveCursor(storage, 'project-a', 'task-1')).toEqual({ ok: true, value: null });
+    expect(readLiveCursor(storage, 'project-a', 'task-2')).toEqual({
+      ok: true,
+      value: 'v1.other-task',
+    });
+    // Clearing an absent entry succeeds without touching another task.
+    expect(clearLiveCursor(storage, 'project-c', 'task-9')).toEqual({ ok: true, value: true });
+    expect(storage.map.size).toBe(1);
+  });
+
+  it('refuses an invalid cursor, scope, null storage or removing-free storage without writing', () => {
+    const storage = cursorStorage();
+    const invalid: unknown[] = [
+      '',
+      'has space',
+      'v1.bad/slash',
+      'v1.caf\u00e9',
+      'v1.line\nbreak',
+      `v1.${'a'.repeat(510)}`,
+      7,
+      null,
+      undefined,
+    ];
+    for (const cursor of invalid) {
+      expect(writeLiveCursor(storage, 'project-a', 'task-1', cursor as string)).toEqual({
+        ok: false,
+        label: LIVE_CURSOR_STORE_INVALID,
+      });
+    }
+    expect(storage.map.size).toBe(0);
+    expect(isLiveCursorToken('v1.Abc-123_x.y')).toBe(true);
+    expect(isLiveCursorToken('x'.repeat(512))).toBe(true);
+    expect(isLiveCursorToken('x'.repeat(513))).toBe(false);
+    expect(isLiveCursorToken('v1.two words')).toBe(false);
+    expect(writeLiveCursor(null, 'project-a', 'task-1', 'v1.cursor')).toEqual({
+      ok: false,
+      label: LIVE_CURSOR_STORE_INVALID,
+    });
+    expect(readLiveCursor(null, 'project-a', 'task-1')).toEqual({
+      ok: false,
+      label: LIVE_CURSOR_STORE_INVALID,
+    });
+    expect(clearLiveCursor(null, 'project-a', 'task-1')).toEqual({
+      ok: false,
+      label: LIVE_CURSOR_STORE_INVALID,
+    });
+    expect(writeLiveCursor(storage, 'project/a', 'task-1', 'v1.cursor')).toEqual({
+      ok: false,
+      label: LIVE_CURSOR_STORE_INVALID,
+    });
+    expect(readLiveCursor(storage, 'project-a', 'task/1')).toEqual({
+      ok: false,
+      label: LIVE_CURSOR_STORE_INVALID,
+    });
+    expect(clearLiveCursor(storage, 'project-a', 'task/1')).toEqual({
+      ok: false,
+      label: LIVE_CURSOR_STORE_INVALID,
+    });
+    const withoutRemove: LiveDraftStorage = { getItem: () => null, setItem: () => {} };
+    expect(clearLiveCursor(withoutRemove, 'project-a', 'task-1')).toEqual({
+      ok: false,
+      label: LIVE_CURSOR_STORE_INVALID,
+    });
+  });
+
+  it('fails closed on every malformed stored variant and storage exception', () => {
+    const malformed = [
+      '{not json',
+      '',
+      'null',
+      '[]',
+      'true',
+      '"v1.cursor"',
+      '{"cursor":"v1.cursor"}',
+      '{"version":1}',
+      '{"version":2,"cursor":"v1.cursor"}',
+      '{"version":"1","cursor":"v1.cursor"}',
+      '{"version":1,"cursor":"v1.cursor","extra":true}',
+      '{"version":1,"cursor":""}',
+      '{"version":1,"cursor":"has space"}',
+      '{"version":1,"cursor":7}',
+      '{"version":1,"cursor":null}',
+      `{"version":1,"cursor":"v1.${'a'.repeat(510)}"}`,
+    ];
+    for (const raw of malformed) {
+      const storage = cursorStorage();
+      storage.map.set('synapbench.live.cursor.v1.project-a.task-1', raw);
+      expect(readLiveCursor(storage, 'project-a', 'task-1')).toEqual({
+        ok: false,
+        label: LIVE_CURSOR_STORE_INVALID,
+      });
+    }
+    const throwing: LiveDraftStorage = {
+      getItem: () => {
+        throw new Error('denied');
+      },
+      setItem: () => {
+        throw new Error('denied');
+      },
+      removeItem: () => {
+        throw new Error('denied');
+      },
+    };
+    expect(readLiveCursor(throwing, 'project-a', 'task-1')).toEqual({
+      ok: false,
+      label: LIVE_CURSOR_STORE_INVALID,
+    });
+    expect(writeLiveCursor(throwing, 'project-a', 'task-1', 'v1.cursor')).toEqual({
+      ok: false,
+      label: LIVE_CURSOR_STORE_INVALID,
+    });
+    expect(clearLiveCursor(throwing, 'project-a', 'task-1')).toEqual({
+      ok: false,
+      label: LIVE_CURSOR_STORE_INVALID,
+    });
+  });
+
+  it('starts the task stream from a persisted cursor and refuses an invalid start cursor', async () => {
+    const frames = goldenFrames();
+    const urls: string[] = [];
+    const states: LiveStreamSnapshot[] = [];
+    let calls = 0;
+    await runLiveTaskStream({
+      apiBase: '',
+      projectId: golden.project_id,
+      taskId: golden.task_id,
+      csrfToken: 'csrf-token-0123456789',
+      cursor: 'v1.persisted-cursor.token-1',
+      fetchImpl: (async (url: string) => {
+        calls += 1;
+        urls.push(url);
+        if (calls === 1) {
+          return fakeStreamResponse([
+            `id: 3\nevent: task_event\ndata: ${JSON.stringify({
+              contract_version: 12,
+              cursor: 'v1.resumed-cursor-3',
+              event: { ...frames[1]!.event, seq: 3, state_version: 3 },
+            })}\n\n`,
+          ]);
+        }
+        return fakeJsonResponse(409, { error: 'resync_required', min_seq: 1 });
+      }) as unknown as typeof fetch,
+      sleepImpl: async () => {},
+      signal: new AbortController().signal,
+      onState: (state) => states.push(state),
+    });
+    expect(urls[0]).toBe(
+      `/api/v1/projects/${golden.project_id}/tasks/${golden.task_id}/events?cursor=${encodeURIComponent('v1.persisted-cursor.token-1')}`,
+    );
+    expect(states[0]!.cursor).toBe('v1.persisted-cursor.token-1');
+    expect(urls[1]).toContain(`?cursor=${encodeURIComponent('v1.resumed-cursor-3')}`);
+    const last = states[states.length - 1]!;
+    expect(last.phase).toBe('resync');
+    expect(last.events.map((frame) => frame.event.seq)).toEqual([3]);
+
+    let invalidCalls = 0;
+    const invalidStates: LiveStreamSnapshot[] = [];
+    await runLiveTaskStream({
+      apiBase: '',
+      projectId: golden.project_id,
+      taskId: golden.task_id,
+      csrfToken: 'csrf-token-0123456789',
+      cursor: 'bad cursor',
+      fetchImpl: (async () => {
+        invalidCalls += 1;
+        return fakeJsonResponse(500, {});
+      }) as unknown as typeof fetch,
+      sleepImpl: async () => {},
+      signal: new AbortController().signal,
+      onState: (state) => invalidStates.push(state),
+    });
+    expect(invalidCalls).toBe(0);
+    const invalidLast = invalidStates[invalidStates.length - 1]!;
+    expect(invalidLast.phase).toBe('failed');
+    expect(invalidLast.failure).toBe(LIVE_PAYLOAD_INVALID);
   });
 });

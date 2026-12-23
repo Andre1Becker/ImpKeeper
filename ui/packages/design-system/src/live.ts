@@ -13,7 +13,11 @@
  * and records an owner reauthentication with the secret kept only in the
  * request body, never in a URL or storage; it never creates approvals, writes
  * pause and never renders payload free text: activity labels come from the
- * shared whitelist in `activity.ts`.
+ * shared whitelist in `activity.ts`. The signed replay cursor of one task is
+ * retained in local storage per project and task (never the enrollment token,
+ * CSRF token, session cookie or reauthentication secret) and restored on an
+ * explicit connect or reload so the stored event stream resumes without gaps
+ * or duplicates.
  */
 
 import {
@@ -266,6 +270,7 @@ export const LIVE_STREAM_PROTOCOL = 'interface_live_stream_protocol';
 export const LIVE_STREAM_EVENT_LIMIT = 'interface_live_stream_limit';
 export const LIVE_DRAFT_INVALID = 'interface_live_draft';
 export const LIVE_GOAL_DRAFT_INVALID = 'interface_live_goal_draft';
+export const LIVE_CURSOR_STORE_INVALID = 'interface_live_cursor';
 export const LIVE_API_BASE_INVALID = 'interface_live_api_base';
 
 export const LIVE_SSE_BUFFER_MAX_CHARS = 262_144;
@@ -273,6 +278,8 @@ export const LIVE_STREAM_MAX_EVENTS = 10_000;
 export const LIVE_DRAFT_KEY_PREFIX = 'synapbench.live.draft.v1';
 export const LIVE_DRAFT_MAX_CHARS = 4000;
 export const LIVE_GOAL_DRAFT_KEY_PREFIX = 'synapbench.live.goal.v1';
+export const LIVE_CURSOR_KEY_PREFIX = ['synapbench', 'live', 'cursor', 'v1'].join('.');
+export const LIVE_CURSOR_STORE_KEYS = ['version', 'cursor'] as const;
 export const LIVE_DEFAULT_RETRY_BASE_MS = 250;
 export const LIVE_DEFAULT_RETRY_MAX_MS = 2000;
 
@@ -353,7 +360,7 @@ export function isLiveTaskToken(value: unknown): value is string {
   return typeof value === 'string' && TASK_ID_TOKEN.test(value);
 }
 
-function isCursorToken(value: unknown): value is string {
+export function isLiveCursorToken(value: unknown): value is string {
   return typeof value === 'string' && CURSOR_TOKEN.test(value);
 }
 
@@ -626,7 +633,7 @@ export function parseLiveEventFrame(
   if (input.contract_version !== LIVE_PRODUCT_API_CONTRACT_VERSION) {
     return { ok: false, label: LIVE_CONTRACT_VERSION };
   }
-  if (!isCursorToken(input.cursor)) {
+  if (!isLiveCursorToken(input.cursor)) {
     return { ok: false, label: LIVE_PAYLOAD_INVALID };
   }
   if (!isRecord(input.event) || !hasExactKeys(input.event, LIVE_EVENT_KEYS)) {
@@ -3187,7 +3194,7 @@ export async function openLiveTaskEventStream(input: {
   if (input.csrfToken.length === 0) {
     throw new Error(LIVE_PAYLOAD_INVALID);
   }
-  if (input.cursor !== null && !isCursorToken(input.cursor)) {
+  if (input.cursor !== null && !isLiveCursorToken(input.cursor)) {
     throw new Error(LIVE_PAYLOAD_INVALID);
   }
   const path = `/api/v1/projects/${input.projectId}/tasks/${input.taskId}/events`;
@@ -3210,6 +3217,12 @@ export interface LiveTaskStreamOptions {
   projectId: string;
   taskId: string;
   csrfToken: string;
+  /**
+   * Persisted signed replay cursor to resume from; `null` or absent starts at
+   * the beginning of the retained window. An invalid value fails the stream
+   * closed instead of opening a request.
+   */
+  cursor?: string | null;
   fetchImpl?: typeof fetch;
   sleepImpl?: (ms: number, signal: AbortSignal) => Promise<void>;
   retryDelayMs?: (attempt: number) => number;
@@ -3245,6 +3258,16 @@ export async function runLiveTaskStream(options: LiveTaskStreamOptions): Promise
   const sleep = options.sleepImpl ?? defaultSleep;
   const retryDelay = options.retryDelayMs ?? liveStreamRetryDelayMs;
   let state = initialLiveStreamState();
+  if (options.cursor !== undefined && options.cursor !== null) {
+    if (!isLiveCursorToken(options.cursor)) {
+      state = liveStreamFailed(state, LIVE_PAYLOAD_INVALID);
+      options.onState(state);
+      return;
+    }
+    // Resume from the persisted position: the server replays strictly after the
+    // cursor sequence, so the reducer starts at sequence 0 without a gap.
+    state = { ...state, cursor: options.cursor };
+  }
   let consecutiveEmpty = 0;
   options.onState(state);
   while (!options.signal.aborted) {
@@ -3444,6 +3467,12 @@ function applySseFrame(
 export interface LiveDraftStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  /**
+   * Removes one stored entry. Optional so a read/write-only test double stays a
+   * valid storage; a clear then fails closed with `interface_live_cursor`
+   * instead of pretending the entry was removed.
+   */
+  removeItem?(key: string): void;
 }
 
 function hasForbiddenControl(text: string): boolean {
@@ -3604,6 +3633,117 @@ export function writeLiveDraft(
     return { ok: false, label: LIVE_DRAFT_INVALID };
   }
   return { ok: true, value: text };
+}
+
+/* ------------------------------------------------------------------ */
+/* Signed replay cursor retention (local storage, never sent)          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Local storage key for one task's signed replay cursor. The key carries the
+ * bounded project and task tokens only, so no path traversal or raw key
+ * injection can reach the store.
+ */
+export function liveCursorKey(projectId: string, taskId: string): ParseResult<string> {
+  if (!isLiveProjectToken(projectId) || !isLiveTaskToken(taskId)) {
+    return { ok: false, label: LIVE_CURSOR_STORE_INVALID };
+  }
+  return { ok: true, value: `${LIVE_CURSOR_KEY_PREFIX}.${projectId}.${taskId}` };
+}
+
+/**
+ * Reads the stored replay cursor for one task. An absent key yields `null`;
+ * any malformed record (malformed JSON, wrong version, missing or extra keys,
+ * a cursor outside the `CURSOR_TOKEN` rule), a null storage or a storage
+ * exception fails closed with `interface_live_cursor`.
+ */
+export function readLiveCursor(
+  storage: LiveDraftStorage | null,
+  projectId: string,
+  taskId: string,
+): ParseResult<string | null> {
+  const key = liveCursorKey(projectId, taskId);
+  if (!key.ok) {
+    return key;
+  }
+  if (storage === null) {
+    return { ok: false, label: LIVE_CURSOR_STORE_INVALID };
+  }
+  let raw: string | null;
+  try {
+    raw = storage.getItem(key.value);
+  } catch {
+    return { ok: false, label: LIVE_CURSOR_STORE_INVALID };
+  }
+  if (raw === null) {
+    return { ok: true, value: null };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, label: LIVE_CURSOR_STORE_INVALID };
+  }
+  if (
+    !isRecord(parsed) ||
+    !hasExactKeys(parsed, LIVE_CURSOR_STORE_KEYS) ||
+    parsed.version !== 1 ||
+    !isLiveCursorToken(parsed.cursor)
+  ) {
+    return { ok: false, label: LIVE_CURSOR_STORE_INVALID };
+  }
+  return { ok: true, value: parsed.cursor };
+}
+
+/**
+ * Writes the exact two-key cursor record `{version: 1, cursor}` for one task.
+ * A null storage, an invalid cursor or a storage exception fails closed with
+ * `interface_live_cursor` instead of reporting the cursor as stored.
+ */
+export function writeLiveCursor(
+  storage: LiveDraftStorage | null,
+  projectId: string,
+  taskId: string,
+  cursor: string,
+): ParseResult<string> {
+  const key = liveCursorKey(projectId, taskId);
+  if (!key.ok) {
+    return key;
+  }
+  if (storage === null || !isLiveCursorToken(cursor)) {
+    return { ok: false, label: LIVE_CURSOR_STORE_INVALID };
+  }
+  try {
+    storage.setItem(key.value, JSON.stringify({ version: 1, cursor }));
+  } catch {
+    return { ok: false, label: LIVE_CURSOR_STORE_INVALID };
+  }
+  return { ok: true, value: cursor };
+}
+
+/**
+ * Clears one task's stored cursor. A null storage, a storage without
+ * `removeItem` or a storage exception fails closed with
+ * `interface_live_cursor` so a failed clear is surfaced, never swallowed.
+ */
+export function clearLiveCursor(
+  storage: LiveDraftStorage | null,
+  projectId: string,
+  taskId: string,
+): ParseResult<true> {
+  const key = liveCursorKey(projectId, taskId);
+  if (!key.ok) {
+    return key;
+  }
+  if (storage === null || typeof storage.removeItem !== 'function') {
+    return { ok: false, label: LIVE_CURSOR_STORE_INVALID };
+  }
+  try {
+    storage.removeItem(key.value);
+  } catch {
+    return { ok: false, label: LIVE_CURSOR_STORE_INVALID };
+  }
+  return { ok: true, value: true };
 }
 
 /** Environment-neutral UTC clock text for recorded unix seconds. */

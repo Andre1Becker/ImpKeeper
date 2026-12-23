@@ -129,6 +129,9 @@ function memoryStorage() {
     setItem: (key: string, value: string) => {
       map.set(key, value);
     },
+    removeItem: (key: string) => {
+      map.delete(key);
+    },
   };
 }
 
@@ -149,8 +152,12 @@ function apiHarness(streamFactory: (call: Call, streamCalls: number) => unknown)
       streamCalls += 1;
       return streamFactory(call, streamCalls);
     }
-    if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
-      return jsonResponse(200, golden.task_list);
+    const tasks = url.match(/\/projects\/([^/]+)\/tasks$/);
+    if (tasks) {
+      return jsonResponse(200, {
+        ...(golden.task_list as Record<string, unknown>),
+        project_id: tasks[1]!,
+      });
     }
     return jsonResponse(404, { error: 'not_found' });
   }) as unknown as typeof fetch;
@@ -3825,5 +3832,440 @@ describe('live product API workspace', () => {
     expect(screen.getByTestId('live-emergency-status').textContent).toContain(
       'Emergency stop activated (version 1).',
     );
+  });
+});
+
+describe('live cursor retention across reload', () => {
+  const CURSOR_KEY = `synapbench.live.cursor.v1.${golden.project_id}.${golden.task_id}`;
+  const BETA_KEY = `synapbench.live.cursor.v1.${golden.project_id}.task-beta`;
+
+  function storedCursor(cursor: string): string {
+    return JSON.stringify({ version: 1, cursor });
+  }
+
+  function secondFrameCursor(block: string): string {
+    const line = block.split('\n').find((entry) => entry.startsWith('data: '))!;
+    return (JSON.parse(line.slice('data: '.length)) as { cursor: string }).cursor;
+  }
+
+  it('restores the stored cursor, resumes with the cursor query and never resubmits', async () => {
+    const storage = memoryStorage();
+    const blocks = goldenFrameBlocks();
+    storage.map.set(CURSOR_KEY, storedCursor('v1.stored-cursor-task-alpha'));
+    const { calls, fetchImpl } = apiHarness(() => streamResponse([blocks.third], true));
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    // A reload makes no request until the explicit connect.
+    expect(calls).toHaveLength(0);
+    connectForm();
+    await settle();
+    const streamCall = calls.find((call) => call.url.includes('/events'))!;
+    expect(streamCall.url).toBe(
+      `/api/v1/projects/${golden.project_id}/tasks/${golden.task_id}/events?cursor=${encodeURIComponent('v1.stored-cursor-task-alpha')}`,
+    );
+    expect(screen.getByTestId('live-cursor-state').getAttribute('data-cursor-state')).toBe(
+      'restored',
+    );
+    expect(screen.getByTestId('live-cursor-state').textContent).toContain(
+      'Resumed from the stored cursor for this task.',
+    );
+    expect(screen.getByTestId('live-stream-count').textContent).toContain(
+      'cursor retained on this device',
+    );
+    expect(screen.queryByTestId('live-cursor-error')).toBeNull();
+    // Only the frames after the persisted position arrive: no duplicate or gap.
+    expect(screen.getAllByTestId(/^live-event-\d+$/)).toHaveLength(1);
+    expect(screen.getByTestId('live-event-3')).toBeTruthy();
+    expect(storage.map.get(CURSOR_KEY)).toBe(storedCursor('v1.synthetic-cursor-frame-3'));
+    const posts = calls.filter((call) => call.init.method === 'POST');
+    expect(posts.map((call) => new URL(call.url, 'http://localhost').pathname)).toEqual([
+      '/api/v1/auth/enroll',
+    ]);
+    expect(calls.some((call) => call.url.includes('/control') || call.url.includes('/steer'))).toBe(
+      false,
+    );
+  });
+
+  it('starts fresh without a stored cursor and persists the latest received cursor', async () => {
+    const storage = memoryStorage();
+    const blocks = goldenFrameBlocks();
+    const { calls, fetchImpl } = apiHarness(() =>
+      streamResponse([blocks.first, blocks.second], true),
+    );
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    expect(calls).toHaveLength(0);
+    connectForm();
+    await settle();
+    expect(calls.find((call) => call.url.includes('/events'))!.url).not.toContain('cursor=');
+    expect(screen.getByTestId('live-cursor-state').getAttribute('data-cursor-state')).toBe('fresh');
+    expect(screen.getByTestId('live-cursor-state').textContent).toContain(
+      'Fresh stream start; no stored cursor was restored.',
+    );
+    expect(screen.queryByTestId('live-cursor-error')).toBeNull();
+    expect(storage.map.get(CURSOR_KEY)).toBe(storedCursor(secondFrameCursor(blocks.second)));
+  });
+
+  it('surfaces a cursor write failure instead of swallowing it', async () => {
+    const base = memoryStorage();
+    const storage = {
+      map: base.map,
+      getItem: base.getItem,
+      setItem: (key: string, value: string) => {
+        if (key === CURSOR_KEY) {
+          throw new Error('quota exceeded');
+        }
+        base.setItem(key, value);
+      },
+      removeItem: base.removeItem,
+    };
+    const blocks = goldenFrameBlocks();
+    const { fetchImpl } = apiHarness(() => streamResponse([blocks.first], true));
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    const error = screen.getByTestId('live-cursor-error');
+    expect(error.getAttribute('role')).toBe('alert');
+    expect(error.textContent).toContain('Cursor storage rejected: interface_live_cursor');
+    expect(base.map.has(CURSOR_KEY)).toBe(false);
+  });
+
+  it('ignores malformed stored cursors with a notice and starts fresh', async () => {
+    const malformed = [
+      '{broken',
+      '[]',
+      '{"version":1}',
+      '{"version":2,"cursor":"v1.stored"}',
+      '{"version":1,"cursor":"v1.stored","extra":true}',
+      '{"version":1,"cursor":"bad cursor"}',
+    ];
+    for (const raw of malformed) {
+      const storage = memoryStorage();
+      storage.map.set(CURSOR_KEY, raw);
+      const { calls, fetchImpl } = apiHarness(() => streamResponse([], true));
+      render(
+        <LiveWorkspace
+          storage={storage}
+          fetchImpl={fetchImpl}
+          sleepImpl={async () => {}}
+          initialProject={golden.project_id}
+        />,
+      );
+      connectForm();
+      await settle();
+      expect(calls.find((call) => call.url.includes('/events'))!.url).not.toContain('cursor=');
+      expect(screen.getByTestId('live-cursor-state').getAttribute('data-cursor-state')).toBe(
+        'fresh',
+      );
+      expect(screen.getByTestId('live-cursor-error').textContent).toContain(
+        'Cursor storage rejected: interface_live_cursor',
+      );
+      expect(storage.map.get(CURSOR_KEY)).toBe(raw);
+      cleanup();
+    }
+    // A throwing read fails closed with the same notice.
+    const storage = memoryStorage();
+    storage.map.set(CURSOR_KEY, storedCursor('v1.stored-cursor'));
+    const throwing = {
+      map: storage.map,
+      getItem: (key: string) => {
+        if (key === CURSOR_KEY) {
+          throw new Error('denied');
+        }
+        return storage.getItem(key);
+      },
+      setItem: storage.setItem,
+      removeItem: storage.removeItem,
+    };
+    const { calls, fetchImpl } = apiHarness(() => streamResponse([], true));
+    render(
+      <LiveWorkspace
+        storage={throwing}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    expect(calls.find((call) => call.url.includes('/events'))!.url).not.toContain('cursor=');
+    expect(screen.getByTestId('live-cursor-state').getAttribute('data-cursor-state')).toBe('fresh');
+    expect(screen.getByTestId('live-cursor-error').textContent).toContain(
+      'Cursor storage rejected: interface_live_cursor',
+    );
+  });
+
+  it('clears the stored cursor on resync and terminal refusals and keeps it on disconnect', async () => {
+    const blocks = goldenFrameBlocks();
+
+    // Resync (retention floor moved) clears the stored cursor.
+    const resyncStorage = memoryStorage();
+    resyncStorage.map.set(CURSOR_KEY, storedCursor('v1.stale-cursor'));
+    const resyncHarness = apiHarness((_call, streamCalls) => {
+      if (streamCalls === 1) {
+        return streamResponse([blocks.first]);
+      }
+      return jsonResponse(409, { error: 'resync_required', min_seq: 5 });
+    });
+    render(
+      <LiveWorkspace
+        storage={resyncStorage}
+        fetchImpl={resyncHarness.fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle(60);
+    expect(screen.getByTestId('live-stream-phase').getAttribute('data-phase')).toBe('resync');
+    expect(resyncStorage.map.has(CURSOR_KEY)).toBe(false);
+    expect(screen.getByTestId('live-stream-count').textContent).not.toContain(
+      'cursor retained on this device',
+    );
+    expect(screen.getByTestId('live-cursor-state').getAttribute('data-cursor-state')).toBe(
+      'cleared',
+    );
+    expect(screen.getByTestId('live-cursor-state').textContent).toContain(
+      'Stored cursor cleared; the next stream will start fresh.',
+    );
+    expect(screen.queryByTestId('live-cursor-error')).toBeNull();
+    cleanup();
+
+    // Terminal refusals (including invalid_cursor and cursor_binding_mismatch) clear it.
+    const refusals: Array<[number, string]> = [
+      [400, 'invalid_cursor'],
+      [403, 'cursor_binding_mismatch'],
+      [403, 'fresh_reauth_required'],
+      [401, 'session expired or revoked'],
+      [400, 'invalid_query'],
+    ];
+    for (const [status, error] of refusals) {
+      const storage = memoryStorage();
+      storage.map.set(CURSOR_KEY, storedCursor('v1.rejected-cursor'));
+      const { fetchImpl } = apiHarness(() => jsonResponse(status, { error }));
+      render(
+        <LiveWorkspace
+          storage={storage}
+          fetchImpl={fetchImpl}
+          sleepImpl={async () => {}}
+          initialProject={golden.project_id}
+        />,
+      );
+      connectForm();
+      await settle();
+      expect(screen.getByTestId('live-stream-phase').getAttribute('data-phase')).toBe('failed');
+      expect(storage.map.has(CURSOR_KEY)).toBe(false);
+      expect(screen.getByTestId('live-stream-count').textContent).not.toContain(
+        'cursor retained on this device',
+      );
+      expect(screen.getByTestId('live-cursor-state').getAttribute('data-cursor-state')).toBe(
+        'cleared',
+      );
+      expect(screen.getByTestId('live-cursor-state').textContent).toContain(
+        'Stored cursor cleared; the next stream will start fresh.',
+      );
+      expect(screen.queryByTestId('live-cursor-error')).toBeNull();
+      cleanup();
+    }
+
+    // A plain disconnect keeps the stored cursor for the next explicit connect.
+    const keepStorage = memoryStorage();
+    const blocksForKeep = goldenFrameBlocks();
+    const { fetchImpl } = apiHarness(() => streamResponse([blocksForKeep.first], true));
+    render(
+      <LiveWorkspace
+        storage={keepStorage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    const saved = keepStorage.map.get(CURSOR_KEY);
+    expect(saved).toBe(storedCursor(secondFrameCursor(blocksForKeep.first)));
+    fireEvent.click(screen.getByTestId('live-disconnect'));
+    await settle();
+    expect(keepStorage.map.get(CURSOR_KEY)).toBe(saved);
+  });
+
+  it('surfaces a failed clear instead of claiming the cursor was removed', async () => {
+    const base = memoryStorage();
+    base.map.set(CURSOR_KEY, storedCursor('v1.stale-cursor'));
+    const storage = {
+      map: base.map,
+      getItem: base.getItem,
+      setItem: base.setItem,
+      removeItem: (key: string) => {
+        if (key === CURSOR_KEY) {
+          throw new Error('denied');
+        }
+        base.removeItem(key);
+      },
+    };
+    const { fetchImpl } = apiHarness(() =>
+      jsonResponse(409, { error: 'resync_required', min_seq: 4 }),
+    );
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    expect(screen.getByTestId('live-stream-phase').getAttribute('data-phase')).toBe('resync');
+    expect(screen.getByTestId('live-cursor-error').textContent).toContain(
+      'Cursor storage rejected: interface_live_cursor',
+    );
+    expect(base.map.get(CURSOR_KEY)).toBe(storedCursor('v1.stale-cursor'));
+  });
+
+  it('keeps cursors scoped per project and task across task switches', async () => {
+    const storage = memoryStorage();
+    const blocks = goldenFrameBlocks();
+    storage.map.set(BETA_KEY, storedCursor('v1.beta-cursor'));
+    const betaFrame = `id: 1\nevent: task_event\ndata: ${JSON.stringify({
+      contract_version: 12,
+      cursor: 'v1.beta-frame-1',
+      event: {
+        seq: 1,
+        project_id: golden.project_id,
+        task_id: 'task-beta',
+        type: 'task_created',
+        payload: { project_id: golden.project_id, task_id: 'task-beta' },
+        state_version: 1,
+        created_at: 1767225600,
+        schema_version: 1,
+      },
+    })}\n\n`;
+    const { calls, fetchImpl } = apiHarness((call) => {
+      if (call.url.includes('/tasks/task-beta/events')) {
+        return streamResponse([betaFrame], true);
+      }
+      return streamResponse([blocks.first], true);
+    });
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    const alphaCall = calls.find((call) => call.url.includes(`/tasks/${golden.task_id}/events`))!;
+    expect(alphaCall.url).not.toContain('cursor=');
+    expect(screen.getByTestId('live-cursor-state').getAttribute('data-cursor-state')).toBe('fresh');
+    expect(storage.map.get(BETA_KEY)).toBe(storedCursor('v1.beta-cursor'));
+
+    fireEvent.click(screen.getByTestId('live-task-task-beta'));
+    await settle();
+    const betaCall = calls.find((call) => call.url.includes('/tasks/task-beta/events'))!;
+    expect(betaCall.url).toContain(`?cursor=${encodeURIComponent('v1.beta-cursor')}`);
+    expect(screen.getByTestId('live-cursor-state').getAttribute('data-cursor-state')).toBe(
+      'restored',
+    );
+    expect(storage.map.get(BETA_KEY)).toBe(storedCursor('v1.beta-frame-1'));
+    expect(storage.map.get(CURSOR_KEY)).toBe(storedCursor(secondFrameCursor(blocks.first)));
+
+    // Switching back to task-alpha never inherits task-beta's cursor.
+    fireEvent.click(screen.getByTestId('live-task-task-alpha'));
+    await settle();
+    const alphaCalls = calls.filter((call) => call.url.includes(`/tasks/${golden.task_id}/events`));
+    const lastAlpha = alphaCalls[alphaCalls.length - 1]!;
+    expect(lastAlpha.url).toContain(
+      `?cursor=${encodeURIComponent(secondFrameCursor(blocks.first))}`,
+    );
+    expect(screen.getByTestId('live-cursor-state').getAttribute('data-cursor-state')).toBe(
+      'restored',
+    );
+    expect(storage.map.get(CURSOR_KEY)).toBe(storedCursor(secondFrameCursor(blocks.first)));
+  });
+
+  it('keeps cursors scoped per project across project switches', async () => {
+    const storage = memoryStorage();
+    const blocks = goldenFrameBlocks();
+    const FIRST_KEY = `synapbench.live.cursor.v1.${golden.project_id}.${golden.task_id}`;
+    const SECOND_PROJECT = 'project-beta';
+    const SECOND_KEY = `synapbench.live.cursor.v1.${SECOND_PROJECT}.${golden.task_id}`;
+    storage.map.set(FIRST_KEY, storedCursor('v1.first-project-cursor'));
+    storage.map.set(SECOND_KEY, storedCursor('v1.second-project-cursor'));
+    const betaFrame = `id: 1\nevent: task_event\ndata: ${JSON.stringify({
+      contract_version: 12,
+      cursor: 'v1.beta-project-frame-1',
+      event: {
+        seq: 1,
+        project_id: SECOND_PROJECT,
+        task_id: golden.task_id,
+        type: 'task_created',
+        payload: { project_id: SECOND_PROJECT, task_id: golden.task_id },
+        state_version: 1,
+        created_at: 1767225600,
+        schema_version: 1,
+      },
+    })}\n\n`;
+    const { calls, fetchImpl } = apiHarness((call) => {
+      if (call.url.includes(`/projects/${SECOND_PROJECT}/`)) {
+        return streamResponse([betaFrame], true);
+      }
+      return streamResponse([blocks.first], true);
+    });
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    const firstCall = calls.find((call) =>
+      call.url.includes(`/projects/${golden.project_id}/tasks/${golden.task_id}/events`),
+    )!;
+    expect(firstCall.url).toContain(`?cursor=${encodeURIComponent('v1.first-project-cursor')}`);
+    expect(screen.getByTestId('live-cursor-state').getAttribute('data-cursor-state')).toBe(
+      'restored',
+    );
+    expect(storage.map.get(FIRST_KEY)).toBe(storedCursor(secondFrameCursor(blocks.first)));
+    expect(storage.map.get(SECOND_KEY)).toBe(storedCursor('v1.second-project-cursor'));
+
+    // A different project never inherits this project's cursor and resumes from its own key.
+    fireEvent.click(screen.getByTestId('live-disconnect'));
+    await settle();
+    connectForm(SECOND_PROJECT);
+    await settle();
+    const secondCall = calls.find((call) =>
+      call.url.includes(`/projects/${SECOND_PROJECT}/tasks/${golden.task_id}/events`),
+    )!;
+    expect(secondCall.url).toContain(`?cursor=${encodeURIComponent('v1.second-project-cursor')}`);
+    expect(screen.getByTestId('live-cursor-state').getAttribute('data-cursor-state')).toBe(
+      'restored',
+    );
+    expect(storage.map.get(SECOND_KEY)).toBe(storedCursor('v1.beta-project-frame-1'));
+    expect(storage.map.get(FIRST_KEY)).toBe(storedCursor(secondFrameCursor(blocks.first)));
   });
 });

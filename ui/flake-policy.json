@@ -62,7 +62,8 @@
     "live steering sends invalidation-only steering only after confirmation and passes accessibility",
     "live emergency stop loads on demand and activates or releases only after confirmation and passes accessibility",
     "live approval inbox loads on demand and decides only after confirmation and passes accessibility",
-    "live route scope loads on demand and changes only after confirmation and passes accessibility"
+    "live route scope loads on demand and changes only after confirmation and passes accessibility",
+    "live cursor retention resumes the stored cursor on reload without duplicates and passes accessibility"
   ],
   "quarantined": []
 }

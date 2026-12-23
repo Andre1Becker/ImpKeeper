@@ -2527,3 +2527,216 @@ test('live route scope loads on demand and changes only after confirmation and p
     ),
   ).toBe(true);
 });
+
+test('live cursor retention resumes the stored cursor on reload without duplicates and passes accessibility', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
+  const blocks = goldenBlocks();
+  const cursorFor = (block: string): string => {
+    const line = block.split('\n').find((entry) => entry.startsWith('data: '))!;
+    return (JSON.parse(line.slice('data: '.length)) as { cursor: string }).cursor;
+  };
+  const secondCursor = cursorFor(blocks.second);
+  const thirdCursor = cursorFor(blocks.third);
+  const cursorKey = `synapbench.live.cursor.v1.${golden.project_id}.${golden.task_id}`;
+  const requests: string[] = [];
+  const streamUrls: string[] = [];
+  let generation = 0;
+  let streamCalls = 0;
+  let secondSent = false;
+  let thirdSent = false;
+  await page.route(/\/api\/v1\//, async (route: Route) => {
+    const request = route.request();
+    const url = request.url();
+    const pathname = new URL(url).pathname;
+    requests.push(
+      `${request.method()} ${pathname}${url.includes('?') ? `?${url.split('?')[1]}` : ''}`,
+    );
+    if (url.endsWith('/api/v1/auth/enroll')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          session_id: 'session-cursor',
+          cookie_value: 'tok-cursor',
+          csrf_token: CSRF,
+        }),
+      });
+      return;
+    }
+    if (url.includes('/events')) {
+      streamCalls += 1;
+      streamUrls.push(url);
+      if (generation === 0 && streamCalls === 1) {
+        await route.fulfill({
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+          body: blocks.first + blocks.second,
+        });
+        return;
+      }
+      if (
+        generation === 1 &&
+        !secondSent &&
+        url.includes(`cursor=${encodeURIComponent(secondCursor)}`)
+      ) {
+        secondSent = true;
+        await route.fulfill({
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+          body: blocks.third,
+        });
+        return;
+      }
+      if (
+        generation === 2 &&
+        !thirdSent &&
+        url.includes(`cursor=${encodeURIComponent(thirdCursor)}`)
+      ) {
+        thirdSent = true;
+        await route.fulfill({
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+          body: blocks.third,
+        });
+        return;
+      }
+      // Hold the reconnect open: no further frame, no resync and no clear.
+      await new Promise<void>(() => {});
+      return;
+    }
+    if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(golden.task_list),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'not_found' }),
+    });
+  });
+
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await expect(page.getByTestId('live-tag')).toContainText('Live product API');
+  await expect(page.getByTestId('live-connect')).toBeVisible();
+  expect(streamUrls).toHaveLength(0);
+  await connect(page);
+  await expect(page.getByTestId('live-event-1')).toBeVisible();
+  await expect(page.getByTestId('live-event-2')).toBeVisible();
+  await expect(page.getByTestId('live-cursor-state')).toHaveAttribute('data-cursor-state', 'fresh');
+  await expect(page.getByTestId('live-cursor-state')).toContainText(
+    'Fresh stream start; no stored cursor was restored.',
+  );
+  await expect(page.getByTestId('live-stream-count')).toContainText(
+    'cursor retained on this device',
+  );
+  await expect(page.getByTestId('live-cursor-error')).toHaveCount(0);
+  expect(streamUrls[0]).not.toContain('cursor=');
+  expect(await page.evaluate((key) => localStorage.getItem(key), cursorKey)).toBe(
+    JSON.stringify({ version: 1, cursor: secondCursor }),
+  );
+  const stored = await page.evaluate(() => JSON.stringify(localStorage));
+  expect(stored).not.toContain(ENROLL_TOKEN);
+  expect(stored).not.toContain(CSRF);
+  expect(stored).not.toContain(HIDDEN);
+  const requestsBeforeReload = requests.length;
+  const enrollsBeforeReload = requests.filter((entry) =>
+    entry.startsWith('POST /api/v1/auth/enroll'),
+  ).length;
+
+  // Reload: the fresh page makes no request and shows no restored state until
+  // the owner explicitly connects again.
+  await page.reload();
+  await expect(page.getByTestId('live-connect')).toBeVisible();
+  await expect(page.getByTestId('live-cursor-state')).toHaveCount(0);
+  expect(requests).toHaveLength(requestsBeforeReload);
+
+  // Keyboard connect resumes the same task's stream from the persisted cursor.
+  generation = 1;
+  await page.getByTestId('live-token-input').fill(ENROLL_TOKEN);
+  await page.getByTestId('live-device-input').fill('laptop');
+  await page.getByTestId('live-connect').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-task-list')).toBeVisible();
+  await expect(page.getByTestId('live-event-3')).toBeVisible();
+  await expect(page.getByTestId('live-cursor-state')).toHaveAttribute(
+    'data-cursor-state',
+    'restored',
+  );
+  await expect(page.getByTestId('live-cursor-state')).toContainText(
+    'Resumed from the stored cursor for this task.',
+  );
+  await expect(page.getByTestId('live-cursor-error')).toHaveCount(0);
+  const resumedUrl = streamUrls[streamUrls.length - 1]!;
+  expect(resumedUrl).toContain(`cursor=${encodeURIComponent(secondCursor)}`);
+  // No duplicate and no gap: only the resumed frame after the persisted position.
+  await expect(page.getByTestId('live-event-1')).toHaveCount(0);
+  await expect(page.getByTestId('live-event-2')).toHaveCount(0);
+  await expect(page.getByTestId('live-event-3')).toHaveCount(1);
+  await expect(page.locator('[data-testid^="live-event-"]')).toHaveCount(1);
+  expect(await page.evaluate((key) => localStorage.getItem(key), cursorKey)).toBe(
+    JSON.stringify({ version: 1, cursor: thirdCursor }),
+  );
+  // No automatic command resubmission: only enroll POSTs and task reads exist.
+  expect(
+    requests
+      .filter((entry) => entry.startsWith('POST'))
+      .every((entry) => entry.startsWith('POST /api/v1/auth/enroll')),
+  ).toBe(true);
+  expect(requests.filter((entry) => entry.startsWith('POST'))).toHaveLength(
+    enrollsBeforeReload + 1,
+  );
+  expect(requests.some((entry) => entry.includes('/control'))).toBe(false);
+  expect(requests.filter((entry) => entry.startsWith('POST /api/v1/projects/'))).toHaveLength(0);
+
+  // Accessibility in the dark appearance and at 200 % zoom.
+  const darkAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(darkAxe.violations).toEqual([]);
+  const metrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    verticalOverflow: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+  }));
+  expect(metrics.horizontalOverflow).toBeLessThanOrEqual(1);
+  expect(metrics.verticalOverflow).toBeLessThanOrEqual(1);
+  await page.setViewportSize({ width: 640, height: 450 });
+  const zoomMetrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  }));
+  expect(zoomMetrics.horizontalOverflow).toBeLessThanOrEqual(1);
+  const zoomAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(zoomAxe.violations).toEqual([]);
+
+  // Light appearance reload resumes again from the cursor persisted after the first resume.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.reload();
+  generation = 2;
+  await connect(page);
+  await expect(page.getByTestId('live-event-3')).toBeVisible();
+  await expect(page.getByTestId('live-cursor-state')).toHaveAttribute(
+    'data-cursor-state',
+    'restored',
+  );
+  await expect(page.locator('html')).toHaveAttribute('data-resolved', 'light');
+  const lightAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(lightAxe.violations).toEqual([]);
+
+  expect(
+    requests.every(
+      (entry) =>
+        entry.startsWith('GET /api/v1/projects/') || entry.startsWith('POST /api/v1/auth/enroll'),
+    ),
+  ).toBe(true);
+  expect(streamCalls).toBeGreaterThanOrEqual(3);
+});

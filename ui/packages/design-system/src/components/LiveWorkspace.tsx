@@ -45,6 +45,7 @@ import {
   LIVE_STREAM_EVENT_LIMIT,
   LIVE_STREAM_PROTOCOL,
   activateLiveEmergencyStop,
+  clearLiveCursor,
   clearLiveRouteScope,
   controlLiveTask,
   decideLiveApproval,
@@ -66,6 +67,7 @@ import {
   liveErrorLabel,
   mergeLiveRouteScopeSetting,
   mergeLiveTask,
+  readLiveCursor,
   readLiveDraft,
   readLiveGoalDraft,
   reauthLiveOwner,
@@ -76,6 +78,7 @@ import {
   steerLiveTask,
   submitLiveTask,
   validateLiveApiBase,
+  writeLiveCursor,
   writeLiveDraft,
   writeLiveGoalDraft,
   type LiveApprovalDecision,
@@ -446,6 +449,9 @@ export function LiveWorkspace({
   const [streamRun, setStreamRun] = useState(0);
   const [draft, setDraft] = useState('');
   const [draftLabel, setDraftLabel] = useState<string | null>(null);
+  const [cursorLabel, setCursorLabel] = useState<string | null>(null);
+  const [cursorState, setCursorState] = useState<'fresh' | 'restored' | 'cleared'>('fresh');
+  const [cursorStored, setCursorStored] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -764,6 +770,9 @@ export function LiveWorkspace({
     setSelectedTaskId(null);
     setStream(initialLiveStreamState());
     setStreamTaskId(null);
+    setCursorLabel(null);
+    setCursorState('fresh');
+    setCursorStored(false);
     setDraft('');
     setDraftLabel(null);
     setError(draftError);
@@ -913,24 +922,73 @@ export function LiveWorkspace({
     if (csrfToken === null || connectedProject === null || selectedTaskId === null) {
       return;
     }
+    const project = connectedProject;
+    const taskId = selectedTaskId;
     const controller = new AbortController();
-    setStreamTaskId(selectedTaskId);
-    setStream(initialLiveStreamState());
+    let active = true;
+    const stored = readLiveCursor(storage, project, taskId);
+    const restored = stored.ok ? stored.value : null;
+    let persisted = restored;
+    setStreamTaskId(taskId);
+    setStream(
+      restored === null
+        ? initialLiveStreamState()
+        : { ...initialLiveStreamState(), cursor: restored },
+    );
+    setCursorLabel(stored.ok ? null : stored.label);
+    setCursorState(restored !== null ? 'restored' : 'fresh');
+    setCursorStored(restored !== null);
+    const persistCursor = (cursor: string | null) => {
+      if (cursor === null || persisted === cursor) {
+        return;
+      }
+      const written = writeLiveCursor(storage, project, taskId, cursor);
+      if (written.ok) {
+        persisted = cursor;
+        setCursorStored(true);
+      } else {
+        setCursorStored(false);
+      }
+      setCursorLabel(written.ok ? null : written.label);
+    };
+    const clearStoredCursor = () => {
+      persisted = null;
+      const cleared = clearLiveCursor(storage, project, taskId);
+      setCursorLabel(cleared.ok ? null : cleared.label);
+      setCursorState('cleared');
+      setCursorStored(false);
+    };
     void runLiveTaskStream({
       apiBase: base,
-      projectId: connectedProject,
-      taskId: selectedTaskId,
+      projectId: project,
+      taskId,
       csrfToken,
+      cursor: restored,
       fetchImpl,
       sleepImpl,
       retryDelayMs,
       signal: controller.signal,
       onState: (next) => {
-        setStreamTaskId(selectedTaskId);
+        if (!active) {
+          return;
+        }
+        setStreamTaskId(taskId);
         setStream(next);
+        if (next.phase === 'resync' || next.phase === 'failed') {
+          // The retention floor moved, the stored cursor was rejected or the
+          // stream stopped on a terminal refusal: never resume from it again.
+          clearStoredCursor();
+          return;
+        }
+        if (next.phase === 'live' || next.phase === 'reconnecting') {
+          persistCursor(next.cursor);
+        }
       },
     });
-    return () => controller.abort();
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, [
     base,
     connectedProject,
@@ -939,6 +997,7 @@ export function LiveWorkspace({
     retryDelayMs,
     selectedTaskId,
     sleepImpl,
+    storage,
     streamRun,
   ]);
 
@@ -3755,8 +3814,25 @@ export function LiveWorkspace({
                   </div>
                   <p className="sb-live-hint" data-testid="live-stream-count">
                     {events.length} recorded events · last sequence {activeStream.lastSeq}
-                    {activeStream.cursor !== null ? ' · cursor saved in memory' : ''}
+                    {cursorStored ? ' · cursor retained on this device' : ''}
                   </p>
+                  <p
+                    className="sb-live-hint"
+                    data-testid="live-cursor-state"
+                    data-cursor-state={cursorState}
+                  >
+                    {cursorState === 'restored'
+                      ? 'Resumed from the stored cursor for this task.'
+                      : cursorState === 'cleared'
+                        ? 'Stored cursor cleared; the next stream will start fresh.'
+                        : 'Fresh stream start; no stored cursor was restored.'}
+                  </p>
+                  {cursorLabel !== null ? (
+                    <div className="sb-live-banner" role="alert" data-testid="live-cursor-error">
+                      <span className="ph ph-warning-circle" aria-hidden="true" />
+                      <span>Cursor storage rejected: {cursorLabel}</span>
+                    </div>
+                  ) : null}
                   <p
                     className="sb-live-status"
                     role="status"
