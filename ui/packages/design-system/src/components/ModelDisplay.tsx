@@ -91,7 +91,7 @@ function ModelDisplayError({ label }: { label: string }) {
     >
       <strong>Model display unavailable · {label}</strong>
       <p>
-        The recorded quota-usage payload failed closed. No partial quota or price data is rendered.
+        The recorded model-display or quota-usage payload failed closed. No partial quota or price data is rendered.
       </p>
     </div>
   );

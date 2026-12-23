@@ -202,6 +202,11 @@ describe('quota usage snapshot parser', () => {
       reset_at: null,
     });
     expect(parseQuotaUsageSnapshot(unknown)).toEqual({ ok: true, value: unknown });
+    const upperBound = snapshot({
+      limit_value: Number.MAX_SAFE_INTEGER,
+      used_value: 0,
+    });
+    expect(parseQuotaUsageSnapshot(upperBound)).toEqual({ ok: true, value: upperBound });
     expect(parseQuotaUsageSnapshot({ ...known, extra: true })).toEqual({
       ok: false,
       label: QUOTA_USAGE_PAYLOAD_INVALID,
@@ -232,6 +237,10 @@ describe('quota usage snapshot parser', () => {
       { ...unknown, limit_value: 10_000 },
       { ...unknown, used_value: 0 },
       { ...unknown, reset_at: REFERENCE + 10 },
+      { ...known, limit_value: Number.MAX_SAFE_INTEGER + 1 },
+      { ...known, used_value: Number.MAX_SAFE_INTEGER + 1 },
+      { ...known, reset_at: Number.MAX_SAFE_INTEGER + 1 },
+      { ...known, recorded_at: Number.MAX_SAFE_INTEGER + 1 },
     ]) {
       expect(parseQuotaUsageSnapshot(bad)).toEqual({
         ok: false,
@@ -551,6 +560,10 @@ describe('quota usage formatting and thresholds', () => {
     expect(first).toEqual(second);
     expect(input).toEqual(before);
     expect(quotaUsageSummary(input, -1)).toEqual({
+      ok: false,
+      label: QUOTA_USAGE_PAYLOAD_INVALID,
+    });
+    expect(quotaUsageSummary([snapshot()], Number.MAX_SAFE_INTEGER + 1)).toEqual({
       ok: false,
       label: QUOTA_USAGE_PAYLOAD_INVALID,
     });
