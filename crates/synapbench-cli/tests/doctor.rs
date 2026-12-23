@@ -279,7 +279,7 @@ fn pending_migrations_fail_with_migrate_remediation() {
         .expect("pending");
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0]["version"], latest);
-    assert_eq!(pending[0]["name"], "0033_approval_store");
+    assert_eq!(pending[0]["name"], "0034_plan_quota_window_label");
     assert!(
         schema["remediation"]
             .as_str()
@@ -304,7 +304,7 @@ fn schema_newer_than_binary_fails_closed() {
     let latest = synapbench_storage::migrations::latest_version();
     let conn = Connection::open(&db).expect("open");
     conn.execute(
-        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, '0033_future', ?2)",
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, '0034_future', ?2)",
         params![latest + 1, NOW],
     )
     .expect("insert future migration");

@@ -17,7 +17,7 @@ pub mod task;
 /// Version of the stored event envelope and payload contract.
 pub const EVENT_SCHEMA_VERSION: u32 = 1;
 /// Version of the SQLite schema owned by the storage crate.
-pub const DB_SCHEMA_VERSION: u32 = 33;
+pub const DB_SCHEMA_VERSION: u32 = 34;
 /// Version of the WP05 orchestrator lifecycle, queue, lease, checkpoint,
 /// steering, delegation join, evidence, conflict, loop-detection,
 /// trigger/scheduling, emergency-stop, session-handover, ETA, quota-wait,
@@ -36,7 +36,7 @@ pub const SESSION_HANDOVER_CONTRACT_VERSION: u32 = 1;
 /// Version of the source-labelled ETA value and display contract.
 pub const ETA_CONTRACT_VERSION: u32 = 1;
 /// Version of the WP06 quota ledger and controlled-failover contract.
-pub const QUOTA_FAILOVER_CONTRACT_VERSION: u32 = 6;
+pub const QUOTA_FAILOVER_CONTRACT_VERSION: u32 = 7;
 /// Version of the WP17 activity office projection and app-wide achievements contract.
 pub const ACTIVITY_ACHIEVEMENTS_CONTRACT_VERSION: u32 = 1;
 /// Version of the live-smoke policy, ledger and record contract.

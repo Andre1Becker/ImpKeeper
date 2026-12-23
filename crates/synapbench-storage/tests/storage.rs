@@ -6,15 +6,18 @@ use synapbench_core::DB_SCHEMA_VERSION;
 use synapbench_core::clock::FixedClock;
 use synapbench_core::event::{EventEnvelope, EventType, NewEvent};
 use synapbench_core::ids::DeterministicRandom;
-use synapbench_core::quota::{ProjectPolicy, RouteMode, RouteScopeKind};
+use synapbench_core::quota::{
+    LimitScope, ProjectPolicy, QuotaLabel, QuotaWindow, RouteMode, RouteScopeKind,
+};
 use synapbench_core::redaction::{PayloadRedactor, RedactionError, Redactor};
 use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use synapbench_storage::{
     APPROVALS_CONFLICT_LABEL, APPROVALS_INVALID_LABEL, APPROVALS_REDACTION_LABEL,
     APPROVALS_SCHEMA_REASON, ApprovalRecord, ApprovalRecordStatus, Database, DurableApprovalStore,
-    EffectReceiver, FinishOutcome, JournalState, LeaseProof, MissedPolicy, NewEffect, ReadBackMode,
-    RecoveryOutcome, ReplayOutcome, RouteScopeSettingDraft, SqliteEffectReceiver, SteerUpdate,
-    StorageError, Transition, TriggerControl, TriggerDraft, TriggerKind, WaitRequest, migrations,
+    EffectReceiver, FinishOutcome, JournalState, LeaseProof, MAX_QUOTA_LIST, MIGRATIONS,
+    MissedPolicy, NewEffect, QuotaSnapshotDraft, ReadBackMode, RecoveryOutcome, ReplayOutcome,
+    RouteScopeSettingDraft, SqliteEffectReceiver, SteerUpdate, StorageError, Transition,
+    TriggerControl, TriggerDraft, TriggerKind, WaitRequest, migrations,
 };
 
 const NOW: i64 = 1_767_225_600;
@@ -1968,7 +1971,7 @@ fn approval_record(id: &str) -> ApprovalRecord {
 fn durable_approval_store_persists_states_and_validates_records() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (db, clock, path) = open_db(&dir);
-    assert_eq!(db.schema_version().expect("schema"), 33);
+    assert_eq!(db.schema_version().expect("schema"), 34);
     assert!(db.has_approvals_schema().expect("approvals schema"));
     drop(db);
     let redactor = Redactor::empty();
@@ -2309,25 +2312,35 @@ fn schema_32_refuses_durable_approvals_and_upgrade_preserves_rows_without_backfi
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("legacy-approvals.sqlite");
     let clock = FixedClock::new(NOW);
-    let mut random = DeterministicRandom::new(42);
     let redactor = Redactor::empty();
     {
-        let mut db = Database::open_migrated(&path, &clock, &mut random).expect("migrate");
-        assert_eq!(db.schema_version().expect("schema"), 33);
-        db.create_task("project-a", "kept", &clock, &redactor)
-            .expect("kept task");
+        let raw = rusqlite::Connection::open(&path).expect("raw sqlite");
+        raw.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)",
+        )
+        .expect("schema migrations table");
+        for migration in MIGRATIONS.iter().take_while(|entry| entry.version <= 32) {
+            raw.execute_batch(migration.sql).expect("legacy migration");
+            raw.execute(
+                "INSERT INTO schema_migrations VALUES (?1, ?2, 100)",
+                rusqlite::params![migration.version, migration.name],
+            )
+            .expect("record legacy migration");
+        }
     }
     {
-        let conn = rusqlite::Connection::open(&path).expect("raw sqlite");
-        conn.execute_batch(
-            "DROP TABLE approvals;
-             DELETE FROM schema_migrations WHERE version = 33;",
-        )
-        .expect("downgrade rows");
+        let mut db = Database::open(&path).expect("open legacy");
+        assert_eq!(db.schema_version().expect("schema"), 32);
+        db.create_task("project-a", "kept", &clock, &redactor)
+            .expect("kept task");
     }
     let db = Database::open(&path).expect("open legacy");
     assert_eq!(db.schema_version().expect("schema"), 32);
     assert!(!db.has_approvals_schema().expect("legacy schema probe"));
+    assert!(
+        !db.has_quota_window_label_schema()
+            .expect("legacy label probe")
+    );
     drop(db);
     let error = DurableApprovalStore::open(&path)
         .err()
@@ -2336,11 +2349,14 @@ fn schema_32_refuses_durable_approvals_and_upgrade_preserves_rows_without_backfi
 
     let mut db = Database::open(&path).expect("open upgrade");
     let applied = db.migrate(&clock).expect("upgrade");
-    assert_eq!(applied.len(), 1);
+    assert_eq!(applied.len(), 2);
     assert_eq!(applied[0].version, 33);
     assert_eq!(applied[0].name, "0033_approval_store");
-    assert_eq!(db.schema_version().expect("schema"), 33);
+    assert_eq!(applied[1].version, 34);
+    assert_eq!(applied[1].name, "0034_plan_quota_window_label");
+    assert_eq!(db.schema_version().expect("schema"), 34);
     assert!(db.has_approvals_schema().expect("upgraded schema"));
+    assert!(db.has_quota_window_label_schema().expect("upgraded label"));
     // Existing task and its event survive; nothing is backfilled into approvals.
     assert_eq!(
         db.get_task("project-a", "kept").expect("kept").task_id,
@@ -2351,7 +2367,7 @@ fn schema_32_refuses_durable_approvals_and_upgrade_preserves_rows_without_backfi
     drop(db);
     let store = DurableApprovalStore::open(&path).expect("upgraded store opens");
     assert!(store.list().expect("empty list").is_empty());
-    // Partial/drifted schema: version 33 without the approvals table fails closed.
+    // Partial/drifted schema: current schema without the approvals table fails closed.
     drop(store);
     {
         let conn = rusqlite::Connection::open(&path).expect("raw sqlite");
@@ -2472,4 +2488,287 @@ fn schema_32_refuses_durable_approvals_and_upgrade_preserves_rows_without_backfi
         ),
         APPROVALS_SCHEMA_REASON
     );
+}
+
+fn quota_error_label(error: StorageError) -> &'static str {
+    match error {
+        StorageError::Quota(label) => label,
+        other => panic!("unexpected storage error: {other}"),
+    }
+}
+
+#[test]
+fn plan_quota_window_label_snapshot_records_and_reads_back() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut db, clock, _path) = open_db(&dir);
+    let recorded = db
+        .record_quota_snapshot(
+            QuotaSnapshotDraft {
+                project_id: "project-a",
+                scope: LimitScope::Account,
+                scope_ref: "openai:acct-1",
+                window: QuotaWindow::Session,
+                label: QuotaLabel::Reported,
+                limit_value: Some(10_000),
+                used_value: Some(300),
+                reset_at: Some(NOW + 3600),
+                window_label: Some("5h"),
+            },
+            &clock,
+        )
+        .expect("record labelled snapshot");
+    assert_eq!(recorded.window_label.as_deref(), Some("5h"));
+    assert_eq!(recorded.label, QuotaLabel::Reported);
+    assert_eq!(recorded.limit_value, Some(10_000));
+    assert_eq!(recorded.used_value, Some(300));
+    assert_eq!(recorded.reset_at, Some(NOW + 3600));
+
+    let latest = db
+        .latest_quota_snapshot(
+            "project-a",
+            LimitScope::Account,
+            "openai:acct-1",
+            QuotaWindow::Session,
+        )
+        .expect("latest snapshot")
+        .expect("snapshot present");
+    assert_eq!(latest, recorded);
+    assert_eq!(
+        db.list_quota_snapshots("project-a").expect("list"),
+        vec![recorded.clone()]
+    );
+    let (listed, truncated) = db
+        .list_latest_quota_snapshots_bounded("project-a")
+        .expect("bounded latest");
+    assert_eq!(listed, vec![recorded]);
+    assert!(!truncated);
+
+    let unknown = db
+        .record_quota_snapshot(
+            QuotaSnapshotDraft {
+                project_id: "project-a",
+                scope: LimitScope::Account,
+                scope_ref: "anthropic:acct-2",
+                window: QuotaWindow::Weekly,
+                label: QuotaLabel::Unknown,
+                limit_value: None,
+                used_value: None,
+                reset_at: None,
+                window_label: Some("Weekly"),
+            },
+            &clock,
+        )
+        .expect("unknown snapshot");
+    assert_eq!(unknown.label, QuotaLabel::Unknown);
+    assert_eq!(unknown.limit_value, None);
+    assert_eq!(unknown.used_value, None);
+    assert_eq!(unknown.reset_at, None);
+    assert_eq!(unknown.window_label.as_deref(), Some("Weekly"));
+
+    for bad_label in ["", "5 h", "fivehours!label", "0123456789abcdefg", "5ä"] {
+        let error = db
+            .record_quota_snapshot(
+                QuotaSnapshotDraft {
+                    project_id: "project-a",
+                    scope: LimitScope::Account,
+                    scope_ref: "openai:acct-1",
+                    window: QuotaWindow::Session,
+                    label: QuotaLabel::Reported,
+                    limit_value: Some(10_000),
+                    used_value: Some(1),
+                    reset_at: None,
+                    window_label: Some(bad_label),
+                },
+                &clock,
+            )
+            .expect_err("invalid window label must fail closed");
+        assert_eq!(quota_error_label(error), "quota_window_label");
+    }
+    let without_label = db
+        .record_quota_snapshot(
+            QuotaSnapshotDraft {
+                project_id: "project-a",
+                scope: LimitScope::Account,
+                scope_ref: "openai:acct-1",
+                window: QuotaWindow::Session,
+                label: QuotaLabel::Reported,
+                limit_value: Some(10_000),
+                used_value: Some(400),
+                reset_at: None,
+                window_label: None,
+            },
+            &clock,
+        )
+        .expect("snapshot without label");
+    assert_eq!(without_label.window_label, None);
+}
+
+#[test]
+fn latest_quota_snapshots_bounded_orders_truncates_and_isolates_projects() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut db, clock, _path) = open_db(&dir);
+    let mut record = |project: &str, scope_ref: &str, used: u64| {
+        db.record_quota_snapshot(
+            QuotaSnapshotDraft {
+                project_id: project,
+                scope: LimitScope::Account,
+                scope_ref,
+                window: QuotaWindow::Session,
+                label: QuotaLabel::Reported,
+                limit_value: Some(10_000),
+                used_value: Some(used),
+                reset_at: None,
+                window_label: Some("5h"),
+            },
+            &clock,
+        )
+        .expect("record snapshot");
+    };
+    record("project-a", "acct-000", 1);
+    record("project-a", "acct-000", 2);
+    for index in 1..MAX_QUOTA_LIST {
+        record("project-a", &format!("acct-{index:03}"), index as u64);
+    }
+    record("project-a", "acct-256", 256);
+    record("project-b", "acct-foreign", 9);
+
+    let (listed, truncated) = db
+        .list_latest_quota_snapshots_bounded("project-a")
+        .expect("bounded listing");
+    assert_eq!(listed.len(), MAX_QUOTA_LIST);
+    assert!(truncated);
+    assert_eq!(listed[0].scope_ref, "acct-000");
+    assert_eq!(listed[0].used_value, Some(2));
+    assert_eq!(listed[0].seq, 2);
+    assert_eq!(listed[MAX_QUOTA_LIST - 1].scope_ref, "acct-255");
+    assert!(listed.iter().all(|row| row.project_id == "project-a"));
+    assert!(listed.iter().all(|row| row.scope_ref != "acct-foreign"));
+    let (foreign, foreign_truncated) = db
+        .list_latest_quota_snapshots_bounded("project-b")
+        .expect("foreign listing");
+    assert_eq!(foreign.len(), 1);
+    assert_eq!(foreign[0].scope_ref, "acct-foreign");
+    assert!(!foreign_truncated);
+}
+
+#[test]
+fn schema_33_quota_snapshots_fail_closed_on_window_label_and_upgrade_preserves_rows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("legacy-window-label.sqlite");
+    let clock = FixedClock::new(NOW);
+    {
+        let raw = rusqlite::Connection::open(&path).expect("raw sqlite");
+        raw.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)",
+        )
+        .expect("schema migrations table");
+        for migration in MIGRATIONS.iter().take_while(|entry| entry.version <= 33) {
+            raw.execute_batch(migration.sql).expect("legacy migration");
+            raw.execute(
+                "INSERT INTO schema_migrations VALUES (?1, ?2, 100)",
+                rusqlite::params![migration.version, migration.name],
+            )
+            .expect("record legacy migration");
+        }
+        raw.execute_batch(
+            "INSERT INTO quota_snapshots
+                (project_id, scope, scope_ref, window, seq, label, limit_value, used_value,
+                 reset_at, recorded_at)
+             VALUES ('project-a', 'account', 'openai:acct-1', 'session', 1, 'reported',
+                     10000, 300, NULL, 100);",
+        )
+        .expect("legacy snapshot row");
+    }
+    let mut db = Database::open(&path).expect("open schema 33");
+    assert_eq!(db.schema_version().expect("schema"), 33);
+    assert!(!db.has_quota_window_label_schema().expect("legacy probe"));
+    let legacy_latest = db
+        .latest_quota_snapshot(
+            "project-a",
+            LimitScope::Account,
+            "openai:acct-1",
+            QuotaWindow::Session,
+        )
+        .expect("legacy latest")
+        .expect("legacy row");
+    assert_eq!(legacy_latest.window_label, None);
+    assert_eq!(legacy_latest.used_value, Some(300));
+    assert_eq!(
+        quota_error_label(
+            db.list_latest_quota_snapshots_bounded("project-a")
+                .expect_err("listing must fail closed before migration 34")
+        ),
+        "quota_window_schema"
+    );
+    let labelled_error = db
+        .record_quota_snapshot(
+            QuotaSnapshotDraft {
+                project_id: "project-a",
+                scope: LimitScope::Account,
+                scope_ref: "openai:acct-1",
+                window: QuotaWindow::Session,
+                label: QuotaLabel::Reported,
+                limit_value: Some(10_000),
+                used_value: Some(301),
+                reset_at: None,
+                window_label: Some("5h"),
+            },
+            &clock,
+        )
+        .expect_err("labelled snapshot must fail closed before migration 34");
+    assert_eq!(quota_error_label(labelled_error), "quota_window_schema");
+    // Existing schema-33 snapshot behaviour still works without a label.
+    db.record_quota_snapshot(
+        QuotaSnapshotDraft {
+            project_id: "project-a",
+            scope: LimitScope::Account,
+            scope_ref: "openai:acct-1",
+            window: QuotaWindow::Session,
+            label: QuotaLabel::Reported,
+            limit_value: Some(10_000),
+            used_value: Some(302),
+            reset_at: None,
+            window_label: None,
+        },
+        &clock,
+    )
+    .expect("legacy unlabelled snapshot");
+    drop(db);
+
+    let mut db = Database::open(&path).expect("open upgrade");
+    let applied = db.migrate(&clock).expect("upgrade");
+    assert_eq!(applied.len(), 1);
+    assert_eq!(applied[0].version, 34);
+    assert_eq!(applied[0].name, "0034_plan_quota_window_label");
+    assert_eq!(db.schema_version().expect("schema"), 34);
+    assert!(db.has_quota_window_label_schema().expect("upgraded probe"));
+    let rows = db.list_quota_snapshots("project-a").expect("upgraded rows");
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.window_label.is_none()));
+    assert_eq!(rows[0].used_value, Some(300));
+    assert_eq!(rows[0].seq, 1);
+    let labelled = db
+        .record_quota_snapshot(
+            QuotaSnapshotDraft {
+                project_id: "project-a",
+                scope: LimitScope::Account,
+                scope_ref: "openai:acct-1",
+                window: QuotaWindow::Session,
+                label: QuotaLabel::Reported,
+                limit_value: Some(10_000),
+                used_value: Some(303),
+                reset_at: Some(NOW + 60),
+                window_label: Some("5h"),
+            },
+            &clock,
+        )
+        .expect("labelled snapshot after upgrade");
+    assert_eq!(labelled.window_label.as_deref(), Some("5h"));
+    let (listed, truncated) = db
+        .list_latest_quota_snapshots_bounded("project-a")
+        .expect("bounded latest after upgrade");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].used_value, Some(303));
+    assert_eq!(listed[0].window_label.as_deref(), Some("5h"));
+    assert!(!truncated);
 }

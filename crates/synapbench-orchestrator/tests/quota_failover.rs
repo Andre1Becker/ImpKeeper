@@ -13,6 +13,8 @@ use synapbench_orchestrator::{
     QuotaReserveDraft, QuotaSnapshotDraft, QuotaWaitDraft, QuotaWindow, ReservationState,
     RouteMode, ThresholdStage,
 };
+use synapbench_providers::quota_usage::parse_subscription_quota_usage;
+use synapbench_providers::subscription::SubscriptionRoute;
 use synapbench_storage::{
     Database, FinishOutcome, LeaseProof, MIGRATIONS, ReadBackMode, ReplayOutcome,
     SqliteEffectReceiver, StorageError,
@@ -51,6 +53,7 @@ fn snapshot(
             limit_value: Some(limit),
             used_value: Some(used),
             reset_at: None,
+            window_label: None,
         },
         clock,
     )
@@ -283,6 +286,7 @@ fn quota_ledger_reservations_settle_refund_and_bundle_rollback() {
             limit_value: None,
             used_value: None,
             reset_at: None,
+            window_label: None,
         },
         &clock,
     )
@@ -451,6 +455,7 @@ fn quota_apis_fail_closed_before_migration_and_upgrade_backfills_nothing() {
                     limit_value: Some(100),
                     used_value: Some(0),
                     reset_at: None,
+                    window_label: None,
                 },
                 &legacy_clock,
             )
@@ -581,7 +586,7 @@ fn quota_apis_fail_closed_before_migration_and_upgrade_backfills_nothing() {
     assert_eq!(finished.status, TaskStatus::Completed);
 
     let applied = legacy.migrate(&legacy_clock).unwrap();
-    assert_eq!(applied.len(), 19);
+    assert_eq!(applied.len(), 20);
     assert_eq!(applied[0].name, "0015_quota_failover");
     assert_eq!(applied[1].name, "0016_route_scope_policy");
     assert_eq!(applied[2].name, "0017_route_health_clock");
@@ -597,7 +602,7 @@ fn quota_apis_fail_closed_before_migration_and_upgrade_backfills_nothing() {
     assert_eq!(applied[13].name, "0028_extension_workers");
     assert_eq!(applied[14].version, 29);
     assert_eq!(applied[14].name, "0029_extension_hooks_workflows");
-    assert_eq!(legacy.schema_version().unwrap(), 33);
+    assert_eq!(legacy.schema_version().unwrap(), 34);
     // Upgrade preserves rows and backfills no quota/failover row or event.
     let legacy_task = legacy.get_task(PROJECT, "legacy-task").unwrap();
     assert_eq!(legacy_task.status, TaskStatus::Completed);
@@ -1703,4 +1708,72 @@ fn wait_rejects_exhausted_source_and_guards_checkpoint_and_status() {
         .resume(PROJECT, "no-checkpoint", waited.version, &clock, &redactor)
         .unwrap_err();
     assert_eq!(missing_checkpoint.label(), "missing_checkpoint");
+}
+
+#[test]
+fn parsed_plan_quota_usage_observation_records_reported_snapshot_and_reads_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plan-usage.sqlite");
+    let clock = FixedClock::new(NOW);
+    let mut orch = open(&path, &clock);
+    let payload = r#"{
+        "five_hour":{"utilization":78.0,"resets_at":"2026-11-16T18:00:00Z"},
+        "seven_day":{"utilization":13.0,"resets_at":"2026-11-23T10:00:00Z"},
+        "seven_day_opus":null
+    }"#;
+    let observations =
+        parse_subscription_quota_usage(SubscriptionRoute::AnthropicClaudeCode, payload)
+            .expect("valid fixture usage");
+    assert_eq!(observations.len(), 2);
+    assert_eq!(observations[0].window, QuotaWindow::Session);
+    assert_eq!(observations[0].window_label, "5h");
+    assert_eq!(observations[0].used_value, 7_800);
+    assert_eq!(observations[1].window, QuotaWindow::Weekly);
+    assert_eq!(observations[1].window_label, "Weekly");
+    assert_eq!(observations[1].used_value, 1_300);
+    let scope_ref = "anthropic:acct-1";
+    for observation in &observations {
+        let recorded = orch
+            .record_quota_snapshot(
+                QuotaSnapshotDraft {
+                    project_id: PROJECT,
+                    scope: LimitScope::Account,
+                    scope_ref,
+                    window: observation.window,
+                    label: observation.label,
+                    limit_value: Some(observation.limit_value),
+                    used_value: Some(observation.used_value),
+                    reset_at: observation.reset_at,
+                    window_label: Some(observation.window_label),
+                },
+                &clock,
+            )
+            .expect("record reported observation");
+        assert_eq!(recorded.label, QuotaLabel::Reported);
+        assert_eq!(
+            recorded.window_label.as_deref(),
+            Some(observation.window_label)
+        );
+        let latest = orch
+            .latest_quota_snapshot(PROJECT, LimitScope::Account, scope_ref, observation.window)
+            .expect("latest read")
+            .expect("recorded snapshot present");
+        assert_eq!(latest.window, observation.window);
+        assert_eq!(
+            latest.window_label.as_deref(),
+            Some(observation.window_label)
+        );
+        assert_eq!(latest.label, QuotaLabel::Reported);
+        assert_eq!(latest.limit_value, Some(10_000));
+        assert_eq!(latest.used_value, Some(observation.used_value));
+        assert_eq!(latest.reset_at, observation.reset_at);
+    }
+    let (latest_rows, truncated) = orch
+        .database()
+        .list_latest_quota_snapshots_bounded(PROJECT)
+        .expect("bounded latest listing");
+    assert_eq!(latest_rows.len(), 2);
+    assert!(!truncated);
+    assert_eq!(latest_rows[0].window, QuotaWindow::Session);
+    assert_eq!(latest_rows[1].window, QuotaWindow::Weekly);
 }

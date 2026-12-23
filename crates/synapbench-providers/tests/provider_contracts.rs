@@ -2180,7 +2180,7 @@ fn normalized_event_metadata_fields_are_stable() {
         metadata: BTreeMap::from([("trace".into(), "value".into())]),
     };
     assert!(request.metadata.contains_key("trace"));
-    assert_eq!(synapbench_providers::PROVIDER_CONTRACT_VERSION, 3);
+    assert_eq!(synapbench_providers::PROVIDER_CONTRACT_VERSION, 4);
 }
 
 fn b64url_no_pad(bytes: &[u8]) -> String {

@@ -1,5 +1,5 @@
 //! WP13 product API read model and write/control boundary, contract versions
-//! 1, 2, 3, 4, 5, 6, 7, 8 and 9.
+//! 1, 2, 3, 4, 5, 6, 7, 8, 9 and 10.
 //!
 //! Durable task listing/detail and stored-event replay behind the WP02 remote
 //! boundary, plus the contract-version-2 task submission and stop/cancel/resume
@@ -11,7 +11,8 @@
 //! read/report route filtered to the session's allowed projects, the
 //! contract-version-8 project route-scope read and set/clear routes and the
 //! contract-version-9 route-scope pin-approval request and one-time approval
-//! consumption flow. The
+//! consumption flow and the contract-version-10 project quota-usage read
+//! route exposing the latest recorded plan-quota usage snapshots. The
 //! traits keep the HTTP/auth boundary independent from storage; `StorageProductData`
 //! maps the existing `Database::list_tasks`, `Database::get_task` and
 //! `Database::replay` read paths, `StorageProductControl` maps the existing
@@ -38,6 +39,7 @@ use synapbench_storage::emergency_stop::{EmergencyStopState, EmergencyTaskRef};
 use synapbench_storage::error::StorageError;
 use synapbench_storage::eta::{MAX_AGENT_ESTIMATE_SECONDS, validate_eta_model};
 use synapbench_storage::orchestrator::SteerUpdate;
+use synapbench_storage::quota::QuotaSnapshot;
 use synapbench_storage::route_pin_change_required;
 use synapbench_storage::route_policy::RouteScopeSetting;
 
@@ -47,7 +49,7 @@ use crate::approvals::{
 };
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 9;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 10;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -500,6 +502,94 @@ pub fn pin_change_approval_scope(
     }
 }
 
+/// Contract-version-10 project quota-usage listing bounds and exact key sets.
+/// The listing is capped at `PRODUCT_QUOTA_USAGE_LIMIT = 256` latest snapshot
+/// rows (one per `(scope, scope_ref, window)`) in ascending
+/// `scope`/`scope_ref`/`window` order.
+pub const PRODUCT_QUOTA_USAGE_LIMIT: usize = 256;
+pub const PRODUCT_QUOTA_USAGE_RESPONSE_KEYS: [&str; 4] =
+    ["contract_version", "project_id", "snapshots", "truncated"];
+pub const PRODUCT_QUOTA_USAGE_SNAPSHOT_KEYS: [&str; 9] = [
+    "scope",
+    "scope_ref",
+    "window",
+    "window_label",
+    "label",
+    "limit_value",
+    "used_value",
+    "reset_at",
+    "recorded_at",
+];
+
+/// Contract-version-10 latest recorded quota snapshot DTO with the fixed
+/// nine-key shape. `window_label` keeps the provider-declared plan window
+/// period (for example `5h` or `Weekly`); an unknown label carries no limit,
+/// used value or reset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductQuotaSnapshot {
+    pub scope: String,
+    pub scope_ref: String,
+    pub window: String,
+    pub window_label: Option<String>,
+    pub label: String,
+    pub limit_value: Option<u64>,
+    pub used_value: Option<u64>,
+    pub reset_at: Option<i64>,
+    pub recorded_at: i64,
+}
+
+impl ProductQuotaSnapshot {
+    fn from_storage(snapshot: QuotaSnapshot) -> Self {
+        Self {
+            scope: snapshot.scope.as_str().to_string(),
+            scope_ref: snapshot.scope_ref,
+            window: snapshot.window.as_str().to_string(),
+            window_label: snapshot.window_label,
+            label: snapshot.label.as_str().to_string(),
+            limit_value: snapshot.limit_value,
+            used_value: snapshot.used_value,
+            reset_at: snapshot.reset_at,
+            recorded_at: snapshot.recorded_at,
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "scope": self.scope,
+            "scope_ref": self.scope_ref,
+            "window": self.window,
+            "window_label": self.window_label,
+            "label": self.label,
+            "limit_value": self.limit_value,
+            "used_value": self.used_value,
+            "reset_at": self.reset_at,
+            "recorded_at": self.recorded_at,
+        })
+    }
+}
+
+/// Contract-version-10 bounded latest-snapshot listing for one project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductQuotaUsageList {
+    pub snapshots: Vec<ProductQuotaSnapshot>,
+    pub truncated: bool,
+}
+
+impl ProductQuotaUsageList {
+    pub fn to_json(&self, project_id: &str) -> Value {
+        json!({
+            "contract_version": PRODUCT_API_CONTRACT_VERSION,
+            "project_id": project_id,
+            "snapshots": self
+                .snapshots
+                .iter()
+                .map(ProductQuotaSnapshot::to_json)
+                .collect::<Vec<_>>(),
+            "truncated": self.truncated,
+        })
+    }
+}
+
 pub trait ProductDataSource: Send + Sync {
     /// Returns at most `PRODUCT_TASK_LIST_LIMIT + 1` tasks in ascending
     /// `task_id` order (the caller derives the truncation flag and the cap).
@@ -527,6 +617,12 @@ pub trait ProductDataSource: Send + Sync {
         &self,
         _project_id: &str,
     ) -> Result<ProductRouteScopeList, ProductDataError> {
+        Err(ProductDataError::Unavailable)
+    }
+    /// Contract-version-10 bounded latest plan-quota usage snapshot listing
+    /// for one project. A source without quota-usage data answers
+    /// `Unavailable`.
+    fn quota_usage(&self, _project_id: &str) -> Result<ProductQuotaUsageList, ProductDataError> {
         Err(ProductDataError::Unavailable)
     }
 }
@@ -672,6 +768,20 @@ impl ProductDataSource for StorageProductData {
             settings: settings
                 .into_iter()
                 .map(ProductRouteScopeSetting::from_storage)
+                .collect(),
+            truncated,
+        })
+    }
+
+    fn quota_usage(&self, project_id: &str) -> Result<ProductQuotaUsageList, ProductDataError> {
+        let db = self.db.lock().map_err(|_| ProductDataError::Unavailable)?;
+        let (snapshots, truncated) = db
+            .list_latest_quota_snapshots_bounded(project_id)
+            .map_err(map_storage_error)?;
+        Ok(ProductQuotaUsageList {
+            snapshots: snapshots
+                .into_iter()
+                .map(ProductQuotaSnapshot::from_storage)
                 .collect(),
             truncated,
         })

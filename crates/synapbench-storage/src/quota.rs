@@ -13,7 +13,7 @@ use synapbench_core::event::EventType;
 use synapbench_core::quota::{
     FailureClass, LimitScope, MAX_FAILOVER_EXCLUSIONS, MAX_QUOTA_NOTE_CHARS,
     MAX_QUOTA_RESERVATION_LINES, MAX_QUOTA_TOKEN_CHARS, MAX_QUOTA_WAIT_SECONDS, ProjectPolicy,
-    QuotaLabel, QuotaWindow, ReservationState, RouteMode, ThresholdStage,
+    QuotaLabel, QuotaWindow, ReservationState, RouteMode, ThresholdStage, valid_quota_window_label,
 };
 use synapbench_core::redaction::PayloadRedactor;
 use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
@@ -235,6 +235,7 @@ pub struct QuotaSnapshot {
     pub used_value: Option<u64>,
     pub reset_at: Option<i64>,
     pub recorded_at: i64,
+    pub window_label: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -247,6 +248,32 @@ pub struct QuotaSnapshotDraft<'a> {
     pub limit_value: Option<u64>,
     pub used_value: Option<u64>,
     pub reset_at: Option<i64>,
+    pub window_label: Option<&'a str>,
+}
+
+const SNAPSHOT_COLUMNS_WITH_WINDOW_LABEL: &str = "project_id, scope, window, seq, label, \
+     limit_value, used_value, reset_at, scope_ref, recorded_at, window_label";
+const SNAPSHOT_COLUMNS_WITHOUT_WINDOW_LABEL: &str = "project_id, scope, window, seq, label, \
+     limit_value, used_value, reset_at, scope_ref, recorded_at, NULL AS window_label";
+
+fn has_quota_window_label_column(conn: &Connection) -> Result<bool, StorageError> {
+    let mut stmt = conn.prepare("PRAGMA table_info(quota_snapshots)")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == "window_label" {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn snapshot_columns(has_window_label: bool) -> &'static str {
+    if has_window_label {
+        SNAPSHOT_COLUMNS_WITH_WINDOW_LABEL
+    } else {
+        SNAPSHOT_COLUMNS_WITHOUT_WINDOW_LABEL
+    }
 }
 
 fn snapshot_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QuotaSnapshot> {
@@ -275,6 +302,7 @@ fn snapshot_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QuotaSnapshot>
         used_value: used.map(|value| value as u64),
         reset_at: row.get(7)?,
         recorded_at: row.get(9)?,
+        window_label: row.get(10)?,
     })
 }
 
@@ -283,6 +311,13 @@ impl Database {
     /// `InvalidInput("quota_failover_schema")` before migration 0015.
     pub fn ensure_quota_failover_schema(&self) -> Result<(), StorageError> {
         require_quota_schema(&self.conn)
+    }
+
+    /// Read-only probe for the schema-34 provider-declared plan quota window
+    /// label column on `quota_snapshots`.
+    pub fn has_quota_window_label_schema(&self) -> Result<bool, StorageError> {
+        require_quota_schema(&self.conn)?;
+        has_quota_window_label_column(&self.conn)
     }
 
     pub fn record_quota_snapshot(
@@ -296,6 +331,15 @@ impl Database {
             draft.scope_ref,
             MAX_QUOTA_SCOPE_REF_CHARS,
         )?;
+        let has_window_label = has_quota_window_label_column(&self.conn)?;
+        if let Some(label) = draft.window_label {
+            if !has_window_label {
+                return Err(StorageError::Quota("quota_window_schema"));
+            }
+            if !valid_quota_window_label(label) {
+                return Err(StorageError::Quota("quota_window_label"));
+            }
+        }
         let now = clock.now_unix_seconds();
         match draft.label {
             QuotaLabel::Unknown => {
@@ -334,24 +378,46 @@ impl Database {
             ],
             |row| row.get(0),
         )?;
-        tx.execute(
-            "INSERT INTO quota_snapshots
-                (project_id, scope, scope_ref, window, seq, label, limit_value,
-                 used_value, reset_at, recorded_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![
-                draft.project_id,
-                draft.scope.as_str(),
-                draft.scope_ref,
-                draft.window.as_str(),
-                next_seq,
-                draft.label.as_str(),
-                draft.limit_value.map(|value| value as i64),
-                draft.used_value.map(|value| value as i64),
-                draft.reset_at,
-                now
-            ],
-        )?;
+        if has_window_label {
+            tx.execute(
+                "INSERT INTO quota_snapshots
+                    (project_id, scope, scope_ref, window, seq, label, limit_value,
+                     used_value, reset_at, recorded_at, window_label)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    draft.project_id,
+                    draft.scope.as_str(),
+                    draft.scope_ref,
+                    draft.window.as_str(),
+                    next_seq,
+                    draft.label.as_str(),
+                    draft.limit_value.map(|value| value as i64),
+                    draft.used_value.map(|value| value as i64),
+                    draft.reset_at,
+                    now,
+                    draft.window_label
+                ],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO quota_snapshots
+                    (project_id, scope, scope_ref, window, seq, label, limit_value,
+                     used_value, reset_at, recorded_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    draft.project_id,
+                    draft.scope.as_str(),
+                    draft.scope_ref,
+                    draft.window.as_str(),
+                    next_seq,
+                    draft.label.as_str(),
+                    draft.limit_value.map(|value| value as i64),
+                    draft.used_value.map(|value| value as i64),
+                    draft.reset_at,
+                    now
+                ],
+            )?;
+        }
         tx.commit()?;
         Ok(QuotaSnapshot {
             project_id: draft.project_id.to_string(),
@@ -364,6 +430,7 @@ impl Database {
             used_value: draft.used_value,
             reset_at: draft.reset_at,
             recorded_at: now,
+            window_label: draft.window_label.map(str::to_string),
         })
     }
 
@@ -376,13 +443,17 @@ impl Database {
     ) -> Result<Option<QuotaSnapshot>, StorageError> {
         require_quota_schema(&self.conn)?;
         validate_token("quota_scope_ref", scope_ref, MAX_QUOTA_SCOPE_REF_CHARS)?;
+        let has_window_label = has_quota_window_label_column(&self.conn)?;
+        let sql = format!(
+            "SELECT {}
+             FROM quota_snapshots
+             WHERE project_id = ?1 AND scope = ?2 AND scope_ref = ?3 AND window = ?4
+             ORDER BY seq DESC LIMIT 1",
+            snapshot_columns(has_window_label)
+        );
         self.conn
             .query_row(
-                "SELECT project_id, scope, window, seq, label, limit_value, used_value,
-                        reset_at, scope_ref, recorded_at
-                 FROM quota_snapshots
-                 WHERE project_id = ?1 AND scope = ?2 AND scope_ref = ?3 AND window = ?4
-                 ORDER BY seq DESC LIMIT 1",
+                &sql,
                 params![project_id, scope.as_str(), scope_ref, window.as_str()],
                 snapshot_from_row,
             )
@@ -395,20 +466,67 @@ impl Database {
         project_id: &str,
     ) -> Result<Vec<QuotaSnapshot>, StorageError> {
         require_quota_schema(&self.conn)?;
-        let mut stmt = self.conn.prepare(
-            "SELECT project_id, scope, window, seq, label, limit_value, used_value,
-                    reset_at, scope_ref, recorded_at
+        let has_window_label = has_quota_window_label_column(&self.conn)?;
+        let sql = format!(
+            "SELECT {}
              FROM quota_snapshots
              WHERE project_id = ?1
              ORDER BY scope, scope_ref, window, seq
              LIMIT ?2",
-        )?;
+            snapshot_columns(has_window_label)
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(
             params![project_id, MAX_QUOTA_LIST as i64],
             snapshot_from_row,
         )?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(StorageError::from)
+    }
+
+    /// Contract-version-7 read-only listing of the latest quota snapshot per
+    /// `(scope, scope_ref, window)` for one project, in ascending
+    /// `scope`/`scope_ref`/`window` order, capped at `MAX_QUOTA_LIST` rows with
+    /// a truncation flag (fetching one extra row). Fails closed with
+    /// `quota_window_schema` before migration 0034.
+    pub fn list_latest_quota_snapshots_bounded(
+        &self,
+        project_id: &str,
+    ) -> Result<(Vec<QuotaSnapshot>, bool), StorageError> {
+        require_quota_schema(&self.conn)?;
+        if !has_quota_window_label_column(&self.conn)? {
+            return Err(StorageError::Quota("quota_window_schema"));
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT s.project_id, s.scope, s.window, s.seq, s.label, s.limit_value,
+                    s.used_value, s.reset_at, s.scope_ref, s.recorded_at, s.window_label
+             FROM quota_snapshots s
+             JOIN (
+                 SELECT project_id, scope, scope_ref, window, MAX(seq) AS max_seq
+                 FROM quota_snapshots
+                 WHERE project_id = ?1
+                 GROUP BY project_id, scope, scope_ref, window
+             ) m
+               ON s.project_id = m.project_id
+              AND s.scope = m.scope
+              AND s.scope_ref = m.scope_ref
+              AND s.window = m.window
+              AND s.seq = m.max_seq
+             WHERE s.project_id = ?1
+             ORDER BY s.scope, s.scope_ref, s.window
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(
+            params![project_id, (MAX_QUOTA_LIST + 1) as i64],
+            snapshot_from_row,
+        )?;
+        let mut snapshots = Vec::new();
+        for row in rows {
+            snapshots.push(row?);
+        }
+        let truncated = snapshots.len() > MAX_QUOTA_LIST;
+        snapshots.truncate(MAX_QUOTA_LIST);
+        Ok((snapshots, truncated))
     }
 }
 

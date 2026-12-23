@@ -98,6 +98,7 @@ fn record_snapshot(orch: &mut Orchestrator, clock: &FixedClock, limit: u64, used
             limit_value: Some(limit),
             used_value: Some(used),
             reset_at: None,
+            window_label: None,
         },
         clock,
     )
@@ -240,7 +241,7 @@ fn health_clock_schema_fails_closed_on_schema_sixteen_then_upgrades() {
     );
 
     let applied = legacy.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 17);
+    assert_eq!(applied.len(), 18);
     assert_eq!(applied[0].name, "0017_route_health_clock");
     assert_eq!(applied[1].name, "0018_context_engine");
     assert_eq!(applied[2].name, "0019_context_profiles");
@@ -254,7 +255,7 @@ fn health_clock_schema_fails_closed_on_schema_sixteen_then_upgrades() {
     assert_eq!(applied[11].name, "0028_extension_workers");
     assert_eq!(applied[12].version, 29);
     assert_eq!(applied[12].name, "0029_extension_hooks_workflows");
-    assert_eq!(legacy.schema_version().unwrap(), 33);
+    assert_eq!(legacy.schema_version().unwrap(), 34);
     assert!(legacy.has_health_clock_schema().unwrap());
     assert_eq!(
         legacy.get_task(PROJECT, "legacy-task").unwrap().status,
@@ -1122,6 +1123,7 @@ fn dst_window_resets_and_backward_clock_watermark() {
             limit_value: Some(100),
             used_value: Some(10),
             reset_at: None,
+            window_label: None,
         },
         &snapshot_clock,
     )

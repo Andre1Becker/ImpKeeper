@@ -17,8 +17,9 @@ pub mod live_smoke;
 pub mod live_transport;
 pub mod oauth_client_discovery;
 pub mod quota_failover;
+pub mod quota_usage;
 pub mod subscription;
 pub mod transport;
 
 /// Version of the provider adapter and stream event contract.
-pub const PROVIDER_CONTRACT_VERSION: u32 = 3;
+pub const PROVIDER_CONTRACT_VERSION: u32 = 4;

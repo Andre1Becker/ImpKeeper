@@ -27,6 +27,22 @@ pub const MAX_FAILOVER_EXCLUSIONS: usize = 16;
 pub const MAX_QUOTA_TOKEN_CHARS: usize = 128;
 /// Maximum characters of a decision note.
 pub const MAX_QUOTA_NOTE_CHARS: usize = 256;
+/// Maximum characters of a provider-declared plan quota window label (for
+/// example `5h` or `Weekly`, Round 29 Q335).
+pub const MAX_QUOTA_WINDOW_LABEL_CHARS: usize = 16;
+/// Canonical hundredths-of-percent scale of a recorded `reported` plan quota
+/// snapshot: limit 10_000 represents 100.00 % utilization (Round 29 Q333/Q336).
+pub const PLAN_QUOTA_PERCENT_LIMIT: u64 = 10_000;
+
+/// True when `label` is a bounded provider-declared plan quota window label:
+/// 1..=`MAX_QUOTA_WINDOW_LABEL_CHARS` ASCII letters, digits, `_` or `-`.
+pub fn valid_quota_window_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= MAX_QUOTA_WINDOW_LABEL_CHARS
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
 
 /// Bounded active health-check configuration limits (Q37).
 pub const MAX_HEALTH_INTERVAL_SECONDS: i64 = 86_400;

@@ -2070,6 +2070,7 @@ fn record_account_quota_snapshot(
                 limit_value: Some(limit),
                 used_value: Some(used),
                 reset_at: None,
+                window_label: None,
             },
             clock,
         )

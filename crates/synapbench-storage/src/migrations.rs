@@ -178,6 +178,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0033_approval_store",
         sql: include_str!("../../../migrations/0033_approval_store.sql"),
     },
+    Migration {
+        version: 34,
+        name: "0034_plan_quota_window_label",
+        sql: include_str!("../../../migrations/0034_plan_quota_window_label.sql"),
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

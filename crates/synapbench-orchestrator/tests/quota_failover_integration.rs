@@ -137,6 +137,7 @@ fn record_snapshot(
             limit_value: Some(limit),
             used_value: Some(used),
             reset_at,
+            window_label: None,
         },
         clock,
     )

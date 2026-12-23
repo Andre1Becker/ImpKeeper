@@ -295,17 +295,36 @@ pub fn parse_live_routes(json: &str) -> Result<Vec<LiveRouteRule>, LiveCallDenie
     Ok(rules)
 }
 
+/// Reason the bounded strict JSON scanner rejected a payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrictJsonError {
+    /// Syntax error, invalid escape/string or trailing content.
+    Malformed,
+    /// Two object keys decode to the same bytes at one object level.
+    DuplicateKey,
+    /// Nesting exceeds the bounded scanner depth.
+    DepthExceeded,
+}
+
 /// True when `json` is syntactically valid JSON without duplicate keys in any
 /// object and within the bounded nesting depth. Duplicate keys fail closed
 /// instead of silently keeping the last value.
 pub fn strict_json_without_duplicate_keys(json: &str) -> bool {
+    strict_json_scan(json).is_ok()
+}
+
+/// Strict JSON scan returning the first rejection reason so callers can label
+/// malformed input, duplicate keys and over-deep nesting distinctly.
+pub fn strict_json_scan(json: &str) -> Result<(), StrictJsonError> {
     let bytes = json.as_bytes();
     let mut index = 0usize;
-    if !scan_json_value(bytes, &mut index, 0) {
-        return false;
-    }
+    scan_json_value(bytes, &mut index, 0)?;
     skip_json_ws(bytes, &mut index);
-    index == bytes.len()
+    if index == bytes.len() {
+        Ok(())
+    } else {
+        Err(StrictJsonError::Malformed)
+    }
 }
 
 const MAX_JSON_DEPTH: usize = 32;
@@ -316,13 +335,13 @@ fn skip_json_ws(bytes: &[u8], index: &mut usize) {
     }
 }
 
-fn scan_json_value(bytes: &[u8], index: &mut usize, depth: usize) -> bool {
+fn scan_json_value(bytes: &[u8], index: &mut usize, depth: usize) -> Result<(), StrictJsonError> {
     if depth > MAX_JSON_DEPTH {
-        return false;
+        return Err(StrictJsonError::DepthExceeded);
     }
     skip_json_ws(bytes, index);
     let Some(&byte) = bytes.get(*index) else {
-        return false;
+        return Err(StrictJsonError::Malformed);
     };
     match byte {
         b'{' => {
@@ -331,36 +350,34 @@ fn scan_json_value(bytes: &[u8], index: &mut usize, depth: usize) -> bool {
             skip_json_ws(bytes, index);
             if bytes.get(*index) == Some(&b'}') {
                 *index += 1;
-                return true;
+                return Ok(());
             }
             loop {
                 skip_json_ws(bytes, index);
                 if bytes.get(*index) != Some(&b'"') {
-                    return false;
+                    return Err(StrictJsonError::Malformed);
                 }
                 let Some(decoded_key) = scan_json_key(bytes, index) else {
-                    return false;
+                    return Err(StrictJsonError::Malformed);
                 };
                 if keys.iter().any(|existing| existing == &decoded_key) {
-                    return false;
+                    return Err(StrictJsonError::DuplicateKey);
                 }
                 keys.push(decoded_key);
                 skip_json_ws(bytes, index);
                 if bytes.get(*index) != Some(&b':') {
-                    return false;
+                    return Err(StrictJsonError::Malformed);
                 }
                 *index += 1;
-                if !scan_json_value(bytes, index, depth + 1) {
-                    return false;
-                }
+                scan_json_value(bytes, index, depth + 1)?;
                 skip_json_ws(bytes, index);
                 match bytes.get(*index) {
                     Some(b',') => *index += 1,
                     Some(b'}') => {
                         *index += 1;
-                        return true;
+                        return Ok(());
                     }
-                    _ => return false,
+                    _ => return Err(StrictJsonError::Malformed),
                 }
             }
         }
@@ -369,29 +386,37 @@ fn scan_json_value(bytes: &[u8], index: &mut usize, depth: usize) -> bool {
             skip_json_ws(bytes, index);
             if bytes.get(*index) == Some(&b']') {
                 *index += 1;
-                return true;
+                return Ok(());
             }
             loop {
-                if !scan_json_value(bytes, index, depth + 1) {
-                    return false;
-                }
+                scan_json_value(bytes, index, depth + 1)?;
                 skip_json_ws(bytes, index);
                 match bytes.get(*index) {
                     Some(b',') => *index += 1,
                     Some(b']') => {
                         *index += 1;
-                        return true;
+                        return Ok(());
                     }
-                    _ => return false,
+                    _ => return Err(StrictJsonError::Malformed),
                 }
             }
         }
-        b'"' => scan_json_string(bytes, index),
-        b't' => scan_json_literal(bytes, index, b"true"),
-        b'f' => scan_json_literal(bytes, index, b"false"),
-        b'n' => scan_json_literal(bytes, index, b"null"),
-        b'-' | b'0'..=b'9' => scan_json_number(bytes, index),
-        _ => false,
+        b'"' => scan_json_string(bytes, index)
+            .then_some(())
+            .ok_or(StrictJsonError::Malformed),
+        b't' => scan_json_literal(bytes, index, b"true")
+            .then_some(())
+            .ok_or(StrictJsonError::Malformed),
+        b'f' => scan_json_literal(bytes, index, b"false")
+            .then_some(())
+            .ok_or(StrictJsonError::Malformed),
+        b'n' => scan_json_literal(bytes, index, b"null")
+            .then_some(())
+            .ok_or(StrictJsonError::Malformed),
+        b'-' | b'0'..=b'9' => scan_json_number(bytes, index)
+            .then_some(())
+            .ok_or(StrictJsonError::Malformed),
+        _ => Err(StrictJsonError::Malformed),
     }
 }
 
@@ -905,6 +930,16 @@ mod tests {
         ));
         assert!(!strict_json_without_duplicate_keys(r#"{"a":1,"a":2}"#));
         assert!(!strict_json_without_duplicate_keys(r#"{"a":1,}"#));
+        assert_eq!(
+            strict_json_scan(r#"{"a":1,"a":2}"#),
+            Err(StrictJsonError::DuplicateKey)
+        );
+        assert_eq!(
+            strict_json_scan(r#"{"a":1,}"#),
+            Err(StrictJsonError::Malformed)
+        );
+        let deep = format!("{}0{}", "[".repeat(33), "]".repeat(33));
+        assert_eq!(strict_json_scan(&deep), Err(StrictJsonError::DepthExceeded));
     }
 
     #[test]

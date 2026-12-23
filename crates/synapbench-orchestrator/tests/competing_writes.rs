@@ -2015,7 +2015,7 @@ fn schema_eight_fails_closed_then_upgrades_without_inventing_conflicts() {
     )
     .unwrap();
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 25);
+    assert_eq!(applied.len(), 26);
     assert_eq!(
         applied
             .iter()
@@ -2047,6 +2047,7 @@ fn schema_eight_fails_closed_then_upgrades_without_inventing_conflicts() {
             "0031_activity_achievements",
             "0032_drift_stagnation",
             "0033_approval_store",
+            "0034_plan_quota_window_label",
         ]
     );
     let claim = db

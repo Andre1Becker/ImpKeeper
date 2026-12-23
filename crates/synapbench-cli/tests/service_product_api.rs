@@ -10,13 +10,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use synapbench_core::clock::SystemClock;
+use synapbench_core::clock::{Clock, SystemClock};
 use synapbench_core::event::{EventType, NewEvent};
 use synapbench_core::ids::DeterministicRandom;
+use synapbench_core::quota::{LimitScope, QuotaLabel, QuotaWindow};
 use synapbench_core::redaction::Redactor;
 use synapbench_core::task::TaskStatus;
 use synapbench_providers::fixture_server::{FixtureResponse, FixtureServer};
-use synapbench_storage::{Database, Transition};
+use synapbench_storage::{Database, QuotaSnapshotDraft, Transition};
 
 const PROJECT: &str = "project-a";
 const TASK: &str = "task-1";
@@ -670,7 +671,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
         thread::sleep(Duration::from_millis(20));
     };
     assert_exact_keys(&list, &LIST_KEYS, "task list");
-    assert_eq!(list["contract_version"], 9);
+    assert_eq!(list["contract_version"], 10);
     assert_eq!(list["project_id"], PROJECT);
     assert_eq!(list["truncated"], false);
     // The read-only service exposes the contract-version-8 route-scope listing
@@ -682,7 +683,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
         &["contract_version", "project_id", "settings", "truncated"],
         "route-scope listing",
     );
-    assert_eq!(scopes["contract_version"], 9);
+    assert_eq!(scopes["contract_version"], 10);
     assert_eq!(scopes["project_id"], "project-a");
     assert_eq!(scopes["settings"], json!([]));
     assert_eq!(scopes["truncated"], false);
@@ -705,7 +706,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
         &["contract_version", "emergency_stop", "report"],
         "emergency-stop report",
     );
-    assert_eq!(report["contract_version"], 9);
+    assert_eq!(report["contract_version"], 10);
     assert_eq!(report["emergency_stop"]["active"], false);
     assert_eq!(report["report"]["halted_tasks"], json!([]));
     assert_eq!(report["report"]["halted_triggers"], json!([]));
@@ -773,7 +774,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
     let (status, detail) = get_json(address, "/api/v1/projects/project-a/tasks/task-1", &cookie);
     assert_eq!(status, 200, "task detail: {detail}");
     assert_exact_keys(&detail, &DETAIL_KEYS, "task detail");
-    assert_eq!(detail["contract_version"], 9);
+    assert_eq!(detail["contract_version"], 10);
     assert_exact_keys(&detail["task"], &TASK_KEYS, "task detail task");
     assert_absent("task detail body", &detail.to_string());
 
@@ -811,7 +812,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
     let mut seqs = Vec::new();
     for frame in &frames {
         assert_exact_keys(frame, &FRAME_KEYS, "event frame");
-        assert_eq!(frame["contract_version"], 9);
+        assert_eq!(frame["contract_version"], 10);
         assert!(frame["cursor"].as_str().is_some_and(|c| !c.is_empty()));
         assert_exact_keys(&frame["event"], &EVENT_KEYS, "event envelope");
         assert!(frame["event"].get("thinking").is_none());
@@ -1807,7 +1808,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
     let (status, list) = get_json(address, "/api/v1/projects/project-a/tasks", &cookie);
     assert_eq!(status, 200, "task list: {list}");
     assert_exact_keys(&list, &LIST_KEYS, "task list");
-    assert_eq!(list["contract_version"], 9);
+    assert_eq!(list["contract_version"], 10);
     assert_eq!(list["tasks"].as_array().map(Vec::len), Some(0));
 
     // A write without fresh owner reauthentication is refused.
@@ -1868,7 +1869,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
         &["contract_version", "emergency_stop"],
         "emergency stop response",
     );
-    assert_eq!(body["contract_version"], 9);
+    assert_eq!(body["contract_version"], 10);
     let state = &body["emergency_stop"];
     assert_exact_keys(
         state,
@@ -1901,7 +1902,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
         &["contract_version", "emergency_stop"],
         "emergency stop release response",
     );
-    assert_eq!(body["contract_version"], 9);
+    assert_eq!(body["contract_version"], 10);
     let released = &body["emergency_stop"];
     assert_exact_keys(
         released,
@@ -1930,7 +1931,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
     );
     assert_eq!(status, 201, "submit task: {body}");
     assert_exact_keys(&body, &["contract_version", "task"], "submit response");
-    assert_eq!(body["contract_version"], 9);
+    assert_eq!(body["contract_version"], 10);
     let task = &body["task"];
     assert_exact_keys(task, &TASK_KEYS, "submitted task");
     assert_eq!(task["task_id"], "task-api");
@@ -2015,7 +2016,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
         &["contract_version", "project_id", "approvals", "truncated"],
         "approval inbox",
     );
-    assert_eq!(body["contract_version"], 9);
+    assert_eq!(body["contract_version"], 10);
     assert_eq!(body["project_id"], "project-a");
     assert_eq!(body["approvals"], json!([]));
     assert_eq!(body["truncated"], false);
@@ -2037,7 +2038,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
     let (status, list) = get_json(address, "/api/v1/projects/project-a/tasks", &cookie);
     assert_eq!(status, 200, "task list after writes: {list}");
     assert_exact_keys(&list, &LIST_KEYS, "task list after writes");
-    assert_eq!(list["contract_version"], 9);
+    assert_eq!(list["contract_version"], 10);
     assert_eq!(list["tasks"].as_array().map(Vec::len), Some(1));
     assert_eq!(list["tasks"][0]["task_id"], "task-api");
     assert_eq!(list["tasks"][0]["status"], "cancelled");
@@ -2337,7 +2338,7 @@ fn cli_serve_api_write_pause_route_pauses_goal_less_task_at_safe_point_checkpoin
         r#"{"task_id":"task-pause"}"#,
     );
     assert_eq!(status, 201, "submit task: {body}");
-    assert_eq!(body["contract_version"], 9);
+    assert_eq!(body["contract_version"], 10);
     assert_eq!(body["task"]["status"], "queued");
     assert_eq!(body["task"]["version"], 1);
 
@@ -2388,7 +2389,7 @@ fn cli_serve_api_write_pause_route_pauses_goal_less_task_at_safe_point_checkpoin
     );
     assert_eq!(status, 200, "pause control: {body}");
     assert_exact_keys(&body, &["contract_version", "task"], "pause response");
-    assert_eq!(body["contract_version"], 9);
+    assert_eq!(body["contract_version"], 10);
     assert_eq!(body["task"]["status"], "paused");
     assert_eq!(body["task"]["step"], 2);
     assert_eq!(body["task"]["version"], 3);
@@ -2531,7 +2532,7 @@ fn cli_serve_api_write_route_scope_set_list_and_clear_roundtrip() {
         &["contract_version", "action", "setting"],
         "route-scope set response",
     );
-    assert_eq!(body["contract_version"], 9);
+    assert_eq!(body["contract_version"], 10);
     assert_eq!(body["action"], "set");
     assert_exact_keys(
         &body["setting"],
@@ -2639,6 +2640,166 @@ fn cli_serve_api_write_route_scope_set_list_and_clear_roundtrip() {
 }
 
 #[test]
+fn cli_serve_exposes_quota_usage_route_on_read_only_and_write_instances() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("quota-usage.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    copy_fixture_project("project-a", &root);
+    let token_file = dir.path().join("enroll.token");
+    fs::write(&token_file, format!("{ENROLL_TOKEN}\r\n")).expect("token file");
+    let reauth_file = dir.path().join("owner.reauth");
+    fs::write(&reauth_file, format!("{OWNER_REAUTH}\n")).expect("reauth file");
+    let now = SystemClock.now_unix_seconds();
+    {
+        let mut random = DeterministicRandom::new(9);
+        let mut database =
+            Database::open_migrated(&db, &SystemClock, &mut random).expect("seed database");
+        let mut record = |project: &str,
+                          scope_ref: &str,
+                          window: QuotaWindow,
+                          label: QuotaLabel,
+                          limit: Option<u64>,
+                          used: Option<u64>,
+                          reset_at: Option<i64>,
+                          window_label: Option<&str>| {
+            database
+                .record_quota_snapshot(
+                    QuotaSnapshotDraft {
+                        project_id: project,
+                        scope: LimitScope::Account,
+                        scope_ref,
+                        window,
+                        label,
+                        limit_value: limit,
+                        used_value: used,
+                        reset_at,
+                        window_label,
+                    },
+                    &SystemClock,
+                )
+                .expect("seed quota snapshot");
+        };
+        record(
+            PROJECT,
+            "openai:acct-1",
+            QuotaWindow::Session,
+            QuotaLabel::Reported,
+            Some(10_000),
+            Some(300),
+            Some(now + 3600),
+            Some("5h"),
+        );
+        record(
+            PROJECT,
+            "openai:acct-1",
+            QuotaWindow::Weekly,
+            QuotaLabel::Unknown,
+            None,
+            None,
+            None,
+            Some("Weekly"),
+        );
+        record(
+            "project-b",
+            "foreign:acct",
+            QuotaWindow::Session,
+            QuotaLabel::Reported,
+            Some(10_000),
+            Some(9_900),
+            None,
+            Some("5h"),
+        );
+    }
+
+    for write in [false, true] {
+        let audit_db = dir.path().join(format!("audit-{write}.db"));
+        let stop_file = dir.path().join(format!("service-{write}.stop"));
+        let mut srv = spawn_api_serve(
+            &db,
+            &root,
+            10_000,
+            &stop_file,
+            &audit_db,
+            &token_file,
+            &reauth_file,
+            "http://127.0.0.1:9",
+            false,
+            write,
+        );
+        let address = srv.address;
+        let (cookie, _csrf) = enroll(address, ENROLL_TOKEN);
+        let allowed_before = allowed_audit_count(&audit_db);
+        let (status, body) = get_json(address, "/api/v1/projects/project-a/quota-usage", &cookie);
+        assert_eq!(status, 200, "quota-usage (write={write}): {body}");
+        assert_exact_keys(
+            &body,
+            &["contract_version", "project_id", "snapshots", "truncated"],
+            "quota-usage response",
+        );
+        assert_eq!(body["contract_version"], 10);
+        assert_eq!(body["project_id"], "project-a");
+        assert_eq!(body["truncated"], false);
+        let snapshots = body["snapshots"].as_array().expect("snapshots");
+        assert_eq!(snapshots.len(), 2);
+        for snapshot in snapshots {
+            assert_exact_keys(
+                snapshot,
+                &[
+                    "scope",
+                    "scope_ref",
+                    "window",
+                    "window_label",
+                    "label",
+                    "limit_value",
+                    "used_value",
+                    "reset_at",
+                    "recorded_at",
+                ],
+                "quota snapshot",
+            );
+        }
+        assert_eq!(snapshots[0]["scope"], "account");
+        assert_eq!(snapshots[0]["scope_ref"], "openai:acct-1");
+        assert_eq!(snapshots[0]["window"], "session");
+        assert_eq!(snapshots[0]["window_label"], "5h");
+        assert_eq!(snapshots[0]["label"], "reported");
+        assert_eq!(snapshots[0]["limit_value"], 10_000);
+        assert_eq!(snapshots[0]["used_value"], 300);
+        assert_eq!(snapshots[0]["reset_at"], now + 3600);
+        assert_eq!(snapshots[1]["window"], "weekly");
+        assert_eq!(snapshots[1]["window_label"], "Weekly");
+        assert_eq!(snapshots[1]["label"], "unknown");
+        assert_eq!(snapshots[1]["limit_value"], Value::Null);
+        assert_eq!(snapshots[1]["used_value"], Value::Null);
+        assert_eq!(snapshots[1]["reset_at"], Value::Null);
+        assert!(!body.to_string().contains("foreign:acct"));
+        assert_eq!(
+            allowed_audit_count(&audit_db),
+            allowed_before,
+            "allowed quota-usage read adds no audit row"
+        );
+
+        fs::write(&stop_file, b"stop").expect("stop file");
+        let summary = read_api_summary(&mut srv.stdout_lines, &srv.rx);
+        assert_eq!(summary["stop_reason"], "stop_requested");
+        let exit = srv.child.wait();
+        assert!(exit.success(), "serve must exit zero after stop_requested");
+        for line in srv.rx.try_iter() {
+            srv.stdout_lines.push(line);
+        }
+        let stderr_text = srv
+            .stderr
+            .take()
+            .expect("stderr handle")
+            .join()
+            .expect("stderr thread");
+        assert_absent("stdout", &srv.stdout_lines.join("\n"));
+        assert_absent("stderr", &stderr_text);
+    }
+}
+
+#[test]
 fn cli_serve_api_write_route_scope_pin_approval_request_decide_and_consume_flow() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("write-pin-approval.sqlite");
@@ -2692,7 +2853,7 @@ fn cli_serve_api_write_route_scope_pin_approval_request_decide_and_consume_flow(
         &["contract_version", "approval"],
         "pin approval response",
     );
-    assert_eq!(body["contract_version"], 9);
+    assert_eq!(body["contract_version"], 10);
     let approval = &body["approval"];
     assert_eq!(approval["status"], "pending");
     assert_eq!(approval["one_time"], true);
@@ -2709,7 +2870,7 @@ fn cli_serve_api_write_route_scope_pin_approval_request_decide_and_consume_flow(
     // The approval is visible in the existing inbox route.
     let (status, inbox) = get_json(address, "/api/v1/projects/project-a/approvals", &cookie);
     assert_eq!(status, 200, "approval inbox: {inbox}");
-    assert_eq!(inbox["contract_version"], 9);
+    assert_eq!(inbox["contract_version"], 10);
     let pending = inbox["approvals"].as_array().expect("pending approvals");
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0]["approval_id"], approval_id);
@@ -2759,7 +2920,7 @@ fn cli_serve_api_write_route_scope_pin_approval_request_decide_and_consume_flow(
         &pinned_write.to_string(),
     );
     assert_eq!(status, 200, "pin write with approval: {body}");
-    assert_eq!(body["contract_version"], 9);
+    assert_eq!(body["contract_version"], 10);
     assert_eq!(body["action"], "set");
     assert_eq!(body["setting"]["scope"], "task");
     assert_eq!(body["setting"]["scope_ref"], "task-pin");
@@ -2933,7 +3094,7 @@ fn cli_serve_api_write_emergency_stop_report_lists_halted_tasks_for_the_owner() 
         &["contract_version", "emergency_stop", "report"],
         "emergency-stop report",
     );
-    assert_eq!(report["contract_version"], 9);
+    assert_eq!(report["contract_version"], 10);
     assert_eq!(report["emergency_stop"]["active"], true);
     let halted = report["report"]["halted_tasks"]
         .as_array()
@@ -3050,7 +3211,7 @@ fn cli_serve_api_write_goal_submission_executes_through_the_service_loop() {
     );
     assert_eq!(status, 201, "submit task with goal: {body}");
     assert_exact_keys(&body, &["contract_version", "task"], "submit response");
-    assert_eq!(body["contract_version"], 9);
+    assert_eq!(body["contract_version"], 10);
     assert_exact_keys(&body["task"], &TASK_KEYS, "submit task");
     assert_eq!(body["task"]["task_id"], "task-goal");
     assert_eq!(body["task"]["status"], "queued");
@@ -3322,7 +3483,7 @@ fn cli_serve_api_write_shared_approval_source_decides_waiting_task() {
         &["contract_version", "project_id", "approvals", "truncated"],
         "approval inbox",
     );
-    assert_eq!(inbox["contract_version"], 9);
+    assert_eq!(inbox["contract_version"], 10);
     assert_eq!(inbox["project_id"], "project-a");
     assert_eq!(inbox["truncated"], false);
     let approvals = inbox["approvals"].as_array().expect("approvals array");
@@ -3395,7 +3556,7 @@ fn cli_serve_api_write_shared_approval_source_decides_waiting_task() {
         &["contract_version", "approval"],
         "decision response",
     );
-    assert_eq!(decided["contract_version"], 9);
+    assert_eq!(decided["contract_version"], 10);
     assert_exact_keys(&decided["approval"], &approval_keys, "decided approval");
     assert_eq!(decided["approval"]["status"], "approved");
     assert!(decided["approval"]["decided_at"].as_i64().is_some());
@@ -3943,7 +4104,7 @@ fn cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anony
     );
     let list: Value = serde_json::from_str(&body).expect("task list JSON");
     assert_exact_keys(&list, &LIST_KEYS, "task list");
-    assert_eq!(list["contract_version"], 9);
+    assert_eq!(list["contract_version"], 10);
     assert_eq!(list["project_id"], PROJECT);
     assert_eq!(list["tasks"].as_array().map(Vec::len), Some(0));
 
@@ -4055,7 +4216,7 @@ fn cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anony
         .expect("SSE data frame");
     let frame: Value = serde_json::from_str(frame_line).expect("SSE frame JSON");
     assert_exact_keys(&frame, &FRAME_KEYS, "SSE frame");
-    assert_eq!(frame["contract_version"], 9);
+    assert_eq!(frame["contract_version"], 10);
     assert_eq!(frame["event"]["type"], "task_created");
     assert_absent("tls stream", &stream_text);
 
@@ -4407,7 +4568,7 @@ fn cli_serve_api_lan_tls_read_only_mode_serves_reads_and_refuses_write_routes() 
     );
     let list: Value = serde_json::from_str(&body).expect("task list JSON");
     assert_exact_keys(&list, &LIST_KEYS, "read-only task list");
-    assert_eq!(list["contract_version"], 9);
+    assert_eq!(list["contract_version"], 10);
     assert_eq!(list["project_id"], PROJECT);
 
     let reauth_body = format!(r#"{{"password":"{OWNER_REAUTH}"}}"#);

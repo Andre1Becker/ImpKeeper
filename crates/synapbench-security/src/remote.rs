@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use synapbench_core::clock::Clock;
-use synapbench_core::quota::RouteScopeKind;
+use synapbench_core::quota::{RouteScopeKind, valid_quota_window_label};
 use synapbench_core::redaction::Redactor;
 use thiserror::Error;
 
@@ -33,7 +33,8 @@ use crate::product_api::{
     PRODUCT_ERROR_RESYNC_REQUIRED, PRODUCT_ERROR_SOURCE_UNAVAILABLE, PRODUCT_EVENT_KEYS,
     PRODUCT_FRAME_KEYS, PRODUCT_MAX_EMERGENCY_SELECTION, PRODUCT_MAX_EXPECTED_VERSION,
     PRODUCT_MAX_GOAL_CHARS, PRODUCT_MAX_NOTE_CHARS, PRODUCT_MAX_STEER_ITEMS, PRODUCT_MAX_STEP,
-    PRODUCT_PIN_APPROVAL_ID_CHARS, PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS,
+    PRODUCT_PIN_APPROVAL_ID_CHARS, PRODUCT_QUOTA_USAGE_LIMIT, PRODUCT_QUOTA_USAGE_RESPONSE_KEYS,
+    PRODUCT_QUOTA_USAGE_SNAPSHOT_KEYS, PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS,
     PRODUCT_ROUTE_SCOPE_LIST_LIMIT, PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS,
     PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS,
     PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_SET_BODY_KEYS, PRODUCT_ROUTE_SCOPE_PIN_MODEL_CHARS,
@@ -46,9 +47,9 @@ use crate::product_api::{
     ProductApprovalDecisionRequest, ProductApprovalError, ProductApprovalSource,
     ProductControlAction, ProductControlError, ProductControlSource, ProductDataError,
     ProductDataSource, ProductEmergencyReport, ProductEvent, ProductPauseCheckpoint,
-    ProductPinChangeApprovalDraft, ProductReplay, ProductRouteScopeList, ProductRouteScopeSetDraft,
-    ProductRouteScopeSetting, ProductSteerUpdate, ProductTask, has_exact_keys,
-    pin_change_approval_scope,
+    ProductPinChangeApprovalDraft, ProductQuotaUsageList, ProductReplay, ProductRouteScopeList,
+    ProductRouteScopeSetDraft, ProductRouteScopeSetting, ProductSteerUpdate, ProductTask,
+    has_exact_keys, pin_change_approval_scope,
 };
 
 pub const API_VERSION: &str = "v1";
@@ -976,6 +977,7 @@ fn is_product_read_path(path: &str) -> bool {
             | ["api", "v1", "projects", _, "tasks", _]
             | ["api", "v1", "projects", _, "tasks", _, "events"]
             | ["api", "v1", "projects", _, "route-scope"]
+            | ["api", "v1", "projects", _, "quota-usage"]
             | ["api", "v1", "emergency-stop"]
     )
 }
@@ -1481,6 +1483,13 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome, _peer: &str
         && request.method == "POST"
     {
         return handle_product_route_scope_write(shared, request, auth, project_id, path);
+    }
+    if durable_product_mode(shared)
+        && segments.len() == 5
+        && segments[4] == "quota-usage"
+        && request.method == "GET"
+    {
+        return handle_product_quota_usage(shared, request, auth, project_id, path);
     }
     if segments[4] == "tasks" && segments.len() >= 6 {
         let task_id = segments[5];
@@ -2804,6 +2813,183 @@ fn product_route_scope_list_response(
                         .get("settings")
                         .and_then(Value::as_array)
                         .is_some_and(|items| items.len() == PRODUCT_ROUTE_SCOPE_LIST_LIMIT)
+            });
+    if !shapes_ok
+        || !shared
+            .redactor
+            .redact_json(&body)
+            .is_ok_and(|redacted| redacted == body)
+    {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    }
+    HttpResponse::json(200, body)
+}
+
+const PRODUCT_QUOTA_SCOPES: [&str; 9] = [
+    "global",
+    "provider",
+    "account",
+    "project",
+    "task",
+    "subagent",
+    "optimization",
+    "daily",
+    "monthly",
+];
+const PRODUCT_QUOTA_WINDOWS: [&str; 9] = [
+    "request",
+    "token",
+    "concurrency",
+    "model",
+    "account",
+    "daily",
+    "session",
+    "weekly",
+    "subscription",
+];
+const PRODUCT_QUOTA_LABELS: [&str; 4] = ["reported", "calculated", "estimated", "unknown"];
+
+/// Exact-shape gate of one nine-key quota snapshot entry, including enum
+/// values, bounded scope reference and window label, and the Q29 label/value
+/// consistency (an `unknown` label carries no limit, used value or reset).
+fn product_quota_snapshot_shape_ok(snapshot: &Value) -> bool {
+    if !has_exact_keys(snapshot, &PRODUCT_QUOTA_USAGE_SNAPSHOT_KEYS) {
+        return false;
+    }
+    let scope_ok = snapshot
+        .get("scope")
+        .and_then(Value::as_str)
+        .is_some_and(|value| PRODUCT_QUOTA_SCOPES.contains(&value));
+    let window_ok = snapshot
+        .get("window")
+        .and_then(Value::as_str)
+        .is_some_and(|value| PRODUCT_QUOTA_WINDOWS.contains(&value));
+    let scope_ref_ok = snapshot
+        .get("scope_ref")
+        .and_then(Value::as_str)
+        .is_some_and(|value| valid_product_route_scope_token(value, PRODUCT_ROUTE_SCOPE_REF_CHARS));
+    let window_label_ok = match snapshot.get("window_label") {
+        Some(Value::Null) => true,
+        Some(Value::String(label)) => valid_quota_window_label(label),
+        _ => false,
+    };
+    let recorded_at_ok = snapshot
+        .get("recorded_at")
+        .and_then(Value::as_i64)
+        .is_some();
+    let label = snapshot.get("label").and_then(Value::as_str);
+    let values_ok = match label {
+        Some("unknown") => {
+            snapshot.get("limit_value").is_some_and(Value::is_null)
+                && snapshot.get("used_value").is_some_and(Value::is_null)
+                && snapshot.get("reset_at").is_some_and(Value::is_null)
+        }
+        Some(label) if PRODUCT_QUOTA_LABELS.contains(&label) => {
+            let limit_ok = snapshot
+                .get("limit_value")
+                .and_then(Value::as_u64)
+                .is_some_and(|value| value > 0);
+            let used_ok = snapshot.get("used_value").and_then(Value::as_u64).is_some();
+            let reset_ok = match snapshot.get("reset_at") {
+                Some(Value::Null) => true,
+                Some(value) => value.as_i64().is_some_and(|at| at > 0),
+                None => false,
+            };
+            limit_ok && used_ok && reset_ok
+        }
+        _ => false,
+    };
+    scope_ok && window_ok && scope_ref_ok && window_label_ok && recorded_at_ok && values_ok
+}
+
+/// Contract-version-10 project quota-usage read: owner session (no fresh
+/// reauthentication), empty query, bounded latest recorded quota snapshots for
+/// the session's allowed project. Allowed reads are not audited.
+fn handle_product_quota_usage(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+) -> HttpResponse {
+    if auth.session.role != Role::Owner {
+        shared.audit(
+            Some(project_id),
+            &auth.session.device_id,
+            AuditAction::BlockedAction,
+            path,
+            "denied",
+            json!({"reason": PRODUCT_ERROR_OWNER_REQUIRED}),
+        );
+        return HttpResponse::json(403, json!({"error": PRODUCT_ERROR_OWNER_REQUIRED}));
+    }
+    if !request.query.is_empty() {
+        shared.audit(
+            Some(project_id),
+            &auth.session.device_id,
+            AuditAction::BlockedAction,
+            path,
+            "denied",
+            json!({"reason": PRODUCT_ERROR_INVALID_QUERY}),
+        );
+        return HttpResponse::json(400, json!({"error": PRODUCT_ERROR_INVALID_QUERY}));
+    }
+    let Some(product) = shared.product.as_ref() else {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    };
+    match product.quota_usage(project_id) {
+        Ok(list) => product_quota_usage_response(shared, auth, project_id, path, list),
+        Err(_) => product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        ),
+    }
+}
+
+fn product_quota_usage_response(
+    shared: &Shared,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+    list: ProductQuotaUsageList,
+) -> HttpResponse {
+    let body = list.to_json(project_id);
+    let shapes_ok = has_exact_keys(&body, &PRODUCT_QUOTA_USAGE_RESPONSE_KEYS)
+        && body.get("project_id").and_then(Value::as_str) == Some(project_id)
+        && body
+            .get("snapshots")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items.len() <= PRODUCT_QUOTA_USAGE_LIMIT
+                    && items.iter().all(product_quota_snapshot_shape_ok)
+            })
+        && body
+            .get("truncated")
+            .and_then(Value::as_bool)
+            .is_some_and(|truncated| {
+                !truncated
+                    || body
+                        .get("snapshots")
+                        .and_then(Value::as_array)
+                        .is_some_and(|items| items.len() == PRODUCT_QUOTA_USAGE_LIMIT)
             });
     if !shapes_ok
         || !shared
@@ -5008,25 +5194,31 @@ mod tests {
             PRODUCT_FRAME_KEYS, PRODUCT_MAX_GOAL_CHARS, PRODUCT_PAUSE_MAX_ITEM_CHARS,
             PRODUCT_PAUSE_MAX_LIST_ITEMS, PRODUCT_PAUSE_MAX_TEXT_CHARS,
             PRODUCT_PAUSE_MAX_TOKEN_CHARS, PRODUCT_PIN_APPROVAL_PENDING_LIMIT,
-            PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS, PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT,
-            PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS, PRODUCT_ROUTE_SCOPE_REF_CHARS,
-            PRODUCT_ROUTE_SCOPE_SETTING_KEYS, PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS,
-            PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT, PRODUCT_WRITE_RESPONSE_KEYS,
-            ProductApproval, ProductApprovalDecisionRequest, ProductApprovalError,
-            ProductApprovalSource, ProductEmergencyHaltedTask, ProductEmergencyReport,
-            ProductEmergencyStopState, ProductEmergencyTriggerRef, ProductPinChangeApproval,
-            ProductPinChangeApprovalDraft, ProductRouteScopeList, ProductRouteScopeSetting,
-            ProductTask, StorageProductControl, StorageProductData, pin_change_approval_scope,
+            PRODUCT_QUOTA_USAGE_LIMIT, PRODUCT_QUOTA_USAGE_RESPONSE_KEYS,
+            PRODUCT_QUOTA_USAGE_SNAPSHOT_KEYS, PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS,
+            PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT, PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS,
+            PRODUCT_ROUTE_SCOPE_REF_CHARS, PRODUCT_ROUTE_SCOPE_SETTING_KEYS,
+            PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS, PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT,
+            PRODUCT_WRITE_RESPONSE_KEYS, ProductApproval, ProductApprovalDecisionRequest,
+            ProductApprovalError, ProductApprovalSource, ProductEmergencyHaltedTask,
+            ProductEmergencyReport, ProductEmergencyStopState, ProductEmergencyTriggerRef,
+            ProductPinChangeApproval, ProductPinChangeApprovalDraft, ProductQuotaSnapshot,
+            ProductQuotaUsageList, ProductRouteScopeList, ProductRouteScopeSetting, ProductTask,
+            StorageProductControl, StorageProductData, pin_change_approval_scope,
         };
         use crate::remote::{product_event_frame, product_resync_frame};
         use std::sync::Mutex;
         use synapbench_core::cursor::encode_cursor;
         use synapbench_core::event::{EventType, NewEvent};
         use synapbench_core::ids::DeterministicRandom;
-        use synapbench_core::quota::{ProjectPolicy, RouteMode, RouteScopeKind};
+        use synapbench_core::quota::{
+            LimitScope, ProjectPolicy, QuotaLabel, QuotaWindow, RouteMode, RouteScopeKind,
+        };
         use synapbench_core::task::TaskStatus;
         use synapbench_storage::eta::MAX_AGENT_ESTIMATE_SECONDS;
-        use synapbench_storage::{Database, RouteScopeSettingDraft, Transition};
+        use synapbench_storage::{
+            Database, QuotaSnapshotDraft, RouteScopeSettingDraft, Transition,
+        };
         use synapbench_storage::{MissedPolicy, TriggerControl, TriggerDraft, TriggerKind};
 
         fn open_writer(clock: &FixedClock, db_path: &Path, seed: u64) -> Database {
@@ -7971,6 +8163,529 @@ mod tests {
                 PRODUCT_EMERGENCY_REPORT_LIMIT,
                 synapbench_storage::emergency_stop::MAX_EMERGENCY_REPORT_ROWS
             );
+        }
+
+        #[test]
+        fn product_quota_usage_limit_matches_the_storage_bound() {
+            assert_eq!(
+                PRODUCT_QUOTA_USAGE_LIMIT,
+                synapbench_storage::MAX_QUOTA_LIST
+            );
+        }
+
+        struct DefaultQuotaSource;
+
+        impl ProductDataSource for DefaultQuotaSource {
+            fn list_tasks(&self, _project_id: &str) -> Result<Vec<ProductTask>, ProductDataError> {
+                Err(ProductDataError::Unavailable)
+            }
+
+            fn get_task(
+                &self,
+                _project_id: &str,
+                _task_id: &str,
+            ) -> Result<ProductTask, ProductDataError> {
+                Err(ProductDataError::Unavailable)
+            }
+
+            fn replay_events(
+                &self,
+                _project_id: &str,
+                _task_id: &str,
+                _cursor: Option<&str>,
+            ) -> Result<ProductReplay, ProductDataError> {
+                Err(ProductDataError::Unavailable)
+            }
+        }
+
+        struct ScriptedQuotaSource {
+            list: ProductQuotaUsageList,
+        }
+
+        impl ProductDataSource for ScriptedQuotaSource {
+            fn list_tasks(&self, _project_id: &str) -> Result<Vec<ProductTask>, ProductDataError> {
+                Err(ProductDataError::Unavailable)
+            }
+
+            fn get_task(
+                &self,
+                _project_id: &str,
+                _task_id: &str,
+            ) -> Result<ProductTask, ProductDataError> {
+                Err(ProductDataError::Unavailable)
+            }
+
+            fn replay_events(
+                &self,
+                _project_id: &str,
+                _task_id: &str,
+                _cursor: Option<&str>,
+            ) -> Result<ProductReplay, ProductDataError> {
+                Err(ProductDataError::Unavailable)
+            }
+
+            fn quota_usage(
+                &self,
+                _project_id: &str,
+            ) -> Result<ProductQuotaUsageList, ProductDataError> {
+                Ok(self.list.clone())
+            }
+        }
+
+        fn valid_quota_snapshot() -> ProductQuotaSnapshot {
+            ProductQuotaSnapshot {
+                scope: "account".into(),
+                scope_ref: "openai:acct-1".into(),
+                window: "session".into(),
+                window_label: Some("5h".into()),
+                label: "reported".into(),
+                limit_value: Some(10_000),
+                used_value: Some(300),
+                reset_at: Some(NOW + 3600),
+                recorded_at: NOW,
+            }
+        }
+
+        #[test]
+        fn product_api_quota_usage_owner_reads_latest_snapshots_scoped_and_redaction_checked() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("quota-usage.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 121);
+            let mut record = |project: &str,
+                              scope_ref: &str,
+                              window: QuotaWindow,
+                              label: QuotaLabel,
+                              limit: Option<u64>,
+                              used: Option<u64>,
+                              reset_at: Option<i64>,
+                              window_label: Option<&str>| {
+                writer
+                    .record_quota_snapshot(
+                        QuotaSnapshotDraft {
+                            project_id: project,
+                            scope: LimitScope::Account,
+                            scope_ref,
+                            window,
+                            label,
+                            limit_value: limit,
+                            used_value: used,
+                            reset_at,
+                            window_label,
+                        },
+                        clock.as_ref(),
+                    )
+                    .expect("record quota snapshot");
+            };
+            record(
+                "project-a",
+                "openai:acct-1",
+                QuotaWindow::Session,
+                QuotaLabel::Reported,
+                Some(10_000),
+                Some(1),
+                None,
+                Some("5h"),
+            );
+            record(
+                "project-a",
+                "openai:acct-1",
+                QuotaWindow::Session,
+                QuotaLabel::Reported,
+                Some(10_000),
+                Some(300),
+                Some(NOW + 3600),
+                Some("5h"),
+            );
+            record(
+                "project-a",
+                "openai:acct-1",
+                QuotaWindow::Weekly,
+                QuotaLabel::Reported,
+                Some(10_000),
+                Some(20),
+                None,
+                Some("Weekly"),
+            );
+            record(
+                "project-a",
+                "anthropic:acct-2",
+                QuotaWindow::Session,
+                QuotaLabel::Unknown,
+                None,
+                None,
+                None,
+                Some("5h"),
+            );
+            record(
+                "project-b",
+                "foreign:acct",
+                QuotaWindow::Session,
+                QuotaLabel::Reported,
+                Some(10_000),
+                Some(9_900),
+                None,
+                Some("5h"),
+            );
+            drop(writer);
+
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[]);
+            let audit_path = audit_dir.path().join("audit.db");
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let blocked_count = |reason: &str| -> i64 {
+                let conn = rusqlite::Connection::open_with_flags(
+                    &audit_path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
+                .expect("open audit db");
+                conn.query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE ?1",
+                    [format!("%\"reason\":\"{reason}\"%")],
+                    |row| row.get(0),
+                )
+                .expect("count blocked rows")
+            };
+
+            let allowed_before_read = allowed_audit_rows(&audit_path);
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/quota-usage", &[], b"");
+            assert_eq!(
+                status,
+                200,
+                "quota usage: {}",
+                String::from_utf8_lossy(&response)
+            );
+            assert_eq!(
+                allowed_audit_rows(&audit_path),
+                allowed_before_read,
+                "an allowed quota-usage read adds no audit row"
+            );
+            assert!(!String::from_utf8_lossy(&response).contains("foreign:acct"));
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_keys(&value, &PRODUCT_QUOTA_USAGE_RESPONSE_KEYS);
+            assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_eq!(value["project_id"], "project-a");
+            assert_eq!(value["truncated"], false);
+            let snapshots = value["snapshots"].as_array().unwrap();
+            assert_eq!(snapshots.len(), 3);
+            for snapshot in snapshots {
+                assert_keys(snapshot, &PRODUCT_QUOTA_USAGE_SNAPSHOT_KEYS);
+            }
+            assert_eq!(snapshots[0]["scope"], "account");
+            assert_eq!(snapshots[0]["scope_ref"], "anthropic:acct-2");
+            assert_eq!(snapshots[0]["window"], "session");
+            assert_eq!(snapshots[0]["window_label"], "5h");
+            assert_eq!(snapshots[0]["label"], "unknown");
+            assert_eq!(snapshots[0]["limit_value"], Value::Null);
+            assert_eq!(snapshots[0]["used_value"], Value::Null);
+            assert_eq!(snapshots[0]["reset_at"], Value::Null);
+            assert_eq!(snapshots[1]["scope_ref"], "openai:acct-1");
+            assert_eq!(snapshots[1]["window"], "session");
+            assert_eq!(snapshots[1]["window_label"], "5h");
+            assert_eq!(snapshots[1]["label"], "reported");
+            assert_eq!(snapshots[1]["limit_value"], 10_000);
+            assert_eq!(snapshots[1]["used_value"], 300);
+            assert_eq!(snapshots[1]["reset_at"], NOW + 3600);
+            assert_eq!(snapshots[1]["recorded_at"], NOW);
+            assert_eq!(snapshots[2]["scope_ref"], "openai:acct-1");
+            assert_eq!(snapshots[2]["window"], "weekly");
+            assert_eq!(snapshots[2]["window_label"], "Weekly");
+            assert_eq!(snapshots[2]["used_value"], 20);
+            assert_eq!(snapshots[2]["reset_at"], Value::Null);
+
+            // Non-empty query is refused and audited.
+            let (status, _, response) = owner.send_raw(
+                "GET",
+                "/api/v1/projects/project-a/quota-usage?extra=1",
+                &[],
+                b"",
+            );
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_query"})
+            );
+            assert_eq!(blocked_count("invalid_query"), 1);
+
+            // Non-owner role is refused and audited.
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions.get_mut(&owner.session_id).expect("session").role = Role::Member;
+            }
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/quota-usage", &[], b"");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "owner_required"})
+            );
+            assert_eq!(blocked_count("owner_required"), 1);
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions.get_mut(&owner.session_id).expect("session").role = Role::Owner;
+            }
+
+            // A session scoped to project-b cannot read project-a and sees only
+            // its own project's snapshots.
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .allowed_projects = vec!["project-b".into()];
+            }
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/quota-usage", &[], b"");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "project not allowed"})
+            );
+            assert_eq!(blocked_count("project_not_allowed"), 1);
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-b/quota-usage", &[], b"");
+            assert_eq!(status, 200);
+            let other: Value = serde_json::from_slice(&response).unwrap();
+            let other_snapshots = other["snapshots"].as_array().unwrap();
+            assert_eq!(other_snapshots.len(), 1);
+            assert_eq!(other_snapshots[0]["scope_ref"], "foreign:acct");
+            assert!(!String::from_utf8_lossy(&response).contains("openai:acct-1"));
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .allowed_projects = vec!["project-a".into(), "project-b".into()];
+            }
+
+            // Revoked session and anonymous requests are the inherited 401.
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .revoked = true;
+            }
+            let (status, _, _) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/quota-usage", &[], b"");
+            assert_eq!(status, 401);
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .revoked = false;
+            }
+            let mut anonymous = connect_tls(&server, cert_dir.path(), "localhost");
+            let (status, _, _) =
+                anonymous.send_raw("GET", "/api/v1/projects/project-a/quota-usage", &[], b"");
+            assert_eq!(status, 401);
+            server.shutdown();
+
+            // The route is served on a product_read_only instance.
+            let read_only_db = open_writer(&clock, &db_path, 122);
+            let (read_only_server, read_only_certs, _read_only_audit) =
+                start_product_server_with_scope(
+                    Arc::clone(&clock),
+                    Arc::new(StorageProductData::new(read_only_db)),
+                    &[],
+                    vec!["project-a".into(), "project-b".into()],
+                    true,
+                );
+            let mut read_only_owner =
+                connect_tls(&read_only_server, read_only_certs.path(), "localhost");
+            read_only_owner.enroll();
+            let (status, _, response) =
+                read_only_owner.send_raw("GET", "/api/v1/projects/project-a/quota-usage", &[], b"");
+            assert_eq!(
+                status,
+                200,
+                "read-only quota usage: {}",
+                String::from_utf8_lossy(&response)
+            );
+            let read_only_value: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(read_only_value["snapshots"].as_array().unwrap().len(), 3);
+            let (status, _, response) = read_only_owner.send_raw(
+                "POST",
+                "/api/v1/projects/project-a/tasks",
+                &[],
+                br#"{"task_id":"task-ro"}"#,
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "route_not_allowed"})
+            );
+            read_only_server.shutdown();
+
+            // A redactor matching a stored snapshot token fails the response closed.
+            let (canary_server, canary_certs, canary_audit) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &["anthropic:acct-2"]);
+            let mut canary_owner = connect_tls(&canary_server, canary_certs.path(), "localhost");
+            canary_owner.enroll();
+            let (status, _, response) =
+                canary_owner.send_raw("GET", "/api/v1/projects/project-a/quota-usage", &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            assert!(!String::from_utf8_lossy(&response).contains("anthropic:acct-2"));
+            let conn = rusqlite::Connection::open_with_flags(
+                canary_audit.path().join("audit.db"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            let blocked: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(blocked >= 1);
+            canary_server.shutdown();
+        }
+
+        #[test]
+        fn product_api_quota_usage_default_drift_and_over_bound_sources_fail_closed() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let request_source = |source: Arc<dyn ProductDataSource>| -> Value {
+                let (server, cert_dir, _audit_dir) =
+                    start_product_server(Arc::clone(&clock), source, &[]);
+                let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+                owner.enroll();
+                let (status, _, response) =
+                    owner.send_raw("GET", "/api/v1/projects/project-a/quota-usage", &[], b"");
+                assert_eq!(status, 503, "source must fail closed");
+                server.shutdown();
+                serde_json::from_slice::<Value>(&response).unwrap()
+            };
+
+            assert_eq!(
+                request_source(Arc::new(DefaultQuotaSource)),
+                json!({"error": "source_unavailable"})
+            );
+
+            let mut invalid_window = valid_quota_snapshot();
+            invalid_window.window = "bogus".into();
+            assert_eq!(
+                request_source(Arc::new(ScriptedQuotaSource {
+                    list: ProductQuotaUsageList {
+                        snapshots: vec![invalid_window],
+                        truncated: false,
+                    },
+                })),
+                json!({"error": "source_unavailable"})
+            );
+
+            let mut invalid_label = valid_quota_snapshot();
+            invalid_label.label = "unknown".into();
+            assert_eq!(
+                request_source(Arc::new(ScriptedQuotaSource {
+                    list: ProductQuotaUsageList {
+                        snapshots: vec![invalid_label],
+                        truncated: false,
+                    },
+                })),
+                json!({"error": "source_unavailable"})
+            );
+
+            assert_eq!(
+                request_source(Arc::new(ScriptedQuotaSource {
+                    list: ProductQuotaUsageList {
+                        snapshots: vec![valid_quota_snapshot()],
+                        truncated: true,
+                    },
+                })),
+                json!({"error": "source_unavailable"})
+            );
+
+            let mut invalid_label_token = valid_quota_snapshot();
+            invalid_label_token.window_label = Some("5 h".into());
+            assert_eq!(
+                request_source(Arc::new(ScriptedQuotaSource {
+                    list: ProductQuotaUsageList {
+                        snapshots: vec![invalid_label_token],
+                        truncated: false,
+                    },
+                })),
+                json!({"error": "source_unavailable"})
+            );
+
+            let mut over_limit = vec![valid_quota_snapshot(); PRODUCT_QUOTA_USAGE_LIMIT + 1];
+            for (index, snapshot) in over_limit.iter_mut().enumerate() {
+                snapshot.scope_ref = format!("openai:acct-{index:03}");
+            }
+            assert_eq!(
+                request_source(Arc::new(ScriptedQuotaSource {
+                    list: ProductQuotaUsageList {
+                        snapshots: over_limit,
+                        truncated: true,
+                    },
+                })),
+                json!({"error": "source_unavailable"})
+            );
+        }
+
+        #[test]
+        fn product_api_quota_usage_route_fails_closed_on_schema_33_database() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("schema33-quota-usage.sqlite");
+            {
+                let raw = rusqlite::Connection::open(&db_path).unwrap();
+                raw.execute_batch(
+                    "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)",
+                )
+                .unwrap();
+                for migration in synapbench_storage::MIGRATIONS
+                    .iter()
+                    .take_while(|entry| entry.version <= 33)
+                {
+                    raw.execute_batch(migration.sql).unwrap();
+                    raw.execute(
+                        "INSERT INTO schema_migrations VALUES (?1, ?2, 100)",
+                        rusqlite::params![migration.version, migration.name],
+                    )
+                    .unwrap();
+                }
+                raw.execute_batch(
+                    "INSERT INTO quota_snapshots
+                        (project_id, scope, scope_ref, window, seq, label, limit_value, used_value,
+                         reset_at, recorded_at)
+                     VALUES ('project-a', 'account', 'openai:acct-1', 'session', 1, 'reported',
+                             10000, 300, NULL, 100);",
+                )
+                .unwrap();
+            }
+            let db = Database::open(&db_path).unwrap();
+            assert_eq!(db.schema_version().unwrap(), 33);
+            assert!(!db.has_quota_window_label_schema().unwrap());
+            let (server, cert_dir, _audit_dir) = start_product_server(
+                Arc::clone(&clock),
+                Arc::new(StorageProductData::new(db)),
+                &[],
+            );
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/quota-usage", &[], b"");
+            assert_eq!(
+                status,
+                503,
+                "schema-33 quota usage: {}",
+                String::from_utf8_lossy(&response)
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            server.shutdown();
         }
 
         fn sample_pause_checkpoint() -> Value {

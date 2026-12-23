@@ -4951,7 +4951,7 @@ fn drift_stagnation() -> Result<Value, Box<dyn std::error::Error>> {
     });
     let expected = json!({
         "contract_version": 37,
-        "schema_version": 33,
+        "schema_version": 34,
         "drift": {
             "in_scope_unchanged": true,
             "outcome": "drift_detected",
@@ -7317,6 +7317,7 @@ fn quota_failover() -> Result<Value, Box<dyn std::error::Error>> {
             limit_value: Some(100),
             used_value: Some(0),
             reset_at: Some(NOW + 3600),
+            window_label: None,
         },
         &clock,
     )?;
@@ -7336,6 +7337,7 @@ fn quota_failover() -> Result<Value, Box<dyn std::error::Error>> {
             limit_value: None,
             used_value: None,
             reset_at: None,
+            window_label: None,
         },
         &clock,
     )?;
@@ -7350,6 +7352,7 @@ fn quota_failover() -> Result<Value, Box<dyn std::error::Error>> {
             limit_value: Some(10),
             used_value: Some(1),
             reset_at: None,
+            window_label: None,
         }, &clock)),
         "unknown_with_reset": error_label(orch.record_quota_snapshot(QuotaSnapshotDraft {
             project_id: PROJECT,
@@ -7360,6 +7363,7 @@ fn quota_failover() -> Result<Value, Box<dyn std::error::Error>> {
             limit_value: None,
             used_value: None,
             reset_at: Some(NOW + 10),
+            window_label: None,
         }, &clock)),
         "reported_missing_used": error_label(orch.record_quota_snapshot(QuotaSnapshotDraft {
             project_id: PROJECT,
@@ -7370,6 +7374,7 @@ fn quota_failover() -> Result<Value, Box<dyn std::error::Error>> {
             limit_value: Some(100),
             used_value: None,
             reset_at: None,
+            window_label: None,
         }, &clock)),
         "reported_past_reset": error_label(orch.record_quota_snapshot(QuotaSnapshotDraft {
             project_id: PROJECT,
@@ -7380,6 +7385,7 @@ fn quota_failover() -> Result<Value, Box<dyn std::error::Error>> {
             limit_value: Some(100),
             used_value: Some(0),
             reset_at: Some(NOW),
+            window_label: None,
         }, &clock)),
     });
 
@@ -7473,6 +7479,7 @@ fn quota_failover() -> Result<Value, Box<dyn std::error::Error>> {
             limit_value: Some(50),
             used_value: Some(0),
             reset_at: None,
+            window_label: None,
         },
         &clock,
     )?;
@@ -7536,6 +7543,7 @@ fn quota_failover() -> Result<Value, Box<dyn std::error::Error>> {
                 limit_value: Some(100),
                 used_value: Some(0),
                 reset_at: None,
+                window_label: None,
             },
             &clock,
         )?;
@@ -8407,6 +8415,7 @@ fn fixture_provider_snapshot(
             limit_value: Some(limit),
             used_value: Some(used),
             reset_at,
+            window_label: None,
         },
         clock,
     )?;
@@ -9311,6 +9320,7 @@ fn health_clock_gates() -> Result<Value, Box<dyn std::error::Error>> {
             limit_value: Some(100),
             used_value: Some(10),
             reset_at: None,
+            window_label: None,
         },
         &clock,
     )?;
