@@ -952,11 +952,15 @@ export function LiveWorkspace({
       setCursorLabel(written.ok ? null : written.label);
     };
     const clearStoredCursor = () => {
-      persisted = null;
       const cleared = clearLiveCursor(storage, project, taskId);
-      setCursorLabel(cleared.ok ? null : cleared.label);
-      setCursorState('cleared');
-      setCursorStored(false);
+      if (cleared.ok) {
+        persisted = null;
+        setCursorLabel(null);
+        setCursorState('cleared');
+        setCursorStored(false);
+      } else {
+        setCursorLabel(cleared.label);
+      }
     };
     void runLiveTaskStream({
       apiBase: base,

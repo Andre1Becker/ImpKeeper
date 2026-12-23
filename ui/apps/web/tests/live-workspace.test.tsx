@@ -4140,6 +4140,12 @@ describe('live cursor retention across reload', () => {
       'Cursor storage rejected: interface_live_cursor',
     );
     expect(base.map.get(CURSOR_KEY)).toBe(storedCursor('v1.stale-cursor'));
+    expect(screen.getByTestId('live-cursor-state').getAttribute('data-cursor-state')).not.toBe(
+      'cleared',
+    );
+    expect(screen.getByTestId('live-cursor-state').textContent).not.toContain(
+      'Stored cursor cleared; the next stream will start fresh.',
+    );
   });
 
   it('keeps cursors scoped per project and task across task switches', async () => {
