@@ -1,6 +1,6 @@
 # ADR 0130 — WP05 enrollment-token command (issue, show, reissue)
 
-- Status: proposed under the standing owner approval ([proposal CI 51413089969](https://github.com/Andre1Becker/SynapBench/actions/runs/51413089969) on `5ed3728`); implemented, independently reviewed (findings fixed) and locally gated; implementation CI pending
+- Status: accepted 2026-12-23 under the standing owner approval; implementation CI run [51417018581](https://github.com/Andre1Becker/SynapBench/actions/runs/51417018581) on `0a68287` passed (commit-policy, checks, ui and desktop); the record commit adds the acceptance-commit CI
 - Decision scope: the `synapbench enrollment` command group (`crates/synapbench-cli/src/enrollment.rs`, `crates/synapbench-cli/src/main.rs`), the shared token validation/generation helpers (`crates/synapbench-security/src/enrollment.rs`), [runner contract](../contracts/runner-contracts.md) version 19 (`RUNNER_CONTRACT_VERSION = 19`, `crates/synapbench-orchestrator/src/runner.rs`), the real-process CLI tests (`crates/synapbench-cli/tests/enrollment.rs`) and the runbooks `docs/runbooks/lan-tls.md` and `docs/runbooks/service-transports.md`; product API contract 11, schema 34, orchestrator contract 37 and UI contract 29 unchanged
 
 ## Context
