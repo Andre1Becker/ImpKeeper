@@ -673,6 +673,115 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         &steer_not_found_body,
     );
     assert_eq!(steer_not_found.status, 404, "steer not found");
+    // Steering invalidation captures: one successful invalidation-only
+    // steering (no note key) and the empty-steer, step-below-from-step,
+    // duplicate-step, malformed-approval-token and over-bound refusals.
+    let steer_invalidated = post_json(
+        addr,
+        &steer_path("task-omega"),
+        Some(&cookie),
+        Some(&csrf),
+        &json!({
+            "expected_version": steer_version + 1,
+            "from_step": steer_from_step,
+            "invalidated_steps": [steer_from_step],
+            "invalidated_approvals": ["approval-1"],
+        })
+        .to_string(),
+    );
+    assert_eq!(steer_invalidated.status, 200, "steer invalidated");
+    let steer_invalidated_value = json_body(&steer_invalidated);
+    assert_eq!(
+        steer_invalidated_value["task"]["version"],
+        json!(steer_version + 2),
+        "invalidated steering increments the task version"
+    );
+    let steer_empty_invalid_body = post_json(
+        addr,
+        &steer_path("task-omega"),
+        Some(&cookie),
+        Some(&csrf),
+        &json!({
+            "expected_version": steer_version + 2,
+            "from_step": steer_from_step,
+            "invalidated_steps": [],
+            "invalidated_approvals": [],
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        steer_empty_invalid_body.status, 400,
+        "steer empty invalid body"
+    );
+    let steer_step_below_from_invalid_body = post_json(
+        addr,
+        &steer_path("task-omega"),
+        Some(&cookie),
+        Some(&csrf),
+        &json!({
+            "expected_version": steer_version + 2,
+            "from_step": steer_from_step + 1,
+            "invalidated_steps": [steer_from_step],
+            "invalidated_approvals": [],
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        steer_step_below_from_invalid_body.status, 400,
+        "steer step below from-step invalid body"
+    );
+    let steer_duplicate_step_invalid_body = post_json(
+        addr,
+        &steer_path("task-omega"),
+        Some(&cookie),
+        Some(&csrf),
+        &json!({
+            "expected_version": steer_version + 2,
+            "from_step": steer_from_step,
+            "invalidated_steps": [steer_from_step, steer_from_step],
+            "invalidated_approvals": [],
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        steer_duplicate_step_invalid_body.status, 400,
+        "steer duplicate step invalid body"
+    );
+    let steer_invalid_approval_invalid_body = post_json(
+        addr,
+        &steer_path("task-omega"),
+        Some(&cookie),
+        Some(&csrf),
+        &json!({
+            "expected_version": steer_version + 2,
+            "from_step": steer_from_step,
+            "invalidated_steps": [],
+            "invalidated_approvals": ["bad id"],
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        steer_invalid_approval_invalid_body.status, 400,
+        "steer invalid approval invalid body"
+    );
+    let steer_too_many_steps: Vec<i64> = (0..17).collect();
+    let steer_too_many_invalid_body = post_json(
+        addr,
+        &steer_path("task-omega"),
+        Some(&cookie),
+        Some(&csrf),
+        &json!({
+            "expected_version": steer_version + 2,
+            "from_step": steer_from_step,
+            "invalidated_steps": steer_too_many_steps,
+            "invalidated_approvals": [],
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        steer_too_many_invalid_body.status, 400,
+        "steer too many invalid body"
+    );
     // A second enrolled session has no fresh reauthentication proof of its own.
     let issued = post_json(
         addr,
@@ -1278,6 +1387,16 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         "steer_invalid_transition": response_record(&steer_invalid_transition),
         "steer_invalid_body": response_record(&steer_invalid_body),
         "steer_not_found": response_record(&steer_not_found),
+        "steer_invalidated": response_record(&steer_invalidated),
+        "steer_empty_invalid_body": response_record(&steer_empty_invalid_body),
+        "steer_step_below_from_invalid_body": response_record(
+            &steer_step_below_from_invalid_body,
+        ),
+        "steer_duplicate_step_invalid_body": response_record(&steer_duplicate_step_invalid_body),
+        "steer_invalid_approval_invalid_body": response_record(
+            &steer_invalid_approval_invalid_body,
+        ),
+        "steer_too_many_invalid_body": response_record(&steer_too_many_invalid_body),
         "steer_before_reauth": response_record(&steer_before_reauth),
         "approvals_list": response_record(&approvals_list),
         "approvals_list_invalid_query": response_record(&approvals_list_invalid_query),

@@ -634,6 +634,27 @@
       "content_type": "application/json",
       "status": 403
     },
+    "steer_duplicate_step_invalid_body": {
+      "body": {
+        "error": "invalid_body"
+      },
+      "content_type": "application/json",
+      "status": 400
+    },
+    "steer_empty_invalid_body": {
+      "body": {
+        "error": "invalid_body"
+      },
+      "content_type": "application/json",
+      "status": 400
+    },
+    "steer_invalid_approval_invalid_body": {
+      "body": {
+        "error": "invalid_body"
+      },
+      "content_type": "application/json",
+      "status": 400
+    },
     "steer_invalid_body": {
       "body": {
         "error": "invalid_body"
@@ -648,12 +669,37 @@
       "content_type": "application/json",
       "status": 409
     },
+    "steer_invalidated": {
+      "body": {
+        "contract_version": 11,
+        "task": {
+          "attempt": 1,
+          "next_eligible_at": null,
+          "resume_policy": "auto",
+          "status": "queued",
+          "step": 0,
+          "task_id": "task-omega",
+          "updated_at": 1767225600,
+          "version": 4,
+          "wait_reason": null
+        }
+      },
+      "content_type": "application/json",
+      "status": 200
+    },
     "steer_not_found": {
       "body": {
         "error": "not_found"
       },
       "content_type": "application/json",
       "status": 404
+    },
+    "steer_step_below_from_invalid_body": {
+      "body": {
+        "error": "invalid_body"
+      },
+      "content_type": "application/json",
+      "status": 400
     },
     "steer_success": {
       "body": {
@@ -672,6 +718,13 @@
       },
       "content_type": "application/json",
       "status": 200
+    },
+    "steer_too_many_invalid_body": {
+      "body": {
+        "error": "invalid_body"
+      },
+      "content_type": "application/json",
+      "status": 400
     },
     "steer_version_conflict": {
       "body": {

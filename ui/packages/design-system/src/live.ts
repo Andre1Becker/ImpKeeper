@@ -4,8 +4,9 @@
  * the accepted WP13 product API contract version 11.
  *
  * The client submits one task id and its required bounded goal, sends
- * explicit stop, cancel and resume control actions and note-only steering,
- * reads the pending approval inbox on demand and sends explicit owner
+ * explicit stop, cancel and resume control actions and steering with an
+ * optional note plus optional invalidated steps and approvals, reads the
+ * pending approval inbox on demand and sends explicit owner
  * approval decisions bound to the expected scope hash, reads stored
  * route-scope settings on demand and sends confirmed exact-key route-scope
  * set/clear and pin-approval requests, each after an explicit confirmation,
@@ -1308,6 +1309,47 @@ export function isLiveSteerStep(value: unknown): value is number {
   );
 }
 
+/**
+ * Validates `invalidated_steps`: an array of at most `LIVE_STEER_MAX_ITEMS`
+ * unique whole step numbers in `0..=LIVE_STEP_MAX`, mirroring the Rust
+ * `handle_product_steer` / `validate_steer` item bound, uniqueness rule and
+ * step range. The `step >= from_step` rule is checked against the request's
+ * own `from_step` by `steerLiveTask`.
+ */
+export function isLiveSteerInvalidatedSteps(value: unknown): value is number[] {
+  if (!Array.isArray(value) || value.length > LIVE_STEER_MAX_ITEMS) {
+    return false;
+  }
+  const seen = new Set<number>();
+  for (const step of value) {
+    if (
+      typeof step !== 'number' ||
+      !Number.isSafeInteger(step) ||
+      step < 0 ||
+      step > LIVE_STEP_MAX ||
+      seen.has(step)
+    ) {
+      return false;
+    }
+    seen.add(step);
+  }
+  return true;
+}
+
+/**
+ * Validates `invalidated_approvals`: an array of at most `LIVE_STEER_MAX_ITEMS`
+ * approval-id tokens `[A-Za-z0-9_.:-]` of 1..=64 ASCII bytes, mirroring the
+ * Rust `valid_product_control_token` / storage `validate_token` rule. The
+ * server accepts duplicate ids in this list, so the client does not refuse
+ * them either.
+ */
+export function isLiveSteerInvalidatedApprovals(value: unknown): value is string[] {
+  if (!Array.isArray(value) || value.length > LIVE_STEER_MAX_ITEMS) {
+    return false;
+  }
+  return value.every((id) => isLiveApprovalToken(id));
+}
+
 /** Validates `expected_version` against the accepted `1..=1_000_000` range. */
 export function isLiveExpectedVersion(value: unknown): value is number {
   return (
@@ -1405,13 +1447,17 @@ export function parseLiveSteerResponse(
 }
 
 /**
- * Sends one explicit note-only steering request to
+ * Sends one explicit steering request to
  * `POST /api/v1/projects/{project}/tasks/{task}/steer` with the exact-key
- * JSON body `{expected_version, from_step, invalidated_steps: [],
- * invalidated_approvals: [], note}`, the session `X-CSRF-Token` header and
- * same-origin credentials. The note, expected version and from step are
- * validated before any request; the helper performs exactly one request per
- * explicit call and never retries automatically.
+ * JSON body `{expected_version, from_step, invalidated_steps,
+ * invalidated_approvals}` plus `note` only when a note is present (an absent
+ * `note` key means "no note"; an explicit `null` is refused by the server),
+ * the session `X-CSRF-Token` header and same-origin credentials. The note,
+ * expected version, from step and both invalidation lists are validated
+ * before any request, including `step >= from_step` and the rule that at
+ * least one of note, invalidated step or invalidated approval is present; the
+ * helper performs exactly one request per explicit call and never retries
+ * automatically.
  */
 export async function steerLiveTask(input: {
   apiBase: string;
@@ -1419,7 +1465,9 @@ export async function steerLiveTask(input: {
   taskId: string;
   expectedVersion: number;
   fromStep: number;
-  note: string;
+  note?: string;
+  invalidatedSteps?: number[];
+  invalidatedApprovals?: string[];
   csrfToken: string;
   fetchImpl?: typeof fetch;
 }): Promise<ParseResult<LiveTaskSummary>> {
@@ -1427,15 +1475,31 @@ export async function steerLiveTask(input: {
   if (!base.ok) {
     return base;
   }
+  const steps = input.invalidatedSteps ?? [];
+  const approvals = input.invalidatedApprovals ?? [];
+  const note = input.note;
   if (
     !isLiveProjectToken(input.projectId) ||
     !isLiveTaskToken(input.taskId) ||
     !isLiveExpectedVersion(input.expectedVersion) ||
     !isLiveSteerStep(input.fromStep) ||
-    !isLiveSteerNote(input.note) ||
+    !isLiveSteerInvalidatedSteps(steps) ||
+    !isLiveSteerInvalidatedApprovals(approvals) ||
+    (note !== undefined && !isLiveSteerNote(note)) ||
+    steps.some((step) => step < input.fromStep) ||
+    (steps.length === 0 && approvals.length === 0 && note === undefined) ||
     input.csrfToken.length === 0
   ) {
     return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const payload: Record<string, unknown> = {
+    expected_version: input.expectedVersion,
+    from_step: input.fromStep,
+    invalidated_steps: steps,
+    invalidated_approvals: approvals,
+  };
+  if (note !== undefined) {
+    payload.note = note;
   }
   let response: Response;
   try {
@@ -1449,13 +1513,7 @@ export async function steerLiveTask(input: {
           'Content-Type': 'application/json',
           'X-CSRF-Token': input.csrfToken,
         },
-        body: JSON.stringify({
-          expected_version: input.expectedVersion,
-          from_step: input.fromStep,
-          invalidated_steps: [],
-          invalidated_approvals: [],
-          note: input.note,
-        }),
+        body: JSON.stringify(payload),
       },
     );
   } catch {

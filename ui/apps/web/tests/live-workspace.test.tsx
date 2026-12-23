@@ -1605,11 +1605,11 @@ describe('live product API workspace', () => {
     expect(steerCalls).toBe(0);
     fireEvent.click(screen.getByTestId('live-task-task-alpha'));
 
-    // Empty, over-long and control-character notes are refused client-side
-    // with fixed messages and no request.
+    // Empty, over-long and control-character notes and malformed invalidation
+    // fields are refused client-side with fixed messages and no request.
     fireEvent.click(screen.getByTestId('live-steer-review'));
     expect(screen.getByTestId('live-steer-error').textContent).toContain(
-      'Enter a steering note of 1-256 characters without control characters.',
+      'Enter a steering note, an invalidated step or an invalidated approval.',
     );
     expect(screen.queryByTestId('live-steer-confirm-panel')).toBeNull();
     fireEvent.change(screen.getByTestId('live-steer-note-input'), {
@@ -1784,6 +1784,140 @@ describe('live product API workspace', () => {
     // Disconnect hides the steering section again.
     fireEvent.click(screen.getByTestId('live-disconnect'));
     expect(screen.queryByTestId('live-steering')).toBeNull();
+  });
+
+  it('sends invalidation-only steering without a note key and validates invalidation fields', async () => {
+    const storage = memoryStorage();
+    const calls: Call[] = [];
+    let steerCalls = 0;
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        return jsonResponse(200, {
+          session_id: 'session-steer-inv',
+          cookie_value: 'tok-inv',
+          csrf_token: CSRF,
+        });
+      }
+      if (url.endsWith('/api/v1/auth/reauth')) {
+        return jsonResponse(200, golden.write.reauth_success!.body);
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        return jsonResponse(200, golden.task_list);
+      }
+      if (/\/tasks\/[^/]+\/steer$/.test(url)) {
+        steerCalls += 1;
+        return jsonResponse(200, {
+          contract_version: 11,
+          task: {
+            ...(golden.write.steer_invalidated!.body as { task: Record<string, unknown> }).task,
+            task_id: 'task-alpha',
+          },
+        });
+      }
+      return jsonResponse(404, { error: 'not_found' });
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    fireEvent.click(screen.getByTestId('live-task-task-alpha'));
+
+    // Malformed invalidation fields are refused client-side without a request.
+    fireEvent.change(screen.getByTestId('live-steer-steps-input'), { target: { value: '0' } });
+    fireEvent.click(screen.getByTestId('live-steer-review'));
+    expect(screen.getByTestId('live-steer-error').textContent).toContain(
+      'Invalidated steps must be at least from step 1.',
+    );
+    const invalidSteps = screen.getByTestId('live-steer-steps-input');
+    expect(invalidSteps.getAttribute('aria-invalid')).toBe('true');
+    expect(invalidSteps.getAttribute('aria-describedby')).toBe(
+      'live-steer-steps-hint live-steer-steps-error',
+    );
+    expect(screen.getByTestId('live-steer-error').id).toBe('live-steer-steps-error');
+    expect(screen.queryByTestId('live-steer-confirm-panel')).toBeNull();
+    fireEvent.change(screen.getByTestId('live-steer-steps-input'), { target: { value: '1, 1' } });
+    fireEvent.click(screen.getByTestId('live-steer-review'));
+    expect(screen.getByTestId('live-steer-error').textContent).toContain(
+      'Invalidated steps must not repeat a step.',
+    );
+    fireEvent.change(screen.getByTestId('live-steer-steps-input'), { target: { value: 'x' } });
+    fireEvent.click(screen.getByTestId('live-steer-review'));
+    expect(screen.getByTestId('live-steer-error').textContent).toContain(
+      'Invalidated steps must be comma-separated whole step numbers between 1 and 1000000.',
+    );
+    fireEvent.change(screen.getByTestId('live-steer-steps-input'), { target: { value: '' } });
+    fireEvent.change(screen.getByTestId('live-steer-approvals-input'), {
+      target: { value: 'bad id' },
+    });
+    fireEvent.click(screen.getByTestId('live-steer-review'));
+    expect(screen.getByTestId('live-steer-error').textContent).toContain(
+      'Invalidated approvals must be comma-separated approval ids of 1-64 characters (letters, digits, _, -, ., :).',
+    );
+    const invalidApprovals = screen.getByTestId('live-steer-approvals-input');
+    expect(invalidApprovals.getAttribute('aria-invalid')).toBe('true');
+    expect(invalidApprovals.getAttribute('aria-describedby')).toBe(
+      'live-steer-approvals-hint live-steer-approvals-error',
+    );
+    expect(screen.getByTestId('live-steer-error').id).toBe('live-steer-approvals-error');
+    expect(steerCalls).toBe(0);
+
+    // A 200-scalar-value astral note (400 UTF-16 units) is accepted; the bound
+    // counts Unicode code points like the server and isLiveSteerNote.
+    fireEvent.change(screen.getByTestId('live-steer-approvals-input'), { target: { value: '' } });
+    fireEvent.change(screen.getByTestId('live-steer-note-input'), {
+      target: { value: '😀'.repeat(200) },
+    });
+    fireEvent.click(screen.getByTestId('live-steer-review'));
+    expect(screen.getByTestId('live-steer-confirm-panel')).toBeTruthy();
+    expect(screen.queryByTestId('live-steer-error')).toBeNull();
+    fireEvent.click(screen.getByTestId('live-steer-close'));
+    fireEvent.change(screen.getByTestId('live-steer-note-input'), { target: { value: '' } });
+
+    // The gate names the invalidation values and sends the exact body without a note key.
+    fireEvent.change(screen.getByTestId('live-steer-approvals-input'), {
+      target: { value: 'approval-1, approval:2' },
+    });
+    fireEvent.change(screen.getByTestId('live-steer-steps-input'), { target: { value: '1, 2' } });
+    fireEvent.click(screen.getByTestId('live-steer-review'));
+    const gate = screen.getByTestId('live-steer-confirm-text').textContent ?? '';
+    expect(gate).toContain('task-alpha');
+    expect(gate).toContain(golden.project_id);
+    expect(gate).toContain('invalidated steps 1, 2');
+    expect(gate).toContain('invalidated approvals approval-1, approval:2');
+    expect(gate).toContain('with the note none');
+    expect(steerCalls).toBe(0);
+    fireEvent.click(screen.getByTestId('live-steer-confirm'));
+    await settle(60);
+    expect(steerCalls).toBe(1);
+    const steer = calls.filter((call) =>
+      call.url.endsWith(`/api/v1/projects/${golden.project_id}/tasks/task-alpha/steer`),
+    );
+    expect(steer).toHaveLength(1);
+    const body = JSON.parse(String(steer[0]!.init.body)) as Record<string, unknown>;
+    expect(body).toEqual({
+      expected_version: 2,
+      from_step: 1,
+      invalidated_steps: [1, 2],
+      invalidated_approvals: ['approval-1', 'approval:2'],
+    });
+    expect('note' in body).toBe(false);
+    expect(steer[0]!.init.headers).toMatchObject({ 'X-CSRF-Token': CSRF });
+    expect((screen.getByTestId('live-steer-steps-input') as HTMLInputElement).value).toBe('');
+    expect((screen.getByTestId('live-steer-approvals-input') as HTMLInputElement).value).toBe('');
+    expect((screen.getByTestId('live-steer-note-input') as HTMLInputElement).value).toBe('');
+    expect(screen.getByTestId('live-steer-status').textContent).toContain(
+      'Task task-alpha steered',
+    );
   });
 
   it('ignores stale steering responses and refuses double activation', async () => {

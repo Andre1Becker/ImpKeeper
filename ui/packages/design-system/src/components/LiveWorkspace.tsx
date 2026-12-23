@@ -38,6 +38,8 @@ import {
   LIVE_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS,
   LIVE_ROUTE_SCOPE_REF_CHARS,
   LIVE_SOURCE_LABEL,
+  LIVE_STEER_MAX_ITEMS,
+  LIVE_STEP_MAX,
   LIVE_STREAM_EVENT_LIMIT,
   LIVE_STREAM_PROTOCOL,
   clearLiveRouteScope,
@@ -47,6 +49,7 @@ import {
   fetchLiveTaskList,
   formatLiveTimestamp,
   initialLiveStreamState,
+  isLiveApprovalToken,
   isLiveGoal,
   isLiveProjectToken,
   isLiveReauthSecret,
@@ -222,6 +225,75 @@ const CONTROL_ACTION_VERBS: Record<LiveControlAction, string> = {
   resume: 'Resume',
 };
 
+function parseSteerSteps(
+  text: string,
+  fromStep: number,
+): { ok: true; value: number[] } | { ok: false; message: string } {
+  if (text.trim().length === 0) {
+    return { ok: true, value: [] };
+  }
+  const parts = text.split(',');
+  if (parts.length > LIVE_STEER_MAX_ITEMS) {
+    return {
+      ok: false,
+      message: `Invalidated steps must contain at most ${LIVE_STEER_MAX_ITEMS} entries.`,
+    };
+  }
+  const steps: number[] = [];
+  for (const part of parts) {
+    const token = part.trim();
+    if (!/^(0|[1-9][0-9]*)$/.test(token)) {
+      return {
+        ok: false,
+        message: `Invalidated steps must be comma-separated whole step numbers between ${fromStep} and ${LIVE_STEP_MAX}.`,
+      };
+    }
+    const value = Number(token);
+    if (!Number.isSafeInteger(value) || value < 0 || value > LIVE_STEP_MAX) {
+      return {
+        ok: false,
+        message: `Invalidated steps must be whole step numbers between ${fromStep} and ${LIVE_STEP_MAX}.`,
+      };
+    }
+    if (value < fromStep) {
+      return { ok: false, message: `Invalidated steps must be at least from step ${fromStep}.` };
+    }
+    if (steps.includes(value)) {
+      return { ok: false, message: 'Invalidated steps must not repeat a step.' };
+    }
+    steps.push(value);
+  }
+  return { ok: true, value: steps };
+}
+
+function parseSteerApprovals(
+  text: string,
+): { ok: true; value: string[] } | { ok: false; message: string } {
+  if (text.trim().length === 0) {
+    return { ok: true, value: [] };
+  }
+  const parts = text.split(',');
+  if (parts.length > LIVE_STEER_MAX_ITEMS) {
+    return {
+      ok: false,
+      message: `Invalidated approvals must contain at most ${LIVE_STEER_MAX_ITEMS} entries.`,
+    };
+  }
+  const approvals: string[] = [];
+  for (const part of parts) {
+    const token = part.trim();
+    if (!isLiveApprovalToken(token)) {
+      return {
+        ok: false,
+        message:
+          'Invalidated approvals must be comma-separated approval ids of 1-64 characters (letters, digits, _, -, ., :).',
+      };
+    }
+    approvals.push(token);
+  }
+  return { ok: true, value: approvals };
+}
+
 interface PendingRouteScopeSet {
   scope: LiveRouteScopeScope;
   scopeRef: string;
@@ -391,13 +463,19 @@ export function LiveWorkspace({
   const controlFocusReturnRef = useRef<HTMLButtonElement | null>(null);
   const controlConfirmRef = useRef<HTMLButtonElement | null>(null);
   const [steerNote, setSteerNote] = useState('');
+  const [steerStepsInput, setSteerStepsInput] = useState('');
+  const [steerApprovalsInput, setSteerApprovalsInput] = useState('');
   const [pendingSteer, setPendingSteer] = useState<{
     expectedVersion: number;
     fromStep: number;
-    note: string;
+    note?: string;
+    invalidatedSteps: number[];
+    invalidatedApprovals: string[];
   } | null>(null);
   const [steerError, setSteerError] = useState<string | null>(null);
   const [steerNoteInvalid, setSteerNoteInvalid] = useState(false);
+  const [steerStepsInvalid, setSteerStepsInvalid] = useState(false);
+  const [steerApprovalsInvalid, setSteerApprovalsInvalid] = useState(false);
   const [steerStatus, setSteerStatus] = useState<string | null>(null);
   const [steerBusy, setSteerBusy] = useState(false);
   const steerBusyRef = useRef(false);
@@ -486,8 +564,12 @@ export function LiveWorkspace({
     setPendingSteer(null);
     setSteerError(null);
     setSteerNoteInvalid(false);
+    setSteerStepsInvalid(false);
+    setSteerApprovalsInvalid(false);
     setSteerStatus(null);
     setSteerNote('');
+    setSteerStepsInput('');
+    setSteerApprovalsInput('');
     approvalLoadBusyRef.current = false;
     setApprovalLoadBusy(false);
     approvalBusyRef.current = false;
@@ -886,8 +968,12 @@ export function LiveWorkspace({
     setPendingSteer(null);
     setSteerError(null);
     setSteerNoteInvalid(false);
+    setSteerStepsInvalid(false);
+    setSteerApprovalsInvalid(false);
     setSteerStatus(null);
     setSteerNote('');
+    setSteerStepsInput('');
+    setSteerApprovalsInput('');
   }, [connectedProject, selectedTaskId]);
 
   useEffect(() => {
@@ -1087,36 +1173,48 @@ export function LiveWorkspace({
     if (selectedTask === null || connectedProject === null || steerBusyRef.current) {
       return;
     }
-    if (steerNote.length === 0) {
+    setSteerNoteInvalid(false);
+    setSteerStepsInvalid(false);
+    setSteerApprovalsInvalid(false);
+    const fail = (message: string, field: 'note' | 'steps' | 'approvals' | null) => {
       setPendingSteer(null);
       setSteerStatus(null);
-      setSteerNoteInvalid(true);
-      setSteerError(
-        `Enter a steering note of 1-${LIVE_NOTE_MAX_CHARS} characters without control characters.`,
-      );
-      return;
-    }
+      setSteerNoteInvalid(field === 'note');
+      setSteerStepsInvalid(field === 'steps');
+      setSteerApprovalsInvalid(field === 'approvals');
+      setSteerError(message);
+    };
     if (Array.from(steerNote).length > LIVE_NOTE_MAX_CHARS) {
-      setPendingSteer(null);
-      setSteerStatus(null);
-      setSteerNoteInvalid(true);
-      setSteerError(`Steering note must be 1-${LIVE_NOTE_MAX_CHARS} characters.`);
+      fail(`Steering note must be 1-${LIVE_NOTE_MAX_CHARS} characters.`, 'note');
       return;
     }
-    if (!isLiveSteerNote(steerNote)) {
-      setPendingSteer(null);
-      setSteerStatus(null);
-      setSteerNoteInvalid(true);
-      setSteerError('Steering note must not contain control characters.');
+    if (steerNote.length > 0 && !isLiveSteerNote(steerNote)) {
+      fail('Steering note must not contain control characters.', 'note');
+      return;
+    }
+    const steps = parseSteerSteps(steerStepsInput, selectedTask.step);
+    if (!steps.ok) {
+      fail(steps.message, 'steps');
+      return;
+    }
+    const approvals = parseSteerApprovals(steerApprovalsInput);
+    if (!approvals.ok) {
+      fail(approvals.message, 'approvals');
+      return;
+    }
+    const note = steerNote.length > 0 ? steerNote : undefined;
+    if (steps.value.length === 0 && approvals.value.length === 0 && note === undefined) {
+      fail('Enter a steering note, an invalidated step or an invalidated approval.', null);
       return;
     }
     setSteerError(null);
-    setSteerNoteInvalid(false);
     setSteerStatus(null);
     setPendingSteer({
       expectedVersion: selectedTask.version,
       fromStep: selectedTask.step,
-      note: steerNote,
+      note,
+      invalidatedSteps: steps.value,
+      invalidatedApprovals: approvals.value,
     });
   };
 
@@ -1127,6 +1225,8 @@ export function LiveWorkspace({
     setPendingSteer(null);
     setSteerError(null);
     setSteerNoteInvalid(false);
+    setSteerStepsInvalid(false);
+    setSteerApprovalsInvalid(false);
   };
 
   const confirmSteer = async () => {
@@ -1142,11 +1242,14 @@ export function LiveWorkspace({
     const project = connectedProject;
     const taskId = selectedTaskId;
     const epoch = sessionEpochRef.current;
-    const { expectedVersion, fromStep, note } = pendingSteer;
+    const { expectedVersion, fromStep, note, invalidatedSteps, invalidatedApprovals } =
+      pendingSteer;
     steerBusyRef.current = true;
     setSteerBusy(true);
     setSteerError(null);
     setSteerNoteInvalid(false);
+    setSteerStepsInvalid(false);
+    setSteerApprovalsInvalid(false);
     setSteerStatus(null);
     const result = await steerLiveTask({
       apiBase: base,
@@ -1155,6 +1258,8 @@ export function LiveWorkspace({
       expectedVersion,
       fromStep,
       note,
+      invalidatedSteps,
+      invalidatedApprovals,
       csrfToken,
       fetchImpl,
     });
@@ -1177,6 +1282,8 @@ export function LiveWorkspace({
     }
     const updated = result.value;
     setSteerNote('');
+    setSteerStepsInput('');
+    setSteerApprovalsInput('');
     const current = taskListRef.current;
     if (current === null || current.project_id !== project) {
       setSteerStatus(
@@ -2184,10 +2291,10 @@ export function LiveWorkspace({
             <section className="sb-live-card" aria-label="Steering" data-testid="live-steering">
               <h2>Steering</h2>
               <p className="sb-live-hint" data-testid="live-steering-note">
-                Send a note-only steering request for the selected task{' '}
-                <code>{selectedTask.task_id}</code> through the product API steering route.
-                Invalidated step or approval selection, approval creation, pause and configuration
-                stay outside this view.
+                Send a steering request for the selected task <code>{selectedTask.task_id}</code>{' '}
+                through the product API steering route. At least one of an optional note,
+                invalidated steps or invalidated approvals is required; approval creation, pause and
+                configuration stay outside this view.
               </p>
               <form
                 className="sb-live-form"
@@ -2199,7 +2306,7 @@ export function LiveWorkspace({
                 }}
               >
                 <label className="sb-live-field">
-                  <span>Steering note</span>
+                  <span>Steering note (optional)</span>
                   <input
                     type="text"
                     name="steer-note"
@@ -2221,9 +2328,62 @@ export function LiveWorkspace({
                   id="live-steer-note-hint"
                   data-testid="live-steer-note-hint"
                 >
-                  Required steering note: 1-{LIVE_NOTE_MAX_CHARS} characters without control
-                  characters. The note is sent only after confirmation with the expected version and
-                  from step of the selected task.
+                  Optional steering note: when present 1-{LIVE_NOTE_MAX_CHARS} characters without
+                  control characters. The note is sent only after confirmation with the expected
+                  version, from step and any invalidated steps or approvals of the selected task.
+                </p>
+                <label className="sb-live-field">
+                  <span>Invalidated steps (optional)</span>
+                  <input
+                    type="text"
+                    name="steer-invalidated-steps"
+                    data-testid="live-steer-steps-input"
+                    value={steerStepsInput}
+                    autoComplete="off"
+                    spellCheck={false}
+                    aria-describedby={
+                      steerStepsInvalid
+                        ? 'live-steer-steps-hint live-steer-steps-error'
+                        : 'live-steer-steps-hint'
+                    }
+                    aria-invalid={steerStepsInvalid ? true : undefined}
+                    onChange={(event) => setSteerStepsInput(event.target.value)}
+                  />
+                </label>
+                <p
+                  className="sb-live-hint"
+                  id="live-steer-steps-hint"
+                  data-testid="live-steer-steps-hint"
+                >
+                  Optional comma-separated whole step numbers, each at least the from step
+                  (currently {selectedTask.step}); at most {LIVE_STEER_MAX_ITEMS} unique steps up to{' '}
+                  {LIVE_STEP_MAX}.
+                </p>
+                <label className="sb-live-field">
+                  <span>Invalidated approvals (optional)</span>
+                  <input
+                    type="text"
+                    name="steer-invalidated-approvals"
+                    data-testid="live-steer-approvals-input"
+                    value={steerApprovalsInput}
+                    autoComplete="off"
+                    spellCheck={false}
+                    aria-describedby={
+                      steerApprovalsInvalid
+                        ? 'live-steer-approvals-hint live-steer-approvals-error'
+                        : 'live-steer-approvals-hint'
+                    }
+                    aria-invalid={steerApprovalsInvalid ? true : undefined}
+                    onChange={(event) => setSteerApprovalsInput(event.target.value)}
+                  />
+                </label>
+                <p
+                  className="sb-live-hint"
+                  id="live-steer-approvals-hint"
+                  data-testid="live-steer-approvals-hint"
+                >
+                  Optional comma-separated approval ids of 1-64 characters (letters, digits, _, -,
+                  ., :); at most {LIVE_STEER_MAX_ITEMS}.
                 </p>
                 <div className="sb-live-actions">
                   <button
@@ -2248,8 +2408,19 @@ export function LiveWorkspace({
                     Steer task <code>{selectedTaskId}</code> in project{' '}
                     <code>{connectedProject}</code> from step <code>{pendingSteer.fromStep}</code>{' '}
                     at expected version <code>{pendingSteer.expectedVersion}</code> with the note{' '}
-                    <code>{pendingSteer.note}</code>? This sends one steering request to the product
-                    API.
+                    <code>{pendingSteer.note ?? 'none'}</code>, invalidated steps{' '}
+                    <code>
+                      {pendingSteer.invalidatedSteps.length === 0
+                        ? 'none'
+                        : pendingSteer.invalidatedSteps.join(', ')}
+                    </code>{' '}
+                    and invalidated approvals{' '}
+                    <code>
+                      {pendingSteer.invalidatedApprovals.length === 0
+                        ? 'none'
+                        : pendingSteer.invalidatedApprovals.join(', ')}
+                    </code>
+                    ? This sends one steering request to the product API.
                   </p>
                   <div className="sb-live-actions">
                     <button
@@ -2281,7 +2452,15 @@ export function LiveWorkspace({
                   className="sb-live-banner"
                   role="alert"
                   data-testid="live-steer-error"
-                  id={steerNoteInvalid ? 'live-steer-note-error' : undefined}
+                  id={
+                    steerNoteInvalid
+                      ? 'live-steer-note-error'
+                      : steerStepsInvalid
+                        ? 'live-steer-steps-error'
+                        : steerApprovalsInvalid
+                          ? 'live-steer-approvals-error'
+                          : undefined
+                  }
                 >
                   <span className="ph ph-warning-circle" aria-hidden="true" />
                   <span>{steerError}</span>

@@ -94,6 +94,8 @@ import {
   isLiveRouteScopePolicy,
   isLiveRouteScopeScope,
   isLiveRouteScopeToken,
+  isLiveSteerInvalidatedApprovals,
+  isLiveSteerInvalidatedSteps,
   isLiveSteerNote,
   isLiveSteerStep,
   listLiveApprovals,
@@ -742,18 +744,48 @@ describe('live product API contract binding', () => {
         label,
       });
     }
-    for (const [key, status, error, kind] of [
-      ['steer_version_conflict', 409, 'version_conflict', 'protocol'],
-      ['steer_invalid_transition', 409, 'invalid_transition', 'protocol'],
-      ['steer_invalid_body', 400, 'invalid_body', 'protocol'],
-      ['steer_not_found', 404, 'not_found', 'denied'],
-      ['steer_before_reauth', 403, 'fresh_reauth_required', 'reauth'],
+    for (const key of [
+      'steer_version_conflict',
+      'steer_invalid_transition',
+      'steer_invalid_body',
+      'steer_not_found',
+      'steer_before_reauth',
     ] as const) {
+      const [status, error, kind] = {
+        steer_version_conflict: [409, 'version_conflict', 'protocol'],
+        steer_invalid_transition: [409, 'invalid_transition', 'protocol'],
+        steer_invalid_body: [400, 'invalid_body', 'protocol'],
+        steer_not_found: [404, 'not_found', 'denied'],
+        steer_before_reauth: [403, 'fresh_reauth_required', 'reauth'],
+      }[key] as [number, string, string];
       const record = golden.write[key]!;
       expect(record.status, key).toBe(status);
       expect(parseLiveErrorResponse(record.status, record.body), key).toEqual({
         ok: true,
         value: { kind, status, error },
+      });
+    }
+    // The invalidation-only steering capture parses as a task summary and
+    // carries a versioned task; its malformed-body refusals map to invalid_body.
+    expect(golden.write.steer_invalidated!.status).toBe(200);
+    const invalidated = parseLiveSteerResponse(golden.write.steer_invalidated!.body, 'task-omega');
+    expect(invalidated.ok).toBe(true);
+    if (invalidated.ok) {
+      expect(invalidated.value.task_id).toBe('task-omega');
+      expect(invalidated.value.version).toBe(4);
+    }
+    for (const key of [
+      'steer_empty_invalid_body',
+      'steer_step_below_from_invalid_body',
+      'steer_duplicate_step_invalid_body',
+      'steer_invalid_approval_invalid_body',
+      'steer_too_many_invalid_body',
+    ] as const) {
+      const record = golden.write[key]!;
+      expect(record.status, key).toBe(400);
+      expect(parseLiveErrorResponse(record.status, record.body), key).toEqual({
+        ok: true,
+        value: { kind: 'protocol', status: 400, error: 'invalid_body' },
       });
     }
   });
@@ -1697,6 +1729,101 @@ describe('live steering client helpers', () => {
       expect(await steerLiveTask({ ...baseInput, ...patch }), JSON.stringify(patch)).toEqual({
         ok: false,
         label: patch.apiBase ? LIVE_API_BASE_INVALID : LIVE_PAYLOAD_INVALID,
+      });
+    }
+    expect(invalidCalls).toBe(0);
+  });
+
+  it('sends invalidation-only steering without a note key and validates both invalidation arrays', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return fakeJsonResponse(200, golden.write.steer_invalidated!.body);
+    }) as unknown as typeof fetch;
+    const result = await steerLiveTask({
+      apiBase: '',
+      projectId: golden.project_id,
+      taskId: 'task-omega',
+      expectedVersion: 3,
+      fromStep: 0,
+      invalidatedSteps: [0, 2],
+      invalidatedApprovals: ['approval-1', 'approval:2'],
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl,
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.version).toBe(4);
+    }
+    expect(calls).toHaveLength(1);
+    const body = JSON.parse(String(calls[0]!.init.body)) as Record<string, unknown>;
+    expect(body).toEqual({
+      expected_version: 3,
+      from_step: 0,
+      invalidated_steps: [0, 2],
+      invalidated_approvals: ['approval-1', 'approval:2'],
+    });
+    expect('note' in body).toBe(false);
+
+    // Validators mirror the Rust bounds.
+    expect(isLiveSteerInvalidatedSteps([])).toBe(true);
+    expect(isLiveSteerInvalidatedSteps([0, 1, 2])).toBe(true);
+    expect(isLiveSteerInvalidatedApprovals([])).toBe(true);
+    expect(isLiveSteerInvalidatedApprovals(['approval-1', 'approval:2', 'a.b_c'])).toBe(true);
+    const tooMany = Array.from({ length: LIVE_STEER_MAX_ITEMS + 1 }, (_, index) => index);
+    for (const value of [
+      null,
+      '0',
+      [0, 0],
+      [-1],
+      [LIVE_STEP_MAX + 1],
+      [1.5],
+      [Number.NaN],
+      ['0'],
+      tooMany,
+    ]) {
+      expect(isLiveSteerInvalidatedSteps(value), JSON.stringify(value)).toBe(false);
+    }
+    for (const value of [
+      null,
+      'approval-1',
+      [''],
+      ['bad id'],
+      ['approval-1', ''],
+      ['x'.repeat(65)],
+      [7],
+      Array.from({ length: LIVE_STEER_MAX_ITEMS + 1 }, (_, index) => `approval-${index}`),
+    ]) {
+      expect(isLiveSteerInvalidatedApprovals(value), JSON.stringify(value)).toBe(false);
+    }
+
+    let invalidCalls = 0;
+    const noNetwork = (async () => {
+      invalidCalls += 1;
+      return fakeJsonResponse(200, golden.write.steer_invalidated!.body);
+    }) as unknown as typeof fetch;
+    const baseInput = {
+      apiBase: '',
+      projectId: golden.project_id,
+      taskId: 'task-omega',
+      expectedVersion: 3,
+      fromStep: 1,
+      invalidatedSteps: [1],
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl: noNetwork,
+    };
+    for (const patch of [
+      { invalidatedSteps: [0] },
+      { invalidatedSteps: [1, 1] },
+      { invalidatedSteps: tooMany },
+      { invalidatedApprovals: ['bad id'] },
+      { invalidatedApprovals: Array.from({ length: 17 }, (_, index) => `approval-${index}`) },
+      { invalidatedSteps: [], invalidatedApprovals: [], note: undefined },
+      { note: null as unknown as string },
+    ]) {
+      expect(await steerLiveTask({ ...baseInput, ...patch }), JSON.stringify(patch)).toEqual({
+        ok: false,
+        label: LIVE_PAYLOAD_INVALID,
       });
     }
     expect(invalidCalls).toBe(0);

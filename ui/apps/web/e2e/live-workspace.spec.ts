@@ -1084,7 +1084,7 @@ test('live steering sends note-only steering only after confirmation and passes 
   // with fixed messages and no request.
   await page.getByTestId('live-steer-review').click();
   await expect(page.getByTestId('live-steer-error')).toContainText(
-    'Enter a steering note of 1-256 characters without control characters.',
+    'Enter a steering note, an invalidated step or an invalidated approval.',
   );
   await page.getByTestId('live-steer-note-input').fill('x'.repeat(257));
   await page.getByTestId('live-steer-review').click();
@@ -1239,6 +1239,196 @@ test('live steering sends note-only steering only after confirmation and passes 
       (pathname) =>
         pathname === '/api/v1/auth/enroll' ||
         pathname === '/api/v1/auth/reauth' ||
+        pathname === `/api/v1/projects/${golden.project_id}/tasks` ||
+        pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/events` ||
+        pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/steer`,
+    ),
+  ).toBe(true);
+});
+
+test('live steering sends invalidation-only steering only after confirmation and passes accessibility', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
+  const steerLog: Array<{
+    path: string;
+    headers: Record<string, string>;
+    body: unknown;
+  }> = [];
+  const paths: string[] = [];
+  await page.route(/\/api\/v1\//, async (route: Route) => {
+    const request = route.request();
+    const url = request.url();
+    const pathname = new URL(url).pathname;
+    paths.push(pathname);
+    if (url.endsWith('/api/v1/auth/enroll')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          session_id: 'session-invalidation',
+          cookie_value: 'tok-invalidation',
+          csrf_token: CSRF,
+        }),
+      });
+      return;
+    }
+    if (url.includes('/events')) {
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+        body: `event: resync\ndata: ${JSON.stringify({
+          contract_version: 11,
+          error: 'resync_required',
+          min_seq: 2,
+        })}\n\n`,
+      });
+      return;
+    }
+    if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(golden.task_list),
+      });
+      return;
+    }
+    if (url.endsWith(`/projects/${golden.project_id}/tasks/task-alpha/steer`)) {
+      steerLog.push({ path: pathname, headers: request.headers(), body: request.postDataJSON() });
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(writeBody('steer_invalidated')),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'not_found' }),
+    });
+  });
+
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await connect(page);
+  await expect(page.getByTestId('live-steering')).toBeVisible();
+  await expect(page.getByTestId('live-steer-steps-input')).toBeVisible();
+  await expect(page.getByTestId('live-steer-approvals-input')).toBeVisible();
+  expect(steerLog).toHaveLength(0);
+
+  // Malformed invalidation fields are refused client-side with fixed messages.
+  await page.getByTestId('live-steer-steps-input').fill('0');
+  await page.getByTestId('live-steer-review').click();
+  await expect(page.getByTestId('live-steer-error')).toContainText(
+    'Invalidated steps must be at least from step 1.',
+  );
+  await expect(page.getByTestId('live-steer-steps-input')).toHaveAttribute('aria-invalid', 'true');
+  await expect(page.getByTestId('live-steer-steps-input')).toHaveAttribute(
+    'aria-describedby',
+    'live-steer-steps-hint live-steer-steps-error',
+  );
+  await expect(page.locator('[data-testid="live-steer-confirm-panel"]')).toHaveCount(0);
+  await page.getByTestId('live-steer-steps-input').fill('');
+  await page.getByTestId('live-steer-approvals-input').fill('bad id');
+  await page.getByTestId('live-steer-review').click();
+  await expect(page.getByTestId('live-steer-error')).toContainText(
+    'Invalidated approvals must be comma-separated approval ids of 1-64 characters',
+  );
+  await expect(page.getByTestId('live-steer-approvals-input')).toHaveAttribute(
+    'aria-invalid',
+    'true',
+  );
+  expect(steerLog).toHaveLength(0);
+
+  // The confirmation gate names the invalidation values and sends nothing until confirmed.
+  await page.getByTestId('live-steer-approvals-input').fill('approval-1, approval:2');
+  await page.getByTestId('live-steer-steps-input').fill('1, 2');
+  await page.getByTestId('live-steer-review').click();
+  const confirmText = page.getByTestId('live-steer-confirm-text');
+  await expect(confirmText).toContainText('task-alpha');
+  await expect(confirmText).toContainText(golden.project_id);
+  await expect(confirmText).toContainText('expected version 2');
+  await expect(confirmText).toContainText('from step 1');
+  await expect(confirmText).toContainText('with the note none');
+  await expect(confirmText).toContainText('invalidated steps 1, 2');
+  await expect(confirmText).toContainText('invalidated approvals approval-1, approval:2');
+  await expect(page.getByTestId('live-steer-confirm')).toBeFocused();
+  expect(steerLog).toHaveLength(0);
+  await page.getByTestId('live-steer-close').click();
+  await expect(page.getByTestId('live-steer-confirm-panel')).toHaveCount(0);
+  await expect(page.getByTestId('live-steer-review')).toBeFocused();
+  expect(steerLog).toHaveLength(0);
+
+  // Keyboard operation sends the exact body without a note key and clears all inputs.
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-steer-confirm-panel')).toBeVisible();
+  await expect(page.getByTestId('live-steer-confirm')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-steer-status')).toContainText(
+    'Task task-alpha steered (queued, version 4).',
+  );
+  await expect(page.getByTestId('live-steer-review')).toBeFocused();
+  expect(steerLog).toHaveLength(1);
+  expect(steerLog[0]!.path).toBe(`/api/v1/projects/${golden.project_id}/tasks/task-alpha/steer`);
+  expect(steerLog[0]!.body).toEqual({
+    expected_version: 2,
+    from_step: 1,
+    invalidated_steps: [1, 2],
+    invalidated_approvals: ['approval-1', 'approval:2'],
+  });
+  expect(Object.keys(steerLog[0]!.body as Record<string, unknown>)).not.toContain('note');
+  expect(steerLog[0]!.headers['x-csrf-token']).toBe(CSRF);
+  expect(steerLog[0]!.headers['origin']).toBe(BASE_URL);
+  expect(steerLog[0]!.headers['content-type']).toContain('application/json');
+  await expect(page.getByTestId('live-steer-steps-input')).toHaveValue('');
+  await expect(page.getByTestId('live-steer-approvals-input')).toHaveValue('');
+  await expect(page.getByTestId('live-steer-note-input')).toHaveValue('');
+
+  // Accessibility with an open invalidation gate, at 200 % zoom and in light appearance.
+  await page.getByTestId('live-steer-steps-input').fill('1');
+  await page.getByTestId('live-steer-approvals-input').fill('approval-1');
+  await page.getByTestId('live-steer-review').click();
+  await expect(page.getByTestId('live-steer-confirm-panel')).toBeVisible();
+  const metrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    verticalOverflow: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+  }));
+  expect(metrics.horizontalOverflow).toBeLessThanOrEqual(1);
+  expect(metrics.verticalOverflow).toBeLessThanOrEqual(1);
+  const axe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(axe.violations).toEqual([]);
+
+  await page.setViewportSize({ width: 640, height: 450 });
+  const zoomMetrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  }));
+  expect(zoomMetrics.horizontalOverflow).toBeLessThanOrEqual(1);
+  const zoomAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(zoomAxe.violations).toEqual([]);
+
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.reload();
+  await connect(page);
+  await page.getByTestId('live-steer-steps-input').fill('1');
+  await page.getByTestId('live-steer-approvals-input').fill('approval-1');
+  await page.getByTestId('live-steer-review').click();
+  await expect(page.getByTestId('live-steer-confirm-panel')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-resolved', 'light');
+  const lightAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(lightAxe.violations).toEqual([]);
+
+  expect(steerLog).toHaveLength(1);
+  expect(
+    paths.every(
+      (pathname) =>
+        pathname === '/api/v1/auth/enroll' ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/events` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/steer`,

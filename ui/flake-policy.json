@@ -59,6 +59,7 @@
     "live writer keeps refusals visible, never retries and passes accessibility",
     "live task controls stop, cancel and resume only after confirmation and pass accessibility",
     "live steering sends note-only steering only after confirmation and passes accessibility",
+    "live steering sends invalidation-only steering only after confirmation and passes accessibility",
     "live approval inbox loads on demand and decides only after confirmation and passes accessibility",
     "live route scope loads on demand and changes only after confirmation and passes accessibility"
   ],
