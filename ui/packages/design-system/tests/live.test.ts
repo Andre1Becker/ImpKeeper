@@ -15,6 +15,10 @@ import {
   LIVE_ERROR_INVALID_TRANSITION,
   LIVE_ERROR_MISSING_CHECKPOINT,
   LIVE_ERROR_VERSION_CONFLICT,
+  LIVE_NOTE_MAX_CHARS,
+  LIVE_STEER_BODY_KEYS,
+  LIVE_STEER_MAX_ITEMS,
+  LIVE_STEP_MAX,
   LIVE_FRAME_KEYS,
   LIVE_PAYLOAD_INVALID,
   LIVE_PRODUCT_API_CONTRACT_VERSION,
@@ -42,6 +46,8 @@ import {
   isLiveExpectedVersion,
   isLiveGoal,
   isLiveReauthSecret,
+  isLiveSteerNote,
+  isLiveSteerStep,
   liveDraftKey,
   liveGoalDraftKey,
   liveErrorLabel,
@@ -59,6 +65,7 @@ import {
   parseLiveEventFrame,
   parseLiveReauthResponse,
   parseLiveResyncFrame,
+  parseLiveSteerResponse,
   parseLiveSubmitResponse,
   parseLiveTaskDetail,
   parseLiveTaskList,
@@ -67,6 +74,7 @@ import {
   readLiveGoalDraft,
   reauthLiveOwner,
   runLiveTaskStream,
+  steerLiveTask,
   submitLiveTask,
   validateLiveApiBase,
   writeLiveDraft,
@@ -263,6 +271,24 @@ describe('live product API contract binding', () => {
       expect(productApiSource, action).toContain(`"${action}" => Some(Self::`);
     }
     expect(remoteSource).toContain('segments[6] == "control"');
+    expect(rustNumberConst(productApiSource, 'PRODUCT_MAX_STEER_ITEMS')).toBe(
+      String(LIVE_STEER_MAX_ITEMS),
+    );
+    expect(rustNumberConst(productApiSource, 'PRODUCT_MAX_NOTE_CHARS')).toBe(
+      String(LIVE_NOTE_MAX_CHARS),
+    );
+    expect(rustNumberConst(productApiSource, 'PRODUCT_MAX_STEP')).toBe(String(LIVE_STEP_MAX));
+    expect(LIVE_STEER_BODY_KEYS).toEqual([
+      'expected_version',
+      'from_step',
+      'invalidated_steps',
+      'invalidated_approvals',
+      'note',
+    ]);
+    for (const key of LIVE_STEER_BODY_KEYS) {
+      expect(remoteSource, key).toContain(key);
+    }
+    expect(remoteSource).toContain('segments[6] == "steer"');
   });
 
   it('parses the Rust-generated task list, detail and event stream golden', () => {
@@ -597,6 +623,61 @@ describe('live product API contract binding', () => {
     expect(liveErrorLabel('control_blocked')).toBe('Blocked by a task control guard');
     expect(liveErrorLabel('not_found')).toBe('Not found');
     expect(liveErrorLabel('route_not_allowed')).toBe('Route not allowed');
+  });
+
+  it('parses every Rust-generated steering response and fails closed on malformed variants', () => {
+    expect(golden.write.steer_success!.status).toBe(200);
+    expect(golden.write.steer_success!.content_type).toContain('application/json');
+    const steer = parseLiveSteerResponse(golden.write.steer_success!.body, 'task-omega');
+    expect(steer.ok).toBe(true);
+    if (steer.ok) {
+      expect(steer.value.task_id).toBe('task-omega');
+      expect(steer.value.status).toBe('queued');
+      expect(steer.value.version).toBe(3);
+      expect(steer.value.step).toBe(0);
+    }
+    for (const [body, expectedId, label] of [
+      [golden.write.steer_success!.body, 'task-alpha', LIVE_PAYLOAD_INVALID],
+      [
+        { ...(golden.write.steer_success!.body as Record<string, unknown>), extra: true },
+        'task-omega',
+        LIVE_PAYLOAD_INVALID,
+      ],
+      [
+        {
+          contract_version: 10,
+          task: (golden.write.steer_success!.body as { task: unknown }).task,
+        },
+        'task-omega',
+        LIVE_CONTRACT_VERSION,
+      ],
+      [
+        { contract_version: 11, task: { task_id: 'task-omega' } },
+        'task-omega',
+        LIVE_PAYLOAD_INVALID,
+      ],
+      [golden.write.steer_success!.body, 'bad id', LIVE_PAYLOAD_INVALID],
+      [null, 'task-omega', LIVE_PAYLOAD_INVALID],
+    ] as const) {
+      expect(parseLiveSteerResponse(body, expectedId), JSON.stringify(body)).toEqual({
+        ok: false,
+        label,
+      });
+    }
+    for (const [key, status, error, kind] of [
+      ['steer_version_conflict', 409, 'version_conflict', 'protocol'],
+      ['steer_invalid_transition', 409, 'invalid_transition', 'protocol'],
+      ['steer_invalid_body', 400, 'invalid_body', 'protocol'],
+      ['steer_not_found', 404, 'not_found', 'denied'],
+      ['steer_before_reauth', 403, 'fresh_reauth_required', 'reauth'],
+    ] as const) {
+      const record = golden.write[key]!;
+      expect(record.status, key).toBe(status);
+      expect(parseLiveErrorResponse(record.status, record.body), key).toEqual({
+        ok: true,
+        value: { kind, status, error },
+      });
+    }
   });
 });
 
@@ -1154,6 +1235,234 @@ describe('live task control client helpers', () => {
       throw new Error('offline');
     }) as unknown as typeof fetch;
     expect(await controlLiveTask({ ...input, fetchImpl: offline })).toEqual({
+      ok: false,
+      label: 'network_error',
+    });
+    expect(networkCalls).toBe(1);
+  });
+});
+
+describe('live steering client helpers', () => {
+  it('sends one note-only steering request with the exact body, CSRF header and no retry', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return fakeJsonResponse(200, golden.write.steer_success!.body);
+    }) as unknown as typeof fetch;
+    const result = await steerLiveTask({
+      apiBase: '/proxy',
+      projectId: golden.project_id,
+      taskId: 'task-omega',
+      expectedVersion: 2,
+      fromStep: 0,
+      note: 'focus on the verified report',
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl,
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.task_id).toBe('task-omega');
+      expect(result.value.status).toBe('queued');
+      expect(result.value.version).toBe(3);
+      expect(result.value.step).toBe(0);
+    }
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe(
+      `/proxy/api/v1/projects/${golden.project_id}/tasks/task-omega/steer`,
+    );
+    expect(calls[0]!.init.method).toBe('POST');
+    expect(calls[0]!.init.credentials).toBe('same-origin');
+    expect(calls[0]!.init.headers).toMatchObject({
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': 'csrf-token-0123456789',
+    });
+    const body = JSON.parse(String(calls[0]!.init.body)) as Record<string, unknown>;
+    expect(body).toEqual({
+      expected_version: 2,
+      from_step: 0,
+      invalidated_steps: [],
+      invalidated_approvals: [],
+      note: 'focus on the verified report',
+    });
+    expect(Object.keys(body).sort()).toEqual([...LIVE_STEER_BODY_KEYS].sort());
+    for (const key of LIVE_STEER_BODY_KEYS) {
+      expect(String(calls[0]!.init.body).match(new RegExp(`"${key}"`, 'g')), key).toHaveLength(1);
+    }
+
+    // A refusal performs exactly one request too (no automatic retry).
+    let refusedCalls = 0;
+    const refused = await steerLiveTask({
+      apiBase: '',
+      projectId: golden.project_id,
+      taskId: 'task-omega',
+      expectedVersion: 2,
+      fromStep: 0,
+      note: 'focus on the verified report',
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl: (async () => {
+        refusedCalls += 1;
+        return fakeJsonResponse(409, golden.write.steer_version_conflict!.body);
+      }) as unknown as typeof fetch,
+    });
+    expect(refused).toEqual({ ok: false, label: 'version_conflict' });
+    expect(refusedCalls).toBe(1);
+
+    for (const [status, goldenBody, label] of [
+      [403, golden.write.steer_before_reauth!.body, 'fresh_reauth_required'],
+      [400, golden.write.steer_invalid_body!.body, 'invalid_body'],
+      [404, golden.write.steer_not_found!.body, 'not_found'],
+      [409, golden.write.steer_invalid_transition!.body, 'invalid_transition'],
+      [503, { error: 'source_unavailable' }, 'source_unavailable'],
+      [403, { error: 'route_not_allowed' }, 'route_not_allowed'],
+      [403, { error: 'owner_required' }, 'owner_required'],
+    ] as const) {
+      let callsForLabel = 0;
+      expect(
+        await steerLiveTask({
+          apiBase: '',
+          projectId: golden.project_id,
+          taskId: 'task-omega',
+          expectedVersion: 2,
+          fromStep: 0,
+          note: 'focus on the verified report',
+          csrfToken: 'csrf-token-0123456789',
+          fetchImpl: (async () => {
+            callsForLabel += 1;
+            return fakeJsonResponse(status, goldenBody);
+          }) as unknown as typeof fetch,
+        }),
+        JSON.stringify(goldenBody),
+      ).toEqual({ ok: false, label });
+      expect(callsForLabel, JSON.stringify(goldenBody)).toBe(1);
+    }
+  });
+
+  it('validates the note, expected version and from step before any request', async () => {
+    expect(isLiveSteerNote('focus')).toBe(true);
+    expect(isLiveSteerNote(' ')).toBe(true);
+    expect(isLiveSteerNote('x'.repeat(LIVE_NOTE_MAX_CHARS))).toBe(true);
+    expect(isLiveSteerNote('😀'.repeat(LIVE_NOTE_MAX_CHARS))).toBe(true);
+    for (const value of [
+      '',
+      'x'.repeat(LIVE_NOTE_MAX_CHARS + 1),
+      'line\nbreak',
+      'tab\tnote',
+      'nul\u0000note',
+      'del\u007fnote',
+      'c1\u0085note',
+      7,
+      null,
+      undefined,
+      'lone\ud800surrogate',
+      'lone\udfffsurrogate',
+    ]) {
+      expect(isLiveSteerNote(value), JSON.stringify(value)).toBe(false);
+    }
+    expect(isLiveSteerNote('valid \ud83d\ude00 pair')).toBe(true);
+    expect(isLiveSteerStep(0)).toBe(true);
+    expect(isLiveSteerStep(LIVE_STEP_MAX)).toBe(true);
+    for (const value of [-1, 1.5, LIVE_STEP_MAX + 1, Number.NaN, '0', null]) {
+      expect(isLiveSteerStep(value), String(value)).toBe(false);
+    }
+
+    let invalidCalls = 0;
+    const noNetwork = (async () => {
+      invalidCalls += 1;
+      return fakeJsonResponse(200, golden.write.steer_success!.body);
+    }) as unknown as typeof fetch;
+    const baseInput = {
+      apiBase: '',
+      projectId: golden.project_id,
+      taskId: 'task-omega',
+      expectedVersion: 2,
+      fromStep: 0,
+      note: 'focus on the verified report',
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl: noNetwork,
+    };
+    for (const patch of [
+      { note: '' },
+      { note: 'lone\ud800surrogate' },
+      { note: 'x'.repeat(LIVE_NOTE_MAX_CHARS + 1) },
+      { note: 'line\nbreak' },
+      { note: 'del\u007fnote' },
+      { expectedVersion: 0 },
+      { expectedVersion: LIVE_EXPECTED_VERSION_MAX + 1 },
+      { expectedVersion: 1.5 },
+      { fromStep: -1 },
+      { fromStep: LIVE_STEP_MAX + 1 },
+      { fromStep: 1.5 },
+      { csrfToken: '' },
+      { taskId: 'bad id' },
+      { projectId: 'bad id' },
+      { apiBase: 'https://example.test' },
+    ]) {
+      expect(await steerLiveTask({ ...baseInput, ...patch }), JSON.stringify(patch)).toEqual({
+        ok: false,
+        label: patch.apiBase ? LIVE_API_BASE_INVALID : LIVE_PAYLOAD_INVALID,
+      });
+    }
+    expect(invalidCalls).toBe(0);
+  });
+
+  it('requires status 200, fails closed on malformed bodies and maps network errors once', async () => {
+    const input = {
+      apiBase: '',
+      projectId: golden.project_id,
+      taskId: 'task-omega',
+      expectedVersion: 2,
+      fromStep: 0,
+      note: 'focus on the verified report',
+      csrfToken: 'csrf-token-0123456789',
+    };
+    expect(
+      await steerLiveTask({
+        ...input,
+        fetchImpl: (async () =>
+          fakeJsonResponse(201, golden.write.steer_success!.body)) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      await steerLiveTask({
+        ...input,
+        fetchImpl: (async () =>
+          fakeJsonResponse(200, {
+            contract_version: 10,
+            task: (golden.write.steer_success!.body as { task: unknown }).task,
+          })) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_CONTRACT_VERSION });
+    expect(
+      await steerLiveTask({
+        ...input,
+        fetchImpl: (async () =>
+          fakeJsonResponse(200, {
+            contract_version: 11,
+            task: {
+              ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
+              task_id: 'task-other',
+            },
+          })) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      await steerLiveTask({
+        ...input,
+        fetchImpl: (async () =>
+          fakeJsonResponse(409, {
+            error: 'resync_required',
+            min_seq: 2,
+          })) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+
+    let networkCalls = 0;
+    const offline = (async () => {
+      networkCalls += 1;
+      throw new Error('offline');
+    }) as unknown as typeof fetch;
+    expect(await steerLiveTask({ ...input, fetchImpl: offline })).toEqual({
       ok: false,
       label: 'network_error',
     });

@@ -492,6 +492,112 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         control_missing_checkpoint.status, 409,
         "control missing checkpoint"
     );
+    // Contrast task: a goal-bearing task `task-omega` submitted for steering
+    // (queued at version 2 with step 0), then steered with the step from its
+    // summary and refused with a stale expected version, an explicit `null`
+    // note and an unknown task. `task-gamma` is cancelled (terminal) here.
+    let steer_submit = post_json(
+        addr,
+        &submit_path,
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"task_id":"task-omega","goal":"steer the fixture task"}"#,
+    );
+    assert_eq!(steer_submit.status, 201, "steer contrast task created");
+    let steer_submit_body = json_body(&steer_submit);
+    let steer_from_step = steer_submit_body["task"]["step"]
+        .as_i64()
+        .expect("steer task step");
+    let steer_version = steer_submit_body["task"]["version"]
+        .as_u64()
+        .expect("steer task version") as u32;
+    let steer_path = |task: &str| format!("/api/v1/projects/{PROJECT}/tasks/{task}/steer");
+    let steer_success_body = json!({
+        "expected_version": steer_version,
+        "from_step": steer_from_step,
+        "invalidated_steps": [],
+        "invalidated_approvals": [],
+        "note": "focus on the verified report",
+    })
+    .to_string();
+    let steer_success = post_json(
+        addr,
+        &steer_path("task-omega"),
+        Some(&cookie),
+        Some(&csrf),
+        &steer_success_body,
+    );
+    assert_eq!(steer_success.status, 200, "steer success");
+    let steer_success_value = json_body(&steer_success);
+    assert_eq!(
+        steer_success_value["task"]["version"],
+        json!(steer_version + 1),
+        "steer increments the task version"
+    );
+    assert_eq!(
+        steer_success_value["task"]["task_id"],
+        json!("task-omega"),
+        "steer echoes the task id"
+    );
+    let steer_version_conflict = post_json(
+        addr,
+        &steer_path("task-omega"),
+        Some(&cookie),
+        Some(&csrf),
+        &steer_success_body,
+    );
+    assert_eq!(steer_version_conflict.status, 409, "steer version conflict");
+    let steer_invalid_transition_body = json!({
+        "expected_version": 5,
+        "from_step": 0,
+        "invalidated_steps": [],
+        "invalidated_approvals": [],
+        "note": "steer a cancelled task",
+    })
+    .to_string();
+    let steer_invalid_transition = post_json(
+        addr,
+        &steer_path("task-gamma"),
+        Some(&cookie),
+        Some(&csrf),
+        &steer_invalid_transition_body,
+    );
+    assert_eq!(
+        steer_invalid_transition.status, 409,
+        "steer invalid transition"
+    );
+    let steer_invalid_body_payload = json!({
+        "expected_version": steer_version + 1,
+        "from_step": 0,
+        "invalidated_steps": [],
+        "invalidated_approvals": [],
+        "note": null,
+    })
+    .to_string();
+    let steer_invalid_body = post_json(
+        addr,
+        &steer_path("task-omega"),
+        Some(&cookie),
+        Some(&csrf),
+        &steer_invalid_body_payload,
+    );
+    assert_eq!(steer_invalid_body.status, 400, "steer invalid body");
+    let steer_not_found_body = json!({
+        "expected_version": 1,
+        "from_step": 0,
+        "invalidated_steps": [],
+        "invalidated_approvals": [],
+        "note": "unknown task",
+    })
+    .to_string();
+    let steer_not_found = post_json(
+        addr,
+        &steer_path("task-missing"),
+        Some(&cookie),
+        Some(&csrf),
+        &steer_not_found_body,
+    );
+    assert_eq!(steer_not_found.status, 404, "steer not found");
     // A second enrolled session has no fresh reauthentication proof of its own.
     let issued = post_json(
         addr,
@@ -514,6 +620,22 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         r#"{"action":"resume","expected_version":5}"#,
     );
     assert_eq!(control_before_reauth.status, 403, "control before reauth");
+    let steer_before_reauth_body = json!({
+        "expected_version": steer_version + 1,
+        "from_step": steer_from_step,
+        "invalidated_steps": [],
+        "invalidated_approvals": [],
+        "note": "steer before reauth",
+    })
+    .to_string();
+    let steer_before_reauth = post_json(
+        addr,
+        &steer_path("task-omega"),
+        Some(&second_cookie),
+        Some(&second_csrf),
+        &steer_before_reauth_body,
+    );
+    assert_eq!(steer_before_reauth.status, 403, "steer before reauth");
     // An active global emergency stop refuses a resume as `control_blocked`.
     let emergency_stop = post_json(
         addr,
@@ -557,6 +679,12 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         "control_not_found": response_record(&control_not_found),
         "control_before_reauth": response_record(&control_before_reauth),
         "control_blocked": response_record(&control_blocked),
+        "steer_success": response_record(&steer_success),
+        "steer_version_conflict": response_record(&steer_version_conflict),
+        "steer_invalid_transition": response_record(&steer_invalid_transition),
+        "steer_invalid_body": response_record(&steer_invalid_body),
+        "steer_not_found": response_record(&steer_not_found),
+        "steer_before_reauth": response_record(&steer_before_reauth),
     }))
 }
 

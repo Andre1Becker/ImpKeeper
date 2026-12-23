@@ -105,7 +105,7 @@ interface LiveRequests {
   enrollHeaders: Array<Record<string, string>>;
 }
 
-function controlBody(key: string): unknown {
+function writeBody(key: string): unknown {
   const body = golden.write[key]!.body as {
     contract_version: number;
     task: Record<string, unknown>;
@@ -259,7 +259,8 @@ test('live workspace connects, replays with cursor reconnect, keeps drafts and s
       .filter((button) => /^(approve|deny|pause|stop|cancel|steer|resume)/i.test(button.label)),
   );
   // The only authority-shaped controls are the fixed live task controls for
-  // the selected task; no approve, deny, pause or steering control exists.
+  // the selected task; no approve, deny, pause or invalidated-step selection
+  // control exists (steering is behind review and confirmation).
   expect(authorityButtons).toEqual([
     { testId: 'live-control-stop', label: 'Stop task' },
     { testId: 'live-control-cancel', label: 'Cancel task' },
@@ -736,9 +737,9 @@ test('live task controls stop, cancel and resume only after confirmation and pas
     body: unknown;
   }> = [];
   const controlResponses = [
-    { status: 200, body: controlBody('control_stop') },
-    { status: 200, body: controlBody('control_resume') },
-    { status: 200, body: controlBody('control_cancel') },
+    { status: 200, body: writeBody('control_stop') },
+    { status: 200, body: writeBody('control_resume') },
+    { status: 200, body: writeBody('control_cancel') },
     { status: 409, body: golden.write.control_version_conflict!.body },
     { status: 403, body: golden.write.control_before_reauth!.body },
     { status: 409, body: golden.write.control_invalid_transition!.body },
@@ -977,6 +978,270 @@ test('live task controls stop, cancel and resume only after confirmation and pas
         pathname === `/api/v1/projects/${golden.project_id}/tasks` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/events` ||
         pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/control`,
+    ),
+  ).toBe(true);
+});
+
+test('live steering sends note-only steering only after confirmation and passes accessibility', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
+  expectedConsoleErrors = [
+    'Failed to load resource: the server responded with a status of 409 (Conflict)',
+    'Failed to load resource: the server responded with a status of 409 (Conflict)',
+    'Failed to load resource: the server responded with a status of 403 (Forbidden)',
+    'Failed to load resource: the server responded with a status of 404 (Not Found)',
+    'Failed to load resource: the server responded with a status of 400 (Bad Request)',
+  ];
+  const secret = 'owner-reauth-fixture-secret';
+  const steerLog: Array<{
+    path: string;
+    headers: Record<string, string>;
+    body: unknown;
+  }> = [];
+  const steerResponses = [
+    { status: 200, body: writeBody('steer_success') },
+    { status: 409, body: golden.write.steer_version_conflict!.body },
+    { status: 403, body: golden.write.steer_before_reauth!.body },
+    { status: 409, body: golden.write.steer_invalid_transition!.body },
+    { status: 404, body: golden.write.steer_not_found!.body },
+    { status: 400, body: golden.write.steer_invalid_body!.body },
+  ];
+  let steerIndex = 0;
+  const paths: string[] = [];
+  await page.route(/\/api\/v1\//, async (route: Route) => {
+    const request = route.request();
+    const url = request.url();
+    const pathname = new URL(url).pathname;
+    paths.push(pathname);
+    if (url.endsWith('/api/v1/auth/enroll')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        }),
+      });
+      return;
+    }
+    if (url.endsWith('/api/v1/auth/reauth')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(golden.write.reauth_success!.body),
+      });
+      return;
+    }
+    if (url.includes('/events')) {
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+        body: `event: resync\ndata: ${JSON.stringify({
+          contract_version: 11,
+          error: 'resync_required',
+          min_seq: 2,
+        })}\n\n`,
+      });
+      return;
+    }
+    if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(golden.task_list),
+      });
+      return;
+    }
+    if (url.endsWith(`/projects/${golden.project_id}/tasks/task-alpha/steer`)) {
+      steerLog.push({ path: pathname, headers: request.headers(), body: request.postDataJSON() });
+      const response = steerResponses[Math.min(steerIndex, steerResponses.length - 1)]!;
+      steerIndex += 1;
+      await route.fulfill({
+        status: response.status,
+        contentType: 'application/json',
+        body: JSON.stringify(response.body),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'not_found' }),
+    });
+  });
+
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await connect(page);
+  const steering = page.getByRole('region', { name: 'Steering' });
+  await expect(steering).toBeVisible();
+  await expect(page.getByTestId('live-steer-note-input')).toBeVisible();
+  await expect(page.getByTestId('live-steer-review')).toHaveText('Review steering');
+  expect(steerLog).toHaveLength(0);
+
+  // Empty, over-long and control-character notes are refused client-side
+  // with fixed messages and no request.
+  await page.getByTestId('live-steer-review').click();
+  await expect(page.getByTestId('live-steer-error')).toContainText(
+    'Enter a steering note of 1-256 characters without control characters.',
+  );
+  await page.getByTestId('live-steer-note-input').fill('x'.repeat(257));
+  await page.getByTestId('live-steer-review').click();
+  await expect(page.getByTestId('live-steer-error')).toContainText(
+    'Steering note must be 1-256 characters.',
+  );
+  await page.getByTestId('live-steer-note-input').fill('bad\u007fnote');
+  await page.getByTestId('live-steer-review').click();
+  await expect(page.getByTestId('live-steer-error')).toContainText(
+    'Steering note must not contain control characters.',
+  );
+  await expect(page.locator('[data-testid="live-steer-confirm-panel"]')).toHaveCount(0);
+  expect(steerLog).toHaveLength(0);
+
+  // The confirmation gate names project, task id, expected version, from step
+  // and note and sends nothing until confirmed.
+  const note = 'focus on the failing report';
+  await page.getByTestId('live-steer-note-input').fill(note);
+  await page.getByTestId('live-steer-review').click();
+  const confirmText = page.getByTestId('live-steer-confirm-text');
+  await expect(confirmText).toContainText('task-alpha');
+  await expect(confirmText).toContainText(golden.project_id);
+  await expect(confirmText).toContainText('expected version 2');
+  await expect(confirmText).toContainText('from step 1');
+  await expect(confirmText).toContainText(note);
+  await expect(page.getByTestId('live-steer-confirm')).toHaveText('Confirm steering');
+  await expect(page.getByTestId('live-steer-confirm')).toBeFocused();
+  expect(steerLog).toHaveLength(0);
+  await page.getByTestId('live-steer-close').click();
+  await expect(page.getByTestId('live-steer-confirm-panel')).toHaveCount(0);
+  await expect(page.getByTestId('live-steer-review')).toBeFocused();
+  expect(steerLog).toHaveLength(0);
+
+  // Keyboard operation: closing the gate returned focus to the Review
+  // steering button, so Enter opens the gate and moves focus to the confirm
+  // control; Enter sends the one request without tabbing from the top, and
+  // focus returns to the review button afterwards.
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-steer-confirm-panel')).toBeVisible();
+  await expect(page.getByTestId('live-steer-confirm')).toBeFocused();
+  expect(steerLog).toHaveLength(0);
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-steer-status')).toContainText(
+    'Task task-alpha steered (queued, version 3).',
+  );
+  await expect(page.getByTestId('live-steer-review')).toBeFocused();
+  expect(steerLog).toHaveLength(1);
+  expect(steerLog[0]!.path).toBe(`/api/v1/projects/${golden.project_id}/tasks/task-alpha/steer`);
+  expect(steerLog[0]!.body).toEqual({
+    expected_version: 2,
+    from_step: 1,
+    invalidated_steps: [],
+    invalidated_approvals: [],
+    note,
+  });
+  expect(steerLog[0]!.headers['x-csrf-token']).toBe(CSRF);
+  expect(steerLog[0]!.headers['origin']).toBe(BASE_URL);
+  expect(steerLog[0]!.headers['content-type']).toContain('application/json');
+  await expect(page.getByTestId('live-steer-note-input')).toHaveValue('');
+  const steeredRow = page.getByTestId('live-task-task-alpha');
+  await expect(steeredRow).toContainText('Queued');
+  await expect(steeredRow).toContainText('Version 3');
+  await expect(steeredRow).toHaveAttribute('aria-pressed', 'true');
+
+  // The merged summary version and step feed the next gate; a stale version
+  // refusal keeps the list, selection and fresh reauthentication state.
+  await page.getByTestId('live-reauth-secret-input').fill(secret);
+  await page.getByTestId('live-reauth-button').click();
+  await expect(page.getByTestId('live-reauth-state')).toHaveAttribute('data-reauth', 'fresh');
+  await page.getByTestId('live-steer-note-input').fill('second steering note');
+  await page.getByTestId('live-steer-review').click();
+  await expect(confirmText).toContainText('expected version 3');
+  await expect(confirmText).toContainText('from step 0');
+  await page.getByTestId('live-steer-confirm').click();
+  await expect(page.getByTestId('live-steer-error')).toContainText('Task changed; reload required');
+  expect(steerLog).toHaveLength(2);
+  await expect(page.getByTestId('live-reauth-state')).toHaveAttribute('data-reauth', 'fresh');
+  await expect(steeredRow).toHaveAttribute('aria-pressed', 'true');
+  await expect(steeredRow).toContainText('Version 3');
+
+  // A fresh_reauth_required refusal clears the reauthentication state and the
+  // typed secret; one request per confirmed action and no automatic retry.
+  await page.getByTestId('live-reauth-secret-input').fill('typed-second-secret');
+  await page.getByTestId('live-steer-note-input').fill('third steering note');
+  await page.getByTestId('live-steer-review').click();
+  await page.getByTestId('live-steer-confirm').click();
+  await expect(page.getByTestId('live-steer-error')).toContainText(
+    'Fresh reauthentication required',
+  );
+  await expect(page.getByTestId('live-reauth-state')).toHaveAttribute('data-reauth', 'none');
+  await expect(page.getByTestId('live-reauth-secret-input')).toHaveValue('');
+  expect(steerLog).toHaveLength(3);
+  await page.waitForTimeout(400);
+  expect(steerLog).toHaveLength(3);
+  expect(await page.content()).not.toContain(secret);
+
+  for (const [label, expectedLength] of [
+    ['Task status does not allow this action', 4],
+    ['Not found', 5],
+    ['Request body rejected', 6],
+  ] as const) {
+    await page.getByTestId('live-steer-note-input').fill('refused steering note');
+    await page.getByTestId('live-steer-review').click();
+    await page.getByTestId('live-steer-confirm').click();
+    await expect(page.getByTestId('live-steer-error')).toContainText(label);
+    expect(steerLog).toHaveLength(expectedLength);
+    await expect(steeredRow).toHaveAttribute('aria-pressed', 'true');
+  }
+
+  // Keep the steering confirmation gate open while auditing accessibility.
+  await page.getByTestId('live-steer-note-input').fill('audit steering note');
+  await page.getByTestId('live-steer-review').click();
+  await expect(page.getByTestId('live-steer-confirm-panel')).toBeVisible();
+  const metrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    verticalOverflow: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+  }));
+  expect(metrics.horizontalOverflow).toBeLessThanOrEqual(1);
+  expect(metrics.verticalOverflow).toBeLessThanOrEqual(1);
+  const axe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(axe.violations).toEqual([]);
+
+  await page.setViewportSize({ width: 640, height: 450 });
+  const zoomMetrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  }));
+  expect(zoomMetrics.horizontalOverflow).toBeLessThanOrEqual(1);
+  const zoomAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(zoomAxe.violations).toEqual([]);
+
+  // The open steering gate also passes axe in the light appearance.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.reload();
+  await connect(page);
+  await page.getByTestId('live-steer-note-input').fill('light appearance steering note');
+  await page.getByTestId('live-steer-review').click();
+  await expect(page.getByTestId('live-steer-confirm-panel')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-resolved', 'light');
+  const lightAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(lightAxe.violations).toEqual([]);
+
+  expect(steerLog).toHaveLength(6);
+  expect(
+    paths.every(
+      (pathname) =>
+        pathname === '/api/v1/auth/enroll' ||
+        pathname === '/api/v1/auth/reauth' ||
+        pathname === `/api/v1/projects/${golden.project_id}/tasks` ||
+        pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/events` ||
+        pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/steer`,
     ),
   ).toBe(true);
 });

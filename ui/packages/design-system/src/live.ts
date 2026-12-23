@@ -3,12 +3,12 @@
  * decoder, a read-only stream state machine and same-origin fetch helpers for
  * the accepted WP13 product API contract version 11.
  *
- * The client submits one task id and its required bounded goal and sends
- * explicit stop, cancel and resume control actions, each after an explicit
- * confirmation, and records an owner reauthentication with the secret kept
- * only in the request body, never in a URL or storage; it never writes
- * approvals, pause, steering or configuration and never renders payload free
- * text: activity labels come from the shared whitelist in `activity.ts`.
+ * The client submits one task id and its required bounded goal, sends
+ * explicit stop, cancel and resume control actions and note-only steering,
+ * each after an explicit confirmation, and records an owner reauthentication
+ * with the secret kept only in the request body, never in a URL or storage;
+ * it never writes approvals, pause or configuration and never renders payload
+ * free text: activity labels come from the shared whitelist in `activity.ts`.
  */
 
 import {
@@ -52,6 +52,16 @@ export type LiveResumePolicy = (typeof LIVE_RESUME_POLICIES)[number];
 export const LIVE_CONTROL_ACTIONS = ['stop', 'cancel', 'resume'] as const;
 export type LiveControlAction = (typeof LIVE_CONTROL_ACTIONS)[number];
 export const LIVE_EXPECTED_VERSION_MAX = 1_000_000;
+export const LIVE_STEER_MAX_ITEMS = 16;
+export const LIVE_NOTE_MAX_CHARS = 256;
+export const LIVE_STEP_MAX = 1_000_000;
+export const LIVE_STEER_BODY_KEYS = [
+  'expected_version',
+  'from_step',
+  'invalidated_steps',
+  'invalidated_approvals',
+  'note',
+] as const;
 
 export const LIVE_SOURCE_LABEL = 'Live product API';
 export const LIVE_ERROR_RESYNC_REQUIRED = 'resync_required';
@@ -1061,6 +1071,42 @@ export function isLiveControlAction(value: unknown): value is LiveControlAction 
   return typeof value === 'string' && (LIVE_CONTROL_ACTIONS as readonly string[]).includes(value);
 }
 
+/**
+ * Validates a steering note before it is sent: 1..=256 Unicode scalar values
+ * with no Unicode control character of any kind (C0, DEL and C1), mirroring
+ * the Rust `!note.is_empty() && chars <= PRODUCT_MAX_NOTE_CHARS &&
+ * !chars.any(char::is_control)` rule. Whitespace-only notes are accepted by
+ * the server, so the client accepts them too. Unpaired UTF-16 surrogates
+ * (0xD800..0xDFFF) are not Unicode scalar values, cannot be encoded as UTF-8
+ * and are refused by the server's JSON parser, so they fail closed here.
+ */
+export function isLiveSteerNote(value: unknown): value is string {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const chars = Array.from(value);
+  if (chars.length === 0 || chars.length > LIVE_NOTE_MAX_CHARS) {
+    return false;
+  }
+  for (const char of chars) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
+      return false;
+    }
+    if (code >= 0xd800 && code <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Validates `from_step` against the accepted `0..=1_000_000` range. */
+export function isLiveSteerStep(value: unknown): value is number {
+  return (
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= LIVE_STEP_MAX
+  );
+}
+
 /** Validates `expected_version` against the accepted `1..=1_000_000` range. */
 export function isLiveExpectedVersion(value: unknown): value is number {
   return (
@@ -1142,6 +1188,86 @@ export async function controlLiveTask(input: {
     return { ok: false, label: LIVE_PAYLOAD_INVALID };
   }
   return parseLiveControlResponse(body.value, input.taskId);
+}
+
+/**
+ * Parses the `200` steering response (`contract_version` plus the nine-key
+ * task summary). The steer route returns the same exact shape as the
+ * task-submission and control responses, so the parser is shared; the
+ * returned task id must echo the task in the steer path.
+ */
+export function parseLiveSteerResponse(
+  input: unknown,
+  expectedTaskId: string,
+): ParseResult<LiveTaskSummary> {
+  return parseLiveControlResponse(input, expectedTaskId);
+}
+
+/**
+ * Sends one explicit note-only steering request to
+ * `POST /api/v1/projects/{project}/tasks/{task}/steer` with the exact-key
+ * JSON body `{expected_version, from_step, invalidated_steps: [],
+ * invalidated_approvals: [], note}`, the session `X-CSRF-Token` header and
+ * same-origin credentials. The note, expected version and from step are
+ * validated before any request; the helper performs exactly one request per
+ * explicit call and never retries automatically.
+ */
+export async function steerLiveTask(input: {
+  apiBase: string;
+  projectId: string;
+  taskId: string;
+  expectedVersion: number;
+  fromStep: number;
+  note: string;
+  csrfToken: string;
+  fetchImpl?: typeof fetch;
+}): Promise<ParseResult<LiveTaskSummary>> {
+  const base = validateLiveApiBase(input.apiBase);
+  if (!base.ok) {
+    return base;
+  }
+  if (
+    !isLiveProjectToken(input.projectId) ||
+    !isLiveTaskToken(input.taskId) ||
+    !isLiveExpectedVersion(input.expectedVersion) ||
+    !isLiveSteerStep(input.fromStep) ||
+    !isLiveSteerNote(input.note) ||
+    input.csrfToken.length === 0
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  let response: Response;
+  try {
+    response = await (input.fetchImpl ?? fetch)(
+      apiPath(base.value, `/api/v1/projects/${input.projectId}/tasks/${input.taskId}/steer`),
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': input.csrfToken,
+        },
+        body: JSON.stringify({
+          expected_version: input.expectedVersion,
+          from_step: input.fromStep,
+          invalidated_steps: [],
+          invalidated_approvals: [],
+          note: input.note,
+        }),
+      },
+    );
+  } catch {
+    return { ok: false, label: 'network_error' };
+  }
+  const body = await readJsonBody(response);
+  if (!response.ok) {
+    return mapLiveWriteFailure(response.status, body);
+  }
+  if (response.status !== 200 || !body.ok) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return parseLiveSteerResponse(body.value, input.taskId);
 }
 
 /**

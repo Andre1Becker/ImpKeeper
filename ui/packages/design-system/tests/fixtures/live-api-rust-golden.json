@@ -222,6 +222,59 @@
       "content_type": "application/json",
       "status": 401
     },
+    "steer_before_reauth": {
+      "body": {
+        "error": "fresh_reauth_required"
+      },
+      "content_type": "application/json",
+      "status": 403
+    },
+    "steer_invalid_body": {
+      "body": {
+        "error": "invalid_body"
+      },
+      "content_type": "application/json",
+      "status": 400
+    },
+    "steer_invalid_transition": {
+      "body": {
+        "error": "invalid_transition"
+      },
+      "content_type": "application/json",
+      "status": 409
+    },
+    "steer_not_found": {
+      "body": {
+        "error": "not_found"
+      },
+      "content_type": "application/json",
+      "status": 404
+    },
+    "steer_success": {
+      "body": {
+        "contract_version": 11,
+        "task": {
+          "attempt": 1,
+          "next_eligible_at": null,
+          "resume_policy": "auto",
+          "status": "queued",
+          "step": 0,
+          "task_id": "task-omega",
+          "updated_at": 1767225600,
+          "version": 3,
+          "wait_reason": null
+        }
+      },
+      "content_type": "application/json",
+      "status": 200
+    },
+    "steer_version_conflict": {
+      "body": {
+        "error": "version_conflict"
+      },
+      "content_type": "application/json",
+      "status": 409
+    },
     "submit_bad_csrf": {
       "body": {
         "error": "csrf or origin check failed"

@@ -6,11 +6,12 @@
  * keeps the CSRF token in memory only and renders the live task list plus the
  * stored task event stream over fetch-based SSE with cursor reconnect, replay
  * and an explicit visible resync state. The owner write section records a
- * fresh reauthentication, submits one task id plus its required bounded goal
- * and offers the selected task's stop, cancel and resume controls, each only
- * after an explicit confirmation (one request per user action, never retried
- * automatically). Composer drafts are kept in local storage per project and
- * task and are never sent.
+ * fresh reauthentication, submits one task id plus its required bounded goal,
+ * offers the selected task's stop, cancel and resume controls and sends a
+ * confirmed note-only steering request, each only after an explicit
+ * confirmation (one request per user action, never retried automatically).
+ * Composer drafts are kept in local storage per project and task and are
+ * never sent.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
@@ -21,6 +22,7 @@ import {
   LIVE_DRAFT_INVALID,
   LIVE_ERROR_FRESH_REAUTH,
   LIVE_GOAL_MAX_CHARS,
+  LIVE_NOTE_MAX_CHARS,
   LIVE_PAYLOAD_INVALID,
   LIVE_SOURCE_LABEL,
   LIVE_STREAM_EVENT_LIMIT,
@@ -33,6 +35,7 @@ import {
   isLiveGoal,
   isLiveProjectToken,
   isLiveReauthSecret,
+  isLiveSteerNote,
   isLiveTaskToken,
   liveErrorLabel,
   mergeLiveTask,
@@ -40,6 +43,7 @@ import {
   readLiveGoalDraft,
   reauthLiveOwner,
   runLiveTaskStream,
+  steerLiveTask,
   submitLiveTask,
   validateLiveApiBase,
   writeLiveDraft,
@@ -226,6 +230,21 @@ export function LiveWorkspace({
   const controlTriggerRef = useRef<HTMLButtonElement | null>(null);
   const controlFocusReturnRef = useRef<HTMLButtonElement | null>(null);
   const controlConfirmRef = useRef<HTMLButtonElement | null>(null);
+  const [steerNote, setSteerNote] = useState('');
+  const [pendingSteer, setPendingSteer] = useState<{
+    expectedVersion: number;
+    fromStep: number;
+    note: string;
+  } | null>(null);
+  const [steerError, setSteerError] = useState<string | null>(null);
+  const [steerNoteInvalid, setSteerNoteInvalid] = useState(false);
+  const [steerStatus, setSteerStatus] = useState<string | null>(null);
+  const [steerBusy, setSteerBusy] = useState(false);
+  const steerBusyRef = useRef(false);
+  const steerReviewRef = useRef<HTMLButtonElement | null>(null);
+  const steerTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const steerFocusReturnRef = useRef<HTMLButtonElement | null>(null);
+  const steerConfirmRef = useRef<HTMLButtonElement | null>(null);
   const sessionEpochRef = useRef(0);
   const taskListRef = useRef<LiveTaskList | null>(null);
 
@@ -247,6 +266,13 @@ export function LiveWorkspace({
     setPendingControl(null);
     setControlError(null);
     setControlStatus(null);
+    steerBusyRef.current = false;
+    setSteerBusy(false);
+    setPendingSteer(null);
+    setSteerError(null);
+    setSteerNoteInvalid(false);
+    setSteerStatus(null);
+    setSteerNote('');
   }, []);
 
   const systemDark = useMemo(() => prefersDark(), []);
@@ -607,6 +633,26 @@ export function LiveWorkspace({
     previous?.focus();
   }, [pendingControl]);
 
+  useEffect(() => {
+    steerFocusReturnRef.current = null;
+    setPendingSteer(null);
+    setSteerError(null);
+    setSteerNoteInvalid(false);
+    setSteerStatus(null);
+    setSteerNote('');
+  }, [connectedProject, selectedTaskId]);
+
+  useEffect(() => {
+    if (pendingSteer !== null) {
+      steerFocusReturnRef.current = steerTriggerRef.current;
+      steerConfirmRef.current?.focus();
+      return;
+    }
+    const previous = steerFocusReturnRef.current;
+    steerFocusReturnRef.current = null;
+    previous?.focus();
+  }, [pendingSteer]);
+
   const events = activeStream.events;
   const groups = useMemo(() => groupActivity(events.map((frame) => frame.event)), [events]);
   const items = groups[0]?.items ?? [];
@@ -698,6 +744,124 @@ export function LiveWorkspace({
     }
   };
 
+  const reviewSteer = () => {
+    if (selectedTask === null || connectedProject === null || steerBusyRef.current) {
+      return;
+    }
+    if (steerNote.length === 0) {
+      setPendingSteer(null);
+      setSteerStatus(null);
+      setSteerNoteInvalid(true);
+      setSteerError(
+        `Enter a steering note of 1-${LIVE_NOTE_MAX_CHARS} characters without control characters.`,
+      );
+      return;
+    }
+    if (Array.from(steerNote).length > LIVE_NOTE_MAX_CHARS) {
+      setPendingSteer(null);
+      setSteerStatus(null);
+      setSteerNoteInvalid(true);
+      setSteerError(`Steering note must be 1-${LIVE_NOTE_MAX_CHARS} characters.`);
+      return;
+    }
+    if (!isLiveSteerNote(steerNote)) {
+      setPendingSteer(null);
+      setSteerStatus(null);
+      setSteerNoteInvalid(true);
+      setSteerError('Steering note must not contain control characters.');
+      return;
+    }
+    setSteerError(null);
+    setSteerNoteInvalid(false);
+    setSteerStatus(null);
+    setPendingSteer({
+      expectedVersion: selectedTask.version,
+      fromStep: selectedTask.step,
+      note: steerNote,
+    });
+  };
+
+  const closeSteerConfirm = () => {
+    if (steerBusyRef.current) {
+      return;
+    }
+    setPendingSteer(null);
+    setSteerError(null);
+    setSteerNoteInvalid(false);
+  };
+
+  const confirmSteer = async () => {
+    if (
+      csrfToken === null ||
+      connectedProject === null ||
+      selectedTaskId === null ||
+      pendingSteer === null ||
+      steerBusyRef.current
+    ) {
+      return;
+    }
+    const project = connectedProject;
+    const taskId = selectedTaskId;
+    const epoch = sessionEpochRef.current;
+    const { expectedVersion, fromStep, note } = pendingSteer;
+    steerBusyRef.current = true;
+    setSteerBusy(true);
+    setSteerError(null);
+    setSteerNoteInvalid(false);
+    setSteerStatus(null);
+    const result = await steerLiveTask({
+      apiBase: base,
+      projectId: project,
+      taskId,
+      expectedVersion,
+      fromStep,
+      note,
+      csrfToken,
+      fetchImpl,
+    });
+    // Only the request of the current connection epoch clears the busy state:
+    // disconnect/reconnect already reset it (resetWriteState), so a stale
+    // completion can never clear a newer in-flight steering request.
+    if (sessionEpochRef.current !== epoch) {
+      return;
+    }
+    steerBusyRef.current = false;
+    setSteerBusy(false);
+    setPendingSteer(null);
+    if (!result.ok) {
+      if (result.label === LIVE_ERROR_FRESH_REAUTH) {
+        setReauthActive(false);
+        setReauthSecret('');
+      }
+      setSteerError(writeErrorText(result.label));
+      return;
+    }
+    const updated = result.value;
+    setSteerNote('');
+    const current = taskListRef.current;
+    if (current === null || current.project_id !== project) {
+      setSteerStatus(
+        `Task ${updated.task_id} steered (${updated.status}, version ${updated.version}).`,
+      );
+      return;
+    }
+    const merged = mergeLiveTask(current, updated);
+    setTaskList(merged);
+    if (merged.tasks.some((task) => task.task_id === updated.task_id)) {
+      setSelectedTaskId(updated.task_id);
+      setSteerStatus(
+        `Task ${updated.task_id} steered (${updated.status}, version ${updated.version}).`,
+      );
+    } else {
+      // Defensive, mirroring the control path: mergeLiveTask re-inserts the
+      // selected task id, so a selected steering target stays inside the
+      // 256-entry window.
+      setSteerStatus(
+        `Task ${updated.task_id} steered (${updated.status}); it lies beyond the 256-entry list window.`,
+      );
+    }
+  };
+
   if (!baseResult.ok) {
     return (
       <main className="sb-live" data-testid="live-workspace" data-live-source="live">
@@ -737,8 +901,9 @@ export function LiveWorkspace({
         </div>
         <p className="sb-live-note" data-testid="live-note">
           Live view: the task list and stored task events arrive from the product API. An owner can
-          re-authenticate, submit a task id and required goal and stop, cancel or resume the
-          selected task here; approvals, steering, pause and configuration stay outside this view.
+          re-authenticate, submit a task id and required goal, stop, cancel or resume the selected
+          task and send a steering note here; approvals, pause, configuration and invalidated step
+          or approval selection stay outside this view.
         </p>
       </header>
 
@@ -1032,8 +1197,8 @@ export function LiveWorkspace({
               <p className="sb-live-hint" data-testid="live-controls-note">
                 Stop, cancel or resume the selected task <code>{selectedTask.task_id}</code> through
                 the product API control route. Each action needs fresh owner reauthentication and an
-                explicit confirmation; pause, steering, approvals and configuration stay outside
-                this view.
+                explicit confirmation; pause, approvals, invalidated step or approval selection and
+                configuration stay outside this view.
               </p>
               <div className="sb-live-actions">
                 {LIVE_CONTROL_ACTIONS.map((action) => (
@@ -1099,6 +1264,121 @@ export function LiveWorkspace({
               {controlStatus !== null ? (
                 <p className="sb-live-status" role="status" data-testid="live-control-status">
                   {controlStatus}
+                </p>
+              ) : null}
+            </section>
+          ) : null}
+
+          {selectedTask !== null ? (
+            <section className="sb-live-card" aria-label="Steering" data-testid="live-steering">
+              <h2>Steering</h2>
+              <p className="sb-live-hint" data-testid="live-steering-note">
+                Send a note-only steering request for the selected task{' '}
+                <code>{selectedTask.task_id}</code> through the product API steering route.
+                Invalidated step or approval selection, pause, approvals and configuration stay
+                outside this view.
+              </p>
+              <form
+                className="sb-live-form"
+                data-testid="live-steer-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  steerTriggerRef.current = steerReviewRef.current;
+                  reviewSteer();
+                }}
+              >
+                <label className="sb-live-field">
+                  <span>Steering note</span>
+                  <input
+                    type="text"
+                    name="steer-note"
+                    data-testid="live-steer-note-input"
+                    value={steerNote}
+                    autoComplete="off"
+                    spellCheck={false}
+                    aria-describedby={
+                      steerNoteInvalid
+                        ? 'live-steer-note-hint live-steer-note-error'
+                        : 'live-steer-note-hint'
+                    }
+                    aria-invalid={steerNoteInvalid ? true : undefined}
+                    onChange={(event) => setSteerNote(event.target.value)}
+                  />
+                </label>
+                <p
+                  className="sb-live-hint"
+                  id="live-steer-note-hint"
+                  data-testid="live-steer-note-hint"
+                >
+                  Required steering note: 1-{LIVE_NOTE_MAX_CHARS} characters without control
+                  characters. The note is sent only after confirmation with the expected version and
+                  from step of the selected task.
+                </p>
+                <div className="sb-live-actions">
+                  <button
+                    type="submit"
+                    className="sb-live-primary"
+                    data-testid="live-steer-review"
+                    ref={steerReviewRef}
+                    disabled={steerBusy}
+                  >
+                    Review steering
+                  </button>
+                </div>
+              </form>
+              {pendingSteer !== null ? (
+                <div
+                  className="sb-live-confirm"
+                  role="group"
+                  aria-label="Confirm steering"
+                  data-testid="live-steer-confirm-panel"
+                >
+                  <p data-testid="live-steer-confirm-text">
+                    Steer task <code>{selectedTaskId}</code> in project{' '}
+                    <code>{connectedProject}</code> from step <code>{pendingSteer.fromStep}</code>{' '}
+                    at expected version <code>{pendingSteer.expectedVersion}</code> with the note{' '}
+                    <code>{pendingSteer.note}</code>? This sends one steering request to the product
+                    API.
+                  </p>
+                  <div className="sb-live-actions">
+                    <button
+                      type="button"
+                      className="sb-live-primary"
+                      data-testid="live-steer-confirm"
+                      ref={steerConfirmRef}
+                      aria-disabled={steerBusy}
+                      onClick={() => {
+                        void confirmSteer();
+                      }}
+                    >
+                      Confirm steering
+                    </button>
+                    <button
+                      type="button"
+                      className="sb-live-button"
+                      data-testid="live-steer-close"
+                      aria-disabled={steerBusy}
+                      onClick={closeSteerConfirm}
+                    >
+                      Close confirmation
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+              {steerError !== null ? (
+                <div
+                  className="sb-live-banner"
+                  role="alert"
+                  data-testid="live-steer-error"
+                  id={steerNoteInvalid ? 'live-steer-note-error' : undefined}
+                >
+                  <span className="ph ph-warning-circle" aria-hidden="true" />
+                  <span>{steerError}</span>
+                </div>
+              ) : null}
+              {steerStatus !== null ? (
+                <p className="sb-live-status" role="status" data-testid="live-steer-status">
+                  {steerStatus}
                 </p>
               ) : null}
             </section>

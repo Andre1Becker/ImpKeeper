@@ -231,7 +231,8 @@ describe('live product API workspace', () => {
         /^(approve|deny|pause|stop|cancel|steer|resume)/i.test(button.textContent ?? ''),
       );
     // The only authority-shaped controls are the fixed live task controls
-    // for the selected task; no approve, deny, pause or steering control exists.
+    // for the selected task; no approve, deny, pause or invalidated-step
+    // selection control exists (steering is behind review and confirmation).
     expect(
       authorityButtons.map((button) => [button.getAttribute('data-testid'), button.textContent]),
     ).toEqual([
@@ -1539,6 +1540,484 @@ describe('live product API workspace', () => {
     expect(screen.queryByTestId('live-control-confirm-panel')).toBeNull();
     expect(screen.getByTestId('live-control-status').textContent).toBe(
       'Task task-alpha stop accepted (stopped, version 3).',
+    );
+  });
+
+  it('sends note-only steering only after confirmation with expected version and from step', async () => {
+    const storage = memoryStorage();
+    const calls: Call[] = [];
+    let steerCalls = 0;
+    let steerResponse: () => ReturnType<typeof jsonResponse> = () =>
+      jsonResponse(200, {
+        contract_version: 11,
+        task: {
+          ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
+          task_id: 'task-alpha',
+        },
+      });
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        return jsonResponse(200, {
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        });
+      }
+      if (url.endsWith('/api/v1/auth/reauth')) {
+        return jsonResponse(200, golden.write.reauth_success!.body);
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        return jsonResponse(200, golden.task_list);
+      }
+      if (/\/tasks\/[^/]+\/steer$/.test(url)) {
+        steerCalls += 1;
+        return steerResponse();
+      }
+      return jsonResponse(404, { error: 'not_found' });
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    expect(screen.queryByTestId('live-steering')).toBeNull();
+    connectForm();
+    await settle();
+
+    const steering = screen.getByRole('region', { name: 'Steering' });
+    expect(steering).toBeTruthy();
+    const noteInput = screen.getByTestId('live-steer-note-input') as HTMLInputElement;
+    expect(noteInput.getAttribute('aria-describedby')).toBe('live-steer-note-hint');
+    expect(screen.getByTestId('live-steer-note-hint').textContent).toContain('1-256');
+    expect(screen.getByTestId('live-steer-review').textContent).toBe('Review steering');
+    // No steering request on connect, selection or task-list reload.
+    expect(steerCalls).toBe(0);
+    fireEvent.click(screen.getByTestId('live-task-task-beta'));
+    fireEvent.click(screen.getByTestId('live-reload-tasks'));
+    await settle();
+    expect(steerCalls).toBe(0);
+    fireEvent.click(screen.getByTestId('live-task-task-alpha'));
+
+    // Empty, over-long and control-character notes are refused client-side
+    // with fixed messages and no request.
+    fireEvent.click(screen.getByTestId('live-steer-review'));
+    expect(screen.getByTestId('live-steer-error').textContent).toContain(
+      'Enter a steering note of 1-256 characters without control characters.',
+    );
+    expect(screen.queryByTestId('live-steer-confirm-panel')).toBeNull();
+    fireEvent.change(screen.getByTestId('live-steer-note-input'), {
+      target: { value: 'x'.repeat(257) },
+    });
+    fireEvent.click(screen.getByTestId('live-steer-review'));
+    expect(screen.getByTestId('live-steer-error').textContent).toContain(
+      'Steering note must be 1-256 characters.',
+    );
+    expect(screen.queryByTestId('live-steer-confirm-panel')).toBeNull();
+    const invalidNoteInput = screen.getByTestId('live-steer-note-input');
+    expect(invalidNoteInput.getAttribute('aria-invalid')).toBe('true');
+    expect(invalidNoteInput.getAttribute('aria-describedby')).toBe(
+      'live-steer-note-hint live-steer-note-error',
+    );
+    expect(screen.getByTestId('live-steer-error').id).toBe('live-steer-note-error');
+    fireEvent.change(screen.getByTestId('live-steer-note-input'), {
+      target: { value: 'bad\u007fnote' },
+    });
+    fireEvent.click(screen.getByTestId('live-steer-review'));
+    expect(screen.getByTestId('live-steer-error').textContent).toContain(
+      'Steering note must not contain control characters.',
+    );
+    expect(screen.queryByTestId('live-steer-confirm-panel')).toBeNull();
+    expect(steerCalls).toBe(0);
+
+    // The confirmation gate names project, task id, expected version, from
+    // step and note and sends nothing until confirmed.
+    fireEvent.change(screen.getByTestId('live-steer-note-input'), {
+      target: { value: 'focus on the failing report' },
+    });
+    fireEvent.click(screen.getByTestId('live-steer-review'));
+    const validNoteInput = screen.getByTestId('live-steer-note-input');
+    expect(validNoteInput.getAttribute('aria-invalid')).toBeNull();
+    expect(validNoteInput.getAttribute('aria-describedby')).toBe('live-steer-note-hint');
+    const confirmText = screen.getByTestId('live-steer-confirm-text').textContent ?? '';
+    expect(confirmText).toContain('task-alpha');
+    expect(confirmText).toContain(golden.project_id);
+    expect(confirmText).toContain('expected version 2');
+    expect(confirmText).toContain('from step 1');
+    expect(confirmText).toContain('focus on the failing report');
+    expect(screen.getByTestId('live-steer-confirm').textContent).toBe('Confirm steering');
+    expect(screen.getByTestId('live-steer-close').textContent).toBe('Close confirmation');
+    expect(document.activeElement).toBe(screen.getByTestId('live-steer-confirm'));
+    expect(steerCalls).toBe(0);
+    fireEvent.click(screen.getByTestId('live-steer-close'));
+    expect(screen.queryByTestId('live-steer-confirm-panel')).toBeNull();
+    expect(steerCalls).toBe(0);
+    expect(document.activeElement).toBe(screen.getByTestId('live-steer-review'));
+
+    // Changing the selected task clears the open gate and the note without
+    // sending anything.
+    fireEvent.click(screen.getByTestId('live-steer-review'));
+    expect(screen.getByTestId('live-steer-confirm-panel')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('live-task-task-beta'));
+    expect(screen.queryByTestId('live-steer-confirm-panel')).toBeNull();
+    expect(steerCalls).toBe(0);
+    fireEvent.click(screen.getByTestId('live-task-task-alpha'));
+    await settle();
+    expect((screen.getByTestId('live-steer-note-input') as HTMLInputElement).value).toBe('');
+    expect(steerCalls).toBe(0);
+
+    // Confirming sends one exact same-origin request, merges the returned
+    // nine-key summary, keeps the task selected and clears the note.
+    fireEvent.change(screen.getByTestId('live-steer-note-input'), {
+      target: { value: 'focus on the failing report' },
+    });
+    fireEvent.click(screen.getByTestId('live-steer-review'));
+    fireEvent.click(screen.getByTestId('live-steer-confirm'));
+    await settle(60);
+    expect(steerCalls).toBe(1);
+    const steerUrl = `/api/v1/projects/${golden.project_id}/tasks/task-alpha/steer`;
+    const first = calls.filter((call) => call.url.endsWith(steerUrl));
+    expect(first).toHaveLength(1);
+    expect(first[0]!.init.method).toBe('POST');
+    expect(first[0]!.init.credentials).toBe('same-origin');
+    expect(first[0]!.init.headers).toMatchObject({
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': CSRF,
+    });
+    expect(JSON.parse(String(first[0]!.init.body))).toEqual({
+      expected_version: 2,
+      from_step: 1,
+      invalidated_steps: [],
+      invalidated_approvals: [],
+      note: 'focus on the failing report',
+    });
+    expect(screen.queryByTestId('live-steer-confirm-panel')).toBeNull();
+    expect(screen.getByTestId('live-steer-status').textContent).toBe(
+      'Task task-alpha steered (queued, version 3).',
+    );
+    expect((screen.getByTestId('live-steer-note-input') as HTMLInputElement).value).toBe('');
+    const steeredRow = screen.getByTestId('live-task-task-alpha');
+    expect(steeredRow.textContent).toContain('Queued');
+    expect(steeredRow.textContent).toContain('Version 3');
+    expect(steeredRow.textContent).toContain('Step 0');
+    expect(steeredRow.getAttribute('aria-pressed')).toBe('true');
+    expect(steeredRow.getAttribute('aria-current')).toBe('true');
+
+    // The next gate takes the updated version and step from the merged
+    // summary; a version_conflict keeps selection, list and fresh state.
+    fireEvent.change(screen.getByTestId('live-steer-note-input'), {
+      target: { value: 'second steering note' },
+    });
+    fireEvent.click(screen.getByTestId('live-steer-review'));
+    expect(screen.getByTestId('live-steer-confirm-text').textContent).toContain(
+      'expected version 3',
+    );
+    expect(screen.getByTestId('live-steer-confirm-text').textContent).toContain('from step 0');
+    fireEvent.change(screen.getByTestId('live-reauth-secret-input'), {
+      target: { value: 'owner-reauth-fixture-secret' },
+    });
+    fireEvent.click(screen.getByTestId('live-reauth-button'));
+    await settle();
+    expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('fresh');
+    steerResponse = () => jsonResponse(409, golden.write.steer_version_conflict!.body);
+    fireEvent.click(screen.getByTestId('live-steer-confirm'));
+    await settle(60);
+    expect(steerCalls).toBe(2);
+    expect(screen.getByTestId('live-steer-error').textContent).toContain(
+      'Task changed; reload required',
+    );
+    expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('fresh');
+    expect(screen.getByTestId('live-task-task-alpha').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('live-task-task-alpha').textContent).toContain('Version 3');
+    expect(
+      screen.getAllByTestId(/^live-task-task-/).map((node) => node.getAttribute('data-testid')),
+    ).toEqual(['live-task-task-alpha', 'live-task-task-beta']);
+
+    // A fresh_reauth_required refusal clears the reauthentication state and
+    // the typed secret.
+    fireEvent.change(screen.getByTestId('live-reauth-secret-input'), {
+      target: { value: 'typed-second-secret' },
+    });
+    steerResponse = () => jsonResponse(403, golden.write.steer_before_reauth!.body);
+    fireEvent.change(screen.getByTestId('live-steer-note-input'), {
+      target: { value: 'third steering note' },
+    });
+    fireEvent.click(screen.getByTestId('live-steer-review'));
+    fireEvent.click(screen.getByTestId('live-steer-confirm'));
+    await settle(60);
+    expect(steerCalls).toBe(3);
+    expect(screen.getByTestId('live-steer-error').textContent).toContain(
+      'Fresh reauthentication required',
+    );
+    expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('none');
+    expect((screen.getByTestId('live-reauth-secret-input') as HTMLInputElement).value).toBe('');
+    expect(screen.getByTestId('live-task-task-alpha').getAttribute('aria-pressed')).toBe('true');
+
+    for (const [key, label, expectedCalls] of [
+      ['steer_invalid_transition', 'Task status does not allow this action', 4],
+      ['steer_not_found', 'Not found', 5],
+      ['steer_invalid_body', 'Request body rejected', 6],
+    ] as const) {
+      const record = golden.write[key]!;
+      steerResponse = () => jsonResponse(record.status, record.body);
+      fireEvent.change(screen.getByTestId('live-steer-note-input'), {
+        target: { value: 'refused steering note' },
+      });
+      fireEvent.click(screen.getByTestId('live-steer-review'));
+      fireEvent.click(screen.getByTestId('live-steer-confirm'));
+      await settle(60);
+      expect(steerCalls, key).toBe(expectedCalls);
+      expect(screen.getByTestId('live-steer-error').textContent, key).toContain(label);
+      expect(screen.getByTestId('live-task-task-alpha').getAttribute('aria-pressed'), key).toBe(
+        'true',
+      );
+    }
+    expect(screen.getByTestId('live-task-task-alpha').textContent).toContain('Version 3');
+
+    // Disconnect hides the steering section again.
+    fireEvent.click(screen.getByTestId('live-disconnect'));
+    expect(screen.queryByTestId('live-steering')).toBeNull();
+  });
+
+  it('ignores stale steering responses and refuses double activation', async () => {
+    const storage = memoryStorage();
+    const calls: Call[] = [];
+    let enrollCount = 0;
+    let holdSteer = false;
+    let steerPending: ((response: unknown) => void) | null = null;
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        enrollCount += 1;
+        return jsonResponse(200, {
+          session_id: `session-${enrollCount}`,
+          cookie_value: `tok-${enrollCount}`,
+          csrf_token: CSRF,
+        });
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        return jsonResponse(200, golden.task_list);
+      }
+      if (/\/tasks\/[^/]+\/steer$/.test(url)) {
+        if (holdSteer) {
+          return await new Promise<unknown>((resolve) => {
+            steerPending = resolve;
+          });
+        }
+        return jsonResponse(200, {
+          contract_version: 11,
+          task: {
+            ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
+            task_id: 'task-alpha',
+          },
+        });
+      }
+      return jsonResponse(404, { error: 'not_found' });
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    const steerUrl = `/api/v1/projects/${golden.project_id}/tasks/task-alpha/steer`;
+
+    // A stale steering response from the previous connection is ignored.
+    holdSteer = true;
+    fireEvent.change(screen.getByTestId('live-steer-note-input'), {
+      target: { value: 'stale steering note' },
+    });
+    fireEvent.click(screen.getByTestId('live-steer-review'));
+    fireEvent.click(screen.getByTestId('live-steer-confirm'));
+    await settle();
+    expect(calls.filter((call) => call.url.endsWith(steerUrl))).toHaveLength(1);
+    fireEvent.click(screen.getByTestId('live-disconnect'));
+    holdSteer = false;
+    connectForm();
+    await settle();
+    steerPending!(
+      jsonResponse(200, {
+        contract_version: 11,
+        task: {
+          ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
+          task_id: 'task-alpha',
+        },
+      }),
+    );
+    await settle();
+    expect(screen.queryByTestId('live-steer-status')).toBeNull();
+    expect(screen.getByTestId('live-task-task-alpha').textContent).toContain('Running');
+    expect(screen.getByTestId('live-task-task-beta').textContent).toContain('Queued');
+
+    // Double activation of the confirm control sends one request.
+    cleanup();
+    let pendingCount = 0;
+    let resolveDouble: ((response: unknown) => void) | null = null;
+    const holdingFetch = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      if (/\/tasks\/[^/]+\/steer$/.test(url)) {
+        pendingCount += 1;
+        return await new Promise<unknown>((resolve) => {
+          resolveDouble = resolve;
+        });
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        return jsonResponse(200, {
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        });
+      }
+      return jsonResponse(200, golden.task_list);
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={memoryStorage()}
+        fetchImpl={holdingFetch}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    fireEvent.change(screen.getByTestId('live-steer-note-input'), {
+      target: { value: 'double activation note' },
+    });
+    fireEvent.click(screen.getByTestId('live-steer-review'));
+    fireEvent.click(screen.getByTestId('live-steer-confirm'));
+    fireEvent.click(screen.getByTestId('live-steer-confirm'));
+    await settle();
+    expect(pendingCount).toBe(1);
+    resolveDouble!(
+      jsonResponse(200, {
+        contract_version: 11,
+        task: {
+          ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
+          task_id: 'task-alpha',
+        },
+      }),
+    );
+    await settle();
+    expect(pendingCount).toBe(1);
+    expect(screen.getByTestId('live-task-task-alpha').textContent).toContain('Queued');
+    expect(screen.getByTestId('live-task-task-alpha').textContent).toContain('Version 3');
+  });
+
+  it('keeps the steering confirmation focusable while busy and resets busy on disconnect', async () => {
+    const storage = memoryStorage();
+    const pendingSteers: Array<(response: unknown) => void> = [];
+    let steerCalls = 0;
+    let enrollCount = 0;
+    const steeredBody = {
+      contract_version: 11,
+      task: {
+        ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
+        task_id: 'task-alpha',
+      },
+    };
+    const fetchImpl = (async (url: string) => {
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        enrollCount += 1;
+        return jsonResponse(200, {
+          session_id: `session-${enrollCount}`,
+          cookie_value: `tok-${enrollCount}`,
+          csrf_token: CSRF,
+        });
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        return jsonResponse(200, golden.task_list);
+      }
+      if (/\/tasks\/[^/]+\/steer$/.test(url)) {
+        steerCalls += 1;
+        return await new Promise<unknown>((resolve) => {
+          pendingSteers.push(resolve);
+        });
+      }
+      return jsonResponse(404, { error: 'not_found' });
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+
+    // While the steering request is in flight the confirm and close buttons
+    // stay focusable (aria-disabled with the guarded handlers) so focus never
+    // drops to the body and double activation is refused by the guard.
+    fireEvent.change(screen.getByTestId('live-steer-note-input'), {
+      target: { value: 'busy steering note' },
+    });
+    fireEvent.click(screen.getByTestId('live-steer-review'));
+    const confirm = screen.getByTestId('live-steer-confirm') as HTMLButtonElement;
+    expect(document.activeElement).toBe(confirm);
+    fireEvent.click(confirm);
+    await settle();
+    expect(steerCalls).toBe(1);
+    expect(confirm.disabled).toBe(false);
+    expect(confirm.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(confirm);
+    const close = screen.getByTestId('live-steer-close') as HTMLButtonElement;
+    expect(close.disabled).toBe(false);
+    expect(close.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(confirm);
+    fireEvent.click(close);
+    await settle();
+    expect(steerCalls).toBe(1);
+    expect(screen.getByTestId('live-steer-confirm-panel')).toBeTruthy();
+
+    // Disconnect resets the in-flight busy state so the next connection's
+    // steering controls are usable before the stale promise settles.
+    fireEvent.click(screen.getByTestId('live-disconnect'));
+    connectForm();
+    await settle();
+    expect((screen.getByTestId('live-steer-review') as HTMLButtonElement).disabled).toBe(false);
+
+    // A newer request is in flight; the stale completion from the previous
+    // connection is ignored and never clears the newer busy state.
+    fireEvent.change(screen.getByTestId('live-steer-note-input'), {
+      target: { value: 'newer steering note' },
+    });
+    fireEvent.click(screen.getByTestId('live-steer-review'));
+    fireEvent.click(screen.getByTestId('live-steer-confirm'));
+    await settle();
+    expect(steerCalls).toBe(2);
+    expect(screen.getByTestId('live-steer-confirm').getAttribute('aria-disabled')).toBe('true');
+    pendingSteers[0]!(jsonResponse(200, steeredBody));
+    await settle();
+    expect(screen.queryByTestId('live-steer-status')).toBeNull();
+    expect(screen.getByTestId('live-steer-confirm-panel')).toBeTruthy();
+    expect(screen.getByTestId('live-steer-confirm').getAttribute('aria-disabled')).toBe('true');
+    expect(screen.getByTestId('live-task-task-alpha').textContent).toContain('Running');
+    pendingSteers[1]!(jsonResponse(200, steeredBody));
+    await settle();
+    expect(screen.queryByTestId('live-steer-confirm-panel')).toBeNull();
+    expect(screen.getByTestId('live-steer-status').textContent).toBe(
+      'Task task-alpha steered (queued, version 3).',
     );
   });
 });

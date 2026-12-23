@@ -57,7 +57,8 @@
     "live workspace passes accessibility, keyboard selection and reduced-motion checks",
     "live writer submits a task after owner reauthentication and explicit confirmation",
     "live writer keeps refusals visible, never retries and passes accessibility",
-    "live task controls stop, cancel and resume only after confirmation and pass accessibility"
+    "live task controls stop, cancel and resume only after confirmation and pass accessibility",
+    "live steering sends note-only steering only after confirmation and passes accessibility"
   ],
   "quarantined": []
 }
