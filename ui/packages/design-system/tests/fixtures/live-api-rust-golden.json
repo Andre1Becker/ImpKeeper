@@ -105,6 +105,205 @@
     "truncated": false
   },
   "write": {
+    "approval_decision_approve": {
+      "body": {
+        "approval": {
+          "approval_id": "approval-000001",
+          "created_at": 1767225600,
+          "credential_scope": ["workspace-files"],
+          "decided_at": 1767225600,
+          "decided_by": "remote:device-2",
+          "expires_at": 1767229200,
+          "one_time": false,
+          "operation": "write_file",
+          "parameters": {
+            "mode": "append",
+            "path": "src/report.txt"
+          },
+          "project_id": "golden-project",
+          "risk": "R2_modify",
+          "scope_hash": "25da1f84e31fd8ca6f7fe161d0a5b7632422704f0052dc89b964bd4aa55674f3",
+          "status": "approved",
+          "target": "src/report.txt",
+          "task_id": "task-alpha",
+          "tool": "filesystem"
+        },
+        "contract_version": 11
+      },
+      "content_type": "application/json",
+      "status": 200
+    },
+    "approval_decision_before_reauth": {
+      "body": {
+        "error": "fresh_reauth_required"
+      },
+      "content_type": "application/json",
+      "status": 403
+    },
+    "approval_decision_deny": {
+      "body": {
+        "approval": {
+          "approval_id": "approval-000002",
+          "created_at": 1767225600,
+          "credential_scope": ["provider-key", "workspace-files"],
+          "decided_at": 1767225600,
+          "decided_by": null,
+          "expires_at": null,
+          "one_time": true,
+          "operation": "run_command",
+          "parameters": {
+            "command": "cargo test --locked",
+            "cwd": "ui"
+          },
+          "project_id": "golden-project",
+          "risk": "R3_sensitive",
+          "scope_hash": "b922dc57cec56cb84a672a2a1cc007e6c6298e0cbaf35e6d05d1f61a9d0108b5",
+          "status": "denied",
+          "target": "tests/unit",
+          "task_id": "task-beta",
+          "tool": "shell"
+        },
+        "contract_version": 11
+      },
+      "content_type": "application/json",
+      "status": 200
+    },
+    "approval_decision_expired": {
+      "body": {
+        "error": "approval_expired"
+      },
+      "content_type": "application/json",
+      "status": 409
+    },
+    "approval_decision_invalid_body": {
+      "body": {
+        "error": "invalid_body"
+      },
+      "content_type": "application/json",
+      "status": 400
+    },
+    "approval_decision_invalid_transition": {
+      "body": {
+        "error": "invalid_transition"
+      },
+      "content_type": "application/json",
+      "status": 409
+    },
+    "approval_decision_not_found": {
+      "body": {
+        "error": "not_found"
+      },
+      "content_type": "application/json",
+      "status": 404
+    },
+    "approval_decision_scope_mismatch": {
+      "body": {
+        "error": "scope_mismatch"
+      },
+      "content_type": "application/json",
+      "status": 409
+    },
+    "approvals_list": {
+      "body": {
+        "approvals": [
+          {
+            "approval_id": "approval-000001",
+            "created_at": 1767225600,
+            "credential_scope": ["workspace-files"],
+            "decided_at": null,
+            "decided_by": null,
+            "expires_at": 1767229200,
+            "one_time": false,
+            "operation": "write_file",
+            "parameters": {
+              "mode": "append",
+              "path": "src/report.txt"
+            },
+            "project_id": "golden-project",
+            "risk": "R2_modify",
+            "scope_hash": "25da1f84e31fd8ca6f7fe161d0a5b7632422704f0052dc89b964bd4aa55674f3",
+            "status": "pending",
+            "target": "src/report.txt",
+            "task_id": "task-alpha",
+            "tool": "filesystem"
+          },
+          {
+            "approval_id": "approval-000002",
+            "created_at": 1767225600,
+            "credential_scope": ["provider-key", "workspace-files"],
+            "decided_at": null,
+            "decided_by": null,
+            "expires_at": null,
+            "one_time": true,
+            "operation": "run_command",
+            "parameters": {
+              "command": "cargo test --locked",
+              "cwd": "ui"
+            },
+            "project_id": "golden-project",
+            "risk": "R3_sensitive",
+            "scope_hash": "b922dc57cec56cb84a672a2a1cc007e6c6298e0cbaf35e6d05d1f61a9d0108b5",
+            "status": "pending",
+            "target": "tests/unit",
+            "task_id": "task-beta",
+            "tool": "shell"
+          },
+          {
+            "approval_id": "approval-000003",
+            "created_at": 1767225600,
+            "credential_scope": [],
+            "decided_at": null,
+            "decided_by": null,
+            "expires_at": 1767232800,
+            "one_time": false,
+            "operation": "write_file",
+            "parameters": {
+              "line": 1,
+              "path": "src/config.js"
+            },
+            "project_id": "golden-project",
+            "risk": "R1_low",
+            "scope_hash": "f83b50344f62aa8a88187dd133cf67e9e9bb395b86c4d855b1654bda7e503289",
+            "status": "pending",
+            "target": "src/config.js",
+            "task_id": "task-alpha",
+            "tool": "filesystem"
+          },
+          {
+            "approval_id": "approval-000004",
+            "created_at": 1767225600,
+            "credential_scope": [],
+            "decided_at": null,
+            "decided_by": null,
+            "expires_at": 1767225600,
+            "one_time": false,
+            "operation": "write_file",
+            "parameters": {
+              "path": "src/expired.txt"
+            },
+            "project_id": "golden-project",
+            "risk": "R0_observe",
+            "scope_hash": "115f092bbdd9f5450c1f4ea9fd98510936a18040b753c3a28eb7699b9e9c32e4",
+            "status": "pending",
+            "target": "src/expired.txt",
+            "task_id": "task-alpha",
+            "tool": "filesystem"
+          }
+        ],
+        "contract_version": 11,
+        "project_id": "golden-project",
+        "truncated": false
+      },
+      "content_type": "application/json",
+      "status": 200
+    },
+    "approvals_list_invalid_query": {
+      "body": {
+        "error": "invalid_query"
+      },
+      "content_type": "application/json",
+      "status": 400
+    },
     "control_before_reauth": {
       "body": {
         "error": "fresh_reauth_required"

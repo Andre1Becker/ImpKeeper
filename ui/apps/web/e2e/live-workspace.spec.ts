@@ -1245,3 +1245,435 @@ test('live steering sends note-only steering only after confirmation and passes 
     ),
   ).toBe(true);
 });
+
+test('live approval inbox loads on demand and decides only after confirmation and passes accessibility', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
+  expectedConsoleErrors = [
+    'Failed to load resource: the server responded with a status of 409 (Conflict)',
+    'Failed to load resource: the server responded with a status of 409 (Conflict)',
+    'Failed to load resource: the server responded with a status of 409 (Conflict)',
+    'Failed to load resource: the server responded with a status of 403 (Forbidden)',
+    'Failed to load resource: the server responded with a status of 404 (Not Found)',
+    'Failed to load resource: the server responded with a status of 400 (Bad Request)',
+    'Failed to load resource: the server responded with a status of 400 (Bad Request)',
+  ];
+  const secret = 'owner-reauth-fixture-secret';
+  const approvalListBody = golden.write.approvals_list!.body as {
+    contract_version: number;
+    project_id: string;
+    approvals: Array<{ approval_id: string; scope_hash: string }>;
+    truncated: boolean;
+  };
+  const approvalHash = (approvalId: string) =>
+    approvalListBody.approvals.find((row) => row.approval_id === approvalId)!.scope_hash;
+  const approvalListLog: Array<{
+    path: string;
+    method: string;
+    headers: Record<string, string>;
+    body: string | null;
+  }> = [];
+  const decisionLog: Array<{
+    path: string;
+    headers: Record<string, string>;
+    body: unknown;
+  }> = [];
+  const decisionResponses = [
+    { status: 409, body: golden.write.approval_decision_scope_mismatch!.body },
+    { status: 200, body: golden.write.approval_decision_approve!.body },
+    { status: 200, body: golden.write.approval_decision_deny!.body },
+    { status: 409, body: golden.write.approval_decision_expired!.body },
+    { status: 409, body: golden.write.approval_decision_invalid_transition!.body },
+    { status: 403, body: golden.write.approval_decision_before_reauth!.body },
+    { status: 404, body: golden.write.approval_decision_not_found!.body },
+    { status: 400, body: golden.write.approval_decision_invalid_body!.body },
+  ];
+  let decisionIndex = 0;
+  let approvalListInvalidQuery = false;
+  let approvalListOmitLast = false;
+  const paths: string[] = [];
+  await page.route(/\/api\/v1\//, async (route: Route) => {
+    const request = route.request();
+    const url = request.url();
+    const pathname = new URL(url).pathname;
+    paths.push(pathname);
+    if (url.endsWith('/api/v1/auth/enroll')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        }),
+      });
+      return;
+    }
+    if (url.endsWith('/api/v1/auth/reauth')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(golden.write.reauth_success!.body),
+      });
+      return;
+    }
+    if (url.includes('/events')) {
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+        body: `event: resync\ndata: ${JSON.stringify({
+          contract_version: 11,
+          error: 'resync_required',
+          min_seq: 2,
+        })}\n\n`,
+      });
+      return;
+    }
+    if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(golden.task_list),
+      });
+      return;
+    }
+    if (url.endsWith(`/projects/${golden.project_id}/approvals`)) {
+      approvalListLog.push({
+        path: pathname,
+        method: request.method(),
+        headers: request.headers(),
+        body: request.postData(),
+      });
+      if (approvalListInvalidQuery) {
+        await route.fulfill({
+          status: 400,
+          contentType: 'application/json',
+          body: JSON.stringify(golden.write.approvals_list_invalid_query!.body),
+        });
+        return;
+      }
+      const listBody = golden.write.approvals_list!.body as {
+        approvals: Array<{ approval_id: string }>;
+      };
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(
+          approvalListOmitLast
+            ? {
+                ...listBody,
+                approvals: listBody.approvals.filter(
+                  (approval) => approval.approval_id !== 'approval-000003',
+                ),
+              }
+            : listBody,
+        ),
+      });
+      return;
+    }
+    if (/\/approvals\/[^/]+\/decision$/.test(pathname)) {
+      decisionLog.push({
+        path: pathname,
+        headers: request.headers(),
+        body: request.postDataJSON(),
+      });
+      const response = decisionResponses[Math.min(decisionIndex, decisionResponses.length - 1)]!;
+      decisionIndex += 1;
+      await route.fulfill({
+        status: response.status,
+        contentType: 'application/json',
+        body: JSON.stringify(response.body),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'not_found' }),
+    });
+  });
+
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await connect(page);
+  await expect(page.getByRole('region', { name: 'Approval inbox' })).toBeVisible();
+  await expect(page.getByTestId('live-approval-load')).toHaveText('Load pending approvals');
+  await expect(page.getByTestId('live-approval-empty')).toHaveText('No pending approvals loaded.');
+  expect(approvalListLog).toHaveLength(0);
+  expect(decisionLog).toHaveLength(0);
+  await page.getByTestId('live-reload-tasks').click();
+  await expect(page.getByTestId('live-approval-empty')).toHaveText('No pending approvals loaded.');
+  expect(approvalListLog).toHaveLength(0);
+  expect(decisionLog).toHaveLength(0);
+
+  // The explicit load action sends one same-origin GET with no parameters and
+  // renders the pending summaries with the escaped bounded parameters object.
+  await page.getByTestId('live-approval-load').click();
+  await expect(page.getByTestId('live-approval-list')).toBeVisible();
+  await expect(page.locator('[data-testid^="live-approval-approval-"]')).toHaveCount(4);
+  expect(approvalListLog).toHaveLength(1);
+  expect(approvalListLog[0]!.path).toBe(`/api/v1/projects/${golden.project_id}/approvals`);
+  expect(approvalListLog[0]!.method).toBe('GET');
+  expect(approvalListLog[0]!.headers['accept']).toContain('application/json');
+  expect(approvalListLog[0]!.headers['x-csrf-token']).toBeUndefined();
+  expect(approvalListLog[0]!.body).toBeNull();
+  const firstRow = page.getByTestId('live-approval-approval-000001');
+  await expect(firstRow).toContainText('task-alpha');
+  await expect(firstRow).toContainText('filesystem');
+  await expect(firstRow).toContainText('write_file');
+  await expect(firstRow).toContainText('src/report.txt');
+  await expect(firstRow).toContainText('workspace-files');
+  await expect(firstRow).toContainText('R2_modify');
+  await expect(firstRow).toContainText(approvalHash('approval-000001'));
+  await expect(firstRow).toContainText('pending');
+  await expect(firstRow).toContainText('One-time: no');
+  await expect(firstRow).toContainText('Expires ');
+  await expect(page.getByTestId('live-approval-parameters-approval-000001')).toContainText(
+    '"path": "src/report.txt"',
+  );
+  const secondRow = page.getByTestId('live-approval-approval-000002');
+  await expect(secondRow).toContainText('One-time: yes');
+  await expect(secondRow).toContainText('No expiry');
+  await expect(page.getByRole('button', { name: 'Approve approval', exact: true })).toHaveCount(4);
+  await expect(page.getByRole('button', { name: 'Deny approval', exact: true })).toHaveCount(4);
+
+  // The confirmation gate names project, approval id, decision and expected
+  // scope hash and sends nothing until confirmed.
+  const approveOne = page.getByTestId('live-approval-approve-approval-000001');
+  await approveOne.click();
+  const confirmText = page.getByTestId('live-approval-confirm-text');
+  await expect(confirmText).toContainText('Approve');
+  await expect(confirmText).toContainText('approval-000001');
+  await expect(confirmText).toContainText(golden.project_id);
+  await expect(confirmText).toContainText(approvalHash('approval-000001'));
+  await expect(page.getByTestId('live-approval-confirm')).toHaveText('Confirm approval decision');
+  await expect(page.getByTestId('live-approval-confirm')).toBeFocused();
+  expect(decisionLog).toHaveLength(0);
+  await page.getByTestId('live-approval-close').click();
+  await expect(page.getByTestId('live-approval-confirm-panel')).toHaveCount(0);
+  await expect(approveOne).toBeFocused();
+  expect(decisionLog).toHaveLength(0);
+
+  // Keyboard operation: focus returned to the Approve approval button, so Enter
+  // opens the gate and moves focus to the confirm control; Enter sends the one
+  // request and the refused row keeps the list and receives focus back.
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-approval-confirm-panel')).toBeVisible();
+  await expect(page.getByTestId('live-approval-confirm')).toBeFocused();
+  expect(decisionLog).toHaveLength(0);
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-approval-error')).toContainText(
+    'Approval scope changed; reload required',
+  );
+  await expect(approveOne).toBeFocused();
+  expect(decisionLog).toHaveLength(1);
+  expect(decisionLog[0]!.path).toBe(
+    `/api/v1/projects/${golden.project_id}/approvals/approval-000001/decision`,
+  );
+  expect(decisionLog[0]!.body).toEqual({
+    decision: 'approve',
+    expected_scope_hash: approvalHash('approval-000001'),
+  });
+  expect(decisionLog[0]!.headers['x-csrf-token']).toBe(CSRF);
+  expect(decisionLog[0]!.headers['origin']).toBe(BASE_URL);
+  expect(decisionLog[0]!.headers['content-type']).toContain('application/json');
+  await expect(page.locator('[data-testid^="live-approval-approval-"]')).toHaveCount(4);
+
+  // Confirming approve sends one exact request, removes the decided approval
+  // and reports it in a status line.
+  await page.getByTestId('live-approval-approve-approval-000001').click();
+  await expect(page.getByTestId('live-approval-confirm')).toBeFocused();
+  await page.getByTestId('live-approval-confirm').click();
+  await expect(page.getByTestId('live-approval-status')).toHaveText(
+    'Approval approval-000001 approved.',
+  );
+  expect(decisionLog).toHaveLength(2);
+  expect(decisionLog[1]!.body).toEqual({
+    decision: 'approve',
+    expected_scope_hash: approvalHash('approval-000001'),
+  });
+  await expect(page.getByTestId('live-approval-approval-000001')).toHaveCount(0);
+  await expect(page.locator('[data-testid^="live-approval-approval-"]')).toHaveCount(3);
+  // The decided row and its focused trigger are gone, so focus falls back to
+  // the stable Load pending approvals control instead of the document body.
+  await expect(page.getByTestId('live-approval-load')).toBeFocused();
+
+  // Deny names the decision and hash; the response removes the row.
+  await page.getByTestId('live-approval-deny-approval-000002').click();
+  await expect(confirmText).toContainText('Deny');
+  await expect(confirmText).toContainText('approval-000002');
+  await expect(confirmText).toContainText(approvalHash('approval-000002'));
+  await page.getByTestId('live-approval-confirm').click();
+  await expect(page.getByTestId('live-approval-status')).toHaveText(
+    'Approval approval-000002 denied.',
+  );
+  expect(decisionLog).toHaveLength(3);
+  expect(decisionLog[2]!.path).toBe(
+    `/api/v1/projects/${golden.project_id}/approvals/approval-000002/decision`,
+  );
+  expect(decisionLog[2]!.body).toEqual({
+    decision: 'deny',
+    expected_scope_hash: approvalHash('approval-000002'),
+  });
+  await expect(page.locator('[data-testid^="live-approval-approval-"]')).toHaveCount(2);
+
+  await page.getByTestId('live-reauth-secret-input').fill(secret);
+  await page.getByTestId('live-reauth-button').click();
+  await expect(page.getByTestId('live-reauth-state')).toHaveAttribute('data-reauth', 'fresh');
+
+  // approval_expired, decision invalid_transition and the approval-specific
+  // text keep the list and the fresh reauthentication state.
+  await page.getByTestId('live-approval-approve-approval-000003').click();
+  await expect(confirmText).toContainText(approvalHash('approval-000003'));
+  await page.getByTestId('live-approval-confirm').click();
+  await expect(page.getByTestId('live-approval-error')).toContainText('Approval expired');
+  expect(decisionLog).toHaveLength(4);
+  expect(decisionLog[3]!.body).toEqual({
+    decision: 'approve',
+    expected_scope_hash: approvalHash('approval-000003'),
+  });
+  await expect(page.getByTestId('live-reauth-state')).toHaveAttribute('data-reauth', 'fresh');
+  await expect(page.getByTestId('live-approval-approval-000003')).toBeVisible();
+
+  await page.getByTestId('live-approval-deny-approval-000003').click();
+  await page.getByTestId('live-approval-confirm').click();
+  await expect(page.getByTestId('live-approval-error')).toContainText(
+    'Approval is no longer pending',
+  );
+  expect(await page.getByTestId('live-approval-error').innerText()).not.toContain(
+    'Task status does not allow this action',
+  );
+  expect(decisionLog).toHaveLength(5);
+  expect(decisionLog[4]!.body).toEqual({
+    decision: 'deny',
+    expected_scope_hash: approvalHash('approval-000003'),
+  });
+  await expect(page.getByTestId('live-reauth-state')).toHaveAttribute('data-reauth', 'fresh');
+  await expect(page.locator('[data-testid^="live-approval-approval-"]')).toHaveCount(2);
+
+  // A fresh_reauth_required refusal clears the reauthentication state and the
+  // typed secret; one request per confirmed action and no automatic retry.
+  await page.getByTestId('live-reauth-secret-input').fill('typed-second-secret');
+  await page.getByTestId('live-approval-approve-approval-000003').click();
+  await page.getByTestId('live-approval-confirm').click();
+  await expect(page.getByTestId('live-approval-error')).toContainText(
+    'Fresh reauthentication required',
+  );
+  await expect(page.getByTestId('live-reauth-state')).toHaveAttribute('data-reauth', 'none');
+  await expect(page.getByTestId('live-reauth-secret-input')).toHaveValue('');
+  expect(decisionLog).toHaveLength(6);
+  await page.waitForTimeout(400);
+  expect(decisionLog).toHaveLength(6);
+  expect(await page.content()).not.toContain(secret);
+  await expect(page.locator('[data-testid^="live-approval-approval-"]')).toHaveCount(2);
+
+  // A load refusal shows the fixed label with the list unchanged.
+  approvalListInvalidQuery = true;
+  await page.getByTestId('live-approval-load').click();
+  await expect(page.getByTestId('live-approval-error')).toContainText('Request query rejected');
+  expect(approvalListLog).toHaveLength(2);
+  await expect(page.locator('[data-testid^="live-approval-approval-"]')).toHaveCount(2);
+  approvalListInvalidQuery = false;
+
+  for (const [decision, expectedText] of [
+    ['approve', 'Not found'],
+    ['deny', 'Request body rejected'],
+  ] as const) {
+    await page
+      .getByTestId(`live-approval-${decision === 'approve' ? 'approve' : 'deny'}-approval-000003`)
+      .click();
+    await page.getByTestId('live-approval-confirm').click();
+    await expect(page.getByTestId('live-approval-error')).toContainText(expectedText);
+    expect(decisionLog).toHaveLength(decision === 'approve' ? 7 : 8);
+    await expect(page.locator('[data-testid^="live-approval-approval-"]')).toHaveCount(2);
+  }
+  expect(decisionLog[6]!.body).toEqual({
+    decision: 'approve',
+    expected_scope_hash: approvalHash('approval-000003'),
+  });
+  expect(decisionLog[7]!.body).toEqual({
+    decision: 'deny',
+    expected_scope_hash: approvalHash('approval-000003'),
+  });
+
+  // A reload that removes the row whose trigger held focus (the gate was open
+  // on that row) moves focus to the stable Load pending approvals control.
+  await page.getByTestId('live-approval-approve-approval-000003').click();
+  await expect(page.getByTestId('live-approval-confirm')).toBeFocused();
+  approvalListOmitLast = true;
+  await page.getByTestId('live-approval-load').click();
+  await expect(page.locator('[data-testid^="live-approval-approval-"]')).toHaveCount(3);
+  await expect(page.getByTestId('live-approval-approval-000003')).toHaveCount(0);
+  await expect(page.getByTestId('live-approval-load')).toBeFocused();
+  approvalListOmitLast = false;
+  await page.getByTestId('live-approval-load').click();
+  await expect(page.locator('[data-testid^="live-approval-approval-"]')).toHaveCount(4);
+
+  // Keep the approval confirmation gate open while auditing accessibility.
+  await page.getByTestId('live-approval-deny-approval-000003').click();
+  await expect(page.getByTestId('live-approval-confirm-panel')).toBeVisible();
+  const metrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    verticalOverflow: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+  }));
+  expect(metrics.horizontalOverflow).toBeLessThanOrEqual(1);
+  expect(metrics.verticalOverflow).toBeLessThanOrEqual(1);
+  const axe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(axe.violations).toEqual([]);
+
+  await page.setViewportSize({ width: 640, height: 450 });
+  const zoomMetrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  }));
+  expect(zoomMetrics.horizontalOverflow).toBeLessThanOrEqual(1);
+  const zoomAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(zoomAxe.violations).toEqual([]);
+
+  // The open approval gate also passes axe in the light appearance.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.reload();
+  await connect(page);
+  await expect(page.getByTestId('live-approval-inbox')).toBeVisible();
+  await page.getByTestId('live-approval-load').click();
+  await expect(page.getByTestId('live-approval-list')).toBeVisible();
+  await page.getByTestId('live-approval-approve-approval-000003').click();
+  await expect(page.getByTestId('live-approval-confirm-panel')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-resolved', 'light');
+  const lightAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(lightAxe.violations).toEqual([]);
+
+  expect(decisionLog).toHaveLength(8);
+  expect(decisionLog.map((entry) => entry.path)).toEqual([
+    `/api/v1/projects/${golden.project_id}/approvals/approval-000001/decision`,
+    `/api/v1/projects/${golden.project_id}/approvals/approval-000001/decision`,
+    `/api/v1/projects/${golden.project_id}/approvals/approval-000002/decision`,
+    `/api/v1/projects/${golden.project_id}/approvals/approval-000003/decision`,
+    `/api/v1/projects/${golden.project_id}/approvals/approval-000003/decision`,
+    `/api/v1/projects/${golden.project_id}/approvals/approval-000003/decision`,
+    `/api/v1/projects/${golden.project_id}/approvals/approval-000003/decision`,
+    `/api/v1/projects/${golden.project_id}/approvals/approval-000003/decision`,
+  ]);
+  for (const entry of decisionLog) {
+    expect(entry.headers['x-csrf-token']).toBe(CSRF);
+    expect(entry.headers['origin']).toBe(BASE_URL);
+    expect(entry.headers['content-type']).toContain('application/json');
+  }
+  expect(
+    paths.every(
+      (pathname) =>
+        pathname === '/api/v1/auth/enroll' ||
+        pathname === '/api/v1/auth/reauth' ||
+        pathname === `/api/v1/projects/${golden.project_id}/tasks` ||
+        pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/events` ||
+        pathname === `/api/v1/projects/${golden.project_id}/approvals` ||
+        /^\/api\/v1\/projects\/golden-project\/approvals\/approval-\d+\/decision$/.test(pathname),
+    ),
+  ).toBe(true);
+});

@@ -5,10 +5,12 @@
  *
  * The client submits one task id and its required bounded goal, sends
  * explicit stop, cancel and resume control actions and note-only steering,
- * each after an explicit confirmation, and records an owner reauthentication
- * with the secret kept only in the request body, never in a URL or storage;
- * it never writes approvals, pause or configuration and never renders payload
- * free text: activity labels come from the shared whitelist in `activity.ts`.
+ * reads the pending approval inbox on demand and sends explicit owner
+ * approval decisions bound to the expected scope hash, each after an explicit
+ * confirmation, and records an owner reauthentication with the secret kept
+ * only in the request body, never in a URL or storage; it never creates
+ * approvals, writes pause or configuration and never renders payload free
+ * text: activity labels come from the shared whitelist in `activity.ts`.
  */
 
 import {
@@ -62,6 +64,52 @@ export const LIVE_STEER_BODY_KEYS = [
   'invalidated_approvals',
   'note',
 ] as const;
+export const LIVE_APPROVAL_KEYS = [
+  'approval_id',
+  'project_id',
+  'task_id',
+  'tool',
+  'operation',
+  'target',
+  'parameters',
+  'credential_scope',
+  'risk',
+  'scope_hash',
+  'status',
+  'created_at',
+  'expires_at',
+  'one_time',
+  'decided_at',
+  'decided_by',
+] as const;
+export const LIVE_APPROVAL_LIST_KEYS = [
+  'contract_version',
+  'project_id',
+  'approvals',
+  'truncated',
+] as const;
+export const LIVE_APPROVAL_RESPONSE_KEYS = ['contract_version', 'approval'] as const;
+export const LIVE_APPROVAL_LIST_LIMIT = 256;
+export const LIVE_APPROVAL_HASH_CHARS = 64;
+export const LIVE_APPROVAL_STATUSES = [
+  'pending',
+  'approved',
+  'denied',
+  'invalidated',
+  'consumed',
+  'expired',
+] as const;
+export type LiveApprovalStatus = (typeof LIVE_APPROVAL_STATUSES)[number];
+export const LIVE_APPROVAL_RISK_LABELS = [
+  'R0_observe',
+  'R1_low',
+  'R2_modify',
+  'R3_sensitive',
+  'R4_critical',
+] as const;
+export const LIVE_APPROVAL_DECISIONS = ['approve', 'deny'] as const;
+export type LiveApprovalDecision = (typeof LIVE_APPROVAL_DECISIONS)[number];
+export const LIVE_APPROVAL_DECISION_BODY_KEYS = ['decision', 'expected_scope_hash'] as const;
 
 export const LIVE_SOURCE_LABEL = 'Live product API';
 export const LIVE_ERROR_RESYNC_REQUIRED = 'resync_required';
@@ -72,6 +120,9 @@ export const LIVE_ERROR_VERSION_CONFLICT = 'version_conflict';
 export const LIVE_ERROR_INVALID_TRANSITION = 'invalid_transition';
 export const LIVE_ERROR_MISSING_CHECKPOINT = 'missing_checkpoint';
 export const LIVE_ERROR_CONTROL_BLOCKED = 'control_blocked';
+export const LIVE_ERROR_INVALID_QUERY = 'invalid_query';
+export const LIVE_ERROR_SCOPE_MISMATCH = 'scope_mismatch';
+export const LIVE_ERROR_APPROVAL_EXPIRED = 'approval_expired';
 export const LIVE_REAUTH_SECRET_MAX_CHARS = 512;
 export const LIVE_GOAL_MAX_CHARS = 512;
 export const LIVE_PAYLOAD_INVALID = 'interface_live_payload';
@@ -93,6 +144,11 @@ export const LIVE_DEFAULT_RETRY_MAX_MS = 2000;
 const TASK_ID_TOKEN = /^[A-Za-z0-9_-]{1,64}$/;
 const PROJECT_ID_TOKEN = /^[A-Za-z0-9_-]{1,64}$/;
 const CURSOR_TOKEN = /^[A-Za-z0-9._-]{1,512}$/;
+const APPROVAL_ID_TOKEN = /^[A-Za-z0-9_.:-]{1,64}$/;
+const APPROVAL_TOKEN = /^[A-Za-z0-9_.:-]{1,128}$/;
+const APPROVAL_TASK_TOKEN = /^[A-Za-z0-9_.:-]{0,128}$/;
+const APPROVAL_TARGET_TOKEN = /^[A-Za-z0-9_.:/@+-]{1,1024}$/;
+const APPROVAL_SCOPE_HASH = /^[0-9a-f]{64}$/;
 const ERROR_LABELS: Record<string, { status: number; kind: LiveErrorKind }> = {
   'authentication required': { status: 401, kind: 'auth' },
   'session expired or revoked': { status: 401, kind: 'auth' },
@@ -115,6 +171,8 @@ const ERROR_LABELS: Record<string, { status: number; kind: LiveErrorKind }> = {
   invalid_transition: { status: 409, kind: 'protocol' },
   missing_checkpoint: { status: 409, kind: 'protocol' },
   control_blocked: { status: 409, kind: 'protocol' },
+  scope_mismatch: { status: 409, kind: 'protocol' },
+  approval_expired: { status: 409, kind: 'protocol' },
   source_unavailable: { status: 503, kind: 'unavailable' },
 };
 
@@ -557,6 +615,12 @@ export function liveErrorLabel(error: string): string {
       return 'No retained checkpoint to resume';
     case 'control_blocked':
       return 'Blocked by a task control guard';
+    case 'invalid_query':
+      return 'Request query rejected';
+    case 'scope_mismatch':
+      return 'Approval scope changed; reload required';
+    case 'approval_expired':
+      return 'Approval expired';
     case 'not_found':
       return 'Not found';
     case 'source_unavailable':
@@ -564,6 +628,19 @@ export function liveErrorLabel(error: string): string {
     default:
       return 'Product API refused the request';
   }
+}
+
+/**
+ * Fixed approval-decision visible text: a decision `invalid_transition` means
+ * the approval is no longer pending rather than the task-control wording, so
+ * the route-specific label is mapped here while every other label reuses
+ * `liveErrorLabel`.
+ */
+export function liveApprovalDecisionErrorLabel(error: string): string {
+  if (error === LIVE_ERROR_INVALID_TRANSITION) {
+    return 'Approval is no longer pending';
+  }
+  return liveErrorLabel(error);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1268,6 +1345,397 @@ export async function steerLiveTask(input: {
     return { ok: false, label: LIVE_PAYLOAD_INVALID };
   }
   return parseLiveSteerResponse(body.value, input.taskId);
+}
+
+/**
+ * Validates an approval-id token `[A-Za-z0-9_.:-]` of 1..=64 characters,
+ * mirroring the Rust approval route path token rule.
+ */
+export function isLiveApprovalToken(value: unknown): value is string {
+  return typeof value === 'string' && APPROVAL_ID_TOKEN.test(value);
+}
+
+/** True only for the fixed approval decision values (`approve`, `deny`). */
+export function isLiveApprovalDecision(value: unknown): value is LiveApprovalDecision {
+  return (
+    typeof value === 'string' && (LIVE_APPROVAL_DECISIONS as readonly string[]).includes(value)
+  );
+}
+
+/** Validates the lowercase hexadecimal approval scope hash (64 characters). */
+export function isLiveApprovalScopeHash(value: unknown): value is string {
+  return typeof value === 'string' && APPROVAL_SCOPE_HASH.test(value);
+}
+
+export interface LiveApprovalSummary {
+  approval_id: string;
+  project_id: string;
+  task_id: string;
+  tool: string;
+  operation: string;
+  target: string;
+  parameters: Record<string, unknown>;
+  credential_scope: string[];
+  risk: string;
+  scope_hash: string;
+  status: LiveApprovalStatus;
+  created_at: number;
+  expires_at: number | null;
+  one_time: boolean;
+  decided_at: number | null;
+  decided_by: string | null;
+}
+
+export interface LiveApprovalList {
+  project_id: string;
+  approvals: LiveApprovalSummary[];
+  truncated: boolean;
+}
+
+const APPROVAL_PARAMETERS_MAX_BYTES = 65_536;
+const APPROVAL_CREDENTIAL_SCOPE_MAX_ITEMS = 32;
+const APPROVAL_CREDENTIAL_SCOPE_MAX_BYTES = 4_096;
+
+/** Serialized UTF-8 byte length, mirroring the Rust `String::len` bounds. */
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+/**
+ * Parses the exact sixteen-key approval summary returned by the approval
+ * inbox and decision routes. Every field bound mirrors the accepted Rust
+ * product API contract version 11 shape: tokens, a JSON object `parameters`
+ * within the storage byte bound, an array of at most 32 credential-scope
+ * tokens within the storage aggregate byte bound, the fixed risk labels, a
+ * 64-character lowercase hexadecimal `scope_hash`, the six fixed statuses,
+ * integer timestamps and `decided_at`/`decided_by` set only for a decided
+ * approval (`decided_by` only for an approval). Both serialized bounds are
+ * measured in UTF-8 bytes, matching the storage validation of
+ * `MAX_APPROVAL_PARAMETERS_BYTES` and `MAX_APPROVAL_CREDENTIAL_SCOPE_BYTES`.
+ */
+export function parseLiveApprovalSummary(input: unknown): ParseResult<LiveApprovalSummary> {
+  if (!isRecord(input) || !hasExactKeys(input, LIVE_APPROVAL_KEYS)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (!isLiveApprovalToken(input.approval_id)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (!isLiveProjectToken(input.project_id)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (typeof input.task_id !== 'string' || !APPROVAL_TASK_TOKEN.test(input.task_id)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (typeof input.tool !== 'string' || !APPROVAL_TOKEN.test(input.tool)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (typeof input.operation !== 'string' || !APPROVAL_TOKEN.test(input.operation)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (typeof input.target !== 'string' || !APPROVAL_TARGET_TOKEN.test(input.target)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (!isRecord(input.parameters)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  let serializedParameters: string;
+  try {
+    serializedParameters = JSON.stringify(input.parameters);
+  } catch {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (typeof serializedParameters !== 'string') {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const parameterBytes = utf8ByteLength(serializedParameters);
+  if (parameterBytes < 2 || parameterBytes > APPROVAL_PARAMETERS_MAX_BYTES) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (
+    !Array.isArray(input.credential_scope) ||
+    input.credential_scope.length > APPROVAL_CREDENTIAL_SCOPE_MAX_ITEMS
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const credentialScope: string[] = [];
+  for (const item of input.credential_scope) {
+    if (typeof item !== 'string' || !APPROVAL_TOKEN.test(item)) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    credentialScope.push(item);
+  }
+  if (utf8ByteLength(JSON.stringify(credentialScope)) > APPROVAL_CREDENTIAL_SCOPE_MAX_BYTES) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (
+    typeof input.risk !== 'string' ||
+    !(LIVE_APPROVAL_RISK_LABELS as readonly string[]).includes(input.risk)
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (!isLiveApprovalScopeHash(input.scope_hash)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (
+    typeof input.status !== 'string' ||
+    !(LIVE_APPROVAL_STATUSES as readonly string[]).includes(input.status)
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (!isSafeNonNegativeInteger(input.created_at)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const expiresAt = input.expires_at;
+  if (expiresAt !== null && !isSafeNonNegativeInteger(expiresAt)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (typeof input.one_time !== 'boolean') {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const decidedAt = input.decided_at;
+  const decidedBy = input.decided_by;
+  if (input.status === 'approved') {
+    if (
+      !isSafeNonNegativeInteger(decidedAt) ||
+      typeof decidedBy !== 'string' ||
+      !APPROVAL_TOKEN.test(decidedBy)
+    ) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+  } else if (input.status === 'denied') {
+    if (!isSafeNonNegativeInteger(decidedAt) || decidedBy !== null) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+  } else if (decidedAt !== null || decidedBy !== null) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return {
+    ok: true,
+    value: {
+      approval_id: input.approval_id,
+      project_id: input.project_id,
+      task_id: input.task_id,
+      tool: input.tool,
+      operation: input.operation,
+      target: input.target,
+      parameters: input.parameters,
+      credential_scope: credentialScope,
+      risk: input.risk,
+      scope_hash: input.scope_hash,
+      status: input.status as LiveApprovalStatus,
+      created_at: input.created_at,
+      expires_at: expiresAt,
+      one_time: input.one_time,
+      decided_at: decidedAt,
+      decided_by: decidedBy,
+    },
+  };
+}
+
+/**
+ * Parses the `200` approval inbox response (`{contract_version, project_id,
+ * approvals, truncated}`): exact keys, the project echo must equal the
+ * requested project, every summary must belong to that project and be
+ * `pending` (the route returns pending approvals only), approvals are strictly
+ * ascending by `approval_id` without duplicates, at most 256 entries and
+ * `truncated: true` only with 256 entries.
+ */
+export function parseLiveApprovalList(
+  input: unknown,
+  expectedProjectId: string,
+): ParseResult<LiveApprovalList> {
+  if (!isRecord(input) || !hasExactKeys(input, LIVE_APPROVAL_LIST_KEYS)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.contract_version !== LIVE_PRODUCT_API_CONTRACT_VERSION) {
+    return { ok: false, label: LIVE_CONTRACT_VERSION };
+  }
+  if (input.project_id !== expectedProjectId || !isLiveProjectToken(input.project_id)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (typeof input.truncated !== 'boolean' || !Array.isArray(input.approvals)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.approvals.length > LIVE_APPROVAL_LIST_LIMIT) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.truncated && input.approvals.length !== LIVE_APPROVAL_LIST_LIMIT) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const approvals: LiveApprovalSummary[] = [];
+  let previous = '';
+  for (const raw of input.approvals) {
+    const parsed = parseLiveApprovalSummary(raw);
+    if (!parsed.ok) {
+      return parsed;
+    }
+    if (parsed.value.project_id !== input.project_id) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    if (parsed.value.status !== 'pending') {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    if (approvals.length > 0 && parsed.value.approval_id <= previous) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    previous = parsed.value.approval_id;
+    approvals.push(parsed.value);
+  }
+  return {
+    ok: true,
+    value: { project_id: input.project_id, approvals, truncated: input.truncated },
+  };
+}
+
+/**
+ * Parses the `200` approval decision response (`{contract_version, approval}`).
+ * The returned approval id must echo the decision path approval, the project
+ * must match the decision path project and the status must be `approved` or
+ * `denied`.
+ */
+export function parseLiveApprovalDecisionResponse(
+  input: unknown,
+  expected: { projectId: string; approvalId: string },
+): ParseResult<LiveApprovalSummary> {
+  if (!isRecord(input) || !hasExactKeys(input, LIVE_APPROVAL_RESPONSE_KEYS)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.contract_version !== LIVE_PRODUCT_API_CONTRACT_VERSION) {
+    return { ok: false, label: LIVE_CONTRACT_VERSION };
+  }
+  const approval = parseLiveApprovalSummary(input.approval);
+  if (!approval.ok) {
+    return approval;
+  }
+  if (!isLiveProjectToken(expected.projectId) || !isLiveApprovalToken(expected.approvalId)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (
+    approval.value.approval_id !== expected.approvalId ||
+    approval.value.project_id !== expected.projectId
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (approval.value.status !== 'approved' && approval.value.status !== 'denied') {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return approval;
+}
+
+/**
+ * Reads the pending approval inbox (`GET /api/v1/projects/{project}/approvals`)
+ * with same-origin credentials, `Accept: application/json` and no request
+ * parameters. Reading the inbox never authorizes anything; the helper performs
+ * exactly one request and never retries automatically.
+ */
+export async function listLiveApprovals(input: {
+  apiBase: string;
+  projectId: string;
+  fetchImpl?: typeof fetch;
+}): Promise<ParseResult<LiveApprovalList>> {
+  const base = validateLiveApiBase(input.apiBase);
+  if (!base.ok) {
+    return base;
+  }
+  if (!isLiveProjectToken(input.projectId)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  let response: Response;
+  try {
+    response = await (input.fetchImpl ?? fetch)(
+      apiPath(base.value, `/api/v1/projects/${input.projectId}/approvals`),
+      { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' } },
+    );
+  } catch {
+    return { ok: false, label: 'network_error' };
+  }
+  const body = await readJsonBody(response);
+  if (!response.ok) {
+    if (!body.ok) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    const mapped = parseLiveErrorResponse(response.status, body.value);
+    if (!mapped.ok) {
+      return mapped;
+    }
+    return {
+      ok: false,
+      label: mapped.value.kind === 'resync' ? LIVE_PAYLOAD_INVALID : mapped.value.error,
+    };
+  }
+  if (response.status !== 200 || !body.ok) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return parseLiveApprovalList(body.value, input.projectId);
+}
+
+/**
+ * Sends one explicit owner approval decision to
+ * `POST /api/v1/projects/{project}/approvals/{approval}/decision` with the
+ * exact-key JSON body `{decision, expected_scope_hash}`, same-origin
+ * credentials, `Accept`/`Content-Type: application/json` and the in-memory
+ * `X-CSRF-Token` header. The decision, scope hash and approval token are
+ * validated before any request; the helper requires the documented `200`
+ * success status, performs exactly one request per explicit call and never
+ * retries automatically.
+ */
+export async function decideLiveApproval(input: {
+  apiBase: string;
+  projectId: string;
+  approvalId: string;
+  decision: LiveApprovalDecision;
+  expectedScopeHash: string;
+  csrfToken: string;
+  fetchImpl?: typeof fetch;
+}): Promise<ParseResult<LiveApprovalSummary>> {
+  const base = validateLiveApiBase(input.apiBase);
+  if (!base.ok) {
+    return base;
+  }
+  if (
+    !isLiveProjectToken(input.projectId) ||
+    !isLiveApprovalToken(input.approvalId) ||
+    !isLiveApprovalDecision(input.decision) ||
+    !isLiveApprovalScopeHash(input.expectedScopeHash) ||
+    input.csrfToken.length === 0
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  let response: Response;
+  try {
+    response = await (input.fetchImpl ?? fetch)(
+      apiPath(
+        base.value,
+        `/api/v1/projects/${input.projectId}/approvals/${input.approvalId}/decision`,
+      ),
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': input.csrfToken,
+        },
+        body: JSON.stringify({
+          decision: input.decision,
+          expected_scope_hash: input.expectedScopeHash,
+        }),
+      },
+    );
+  } catch {
+    return { ok: false, label: 'network_error' };
+  }
+  const body = await readJsonBody(response);
+  if (!response.ok) {
+    return mapLiveWriteFailure(response.status, body);
+  }
+  if (response.status !== 200 || !body.ok) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return parseLiveApprovalDecisionResponse(body.value, {
+    projectId: input.projectId,
+    approvalId: input.approvalId,
+  });
 }
 
 /**

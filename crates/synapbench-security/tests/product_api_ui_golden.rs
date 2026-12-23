@@ -20,10 +20,12 @@ use synapbench_core::event::{EventType, NewEvent};
 use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::redaction::Redactor;
 use synapbench_core::task::TaskStatus;
+use synapbench_security::approvals::{ApprovalScope, ApprovalStore};
 use synapbench_security::audit::AuditLog;
+use synapbench_security::policy::RiskTier;
 use synapbench_security::product_api::{
-    ProductControlSource, ProductDataError, ProductDataSource, ProductReplay, ProductTask,
-    StorageProductControl, StorageProductData,
+    ApprovalStoreSource, ProductControlSource, ProductDataError, ProductDataSource, ProductReplay,
+    ProductTask, StorageProductControl, StorageProductData,
 };
 use synapbench_security::remote::{
     BindMode, RemoteConfig, RunningServer, start_server_with_product_api,
@@ -296,6 +298,74 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         Arc::clone(&clock_dyn),
         redactor,
     ));
+    // Pending approvals in the project for the real inbox and decision routes:
+    // one to approve, one to deny, one for a scope mismatch and a later
+    // before-reauth refusal, and one already past its expiry at the fixed
+    // fixture clock instant.
+    let approval_store = Arc::new(ApprovalStore::new(Box::new(SharedClock(Arc::clone(clock)))));
+    let approval_scope = |task_id: &str,
+                          tool: &str,
+                          operation: &str,
+                          target: &str,
+                          parameters: Value,
+                          credential_scope: &[&str],
+                          risk: RiskTier| ApprovalScope {
+        project_id: PROJECT.to_string(),
+        task_id: task_id.to_string(),
+        tool: tool.to_string(),
+        operation: operation.to_string(),
+        target: target.to_string(),
+        parameters,
+        credential_scope: credential_scope
+            .iter()
+            .map(|item| (*item).to_string())
+            .collect(),
+        risk,
+    };
+    let approve_scope = approval_scope(
+        "task-alpha",
+        "filesystem",
+        "write_file",
+        "src/report.txt",
+        json!({ "path": "src/report.txt", "mode": "append" }),
+        &["workspace-files"],
+        RiskTier::R2Modify,
+    );
+    let approve_hash = approve_scope.request_hash();
+    let approve_id = approval_store.submit(approve_scope, Some(NOW + 3600), false)?;
+    let deny_scope = approval_scope(
+        "task-beta",
+        "shell",
+        "run_command",
+        "tests/unit",
+        json!({ "command": "cargo test --locked", "cwd": "ui" }),
+        &["provider-key", "workspace-files"],
+        RiskTier::R3Sensitive,
+    );
+    let deny_hash = deny_scope.request_hash();
+    let deny_id = approval_store.submit(deny_scope, None, true)?;
+    let mismatch_scope = approval_scope(
+        "task-alpha",
+        "filesystem",
+        "write_file",
+        "src/config.js",
+        json!({ "path": "src/config.js", "line": 1 }),
+        &[],
+        RiskTier::R1Low,
+    );
+    let mismatch_hash = mismatch_scope.request_hash();
+    let mismatch_id = approval_store.submit(mismatch_scope, Some(NOW + 7200), false)?;
+    let expired_scope = approval_scope(
+        "task-alpha",
+        "filesystem",
+        "write_file",
+        "src/expired.txt",
+        json!({ "path": "src/expired.txt" }),
+        &[],
+        RiskTier::R0Observe,
+    );
+    let expired_hash = expired_scope.request_hash();
+    let expired_id = approval_store.submit(expired_scope, Some(NOW), false)?;
     let config = RemoteConfig {
         mode: Some(BindMode::Loopback),
         bind_addr: Some("127.0.0.1:0".parse()?),
@@ -317,7 +387,9 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         WRITE_ENROLL_TOKEN.into(),
         product,
         Some(control),
-        None,
+        Some(Arc::new(ApprovalStoreSource::new(Arc::clone(
+            &approval_store,
+        )))),
     )?;
     let addr = server.address().expect("tcp address");
     let (cookie, csrf) = enroll_with_token(addr, WRITE_ENROLL_TOKEN);
@@ -636,6 +708,135 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         &steer_before_reauth_body,
     );
     assert_eq!(steer_before_reauth.status, 403, "steer before reauth");
+    // Approval inbox and decision routes: list pending approvals, then capture
+    // an invalid-query refusal, a scope mismatch, an expired pending approval,
+    // an approval, a denial, a decided-approval transition refusal, an unknown
+    // approval, an invalid body and a second enrolled session without fresh
+    // reauthentication.
+    let approvals_path = format!("/api/v1/projects/{PROJECT}/approvals");
+    let decision_path =
+        |approval: &str| format!("/api/v1/projects/{PROJECT}/approvals/{approval}/decision");
+    let approvals_list_invalid_query =
+        get(addr, &format!("{approvals_path}?x=1"), Some(&cookie), None);
+    assert_eq!(
+        approvals_list_invalid_query.status, 400,
+        "approvals invalid query"
+    );
+    let approvals_list = get(addr, &approvals_path, Some(&cookie), None);
+    assert_eq!(approvals_list.status, 200, "approvals list");
+    let approvals_list_value = json_body(&approvals_list);
+    assert_eq!(
+        approvals_list_value["approvals"].as_array().map(Vec::len),
+        Some(4),
+        "pending approvals listed"
+    );
+    assert_eq!(
+        approvals_list_value["approvals"][0]["approval_id"],
+        json!(approve_id)
+    );
+    assert_eq!(
+        approvals_list_value["approvals"][0]["status"],
+        json!("pending")
+    );
+    let approval_decision_invalid_body = post_json(
+        addr,
+        &decision_path(&approve_id),
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"decision":"approve"}"#,
+    );
+    assert_eq!(
+        approval_decision_invalid_body.status, 400,
+        "approval decision invalid body"
+    );
+    let zeros = "0".repeat(64);
+    let approval_decision_scope_mismatch = post_json(
+        addr,
+        &decision_path(&mismatch_id),
+        Some(&cookie),
+        Some(&csrf),
+        &json!({ "decision": "approve", "expected_scope_hash": zeros }).to_string(),
+    );
+    assert_eq!(
+        approval_decision_scope_mismatch.status, 409,
+        "approval decision scope mismatch"
+    );
+    let approval_decision_expired = post_json(
+        addr,
+        &decision_path(&expired_id),
+        Some(&cookie),
+        Some(&csrf),
+        &json!({ "decision": "approve", "expected_scope_hash": expired_hash }).to_string(),
+    );
+    assert_eq!(
+        approval_decision_expired.status, 409,
+        "approval decision expired"
+    );
+    let approval_decision_approve = post_json(
+        addr,
+        &decision_path(&approve_id),
+        Some(&cookie),
+        Some(&csrf),
+        &json!({ "decision": "approve", "expected_scope_hash": approve_hash }).to_string(),
+    );
+    assert_eq!(
+        approval_decision_approve.status, 200,
+        "approval decision approve"
+    );
+    let approved_value = json_body(&approval_decision_approve);
+    assert_eq!(approved_value["approval"]["status"], json!("approved"));
+    assert_eq!(approved_value["approval"]["decided_at"], json!(NOW));
+    assert!(
+        approved_value["approval"]["decided_by"]
+            .as_str()
+            .is_some_and(|actor| actor.starts_with("remote:")),
+        "approved decided_by actor"
+    );
+    let approval_decision_deny = post_json(
+        addr,
+        &decision_path(&deny_id),
+        Some(&cookie),
+        Some(&csrf),
+        &json!({ "decision": "deny", "expected_scope_hash": deny_hash }).to_string(),
+    );
+    assert_eq!(approval_decision_deny.status, 200, "approval decision deny");
+    let denied_value = json_body(&approval_decision_deny);
+    assert_eq!(denied_value["approval"]["status"], json!("denied"));
+    assert_eq!(denied_value["approval"]["decided_at"], json!(NOW));
+    assert_eq!(denied_value["approval"]["decided_by"], Value::Null);
+    let approval_decision_invalid_transition = post_json(
+        addr,
+        &decision_path(&approve_id),
+        Some(&cookie),
+        Some(&csrf),
+        &json!({ "decision": "deny", "expected_scope_hash": approve_hash }).to_string(),
+    );
+    assert_eq!(
+        approval_decision_invalid_transition.status, 409,
+        "approval decision invalid transition"
+    );
+    let approval_decision_not_found = post_json(
+        addr,
+        &decision_path("approval-999999"),
+        Some(&cookie),
+        Some(&csrf),
+        &json!({ "decision": "approve", "expected_scope_hash": zeros }).to_string(),
+    );
+    assert_eq!(
+        approval_decision_not_found.status, 404,
+        "approval decision not found"
+    );
+    let approval_decision_before_reauth = post_json(
+        addr,
+        &decision_path(&mismatch_id),
+        Some(&second_cookie),
+        Some(&second_csrf),
+        &json!({ "decision": "approve", "expected_scope_hash": mismatch_hash }).to_string(),
+    );
+    assert_eq!(
+        approval_decision_before_reauth.status, 403,
+        "approval decision before reauth"
+    );
     // An active global emergency stop refuses a resume as `control_blocked`.
     let emergency_stop = post_json(
         addr,
@@ -685,6 +886,16 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         "steer_invalid_body": response_record(&steer_invalid_body),
         "steer_not_found": response_record(&steer_not_found),
         "steer_before_reauth": response_record(&steer_before_reauth),
+        "approvals_list": response_record(&approvals_list),
+        "approvals_list_invalid_query": response_record(&approvals_list_invalid_query),
+        "approval_decision_approve": response_record(&approval_decision_approve),
+        "approval_decision_deny": response_record(&approval_decision_deny),
+        "approval_decision_scope_mismatch": response_record(&approval_decision_scope_mismatch),
+        "approval_decision_invalid_transition": response_record(&approval_decision_invalid_transition),
+        "approval_decision_expired": response_record(&approval_decision_expired),
+        "approval_decision_not_found": response_record(&approval_decision_not_found),
+        "approval_decision_invalid_body": response_record(&approval_decision_invalid_body),
+        "approval_decision_before_reauth": response_record(&approval_decision_before_reauth),
     }))
 }
 

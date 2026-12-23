@@ -3,17 +3,29 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  LIVE_APPROVAL_DECISION_BODY_KEYS,
+  LIVE_APPROVAL_DECISIONS,
+  LIVE_APPROVAL_HASH_CHARS,
+  LIVE_APPROVAL_KEYS,
+  LIVE_APPROVAL_LIST_KEYS,
+  LIVE_APPROVAL_LIST_LIMIT,
+  LIVE_APPROVAL_RESPONSE_KEYS,
+  LIVE_APPROVAL_RISK_LABELS,
+  LIVE_APPROVAL_STATUSES,
   LIVE_CONTROL_ACTIONS,
   LIVE_DRAFT_INVALID,
   LIVE_EXPECTED_VERSION_MAX,
   LIVE_GOAL_DRAFT_INVALID,
   LIVE_GOAL_MAX_CHARS,
   LIVE_ERROR_ALREADY_EXISTS,
+  LIVE_ERROR_APPROVAL_EXPIRED,
   LIVE_ERROR_CONTROL_BLOCKED,
   LIVE_ERROR_FRESH_REAUTH,
   LIVE_ERROR_INVALID_BODY,
+  LIVE_ERROR_INVALID_QUERY,
   LIVE_ERROR_INVALID_TRANSITION,
   LIVE_ERROR_MISSING_CHECKPOINT,
+  LIVE_ERROR_SCOPE_MISMATCH,
   LIVE_ERROR_VERSION_CONFLICT,
   LIVE_NOTE_MAX_CHARS,
   LIVE_STEER_BODY_KEYS,
@@ -37,17 +49,23 @@ import {
   activityItem,
   controlLiveTask,
   createSseDecoder,
+  decideLiveApproval,
   enrollLiveDevice,
   fetchLiveTaskList,
   formatLiveTimestamp,
   groupActivity,
   initialLiveStreamState,
+  isLiveApprovalDecision,
+  isLiveApprovalScopeHash,
+  isLiveApprovalToken,
   isLiveControlAction,
   isLiveExpectedVersion,
   isLiveGoal,
   isLiveReauthSecret,
   isLiveSteerNote,
   isLiveSteerStep,
+  listLiveApprovals,
+  liveApprovalDecisionErrorLabel,
   liveDraftKey,
   liveGoalDraftKey,
   liveErrorLabel,
@@ -59,6 +77,9 @@ import {
   liveStreamResync,
   liveStreamRetryDelayMs,
   mergeLiveTask,
+  parseLiveApprovalDecisionResponse,
+  parseLiveApprovalList,
+  parseLiveApprovalSummary,
   parseLiveEnrollment,
   parseLiveControlResponse,
   parseLiveErrorResponse,
@@ -95,6 +116,10 @@ const remoteSource = readFileSync(
   path.join(repoRoot, 'crates/synapbench-security/src/remote.rs'),
   'utf8',
 );
+const policySource = readFileSync(
+  path.join(repoRoot, 'crates/synapbench-security/src/policy.rs'),
+  'utf8',
+);
 const goldenPath = path.join(here, 'fixtures/live-api-rust-golden.json');
 const golden = JSON.parse(readFileSync(goldenPath, 'utf8')) as {
   project_id: string;
@@ -116,7 +141,9 @@ function rustNumberConst(source: string, name: string): string {
 }
 
 function rustStringArray(source: string, name: string): string[] {
-  const match = new RegExp(`pub const ${name}: \\[&str; \\d+\\] = \\[([^\\]]*)\\];`).exec(source);
+  const match = new RegExp(`pub const ${name}: \\[&str; \\d+\\]\\s*=\\s*\\[([^\\]]*)\\];`).exec(
+    source,
+  );
   if (!match) {
     throw new Error(`missing Rust array ${name}`);
   }
@@ -678,6 +705,224 @@ describe('live product API contract binding', () => {
         value: { kind, status, error },
       });
     }
+  });
+
+  it('matches the Rust approval key sets, statuses, decisions and error labels', () => {
+    expect(rustStringArray(productApiSource, 'PRODUCT_APPROVAL_KEYS')).toEqual([
+      ...LIVE_APPROVAL_KEYS,
+    ]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_APPROVAL_LIST_KEYS')).toEqual([
+      ...LIVE_APPROVAL_LIST_KEYS,
+    ]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_APPROVAL_RESPONSE_KEYS')).toEqual([
+      ...LIVE_APPROVAL_RESPONSE_KEYS,
+    ]);
+    expect(rustNumberConst(productApiSource, 'PRODUCT_APPROVAL_LIST_LIMIT')).toBe(
+      String(LIVE_APPROVAL_LIST_LIMIT),
+    );
+    expect(rustNumberConst(productApiSource, 'PRODUCT_APPROVAL_HASH_CHARS')).toBe(
+      String(LIVE_APPROVAL_HASH_CHARS),
+    );
+    expect(LIVE_APPROVAL_KEYS).toHaveLength(16);
+    expect(LIVE_APPROVAL_LIST_KEYS).toHaveLength(4);
+    expect(LIVE_APPROVAL_RESPONSE_KEYS).toHaveLength(2);
+    expect(LIVE_APPROVAL_STATUSES).toEqual([
+      'pending',
+      'approved',
+      'denied',
+      'invalidated',
+      'consumed',
+      'expired',
+    ]);
+    expect(LIVE_APPROVAL_DECISIONS).toEqual(['approve', 'deny']);
+    expect(LIVE_APPROVAL_DECISION_BODY_KEYS).toEqual(['decision', 'expected_scope_hash']);
+    expect(LIVE_APPROVAL_RISK_LABELS).toEqual([
+      'R0_observe',
+      'R1_low',
+      'R2_modify',
+      'R3_sensitive',
+      'R4_critical',
+    ]);
+    for (const risk of LIVE_APPROVAL_RISK_LABELS) {
+      expect(policySource, risk).toContain(`"${risk}"`);
+    }
+    for (const status of LIVE_APPROVAL_STATUSES) {
+      expect(productApiSource, status).toContain(`"${status}"`);
+    }
+    for (const decision of LIVE_APPROVAL_DECISIONS) {
+      expect(productApiSource, decision).toContain(`"${decision}" => Some(Self::`);
+    }
+    expect(LIVE_ERROR_INVALID_QUERY).toBe('invalid_query');
+    expect(LIVE_ERROR_SCOPE_MISMATCH).toBe('scope_mismatch');
+    expect(LIVE_ERROR_APPROVAL_EXPIRED).toBe('approval_expired');
+    for (const [name, label] of [
+      ['PRODUCT_ERROR_INVALID_QUERY', 'invalid_query'],
+      ['PRODUCT_ERROR_NOT_FOUND', 'not_found'],
+      ['PRODUCT_ERROR_SCOPE_MISMATCH', 'scope_mismatch'],
+      ['PRODUCT_ERROR_APPROVAL_EXPIRED', 'approval_expired'],
+      ['PRODUCT_ERROR_INVALID_TRANSITION', 'invalid_transition'],
+      ['PRODUCT_ERROR_INVALID_BODY', 'invalid_body'],
+      ['PRODUCT_ERROR_OWNER_REQUIRED', 'owner_required'],
+      ['PRODUCT_ERROR_FRESH_REAUTH_REQUIRED', 'fresh_reauth_required'],
+      ['PRODUCT_ERROR_SOURCE_UNAVAILABLE', 'source_unavailable'],
+    ] as const) {
+      const match = new RegExp(`pub const ${name}: &str = "([a-z_]+)";`).exec(productApiSource);
+      expect(match?.[1], name).toBe(label);
+    }
+    expect(remoteSource).toContain('segments[4] == "approvals"');
+    expect(remoteSource).toContain('segments[6] == "decision"');
+    expect(remoteSource).toContain('fn valid_product_approval_hash');
+    expect(remoteSource).toContain('PRODUCT_ERROR_INVALID_QUERY');
+  });
+
+  it('parses every Rust-generated approval response and fails closed on malformed variants', () => {
+    expect(golden.write.approvals_list!.status).toBe(200);
+    expect(golden.write.approvals_list!.content_type).toContain('application/json');
+    const list = parseLiveApprovalList(golden.write.approvals_list!.body, golden.project_id);
+    expect(list.ok).toBe(true);
+    if (!list.ok) {
+      throw new Error(list.label);
+    }
+    expect(list.value.project_id).toBe(golden.project_id);
+    expect(list.value.truncated).toBe(false);
+    expect(list.value.approvals.map((approval) => approval.approval_id)).toEqual([
+      'approval-000001',
+      'approval-000002',
+      'approval-000003',
+      'approval-000004',
+    ]);
+    const first = list.value.approvals[0]!;
+    expect(first.project_id).toBe(golden.project_id);
+    expect(first.task_id).toBe('task-alpha');
+    expect(first.tool).toBe('filesystem');
+    expect(first.operation).toBe('write_file');
+    expect(first.target).toBe('src/report.txt');
+    expect(first.parameters).toEqual({ path: 'src/report.txt', mode: 'append' });
+    expect(first.credential_scope).toEqual(['workspace-files']);
+    expect(first.risk).toBe('R2_modify');
+    expect(first.scope_hash).toHaveLength(LIVE_APPROVAL_HASH_CHARS);
+    expect(first.scope_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(first.status).toBe('pending');
+    expect(first.one_time).toBe(false);
+    expect(typeof first.expires_at).toBe('number');
+    expect(first.decided_at).toBeNull();
+    expect(first.decided_by).toBeNull();
+    const deniedRow = list.value.approvals[1]!;
+    expect(deniedRow.one_time).toBe(true);
+    expect(deniedRow.expires_at).toBeNull();
+    expect(deniedRow.credential_scope).toEqual(['provider-key', 'workspace-files']);
+    expect(deniedRow.risk).toBe('R3_sensitive');
+    expect(list.value.approvals[2]!.parameters).toEqual({ path: 'src/config.js', line: 1 });
+    expect(list.value.approvals[3]!.risk).toBe('R0_observe');
+
+    expect(golden.write.approval_decision_approve!.status).toBe(200);
+    expect(golden.write.approval_decision_approve!.content_type).toContain('application/json');
+    const approveBody = golden.write.approval_decision_approve!.body as {
+      contract_version: number;
+      approval: Record<string, unknown>;
+    };
+    const approved = parseLiveApprovalDecisionResponse(approveBody, {
+      projectId: golden.project_id,
+      approvalId: 'approval-000001',
+    });
+    expect(approved.ok).toBe(true);
+    if (approved.ok) {
+      expect(approved.value.approval_id).toBe('approval-000001');
+      expect(approved.value.status).toBe('approved');
+      expect(typeof approved.value.decided_at).toBe('number');
+      expect(approved.value.decided_by ?? '').toMatch(/^remote:/);
+    }
+    expect(golden.write.approval_decision_deny!.status).toBe(200);
+    const denyBody = golden.write.approval_decision_deny!.body as {
+      contract_version: number;
+      approval: Record<string, unknown>;
+    };
+    const denied = parseLiveApprovalDecisionResponse(denyBody, {
+      projectId: golden.project_id,
+      approvalId: 'approval-000002',
+    });
+    expect(denied.ok).toBe(true);
+    if (denied.ok) {
+      expect(denied.value.status).toBe('denied');
+      expect(typeof denied.value.decided_at).toBe('number');
+      expect(denied.value.decided_by).toBeNull();
+    }
+    for (const [body, expected, label] of [
+      [
+        approveBody,
+        { projectId: golden.project_id, approvalId: 'approval-000002' },
+        LIVE_PAYLOAD_INVALID,
+      ],
+      [
+        approveBody,
+        { projectId: 'project-b', approvalId: 'approval-000001' },
+        LIVE_PAYLOAD_INVALID,
+      ],
+      [approveBody, { projectId: golden.project_id, approvalId: 'bad id' }, LIVE_PAYLOAD_INVALID],
+      [
+        { ...approveBody, extra: true },
+        { projectId: golden.project_id, approvalId: 'approval-000001' },
+        LIVE_PAYLOAD_INVALID,
+      ],
+      [
+        { contract_version: 10, approval: approveBody.approval },
+        { projectId: golden.project_id, approvalId: 'approval-000001' },
+        LIVE_CONTRACT_VERSION,
+      ],
+      [
+        {
+          contract_version: 11,
+          approval: {
+            ...approveBody.approval,
+            status: 'pending',
+            decided_at: null,
+            decided_by: null,
+          },
+        },
+        { projectId: golden.project_id, approvalId: 'approval-000001' },
+        LIVE_PAYLOAD_INVALID,
+      ],
+      [null, { projectId: golden.project_id, approvalId: 'approval-000001' }, LIVE_PAYLOAD_INVALID],
+    ] as const) {
+      expect(parseLiveApprovalDecisionResponse(body, expected), JSON.stringify(body)).toEqual({
+        ok: false,
+        label,
+      });
+    }
+    for (const [key, status, error, kind] of [
+      ['approvals_list_invalid_query', 400, 'invalid_query', 'protocol'],
+      ['approval_decision_scope_mismatch', 409, 'scope_mismatch', 'protocol'],
+      ['approval_decision_invalid_transition', 409, 'invalid_transition', 'protocol'],
+      ['approval_decision_expired', 409, 'approval_expired', 'protocol'],
+      ['approval_decision_not_found', 404, 'not_found', 'denied'],
+      ['approval_decision_invalid_body', 400, 'invalid_body', 'protocol'],
+      ['approval_decision_before_reauth', 403, 'fresh_reauth_required', 'reauth'],
+    ] as const) {
+      const record = golden.write[key]!;
+      expect(record.status, key).toBe(status);
+      expect(parseLiveErrorResponse(record.status, record.body), key).toEqual({
+        ok: true,
+        value: { kind, status, error },
+      });
+    }
+    expect(liveErrorLabel(LIVE_ERROR_INVALID_QUERY)).toBe('Request query rejected');
+    expect(liveErrorLabel(LIVE_ERROR_SCOPE_MISMATCH)).toBe(
+      'Approval scope changed; reload required',
+    );
+    expect(liveErrorLabel(LIVE_ERROR_APPROVAL_EXPIRED)).toBe('Approval expired');
+    expect(liveErrorLabel('invalid_transition')).toBe('Task status does not allow this action');
+    expect(liveApprovalDecisionErrorLabel('invalid_transition')).toBe(
+      'Approval is no longer pending',
+    );
+    expect(liveApprovalDecisionErrorLabel('scope_mismatch')).toBe(
+      'Approval scope changed; reload required',
+    );
+    expect(liveApprovalDecisionErrorLabel('approval_expired')).toBe('Approval expired');
+    expect(liveApprovalDecisionErrorLabel('fresh_reauth_required')).toBe(
+      'Fresh reauthentication required',
+    );
+    expect(liveApprovalDecisionErrorLabel('not_found')).toBe('Not found');
+    expect(liveApprovalDecisionErrorLabel('owner_required')).toBe('Owner session required');
   });
 });
 
@@ -1468,6 +1713,321 @@ describe('live steering client helpers', () => {
     });
     expect(networkCalls).toBe(1);
   });
+
+  it('loads pending approvals with one same-origin GET and no request parameters', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return fakeJsonResponse(200, golden.write.approvals_list!.body);
+    }) as unknown as typeof fetch;
+    const result = await listLiveApprovals({
+      apiBase: '/proxy',
+      projectId: golden.project_id,
+      fetchImpl,
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.project_id).toBe(golden.project_id);
+      expect(result.value.truncated).toBe(false);
+      expect(result.value.approvals.map((approval) => approval.approval_id)).toEqual([
+        'approval-000001',
+        'approval-000002',
+        'approval-000003',
+        'approval-000004',
+      ]);
+      expect(result.value.approvals[0]!.status).toBe('pending');
+    }
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe(`/proxy/api/v1/projects/${golden.project_id}/approvals`);
+    expect(calls[0]!.url).not.toContain('?');
+    expect(calls[0]!.init.method).toBe('GET');
+    expect(calls[0]!.init.credentials).toBe('same-origin');
+    expect(calls[0]!.init.headers).toEqual({ Accept: 'application/json' });
+    expect(calls[0]!.init.body).toBeUndefined();
+
+    for (const [status, goldenBody, label] of [
+      [400, golden.write.approvals_list_invalid_query!.body, 'invalid_query'],
+      [403, golden.errors.project_not_allowed!.body, 'project not allowed'],
+      [401, golden.errors.unauthorized!.body, 'authentication required'],
+      [503, golden.errors.source_unavailable!.body, 'source_unavailable'],
+      [403, { error: 'route_not_allowed' }, 'route_not_allowed'],
+    ] as const) {
+      let callsForLabel = 0;
+      expect(
+        await listLiveApprovals({
+          apiBase: '',
+          projectId: golden.project_id,
+          fetchImpl: (async () => {
+            callsForLabel += 1;
+            return fakeJsonResponse(status, goldenBody);
+          }) as unknown as typeof fetch,
+        }),
+        JSON.stringify(goldenBody),
+      ).toEqual({ ok: false, label });
+      expect(callsForLabel, JSON.stringify(goldenBody)).toBe(1);
+    }
+
+    expect(
+      await listLiveApprovals({
+        apiBase: '',
+        projectId: golden.project_id,
+        fetchImpl: (async () =>
+          fakeJsonResponse(201, golden.write.approvals_list!.body)) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      await listLiveApprovals({
+        apiBase: '',
+        projectId: golden.project_id,
+        fetchImpl: (async () =>
+          fakeJsonResponse(200, {
+            ...(golden.write.approvals_list!.body as Record<string, unknown>),
+            contract_version: 10,
+          })) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_CONTRACT_VERSION });
+
+    let invalidCalls = 0;
+    const noNetwork = (async () => {
+      invalidCalls += 1;
+      return fakeJsonResponse(200, golden.write.approvals_list!.body);
+    }) as unknown as typeof fetch;
+    expect(
+      await listLiveApprovals({
+        apiBase: '',
+        projectId: 'bad id',
+        fetchImpl: noNetwork,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      await listLiveApprovals({
+        apiBase: 'https://example.test',
+        projectId: golden.project_id,
+        fetchImpl: noNetwork,
+      }),
+    ).toEqual({ ok: false, label: LIVE_API_BASE_INVALID });
+    expect(invalidCalls).toBe(0);
+
+    let networkCalls = 0;
+    const offline = (async () => {
+      networkCalls += 1;
+      throw new Error('offline');
+    }) as unknown as typeof fetch;
+    expect(
+      await listLiveApprovals({
+        apiBase: '',
+        projectId: golden.project_id,
+        fetchImpl: offline,
+      }),
+    ).toEqual({ ok: false, label: 'network_error' });
+    expect(networkCalls).toBe(1);
+  });
+
+  it('decides one approval with the exact body, CSRF header and no retry', async () => {
+    const approvalRows = (
+      golden.write.approvals_list!.body as {
+        approvals: Array<{ approval_id: string; scope_hash: string }>;
+      }
+    ).approvals;
+    const hashFor = (approvalId: string) =>
+      approvalRows.find((approval) => approval.approval_id === approvalId)!.scope_hash;
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return fakeJsonResponse(200, golden.write.approval_decision_approve!.body);
+    }) as unknown as typeof fetch;
+    const approveHash = hashFor('approval-000001');
+    const result = await decideLiveApproval({
+      apiBase: '/proxy',
+      projectId: golden.project_id,
+      approvalId: 'approval-000001',
+      decision: 'approve',
+      expectedScopeHash: approveHash,
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl,
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.approval_id).toBe('approval-000001');
+      expect(result.value.status).toBe('approved');
+      expect(typeof result.value.decided_at).toBe('number');
+      expect(result.value.decided_by ?? '').toMatch(/^remote:/);
+    }
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe(
+      `/proxy/api/v1/projects/${golden.project_id}/approvals/approval-000001/decision`,
+    );
+    expect(calls[0]!.init.method).toBe('POST');
+    expect(calls[0]!.init.credentials).toBe('same-origin');
+    expect(calls[0]!.init.headers).toMatchObject({
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': 'csrf-token-0123456789',
+    });
+    const body = JSON.parse(String(calls[0]!.init.body)) as Record<string, unknown>;
+    expect(body).toEqual({ decision: 'approve', expected_scope_hash: approveHash });
+    expect(Object.keys(body).sort()).toEqual([...LIVE_APPROVAL_DECISION_BODY_KEYS].sort());
+    for (const key of LIVE_APPROVAL_DECISION_BODY_KEYS) {
+      expect(String(calls[0]!.init.body).match(new RegExp(`"${key}"`, 'g')), key).toHaveLength(1);
+    }
+
+    const denyHash = hashFor('approval-000002');
+    const denyCalls: Array<{ url: string; init: RequestInit }> = [];
+    const denied = await decideLiveApproval({
+      apiBase: '',
+      projectId: golden.project_id,
+      approvalId: 'approval-000002',
+      decision: 'deny',
+      expectedScopeHash: denyHash,
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl: (async (url: string, init: RequestInit) => {
+        denyCalls.push({ url, init });
+        return fakeJsonResponse(200, golden.write.approval_decision_deny!.body);
+      }) as unknown as typeof fetch,
+    });
+    expect(denied.ok).toBe(true);
+    if (denied.ok) {
+      expect(denied.value.status).toBe('denied');
+      expect(denied.value.decided_by).toBeNull();
+      expect(typeof denied.value.decided_at).toBe('number');
+    }
+    expect(denyCalls).toHaveLength(1);
+    expect(JSON.parse(String(denyCalls[0]!.init.body))).toEqual({
+      decision: 'deny',
+      expected_scope_hash: denyHash,
+    });
+
+    for (const [status, goldenBody, label] of [
+      [409, golden.write.approval_decision_scope_mismatch!.body, 'scope_mismatch'],
+      [409, golden.write.approval_decision_invalid_transition!.body, 'invalid_transition'],
+      [409, golden.write.approval_decision_expired!.body, 'approval_expired'],
+      [404, golden.write.approval_decision_not_found!.body, 'not_found'],
+      [400, golden.write.approval_decision_invalid_body!.body, 'invalid_body'],
+      [403, golden.write.approval_decision_before_reauth!.body, 'fresh_reauth_required'],
+      [503, { error: 'source_unavailable' }, 'source_unavailable'],
+      [403, { error: 'route_not_allowed' }, 'route_not_allowed'],
+      [403, { error: 'owner_required' }, 'owner_required'],
+      [400, { error: 'invalid_query' }, 'invalid_query'],
+    ] as const) {
+      let callsForLabel = 0;
+      expect(
+        await decideLiveApproval({
+          apiBase: '',
+          projectId: golden.project_id,
+          approvalId: 'approval-000001',
+          decision: 'approve',
+          expectedScopeHash: approveHash,
+          csrfToken: 'csrf-token-0123456789',
+          fetchImpl: (async () => {
+            callsForLabel += 1;
+            return fakeJsonResponse(status, goldenBody);
+          }) as unknown as typeof fetch,
+        }),
+        JSON.stringify(goldenBody),
+      ).toEqual({ ok: false, label });
+      expect(callsForLabel, JSON.stringify(goldenBody)).toBe(1);
+    }
+
+    let invalidCalls = 0;
+    const noNetwork = (async () => {
+      invalidCalls += 1;
+      return fakeJsonResponse(200, golden.write.approval_decision_approve!.body);
+    }) as unknown as typeof fetch;
+    const baseInput = {
+      apiBase: '',
+      projectId: golden.project_id,
+      approvalId: 'approval-000001',
+      decision: 'approve',
+      expectedScopeHash: approveHash,
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl: noNetwork,
+    };
+    for (const patch of [
+      { decision: 'pause' },
+      { decision: 'Approve' },
+      { expectedScopeHash: approveHash.toUpperCase() },
+      { expectedScopeHash: approveHash.slice(1) },
+      { expectedScopeHash: 'g'.repeat(64) },
+      { approvalId: '' },
+      { approvalId: 'bad id' },
+      { approvalId: 'x'.repeat(65) },
+      { csrfToken: '' },
+      { projectId: 'bad id' },
+      { apiBase: 'https://example.test' },
+    ]) {
+      expect(
+        await decideLiveApproval({
+          ...baseInput,
+          ...patch,
+        } as Parameters<typeof decideLiveApproval>[0]),
+        JSON.stringify(patch),
+      ).toEqual({
+        ok: false,
+        label: patch.apiBase ? LIVE_API_BASE_INVALID : LIVE_PAYLOAD_INVALID,
+      });
+    }
+    expect(invalidCalls).toBe(0);
+
+    const validInput = {
+      apiBase: '',
+      projectId: golden.project_id,
+      approvalId: 'approval-000001',
+      decision: 'approve' as const,
+      expectedScopeHash: approveHash,
+      csrfToken: 'csrf-token-0123456789',
+    };
+    const approveBody = golden.write.approval_decision_approve!.body as {
+      contract_version: number;
+      approval: Record<string, unknown>;
+    };
+    expect(
+      await decideLiveApproval({
+        ...validInput,
+        fetchImpl: (async () => fakeJsonResponse(201, approveBody)) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      await decideLiveApproval({
+        ...validInput,
+        fetchImpl: (async () =>
+          fakeJsonResponse(200, {
+            contract_version: 10,
+            approval: approveBody.approval,
+          })) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_CONTRACT_VERSION });
+    expect(
+      await decideLiveApproval({
+        ...validInput,
+        fetchImpl: (async () =>
+          fakeJsonResponse(200, {
+            contract_version: 11,
+            approval: { ...approveBody.approval, approval_id: 'approval-000002' },
+          })) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      await decideLiveApproval({
+        ...validInput,
+        fetchImpl: (async () =>
+          fakeJsonResponse(409, {
+            error: 'resync_required',
+            min_seq: 2,
+          })) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+
+    let networkCalls = 0;
+    const offline = (async () => {
+      networkCalls += 1;
+      throw new Error('offline');
+    }) as unknown as typeof fetch;
+    expect(await decideLiveApproval({ ...validInput, fetchImpl: offline })).toEqual({
+      ok: false,
+      label: 'network_error',
+    });
+    expect(networkCalls).toBe(1);
+  });
 });
 
 describe('live payload validation', () => {
@@ -1578,6 +2138,273 @@ describe('live payload validation', () => {
         { projectId: 'project-a', taskId: 'task-alpha' },
       ),
     ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+  });
+
+  it('validates the approval summary, list and decision shapes fail-closed', () => {
+    const approvalBodies = golden.write.approvals_list!.body as {
+      approvals: Array<Record<string, unknown>>;
+    };
+    const validApproval = approvalBodies.approvals[0]!;
+    const validList = {
+      contract_version: 11,
+      project_id: golden.project_id,
+      approvals: approvalBodies.approvals,
+      truncated: false,
+    };
+    const approveBody = golden.write.approval_decision_approve!.body as {
+      contract_version: number;
+      approval: Record<string, unknown>;
+    };
+    const denyBody = golden.write.approval_decision_deny!.body as {
+      contract_version: number;
+      approval: Record<string, unknown>;
+    };
+
+    expect(parseLiveApprovalSummary(validApproval).ok).toBe(true);
+    expect(parseLiveApprovalSummary({ ...validApproval, task_id: '' }).ok).toBe(true);
+    expect(parseLiveApprovalSummary({ ...validApproval, expires_at: null }).ok).toBe(true);
+    // The serialized parameters bound is measured in UTF-8 bytes (storage
+    // MAX_APPROVAL_PARAMETERS_BYTES = 65_536 bytes): a two-byte character
+    // string just under the byte bound parses, one code unit over half the
+    // bound (32_769 code units, 65_538 UTF-8 bytes) fails closed.
+    expect(
+      parseLiveApprovalSummary({ ...validApproval, parameters: { big: 'é'.repeat(32_700) } }).ok,
+    ).toBe(true);
+    expect(
+      parseLiveApprovalSummary({ ...validApproval, parameters: { big: 'é'.repeat(32_769) } }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    // The aggregate credential-scope byte bound (storage
+    // MAX_APPROVAL_CREDENTIAL_SCOPE_BYTES = 4_096 bytes) refuses 32 items of
+    // 128 ASCII characters even though the item count and per-item token
+    // bounds pass; 31 such items stay inside the bound.
+    expect(
+      parseLiveApprovalSummary({
+        ...validApproval,
+        credential_scope: Array(31).fill('x'.repeat(128)),
+      }).ok,
+    ).toBe(true);
+    expect(
+      parseLiveApprovalSummary({
+        ...validApproval,
+        credential_scope: Array(32).fill('x'.repeat(128)),
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(parseLiveApprovalSummary(approveBody.approval).ok).toBe(true);
+    expect(parseLiveApprovalSummary(denyBody.approval).ok).toBe(true);
+    const { decided_by: _omittedDecidedBy, ...missingDecisionBy } = validApproval;
+    const badApprovals: unknown[] = [
+      { ...validApproval, extra: 1 },
+      missingDecisionBy,
+      { ...validApproval, approval_id: 'bad id' },
+      { ...validApproval, approval_id: 'x'.repeat(65) },
+      { ...validApproval, approval_id: 7 },
+      { ...validApproval, project_id: 'bad id' },
+      { ...validApproval, task_id: 'bad id' },
+      { ...validApproval, task_id: 'x'.repeat(129) },
+      { ...validApproval, tool: '' },
+      { ...validApproval, tool: 'bad tool' },
+      { ...validApproval, operation: '' },
+      { ...validApproval, operation: 'bad tool' },
+      { ...validApproval, target: '' },
+      { ...validApproval, target: 'bad target' },
+      { ...validApproval, parameters: [] },
+      { ...validApproval, parameters: null },
+      { ...validApproval, parameters: 'text' },
+      { ...validApproval, parameters: { big: 'x'.repeat(65_536) } },
+      { ...validApproval, credential_scope: 'workspace-files' },
+      { ...validApproval, credential_scope: [1] },
+      { ...validApproval, credential_scope: [''] },
+      { ...validApproval, credential_scope: ['bad item'] },
+      { ...validApproval, credential_scope: Array(33).fill('workspace-files') },
+      { ...validApproval, risk: 'R2Modify' },
+      { ...validApproval, risk: 'R9_unknown' },
+      { ...validApproval, risk: null },
+      { ...validApproval, scope_hash: String(validApproval.scope_hash).toUpperCase() },
+      { ...validApproval, scope_hash: String(validApproval.scope_hash).slice(1) },
+      { ...validApproval, scope_hash: 'g'.repeat(64) },
+      { ...validApproval, scope_hash: 1 },
+      { ...validApproval, status: 'rejected' },
+      { ...validApproval, status: 'Pending' },
+      { ...validApproval, created_at: -1 },
+      { ...validApproval, created_at: 1.5 },
+      { ...validApproval, created_at: '0' },
+      { ...validApproval, expires_at: -1 },
+      { ...validApproval, expires_at: 'soon' },
+      { ...validApproval, one_time: 'false' },
+      { ...validApproval, one_time: 1 },
+      { ...validApproval, decided_at: 1767225600 },
+      { ...validApproval, decided_by: 'remote:device-2' },
+      { ...validApproval, status: 'denied', decided_at: 1767225600, decided_by: 'remote:device-2' },
+      { ...validApproval, status: 'denied', decided_at: null, decided_by: null },
+      { ...validApproval, status: 'approved', decided_at: null, decided_by: 'remote:device-2' },
+      { ...validApproval, status: 'approved', decided_at: 1767225600, decided_by: null },
+      { ...validApproval, status: 'invalidated', decided_at: 1767225600 },
+      null,
+    ];
+    for (const value of badApprovals) {
+      expect(parseLiveApprovalSummary(value), JSON.stringify(value)).toEqual({
+        ok: false,
+        label: LIVE_PAYLOAD_INVALID,
+      });
+    }
+
+    expect(parseLiveApprovalList(validList, golden.project_id).ok).toBe(true);
+    expect(
+      parseLiveApprovalList({ ...validList, contract_version: 10 }, golden.project_id),
+    ).toEqual({ ok: false, label: LIVE_CONTRACT_VERSION });
+    expect(parseLiveApprovalList(validList, 'project-b')).toEqual({
+      ok: false,
+      label: LIVE_PAYLOAD_INVALID,
+    });
+    for (const badList of [
+      { ...validList, extra: true },
+      { ...validList, truncated: true },
+      { ...validList, approvals: [approvalBodies.approvals[1], approvalBodies.approvals[0]] },
+      { ...validList, approvals: [approvalBodies.approvals[0], approvalBodies.approvals[0]] },
+      {
+        ...validList,
+        approvals: [{ ...approvalBodies.approvals[0], project_id: 'project-b' }],
+      },
+      {
+        // The inbox route returns pending approvals only; a non-pending
+        // summary is refused so no row can offer Approve/Deny on it.
+        ...validList,
+        approvals: [
+          {
+            ...approvalBodies.approvals[0],
+            status: 'approved',
+            decided_at: 1767225600,
+            decided_by: 'remote:device-2',
+          },
+        ],
+      },
+      { ...validList, approvals: 'none' },
+    ]) {
+      expect(parseLiveApprovalList(badList, golden.project_id), JSON.stringify(badList)).toEqual({
+        ok: false,
+        label: LIVE_PAYLOAD_INVALID,
+      });
+    }
+    const capped = Array.from({ length: 256 }, (_, index) => ({
+      ...validApproval,
+      approval_id: `approval-${String(index + 1).padStart(6, '0')}`,
+    }));
+    expect(
+      parseLiveApprovalList({ ...validList, approvals: capped, truncated: true }, golden.project_id)
+        .ok,
+    ).toBe(true);
+    expect(
+      parseLiveApprovalList(
+        {
+          ...validList,
+          approvals: [...capped, { ...validApproval, approval_id: 'approval-000257' }],
+        },
+        golden.project_id,
+      ),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      parseLiveApprovalList(
+        {
+          ...validList,
+          approvals: [{ ...validApproval, approval_id: 'approval-000000' }],
+        },
+        golden.project_id,
+      ).ok,
+    ).toBe(true);
+    expect(
+      parseLiveApprovalList(
+        {
+          ...validList,
+          approvals: [{ ...validApproval, approval_id: 'approval-000000' }],
+          truncated: true,
+        },
+        golden.project_id,
+      ),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+
+    expect(
+      parseLiveApprovalDecisionResponse(approveBody, {
+        projectId: golden.project_id,
+        approvalId: 'approval-000001',
+      }).ok,
+    ).toBe(true);
+    expect(
+      parseLiveApprovalDecisionResponse(denyBody, {
+        projectId: golden.project_id,
+        approvalId: 'approval-000002',
+      }).ok,
+    ).toBe(true);
+    for (const [body, expected, label] of [
+      [
+        approveBody,
+        { projectId: golden.project_id, approvalId: 'approval-000002' },
+        LIVE_PAYLOAD_INVALID,
+      ],
+      [
+        approveBody,
+        { projectId: 'project-b', approvalId: 'approval-000001' },
+        LIVE_PAYLOAD_INVALID,
+      ],
+      [approveBody, { projectId: golden.project_id, approvalId: 'bad id' }, LIVE_PAYLOAD_INVALID],
+      [
+        { ...approveBody, extra: true },
+        { projectId: golden.project_id, approvalId: 'approval-000001' },
+        LIVE_PAYLOAD_INVALID,
+      ],
+      [
+        { contract_version: 10, approval: approveBody.approval },
+        { projectId: golden.project_id, approvalId: 'approval-000001' },
+        LIVE_CONTRACT_VERSION,
+      ],
+      [
+        {
+          contract_version: 11,
+          approval: {
+            ...approveBody.approval,
+            status: 'pending',
+            decided_at: null,
+            decided_by: null,
+          },
+        },
+        { projectId: golden.project_id, approvalId: 'approval-000001' },
+        LIVE_PAYLOAD_INVALID,
+      ],
+      [
+        { contract_version: 11, approval: approveBody.approval },
+        { projectId: golden.project_id, approvalId: 'bad id' },
+        LIVE_PAYLOAD_INVALID,
+      ],
+      [null, { projectId: golden.project_id, approvalId: 'approval-000001' }, LIVE_PAYLOAD_INVALID],
+    ] as const) {
+      expect(parseLiveApprovalDecisionResponse(body, expected), JSON.stringify(body)).toEqual({
+        ok: false,
+        label,
+      });
+    }
+
+    expect(isLiveApprovalDecision('approve')).toBe(true);
+    expect(isLiveApprovalDecision('deny')).toBe(true);
+    for (const value of ['Approve', 'pause', '', null, 1]) {
+      expect(isLiveApprovalDecision(value), String(value)).toBe(false);
+    }
+    expect(isLiveApprovalScopeHash('a'.repeat(64))).toBe(true);
+    expect(isLiveApprovalScopeHash('0123456789abcdef'.repeat(4))).toBe(true);
+    for (const value of [
+      'a'.repeat(64).toUpperCase(),
+      'a'.repeat(63),
+      'a'.repeat(65),
+      'g'.repeat(64),
+      '',
+      7,
+      null,
+    ]) {
+      expect(isLiveApprovalScopeHash(value), String(value)).toBe(false);
+    }
+    expect(isLiveApprovalToken('approval-000001')).toBe(true);
+    expect(isLiveApprovalToken('approval:1.x_y')).toBe(true);
+    for (const value of ['', 'bad id', 'x'.repeat(65), 'slash/id', 7, null]) {
+      expect(isLiveApprovalToken(value), String(value)).toBe(false);
+    }
   });
 
   it('validates event frames, sequence continuity and resync frames', () => {

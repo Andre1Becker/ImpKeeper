@@ -2339,6 +2339,37 @@ pre {
   flex-direction: column;
   gap: 6px;
 }
+.sb-live-approvals {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sb-live-approval {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel, 10px);
+  background: var(--panel-2);
+}
+.sb-live-approval-parameters {
+  margin: 2px 0 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control, 6px);
+  background: var(--code-bg, var(--panel));
+  color: var(--text);
+  font-family: var(--font-mono, monospace);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+  overflow: auto;
+}
 .sb-live-task {
   width: 100%;
   display: flex;

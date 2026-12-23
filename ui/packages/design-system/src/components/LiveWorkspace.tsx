@@ -10,13 +10,16 @@
  * offers the selected task's stop, cancel and resume controls and sends a
  * confirmed note-only steering request, each only after an explicit
  * confirmation (one request per user action, never retried automatically).
- * Composer drafts are kept in local storage per project and task and are
- * never sent.
+ * The approval inbox loads pending approvals only on explicit request and
+ * sends one confirmed approve or deny decision bound to the approval
+ * summary's scope hash. Composer drafts are kept in local storage per project
+ * and task and are never sent.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   LIVE_API_BASE_INVALID,
+  LIVE_APPROVAL_LIST_LIMIT,
   LIVE_CONTROL_ACTIONS,
   LIVE_CONTRACT_VERSION,
   LIVE_DRAFT_INVALID,
@@ -28,6 +31,7 @@ import {
   LIVE_STREAM_EVENT_LIMIT,
   LIVE_STREAM_PROTOCOL,
   controlLiveTask,
+  decideLiveApproval,
   enrollLiveDevice,
   fetchLiveTaskList,
   formatLiveTimestamp,
@@ -37,6 +41,8 @@ import {
   isLiveReauthSecret,
   isLiveSteerNote,
   isLiveTaskToken,
+  listLiveApprovals,
+  liveApprovalDecisionErrorLabel,
   liveErrorLabel,
   mergeLiveTask,
   readLiveDraft,
@@ -48,6 +54,9 @@ import {
   validateLiveApiBase,
   writeLiveDraft,
   writeLiveGoalDraft,
+  type LiveApprovalDecision,
+  type LiveApprovalList,
+  type LiveApprovalSummary,
   type LiveControlAction,
   type LiveDraftStorage,
   type LiveStreamSnapshot,
@@ -152,6 +161,35 @@ function writeErrorText(label: string): string {
   return liveErrorLabel(label);
 }
 
+function approvalErrorText(label: string): string {
+  if (label === 'network_error') {
+    return 'The product API is not reachable.';
+  }
+  if (label === LIVE_PAYLOAD_INVALID) {
+    return 'Unexpected product API response.';
+  }
+  if (label === LIVE_CONTRACT_VERSION || label === LIVE_API_BASE_INVALID) {
+    return label;
+  }
+  return liveApprovalDecisionErrorLabel(label);
+}
+
+const APPROVAL_PARAMETERS_RENDER_MAX_CHARS = 2000;
+
+/** Read-only bounded rendering of an approval's parameters object (escaped). */
+function formatApprovalParameters(parameters: Record<string, unknown>): string {
+  let text: string;
+  try {
+    text = JSON.stringify(parameters, null, 2) ?? '{}';
+  } catch {
+    return 'Unreadable parameters';
+  }
+  if (text.length > APPROVAL_PARAMETERS_RENDER_MAX_CHARS) {
+    return `${text.slice(0, APPROVAL_PARAMETERS_RENDER_MAX_CHARS)}… (truncated)`;
+  }
+  return text;
+}
+
 const CONTROL_BUTTON_LABELS: Record<LiveControlAction, string> = {
   stop: 'Stop task',
   cancel: 'Cancel task',
@@ -245,6 +283,22 @@ export function LiveWorkspace({
   const steerTriggerRef = useRef<HTMLButtonElement | null>(null);
   const steerFocusReturnRef = useRef<HTMLButtonElement | null>(null);
   const steerConfirmRef = useRef<HTMLButtonElement | null>(null);
+  const [approvalList, setApprovalList] = useState<LiveApprovalList | null>(null);
+  const [pendingApproval, setPendingApproval] = useState<{
+    approvalId: string;
+    decision: LiveApprovalDecision;
+    scopeHash: string;
+  } | null>(null);
+  const [approvalError, setApprovalError] = useState<string | null>(null);
+  const [approvalStatus, setApprovalStatus] = useState<string | null>(null);
+  const [approvalLoadBusy, setApprovalLoadBusy] = useState(false);
+  const approvalLoadBusyRef = useRef(false);
+  const [approvalBusy, setApprovalBusy] = useState(false);
+  const approvalBusyRef = useRef(false);
+  const approvalTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const approvalFocusReturnRef = useRef<HTMLButtonElement | null>(null);
+  const approvalConfirmRef = useRef<HTMLButtonElement | null>(null);
+  const approvalFallbackRef = useRef<HTMLButtonElement | null>(null);
   const sessionEpochRef = useRef(0);
   const taskListRef = useRef<LiveTaskList | null>(null);
 
@@ -273,6 +327,14 @@ export function LiveWorkspace({
     setSteerNoteInvalid(false);
     setSteerStatus(null);
     setSteerNote('');
+    approvalLoadBusyRef.current = false;
+    setApprovalLoadBusy(false);
+    approvalBusyRef.current = false;
+    setApprovalBusy(false);
+    setApprovalList(null);
+    setPendingApproval(null);
+    setApprovalError(null);
+    setApprovalStatus(null);
   }, []);
 
   const systemDark = useMemo(() => prefersDark(), []);
@@ -653,6 +715,61 @@ export function LiveWorkspace({
     previous?.focus();
   }, [pendingSteer]);
 
+  useEffect(() => {
+    approvalFocusReturnRef.current = null;
+    setPendingApproval(null);
+    setApprovalError(null);
+    setApprovalStatus(null);
+  }, [connectedProject]);
+
+  useEffect(() => {
+    if (pendingApproval === null) {
+      return;
+    }
+    const present =
+      approvalList?.approvals.some((entry) => entry.approval_id === pendingApproval.approvalId) ??
+      false;
+    if (!present) {
+      setPendingApproval(null);
+    }
+  }, [approvalList, pendingApproval]);
+
+  useEffect(() => {
+    if (pendingApproval !== null) {
+      approvalFocusReturnRef.current = approvalTriggerRef.current;
+      approvalConfirmRef.current?.focus();
+      return;
+    }
+    const previous = approvalFocusReturnRef.current;
+    approvalFocusReturnRef.current = null;
+    if (previous === null) {
+      return;
+    }
+    // A successful decision removes the trigger row in the same update, so the
+    // stored trigger can already be detached: fall back to the stable
+    // `Load pending approvals` control instead of dropping focus to the body.
+    if (previous.isConnected) {
+      previous.focus();
+      return;
+    }
+    approvalFallbackRef.current?.focus();
+  }, [pendingApproval]);
+
+  useEffect(() => {
+    // A reload can remove the row whose Approve/Deny trigger held focus after
+    // the gate closed; recover focus only when the removal dropped it to the
+    // body (an explicit focus elsewhere is never stolen).
+    const trigger = approvalTriggerRef.current;
+    if (trigger === null || trigger.isConnected) {
+      return;
+    }
+    approvalTriggerRef.current = null;
+    const active = typeof document === 'undefined' ? null : document.activeElement;
+    if (active === null || active === document.body) {
+      approvalFallbackRef.current?.focus();
+    }
+  }, [approvalList]);
+
   const events = activeStream.events;
   const groups = useMemo(() => groupActivity(events.map((frame) => frame.event)), [events]);
   const items = groups[0]?.items ?? [];
@@ -862,6 +979,111 @@ export function LiveWorkspace({
     }
   };
 
+  const loadApprovals = async () => {
+    if (csrfToken === null || connectedProject === null || approvalLoadBusyRef.current) {
+      return;
+    }
+    const project = connectedProject;
+    const epoch = sessionEpochRef.current;
+    approvalLoadBusyRef.current = true;
+    setApprovalLoadBusy(true);
+    setPendingApproval(null);
+    setApprovalError(null);
+    setApprovalStatus(null);
+    const result = await listLiveApprovals({
+      apiBase: base,
+      projectId: project,
+      fetchImpl,
+    });
+    if (sessionEpochRef.current !== epoch) {
+      return;
+    }
+    approvalLoadBusyRef.current = false;
+    setApprovalLoadBusy(false);
+    if (!result.ok) {
+      setApprovalError(approvalErrorText(result.label));
+      return;
+    }
+    setApprovalList(result.value);
+  };
+
+  const reviewApproval = (approval: LiveApprovalSummary, decision: LiveApprovalDecision) => {
+    if (connectedProject === null || approvalBusyRef.current) {
+      return;
+    }
+    setApprovalError(null);
+    setApprovalStatus(null);
+    setPendingApproval({
+      approvalId: approval.approval_id,
+      decision,
+      scopeHash: approval.scope_hash,
+    });
+  };
+
+  const closeApprovalConfirm = () => {
+    if (approvalBusyRef.current) {
+      return;
+    }
+    setPendingApproval(null);
+    setApprovalError(null);
+  };
+
+  const confirmApproval = async () => {
+    if (
+      csrfToken === null ||
+      connectedProject === null ||
+      pendingApproval === null ||
+      approvalBusyRef.current
+    ) {
+      return;
+    }
+    const project = connectedProject;
+    const epoch = sessionEpochRef.current;
+    const { approvalId, decision, scopeHash } = pendingApproval;
+    approvalBusyRef.current = true;
+    setApprovalBusy(true);
+    setApprovalError(null);
+    setApprovalStatus(null);
+    const result = await decideLiveApproval({
+      apiBase: base,
+      projectId: project,
+      approvalId,
+      decision,
+      expectedScopeHash: scopeHash,
+      csrfToken,
+      fetchImpl,
+    });
+    // Only the request of the current connection epoch clears the busy state:
+    // disconnect/reconnect already reset it (resetWriteState), so a stale
+    // completion can never clear a newer in-flight approval decision.
+    if (sessionEpochRef.current !== epoch) {
+      return;
+    }
+    approvalBusyRef.current = false;
+    setApprovalBusy(false);
+    setPendingApproval(null);
+    if (!result.ok) {
+      if (result.label === LIVE_ERROR_FRESH_REAUTH) {
+        setReauthActive(false);
+        setReauthSecret('');
+      }
+      setApprovalError(approvalErrorText(result.label));
+      return;
+    }
+    const decided = result.value;
+    setApprovalList((current) =>
+      current === null || current.project_id !== project
+        ? current
+        : {
+            ...current,
+            approvals: current.approvals.filter(
+              (entry) => entry.approval_id !== decided.approval_id,
+            ),
+          },
+    );
+    setApprovalStatus(`Approval ${decided.approval_id} ${decided.status}.`);
+  };
+
   if (!baseResult.ok) {
     return (
       <main className="sb-live" data-testid="live-workspace" data-live-source="live">
@@ -902,8 +1124,9 @@ export function LiveWorkspace({
         <p className="sb-live-note" data-testid="live-note">
           Live view: the task list and stored task events arrive from the product API. An owner can
           re-authenticate, submit a task id and required goal, stop, cancel or resume the selected
-          task and send a steering note here; approvals, pause, configuration and invalidated step
-          or approval selection stay outside this view.
+          task, send a steering note and load the pending approval inbox with confirmation-gated
+          decisions here; approval creation, pause, configuration and invalidated step or approval
+          selection stay outside this view.
         </p>
       </header>
 
@@ -1197,8 +1420,8 @@ export function LiveWorkspace({
               <p className="sb-live-hint" data-testid="live-controls-note">
                 Stop, cancel or resume the selected task <code>{selectedTask.task_id}</code> through
                 the product API control route. Each action needs fresh owner reauthentication and an
-                explicit confirmation; pause, approvals, invalidated step or approval selection and
-                configuration stay outside this view.
+                explicit confirmation; approval creation, pause, invalidated step or approval
+                selection and configuration stay outside this view.
               </p>
               <div className="sb-live-actions">
                 {LIVE_CONTROL_ACTIONS.map((action) => (
@@ -1275,8 +1498,8 @@ export function LiveWorkspace({
               <p className="sb-live-hint" data-testid="live-steering-note">
                 Send a note-only steering request for the selected task{' '}
                 <code>{selectedTask.task_id}</code> through the product API steering route.
-                Invalidated step or approval selection, pause, approvals and configuration stay
-                outside this view.
+                Invalidated step or approval selection, approval creation, pause and configuration
+                stay outside this view.
               </p>
               <form
                 className="sb-live-form"
@@ -1383,6 +1606,171 @@ export function LiveWorkspace({
               ) : null}
             </section>
           ) : null}
+
+          <section
+            className="sb-live-card"
+            aria-label="Approval inbox"
+            data-testid="live-approval-inbox"
+          >
+            <h2>Approval inbox</h2>
+            <p className="sb-live-hint" data-testid="live-approval-note">
+              Pending approvals for the connected project. Reading the inbox never authorizes
+              anything; approving or denying needs fresh owner reauthentication and an explicit
+              confirmation with the expected scope hash.
+            </p>
+            <div className="sb-live-actions">
+              <button
+                type="button"
+                className="sb-live-button"
+                data-testid="live-approval-load"
+                ref={approvalFallbackRef}
+                disabled={approvalLoadBusy}
+                onClick={() => {
+                  void loadApprovals();
+                }}
+              >
+                Load pending approvals
+              </button>
+            </div>
+            {approvalList === null ? (
+              <p className="sb-live-empty" data-testid="live-approval-empty">
+                No pending approvals loaded.
+              </p>
+            ) : approvalList.approvals.length === 0 ? (
+              <p className="sb-live-empty" data-testid="live-approval-empty">
+                No pending approvals in this project.
+              </p>
+            ) : (
+              <ul className="sb-live-approvals" data-testid="live-approval-list">
+                {approvalList.approvals.map((approval) => (
+                  <li
+                    key={approval.approval_id}
+                    className="sb-live-approval"
+                    data-testid={`live-approval-${approval.approval_id}`}
+                  >
+                    <span className="sb-live-task-head">
+                      <code className="sb-live-task-id">{approval.approval_id}</code>
+                      <span className="sb-live-conn-state">
+                        <span className="ph ph-shield-check" aria-hidden="true" />
+                        {approval.status}
+                      </span>
+                    </span>
+                    <span className="sb-live-task-meta">
+                      Project {approval.project_id} · Task{' '}
+                      {approval.task_id.length > 0 ? approval.task_id : 'project scope'} · Tool{' '}
+                      {approval.tool} · Operation {approval.operation} · Target {approval.target} ·
+                      Risk {approval.risk}
+                    </span>
+                    <span className="sb-live-task-meta">
+                      Credential scope:{' '}
+                      {approval.credential_scope.length === 0
+                        ? 'none'
+                        : approval.credential_scope.join(', ')}{' '}
+                      · One-time: {approval.one_time ? 'yes' : 'no'} · Created{' '}
+                      {formatLiveTimestamp(approval.created_at)} ·{' '}
+                      {approval.expires_at === null
+                        ? 'No expiry'
+                        : `Expires ${formatLiveTimestamp(approval.expires_at)}`}
+                    </span>
+                    <span className="sb-live-task-meta">
+                      Scope hash <code>{approval.scope_hash}</code> · Decided{' '}
+                      {approval.decided_at === null
+                        ? 'None'
+                        : formatLiveTimestamp(approval.decided_at)}{' '}
+                      · Decided by {approval.decided_by === null ? 'None' : approval.decided_by}
+                    </span>
+                    <pre
+                      className="sb-live-approval-parameters"
+                      data-testid={`live-approval-parameters-${approval.approval_id}`}
+                    >
+                      {formatApprovalParameters(approval.parameters)}
+                    </pre>
+                    <div className="sb-live-actions">
+                      <button
+                        type="button"
+                        className="sb-live-button"
+                        data-testid={`live-approval-approve-${approval.approval_id}`}
+                        disabled={approvalBusy}
+                        onClick={(event) => {
+                          approvalTriggerRef.current = event.currentTarget;
+                          reviewApproval(approval, 'approve');
+                        }}
+                      >
+                        Approve approval
+                      </button>
+                      <button
+                        type="button"
+                        className="sb-live-button"
+                        data-testid={`live-approval-deny-${approval.approval_id}`}
+                        disabled={approvalBusy}
+                        onClick={(event) => {
+                          approvalTriggerRef.current = event.currentTarget;
+                          reviewApproval(approval, 'deny');
+                        }}
+                      >
+                        Deny approval
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {approvalList?.truncated ? (
+              <p className="sb-live-hint" data-testid="live-approval-list-truncated">
+                The inbox is capped at {LIVE_APPROVAL_LIST_LIMIT} pending approvals; more may exist.
+              </p>
+            ) : null}
+            {pendingApproval !== null ? (
+              <div
+                className="sb-live-confirm"
+                role="group"
+                aria-label="Confirm approval decision"
+                data-testid="live-approval-confirm-panel"
+              >
+                <p data-testid="live-approval-confirm-text">
+                  {pendingApproval.decision === 'approve' ? 'Approve' : 'Deny'} approval{' '}
+                  <code>{pendingApproval.approvalId}</code> in project{' '}
+                  <code>{connectedProject}</code> with expected scope hash{' '}
+                  <code>{pendingApproval.scopeHash}</code>? This sends one decision request to the
+                  product API.
+                </p>
+                <div className="sb-live-actions">
+                  <button
+                    type="button"
+                    className="sb-live-primary"
+                    data-testid="live-approval-confirm"
+                    ref={approvalConfirmRef}
+                    aria-disabled={approvalBusy}
+                    onClick={() => {
+                      void confirmApproval();
+                    }}
+                  >
+                    Confirm approval decision
+                  </button>
+                  <button
+                    type="button"
+                    className="sb-live-button"
+                    data-testid="live-approval-close"
+                    aria-disabled={approvalBusy}
+                    onClick={closeApprovalConfirm}
+                  >
+                    Close confirmation
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            {approvalError !== null ? (
+              <div className="sb-live-banner" role="alert" data-testid="live-approval-error">
+                <span className="ph ph-warning-circle" aria-hidden="true" />
+                <span>{approvalError}</span>
+              </div>
+            ) : null}
+            {approvalStatus !== null ? (
+              <p className="sb-live-status" role="status" data-testid="live-approval-status">
+                {approvalStatus}
+              </p>
+            ) : null}
+          </section>
 
           <div className="sb-live-grid">
             <section className="sb-live-card" aria-label="Live task list">
