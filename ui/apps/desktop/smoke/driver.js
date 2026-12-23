@@ -1503,8 +1503,8 @@
       var composerChip = byTestId('composer-quota-chip');
       check(
         'quotaUsage.compactChip',
-        textOf(headerChip) === '3% 5h used · 0.2% Weekly used' &&
-          textOf(composerChip) === '3% 5h used · 0.2% Weekly used' &&
+        contentOf(headerChip) === '3% 5h used · 0.2% Weekly used' &&
+          contentOf(composerChip) === '3% 5h used · 0.2% Weekly used' &&
           headerChip.getAttribute('title') === quotaNote &&
           (headerChip.getAttribute('aria-label') || '').indexOf('Quota usage: 3% 5h used') >= 0 &&
           (headerChip.getAttribute('aria-label') || '').indexOf('may be imprecise') >= 0 &&
@@ -1522,10 +1522,10 @@
       check(
         'quotaUsage.detailFields',
         !!quotaDetail &&
-          textOf(quotaDetail).indexOf('Reported · Provider-reported plan usage') >= 0 &&
-          textOf(quotaDetail).indexOf('2026-01-10 00:05 UTC') >= 0 &&
-          textOf(quotaDetail).indexOf('Reset at 2026-01-10 01:06 UTC') >= 0 &&
-          textOf(quotaDetail).indexOf(quotaNote) >= 0,
+          contentOf(quotaDetail).indexOf('Reported · Provider-reported plan usage') >= 0 &&
+          contentOf(quotaDetail).indexOf('2026-01-10 00:05 UTC') >= 0 &&
+          contentOf(quotaDetail).indexOf('Reset at 2026-01-10 01:06 UTC') >= 0 &&
+          contentOf(quotaDetail).indexOf(quotaNote) >= 0,
       );
       var modelSelect = byTestId('composer-model-select');
       modelSelect.value = 'openai-personal';
@@ -1533,9 +1533,9 @@
       await nextFrame();
       check(
         'quotaUsage.accountSwitch',
-        textOf(byTestId('session-quota-chip')) === '92% 5h used · 100% Weekly used' &&
+        contentOf(byTestId('session-quota-chip')) === '92% 5h used · 100% Weekly used' &&
           byTestId('session-quota-chip').getAttribute('data-quota-tone') === 'exhausted' &&
-          textOf(byTestId('model-quota-detail')).indexOf('No reset recorded') >= 0 &&
+          contentOf(byTestId('model-quota-detail')).indexOf('No reset recorded') >= 0 &&
           !byTestId('session-model-price'),
       );
       modelSelect.value = 'anthropic-key';
@@ -1543,19 +1543,20 @@
       await nextFrame();
       check(
         'quotaUsage.apiKeyPrice',
-        textOf(byTestId('session-model-price')) === '$3.00 / 1M input · $15.00 / 1M output' &&
-          textOf(byTestId('composer-model-price')) === '$3.00 / 1M input · $15.00 / 1M output' &&
+        contentOf(byTestId('session-model-price')) === '$3.00 / 1M input · $15.00 / 1M output' &&
+          contentOf(byTestId('composer-model-price')) === '$3.00 / 1M input · $15.00 / 1M output' &&
           !byTestId('session-quota-chip') &&
           !byTestId('composer-quota-chip') &&
           !byTestId('quota-window-list') &&
-          textOf(byTestId('model-detail-price')) === 'Price: $3.00 / 1M input · $15.00 / 1M output',
+          contentOf(byTestId('model-detail-price')) ===
+            'Price: $3.00 / 1M input · $15.00 / 1M output',
       );
       modelSelect.value = 'openai-work';
       modelSelect.dispatchEvent(new Event('change', { bubbles: true }));
       await nextFrame();
       check(
         'quotaUsage.accountRestored',
-        textOf(byTestId('session-quota-chip')) === '3% 5h used · 0.2% Weekly used' &&
+        contentOf(byTestId('session-quota-chip')) === '3% 5h used · 0.2% Weekly used' &&
           !byTestId('session-model-price'),
       );
 
