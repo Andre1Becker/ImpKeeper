@@ -600,6 +600,8 @@ describe('live write client helpers', () => {
     expect(isLiveGoal(' ')).toBe(false);
     expect(isLiveGoal('\u00a0')).toBe(false);
     expect(isLiveGoal('\u3000')).toBe(false);
+    expect(isLiveGoal('\ufeff')).toBe(false);
+    expect(isLiveGoal('goal\u200e text')).toBe(true);
     expect(isLiveGoal('x'.repeat(LIVE_GOAL_MAX_CHARS + 1))).toBe(false);
     expect(isLiveGoal('😀'.repeat(LIVE_GOAL_MAX_CHARS + 1))).toBe(false);
     expect(isLiveGoal('line\nbreak')).toBe(false);

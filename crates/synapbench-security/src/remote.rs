@@ -2051,9 +2051,12 @@ fn valid_product_task_id(value: &str) -> bool {
 /// control character and no U+2028 LINE SEPARATOR / U+2029 PARAGRAPH SEPARATOR,
 /// mirroring the runner goal validation and the storage goal-binding bound.
 /// Unicode Cf format characters (for example bidi controls) are not rejected
-/// and the stored text is never trimmed.
+/// and the stored text is never trimmed; U+FEFF is treated as a trim-only
+/// whitespace character to mirror the JavaScript `String.prototype.trim` check.
 fn valid_product_goal(value: &str) -> bool {
-    !value.trim().is_empty()
+    !value
+        .trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+        .is_empty()
         && value.chars().count() <= PRODUCT_MAX_GOAL_CHARS
         && !value
             .chars()
@@ -9724,10 +9727,12 @@ mod tests {
             let astral_max = "😀".repeat(PRODUCT_MAX_GOAL_CHARS);
             let multibyte_max = "é".repeat(PRODUCT_MAX_GOAL_CHARS);
             let padded = "  padded goal  ".to_string();
+            let bidi = "goal \u{200e} text".to_string();
             for (task_id, goal_text) in [
                 ("task-astral", astral_max.as_str()),
                 ("task-multibyte", multibyte_max.as_str()),
                 ("task-padded", padded.as_str()),
+                ("task-bidi", bidi.as_str()),
             ] {
                 let body_text = json!({"task_id": task_id, "goal": goal_text}).to_string();
                 let (status, _, body) = owner.send_raw(
@@ -9790,7 +9795,7 @@ mod tests {
                 .unwrap()
                 .map(Result::unwrap)
                 .collect();
-            assert_eq!(details.len(), 5);
+            assert_eq!(details.len(), 6);
             assert!(
                 details
                     .iter()
@@ -9802,6 +9807,7 @@ mod tests {
                 astral_max.as_str(),
                 multibyte_max.as_str(),
                 padded.as_str(),
+                bidi.as_str(),
             ];
             assert!(details.iter().all(|detail| {
                 accepted_goals
@@ -9844,6 +9850,7 @@ mod tests {
                 json!("   "),
                 json!("\u{00a0}"),
                 json!("\u{3000}"),
+                json!("\u{feff}"),
                 json!(overlong),
                 json!("line\nbreak"),
                 json!("tab\tgoal"),

@@ -1,6 +1,6 @@
 # ADR 0121 — WP12 required task goal and composer goal submission
 
-- Status: proposed 2026-12-23 under the standing owner approval; implementation gate evidence pending independent review and CI
+- Status: accepted 2026-12-23 under the standing owner approval after implementation CI run [51274212062](https://github.com/Andre1Becker/SynapBench/actions/runs/51274212062) on `54ff9d3` passed all jobs; all independent-review findings were fixed before the final gates
 - Decision scope: the product API task-submission route and control source (`crates/synapbench-security/src/product_api.rs`, `crates/synapbench-security/src/remote.rs`), the product API contract version constant (`PRODUCT_API_CONTRACT_VERSION = 11`), the [product API contract](../contracts/product-api-contracts.md) version 11, the [interface contract](../contracts/interface-contracts.md) version 23 live client and composer (`ui/packages/design-system/src/live.ts`, `ui/packages/design-system/src/events.ts`, `ui/packages/design-system/src/components/LiveWorkspace.tsx`), the regenerated Rust golden and the Rust, jsdom, Playwright and parity tests; `DB_SCHEMA_VERSION = 34`, `API_SCHEMA_VERSION = 1`, `CURSOR_VERSION = 1`, `PROVIDER_CONTRACT_VERSION = 4`, `QUOTA_FAILOVER_CONTRACT_VERSION = 7`, `ORCHESTRATOR_CONTRACT_VERSION = 37` and `RUNNER_CONTRACT_VERSION = 16` unchanged; no schema migration, new event type, crate or dependency
 
 ## Context
@@ -23,7 +23,7 @@ The accepted product API contract version 5 (ADR 0109) made `goal` optional on `
 - Breaking wire change for product API clients that sent only `task_id`: refused with the existing `400 invalid_body`; the live client, goldens and fixtures are updated together.
 - Goal validation is mirrored client-side and server-side (Unicode code point count, Unicode-trimmed empty refusal with the stored text unchanged, Unicode Cc control characters and U+2028/U+2029 refusal; Unicode Cf format characters such as bidi controls are accepted); the stored goal remains in the checkpoint state JSON and is never returned in responses, events or audit.
 - The in-UI goal draft is local per-project storage with fail-closed parsing; a malformed stored goal draft shows the `interface_live_goal_draft` alert and does not prefill the field.
-- Residual risks: the UI validation counts Unicode code points while server limits are in characters matching the existing `valid_product_goal`; a very large pasted goal is refused client-side but remains in the local draft write attempt and shows the draft alert; the goal draft is per project rather than per task and is a convenience, not durable server state.
+- Residual risks: both the UI validation and the server `valid_product_goal` rule count Unicode scalar values (code points) with the same 1..=512 bound; a very large pasted goal is refused client-side but remains in the local draft write attempt and shows the draft alert; the goal draft is per project rather than per task and is a convenience, not durable server state.
 
 ## Alternatives rejected
 

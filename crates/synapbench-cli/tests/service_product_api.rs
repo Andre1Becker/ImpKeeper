@@ -4086,6 +4086,18 @@ fn cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anony
         .parse()
         .expect("socket address");
     assert!(address.ip().is_loopback());
+    // Wait for the first idle discovery tick so the loop is provably inside its
+    // 10 s poll sleep before any TLS request is issued.
+    let first_tick = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("read first tick line");
+    let tick_value: Value = serde_json::from_str(&first_tick)
+        .unwrap_or_else(|_| panic!("non-JSON first stdout line: {first_tick}"));
+    assert_exact_keys(&tick_value, &TICK_KEYS, "first tick line");
+    assert_eq!(tick_value["contract_version"], 16);
+    assert_eq!(tick_value["tick"], 1);
+    assert_eq!(tick_value["kind"], "idle");
+    stdout_lines.push(first_tick);
 
     // A plaintext client against the TLS port gets no HTTP response or data.
     let (status, head, body) = raw_http(
