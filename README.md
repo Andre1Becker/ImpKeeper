@@ -120,9 +120,9 @@ Package status, acceptance checks and gates live in the [roadmap](docs/roadmap.m
 | Security and runtime | WP02 policy and vault, WP03 provider adapters, WP04 runtime and tools | Complete (fixture scope); live smoke runs recorded |
 | Orchestration | WP05 orchestrator, WP06 quota and failover, WP07 context engine | In progress |
 | MVP demonstration | Selected WP02–WP10, WP12 and WP13 slices | Not run yet |
-| Product completion | WP08 knowledge, WP09 extensions, WP10 analytics, WP11 router, WP12 interface, WP13 live UI, WP16 mobile, WP17 activity office | WP08, WP09, WP12, WP13, WP17 in progress; WP10, WP11 not started; WP16 proposed |
-| Optimization | WP14 self-optimization (Suggest default) | Not started |
-| Release | WP15 integration, packaging, upgrade/restore, independent reviews | Not started |
+| Product completion | WP08 knowledge, WP09 extensions, WP10 analytics, WP11 router, WP12 interface, WP13 live UI, WP16 mobile, WP17 activity office | WP08, WP09, WP12, WP13, WP17 in progress; WP10, WP11 planned (brief drafted); WP16 proposed |
+| Optimization | WP14 self-optimization (Suggest default) | Planned — brief drafted |
+| Release | WP15 integration, packaging, upgrade/restore, independent reviews | Planned — brief drafted |
 
 **MVP gate:** a complete coding task must survive a restart, fail over from provider A to provider B on a simulated quota error without repeating completed effects, be reconnected from a second device over TLS with event replay, deny cross-project access and unauthorized clients, and produce a usage report — with authorized live smoke evidence for both providers, not fixtures alone.
 

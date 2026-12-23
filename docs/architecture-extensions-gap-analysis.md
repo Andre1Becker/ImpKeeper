@@ -21,9 +21,9 @@ Analysis of the [architecture extensions brief](architecture-extensions-brief.md
 | Capability | Existing coverage | Status | Gap | Proposed placement | Round 22 |
 |---|---|---|---|---|---|
 | Model performance registry | Q97 workload profiles, Q101 evidence classes and uncertainty, Q103 failure attribution; [telemetry requirements](work-plan/telemetry.md) | Decided; telemetry boundaries only (WP06–WP09) | Name and owner of the registry not fixed; "cost per validated outcome" implied by Q96 | WP10 data product, read by WP11 | Q271 |
-| Adaptive routing | Q35, Q98, Q99, Q26; WP11 | Decided (no brief) | Context budget, skill and delegation-strategy selection not assigned to WP11 | WP11 (+WP07/WP05 inputs) | Q271 |
+| Adaptive routing | Q35, Q98, Q99, Q26; WP11 | Decided; WP11 brief drafted 2026-12-22 | Context budget, skill and delegation-strategy selection not assigned to WP11 | WP11 (+WP07/WP05 inputs) | Q271 |
 | Experience memory | Q85 memory layers, Q109 contradictions/stale facts, Q103 causes; WP08 lifecycle ([ADR 0056](adr/0056-wp08-memory-lifecycle.md)) | Partial | No record kind for verified solutions, failed approaches and root causes; no age/revision decay rule | WP08 slice | Q281 |
-| Skill evolution | Q107, Q108, Q117; WP09 provenance | Decided (WP14, no brief) | None | WP14 | — |
+| Skill evolution | Q107, Q108, Q117; WP09 provenance | Decided; WP14 brief drafted 2026-12-22 | None | WP14 | — |
 | Task estimation | Round 18 ETA ([ADR 0043](adr/0043-wp05-eta-values.md)); Q73 estimated vs actual cost; Q154 estimated cost in approvals | ETA implemented (fixture) | No pre-execution complexity/token/cost estimate as a recorded artifact | WP05 + WP10 | Q282 |
 | Agent arbitration | Q65 reports are claims; ADR 0036 explicit candidate promotion | Partial | Evidence-based comparison of conflicting non-write results (answers, diagnoses) | WP05 | Q277 |
 | Execution recovery | Q66 checkpoints, Q67 journal, Q111 no effect replay, event replay (WP01/WP12) | Partial | Checkpoint branching / task forking; reversible-operation registry | WP05 slice | Q275 |

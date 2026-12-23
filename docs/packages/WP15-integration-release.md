@@ -1,6 +1,6 @@
 # WP15 — Integration and release
 
-- Status: planned — brief drafted 2026-12-22; no slice started. Open remainder: end-to-end scenarios, independent security and architecture reviews, packaging, upgrade/restore, Hermes migration (Q135).
+- Status: planned — brief drafted 2026-12-22; no slice started. Open remainder: end-to-end scenarios, independent security and architecture reviews, packaging, upgrade/restore, Hermes migration (Q135), Round 22 Q280 disaster recovery and degraded modes.
 - Dependencies: all preceding packages; WP01 doctor command and contract ([ADR 0098](../adr/0098-wp01-doctor-core-checks.md)) and setup/first-run contract (Round 25); WP02 backup, vault recovery, remote access and security controls; WP03–WP09 boundaries; WP10–WP14 evidence, routing and optimization records; Round 22 Q280 (disaster recovery and degraded modes) and Q284 (offline mode, project bundle); Round 23 Q285–Q289 (doctor release checks); Round 8 Q135 (Hermes migration); Round 10 Q185/Q186 (release gates and documentation set). The first slice is fixture-backed and needs no live accounts, providers, paid calls or remote deployment.
 - Reviewer: owner for scope and budget; independent security and architecture reviews before Gate E; owner-executed manual checks on the Linux desktop.
 

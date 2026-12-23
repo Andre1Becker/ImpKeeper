@@ -1,6 +1,6 @@
 # WP02 — Policy, vault, broker and remote boundary
 
-- Status: complete — implementation, local acceptance checks and remote CI (runs 49887301812 and 49887870849) complete; owner accepted the results on 2026-12-16
+- Status: complete — implementation, local acceptance checks and remote CI (runs 49887301812 and 49887870849) complete; owner accepted the results on 2026-12-16. Open remainder: independent security review (Gate E); WP16 passkey amendment not started; Round 22 Q278 data classes and disclosure profiles (with WP03) not implemented.
 - Dependencies: WP00 (complete, accepted 2026-12-16); WP01 (complete, accepted 2026-12-16; implementation relies on the reviewed [foundation contracts](../contracts/foundation-contracts.md))
 - Reviewer: owner (Andre1Becker) for gate B; independent review required for vault cryptography, sandbox enforcement and the remote boundary before any control is claimed as release-ready (Round 4 Q40/Q46, ADR 0010, WP15)
 

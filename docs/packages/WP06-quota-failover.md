@@ -54,11 +54,11 @@ Every row is exercised on recorded fixtures with an injected clock unless labell
 
 Accepted slice proposals and their results are recorded verbatim in the [WP06 slice evidence](evidence/WP06-quota-failover-slices.md). New accepted slices add one line here and their detail there.
 
-- [Proposed slice — policy, route-mode and consent enforcement across scopes](evidence/WP06-quota-failover-slices.md#proposed-slice--policy-route-mode-and-consent-enforcement-across-scopes)
-- [Proposed slice — health, persistent-fault correction and deterministic clock gates](evidence/WP06-quota-failover-slices.md#proposed-slice--health-persistent-fault-correction-and-deterministic-clock-gates)
-- [Proposed slice — quota and cost telemetry boundary](evidence/WP06-quota-failover-slices.md#proposed-slice--quota-and-cost-telemetry-boundary)
+- [Accepted slice — quota and cost telemetry boundary](evidence/WP06-quota-failover-slices.md#accepted-slice--quota-and-cost-telemetry-boundary)
+- [Accepted slice — health, persistent-fault correction and deterministic clock gates](evidence/WP06-quota-failover-slices.md#accepted-slice--health-persistent-fault-correction-and-deterministic-clock-gates)
+- [Accepted slice — policy, route-mode and consent enforcement across scopes](evidence/WP06-quota-failover-slices.md#accepted-slice--policy-route-mode-and-consent-enforcement-across-scopes)
+- [Accepted slice — WP05/WP03 integration and failover handover](evidence/WP06-quota-failover-slices.md#accepted-slice--wp05wp03-integration-and-failover-handover)
 - [Accepted slice — fixture-backed contract, quota ledger and failover engine](evidence/WP06-quota-failover-slices.md#accepted-slice--fixture-backed-contract-quota-ledger-and-failover-engine)
-- [Proposed slice — WP05/WP03 integration and failover handover](evidence/WP06-quota-failover-slices.md#proposed-slice--wp05wp03-integration-and-failover-handover)
 
 ## Result
 

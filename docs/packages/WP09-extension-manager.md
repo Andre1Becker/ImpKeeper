@@ -156,11 +156,11 @@ The [mcp-builder probe](../../scripts/probes/wp09-mcp-builder-package.rs) applie
 
 Accepted slice proposals and their results are recorded verbatim in the [WP09 slice evidence](evidence/WP09-extension-manager-slices.md). New accepted slices add one line here and their detail there.
 
-- [Current slice — WP02-backed extension approval verification](evidence/WP09-extension-manager-slices.md#current-slice--wp02-backed-extension-approval-verification)
-- [Current slice — compatibility adapters, provenance, registry staging and telemetry boundary](evidence/WP09-extension-manager-slices.md#current-slice--compatibility-adapters-provenance-registry-staging-and-telemetry-boundary)
-- [Current slice — hooks, agent templates and declarative workflows](evidence/WP09-extension-manager-slices.md#current-slice--hooks-agent-templates-and-declarative-workflows)
-- [Current slice — executable workers and MCP integration](evidence/WP09-extension-manager-slices.md#current-slice--executable-workers-and-mcp-integration)
-- [Current slice — lockfile, pins, integrity, updates and rollback](evidence/WP09-extension-manager-slices.md#current-slice--lockfile-pins-integrity-updates-and-rollback)
+- [Accepted slice — WP02-backed extension approval verification](evidence/WP09-extension-manager-slices.md#accepted-slice--wp02-backed-extension-approval-verification)
+- [Accepted slice — compatibility adapters, provenance, registry staging and telemetry boundary](evidence/WP09-extension-manager-slices.md#accepted-slice--compatibility-adapters-provenance-registry-staging-and-telemetry-boundary)
+- [Accepted slice — hooks, agent templates and declarative workflows](evidence/WP09-extension-manager-slices.md#accepted-slice--hooks-agent-templates-and-declarative-workflows)
+- [Accepted slice — executable workers and MCP integration](evidence/WP09-extension-manager-slices.md#accepted-slice--executable-workers-and-mcp-integration)
+- [Accepted slice — lockfile, pins, integrity, updates and rollback](evidence/WP09-extension-manager-slices.md#accepted-slice--lockfile-pins-integrity-updates-and-rollback)
 
 ## Result
 

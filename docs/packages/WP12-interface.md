@@ -52,10 +52,11 @@ Approved cap for the concept slice: 6 agent-hours, €0 external spend, local fi
 
 ## Slice history
 
+Accepted slice proposals and their results are recorded verbatim in the [WP12 slice evidence](evidence/WP12-interface-slices.md). New accepted slices add one line here and their detail there.
+
 - [Accepted slice — required task goal and composer free-text goal submission (fixture-backed)](evidence/WP12-interface-slices.md#accepted-slice--required-task-goal-and-composer-free-text-goal-submission-fixture-backed)
 - [Accepted slice — subscription plan quota usage display (fixture-backed)](evidence/WP12-interface-slices.md#accepted-slice--subscription-plan-quota-usage-display-fixture-backed)
 - [Interface contract documentation restructure](evidence/WP12-interface-slices.md#interface-contract-documentation-restructure)
-Accepted slice proposals and their results are recorded verbatim in the [WP12 slice evidence](evidence/WP12-interface-slices.md). New accepted slices add one line here and their detail there.
 
 - [Accepted slice — live write-enabled composer (task submission with fresh owner reauthentication)](evidence/WP12-interface-slices.md#accepted-slice--live-write-enabled-composer-task-submission-with-fresh-owner-reauthentication)
 - [Accepted slice — live product API connection (read-only task list and event stream)](evidence/WP12-interface-slices.md#accepted-slice--live-product-api-connection-read-only-task-list-and-event-stream)

@@ -23,9 +23,12 @@ For provider scope and consent, follow [Round 3](round-3-decisions.md). Experime
 
 Architecture extensions supplied 2026-12-21 are decided in [Round 22](round-22-decisions.md) (all recommendations accepted) and analysed in the [gap analysis](architecture-extensions-gap-analysis.md); their planned checks are appended to the listed sections and are not results.
 Round 23 (2026-12-21) decides the read-only installation doctor `synapbench doctor` (all recommendations accepted); its planned checks are appended to the listed sections and are not results; the WP01 core slice is accepted fixture-backed ([WP01 brief](packages/WP01-foundation.md)), the remaining checks stay planned.
+Round 24 (2026-12-21) decides the advisory per-task model recommendation (Q291–Q295, all recommendations accepted); its planned check is appended to the adaptive routing acceptance section and is not a result.
 Round 25 (2026-12-21) decides the first-run wizard, the non-interactive `synapbench setup --manifest` path, the agent profile concept, the `project new`/`profile new` wizards and the autonomy/override defaults (template catalogue deferred) (all recommendations accepted); its planned checks are appended to the listed sections and are not results.
 Round 26 (2026-12-22) records the owner amendment for compression-compatibility detection and a per-action compression opt-out when a model reports compressed input or output as unusable; its planned checks are appended to the context acceptance section and are not results.
+Round 27 (2026-12-22) is parked: the owner amendment narrows it to source-code integrity between concurrent sessions and no implementation, slice scope or budget is authorized; its proposed acceptance checks remain in the round record and are not results.
 Round 28 (2026-12-22) decides interface levels (Chat, Focus, Workbench, Control Center, Custom), contextual surfacing with the "plop" appearance motion and records the owner amendment that the interface adapts to user habits (remaining recommendations accepted); its planned checks are appended to the interface acceptance section and are not results.
+Round 29 (2026-12-22) decides subscription plan quota usage display (Q332–Q337, all recommendations accepted); the fixture-backed data/API and WP12 display slices are accepted 2026-12-23 under the standing owner approval (implementation CI runs 51238264002 on `f8d23066` and 51255158488 on `2705eb4`); the remaining live probe stays planned and is not a result.
 
 ## MVP acceptance scenario — recover a coding task remotely
 

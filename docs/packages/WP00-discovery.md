@@ -1,6 +1,6 @@
 # WP00 — Discovery and ADRs
 
-- Status: complete — owner accepted item 3 decision review and ADRs 0010–0013 on 2026-12-16; WP01 not started
+- Status: complete — owner accepted item 3 decision review and ADRs 0010–0013 on 2026-12-16
 - Dependencies: none
 - Reviewer: owner (Andre1Becker) for gate A; independent review before stack confirmation
 

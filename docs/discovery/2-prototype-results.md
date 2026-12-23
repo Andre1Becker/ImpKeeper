@@ -1,6 +1,6 @@
 # 2 — WP00 prototype results (2a–2f)
 
-**Status:** completed fixture prototypes, 2026-12-16 · Owner-confirmed as basis for item 3 on 2026-12-16 · Item 3 decision review accepted 2026-12-16, WP00 complete · **Evidence class:** local disposable fixtures only; **not** live provider/device/remote evidence. WP01 is not started until its brief exists.
+**Status:** completed fixture prototypes, 2026-12-16 · Owner-confirmed as basis for item 3 on 2026-12-16 · Item 3 decision review accepted 2026-12-16, WP00 complete · **Evidence class:** local disposable fixtures only; **not** live provider/device/remote evidence. WP01 followed from its own brief and is complete.
 
 Contracts agreed before the prototypes: [2-prototype-contracts.md](2-prototype-contracts.md). Runnable code and raw observed output: [`spikes/`](../../spikes/README.md). All prototypes used the synthetic fixtures and controls from the [1c threat model](1c-threat-model.md); no credentials, live accounts, paid calls or remote deployment were used.
 
