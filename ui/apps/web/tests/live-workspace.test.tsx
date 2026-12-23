@@ -3528,4 +3528,293 @@ describe('live product API workspace', () => {
       `Route scope set for project:${golden.project_id}.`,
     );
   });
+  it('loads emergency stop on demand and activates or releases only after confirmation', async () => {
+    const storage = memoryStorage();
+    const calls: Call[] = [];
+    let emergencyLoadCalls = 0;
+    let activateCalls = 0;
+    let releaseCalls = 0;
+    const loadBody = golden.write.emergency_stop_get!.body;
+    let activateResponse: () => ReturnType<typeof jsonResponse> = () =>
+      jsonResponse(200, golden.write.emergency_stop_activate!.body);
+    let releaseResponse: () => ReturnType<typeof jsonResponse> = () =>
+      jsonResponse(200, golden.write.emergency_stop_release!.body);
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        return jsonResponse(200, {
+          session_id: 'session-es',
+          cookie_value: 'tok-es',
+          csrf_token: CSRF,
+        });
+      }
+      if (url.endsWith('/api/v1/auth/reauth')) {
+        return jsonResponse(200, golden.write.reauth_success!.body);
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        return jsonResponse(200, golden.task_list);
+      }
+      if (url.endsWith('/api/v1/emergency-stop')) {
+        if ((init.method ?? 'GET') === 'GET') {
+          emergencyLoadCalls += 1;
+          return jsonResponse(200, loadBody);
+        }
+        activateCalls += 1;
+        return activateResponse();
+      }
+      if (url.endsWith('/api/v1/emergency-stop/release')) {
+        releaseCalls += 1;
+        return releaseResponse();
+      }
+      return jsonResponse(404, { error: 'not_found' });
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    expect(emergencyLoadCalls).toBe(0);
+    expect(activateCalls).toBe(0);
+    expect(releaseCalls).toBe(0);
+    expect(screen.getByRole('region', { name: 'Emergency stop' })).toBeTruthy();
+    expect(screen.getByTestId('live-emergency-empty').textContent).toBe(
+      'No emergency stop loaded.',
+    );
+
+    fireEvent.click(screen.getByTestId('live-emergency-load'));
+    await settle();
+    expect(emergencyLoadCalls).toBe(1);
+    expect(screen.getByTestId('live-emergency-active').textContent).toBe('Active');
+    expect(screen.getByTestId('live-emergency-version').textContent).toBe('1');
+    expect(screen.getByTestId('live-emergency-epoch').textContent).toBe('1');
+    expect(screen.getByTestId('live-emergency-actor').textContent).toBe('remote:device-2');
+    const tasks = screen.getByTestId('live-emergency-halted-tasks').textContent ?? '';
+    expect(tasks).toContain('golden-project/task-alpha');
+    expect(tasks).toContain('status stopped');
+    expect(tasks).toContain('golden-project/task-omega');
+    expect(tasks).toContain('wait reason None');
+    expect(tasks).toContain('released No');
+    expect(tasks).toContain('uncertain effect No');
+    expect(screen.getByTestId('live-emergency-halted-triggers-empty').textContent).toBe(
+      'No halted triggers in this report.',
+    );
+    expect(screen.getByTestId('live-emergency-uncertain-effects-empty').textContent).toBe(
+      'No uncertain effects in this report.',
+    );
+    expect(screen.queryByTestId('live-emergency-truncated')).toBeNull();
+
+    // Activation gate names the instance-global effect; nothing sent until confirmed.
+    fireEvent.click(screen.getByTestId('live-emergency-activate'));
+    const activateText = screen.getByTestId('live-emergency-activate-text').textContent ?? '';
+    expect(activateText).toContain('instance-global emergency stop');
+    expect(activateText).toContain(golden.project_id);
+    expect(document.activeElement).toBe(screen.getByTestId('live-emergency-activate-confirm'));
+    expect(activateCalls).toBe(0);
+    fireEvent.click(screen.getByTestId('live-emergency-activate-close'));
+    expect(screen.queryByTestId('live-emergency-activate-panel')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId('live-emergency-activate'));
+    expect(activateCalls).toBe(0);
+
+    fireEvent.click(screen.getByTestId('live-emergency-activate'));
+    fireEvent.click(screen.getByTestId('live-emergency-activate-confirm'));
+    await settle(60);
+    expect(activateCalls).toBe(1);
+    const activateCall = calls
+      .filter((call) => call.url.endsWith('/api/v1/emergency-stop') && call.init.method === 'POST')
+      .pop()!;
+    expect(String(activateCall.init.body)).toBe('{}');
+    expect(activateCall.init.headers).toMatchObject({ 'X-CSRF-Token': CSRF });
+    expect(screen.getByTestId('live-emergency-status').textContent).toContain(
+      'Emergency stop activated (version 1).',
+    );
+    expect(screen.queryByTestId('live-emergency-report')).toBeNull();
+    expect(screen.getByTestId('live-emergency-active').textContent).toBe('Active');
+
+    // Reload the report and release with one selected halted task.
+    fireEvent.click(screen.getByTestId('live-emergency-load'));
+    await settle();
+    expect(emergencyLoadCalls).toBe(2);
+    fireEvent.click(screen.getByTestId('live-emergency-select-golden-project-task-alpha'));
+    fireEvent.click(screen.getByTestId('live-emergency-review-release'));
+    const releaseText = screen.getByTestId('live-emergency-release-text').textContent ?? '';
+    expect(releaseText).toContain('in project');
+    expect(releaseText).toContain(golden.project_id);
+    expect(releaseText).toContain('expected version 1');
+    expect(releaseText).toContain('golden-project/task-alpha');
+    expect(releaseText).toContain('Only the selected halted tasks become eligible.');
+    expect(document.activeElement).toBe(screen.getByTestId('live-emergency-release-confirm'));
+    expect(releaseCalls).toBe(0);
+    fireEvent.click(screen.getByTestId('live-emergency-release-close'));
+    expect(screen.queryByTestId('live-emergency-release-panel')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId('live-emergency-review-release'));
+    expect(releaseCalls).toBe(0);
+    fireEvent.click(screen.getByTestId('live-emergency-review-release'));
+    fireEvent.click(screen.getByTestId('live-emergency-release-confirm'));
+    await settle(60);
+    expect(releaseCalls).toBe(1);
+    const releaseCall = calls
+      .filter((call) => call.url.endsWith('/api/v1/emergency-stop/release'))
+      .pop()!;
+    expect(JSON.parse(String(releaseCall.init.body))).toEqual({
+      expected_version: 1,
+      selected: [{ project_id: 'golden-project', task_id: 'task-alpha' }],
+    });
+    expect(releaseCall.init.headers).toMatchObject({ 'X-CSRF-Token': CSRF });
+    expect(screen.getByTestId('live-emergency-status').textContent).toContain(
+      'Emergency stop released (version 2).',
+    );
+    expect(screen.getByTestId('live-emergency-active').textContent).toBe('Inactive');
+    expect(document.activeElement).toBe(screen.getByTestId('live-emergency-load'));
+    expect(screen.queryByTestId('live-emergency-review-release')).toBeNull();
+    expect(screen.queryByTestId('live-emergency-report')).toBeNull();
+
+    // Reloading the active report supports an empty-selection release gate.
+    fireEvent.click(screen.getByTestId('live-emergency-load'));
+    await settle();
+    expect(emergencyLoadCalls).toBe(3);
+    fireEvent.click(screen.getByTestId('live-emergency-review-release'));
+    const emptyText = screen.getByTestId('live-emergency-release-text').textContent ?? '';
+    expect(emptyText).toContain('none');
+    expect(emptyText).toContain('Every halted task stays halted.');
+
+    // Release refusals keep the state; fresh_reauth_required clears the state and secret.
+    releaseResponse = () =>
+      jsonResponse(409, golden.write.emergency_stop_release_version_conflict!.body);
+    fireEvent.click(screen.getByTestId('live-emergency-release-confirm'));
+    await settle(60);
+    expect(releaseCalls).toBe(2);
+    expect(screen.getByTestId('live-emergency-error').textContent).toContain(
+      'Task changed; reload required',
+    );
+    expect(screen.getByTestId('live-emergency-active').textContent).toBe('Active');
+    fireEvent.change(screen.getByTestId('live-reauth-secret-input'), {
+      target: { value: 'owner-reauth-fixture-secret' },
+    });
+    fireEvent.click(screen.getByTestId('live-reauth-button'));
+    await settle();
+    expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('fresh');
+    releaseResponse = () => jsonResponse(403, golden.write.emergency_stop_before_reauth!.body);
+    fireEvent.change(screen.getByTestId('live-reauth-secret-input'), {
+      target: { value: 'typed-emergency-secret' },
+    });
+    fireEvent.click(screen.getByTestId('live-emergency-review-release'));
+    fireEvent.click(screen.getByTestId('live-emergency-release-confirm'));
+    await settle(60);
+    expect(releaseCalls).toBe(3);
+    expect(screen.getByTestId('live-emergency-error').textContent).toContain(
+      'Fresh reauthentication required',
+    );
+    expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('none');
+    expect((screen.getByTestId('live-reauth-secret-input') as HTMLInputElement).value).toBe('');
+    expect(screen.getByTestId('live-emergency-active').textContent).toBe('Active');
+
+    // Activation refusal shows the fixed label and keeps the loaded state.
+    activateResponse = () => jsonResponse(409, golden.write.emergency_stop_activate_conflict!.body);
+    fireEvent.click(screen.getByTestId('live-emergency-activate'));
+    fireEvent.click(screen.getByTestId('live-emergency-activate-confirm'));
+    await settle(60);
+    expect(activateCalls).toBe(2);
+    expect(screen.getByTestId('live-emergency-error').textContent).toContain(
+      'Blocked by a task control guard',
+    );
+    expect(screen.getByTestId('live-emergency-active').textContent).toBe('Active');
+  });
+
+  it('keeps the emergency-stop confirmation focusable while busy and ignores stale responses', async () => {
+    const storage = memoryStorage();
+    const pendingActivates: Array<(response: unknown) => void> = [];
+    let enrollCount = 0;
+    let activateCalls = 0;
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        enrollCount += 1;
+        return jsonResponse(200, {
+          session_id: `session-es-${enrollCount}`,
+          cookie_value: `tok-es-${enrollCount}`,
+          csrf_token: CSRF,
+        });
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        return jsonResponse(200, golden.task_list);
+      }
+      if (url.endsWith('/api/v1/emergency-stop')) {
+        if ((init.method ?? 'GET') === 'GET') {
+          return jsonResponse(200, golden.write.emergency_stop_get!.body);
+        }
+        activateCalls += 1;
+        return new Promise((resolve) => {
+          pendingActivates.push(resolve);
+        });
+      }
+      return jsonResponse(404, { error: 'not_found' });
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    fireEvent.click(screen.getByTestId('live-emergency-load'));
+    await settle();
+    fireEvent.click(screen.getByTestId('live-emergency-activate'));
+    const confirm = screen.getByTestId('live-emergency-activate-confirm') as HTMLButtonElement;
+    expect(document.activeElement).toBe(confirm);
+    fireEvent.click(confirm);
+    await settle();
+    expect(activateCalls).toBe(1);
+    expect(confirm.disabled).toBe(false);
+    expect(confirm.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(confirm);
+    const close = screen.getByTestId('live-emergency-activate-close') as HTMLButtonElement;
+    expect(close.disabled).toBe(false);
+    expect(close.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(confirm);
+    fireEvent.click(close);
+    await settle();
+    expect(activateCalls).toBe(1);
+    expect(screen.getByTestId('live-emergency-activate-panel')).toBeTruthy();
+
+    // Disconnect resets the busy state; a stale in-flight response is ignored.
+    fireEvent.click(screen.getByTestId('live-disconnect'));
+    connectForm();
+    await settle();
+    expect(screen.getByTestId('live-emergency-empty')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('live-emergency-load'));
+    await settle();
+    fireEvent.click(screen.getByTestId('live-emergency-activate'));
+    fireEvent.click(screen.getByTestId('live-emergency-activate-confirm'));
+    await settle();
+    expect(activateCalls).toBe(2);
+    expect(
+      screen.getByTestId('live-emergency-activate-confirm').getAttribute('aria-disabled'),
+    ).toBe('true');
+    pendingActivates[0]!(jsonResponse(200, golden.write.emergency_stop_activate!.body));
+    await settle();
+    expect(screen.queryByTestId('live-emergency-status')).toBeNull();
+    expect(screen.getByTestId('live-emergency-activate-panel')).toBeTruthy();
+    expect(
+      screen.getByTestId('live-emergency-activate-confirm').getAttribute('aria-disabled'),
+    ).toBe('true');
+    pendingActivates[1]!(jsonResponse(200, golden.write.emergency_stop_activate!.body));
+    await settle();
+    expect(screen.queryByTestId('live-emergency-activate-panel')).toBeNull();
+    expect(screen.getByTestId('live-emergency-status').textContent).toContain(
+      'Emergency stop activated (version 1).',
+    );
+  });
 });

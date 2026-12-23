@@ -1436,6 +1436,229 @@ test('live steering sends invalidation-only steering only after confirmation and
   ).toBe(true);
 });
 
+test('live emergency stop loads on demand and activates or releases only after confirmation and passes accessibility', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
+  const emergencyLog: Array<{
+    path: string;
+    headers: Record<string, string>;
+    body: unknown;
+  }> = [];
+  const paths: string[] = [];
+  await page.route(/\/api\/v1\//, async (route: Route) => {
+    const request = route.request();
+    const url = request.url();
+    const pathname = new URL(url).pathname;
+    paths.push(pathname);
+    if (url.endsWith('/api/v1/auth/enroll')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          session_id: 'session-emergency',
+          cookie_value: 'tok-emergency',
+          csrf_token: CSRF,
+        }),
+      });
+      return;
+    }
+    if (url.includes('/events')) {
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+        body: `event: resync\ndata: ${JSON.stringify({
+          contract_version: 11,
+          error: 'resync_required',
+          min_seq: 2,
+        })}\n\n`,
+      });
+      return;
+    }
+    if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(golden.task_list),
+      });
+      return;
+    }
+    if (url.endsWith('/api/v1/emergency-stop/release')) {
+      emergencyLog.push({
+        path: pathname,
+        headers: request.headers(),
+        body: request.postDataJSON(),
+      });
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(golden.write.emergency_stop_release!.body),
+      });
+      return;
+    }
+    if (url.endsWith('/api/v1/emergency-stop')) {
+      if (request.method() === 'POST') {
+        emergencyLog.push({
+          path: pathname,
+          headers: request.headers(),
+          body: request.postDataJSON(),
+        });
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(golden.write.emergency_stop_activate!.body),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(golden.write.emergency_stop_get!.body),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'not_found' }),
+    });
+  });
+
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await connect(page);
+  const section = page.getByRole('region', { name: 'Emergency stop' });
+  await expect(section).toBeVisible();
+  await expect(page.getByTestId('live-emergency-empty')).toHaveText('No emergency stop loaded.');
+  expect(emergencyLog).toHaveLength(0);
+
+  await page.getByTestId('live-emergency-load').click();
+  await expect(page.getByTestId('live-emergency-active')).toHaveText('Active');
+  await expect(page.getByTestId('live-emergency-version')).toHaveText('1');
+  await expect(page.getByTestId('live-emergency-epoch')).toHaveText('1');
+  await expect(page.getByTestId('live-emergency-actor')).toHaveText('remote:device-2');
+  const tasks = page.getByTestId('live-emergency-halted-tasks');
+  await expect(tasks).toContainText('golden-project/task-alpha');
+  await expect(tasks).toContainText('status stopped');
+  await expect(tasks).toContainText('golden-project/task-omega');
+  await expect(page.getByTestId('live-emergency-halted-triggers-empty')).toBeVisible();
+  await expect(page.getByTestId('live-emergency-uncertain-effects-empty')).toBeVisible();
+
+  // The activation gate names the instance-global effect and sends nothing until confirmed.
+  await page.getByTestId('live-emergency-activate').click();
+  const activateText = page.getByTestId('live-emergency-activate-text');
+  await expect(activateText).toContainText('instance-global emergency stop');
+  await expect(activateText).toContainText(golden.project_id);
+  await expect(page.getByTestId('live-emergency-activate-confirm')).toBeFocused();
+  expect(emergencyLog).toHaveLength(0);
+  await page.getByTestId('live-emergency-activate-close').click();
+  await expect(page.getByTestId('live-emergency-activate-panel')).toHaveCount(0);
+  await expect(page.getByTestId('live-emergency-activate')).toBeFocused();
+  expect(emergencyLog).toHaveLength(0);
+
+  // Keyboard operation: Enter opens the gate from the focused activate control and
+  // a second Enter sends the exact empty JSON object body with the CSRF header.
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-emergency-activate-panel')).toBeVisible();
+  await expect(page.getByTestId('live-emergency-activate-confirm')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-emergency-status')).toContainText(
+    'Emergency stop activated (version 1).',
+  );
+  await expect(page.getByTestId('live-emergency-activate')).toBeFocused();
+  expect(emergencyLog).toHaveLength(1);
+  expect(emergencyLog[0]!.path).toBe('/api/v1/emergency-stop');
+  expect(emergencyLog[0]!.body).toEqual({});
+  expect(emergencyLog[0]!.headers['x-csrf-token']).toBe(CSRF);
+  expect(emergencyLog[0]!.headers['origin']).toBe(BASE_URL);
+  expect(emergencyLog[0]!.headers['content-type']).toContain('application/json');
+  await expect(page.getByTestId('live-emergency-report')).toHaveCount(0);
+
+  // Reload the report and release with one selected halted task.
+  await page.getByTestId('live-emergency-load').click();
+  await expect(page.getByTestId('live-emergency-report')).toBeVisible();
+  await page.getByTestId('live-emergency-select-golden-project-task-alpha').check();
+  await page.getByTestId('live-emergency-review-release').click();
+  const releaseText = page.getByTestId('live-emergency-release-text');
+  await expect(releaseText).toContainText(golden.project_id);
+  await expect(releaseText).toContainText('expected version 1');
+  await expect(releaseText).toContainText('golden-project/task-alpha');
+  await expect(releaseText).toContainText('Only the selected halted tasks become eligible.');
+  await expect(page.getByTestId('live-emergency-release-confirm')).toBeFocused();
+  expect(emergencyLog).toHaveLength(1);
+  await page.getByTestId('live-emergency-release-close').click();
+  await expect(page.getByTestId('live-emergency-release-panel')).toHaveCount(0);
+  await expect(page.getByTestId('live-emergency-review-release')).toBeFocused();
+  expect(emergencyLog).toHaveLength(1);
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-emergency-release-confirm')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-emergency-status')).toContainText(
+    'Emergency stop released (version 2).',
+  );
+  await expect(page.getByTestId('live-emergency-load')).toBeFocused();
+  await expect(page.getByTestId('live-emergency-active')).toHaveText('Inactive');
+  await expect(page.getByTestId('live-emergency-review-release')).toHaveCount(0);
+  expect(emergencyLog).toHaveLength(2);
+  expect(emergencyLog[1]!.path).toBe('/api/v1/emergency-stop/release');
+  expect(emergencyLog[1]!.body).toEqual({
+    expected_version: 1,
+    selected: [{ project_id: 'golden-project', task_id: 'task-alpha' }],
+  });
+  expect(emergencyLog[1]!.headers['x-csrf-token']).toBe(CSRF);
+  expect(emergencyLog[1]!.headers['origin']).toBe(BASE_URL);
+  await expect(page.getByTestId('live-emergency-report')).toHaveCount(0);
+
+  // Accessibility with an open activation gate, at 200 % zoom and in light appearance.
+  await page.getByTestId('live-emergency-load').click();
+  await page.getByTestId('live-emergency-activate').click();
+  await expect(page.getByTestId('live-emergency-activate-panel')).toBeVisible();
+  const metrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    verticalOverflow: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+  }));
+  expect(metrics.horizontalOverflow).toBeLessThanOrEqual(1);
+  expect(metrics.verticalOverflow).toBeLessThanOrEqual(1);
+  const axe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(axe.violations).toEqual([]);
+
+  await page.setViewportSize({ width: 640, height: 450 });
+  const zoomMetrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  }));
+  expect(zoomMetrics.horizontalOverflow).toBeLessThanOrEqual(1);
+  const zoomAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(zoomAxe.violations).toEqual([]);
+
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.reload();
+  await connect(page);
+  await page.getByTestId('live-emergency-load').click();
+  await page.getByTestId('live-emergency-activate').click();
+  await expect(page.getByTestId('live-emergency-activate-panel')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-resolved', 'light');
+  const lightAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(lightAxe.violations).toEqual([]);
+
+  expect(emergencyLog).toHaveLength(2);
+  expect(
+    paths.every(
+      (pathname) =>
+        pathname === '/api/v1/auth/enroll' ||
+        pathname === `/api/v1/projects/${golden.project_id}/tasks` ||
+        pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/events` ||
+        pathname === '/api/v1/emergency-stop' ||
+        pathname === '/api/v1/emergency-stop/release',
+    ),
+  ).toBe(true);
+});
+
 test('live approval inbox loads on demand and decides only after confirmation and passes accessibility', async ({
   page,
 }) => {

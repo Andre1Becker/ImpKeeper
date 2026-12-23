@@ -23,6 +23,8 @@ import {
   LIVE_CONTROL_ACTIONS,
   LIVE_CONTRACT_VERSION,
   LIVE_DRAFT_INVALID,
+  LIVE_EMERGENCY_MAX_SELECTED,
+  LIVE_EMERGENCY_REPORT_LIMIT,
   LIVE_ERROR_FRESH_REAUTH,
   LIVE_GOAL_MAX_CHARS,
   LIVE_NOTE_MAX_CHARS,
@@ -42,10 +44,12 @@ import {
   LIVE_STEP_MAX,
   LIVE_STREAM_EVENT_LIMIT,
   LIVE_STREAM_PROTOCOL,
+  activateLiveEmergencyStop,
   clearLiveRouteScope,
   controlLiveTask,
   decideLiveApproval,
   enrollLiveDevice,
+  fetchLiveEmergencyStopReport,
   fetchLiveTaskList,
   formatLiveTimestamp,
   initialLiveStreamState,
@@ -65,6 +69,7 @@ import {
   readLiveDraft,
   readLiveGoalDraft,
   reauthLiveOwner,
+  releaseLiveEmergencyStop,
   requestLivePinApproval,
   runLiveTaskStream,
   setLiveRouteScope,
@@ -78,6 +83,9 @@ import {
   type LiveApprovalSummary,
   type LiveControlAction,
   type LiveDraftStorage,
+  type LiveEmergencySelection,
+  type LiveEmergencyStopReport,
+  type LiveEmergencyStopState,
   type LiveRouteScopeList,
   type LiveRouteScopeMode,
   type LiveRouteScopePolicy,
@@ -538,6 +546,25 @@ export function LiveWorkspace({
   const [routeScopeClearScope, setRouteScopeClearScope] = useState<LiveRouteScopeScope>('project');
   const [routeScopeClearRefInput, setRouteScopeClearRefInput] = useState('');
   const [routeScopeClearApprovalInput, setRouteScopeClearApprovalInput] = useState('');
+  const [emergencyState, setEmergencyState] = useState<LiveEmergencyStopState | null>(null);
+  const [emergencyReport, setEmergencyReport] = useState<LiveEmergencyStopReport | null>(null);
+  const [emergencyError, setEmergencyError] = useState<string | null>(null);
+  const [emergencyStatus, setEmergencyStatus] = useState<string | null>(null);
+  const [emergencyLoadBusy, setEmergencyLoadBusy] = useState(false);
+  const emergencyLoadBusyRef = useRef(false);
+  const [emergencyBusy, setEmergencyBusy] = useState(false);
+  const emergencyBusyRef = useRef(false);
+  const [pendingEmergencyActivate, setPendingEmergencyActivate] = useState(false);
+  const [pendingEmergencyRelease, setPendingEmergencyRelease] = useState<{
+    expectedVersion: number;
+    selected: LiveEmergencySelection[];
+  } | null>(null);
+  const [emergencySelectedKeys, setEmergencySelectedKeys] = useState<string[]>([]);
+  const emergencyTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const emergencyReleaseTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const emergencyFocusReturnRef = useRef<HTMLButtonElement | null>(null);
+  const emergencyConfirmRef = useRef<HTMLButtonElement | null>(null);
+  const emergencyFallbackRef = useRef<HTMLButtonElement | null>(null);
   const sessionEpochRef = useRef(0);
   const taskListRef = useRef<LiveTaskList | null>(null);
 
@@ -603,6 +630,17 @@ export function LiveWorkspace({
     setRouteScopeClearScope('project');
     setRouteScopeClearRefInput('');
     setRouteScopeClearApprovalInput('');
+    emergencyLoadBusyRef.current = false;
+    setEmergencyLoadBusy(false);
+    emergencyBusyRef.current = false;
+    setEmergencyBusy(false);
+    setEmergencyState(null);
+    setEmergencyReport(null);
+    setPendingEmergencyActivate(false);
+    setPendingEmergencyRelease(null);
+    setEmergencySelectedKeys([]);
+    setEmergencyError(null);
+    setEmergencyStatus(null);
   }, []);
 
   const systemDark = useMemo(() => prefersDark(), []);
@@ -1878,6 +1916,205 @@ export function LiveWorkspace({
     );
   };
 
+  const emergencyTaskKey = (task: { project_id: string; task_id: string }): string =>
+    `${task.project_id}\u0000${task.task_id}`;
+  const emergencyTaskLabel = (task: { project_id: string; task_id: string }): string =>
+    `${task.project_id}/${task.task_id}`;
+  const selectedEmergencyTasks = useMemo<LiveEmergencySelection[]>(() => {
+    const tasks = emergencyReport?.report.halted_tasks ?? [];
+    return tasks
+      .filter((task) => !task.released && emergencySelectedKeys.includes(emergencyTaskKey(task)))
+      .map((task) => ({ project_id: task.project_id, task_id: task.task_id }));
+  }, [emergencyReport, emergencySelectedKeys]);
+
+  const loadEmergencyStop = async () => {
+    if (csrfToken === null || connectedProject === null || emergencyLoadBusyRef.current) {
+      return;
+    }
+    const project = connectedProject;
+    const epoch = sessionEpochRef.current;
+    emergencyLoadBusyRef.current = true;
+    setEmergencyLoadBusy(true);
+    setPendingEmergencyActivate(false);
+    setPendingEmergencyRelease(null);
+    setEmergencyError(null);
+    setEmergencyStatus(null);
+    const result = await fetchLiveEmergencyStopReport({ apiBase: base, fetchImpl });
+    // Only the request of the current connection epoch clears the busy state:
+    // disconnect/reconnect already reset it (resetWriteState), so a stale
+    // completion can never clear a newer in-flight load.
+    if (sessionEpochRef.current !== epoch) {
+      return;
+    }
+    emergencyLoadBusyRef.current = false;
+    setEmergencyLoadBusy(false);
+    if (!result.ok) {
+      setEmergencyState(null);
+      setEmergencyReport(null);
+      setEmergencySelectedKeys([]);
+      setEmergencyError(writeErrorText(result.label));
+      return;
+    }
+    setEmergencyState(result.value.emergency_stop);
+    setEmergencyReport(result.value);
+    setEmergencySelectedKeys([]);
+    setEmergencyStatus(`Emergency stop loaded for the connected session (${project}).`);
+  };
+
+  const reviewEmergencyActivate = () => {
+    if (connectedProject === null || emergencyBusyRef.current) {
+      return;
+    }
+    emergencyFocusReturnRef.current = emergencyTriggerRef.current;
+    setPendingEmergencyRelease(null);
+    setEmergencyError(null);
+    setEmergencyStatus(null);
+    setPendingEmergencyActivate(true);
+  };
+
+  const reviewEmergencyRelease = () => {
+    if (connectedProject === null || emergencyState === null || emergencyBusyRef.current) {
+      return;
+    }
+    emergencyFocusReturnRef.current = emergencyReleaseTriggerRef.current;
+    setPendingEmergencyActivate(false);
+    setEmergencyError(null);
+    setEmergencyStatus(null);
+    setPendingEmergencyRelease({
+      expectedVersion: emergencyState.version,
+      selected: selectedEmergencyTasks,
+    });
+  };
+
+  const closeEmergencyConfirm = () => {
+    if (emergencyBusyRef.current) {
+      return;
+    }
+    setPendingEmergencyActivate(false);
+    setPendingEmergencyRelease(null);
+    setEmergencyError(null);
+  };
+
+  const confirmEmergencyActivate = async () => {
+    if (
+      csrfToken === null ||
+      connectedProject === null ||
+      !pendingEmergencyActivate ||
+      emergencyBusyRef.current
+    ) {
+      return;
+    }
+    const epoch = sessionEpochRef.current;
+    emergencyBusyRef.current = true;
+    setEmergencyBusy(true);
+    setEmergencyError(null);
+    setEmergencyStatus(null);
+    const result = await activateLiveEmergencyStop({
+      apiBase: base,
+      csrfToken,
+      fetchImpl,
+    });
+    // Only the request of the current connection epoch clears the busy state:
+    // disconnect/reconnect already reset it (resetWriteState), so a stale
+    // completion can never clear a newer in-flight emergency-stop request.
+    if (sessionEpochRef.current !== epoch) {
+      return;
+    }
+    emergencyBusyRef.current = false;
+    setEmergencyBusy(false);
+    setPendingEmergencyActivate(false);
+    if (!result.ok) {
+      if (result.label === LIVE_ERROR_FRESH_REAUTH) {
+        setReauthActive(false);
+        setReauthSecret('');
+      }
+      setEmergencyError(writeErrorText(result.label));
+      return;
+    }
+    setEmergencyState(result.value.emergency_stop);
+    setEmergencyReport(null);
+    setEmergencySelectedKeys([]);
+    setEmergencyStatus(
+      `Emergency stop activated (version ${result.value.emergency_stop.version}). Load emergency stop to refresh the report.`,
+    );
+  };
+
+  const confirmEmergencyRelease = async () => {
+    if (
+      csrfToken === null ||
+      connectedProject === null ||
+      pendingEmergencyRelease === null ||
+      emergencyBusyRef.current
+    ) {
+      return;
+    }
+    const epoch = sessionEpochRef.current;
+    const { expectedVersion, selected } = pendingEmergencyRelease;
+    emergencyBusyRef.current = true;
+    setEmergencyBusy(true);
+    setEmergencyError(null);
+    setEmergencyStatus(null);
+    const result = await releaseLiveEmergencyStop({
+      apiBase: base,
+      expectedVersion,
+      selected,
+      csrfToken,
+      fetchImpl,
+    });
+    if (sessionEpochRef.current !== epoch) {
+      return;
+    }
+    emergencyBusyRef.current = false;
+    setEmergencyBusy(false);
+    setPendingEmergencyRelease(null);
+    if (!result.ok) {
+      if (result.label === LIVE_ERROR_FRESH_REAUTH) {
+        setReauthActive(false);
+        setReauthSecret('');
+      }
+      setEmergencyError(writeErrorText(result.label));
+      return;
+    }
+    setEmergencyState(result.value.emergency_stop);
+    setEmergencyReport(null);
+    setEmergencySelectedKeys([]);
+    setEmergencyStatus(
+      `Emergency stop released (version ${result.value.emergency_stop.version}). Load emergency stop to refresh the report.`,
+    );
+  };
+
+  const toggleEmergencyTask = (key: string) => {
+    setEmergencySelectedKeys((current) => {
+      if (current.includes(key)) {
+        return current.filter((item) => item !== key);
+      }
+      if (current.length >= LIVE_EMERGENCY_MAX_SELECTED) {
+        return current;
+      }
+      return [...current, key];
+    });
+  };
+
+  useEffect(() => {
+    if (pendingEmergencyActivate || pendingEmergencyRelease !== null) {
+      emergencyConfirmRef.current?.focus();
+      return;
+    }
+    const previous = emergencyFocusReturnRef.current;
+    emergencyFocusReturnRef.current = null;
+    if (previous === null) {
+      return;
+    }
+    // A successful release removes the `Review release` trigger in the same
+    // update (the state becomes inactive), so the stored trigger can already
+    // be detached: fall back to the stable `Load emergency stop` control.
+    if (previous.isConnected) {
+      previous.focus();
+      return;
+    }
+    emergencyFallbackRef.current?.focus();
+  }, [pendingEmergencyActivate, pendingEmergencyRelease]);
+
   if (!baseResult.ok) {
     return (
       <main className="sb-live" data-testid="live-workspace" data-live-source="live">
@@ -1918,10 +2155,11 @@ export function LiveWorkspace({
         <p className="sb-live-note" data-testid="live-note">
           Live view: the task list and stored task events arrive from the product API. An owner can
           re-authenticate, submit a task id and required goal, stop, cancel or resume the selected
-          task, send a steering note, load the pending approval inbox with confirmation-gated
-          decisions and load or change stored route-scope settings with confirmation-gated set,
-          clear and pin-approval requests here; approval creation, pause, emergency stop and
-          invalidated step or approval selection stay outside this view.
+          task, send a steering note with optional invalidated steps and approvals, load the pending
+          approval inbox with confirmation-gated decisions, load or change stored route-scope
+          settings with confirmation-gated set, clear and pin-approval requests and load, activate
+          or release the instance-global emergency stop with confirmation here; approval creation
+          and pause stay outside this view.
         </p>
       </header>
 
@@ -3161,6 +3399,278 @@ export function LiveWorkspace({
             {routeScopeStatus !== null ? (
               <p className="sb-live-status" role="status" data-testid="live-route-scope-status">
                 {routeScopeStatus}
+              </p>
+            ) : null}
+          </section>
+
+          <section
+            className="sb-live-card"
+            aria-label="Emergency stop"
+            data-testid="live-emergency-stop"
+          >
+            <h2>Emergency stop</h2>
+            <p className="sb-live-hint" data-testid="live-emergency-note">
+              Instance-global emergency stop and its project-filtered report. Reading the state and
+              report needs only the connected owner session; activating or releasing needs fresh
+              owner reauthentication and an explicit confirmation.
+            </p>
+            <div className="sb-live-actions">
+              <button
+                type="button"
+                className="sb-live-button"
+                data-testid="live-emergency-load"
+                ref={emergencyFallbackRef}
+                disabled={emergencyLoadBusy}
+                onClick={() => {
+                  void loadEmergencyStop();
+                }}
+              >
+                Load emergency stop
+              </button>
+            </div>
+            {emergencyState === null ? (
+              <p className="sb-live-empty" data-testid="live-emergency-empty">
+                No emergency stop loaded.
+              </p>
+            ) : (
+              <dl className="sb-live-facts" data-testid="live-emergency-state">
+                <dt>Active</dt>
+                <dd data-testid="live-emergency-active">
+                  {emergencyState.active ? 'Active' : 'Inactive'}
+                </dd>
+                <dt>Version</dt>
+                <dd data-testid="live-emergency-version">{emergencyState.version}</dd>
+                <dt>Stop epoch</dt>
+                <dd data-testid="live-emergency-epoch">{emergencyState.stop_epoch}</dd>
+                <dt>Last actor</dt>
+                <dd data-testid="live-emergency-actor">
+                  {emergencyState.last_actor === '' ? 'None' : emergencyState.last_actor}
+                </dd>
+                <dt>Activated</dt>
+                <dd data-testid="live-emergency-activated">
+                  {emergencyState.activated_at === null
+                    ? 'None'
+                    : formatLiveTimestamp(emergencyState.activated_at)}
+                </dd>
+                <dt>Released</dt>
+                <dd data-testid="live-emergency-released">
+                  {emergencyState.released_at === null
+                    ? 'None'
+                    : formatLiveTimestamp(emergencyState.released_at)}
+                </dd>
+                <dt>Updated</dt>
+                <dd data-testid="live-emergency-updated">
+                  {formatLiveTimestamp(emergencyState.updated_at)}
+                </dd>
+              </dl>
+            )}
+            {emergencyReport !== null ? (
+              <div data-testid="live-emergency-report">
+                <h3>Halted tasks</h3>
+                {emergencyReport.report.halted_tasks.length === 0 ? (
+                  <p className="sb-live-empty" data-testid="live-emergency-halted-tasks-empty">
+                    No halted tasks in this report.
+                  </p>
+                ) : (
+                  <ul data-testid="live-emergency-halted-tasks">
+                    {emergencyReport.report.halted_tasks.map((task) => (
+                      <li
+                        key={emergencyTaskKey(task)}
+                        data-testid={`live-emergency-task-${task.project_id}-${task.task_id}`}
+                      >
+                        <code>{emergencyTaskLabel(task)}</code> status {task.status}, wait reason{' '}
+                        {task.wait_reason ?? 'None'}, released {task.released ? 'Yes' : 'No'},
+                        uncertain effect {task.uncertain_effect ? 'Yes' : 'No'}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <h3>Halted triggers</h3>
+                {emergencyReport.report.halted_triggers.length === 0 ? (
+                  <p className="sb-live-empty" data-testid="live-emergency-halted-triggers-empty">
+                    No halted triggers in this report.
+                  </p>
+                ) : (
+                  <ul data-testid="live-emergency-halted-triggers">
+                    {emergencyReport.report.halted_triggers.map((trigger) => (
+                      <li key={`${trigger.project_id}-${trigger.trigger_id}`}>
+                        <code>
+                          {trigger.project_id}/{trigger.trigger_id}
+                        </code>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <h3>Uncertain effects</h3>
+                {emergencyReport.report.uncertain_effects.length === 0 ? (
+                  <p className="sb-live-empty" data-testid="live-emergency-uncertain-effects-empty">
+                    No uncertain effects in this report.
+                  </p>
+                ) : (
+                  <ul data-testid="live-emergency-uncertain-effects">
+                    {emergencyReport.report.uncertain_effects.map((effect) => (
+                      <li
+                        key={`${effect.project_id}-${effect.task_id}-${effect.idem_key}-${effect.effect_id}`}
+                      >
+                        <code>
+                          {effect.project_id}/{effect.task_id}
+                        </code>{' '}
+                        idem key {effect.idem_key}, effect {effect.effect_id}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {emergencyReport.report.truncated ? (
+                  <p className="sb-live-hint" data-testid="live-emergency-truncated">
+                    Report truncated at {LIVE_EMERGENCY_REPORT_LIMIT} entries per list.
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+            {emergencyState !== null ? (
+              <div className="sb-live-actions">
+                <button
+                  type="button"
+                  className="sb-live-button"
+                  data-testid="live-emergency-activate"
+                  ref={emergencyTriggerRef}
+                  disabled={emergencyBusy}
+                  onClick={reviewEmergencyActivate}
+                >
+                  Activate emergency stop
+                </button>
+                {emergencyState.active ? (
+                  <button
+                    type="button"
+                    className="sb-live-button"
+                    data-testid="live-emergency-review-release"
+                    ref={emergencyReleaseTriggerRef}
+                    disabled={emergencyBusy}
+                    onClick={reviewEmergencyRelease}
+                  >
+                    Review release
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+            {emergencyState !== null && emergencyState.active && emergencyReport !== null ? (
+              <fieldset className="sb-live-fieldset" data-testid="live-emergency-selection">
+                <legend>Halted tasks to release (optional)</legend>
+                <p className="sb-live-hint" data-testid="live-emergency-selection-hint">
+                  Select up to {LIVE_EMERGENCY_MAX_SELECTED} halted tasks from the loaded report.
+                  With no selection only the global state is released and every halted task stays
+                  halted.
+                </p>
+                {emergencyReport.report.halted_tasks
+                  .filter((task) => !task.released)
+                  .map((task) => (
+                    <label key={emergencyTaskKey(task)} className="sb-live-check">
+                      <input
+                        type="checkbox"
+                        data-testid={`live-emergency-select-${task.project_id}-${task.task_id}`}
+                        checked={emergencySelectedKeys.includes(emergencyTaskKey(task))}
+                        onChange={() => toggleEmergencyTask(emergencyTaskKey(task))}
+                      />
+                      <span>{emergencyTaskLabel(task)}</span>
+                    </label>
+                  ))}
+              </fieldset>
+            ) : null}
+            {pendingEmergencyActivate ? (
+              <div
+                className="sb-live-confirm"
+                role="group"
+                aria-label="Confirm emergency stop activation"
+                data-testid="live-emergency-activate-panel"
+              >
+                <p data-testid="live-emergency-activate-text">
+                  Activate the instance-global emergency stop? This halts tasks across the instance
+                  for the connected session in project <code>{connectedProject}</code> and sends one
+                  activation request to the product API.
+                </p>
+                <div className="sb-live-actions">
+                  <button
+                    type="button"
+                    className="sb-live-primary"
+                    data-testid="live-emergency-activate-confirm"
+                    ref={emergencyConfirmRef}
+                    aria-disabled={emergencyBusy}
+                    onClick={() => {
+                      void confirmEmergencyActivate();
+                    }}
+                  >
+                    Confirm activate emergency stop
+                  </button>
+                  <button
+                    type="button"
+                    className="sb-live-button"
+                    data-testid="live-emergency-activate-close"
+                    aria-disabled={emergencyBusy}
+                    onClick={closeEmergencyConfirm}
+                  >
+                    Close confirmation
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            {pendingEmergencyRelease !== null ? (
+              <div
+                className="sb-live-confirm"
+                role="group"
+                aria-label="Confirm emergency stop release"
+                data-testid="live-emergency-release-panel"
+              >
+                <p data-testid="live-emergency-release-text">
+                  Release the instance-global emergency stop in project{' '}
+                  <code>{connectedProject}</code> at expected version{' '}
+                  <code>{pendingEmergencyRelease.expectedVersion}</code> with selected tasks{' '}
+                  <code>
+                    {pendingEmergencyRelease.selected.length === 0
+                      ? 'none'
+                      : pendingEmergencyRelease.selected
+                          .map((item) => `${item.project_id}/${item.task_id}`)
+                          .join(', ')}
+                  </code>
+                  ?{' '}
+                  {pendingEmergencyRelease.selected.length === 0
+                    ? 'Every halted task stays halted.'
+                    : 'Only the selected halted tasks become eligible.'}{' '}
+                  This sends one release request to the product API.
+                </p>
+                <div className="sb-live-actions">
+                  <button
+                    type="button"
+                    className="sb-live-primary"
+                    data-testid="live-emergency-release-confirm"
+                    ref={emergencyConfirmRef}
+                    aria-disabled={emergencyBusy}
+                    onClick={() => {
+                      void confirmEmergencyRelease();
+                    }}
+                  >
+                    Confirm release emergency stop
+                  </button>
+                  <button
+                    type="button"
+                    className="sb-live-button"
+                    data-testid="live-emergency-release-close"
+                    aria-disabled={emergencyBusy}
+                    onClick={closeEmergencyConfirm}
+                  >
+                    Close confirmation
+                  </button>
+                </div>
+              </div>
+            ) : null}
+            {emergencyError !== null ? (
+              <div className="sb-live-banner" role="alert" data-testid="live-emergency-error">
+                <span className="ph ph-warning-circle" aria-hidden="true" />
+                <span>{emergencyError}</span>
+              </div>
+            ) : null}
+            {emergencyStatus !== null ? (
+              <p className="sb-live-status" role="status" data-testid="live-emergency-status">
+                {emergencyStatus}
               </p>
             ) : null}
           </section>

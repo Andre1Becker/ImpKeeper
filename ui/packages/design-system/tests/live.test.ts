@@ -73,12 +73,25 @@ import {
   LIVE_API_BASE_INVALID,
   LIVE_ERROR_RESYNC_REQUIRED,
   LIVE_WRITE_RESPONSE_KEYS,
+  LIVE_EMERGENCY_EFFECT_KEYS,
+  LIVE_EMERGENCY_HALTED_TASK_KEYS,
+  LIVE_EMERGENCY_MAX_SELECTED,
+  LIVE_EMERGENCY_RELEASE_BODY_KEYS,
+  LIVE_EMERGENCY_REPORT_KEYS,
+  LIVE_EMERGENCY_REPORT_LIMIT,
+  LIVE_EMERGENCY_REPORT_RESPONSE_KEYS,
+  LIVE_EMERGENCY_STOP_KEYS,
+  LIVE_EMERGENCY_TOKEN_CHARS,
+  LIVE_EMERGENCY_TRIGGER_KEYS,
+  LIVE_EMERGENCY_WRITE_RESPONSE_KEYS,
   activityItem,
+  activateLiveEmergencyStop,
   clearLiveRouteScope,
   controlLiveTask,
   createSseDecoder,
   decideLiveApproval,
   enrollLiveDevice,
+  fetchLiveEmergencyStopReport,
   fetchLiveTaskList,
   formatLiveTimestamp,
   groupActivity,
@@ -87,6 +100,7 @@ import {
   isLiveApprovalScopeHash,
   isLiveApprovalToken,
   isLiveControlAction,
+  isLiveEmergencySelection,
   isLiveExpectedVersion,
   isLiveGoal,
   isLiveReauthSecret,
@@ -118,6 +132,9 @@ import {
   parseLiveApprovalSummary,
   parseLiveEnrollment,
   parseLiveControlResponse,
+  parseLiveEmergencyStopReportResponse,
+  parseLiveEmergencyStopState,
+  parseLiveEmergencyStopWriteResponse,
   parseLiveErrorResponse,
   parseLiveEventFrame,
   parseLivePinApprovalResponse,
@@ -135,6 +152,7 @@ import {
   readLiveDraft,
   readLiveGoalDraft,
   reauthLiveOwner,
+  releaseLiveEmergencyStop,
   requestLivePinApproval,
   runLiveTaskStream,
   setLiveRouteScope,
@@ -2205,6 +2223,375 @@ describe('live steering client helpers', () => {
       label: 'network_error',
     });
     expect(networkCalls).toBe(1);
+  });
+});
+
+describe('live emergency stop contract binding, parsers and helpers', () => {
+  it('binds the emergency-stop key sets and bounds and parses every Rust-generated response', () => {
+    expect(rustStringArray(productApiSource, 'PRODUCT_EMERGENCY_STOP_KEYS')).toEqual([
+      ...LIVE_EMERGENCY_STOP_KEYS,
+    ]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_EMERGENCY_REPORT_RESPONSE_KEYS')).toEqual([
+      ...LIVE_EMERGENCY_REPORT_RESPONSE_KEYS,
+    ]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_EMERGENCY_REPORT_KEYS')).toEqual([
+      ...LIVE_EMERGENCY_REPORT_KEYS,
+    ]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_EMERGENCY_HALTED_TASK_KEYS')).toEqual([
+      ...LIVE_EMERGENCY_HALTED_TASK_KEYS,
+    ]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_EMERGENCY_TRIGGER_KEYS')).toEqual([
+      ...LIVE_EMERGENCY_TRIGGER_KEYS,
+    ]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_EMERGENCY_EFFECT_KEYS')).toEqual([
+      ...LIVE_EMERGENCY_EFFECT_KEYS,
+    ]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_EMERGENCY_REPORT_RESPONSE_KEYS')).toEqual([
+      'contract_version',
+      'emergency_stop',
+      'report',
+    ]);
+    expect([...LIVE_EMERGENCY_WRITE_RESPONSE_KEYS]).toEqual(['contract_version', 'emergency_stop']);
+    expect([...LIVE_EMERGENCY_RELEASE_BODY_KEYS]).toEqual(['expected_version', 'selected']);
+    expect(rustNumberConst(productApiSource, 'PRODUCT_EMERGENCY_REPORT_LIMIT')).toBe(
+      String(LIVE_EMERGENCY_REPORT_LIMIT),
+    );
+    expect(rustNumberConst(productApiSource, 'PRODUCT_MAX_EMERGENCY_SELECTION')).toBe(
+      String(LIVE_EMERGENCY_MAX_SELECTED),
+    );
+    expect(rustNumberConst(productApiSource, 'PRODUCT_SELECTION_TOKEN_MAX_CHARS')).toBe(
+      String(LIVE_EMERGENCY_TOKEN_CHARS),
+    );
+
+    const activate = parseLiveEmergencyStopWriteResponse(
+      golden.write.emergency_stop_activate!.body,
+    );
+    expect(activate.ok).toBe(true);
+    if (activate.ok) {
+      expect(activate.value.emergency_stop.active).toBe(true);
+      expect(activate.value.emergency_stop.version).toBe(1);
+      expect(activate.value.emergency_stop.last_actor).toBe('remote:device-2');
+    }
+    const release = parseLiveEmergencyStopWriteResponse(golden.write.emergency_stop_release!.body);
+    expect(release.ok).toBe(true);
+    if (release.ok) {
+      expect(release.value.emergency_stop.active).toBe(false);
+      expect(release.value.emergency_stop.released_at).not.toBeNull();
+    }
+    const report = parseLiveEmergencyStopReportResponse(golden.write.emergency_stop_get!.body);
+    expect(report.ok).toBe(true);
+    if (report.ok) {
+      expect(report.value.report.halted_tasks.map((task) => task.task_id)).toEqual([
+        'task-alpha',
+        'task-omega',
+      ]);
+      expect(report.value.report.halted_tasks[0]!.status).toBe('stopped');
+      expect(report.value.report.halted_triggers).toEqual([]);
+      expect(report.value.report.uncertain_effects).toEqual([]);
+      expect(report.value.report.truncated).toBe(false);
+    }
+    const after = parseLiveEmergencyStopReportResponse(
+      golden.write.emergency_stop_get_after_release!.body,
+    );
+    expect(after.ok).toBe(true);
+    if (after.ok) {
+      expect(after.value.emergency_stop.active).toBe(false);
+      expect(after.value.emergency_stop.version).toBe(2);
+    }
+
+    const state = (
+      golden.write.emergency_stop_activate!.body as {
+        emergency_stop: Record<string, unknown>;
+      }
+    ).emergency_stop;
+    for (const variant of [
+      { ...state, extra: 1 },
+      { ...state, active: 'yes' },
+      { ...state, version: -1 },
+      { ...state, version: 1.5 },
+      { ...state, stop_epoch: -1 },
+      { ...state, last_actor: 'bad\nactor' },
+      { ...state, last_actor: 7 },
+      { ...state, activated_at: -1 },
+      { ...state, released_at: 'now' },
+      { ...state, updated_at: -1 },
+    ]) {
+      expect(parseLiveEmergencyStopState(variant), JSON.stringify(variant)).toEqual({
+        ok: false,
+        label: LIVE_PAYLOAD_INVALID,
+      });
+    }
+    expect(
+      parseLiveEmergencyStopWriteResponse({ contract_version: 10, emergency_stop: state }),
+    ).toEqual({ ok: false, label: LIVE_CONTRACT_VERSION });
+    const reportBody = golden.write.emergency_stop_get!.body as {
+      contract_version: number;
+      emergency_stop: unknown;
+      report: {
+        halted_tasks: Array<Record<string, unknown>>;
+        halted_triggers: unknown[];
+        uncertain_effects: unknown[];
+        truncated: boolean;
+      };
+    };
+    const invalidReport = { ok: false, label: LIVE_PAYLOAD_INVALID };
+    for (const variant of [
+      { ...reportBody, extra: true },
+      { ...reportBody, contract_version: 10 },
+      { ...reportBody, report: { ...reportBody.report, truncated: true } },
+      {
+        ...reportBody,
+        report: {
+          ...reportBody.report,
+          halted_tasks: [...reportBody.report.halted_tasks].reverse(),
+        },
+      },
+      {
+        ...reportBody,
+        report: {
+          ...reportBody.report,
+          halted_tasks: [{ ...reportBody.report.halted_tasks[0]!, extra: 1 }],
+        },
+      },
+      {
+        ...reportBody,
+        report: {
+          ...reportBody.report,
+          halted_tasks: [{ ...reportBody.report.halted_tasks[0]!, status: 'mystery' }],
+        },
+      },
+      {
+        ...reportBody,
+        report: {
+          ...reportBody.report,
+          halted_tasks: [{ ...reportBody.report.halted_tasks[0]!, project_id: 'bad id' }],
+        },
+      },
+      {
+        ...reportBody,
+        report: {
+          ...reportBody.report,
+          halted_tasks: [{ ...reportBody.report.halted_tasks[0]!, wait_reason: 'mystery' }],
+        },
+      },
+      {
+        ...reportBody,
+        report: {
+          ...reportBody.report,
+          halted_triggers: [{ project_id: 'p', trigger_id: 't', extra: 1 }],
+        },
+      },
+      {
+        ...reportBody,
+        report: {
+          ...reportBody.report,
+          uncertain_effects: [{ project_id: 'p', task_id: 't', idem_key: '', effect_id: 'e' }],
+        },
+      },
+    ]) {
+      expect(
+        parseLiveEmergencyStopReportResponse(variant),
+        JSON.stringify(variant).slice(0, 120),
+      ).toEqual(
+        variant.contract_version === 10
+          ? { ok: false, label: LIVE_CONTRACT_VERSION }
+          : invalidReport,
+      );
+    }
+
+    for (const [key, status, error, kind] of [
+      ['emergency_stop_activate_conflict', 409, 'control_blocked', 'protocol'],
+      ['emergency_stop_get_invalid_query', 400, 'invalid_query', 'protocol'],
+      ['emergency_stop_before_reauth', 403, 'fresh_reauth_required', 'reauth'],
+      ['emergency_stop_release_invalid_body', 400, 'invalid_body', 'protocol'],
+      ['emergency_stop_release_version_conflict', 409, 'version_conflict', 'protocol'],
+    ] as const) {
+      const record = golden.write[key]!;
+      expect(record.status, key).toBe(status);
+      expect(parseLiveErrorResponse(record.status, record.body), key).toEqual({
+        ok: true,
+        value: { kind, status, error },
+      });
+    }
+  });
+
+  it('reads the report, activates with an empty body and releases with the exact body, once each', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return fakeJsonResponse(200, golden.write.emergency_stop_get!.body);
+    }) as unknown as typeof fetch;
+    const report = await fetchLiveEmergencyStopReport({ apiBase: '/proxy', fetchImpl });
+    expect(report.ok).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe('/proxy/api/v1/emergency-stop');
+    expect(calls[0]!.init.method).toBe('GET');
+    expect(calls[0]!.init.credentials).toBe('same-origin');
+    expect(calls[0]!.init.headers).toEqual({ Accept: 'application/json' });
+
+    let activateCalls = 0;
+    const activate = await activateLiveEmergencyStop({
+      apiBase: '',
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl: (async (url: string, init: RequestInit) => {
+        activateCalls += 1;
+        calls.push({ url, init });
+        return fakeJsonResponse(200, golden.write.emergency_stop_activate!.body);
+      }) as unknown as typeof fetch,
+    });
+    expect(activate.ok).toBe(true);
+    expect(activateCalls).toBe(1);
+    const activateCall = calls[calls.length - 1]!;
+    expect(activateCall.url).toBe('/api/v1/emergency-stop');
+    expect(activateCall.init.method).toBe('POST');
+    expect(activateCall.init.credentials).toBe('same-origin');
+    expect(activateCall.init.headers).toMatchObject({
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': 'csrf-token-0123456789',
+    });
+    expect(String(activateCall.init.body)).toBe('{}');
+
+    let releaseCalls = 0;
+    const baseRelease = {
+      apiBase: '',
+      expectedVersion: 1,
+      selected: [{ project_id: 'golden-project', task_id: 'task-alpha' }],
+      csrfToken: 'csrf-token-0123456789',
+    };
+    const release = await releaseLiveEmergencyStop({
+      ...baseRelease,
+      fetchImpl: (async (url: string, init: RequestInit) => {
+        releaseCalls += 1;
+        calls.push({ url, init });
+        return fakeJsonResponse(200, golden.write.emergency_stop_release!.body);
+      }) as unknown as typeof fetch,
+    });
+    expect(release.ok).toBe(true);
+    expect(releaseCalls).toBe(1);
+    const releaseCall = calls[calls.length - 1]!;
+    expect(releaseCall.url).toBe('/api/v1/emergency-stop/release');
+    expect(releaseCall.init.method).toBe('POST');
+    expect(releaseCall.init.headers).toMatchObject({
+      'X-CSRF-Token': 'csrf-token-0123456789',
+    });
+    const body = JSON.parse(String(releaseCall.init.body)) as Record<string, unknown>;
+    expect(body).toEqual({
+      expected_version: 1,
+      selected: [{ project_id: 'golden-project', task_id: 'task-alpha' }],
+    });
+    expect(Object.keys(body).sort()).toEqual([...LIVE_EMERGENCY_RELEASE_BODY_KEYS].sort());
+
+    let refusedCalls = 0;
+    expect(
+      await activateLiveEmergencyStop({
+        apiBase: '',
+        csrfToken: 'csrf-token-0123456789',
+        fetchImpl: (async () => {
+          refusedCalls += 1;
+          return fakeJsonResponse(409, golden.write.emergency_stop_activate_conflict!.body);
+        }) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: 'control_blocked' });
+    expect(refusedCalls).toBe(1);
+    for (const [status, goldenBody, label] of [
+      [400, golden.write.emergency_stop_release_invalid_body!.body, 'invalid_body'],
+      [409, golden.write.emergency_stop_release_version_conflict!.body, 'version_conflict'],
+      [403, golden.write.emergency_stop_before_reauth!.body, 'fresh_reauth_required'],
+      [403, { error: 'owner_required' }, 'owner_required'],
+      [503, { error: 'source_unavailable' }, 'source_unavailable'],
+      [403, { error: 'route_not_allowed' }, 'route_not_allowed'],
+      [404, { error: 'not_found' }, 'not_found'],
+    ] as const) {
+      let callsForLabel = 0;
+      expect(
+        await releaseLiveEmergencyStop({
+          ...baseRelease,
+          fetchImpl: (async () => {
+            callsForLabel += 1;
+            return fakeJsonResponse(status, goldenBody);
+          }) as unknown as typeof fetch,
+        }),
+        JSON.stringify(goldenBody),
+      ).toEqual({ ok: false, label });
+      expect(callsForLabel, JSON.stringify(goldenBody)).toBe(1);
+    }
+
+    expect(isLiveEmergencySelection([])).toBe(true);
+    expect(
+      isLiveEmergencySelection([{ project_id: 'golden-project', task_id: 'task-alpha' }]),
+    ).toBe(true);
+    const tooMany = Array.from({ length: LIVE_EMERGENCY_MAX_SELECTED + 1 }, (_, index) => ({
+      project_id: 'golden-project',
+      task_id: `task-${index}`,
+    }));
+    for (const value of [
+      null,
+      'task-alpha',
+      [{ project_id: 'golden-project', task_id: 'task-alpha', extra: true }],
+      [
+        { project_id: 'golden-project', task_id: 'task-alpha' },
+        { project_id: 'golden-project', task_id: 'task-alpha' },
+      ],
+      [{ project_id: 'bad id', task_id: 'task-alpha' }],
+      [{ project_id: 'golden-project', task_id: 'x'.repeat(129) }],
+      tooMany,
+    ]) {
+      expect(isLiveEmergencySelection(value), JSON.stringify(value).slice(0, 120)).toBe(false);
+    }
+    let invalidCalls = 0;
+    const noNetwork = (async () => {
+      invalidCalls += 1;
+      return fakeJsonResponse(200, golden.write.emergency_stop_release!.body);
+    }) as unknown as typeof fetch;
+    for (const patch of [
+      { expectedVersion: 0 },
+      { expectedVersion: 1.5 },
+      { expectedVersion: 1_000_001 },
+      { selected: [{ project_id: 'bad id', task_id: 'task-alpha' }] },
+      {
+        selected: [
+          { project_id: 'golden-project', task_id: 'task-alpha' },
+          { project_id: 'golden-project', task_id: 'task-alpha' },
+        ],
+      },
+      { selected: tooMany },
+      { csrfToken: '' },
+    ]) {
+      expect(
+        await releaseLiveEmergencyStop({ ...baseRelease, ...patch, fetchImpl: noNetwork }),
+        JSON.stringify(patch).slice(0, 120),
+      ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    }
+    expect(
+      await activateLiveEmergencyStop({ apiBase: '', csrfToken: '', fetchImpl: noNetwork }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      await fetchLiveEmergencyStopReport({ apiBase: 'https://example.test', fetchImpl: noNetwork }),
+    ).toEqual({ ok: false, label: LIVE_API_BASE_INVALID });
+    expect(invalidCalls).toBe(0);
+
+    let networkCalls = 0;
+    const offline = (async () => {
+      networkCalls += 1;
+      throw new Error('offline');
+    }) as unknown as typeof fetch;
+    expect(await fetchLiveEmergencyStopReport({ apiBase: '', fetchImpl: offline })).toEqual({
+      ok: false,
+      label: 'network_error',
+    });
+    expect(
+      await activateLiveEmergencyStop({
+        apiBase: '',
+        csrfToken: 'csrf-token-0123456789',
+        fetchImpl: offline,
+      }),
+    ).toEqual({ ok: false, label: 'network_error' });
+    expect(await releaseLiveEmergencyStop({ ...baseRelease, fetchImpl: offline })).toEqual({
+      ok: false,
+      label: 'network_error',
+    });
+    expect(networkCalls).toBe(3);
   });
 });
 

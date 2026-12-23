@@ -1348,6 +1348,50 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         "{}",
     );
     assert_eq!(emergency_stop.status, 200, "emergency stop activate");
+    let emergency_stop_value = json_body(&emergency_stop);
+    assert_eq!(
+        emergency_stop_value["emergency_stop"]["active"],
+        json!(true),
+        "emergency stop activate is active"
+    );
+    let emergency_stop_version = emergency_stop_value["emergency_stop"]["version"]
+        .as_u64()
+        .expect("emergency stop version") as u32;
+    let emergency_stop_activate_conflict = post_json(
+        addr,
+        "/api/v1/emergency-stop",
+        Some(&cookie),
+        Some(&csrf),
+        "{}",
+    );
+    assert_eq!(
+        emergency_stop_activate_conflict.status, 409,
+        "emergency stop activate conflict"
+    );
+    let emergency_stop_get = get(addr, "/api/v1/emergency-stop", Some(&cookie), None);
+    assert_eq!(emergency_stop_get.status, 200, "emergency stop get");
+    assert_eq!(
+        json_body(&emergency_stop_get)["emergency_stop"]["active"],
+        json!(true),
+        "emergency stop get reports active"
+    );
+    let emergency_stop_get_invalid_query =
+        get(addr, "/api/v1/emergency-stop?x=1", Some(&cookie), None);
+    assert_eq!(
+        emergency_stop_get_invalid_query.status, 400,
+        "emergency stop get invalid query"
+    );
+    let emergency_stop_before_reauth = post_json(
+        addr,
+        "/api/v1/emergency-stop",
+        Some(&second_cookie),
+        Some(&second_csrf),
+        "{}",
+    );
+    assert_eq!(
+        emergency_stop_before_reauth.status, 403,
+        "emergency stop before reauth"
+    );
     let control_blocked = post_json(
         addr,
         &control_path(TASK),
@@ -1358,6 +1402,52 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
     assert_eq!(
         control_blocked.status, 409,
         "control blocked by emergency stop"
+    );
+    let release_path = "/api/v1/emergency-stop/release";
+    let emergency_stop_release_invalid_body = post_json(
+        addr,
+        release_path,
+        Some(&cookie),
+        Some(&csrf),
+        &json!({ "expected_version": 0, "selected": [] }).to_string(),
+    );
+    assert_eq!(
+        emergency_stop_release_invalid_body.status, 400,
+        "emergency stop release invalid body"
+    );
+    let emergency_stop_release_version_conflict = post_json(
+        addr,
+        release_path,
+        Some(&cookie),
+        Some(&csrf),
+        &json!({ "expected_version": emergency_stop_version + 100, "selected": [] }).to_string(),
+    );
+    assert_eq!(
+        emergency_stop_release_version_conflict.status, 409,
+        "emergency stop release version conflict"
+    );
+    let emergency_stop_release = post_json(
+        addr,
+        release_path,
+        Some(&cookie),
+        Some(&csrf),
+        &json!({ "expected_version": emergency_stop_version, "selected": [] }).to_string(),
+    );
+    assert_eq!(emergency_stop_release.status, 200, "emergency stop release");
+    assert_eq!(
+        json_body(&emergency_stop_release)["emergency_stop"]["active"],
+        json!(false),
+        "emergency stop release is inactive"
+    );
+    let emergency_stop_get_after_release = get(addr, "/api/v1/emergency-stop", Some(&cookie), None);
+    assert_eq!(
+        emergency_stop_get_after_release.status, 200,
+        "emergency stop get after release"
+    );
+    assert_eq!(
+        json_body(&emergency_stop_get_after_release)["emergency_stop"]["active"],
+        json!(false),
+        "emergency stop get after release reports inactive"
     );
 
     server.shutdown();
@@ -1382,6 +1472,19 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         "control_not_found": response_record(&control_not_found),
         "control_before_reauth": response_record(&control_before_reauth),
         "control_blocked": response_record(&control_blocked),
+        "emergency_stop_activate": response_record(&emergency_stop),
+        "emergency_stop_activate_conflict": response_record(&emergency_stop_activate_conflict),
+        "emergency_stop_get": response_record(&emergency_stop_get),
+        "emergency_stop_get_invalid_query": response_record(&emergency_stop_get_invalid_query),
+        "emergency_stop_before_reauth": response_record(&emergency_stop_before_reauth),
+        "emergency_stop_release_invalid_body": response_record(
+            &emergency_stop_release_invalid_body,
+        ),
+        "emergency_stop_release_version_conflict": response_record(
+            &emergency_stop_release_version_conflict,
+        ),
+        "emergency_stop_release": response_record(&emergency_stop_release),
+        "emergency_stop_get_after_release": response_record(&emergency_stop_get_after_release),
         "steer_success": response_record(&steer_success),
         "steer_version_conflict": response_record(&steer_version_conflict),
         "steer_invalid_transition": response_record(&steer_invalid_transition),

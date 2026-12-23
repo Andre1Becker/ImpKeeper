@@ -407,6 +407,151 @@
       "content_type": "application/json",
       "status": 409
     },
+    "emergency_stop_activate": {
+      "body": {
+        "contract_version": 11,
+        "emergency_stop": {
+          "activated_at": 1767225600,
+          "active": true,
+          "last_actor": "remote:device-2",
+          "released_at": null,
+          "stop_epoch": 1,
+          "updated_at": 1767225600,
+          "version": 1
+        }
+      },
+      "content_type": "application/json",
+      "status": 200
+    },
+    "emergency_stop_activate_conflict": {
+      "body": {
+        "error": "control_blocked"
+      },
+      "content_type": "application/json",
+      "status": 409
+    },
+    "emergency_stop_before_reauth": {
+      "body": {
+        "error": "fresh_reauth_required"
+      },
+      "content_type": "application/json",
+      "status": 403
+    },
+    "emergency_stop_get": {
+      "body": {
+        "contract_version": 11,
+        "emergency_stop": {
+          "activated_at": 1767225600,
+          "active": true,
+          "last_actor": "remote:device-2",
+          "released_at": null,
+          "stop_epoch": 1,
+          "updated_at": 1767225600,
+          "version": 1
+        },
+        "report": {
+          "halted_tasks": [
+            {
+              "project_id": "golden-project",
+              "released": false,
+              "status": "stopped",
+              "task_id": "task-alpha",
+              "uncertain_effect": false,
+              "wait_reason": null
+            },
+            {
+              "project_id": "golden-project",
+              "released": false,
+              "status": "queued",
+              "task_id": "task-omega",
+              "uncertain_effect": false,
+              "wait_reason": null
+            }
+          ],
+          "halted_triggers": [],
+          "truncated": false,
+          "uncertain_effects": []
+        }
+      },
+      "content_type": "application/json",
+      "status": 200
+    },
+    "emergency_stop_get_after_release": {
+      "body": {
+        "contract_version": 11,
+        "emergency_stop": {
+          "activated_at": 1767225600,
+          "active": false,
+          "last_actor": "remote:device-2",
+          "released_at": 1767225600,
+          "stop_epoch": 1,
+          "updated_at": 1767225600,
+          "version": 2
+        },
+        "report": {
+          "halted_tasks": [
+            {
+              "project_id": "golden-project",
+              "released": false,
+              "status": "stopped",
+              "task_id": "task-alpha",
+              "uncertain_effect": false,
+              "wait_reason": null
+            },
+            {
+              "project_id": "golden-project",
+              "released": false,
+              "status": "queued",
+              "task_id": "task-omega",
+              "uncertain_effect": false,
+              "wait_reason": null
+            }
+          ],
+          "halted_triggers": [],
+          "truncated": false,
+          "uncertain_effects": []
+        }
+      },
+      "content_type": "application/json",
+      "status": 200
+    },
+    "emergency_stop_get_invalid_query": {
+      "body": {
+        "error": "invalid_query"
+      },
+      "content_type": "application/json",
+      "status": 400
+    },
+    "emergency_stop_release": {
+      "body": {
+        "contract_version": 11,
+        "emergency_stop": {
+          "activated_at": 1767225600,
+          "active": false,
+          "last_actor": "remote:device-2",
+          "released_at": 1767225600,
+          "stop_epoch": 1,
+          "updated_at": 1767225600,
+          "version": 2
+        }
+      },
+      "content_type": "application/json",
+      "status": 200
+    },
+    "emergency_stop_release_invalid_body": {
+      "body": {
+        "error": "invalid_body"
+      },
+      "content_type": "application/json",
+      "status": 400
+    },
+    "emergency_stop_release_version_conflict": {
+      "body": {
+        "error": "version_conflict"
+      },
+      "content_type": "application/json",
+      "status": 409
+    },
     "reauth_success": {
       "body": {
         "reauthenticated": true

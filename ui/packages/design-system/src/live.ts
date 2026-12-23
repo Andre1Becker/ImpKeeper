@@ -195,6 +195,46 @@ export const LIVE_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS = [
   'scope',
   'scope_ref',
 ] as const;
+export const LIVE_EMERGENCY_STOP_KEYS = [
+  'active',
+  'version',
+  'stop_epoch',
+  'last_actor',
+  'activated_at',
+  'released_at',
+  'updated_at',
+] as const;
+export const LIVE_EMERGENCY_REPORT_RESPONSE_KEYS = [
+  'contract_version',
+  'emergency_stop',
+  'report',
+] as const;
+export const LIVE_EMERGENCY_REPORT_KEYS = [
+  'halted_tasks',
+  'halted_triggers',
+  'uncertain_effects',
+  'truncated',
+] as const;
+export const LIVE_EMERGENCY_HALTED_TASK_KEYS = [
+  'project_id',
+  'task_id',
+  'status',
+  'wait_reason',
+  'released',
+  'uncertain_effect',
+] as const;
+export const LIVE_EMERGENCY_TRIGGER_KEYS = ['project_id', 'trigger_id'] as const;
+export const LIVE_EMERGENCY_EFFECT_KEYS = [
+  'project_id',
+  'task_id',
+  'idem_key',
+  'effect_id',
+] as const;
+export const LIVE_EMERGENCY_WRITE_RESPONSE_KEYS = ['contract_version', 'emergency_stop'] as const;
+export const LIVE_EMERGENCY_RELEASE_BODY_KEYS = ['expected_version', 'selected'] as const;
+export const LIVE_EMERGENCY_REPORT_LIMIT = 256;
+export const LIVE_EMERGENCY_MAX_SELECTED = 64;
+export const LIVE_EMERGENCY_TOKEN_CHARS = 128;
 
 export const LIVE_SOURCE_LABEL = 'Live product API';
 export const LIVE_ERROR_RESYNC_REQUIRED = 'resync_required';
@@ -240,6 +280,7 @@ const TASK_ID_TOKEN = /^[A-Za-z0-9_-]{1,64}$/;
 const PROJECT_ID_TOKEN = /^[A-Za-z0-9_-]{1,64}$/;
 const CURSOR_TOKEN = /^[A-Za-z0-9._-]{1,512}$/;
 const APPROVAL_ID_TOKEN = /^[A-Za-z0-9_.:-]{1,64}$/;
+const EMERGENCY_TOKEN = /^[A-Za-z0-9_.:-]{1,128}$/;
 const APPROVAL_TOKEN = /^[A-Za-z0-9_.:-]{1,128}$/;
 const APPROVAL_TASK_TOKEN = /^[A-Za-z0-9_.:-]{0,128}$/;
 const APPROVAL_TARGET_TOKEN = /^[A-Za-z0-9_.:/@+-]{1,1024}$/;
@@ -2676,6 +2717,450 @@ export function mergeLiveRouteScopeSetting(
     settings: capped,
     truncated: list.truncated || dropped,
   };
+}
+
+function isLiveEmergencyToken(value: unknown): value is string {
+  return typeof value === 'string' && EMERGENCY_TOKEN.test(value);
+}
+
+function isLiveEmergencyU32(value: unknown): value is number {
+  return (
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 0xffff_ffff
+  );
+}
+
+function isLiveEmergencyNonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isLiveEmergencyOptionalInteger(value: unknown): value is number | null {
+  return value === null || isLiveEmergencyNonNegativeInteger(value);
+}
+
+function isLiveEmergencyBoundedText(value: unknown, allowEmpty: boolean): value is string {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const chars = Array.from(value);
+  if ((!allowEmpty && chars.length === 0) || chars.length > 256) {
+    return false;
+  }
+  for (const char of chars) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export interface LiveEmergencyStopState {
+  active: boolean;
+  version: number;
+  stop_epoch: number;
+  last_actor: string;
+  activated_at: number | null;
+  released_at: number | null;
+  updated_at: number;
+}
+
+export function parseLiveEmergencyStopState(input: unknown): ParseResult<LiveEmergencyStopState> {
+  if (!isRecord(input) || !hasExactKeys(input, LIVE_EMERGENCY_STOP_KEYS)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (
+    typeof input.active !== 'boolean' ||
+    !isLiveEmergencyU32(input.version) ||
+    !isLiveEmergencyU32(input.stop_epoch) ||
+    !isLiveEmergencyBoundedText(input.last_actor, true) ||
+    !isLiveEmergencyOptionalInteger(input.activated_at) ||
+    !isLiveEmergencyOptionalInteger(input.released_at) ||
+    !isLiveEmergencyNonNegativeInteger(input.updated_at)
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return {
+    ok: true,
+    value: {
+      active: input.active,
+      version: input.version,
+      stop_epoch: input.stop_epoch,
+      last_actor: input.last_actor,
+      activated_at: input.activated_at,
+      released_at: input.released_at,
+      updated_at: input.updated_at,
+    },
+  };
+}
+
+export interface LiveEmergencyHaltedTask {
+  project_id: string;
+  task_id: string;
+  status: string;
+  wait_reason: string | null;
+  released: boolean;
+  uncertain_effect: boolean;
+}
+
+export interface LiveEmergencyTrigger {
+  project_id: string;
+  trigger_id: string;
+}
+
+export interface LiveEmergencyEffect {
+  project_id: string;
+  task_id: string;
+  idem_key: string;
+  effect_id: string;
+}
+
+export interface LiveEmergencyStopReport {
+  contract_version: number;
+  emergency_stop: LiveEmergencyStopState;
+  report: {
+    halted_tasks: LiveEmergencyHaltedTask[];
+    halted_triggers: LiveEmergencyTrigger[];
+    uncertain_effects: LiveEmergencyEffect[];
+    truncated: boolean;
+  };
+}
+
+export interface LiveEmergencyStopWrite {
+  contract_version: number;
+  emergency_stop: LiveEmergencyStopState;
+}
+
+function parseLiveEmergencyHaltedTask(input: unknown): ParseResult<LiveEmergencyHaltedTask> {
+  if (!isRecord(input) || !hasExactKeys(input, LIVE_EMERGENCY_HALTED_TASK_KEYS)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (
+    !isLiveEmergencyToken(input.project_id) ||
+    !isLiveEmergencyToken(input.task_id) ||
+    typeof input.status !== 'string' ||
+    !(TASK_STATUSES as readonly string[]).includes(input.status) ||
+    (input.wait_reason !== null &&
+      (typeof input.wait_reason !== 'string' ||
+        !(WAIT_REASONS as readonly string[]).includes(input.wait_reason))) ||
+    typeof input.released !== 'boolean' ||
+    typeof input.uncertain_effect !== 'boolean'
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return {
+    ok: true,
+    value: {
+      project_id: input.project_id,
+      task_id: input.task_id,
+      status: input.status,
+      wait_reason: input.wait_reason as string | null,
+      released: input.released,
+      uncertain_effect: input.uncertain_effect,
+    },
+  };
+}
+
+function parseLiveEmergencyTrigger(input: unknown): ParseResult<LiveEmergencyTrigger> {
+  if (!isRecord(input) || !hasExactKeys(input, LIVE_EMERGENCY_TRIGGER_KEYS)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (!isLiveEmergencyToken(input.project_id) || !isLiveEmergencyToken(input.trigger_id)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return {
+    ok: true,
+    value: { project_id: input.project_id, trigger_id: input.trigger_id },
+  };
+}
+
+function parseLiveEmergencyEffect(input: unknown): ParseResult<LiveEmergencyEffect> {
+  if (!isRecord(input) || !hasExactKeys(input, LIVE_EMERGENCY_EFFECT_KEYS)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (
+    !isLiveEmergencyToken(input.project_id) ||
+    !isLiveEmergencyToken(input.task_id) ||
+    !isLiveEmergencyBoundedText(input.idem_key, false) ||
+    !isLiveEmergencyBoundedText(input.effect_id, false)
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return {
+    ok: true,
+    value: {
+      project_id: input.project_id,
+      task_id: input.task_id,
+      idem_key: input.idem_key,
+      effect_id: input.effect_id,
+    },
+  };
+}
+
+/** Parses the `200` emergency-stop write response (`{contract_version, emergency_stop}`). */
+export function parseLiveEmergencyStopWriteResponse(
+  input: unknown,
+): ParseResult<LiveEmergencyStopWrite> {
+  if (!isRecord(input) || !hasExactKeys(input, LIVE_EMERGENCY_WRITE_RESPONSE_KEYS)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.contract_version !== LIVE_PRODUCT_API_CONTRACT_VERSION) {
+    return { ok: false, label: LIVE_CONTRACT_VERSION };
+  }
+  const state = parseLiveEmergencyStopState(input.emergency_stop);
+  if (!state.ok) {
+    return state;
+  }
+  return {
+    ok: true,
+    value: { contract_version: LIVE_PRODUCT_API_CONTRACT_VERSION, emergency_stop: state.value },
+  };
+}
+
+/**
+ * Parses the `200` instance-level emergency-stop report
+ * (`{contract_version, emergency_stop, report}`) fail-closed: exact key sets,
+ * the seven-key state, the four-key report, entry key sets, bounded tokens
+ * and status/wait-reason values, ascending unique halted tasks and the
+ * truncated rule (`truncated` is true exactly when a list holds 256 rows).
+ */
+export function parseLiveEmergencyStopReportResponse(
+  input: unknown,
+): ParseResult<LiveEmergencyStopReport> {
+  if (!isRecord(input) || !hasExactKeys(input, LIVE_EMERGENCY_REPORT_RESPONSE_KEYS)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.contract_version !== LIVE_PRODUCT_API_CONTRACT_VERSION) {
+    return { ok: false, label: LIVE_CONTRACT_VERSION };
+  }
+  const state = parseLiveEmergencyStopState(input.emergency_stop);
+  if (!state.ok) {
+    return state;
+  }
+  if (!isRecord(input.report) || !hasExactKeys(input.report, LIVE_EMERGENCY_REPORT_KEYS)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const report = input.report;
+  if (
+    !Array.isArray(report.halted_tasks) ||
+    !Array.isArray(report.halted_triggers) ||
+    !Array.isArray(report.uncertain_effects) ||
+    typeof report.truncated !== 'boolean' ||
+    report.halted_tasks.length > LIVE_EMERGENCY_REPORT_LIMIT ||
+    report.halted_triggers.length > LIVE_EMERGENCY_REPORT_LIMIT ||
+    report.uncertain_effects.length > LIVE_EMERGENCY_REPORT_LIMIT
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const halted_tasks: LiveEmergencyHaltedTask[] = [];
+  for (const raw of report.halted_tasks) {
+    const parsed = parseLiveEmergencyHaltedTask(raw);
+    if (!parsed.ok) {
+      return parsed;
+    }
+    const previous = halted_tasks[halted_tasks.length - 1];
+    if (
+      previous !== undefined &&
+      (parsed.value.project_id < previous.project_id ||
+        (parsed.value.project_id === previous.project_id &&
+          parsed.value.task_id <= previous.task_id))
+    ) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    halted_tasks.push(parsed.value);
+  }
+  const halted_triggers: LiveEmergencyTrigger[] = [];
+  for (const raw of report.halted_triggers) {
+    const parsed = parseLiveEmergencyTrigger(raw);
+    if (!parsed.ok) {
+      return parsed;
+    }
+    halted_triggers.push(parsed.value);
+  }
+  const uncertain_effects: LiveEmergencyEffect[] = [];
+  for (const raw of report.uncertain_effects) {
+    const parsed = parseLiveEmergencyEffect(raw);
+    if (!parsed.ok) {
+      return parsed;
+    }
+    uncertain_effects.push(parsed.value);
+  }
+  const hitLimit =
+    report.halted_tasks.length === LIVE_EMERGENCY_REPORT_LIMIT ||
+    report.halted_triggers.length === LIVE_EMERGENCY_REPORT_LIMIT ||
+    report.uncertain_effects.length === LIVE_EMERGENCY_REPORT_LIMIT;
+  if (report.truncated !== hitLimit) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return {
+    ok: true,
+    value: {
+      contract_version: LIVE_PRODUCT_API_CONTRACT_VERSION,
+      emergency_stop: state.value,
+      report: { halted_tasks, halted_triggers, uncertain_effects, truncated: report.truncated },
+    },
+  };
+}
+
+export interface LiveEmergencySelection {
+  project_id: string;
+  task_id: string;
+}
+
+/** Validates a release selection: 0..=64 unique `{project_id, task_id}` token pairs. */
+export function isLiveEmergencySelection(value: unknown): value is LiveEmergencySelection[] {
+  if (!Array.isArray(value) || value.length > LIVE_EMERGENCY_MAX_SELECTED) {
+    return false;
+  }
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (
+      !isRecord(item) ||
+      !hasExactKeys(item, ['project_id', 'task_id'] as const) ||
+      !isLiveEmergencyToken(item.project_id) ||
+      !isLiveEmergencyToken(item.task_id)
+    ) {
+      return false;
+    }
+    const key = `${item.project_id}\u0000${item.task_id}`;
+    if (seen.has(key)) {
+      return false;
+    }
+    seen.add(key);
+  }
+  return true;
+}
+
+/**
+ * Reads the instance-level emergency-stop state and project-scoped report
+ * (`GET /api/v1/emergency-stop`) with same-origin credentials, no request
+ * parameters, exactly one request and no automatic retry.
+ */
+export async function fetchLiveEmergencyStopReport(input: {
+  apiBase: string;
+  fetchImpl?: typeof fetch;
+}): Promise<ParseResult<LiveEmergencyStopReport>> {
+  const base = validateLiveApiBase(input.apiBase);
+  if (!base.ok) {
+    return base;
+  }
+  let response: Response;
+  try {
+    response = await (input.fetchImpl ?? fetch)(apiPath(base.value, '/api/v1/emergency-stop'), {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    });
+  } catch {
+    return { ok: false, label: 'network_error' };
+  }
+  const body = await readJsonBody(response);
+  if (!response.ok) {
+    return mapLiveWriteFailure(response.status, body);
+  }
+  if (response.status !== 200 || !body.ok) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return parseLiveEmergencyStopReportResponse(body.value);
+}
+
+/**
+ * Activates the instance-global emergency stop with one explicit confirmed
+ * `POST /api/v1/emergency-stop` carrying the exact empty JSON object body,
+ * the in-memory CSRF header, required status 200 and no automatic retry.
+ */
+export async function activateLiveEmergencyStop(input: {
+  apiBase: string;
+  csrfToken: string;
+  fetchImpl?: typeof fetch;
+}): Promise<ParseResult<LiveEmergencyStopWrite>> {
+  const base = validateLiveApiBase(input.apiBase);
+  if (!base.ok) {
+    return base;
+  }
+  if (input.csrfToken.length === 0) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  let response: Response;
+  try {
+    response = await (input.fetchImpl ?? fetch)(apiPath(base.value, '/api/v1/emergency-stop'), {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': input.csrfToken,
+      },
+      body: JSON.stringify({}),
+    });
+  } catch {
+    return { ok: false, label: 'network_error' };
+  }
+  const body = await readJsonBody(response);
+  if (!response.ok) {
+    return mapLiveWriteFailure(response.status, body);
+  }
+  if (response.status !== 200 || !body.ok) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return parseLiveEmergencyStopWriteResponse(body.value);
+}
+
+/**
+ * Releases the instance-global emergency stop with one explicit confirmed
+ * `POST /api/v1/emergency-stop/release` carrying the exact-key body
+ * `{expected_version, selected}`, the in-memory CSRF header, required status
+ * 200 and no automatic retry.
+ */
+export async function releaseLiveEmergencyStop(input: {
+  apiBase: string;
+  expectedVersion: number;
+  selected: LiveEmergencySelection[];
+  csrfToken: string;
+  fetchImpl?: typeof fetch;
+}): Promise<ParseResult<LiveEmergencyStopWrite>> {
+  const base = validateLiveApiBase(input.apiBase);
+  if (!base.ok) {
+    return base;
+  }
+  if (
+    !isLiveExpectedVersion(input.expectedVersion) ||
+    !isLiveEmergencySelection(input.selected) ||
+    input.csrfToken.length === 0
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  let response: Response;
+  try {
+    response = await (input.fetchImpl ?? fetch)(
+      apiPath(base.value, '/api/v1/emergency-stop/release'),
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': input.csrfToken,
+        },
+        body: JSON.stringify({
+          expected_version: input.expectedVersion,
+          selected: input.selected.map((item) => ({
+            project_id: item.project_id,
+            task_id: item.task_id,
+          })),
+        }),
+      },
+    );
+  } catch {
+    return { ok: false, label: 'network_error' };
+  }
+  const body = await readJsonBody(response);
+  if (!response.ok) {
+    return mapLiveWriteFailure(response.status, body);
+  }
+  if (response.status !== 200 || !body.ok) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return parseLiveEmergencyStopWriteResponse(body.value);
 }
 
 /**
