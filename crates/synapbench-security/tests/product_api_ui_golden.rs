@@ -251,6 +251,7 @@ fn start_product_server(
         "golden-owner-reauth-secret".into(),
         ENROLL_TOKEN.into(),
         product,
+        None,
     )
     .unwrap()
 }
@@ -393,6 +394,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         Some(Arc::new(ApprovalStoreSource::new(Arc::clone(
             &approval_store,
         )))),
+        None,
     )?;
     let addr = server.address().expect("tcp address");
     let (cookie, csrf) = enroll_with_token(addr, WRITE_ENROLL_TOKEN);

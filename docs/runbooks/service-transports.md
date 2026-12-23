@@ -1,6 +1,6 @@
 # Unix-socket and reverse-proxy service transports
 
-Procedure for exposing the `synapbench serve` product API over the two remaining WP02 remote transport modes: an owner-only Unix-domain socket (`--api-unix-socket`, [runner contract version 19](../contracts/runner-contracts.md), [ADR 0129](../adr/0129-wp05-service-transport-modes.md)) and a loopback plain-HTTP boundary behind a local TLS-terminating reverse proxy (`--api-reverse-proxy` with `--api-trusted-proxy` and `--api-allowed-host`). Everything below is a host procedure: keep secrets and tokens outside the repository and record any live outcome separately from fixture evidence.
+Procedure for exposing the `synapbench serve` product API over the two remaining WP02 remote transport modes: an owner-only Unix-domain socket (`--api-unix-socket`, [runner contract version 20](../contracts/runner-contracts.md), [ADR 0129](../adr/0129-wp05-service-transport-modes.md)) and a loopback plain-HTTP boundary behind a local TLS-terminating reverse proxy (`--api-reverse-proxy` with `--api-trusted-proxy` and `--api-allowed-host`). Everything below is a host procedure: keep secrets and tokens outside the repository and record any live outcome separately from fixture evidence.
 
 **Evidence boundary.** The automated slice evidence is real-process `synapbench serve` over a temporary Unix socket (mode 0600) and a loopback reverse-proxy fixture with synthetic secrets (`crates/synapbench-cli/tests/service_product_api.rs`). A real reverse-proxy deployment and a real second device are owner-executed live evidence and stay open until recorded.
 
@@ -17,7 +17,7 @@ printf '%s' '<owner-reauth-secret>' > ~/.config/synapbench/owner.reauth
 chmod 600 ~/.config/synapbench/owner.reauth
 ```
 
-`enrollment issue` creates the token file mode 0600 and prints only `token_file` and `issued`; retrieve it for the `X-Enrollment-Token` header with `synapbench enrollment show --token-file ~/.config/synapbench/enroll.token` (prints `enrollment_token`). Rotate it while the service is stopped with `synapbench enrollment reissue --token-file ~/.config/synapbench/enroll.token`, then start the service again (a running service keeps its startup token; a running `--api-write` instance keeps the accepted admin enrollment-issuance route).
+`enrollment issue` creates the token file mode 0600 and prints only `token_file` and `issued`; retrieve it for the `X-Enrollment-Token` header with `synapbench enrollment show --token-file ~/.config/synapbench/enroll.token` (prints `enrollment_token`). Rotate it while the service is stopped with `synapbench enrollment reissue --token-file ~/.config/synapbench/enroll.token`, then start the service again (a running service keeps its startup token; a running `--api-write` instance offers the admin enrollment routes below). Optionally add `--api-enrollment-token-store ~/.local/share/synapbench/enroll-store.sqlite` to a `--api-write` invocation: the durable store keeps only SHA-256 token hashes across restarts, and the admin routes `GET /api/v1/admin/device-enrollments` (owner session, counts only) and `POST /api/v1/admin/device-enrollments/reissue` (owner with fresh reauthentication, body `{}`) report the token counts and revoke pending tokens while issuing one fresh one; without the flag the accepted in-memory behavior is unchanged and the status route answers `503 {"error":"source_unavailable"}`.
 
 ## 2. Unix-socket mode
 
@@ -37,7 +37,7 @@ synapbench serve \
   --api-unix-socket ~/.local/share/synapbench/api.sock
 ```
 
-- The first stdout line is the ready line: `{"contract_version":19,"kind":"product_api_ready","address":"<socket-path>"}`; in socket mode `address` is the socket path, not a `host:port`.
+- The first stdout line is the ready line: `{"contract_version":20,"kind":"product_api_ready","address":"<socket-path>"}`; in socket mode `address` is the socket path, not a `host:port`.
 - The socket file is created owner-only (mode `0600`) and the accepted boundary removes an existing path at startup.
 - Example requests (the `Host` header is a plain placeholder; no TCP port is opened):
 

@@ -21,6 +21,8 @@ use synapbench_core::redaction::Redactor;
 use thiserror::Error;
 
 use crate::audit::{AuditAction, AuditInput, AuditLog};
+use crate::enrollment::generate_enrollment_token;
+use crate::enrollment_store::EnrollmentTokenStore;
 use crate::product_api::{
     PRODUCT_API_CONTRACT_VERSION, PRODUCT_APPROVAL_HASH_CHARS, PRODUCT_APPROVAL_KEYS,
     PRODUCT_APPROVAL_LIST_KEYS, PRODUCT_APPROVAL_LIST_LIMIT, PRODUCT_APPROVAL_RESPONSE_KEYS,
@@ -72,6 +74,8 @@ pub enum RemoteError {
     SocketRequired,
     #[error("TLS configuration error")]
     TlsConfig,
+    #[error("enrollment token store failed")]
+    EnrollmentStore,
     #[error("bind failed: {0}")]
     Bind(String),
 }
@@ -321,6 +325,7 @@ struct Shared {
     redactor: Redactor,
     owner_reauth_secret: String,
     enrollment_tokens: Mutex<Vec<String>>,
+    enrollment_store: Option<Arc<EnrollmentTokenStore>>,
     sessions: Mutex<HashMap<String, Session>>,
     events: Mutex<Vec<StreamEvent>>,
     next_event_seq: Mutex<u64>,
@@ -440,11 +445,13 @@ pub fn start_server(
         None,
         None,
         None,
+        None,
     )
 }
 
 /// Start the remote boundary with a durable product data source backing the
 /// read-only product API routes (task list, task detail, event stream).
+#[allow(clippy::too_many_arguments)]
 pub fn start_server_with_product_data(
     config: RemoteConfig,
     clock: Arc<dyn Clock>,
@@ -453,6 +460,7 @@ pub fn start_server_with_product_data(
     owner_reauth_secret: String,
     enrollment_token: String,
     product: Arc<dyn ProductDataSource>,
+    enrollment_store: Option<Arc<EnrollmentTokenStore>>,
 ) -> Result<RunningServer, RemoteError> {
     start_server_with_product(
         config,
@@ -464,6 +472,7 @@ pub fn start_server_with_product_data(
         Some(product),
         None,
         None,
+        enrollment_store,
     )
 }
 
@@ -481,6 +490,7 @@ pub fn start_server_with_product_api(
     product: Arc<dyn ProductDataSource>,
     product_control: Option<Arc<dyn ProductControlSource>>,
     product_approvals: Option<Arc<dyn ProductApprovalSource>>,
+    enrollment_store: Option<Arc<EnrollmentTokenStore>>,
 ) -> Result<RunningServer, RemoteError> {
     start_server_with_product(
         config,
@@ -492,6 +502,7 @@ pub fn start_server_with_product_api(
         Some(product),
         product_control,
         product_approvals,
+        enrollment_store,
     )
 }
 
@@ -506,8 +517,17 @@ fn start_server_with_product(
     product: Option<Arc<dyn ProductDataSource>>,
     product_control: Option<Arc<dyn ProductControlSource>>,
     product_approvals: Option<Arc<dyn ProductApprovalSource>>,
+    enrollment_store: Option<Arc<EnrollmentTokenStore>>,
 ) -> Result<RunningServer, RemoteError> {
-    let plan = validate_config(&config, clock.now_unix_seconds())?;
+    let now = clock.now_unix_seconds();
+    let plan = validate_config(&config, now)?;
+    if let Some(store) = &enrollment_store {
+        // Import the bootstrap token only when its hash is unknown; a consumed
+        // or revoked hash stays recorded across restarts.
+        store
+            .import_pending_if_unknown(&enrollment_token, now)
+            .map_err(|_| RemoteError::EnrollmentStore)?;
+    }
     let shared = Arc::new(Shared {
         config,
         plan: plan.clone(),
@@ -516,6 +536,7 @@ fn start_server_with_product(
         redactor,
         owner_reauth_secret,
         enrollment_tokens: Mutex::new(vec![enrollment_token]),
+        enrollment_store,
         sessions: Mutex::new(HashMap::new()),
         events: Mutex::new(Vec::new()),
         next_event_seq: Mutex::new(1),
@@ -1048,11 +1069,39 @@ struct EnrollResult {
 fn handle_enroll(shared: &Shared, request: &HttpRequest, peer: &str) -> EnrollResult {
     let now = shared.clock.now_unix_seconds();
     let provided = request.header("x-enrollment-token").unwrap_or_default();
-    let mut stored = shared.enrollment_tokens.lock().expect("enrollment lock");
-    let position = (!provided.is_empty())
-        .then(|| stored.iter().position(|token| token == provided))
-        .flatten();
-    if position.is_none() {
+    let consumed = match &shared.enrollment_store {
+        Some(store) if provided.is_empty() => false,
+        Some(store) => match store.consume(provided, now) {
+            Ok(consumed) => consumed,
+            Err(_) => {
+                shared.audit(
+                    None,
+                    peer,
+                    AuditAction::BlockedAction,
+                    "/api/v1/auth/enroll",
+                    "denied",
+                    json!({"reason": "source_unavailable"}),
+                );
+                return EnrollResult {
+                    response: HttpResponse::json(503, json!({"error": "source_unavailable"})),
+                };
+            }
+        },
+        None => {
+            let mut stored = shared.enrollment_tokens.lock().expect("enrollment lock");
+            let position = (!provided.is_empty())
+                .then(|| stored.iter().position(|token| token == provided))
+                .flatten();
+            // One-time enrollment: consume immediately.
+            if let Some(position) = position {
+                stored.remove(position);
+                true
+            } else {
+                false
+            }
+        }
+    };
+    if !consumed {
         shared.audit(
             None,
             peer,
@@ -1068,11 +1117,6 @@ fn handle_enroll(shared: &Shared, request: &HttpRequest, peer: &str) -> EnrollRe
             ),
         };
     }
-    // One-time enrollment: consume immediately.
-    if let Some(position) = position {
-        stored.remove(position);
-    }
-    drop(stored);
     let mut id_guard = shared.next_id.lock().expect("id lock");
     *id_guard += 1;
     let n = *id_guard;
@@ -1220,6 +1264,87 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome, _peer: &str
         return HttpResponse::json(200, json!({"revoked": true}));
     }
 
+    if request.method == "GET" && path == "/api/v1/admin/device-enrollments" {
+        if auth.session.role != Role::Owner {
+            return HttpResponse::json(403, json!({"error": "owner required"}));
+        }
+        if !request.query.is_empty() {
+            return HttpResponse::json(400, json!({"error": "invalid_query"}));
+        }
+        let Some(store) = &shared.enrollment_store else {
+            return HttpResponse::json(503, json!({"error": "source_unavailable"}));
+        };
+        let Ok(counts) = store.counts() else {
+            return HttpResponse::json(503, json!({"error": "source_unavailable"}));
+        };
+        return HttpResponse::json(
+            200,
+            json!({
+                "pending": counts.pending,
+                "consumed": counts.consumed,
+                "revoked": counts.revoked
+            }),
+        );
+    }
+
+    if request.method == "POST" && path == "/api/v1/admin/device-enrollments/reissue" {
+        if auth.session.role != Role::Owner {
+            return HttpResponse::json(403, json!({"error": "owner required"}));
+        }
+        let now = shared.clock.now_unix_seconds();
+        if !auth.session.fresh_reauth(now) {
+            shared.audit(
+                None,
+                &auth.session.device_id,
+                AuditAction::BlockedAction,
+                path,
+                "denied",
+                json!({"reason": "fresh_reauth_required"}),
+            );
+            return HttpResponse::json(403, json!({"error": "fresh reauthentication required"}));
+        }
+        let empty_object = request.query.is_empty()
+            && serde_json::from_slice::<Value>(&request.body)
+                .ok()
+                .and_then(|value| value.as_object().map(|object| object.is_empty()))
+                .unwrap_or(false);
+        if !empty_object {
+            shared.audit(
+                None,
+                &auth.session.device_id,
+                AuditAction::BlockedAction,
+                path,
+                "denied",
+                json!({"reason": "invalid_body"}),
+            );
+            return HttpResponse::json(400, json!({"error": "invalid_body"}));
+        }
+        let Ok(token) = generate_enrollment_token() else {
+            return HttpResponse::json(503, json!({"error": "source_unavailable"}));
+        };
+        match &shared.enrollment_store {
+            Some(store) => {
+                if store.reissue_pending(&token, now).is_err() {
+                    return HttpResponse::json(503, json!({"error": "source_unavailable"}));
+                }
+            }
+            None => {
+                let mut stored = shared.enrollment_tokens.lock().expect("enrollment lock");
+                stored.clear();
+                stored.push(token.clone());
+            }
+        }
+        shared.audit(
+            None,
+            &auth.session.device_id,
+            AuditAction::Enrollment,
+            path,
+            "allowed",
+            json!({"enrollment_reissued": true}),
+        );
+        return HttpResponse::json(200, json!({"enrollment_token": token}));
+    }
+
     if request.method == "POST" && path == "/api/v1/admin/device-enrollments" {
         if auth.session.role != Role::Owner {
             return HttpResponse::json(403, json!({"error": "owner required"}));
@@ -1236,23 +1361,28 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome, _peer: &str
             );
             return HttpResponse::json(403, json!({"error": "fresh reauthentication required"}));
         }
-        let token = format!(
-            "enroll-{}-{}",
-            now,
-            hex::encode(Sha256::digest(format!("enroll:{now}:{}", auth.session.id)))
-        );
-        shared
-            .enrollment_tokens
-            .lock()
-            .expect("enrollment lock")
-            .push(token.clone());
+        let Ok(token) = generate_enrollment_token() else {
+            return HttpResponse::json(503, json!({"error": "source_unavailable"}));
+        };
+        match &shared.enrollment_store {
+            Some(store) => {
+                if store.insert_pending(&token, now).is_err() {
+                    return HttpResponse::json(503, json!({"error": "source_unavailable"}));
+                }
+            }
+            None => shared
+                .enrollment_tokens
+                .lock()
+                .expect("enrollment lock")
+                .push(token.clone()),
+        }
         shared.audit(
             None,
             &auth.session.device_id,
             AuditAction::Enrollment,
             path,
             "allowed",
-            json!({"issued_one_time_token": true}),
+            json!({"enrollment_issued": true}),
         );
         return HttpResponse::json(200, json!({"enrollment_token": token}));
     }
@@ -5291,6 +5421,7 @@ mod tests {
                 OWNER_REAUTH.into(),
                 ENROLL_TOKEN.into(),
                 product,
+                None,
             )
             .unwrap();
             (server, cert_dir, audit_dir)
@@ -6668,6 +6799,15 @@ mod tests {
             db_path: &Path,
             redactor_secrets: &[&str],
         ) -> (RunningServer, TempDir, TempDir) {
+            start_product_control_server_with_store(clock, db_path, redactor_secrets, None)
+        }
+
+        fn start_product_control_server_with_store(
+            clock: Arc<FixedClock>,
+            db_path: &Path,
+            redactor_secrets: &[&str],
+            store: Option<Arc<EnrollmentTokenStore>>,
+        ) -> (RunningServer, TempDir, TempDir) {
             let product_db = open_writer(&clock, db_path, 41);
             let control_db = open_writer(&clock, db_path, 43);
             let cert_dir = tempfile::tempdir().unwrap();
@@ -6706,6 +6846,7 @@ mod tests {
                     redactor,
                 ))),
                 None,
+                store,
             )
             .unwrap();
             (server, cert_dir, audit_dir)
@@ -6719,6 +6860,281 @@ mod tests {
                 json!({"password": OWNER_REAUTH}).to_string().as_bytes(),
             );
             assert_eq!(status, 200, "reauth: {}", String::from_utf8_lossy(&body));
+        }
+
+        #[test]
+        fn admin_enrollment_routes_enforce_owner_query_and_body_guards() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+
+            // A store-less server refuses the status route with 503.
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/admin/device-enrollments", &[], b"");
+            assert_eq!(status, 503, "{}", String::from_utf8_lossy(&body));
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/admin/device-enrollments?extra=1", &[], b"");
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "invalid_query"})
+            );
+
+            // Non-owner sessions are refused on the new admin routes.
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions.get_mut(&owner.session_id).expect("session").role = Role::Member;
+            }
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/admin/device-enrollments", &[], b"");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "owner required"})
+            );
+            let (status, _, body) = owner.send_raw(
+                "POST",
+                "/api/v1/admin/device-enrollments/reissue",
+                &[],
+                b"{}",
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "owner required"})
+            );
+            let (status, _, body) =
+                owner.send_raw("POST", "/api/v1/admin/device-enrollments", &[], b"{}");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "owner required"})
+            );
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions.get_mut(&owner.session_id).expect("session").role = Role::Owner;
+            }
+
+            // Reissue needs fresh reauthentication and an empty query/body.
+            let (status, _, body) = owner.send_raw(
+                "POST",
+                "/api/v1/admin/device-enrollments/reissue",
+                &[],
+                b"{}",
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "fresh reauthentication required"})
+            );
+            reauth(&mut owner);
+            let (status, _, body) = owner.send_raw(
+                "POST",
+                "/api/v1/admin/device-enrollments/reissue?extra=1",
+                &[],
+                b"{}",
+            );
+            assert_eq!(status, 400, "{}", String::from_utf8_lossy(&body));
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "invalid_body"})
+            );
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let blocked: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action' AND target = '/api/v1/admin/device-enrollments/reissue' AND detail_json LIKE '%\"reason\":\"invalid_body\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(blocked, 1, "invalid body must be audited as blocked");
+
+            // The status read never adds an allowed audit row.
+            let allowed_before = allowed_audit_rows(&audit_dir.path().join("audit.db"));
+            let (status, _, _) =
+                owner.send_raw("GET", "/api/v1/admin/device-enrollments", &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                allowed_audit_rows(&audit_dir.path().join("audit.db")),
+                allowed_before
+            );
+
+            // Reissue on the store-less server rotates the in-memory token and
+            // audits metadata only.
+            let (status, _, body) = owner.send_raw(
+                "POST",
+                "/api/v1/admin/device-enrollments/reissue",
+                &[],
+                b"{}",
+            );
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            let value: Value = serde_json::from_slice(&body).unwrap();
+            assert!(
+                value["enrollment_token"]
+                    .as_str()
+                    .is_some_and(|token| token.starts_with("enroll-"))
+            );
+            let row: String = audit
+                .query_row(
+                    "SELECT detail_json FROM audit_log WHERE action = 'enrollment' AND outcome = 'allowed' AND target = '/api/v1/admin/device-enrollments/reissue' ORDER BY seq DESC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(row, r#"{"enrollment_reissued":true}"#);
+            server.shutdown();
+        }
+
+        #[test]
+        fn enrollment_token_store_routes_reissue_pending_tokens_and_map_store_failures() {
+            use crate::enrollment_store::EnrollmentTokenCounts;
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let store_path = dir.path().join("enroll-store.sqlite");
+            let store = Arc::new(EnrollmentTokenStore::open(&store_path).unwrap());
+            let (server, cert_dir, audit_dir) = start_product_control_server_with_store(
+                Arc::clone(&clock),
+                &db_path,
+                &[],
+                Some(Arc::clone(&store)),
+            );
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            reauth(&mut owner);
+
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/admin/device-enrollments", &[], b"");
+            assert_eq!(status, 200);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"pending": 0, "consumed": 1, "revoked": 0})
+            );
+
+            // Issuing through the admin route records only the hash as pending.
+            let (status, _, body) =
+                owner.send_raw("POST", "/api/v1/admin/device-enrollments", &[], b"{}");
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            let issued: Value = serde_json::from_slice(&body).unwrap();
+            let issued_token = issued["enrollment_token"]
+                .as_str()
+                .expect("issued token")
+                .to_string();
+            assert!(issued_token.starts_with("enroll-"));
+
+            // Reissue revokes the pending issued token and records the replacement.
+            let (status, _, body) = owner.send_raw(
+                "POST",
+                "/api/v1/admin/device-enrollments/reissue",
+                &[],
+                b"{}",
+            );
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            let reissued = serde_json::from_slice::<Value>(&body).unwrap()["enrollment_token"]
+                .as_str()
+                .expect("reissued token")
+                .to_string();
+            assert_ne!(issued_token, reissued);
+            let (status, _, body) =
+                owner.send_raw("GET", "/api/v1/admin/device-enrollments", &[], b"");
+            assert_eq!(status, 200);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"pending": 1, "consumed": 1, "revoked": 1})
+            );
+
+            // The revoked issued token is dead; the reissued token enrolls once.
+            let mut killed = connect_tls(&server, cert_dir.path(), "localhost");
+            let (status, _, body) = killed.send_raw(
+                "POST",
+                "/api/v1/auth/enroll",
+                &[("X-Enrollment-Token", issued_token.as_str())],
+                b"",
+            );
+            assert_eq!(status, 401, "{}", String::from_utf8_lossy(&body));
+            let mut fresh = connect_tls(&server, cert_dir.path(), "localhost");
+            let (status, _, body) = fresh.send_raw(
+                "POST",
+                "/api/v1/auth/enroll",
+                &[("X-Enrollment-Token", reissued.as_str())],
+                b"",
+            );
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            let (status, _, _) = fresh.send_raw(
+                "POST",
+                "/api/v1/auth/enroll",
+                &[("X-Enrollment-Token", reissued.as_str())],
+                b"",
+            );
+            assert_eq!(status, 401);
+
+            // Revoked/consumed state is on disk and visible to a second open.
+            let reopened = EnrollmentTokenStore::open(&store_path).unwrap();
+            assert_eq!(
+                reopened.counts().unwrap(),
+                EnrollmentTokenCounts {
+                    pending: 0,
+                    consumed: 2,
+                    revoked: 1
+                }
+            );
+
+            // A store failure during enrollment answers 503 source_unavailable
+            // with a blocked audit row, never an invalid-token 401.
+            let (status, _, body) =
+                owner.send_raw("POST", "/api/v1/admin/device-enrollments", &[], b"{}");
+            assert_eq!(status, 200);
+            let pending = serde_json::from_slice::<Value>(&body).unwrap()["enrollment_token"]
+                .as_str()
+                .expect("pending token")
+                .to_string();
+            let trigger = rusqlite::Connection::open(&store_path).expect("trigger conn");
+            trigger
+                .execute_batch(
+                    "CREATE TRIGGER fail_consume BEFORE UPDATE ON enrollment_tokens
+                     BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+                )
+                .expect("trigger");
+            let mut broken = connect_tls(&server, cert_dir.path(), "localhost");
+            let (status, _, body) = broken.send_raw(
+                "POST",
+                "/api/v1/auth/enroll",
+                &[("X-Enrollment-Token", pending.as_str())],
+                b"",
+            );
+            assert_eq!(status, 503, "{}", String::from_utf8_lossy(&body));
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let blocked: i64 = audit
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action' AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(blocked, 1);
+            trigger
+                .execute_batch("DROP TRIGGER fail_consume;")
+                .expect("drop trigger");
+            let (status, _, body) = broken.send_raw(
+                "POST",
+                "/api/v1/auth/enroll",
+                &[("X-Enrollment-Token", pending.as_str())],
+                b"",
+            );
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+            server.shutdown();
         }
 
         #[test]
@@ -11523,6 +11939,7 @@ mod tests {
                     redactor,
                 ))),
                 Some(approvals),
+                None,
             )
             .unwrap();
             (server, cert_dir, audit_dir)
@@ -12508,6 +12925,7 @@ mod tests {
                 Arc::new(StorageProductData::new(product_db)),
                 Some(Arc::new(control)),
                 Some(Arc::new(ApprovalStoreSource::new(Arc::clone(&store)))),
+                None,
             )
             .unwrap();
             (server, cert_dir, audit_dir, store)

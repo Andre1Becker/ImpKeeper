@@ -312,7 +312,7 @@ describe('live product API contract binding', () => {
     expect(LIVE_ERROR_FRESH_REAUTH).toBe('fresh_reauth_required');
     expect(LIVE_ERROR_ALREADY_EXISTS).toBe('task_already_exists');
     expect(LIVE_ERROR_INVALID_BODY).toBe('invalid_body');
-    expect(LIVE_PRODUCT_API_CONTRACT_VERSION).toBe(11);
+    expect(LIVE_PRODUCT_API_CONTRACT_VERSION).toBe(12);
     expect(rustNumberConst(productApiSource, 'PRODUCT_MAX_GOAL_CHARS')).toBe(
       String(LIVE_GOAL_MAX_CHARS),
     );
@@ -415,7 +415,7 @@ describe('live product API contract binding', () => {
       'task_created',
       'task_status_changed',
     ]);
-    expect(frames.every((frame) => frame.contract_version === 11)).toBe(true);
+    expect(frames.every((frame) => frame.contract_version === 12)).toBe(true);
     expect(frames.every((frame) => frame.cursor.startsWith('v1.'))).toBe(true);
     let state = liveStreamOpen(liveStreamConnecting(initialLiveStreamState()));
     for (const frame of frames) {
@@ -434,7 +434,7 @@ describe('live product API contract binding', () => {
     const resyncFrame = parseLiveResyncFrame(JSON.parse(resyncFrames[0]!.data));
     expect(resyncFrame).toEqual({
       ok: true,
-      value: { contract_version: 11, error: 'resync_required', min_seq: 4 },
+      value: { contract_version: 12, error: 'resync_required', min_seq: 4 },
     });
     if (resyncFrame.ok) {
       const resynced = liveStreamResync(state, resyncFrame.value.min_seq);
@@ -556,7 +556,7 @@ describe('live product API contract binding', () => {
         LIVE_CONTRACT_VERSION,
       ],
       [
-        { contract_version: 11, task: { task_id: 'task-gamma' } },
+        { contract_version: 12, task: { task_id: 'task-gamma' } },
         'task-gamma',
         LIVE_PAYLOAD_INVALID,
       ],
@@ -671,7 +671,7 @@ describe('live product API contract binding', () => {
         LIVE_CONTRACT_VERSION,
       ],
       [
-        { contract_version: 11, task: { task_id: 'task-gamma' } },
+        { contract_version: 12, task: { task_id: 'task-gamma' } },
         'task-gamma',
         LIVE_PAYLOAD_INVALID,
       ],
@@ -750,7 +750,7 @@ describe('live product API contract binding', () => {
         LIVE_CONTRACT_VERSION,
       ],
       [
-        { contract_version: 11, task: { task_id: 'task-omega' } },
+        { contract_version: 12, task: { task_id: 'task-omega' } },
         'task-omega',
         LIVE_PAYLOAD_INVALID,
       ],
@@ -972,7 +972,7 @@ describe('live product API contract binding', () => {
       ],
       [
         {
-          contract_version: 11,
+          contract_version: 12,
           approval: {
             ...approveBody.approval,
             status: 'pending',
@@ -1556,7 +1556,7 @@ describe('live task control client helpers', () => {
         ...input,
         fetchImpl: (async () =>
           fakeJsonResponse(200, {
-            contract_version: 11,
+            contract_version: 12,
             task: {
               ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
               task_id: 'task-other',
@@ -1879,7 +1879,7 @@ describe('live steering client helpers', () => {
         ...input,
         fetchImpl: (async () =>
           fakeJsonResponse(200, {
-            contract_version: 11,
+            contract_version: 12,
             task: {
               ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
               task_id: 'task-other',
@@ -2197,7 +2197,7 @@ describe('live steering client helpers', () => {
         ...validInput,
         fetchImpl: (async () =>
           fakeJsonResponse(200, {
-            contract_version: 11,
+            contract_version: 12,
             approval: { ...approveBody.approval, approval_id: 'approval-000002' },
           })) as unknown as typeof fetch,
       }),
@@ -2678,7 +2678,7 @@ describe('live payload validation', () => {
 
   it('validates list and detail wrappers, contract version, order and truncation', () => {
     const list = {
-      contract_version: 11,
+      contract_version: 12,
       project_id: 'project-a',
       tasks: [validTask, { ...validTask, task_id: 'task-beta' }],
       truncated: false,
@@ -2724,19 +2724,19 @@ describe('live payload validation', () => {
 
     expect(
       parseLiveTaskDetail(
-        { contract_version: 11, task: validTask },
+        { contract_version: 12, task: validTask },
         { projectId: 'project-a', taskId: 'task-alpha' },
       ).ok,
     ).toBe(true);
     expect(
       parseLiveTaskDetail(
-        { contract_version: 11, task: { ...validTask, task_id: 'task-beta' } },
+        { contract_version: 12, task: { ...validTask, task_id: 'task-beta' } },
         { projectId: 'project-a', taskId: 'task-alpha' },
       ),
     ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
     expect(
       parseLiveTaskDetail(
-        { contract_version: 11, task: validTask, extra: 1 },
+        { contract_version: 12, task: validTask, extra: 1 },
         { projectId: 'project-a', taskId: 'task-alpha' },
       ),
     ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
@@ -2748,7 +2748,7 @@ describe('live payload validation', () => {
     };
     const validApproval = approvalBodies.approvals[0]!;
     const validList = {
-      contract_version: 11,
+      contract_version: 12,
       project_id: golden.project_id,
       approvals: approvalBodies.approvals,
       truncated: false,
@@ -2960,7 +2960,7 @@ describe('live payload validation', () => {
       ],
       [
         {
-          contract_version: 11,
+          contract_version: 12,
           approval: {
             ...approveBody.approval,
             status: 'pending',
@@ -2972,7 +2972,7 @@ describe('live payload validation', () => {
         LIVE_PAYLOAD_INVALID,
       ],
       [
-        { contract_version: 11, approval: approveBody.approval },
+        { contract_version: 12, approval: approveBody.approval },
         { projectId: golden.project_id, approvalId: 'bad id' },
         LIVE_PAYLOAD_INVALID,
       ],
@@ -3059,15 +3059,15 @@ describe('live payload validation', () => {
     ).toEqual({ ok: false, label: 'interface_unknown_event_type' });
 
     expect(
-      parseLiveResyncFrame({ contract_version: 11, error: 'resync_required', min_seq: 5 }),
+      parseLiveResyncFrame({ contract_version: 12, error: 'resync_required', min_seq: 5 }),
     ).toEqual({
       ok: true,
-      value: { contract_version: 11, error: 'resync_required', min_seq: 5 },
+      value: { contract_version: 12, error: 'resync_required', min_seq: 5 },
     });
     expect(
-      parseLiveResyncFrame({ contract_version: 11, error: 'resync_required', min_seq: 0 }),
+      parseLiveResyncFrame({ contract_version: 12, error: 'resync_required', min_seq: 0 }),
     ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
-    expect(parseLiveResyncFrame({ contract_version: 11, error: 'other', min_seq: 5 })).toEqual({
+    expect(parseLiveResyncFrame({ contract_version: 12, error: 'other', min_seq: 5 })).toEqual({
       ok: false,
       label: LIVE_PAYLOAD_INVALID,
     });
@@ -3140,7 +3140,7 @@ describe('SSE decoder', () => {
     const frames = decodeAll(golden.event_stream.body);
     expect(frames.map((frame) => frame.event)).toEqual(['task_event', 'task_event']);
     expect(frames[0]!.id).toBe('1');
-    expect(JSON.parse(frames[0]!.data).contract_version).toBe(11);
+    expect(JSON.parse(frames[0]!.data).contract_version).toBe(12);
 
     const resyncFrames = decodeAll(
       'event: resync\ndata: {"contract_version":5,"error":"resync_required","min_seq":3}\n\n',
@@ -3358,11 +3358,11 @@ describe('live API base, enrollment, task list and stream transport', () => {
       gapCalls += 1;
       return fakeStreamResponse([
         `id: 1\nevent: task_event\ndata: ${JSON.stringify({
-          contract_version: 11,
+          contract_version: 12,
           cursor: frames[0]!.cursor,
           event: frames[0]!.event,
         })}\n\nid: 1\nevent: task_event\ndata: ${JSON.stringify({
-          contract_version: 11,
+          contract_version: 12,
           cursor: frames[0]!.cursor,
           event: frames[0]!.event,
         })}\n\n`,
@@ -3396,7 +3396,7 @@ describe('live API base, enrollment, task list and stream transport', () => {
         fakeStreamResponse(
           [
             `id: 7\nevent: task_event\ndata: ${JSON.stringify({
-              contract_version: 11,
+              contract_version: 12,
               cursor: 'v1.sparse-cursor',
               event: { ...frames[0]!.event, seq: 7 },
             })}\n\n`,
@@ -4171,7 +4171,7 @@ describe('live route-scope contract binding and parsers', () => {
 
     const validClear = golden.write.route_scope_clear!.body as Record<string, unknown>;
     const resolvedClear: Record<string, unknown> = {
-      contract_version: 11,
+      contract_version: 12,
       action: 'clear',
       setting: null,
     };
@@ -4752,7 +4752,7 @@ describe('live route-scope client helpers', () => {
       fetchImpl: (async (url: string, init: RequestInit) => {
         omitted.push({ url, init });
         return fakeJsonResponse(200, {
-          contract_version: 11,
+          contract_version: 12,
           action: 'clear',
           setting: null,
         });
@@ -4909,7 +4909,7 @@ describe('live route-scope client helpers', () => {
         nullPins.push({ url, init });
         const body = pinBody() as { contract_version: number; approval: Record<string, unknown> };
         return fakeJsonResponse(200, {
-          contract_version: 11,
+          contract_version: 12,
           approval: {
             ...body.approval,
             parameters: {
@@ -4939,7 +4939,7 @@ describe('live route-scope client helpers', () => {
         clearCalls.push({ url, init });
         const body = pinBody() as { contract_version: number; approval: Record<string, unknown> };
         return fakeJsonResponse(200, {
-          contract_version: 11,
+          contract_version: 12,
           approval: {
             ...body.approval,
             parameters: {

@@ -16,6 +16,9 @@ use synapbench_orchestrator::{Orchestrator, TaskRevalidation};
 use synapbench_security::approvals::ApprovalStore;
 use synapbench_security::audit::AuditLog;
 use synapbench_security::enrollment::validate_enrollment_token_text;
+use synapbench_security::enrollment_store::{
+    EnrollmentTokenStore, validate_enrollment_token_store_path,
+};
 use synapbench_security::product_api::{
     ApprovalStoreSource, ProductApprovalSource, ProductControlSource, ProductDataSource,
     StorageProductControl, StorageProductData,
@@ -117,6 +120,9 @@ pub struct ServeArgs {
     /// File holding the one-time device enrollment token.
     #[arg(long)]
     pub api_enrollment_token_file: Option<PathBuf>,
+    /// Optional durable SQLite enrollment-token store path (SHA-256-only token records).
+    #[arg(long)]
+    pub api_enrollment_token_store: Option<PathBuf>,
     /// File holding the owner re-authentication secret.
     #[arg(long)]
     pub api_owner_reauth_file: Option<PathBuf>,
@@ -166,6 +172,7 @@ struct ProductApiOptions {
     allowed_origins: Vec<String>,
     audit_db: PathBuf,
     enrollment_token: String,
+    enrollment_token_store: Option<PathBuf>,
     owner_reauth_secret: String,
     write_enabled: bool,
 }
@@ -300,6 +307,7 @@ fn validate_product_api_args(
         || !args.api_allowed_origins.is_empty()
         || args.api_audit_db.is_some()
         || args.api_enrollment_token_file.is_some()
+        || args.api_enrollment_token_store.is_some()
         || args.api_owner_reauth_file.is_some()
         || args.api_write
         || args.api_tls_cert.is_some()
@@ -402,6 +410,35 @@ fn validate_product_api_args(
             ApiTransport::Loopback { addr }
         }
     };
+    // The optional durable store path must be valid text and distinct from
+    // every other configured path before any file is opened.
+    if let Some(store_path) = &args.api_enrollment_token_store {
+        if !validate_enrollment_token_store_path(store_path) {
+            return Err(invalid_api_input("api_enrollment_token_store"));
+        }
+        let mut other_paths: Vec<&Path> = Vec::new();
+        for other in [
+            Some(args.db.as_path()),
+            args.api_audit_db.as_deref(),
+            args.api_enrollment_token_file.as_deref(),
+            args.api_owner_reauth_file.as_deref(),
+            args.stop_file.as_deref(),
+            args.worker.as_deref(),
+            args.api_tls_cert.as_deref(),
+            args.api_tls_key.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            other_paths.push(other);
+        }
+        if let ApiTransport::UnixSocket { path } = &transport {
+            other_paths.push(path);
+        }
+        if other_paths.iter().any(|other| same_path(store_path, other)) {
+            return Err(invalid_api_input("api_enrollment_token_store"));
+        }
+    }
     // The socket transport removes an existing target path at startup, so its
     // path must differ from every other configured path unconditionally.
     if let ApiTransport::UnixSocket { path } = &transport {
@@ -454,6 +491,7 @@ fn validate_product_api_args(
         allowed_origins: args.api_allowed_origins.clone(),
         audit_db,
         enrollment_token,
+        enrollment_token_store: args.api_enrollment_token_store.clone(),
         owner_reauth_secret,
         write_enabled: args.api_write,
     }))
@@ -465,6 +503,26 @@ fn validate_combined_paths(
     args: &ServeArgs,
     provider: &ProviderRouteConfig,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // A collision between the optional enrollment-token store and a provider
+    // path keeps the store flag's own fixed preflight label.
+    if let Some(store) = &args.api_enrollment_token_store {
+        let mut provider_paths: Vec<&Path> = vec![
+            &provider.vault_file,
+            &provider.vault_passphrase_file,
+            &provider.grant_store_file,
+            &provider.broker_audit_db,
+            &provider.capability_db,
+        ];
+        if let Some(ca) = &provider.ca_certificate_file {
+            provider_paths.push(ca);
+        }
+        if let Some(route_file) = &args.provider_route {
+            provider_paths.push(route_file);
+        }
+        if provider_paths.iter().any(|path| same_path(store, path)) {
+            return Err(invalid_api_input("api_enrollment_token_store"));
+        }
+    }
     let mut paths: Vec<&Path> = vec![
         &args.db,
         &provider.vault_file,
@@ -482,6 +540,7 @@ fn validate_combined_paths(
     for path in [
         &args.api_audit_db,
         &args.api_enrollment_token_file,
+        &args.api_enrollment_token_store,
         &args.api_owner_reauth_file,
         &args.api_tls_cert,
         &args.api_tls_key,
@@ -747,6 +806,14 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
                     config.socket_path = Some(path.clone());
                 }
             }
+            let enrollment_store = match &options.enrollment_token_store {
+                Some(path) => Some(Arc::new(EnrollmentTokenStore::open(path).map_err(
+                    |err| -> Box<dyn std::error::Error> {
+                        format!("product API enrollment token store failed: {err}").into()
+                    },
+                )?)),
+                None => None,
+            };
             let server = if options.write_enabled {
                 let control_db = Database::open_migrated(&args.db, clock.as_ref(), &mut random)?;
                 let mut control =
@@ -768,6 +835,7 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
                         Arc::new(ApprovalStoreSource::new(Arc::clone(store)))
                             as Arc<dyn ProductApprovalSource>
                     }),
+                    enrollment_store,
                 )
             } else {
                 start_server_with_product_data(
@@ -778,6 +846,7 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
                     options.owner_reauth_secret.clone(),
                     options.enrollment_token.clone(),
                     product,
+                    enrollment_store,
                 )
             }
             .map_err(|err| format!("product API startup failed: {err}"))?;

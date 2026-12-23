@@ -1,31 +1,32 @@
 # Second-device setup over LAN TLS
 
-Procedure for reaching the `synapbench serve` product API from a second device on the same LAN over TLS. It uses the accepted WP02 remote boundary in `BindMode::Lan` (introduced in runner contract version 14, current runner contract version 19, [ADR 0111](../adr/0111-wp05-service-lan-tls.md)). Everything below is a host procedure: run it against the real service, keep certificates and secret files outside the repository, and record the outcome separately from fixture evidence.
+Procedure for reaching the `synapbench serve` product API from a second device on the same LAN over TLS. It uses the accepted WP02 remote boundary in `BindMode::Lan` (introduced in runner contract version 14, current runner contract version 20, [ADR 0111](../adr/0111-wp05-service-lan-tls.md)). Everything below is a host procedure: run it against the real service, keep certificates and secret files outside the repository, and record the outcome separately from fixture evidence.
 
 **Evidence boundary.** The automated slice evidence is loopback TLS with a synthetic self-signed certificate (`crates/synapbench-cli/tests/service_product_api.rs`). A real second device on the LAN, a real certificate and the MVP scenario are owner-executed live evidence and stay open until recorded.
 
 ## 1. Prerequisites
 
 - The service host and the second device are on the same LAN; the service host has a stable LAN address (example `192.168.1.20`).
-- A built `synapbench` binary with the `synapbench-report-worker` binary beside it (or pass `--worker <path>`), `openssl` and `curl` on the service host; `serve` resolves the report worker before it starts.
+- A built `synapbench` binary with the `synapbench-report-worker` binary beside it (or pass `--worker <path>`) and `curl` on the service host; `serve` resolves the report worker before it starts.
 - A prepared project root directory (for example a copy of `fixtures/mvp/project-a`) containing the bound report `reports/test-report.json` and the cited source files; `--project-root` must be an existing directory.
 - On the second device: `curl` and the copied certificate; sections 5–7 run there, sections 2–4 on the service host.
-- Three secret files outside the repository: the one-time enrollment token file (generate it with `synapbench enrollment issue --token-file ~/.config/synapbench/enroll.token`; 16–512 printable characters, mode 0600), the owner re-authentication secret (same length and character rules) and the TLS private key. Restrict them (for example `chmod 600`); keep them outside the repository.
+- Three secret files outside the repository: the one-time enrollment token file (generate it with `synapbench enrollment issue --token-file ~/.config/synapbench/enroll.token`; 16–512 printable characters, mode 0600), the owner re-authentication secret (same length and character rules) and the TLS private key. Restrict them (for example `chmod 600`); keep them outside the repository. Optionally keep a durable token store (`--api-enrollment-token-store`, for example `~/.local/share/synapbench/enroll-store.sqlite`, mode 0600) outside the repository; it stores only SHA-256 token hashes.
 - At least one allowed browser origin, for example `https://192.168.1.20:8443` for the browser shell or API client on the LAN.
 
 ## 2. Generate the certificate (service host, outside the repository)
 
-Use the LAN address as the subject alternative name so the second device verifies the host:
+Use the LAN address as the subject alternative name so the second device verifies the host, and keep the certificate/key pair outside the repository:
 
 ```bash
 install -d -m 700 ~/.config/synapbench/tls
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 \
-  -subj "/CN=synapbench-lan" \
-  -addext "subjectAltName=IP:192.168.1.20,DNS:synapbench.local" \
-  -keyout ~/.config/synapbench/tls/lan-key.pem \
-  -out ~/.config/synapbench/tls/lan-cert.pem
-chmod 600 ~/.config/synapbench/tls/lan-key.pem
+synapbench certificate generate \
+  --cert-file ~/.config/synapbench/tls/lan-cert.pem \
+  --key-file ~/.config/synapbench/tls/lan-key.pem \
+  --san 192.168.1.20 --san synapbench.local \
+  --days 30
 ```
+
+`certificate generate` writes a self-signed ECDSA P-256 certificate (mode 0644) and private key (mode 0600), refuses an existing cert/key path, a missing parent, identical paths and invalid SAN/days/common-name input, and prints one JSON line with `cert_file`, `key_file`, `generated` (`true`), `san`, `not_before`, `not_after` (unix seconds) and `sha256_fingerprint` (SHA-256 of the certificate DER). Record the fingerprint and validity window for section 8; the private key is never printed. The validity window runs from the current UTC date to `--days` later (1–365 days; default 30), so renew by regenerating before it expires.
 
 ## 3. Trust the certificate on the second device
 
@@ -45,7 +46,7 @@ printf '%s' '<owner-reauth-secret>' > ~/.config/synapbench/owner.reauth
 chmod 600 ~/.config/synapbench/owner.reauth
 ```
 
-`enrollment issue` prints `{"token_file":"...","issued":true}` and never the token value; the file is created mode 0600 and an existing path is refused. Retrieve the token for the `X-Enrollment-Token` header with `synapbench enrollment show --token-file ~/.config/synapbench/enroll.token` (prints `{"token_file":"...","enrollment_token":"..."}`). To rotate the token after consumption or suspected leakage, stop the service, run `synapbench enrollment reissue --token-file ~/.config/synapbench/enroll.token` (atomic replacement, mode 0600) and start the service again; a running service keeps its startup token until restarted, and a running `--api-write` instance keeps the accepted `POST /api/v1/admin/device-enrollments` issuance route.
+`enrollment issue` prints `{"token_file":"...","issued":true}` and never the token value; the file is created mode 0600 and an existing path is refused. Retrieve the token for the `X-Enrollment-Token` header with `synapbench enrollment show --token-file ~/.config/synapbench/enroll.token` (prints `{"token_file":"...","enrollment_token":"..."}`). With `--api-enrollment-token-store` the service imports the bootstrap token only if its hash is unknown and records consumption atomically, so a consumed token stays invalid across restarts. To rotate the token after consumption or suspected leakage either stop the service, run `synapbench enrollment reissue --token-file ~/.config/synapbench/enroll.token` (atomic replacement, mode 0600) and start the service again, or on a running `--api-write` instance use the admin reissue route in section 5; a running service keeps its startup token file value until restarted.
 
 ```bash
 synapbench serve \
@@ -61,13 +62,14 @@ synapbench serve \
   --api-allowed-origin https://synapbench.local:8443 \
   --api-audit-db ~/.local/share/synapbench/audit.db \
   --api-enrollment-token-file ~/.config/synapbench/enroll.token \
+  --api-enrollment-token-store ~/.local/share/synapbench/enroll-store.sqlite \
   --api-owner-reauth-file ~/.config/synapbench/owner.reauth \
   --api-tls-cert ~/.config/synapbench/tls/lan-cert.pem \
   --api-tls-key ~/.config/synapbench/tls/lan-key.pem \
   --api-write
 ```
 
-`--api-write` reaches the accepted write/control routes, the approval inbox and decision routes, the fresh owner re-authentication route, session revocation and device-enrollment issuance used in sections 6 and 7; without it the instance is read-only over the same TLS boundary and those routes answer `403 {"error":"route_not_allowed"}`. Drop the stop-file flag only if you stop the service another way. The first stdout line is the ready line: `{"contract_version":19,"kind":"product_api_ready","address":"192.168.1.20:8443"}`; because the TLS pair is set, reach it with `https://`.
+`--api-write` reaches the accepted write/control routes, the approval inbox and decision routes, the fresh owner re-authentication route, session revocation and device-enrollment issuance used in sections 6 and 7; without it the instance is read-only over the same TLS boundary and those routes answer `403 {"error":"route_not_allowed"}`. Drop the stop-file flag only if you stop the service another way. The first stdout line is the ready line: `{"contract_version":20,"kind":"product_api_ready","address":"192.168.1.20:8443"}`; because the TLS pair is set, reach it with `https://`.
 
 Refused before startup: only one of `--api-tls-cert`/`--api-tls-key`, a certificate/key path that is unreadable, missing, a directory, a symlink, not a regular file, empty, control-character-bearing or over 1024 bytes (`invalid service input: api_tls`), the wildcard addresses `0.0.0.0`, `::` and the IPv4-mapped IPv6 form `::ffff:0.0.0.0` as well as multicast/broadcast addresses (`invalid service input: api_addr`) and an unparseable certificate, a mismatched certificate/key pair or an expired certificate (`product API startup failed`). A missing or unreadable path is already refused as `api_tls`. The PEM paths must be regular files: symlinked certificate layouts (for example certbot `live/` links or container secret mounts) are refused as `api_tls`, so copy the real files into place (mode 600 for the key).
 
@@ -81,7 +83,7 @@ curl --cacert ~/.config/synapbench/lan-cert.pem \
   -H "Content-Length: 0"
 ```
 
-A successful enrollment returns `200` with `session_id`, `cookie_value` and `csrf_token`, and it is the only response that sets the `Set-Cookie` header (`HttpOnly; Secure; SameSite=Strict`); later authenticated responses never clear or replace the session cookie. Keep the cookie value and CSRF token in memory only; the enrollment token is consumed by the first enrollment and a second attempt returns `401`. Without `--api-write` there is no token-issuance route: to enroll another device, reissue the token file with `synapbench enrollment reissue --token-file ~/.config/synapbench/enroll.token` and restart the service with it. On a `--api-write` instance a newly enrolled owner session with fresh re-authentication can issue one more one-time token: `POST /api/v1/admin/device-enrollments` with body `{}`, headers `Cookie`, `Origin` and `X-CSRF-Token`; it returns `200 {"enrollment_token":"..."}` and is audited with `issued_one_time_token`.
+A successful enrollment returns `200` with `session_id`, `cookie_value` and `csrf_token`, and it is the only response that sets the `Set-Cookie` header (`HttpOnly; Secure; SameSite=Strict`); later authenticated responses never clear or replace the session cookie. Keep the cookie value and CSRF token in memory only; the enrollment token is consumed by the first enrollment and a second attempt returns `401`. Without `--api-write` there is no token-issuance route: to enroll another device, reissue the token file with `synapbench enrollment reissue --token-file ~/.config/synapbench/enroll.token` and restart the service with it. On a `--api-write` instance a newly enrolled owner session with fresh re-authentication can issue one more one-time token with `POST /api/v1/admin/device-enrollments` (body `{}`, headers `Cookie`, `Origin` and `X-CSRF-Token`), which returns `200 {"enrollment_token":"..."}` (CSPRNG `enroll-`-prefixed 71-character token) and is audited metadata-only as `enrollment_issued`. With a configured store the owner session can read the counts with `GET /api/v1/admin/device-enrollments` (`200 {"pending":n,"consumed":m,"revoked":k}`) and revoke every pending token while issuing a fresh one with `POST /api/v1/admin/device-enrollments/reissue` (body `{}`, fresh reauthentication within 120 s), audited as `enrollment_reissued`; no route returns a stored token value. Without the store the status route answers `503 {"error":"source_unavailable"}`, and the reissue route rotates the in-memory pending token.
 
 ## 6. Log in, read and subscribe
 
@@ -140,4 +142,4 @@ Expected results:
 
 ## 8. Record the evidence
 
-Record the second-device demonstration separately from fixtures: device, LAN address, certificate fingerprint and validity window, service invocation (without secret values), ready line, enrollment result, framed replay output, revocation closure and each refusal. Stop the service through the stop file (`touch ~/.config/synapbench/service.stop`, the `--stop-file` path of the invocation above) and record the summary line (`contract_version` `19`). Do not commit the certificate, private key or secret files.
+Record the second-device demonstration separately from fixtures: device, LAN address, certificate fingerprint and validity window, service invocation (without secret values), ready line, enrollment result, framed replay output, revocation closure and each refusal. Stop the service through the stop file (`touch ~/.config/synapbench/service.stop`, the `--stop-file` path of the invocation above) and record the summary line (`contract_version` `20`). Do not commit the certificate, private key or secret files.

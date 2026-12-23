@@ -1,5 +1,5 @@
 //! WP13 product API read model and write/control boundary, contract versions
-//! 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 11.
+//! 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 and 12.
 //!
 //! Durable task listing/detail and stored-event replay behind the WP02 remote
 //! boundary, plus the contract-version-2 task submission and stop/cancel/resume
@@ -14,7 +14,9 @@
 //! contract-version-9 route-scope pin-approval request and one-time approval
 //! consumption flow, the contract-version-10 project quota-usage read
 //! route exposing the latest recorded plan-quota usage snapshots and the
-//! contract-version-11 required bounded task-submission goal. The
+//! contract-version-11 required bounded task-submission goal. Contract version
+//! 12 adds the admin device-enrollment token status and reissue routes over
+//! the optional durable token store. The
 //! traits keep the HTTP/auth boundary independent from storage; `StorageProductData`
 //! maps the existing `Database::list_tasks`, `Database::get_task` and
 //! `Database::replay` read paths, `StorageProductControl` maps the existing
@@ -51,7 +53,7 @@ use crate::approvals::{
 };
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 11;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 12;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.

@@ -1,7 +1,7 @@
 /**
  * WP12 live product API connection: fail-closed parsers, an incremental SSE
  * decoder, a read-only stream state machine and same-origin fetch helpers for
- * the accepted WP13 product API contract version 11.
+ * the accepted WP13 product API contract version 12.
  *
  * The client submits one task id and its required bounded goal, sends
  * explicit stop, cancel and resume control actions and steering with an
@@ -25,7 +25,7 @@ import {
   type ParseResult,
 } from './events';
 
-export const LIVE_PRODUCT_API_CONTRACT_VERSION = 11;
+export const LIVE_PRODUCT_API_CONTRACT_VERSION = 12;
 export const LIVE_TASK_LIST_LIMIT = 256;
 export const LIVE_TASK_KEYS = [
   'task_id',
@@ -1627,7 +1627,7 @@ function utf8ByteLength(text: string): number {
 /**
  * Parses the exact sixteen-key approval summary returned by the approval
  * inbox and decision routes. Every field bound mirrors the accepted Rust
- * product API contract version 11 shape: tokens, a JSON object `parameters`
+ * product API contract version 12 shape: tokens, a JSON object `parameters`
  * within the storage byte bound, an array of at most 32 credential-scope
  * tokens within the storage aggregate byte bound, the fixed risk labels, a
  * 64-character lowercase hexadecimal `scope_hash`, the six fixed statuses,

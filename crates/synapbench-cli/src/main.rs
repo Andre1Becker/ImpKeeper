@@ -12,6 +12,7 @@ use synapbench_storage::{Database, ReplayOutcome};
 
 mod broker_grant;
 mod browser_fixture;
+mod certificate;
 mod doctor;
 mod dry_run;
 mod enrollment;
@@ -118,6 +119,8 @@ enum Command {
     BrokerGrant(broker_grant::BrokerGrantArgs),
     /// Issue, show or reissue the one-time device enrollment token file for `synapbench serve`.
     Enrollment(enrollment::EnrollmentArgs),
+    /// Generate a self-signed LAN TLS certificate/key pair for `synapbench serve`.
+    Certificate(certificate::CertificateArgs),
     /// Run the offline WP04 MCP client fixture.
     McpFixture {
         #[arg(long, value_enum, default_value = "stdio-discover")]
@@ -286,6 +289,10 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Command::Enrollment(args) => {
             let result = enrollment::run(&args)?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
+        Command::Certificate(args) => {
+            let result = certificate::run(&args)?;
             println!("{}", serde_json::to_string(&result)?);
         }
         Command::McpFixture { scenario } => {

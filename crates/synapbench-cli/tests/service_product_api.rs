@@ -659,12 +659,12 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
     stdout_lines.push(ready_line.clone());
     assert!(
         ready_line
-            .starts_with("{\"contract_version\":19,\"kind\":\"product_api_ready\",\"address\":\""),
+            .starts_with("{\"contract_version\":20,\"kind\":\"product_api_ready\",\"address\":\""),
         "ready line shape and key order: {ready_line}"
     );
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_exact_keys(&ready, &READY_KEYS, "ready line");
-    assert_eq!(ready["contract_version"], 19);
+    assert_eq!(ready["contract_version"], 20);
     assert_eq!(ready["kind"], "product_api_ready");
     let address: SocketAddr = ready["address"]
         .as_str()
@@ -702,7 +702,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
         thread::sleep(Duration::from_millis(20));
     };
     assert_exact_keys(&list, &LIST_KEYS, "task list");
-    assert_eq!(list["contract_version"], 11);
+    assert_eq!(list["contract_version"], 12);
     assert_eq!(list["project_id"], PROJECT);
     assert_eq!(list["truncated"], false);
     // The read-only service exposes the contract-version-8 route-scope listing
@@ -714,7 +714,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
         &["contract_version", "project_id", "settings", "truncated"],
         "route-scope listing",
     );
-    assert_eq!(scopes["contract_version"], 11);
+    assert_eq!(scopes["contract_version"], 12);
     assert_eq!(scopes["project_id"], "project-a");
     assert_eq!(scopes["settings"], json!([]));
     assert_eq!(scopes["truncated"], false);
@@ -737,7 +737,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
         &["contract_version", "emergency_stop", "report"],
         "emergency-stop report",
     );
-    assert_eq!(report["contract_version"], 11);
+    assert_eq!(report["contract_version"], 12);
     assert_eq!(report["emergency_stop"]["active"], false);
     assert_eq!(report["report"]["halted_tasks"], json!([]));
     assert_eq!(report["report"]["halted_triggers"], json!([]));
@@ -805,7 +805,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
     let (status, detail) = get_json(address, "/api/v1/projects/project-a/tasks/task-1", &cookie);
     assert_eq!(status, 200, "task detail: {detail}");
     assert_exact_keys(&detail, &DETAIL_KEYS, "task detail");
-    assert_eq!(detail["contract_version"], 11);
+    assert_eq!(detail["contract_version"], 12);
     assert_exact_keys(&detail["task"], &TASK_KEYS, "task detail task");
     assert_absent("task detail body", &detail.to_string());
 
@@ -843,7 +843,7 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
     let mut seqs = Vec::new();
     for frame in &frames {
         assert_exact_keys(frame, &FRAME_KEYS, "event frame");
-        assert_eq!(frame["contract_version"], 11);
+        assert_eq!(frame["contract_version"], 12);
         assert!(frame["cursor"].as_str().is_some_and(|c| !c.is_empty()));
         assert_exact_keys(&frame["event"], &EVENT_KEYS, "event envelope");
         assert!(frame["event"].get("thinking").is_none());
@@ -988,10 +988,10 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
             break value;
         }
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 19);
+        assert_eq!(value["contract_version"], 20);
     };
     assert_exact_keys(&summary, &SUMMARY_KEYS, "summary line");
-    assert_eq!(summary["contract_version"], 19);
+    assert_eq!(summary["contract_version"], 20);
     assert_eq!(summary["stop_reason"], "stop_requested");
     assert_eq!(summary["completed"], 1);
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -2122,12 +2122,12 @@ fn spawn_api_serve(
         .expect("read product API ready line");
     assert!(
         ready_line
-            .starts_with("{\"contract_version\":19,\"kind\":\"product_api_ready\",\"address\":\""),
+            .starts_with("{\"contract_version\":20,\"kind\":\"product_api_ready\",\"address\":\""),
         "ready line shape and key order: {ready_line}"
     );
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_exact_keys(&ready, &READY_KEYS, "ready line");
-    assert_eq!(ready["contract_version"], 19);
+    assert_eq!(ready["contract_version"], 20);
     assert_eq!(ready["kind"], "product_api_ready");
     let address: SocketAddr = ready["address"]
         .as_str()
@@ -2144,7 +2144,7 @@ fn spawn_api_serve(
     let tick_value: Value = serde_json::from_str(&first_tick)
         .unwrap_or_else(|_| panic!("non-JSON first stdout line: {first_tick}"));
     assert_exact_keys(&tick_value, &TICK_KEYS, "first tick line");
-    assert_eq!(tick_value["contract_version"], 19);
+    assert_eq!(tick_value["contract_version"], 20);
     assert_eq!(tick_value["tick"], 1);
     assert_eq!(tick_value["kind"], "idle");
     stdout_lines.push(first_tick);
@@ -2167,11 +2167,11 @@ fn read_api_summary(lines: &mut Vec<String>, rx: &Receiver<String>) -> Value {
             serde_json::from_str(&line).unwrap_or_else(|_| panic!("non-JSON stdout line: {line}"));
         if value.get("stop_reason").is_some() {
             assert_exact_keys(&value, &SUMMARY_KEYS, "summary line");
-            assert_eq!(value["contract_version"], 19);
+            assert_eq!(value["contract_version"], 20);
             return value;
         }
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 19);
+        assert_eq!(value["contract_version"], 20);
     }
 }
 
@@ -2211,7 +2211,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
     let (status, list) = get_json(address, "/api/v1/projects/project-a/tasks", &cookie);
     assert_eq!(status, 200, "task list: {list}");
     assert_exact_keys(&list, &LIST_KEYS, "task list");
-    assert_eq!(list["contract_version"], 11);
+    assert_eq!(list["contract_version"], 12);
     assert_eq!(list["tasks"].as_array().map(Vec::len), Some(0));
 
     // A write without fresh owner reauthentication is refused.
@@ -2272,7 +2272,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
         &["contract_version", "emergency_stop"],
         "emergency stop response",
     );
-    assert_eq!(body["contract_version"], 11);
+    assert_eq!(body["contract_version"], 12);
     let state = &body["emergency_stop"];
     assert_exact_keys(
         state,
@@ -2305,7 +2305,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
         &["contract_version", "emergency_stop"],
         "emergency stop release response",
     );
-    assert_eq!(body["contract_version"], 11);
+    assert_eq!(body["contract_version"], 12);
     let released = &body["emergency_stop"];
     assert_exact_keys(
         released,
@@ -2336,7 +2336,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
     );
     assert_eq!(status, 201, "submit task: {body}");
     assert_exact_keys(&body, &["contract_version", "task"], "submit response");
-    assert_eq!(body["contract_version"], 11);
+    assert_eq!(body["contract_version"], 12);
     assert!(
         !body.to_string().contains(submit_goal),
         "goal text must stay out of the submission response"
@@ -2425,7 +2425,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
         &["contract_version", "project_id", "approvals", "truncated"],
         "approval inbox",
     );
-    assert_eq!(body["contract_version"], 11);
+    assert_eq!(body["contract_version"], 12);
     assert_eq!(body["project_id"], "project-a");
     assert_eq!(body["approvals"], json!([]));
     assert_eq!(body["truncated"], false);
@@ -2447,7 +2447,7 @@ fn cli_serve_api_write_exposes_reauth_control_and_approval_surfaces() {
     let (status, list) = get_json(address, "/api/v1/projects/project-a/tasks", &cookie);
     assert_eq!(status, 200, "task list after writes: {list}");
     assert_exact_keys(&list, &LIST_KEYS, "task list after writes");
-    assert_eq!(list["contract_version"], 11);
+    assert_eq!(list["contract_version"], 12);
     assert_eq!(list["tasks"].as_array().map(Vec::len), Some(1));
     assert_eq!(list["tasks"][0]["task_id"], "task-api");
     assert_eq!(list["tasks"][0]["status"], "cancelled");
@@ -2608,7 +2608,7 @@ fn cli_serve_api_write_goal_less_task_stays_polling_and_is_cancellable_via_api()
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 19);
+        assert_eq!(value["contract_version"], 20);
         if value["kind"] == "busy" && value["reason"] == "goal_missing" {
             busy_tick = Some(value);
         }
@@ -2651,7 +2651,7 @@ fn cli_serve_api_write_goal_less_task_stays_polling_and_is_cancellable_via_api()
             break;
         }
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 19);
+        assert_eq!(value["contract_version"], 20);
         if value["kind"] == "idle" && value["task_id"].is_null() {
             idle_seen = true;
         }
@@ -2812,7 +2812,7 @@ fn cli_serve_api_write_pause_route_pauses_goal_less_task_at_safe_point_checkpoin
     );
     assert_eq!(status, 200, "pause control: {body}");
     assert_exact_keys(&body, &["contract_version", "task"], "pause response");
-    assert_eq!(body["contract_version"], 11);
+    assert_eq!(body["contract_version"], 12);
     assert_eq!(body["task"]["status"], "paused");
     assert_eq!(body["task"]["step"], 2);
     assert_eq!(body["task"]["version"], 3);
@@ -2840,7 +2840,7 @@ fn cli_serve_api_write_pause_route_pauses_goal_less_task_at_safe_point_checkpoin
         if value.get("stop_reason").is_some() {
             break;
         }
-        assert_eq!(value["contract_version"], 19);
+        assert_eq!(value["contract_version"], 20);
         if value["kind"] == "idle" && value["task_id"].is_null() {
             idle_seen = true;
         }
@@ -2955,7 +2955,7 @@ fn cli_serve_api_write_route_scope_set_list_and_clear_roundtrip() {
         &["contract_version", "action", "setting"],
         "route-scope set response",
     );
-    assert_eq!(body["contract_version"], 11);
+    assert_eq!(body["contract_version"], 12);
     assert_eq!(body["action"], "set");
     assert_exact_keys(
         &body["setting"],
@@ -3160,7 +3160,7 @@ fn cli_serve_exposes_quota_usage_route_on_read_only_and_write_instances() {
             &["contract_version", "project_id", "snapshots", "truncated"],
             "quota-usage response",
         );
-        assert_eq!(body["contract_version"], 11);
+        assert_eq!(body["contract_version"], 12);
         assert_eq!(body["project_id"], "project-a");
         assert_eq!(body["truncated"], false);
         let snapshots = body["snapshots"].as_array().expect("snapshots");
@@ -3276,7 +3276,7 @@ fn cli_serve_api_write_route_scope_pin_approval_request_decide_and_consume_flow(
         &["contract_version", "approval"],
         "pin approval response",
     );
-    assert_eq!(body["contract_version"], 11);
+    assert_eq!(body["contract_version"], 12);
     let approval = &body["approval"];
     assert_eq!(approval["status"], "pending");
     assert_eq!(approval["one_time"], true);
@@ -3293,7 +3293,7 @@ fn cli_serve_api_write_route_scope_pin_approval_request_decide_and_consume_flow(
     // The approval is visible in the existing inbox route.
     let (status, inbox) = get_json(address, "/api/v1/projects/project-a/approvals", &cookie);
     assert_eq!(status, 200, "approval inbox: {inbox}");
-    assert_eq!(inbox["contract_version"], 11);
+    assert_eq!(inbox["contract_version"], 12);
     let pending = inbox["approvals"].as_array().expect("pending approvals");
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0]["approval_id"], approval_id);
@@ -3343,7 +3343,7 @@ fn cli_serve_api_write_route_scope_pin_approval_request_decide_and_consume_flow(
         &pinned_write.to_string(),
     );
     assert_eq!(status, 200, "pin write with approval: {body}");
-    assert_eq!(body["contract_version"], 11);
+    assert_eq!(body["contract_version"], 12);
     assert_eq!(body["action"], "set");
     assert_eq!(body["setting"]["scope"], "task");
     assert_eq!(body["setting"]["scope_ref"], "task-pin");
@@ -3514,7 +3514,7 @@ fn cli_serve_api_write_emergency_stop_report_lists_halted_tasks_for_the_owner() 
         &["contract_version", "emergency_stop", "report"],
         "emergency-stop report",
     );
-    assert_eq!(report["contract_version"], 11);
+    assert_eq!(report["contract_version"], 12);
     assert_eq!(report["emergency_stop"]["active"], true);
     let halted = report["report"]["halted_tasks"]
         .as_array()
@@ -3632,7 +3632,7 @@ fn cli_serve_api_write_goal_submission_executes_through_the_service_loop() {
     );
     assert_eq!(status, 201, "submit task with goal: {body}");
     assert_exact_keys(&body, &["contract_version", "task"], "submit response");
-    assert_eq!(body["contract_version"], 11);
+    assert_eq!(body["contract_version"], 12);
     assert_exact_keys(&body["task"], &TASK_KEYS, "submit task");
     assert_eq!(body["task"]["task_id"], "task-goal");
     assert_eq!(body["task"]["status"], "queued");
@@ -3655,7 +3655,7 @@ fn cli_serve_api_write_goal_submission_executes_through_the_service_loop() {
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 19);
+        assert_eq!(value["contract_version"], 20);
         if value["kind"] == "ran" && value["task_id"] == "task-goal" {
             ran = Some(value);
         }
@@ -3667,7 +3667,7 @@ fn cli_serve_api_write_goal_submission_executes_through_the_service_loop() {
     let ran = ran.expect("ran tick");
     assert_eq!(ran["reason"], Value::Null);
     let runner = &ran["runner"];
-    assert_eq!(runner["contract_version"], 19);
+    assert_eq!(runner["contract_version"], 20);
     assert_eq!(runner["project_id"], PROJECT);
     assert_eq!(runner["task_id"], "task-goal");
     assert_eq!(runner["outcome"], "completed");
@@ -3870,7 +3870,7 @@ fn cli_serve_api_write_shared_approval_source_decides_waiting_task() {
             srv.stdout_lines.push(line.clone());
             let value: Value = serde_json::from_str(&line).expect("tick JSON");
             assert_exact_keys(&value, &TICK_KEYS, "tick line");
-            assert_eq!(value["contract_version"], 19);
+            assert_eq!(value["contract_version"], 20);
             if value["kind"] == "ran"
                 && value["task_id"] == task
                 && value["runner"]["outcome"] == expected_outcome
@@ -3904,7 +3904,7 @@ fn cli_serve_api_write_shared_approval_source_decides_waiting_task() {
         &["contract_version", "project_id", "approvals", "truncated"],
         "approval inbox",
     );
-    assert_eq!(inbox["contract_version"], 11);
+    assert_eq!(inbox["contract_version"], 12);
     assert_eq!(inbox["project_id"], "project-a");
     assert_eq!(inbox["truncated"], false);
     let approvals = inbox["approvals"].as_array().expect("approvals array");
@@ -3977,7 +3977,7 @@ fn cli_serve_api_write_shared_approval_source_decides_waiting_task() {
         &["contract_version", "approval"],
         "decision response",
     );
-    assert_eq!(decided["contract_version"], 11);
+    assert_eq!(decided["contract_version"], 12);
     assert_exact_keys(&decided["approval"], &approval_keys, "decided approval");
     assert_eq!(decided["approval"]["status"], "approved");
     assert!(decided["approval"]["decided_at"].as_i64().is_some());
@@ -4467,12 +4467,12 @@ fn cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anony
     stdout_lines.push(ready_line.clone());
     assert!(
         ready_line
-            .starts_with("{\"contract_version\":19,\"kind\":\"product_api_ready\",\"address\":\""),
+            .starts_with("{\"contract_version\":20,\"kind\":\"product_api_ready\",\"address\":\""),
         "ready line shape and key order: {ready_line}"
     );
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_exact_keys(&ready, &READY_KEYS, "ready line");
-    assert_eq!(ready["contract_version"], 19);
+    assert_eq!(ready["contract_version"], 20);
     assert_eq!(ready["kind"], "product_api_ready");
     let address: SocketAddr = ready["address"]
         .as_str()
@@ -4488,7 +4488,7 @@ fn cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anony
     let tick_value: Value = serde_json::from_str(&first_tick)
         .unwrap_or_else(|_| panic!("non-JSON first stdout line: {first_tick}"));
     assert_exact_keys(&tick_value, &TICK_KEYS, "first tick line");
-    assert_eq!(tick_value["contract_version"], 19);
+    assert_eq!(tick_value["contract_version"], 20);
     assert_eq!(tick_value["tick"], 1);
     assert_eq!(tick_value["kind"], "idle");
     stdout_lines.push(first_tick);
@@ -4541,7 +4541,7 @@ fn cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anony
     );
     let list: Value = serde_json::from_str(&body).expect("task list JSON");
     assert_exact_keys(&list, &LIST_KEYS, "task list");
-    assert_eq!(list["contract_version"], 11);
+    assert_eq!(list["contract_version"], 12);
     assert_eq!(list["project_id"], PROJECT);
     assert_eq!(list["tasks"].as_array().map(Vec::len), Some(0));
 
@@ -4653,7 +4653,7 @@ fn cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anony
         .expect("SSE data frame");
     let frame: Value = serde_json::from_str(frame_line).expect("SSE frame JSON");
     assert_exact_keys(&frame, &FRAME_KEYS, "SSE frame");
-    assert_eq!(frame["contract_version"], 11);
+    assert_eq!(frame["contract_version"], 12);
     assert_eq!(frame["event"]["type"], "task_created");
     assert_absent("tls stream", &stream_text);
 
@@ -4975,12 +4975,12 @@ fn cli_serve_api_lan_tls_read_only_mode_serves_reads_and_refuses_write_routes() 
     stdout_lines.push(ready_line.clone());
     assert!(
         ready_line
-            .starts_with("{\"contract_version\":19,\"kind\":\"product_api_ready\",\"address\":\""),
+            .starts_with("{\"contract_version\":20,\"kind\":\"product_api_ready\",\"address\":\""),
         "ready line shape and key order: {ready_line}"
     );
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_exact_keys(&ready, &READY_KEYS, "ready line");
-    assert_eq!(ready["contract_version"], 19);
+    assert_eq!(ready["contract_version"], 20);
     let address: SocketAddr = ready["address"]
         .as_str()
         .expect("bound address")
@@ -5005,7 +5005,7 @@ fn cli_serve_api_lan_tls_read_only_mode_serves_reads_and_refuses_write_routes() 
     );
     let list: Value = serde_json::from_str(&body).expect("task list JSON");
     assert_exact_keys(&list, &LIST_KEYS, "read-only task list");
-    assert_eq!(list["contract_version"], 11);
+    assert_eq!(list["contract_version"], 12);
     assert_eq!(list["project_id"], PROJECT);
 
     let reauth_body = format!(r#"{{"password":"{OWNER_REAUTH}"}}"#);
@@ -5157,7 +5157,7 @@ fn cli_serve_api_write_approval_persistence_survives_restart() {
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 19);
+        assert_eq!(value["contract_version"], 20);
         if value["kind"] == "ran" && value["runner"]["outcome"] == "waiting" {
             break value;
         }
@@ -5295,7 +5295,7 @@ fn cli_serve_api_write_approval_persistence_survives_restart() {
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 19);
+        assert_eq!(value["contract_version"], 20);
         if value["kind"] == "ran"
             && value["task_id"] == "task-restart"
             && value["runner"]["outcome"] == "completed"
@@ -5339,7 +5339,7 @@ fn cli_serve_api_write_approval_persistence_survives_restart() {
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 19);
+        assert_eq!(value["contract_version"], 20);
         if value["kind"] == "ran"
             && value["task_id"] == "task-deny"
             && value["runner"]["outcome"] == "waiting"
@@ -5424,7 +5424,7 @@ fn cli_serve_api_write_approval_persistence_survives_restart() {
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 19);
+        assert_eq!(value["contract_version"], 20);
         if value["kind"] == "ran"
             && value["task_id"] == "task-deny"
             && value["runner"]["outcome"] == "failed"
@@ -5626,7 +5626,7 @@ fn cli_serve_api_write_pending_approval_survives_forced_kill() {
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 19);
+        assert_eq!(value["contract_version"], 20);
         if value["kind"] == "ran" && value["runner"]["outcome"] == "waiting" {
             break value;
         }
@@ -5982,12 +5982,12 @@ fn cli_serve_api_unix_socket_mode_enrolls_reads_and_refuses_anonymous() {
     stdout_lines.push(ready_line.clone());
     assert!(
         ready_line
-            .starts_with("{\"contract_version\":19,\"kind\":\"product_api_ready\",\"address\":\""),
+            .starts_with("{\"contract_version\":20,\"kind\":\"product_api_ready\",\"address\":\""),
         "ready line shape and key order: {ready_line}"
     );
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_exact_keys(&ready, &READY_KEYS, "ready line");
-    assert_eq!(ready["contract_version"], 19);
+    assert_eq!(ready["contract_version"], 20);
     assert_eq!(ready["kind"], "product_api_ready");
     assert_eq!(
         ready["address"], socket_text,
@@ -5998,7 +5998,7 @@ fn cli_serve_api_unix_socket_mode_enrolls_reads_and_refuses_anonymous() {
         .expect("read first tick line");
     let tick_value: Value = serde_json::from_str(&first_tick).expect("tick JSON");
     assert_exact_keys(&tick_value, &TICK_KEYS, "first tick line");
-    assert_eq!(tick_value["contract_version"], 19);
+    assert_eq!(tick_value["contract_version"], 20);
     assert_eq!(tick_value["tick"], 1);
     assert_eq!(tick_value["kind"], "idle");
     stdout_lines.push(first_tick);
@@ -6059,7 +6059,7 @@ fn cli_serve_api_unix_socket_mode_enrolls_reads_and_refuses_anonymous() {
     assert_eq!(status, 200, "unix socket task list: {body}");
     let list: Value = serde_json::from_str(&body).expect("task list JSON");
     assert_exact_keys(&list, &LIST_KEYS, "unix socket task list");
-    assert_eq!(list["contract_version"], 11);
+    assert_eq!(list["contract_version"], 12);
     assert_eq!(list["project_id"], PROJECT);
     assert_eq!(list["tasks"].as_array().map(Vec::len), Some(0));
 
@@ -6163,12 +6163,12 @@ fn cli_serve_api_reverse_proxy_mode_enrolls_and_enforces_host_allowlist() {
     stdout_lines.push(ready_line.clone());
     assert!(
         ready_line
-            .starts_with("{\"contract_version\":19,\"kind\":\"product_api_ready\",\"address\":\""),
+            .starts_with("{\"contract_version\":20,\"kind\":\"product_api_ready\",\"address\":\""),
         "ready line shape and key order: {ready_line}"
     );
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_exact_keys(&ready, &READY_KEYS, "ready line");
-    assert_eq!(ready["contract_version"], 19);
+    assert_eq!(ready["contract_version"], 20);
     let address: SocketAddr = ready["address"]
         .as_str()
         .expect("bound address")
@@ -6180,7 +6180,7 @@ fn cli_serve_api_reverse_proxy_mode_enrolls_and_enforces_host_allowlist() {
         .expect("read first tick line");
     let tick_value: Value = serde_json::from_str(&first_tick).expect("tick JSON");
     assert_exact_keys(&tick_value, &TICK_KEYS, "first tick line");
-    assert_eq!(tick_value["contract_version"], 19);
+    assert_eq!(tick_value["contract_version"], 20);
     assert_eq!(tick_value["kind"], "idle");
     stdout_lines.push(first_tick);
 
@@ -6218,7 +6218,7 @@ fn cli_serve_api_reverse_proxy_mode_enrolls_and_enforces_host_allowlist() {
     assert_eq!(status, 200, "reverse-proxy task list: {body}");
     let list: Value = serde_json::from_str(&body).expect("task list JSON");
     assert_exact_keys(&list, &LIST_KEYS, "reverse-proxy task list");
-    assert_eq!(list["contract_version"], 11);
+    assert_eq!(list["contract_version"], 12);
     assert_eq!(list["project_id"], PROJECT);
     assert_eq!(list["tasks"].as_array().map(Vec::len), Some(0));
 
@@ -6336,7 +6336,7 @@ fn cli_serve_api_reverse_proxy_refuses_authenticated_requests_from_untrusted_pee
         .expect("read product API ready line");
     stdout_lines.push(ready_line.clone());
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
-    assert_eq!(ready["contract_version"], 19);
+    assert_eq!(ready["contract_version"], 20);
     let address: SocketAddr = ready["address"]
         .as_str()
         .expect("bound address")
@@ -6426,4 +6426,657 @@ fn cli_serve_refuses_non_utf8_unix_socket_path_before_opening_the_database() {
         !db.exists(),
         "refusal must happen before the database opens"
     );
+}
+
+struct StoreServe {
+    child: ChildGuard,
+    rx: Receiver<String>,
+    stderr: Option<thread::JoinHandle<String>>,
+    address: SocketAddr,
+    stdout_lines: Vec<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_store_serve(
+    db: &Path,
+    root: &Path,
+    stop_file: &Path,
+    audit_db: &Path,
+    token_file: &Path,
+    reauth_file: &Path,
+    store: Option<&Path>,
+    write: bool,
+) -> StoreServe {
+    let mut args = serve_args(db, root, "http://127.0.0.1:9", false);
+    args.extend([
+        "--poll-millis".to_string(),
+        "200".to_string(),
+        "--stop-file".to_string(),
+        stop_file.display().to_string(),
+    ]);
+    args.extend(api_args(
+        "127.0.0.1:0",
+        ORIGIN,
+        audit_db,
+        token_file,
+        reauth_file,
+    ));
+    if write {
+        args.push("--api-write".into());
+    }
+    if let Some(store) = store {
+        args.extend([
+            "--api-enrollment-token-store".into(),
+            store.display().to_string(),
+        ]);
+    }
+    let _ = fs::remove_file(stop_file);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_synapbench"))
+        .args(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn store serve");
+    let stdout = child.stdout.take().expect("stdout");
+    let stderr = child.stderr.take().expect("stderr");
+    let child = ChildGuard::new(child);
+    let (tx, rx): (_, Receiver<String>) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let stderr = thread::spawn(move || {
+        let mut text = String::new();
+        let _ = BufReader::new(stderr).read_to_string(&mut text);
+        text
+    });
+    let ready_line = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("read store serve ready line");
+    assert!(
+        ready_line
+            .starts_with("{\"contract_version\":20,\"kind\":\"product_api_ready\",\"address\":\""),
+        "ready line shape and key order: {ready_line}"
+    );
+    let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
+    assert_exact_keys(&ready, &READY_KEYS, "ready line");
+    let address: SocketAddr = ready["address"]
+        .as_str()
+        .expect("bound address")
+        .parse()
+        .expect("socket address");
+    StoreServe {
+        child,
+        rx,
+        stderr: Some(stderr),
+        address,
+        stdout_lines: vec![ready_line],
+    }
+}
+
+fn stop_store_serve(mut server: StoreServe, stop_file: &Path) -> (i32, String, Vec<String>) {
+    fs::write(stop_file, "").expect("write stop file");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let status = server
+            .child
+            .0
+            .as_mut()
+            .expect("child")
+            .try_wait()
+            .expect("poll serve");
+        match status {
+            Some(status) => {
+                server.child.0 = None;
+                while let Ok(line) = server.rx.try_recv() {
+                    server.stdout_lines.push(line);
+                }
+                let stderr = server
+                    .stderr
+                    .take()
+                    .expect("stderr handle")
+                    .join()
+                    .expect("join stderr");
+                return (
+                    status.code().unwrap_or(-1),
+                    stderr,
+                    std::mem::take(&mut server.stdout_lines),
+                );
+            }
+            None if Instant::now() >= deadline => {
+                panic!("store serve did not stop before the deadline");
+            }
+            None => thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
+
+fn try_enroll(addr: SocketAddr, token: &str) -> u16 {
+    let request = format!(
+        "POST /api/v1/auth/enroll HTTP/1.1\r\nHost: localhost\r\nX-Enrollment-Token: {token}\r\nX-Device-Name: store-device\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let (status, _, _) = raw_http(addr, &request);
+    status
+}
+
+fn is_generated_enrollment_token(token: &str) -> bool {
+    token.len() == 71
+        && token.starts_with("enroll-")
+        && token[7..]
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[test]
+fn cli_serve_api_write_enrollment_token_store_persists_consumption_and_reissues() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("store-api.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    copy_fixture_project("project-a", &root);
+    let token_file = dir.path().join("enroll.token");
+    fs::write(&token_file, ENROLL_TOKEN).expect("token file");
+    let reauth_file = dir.path().join("owner.reauth");
+    fs::write(&reauth_file, OWNER_REAUTH).expect("reauth file");
+    let audit_db = dir.path().join("audit.db");
+    let stop_file = dir.path().join("service.stop");
+    let store = dir.path().join("enroll-store.sqlite");
+
+    // First run: the bootstrap token is imported pending and consumed by one enrollment.
+    let server = spawn_store_serve(
+        &db,
+        &root,
+        &stop_file,
+        &audit_db,
+        &token_file,
+        &reauth_file,
+        Some(&store),
+        true,
+    );
+    assert_eq!(
+        try_enroll(server.address, ENROLL_TOKEN),
+        200,
+        "initial enrollment must succeed"
+    );
+    let (code, stderr, _) = stop_store_serve(server, &stop_file);
+    assert_eq!(code, 0, "first store serve stop failed: {stderr}");
+    assert!(
+        fs::metadata(&store).expect("store meta").len() > 0,
+        "store file must exist"
+    );
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&store)
+                .expect("store meta")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+    assert!(
+        !file_contains(&store, ENROLL_TOKEN.as_bytes()),
+        "store file must not contain the raw bootstrap token"
+    );
+
+    // Second run over the same store: the consumed bootstrap token stays
+    // consumed across the restart; a new token file supplies an owner session.
+    let fresh_token = "enroll-token-1234567890abcdef";
+    fs::write(&token_file, fresh_token).expect("fresh token file");
+    let server = spawn_store_serve(
+        &db,
+        &root,
+        &stop_file,
+        &audit_db,
+        &token_file,
+        &reauth_file,
+        Some(&store),
+        true,
+    );
+    assert_eq!(
+        try_enroll(server.address, ENROLL_TOKEN),
+        401,
+        "consumed token must stay consumed after restart"
+    );
+    let (cookie, csrf) = enroll(server.address, fresh_token);
+
+    let (status, counts) = get_json(server.address, "/api/v1/admin/device-enrollments", &cookie);
+    assert_eq!(status, 200, "status route: {counts}");
+    assert_exact_keys(
+        &counts,
+        &["pending", "consumed", "revoked"],
+        "status counts",
+    );
+    assert_eq!(counts["pending"], 0);
+    assert_eq!(counts["consumed"], 2);
+    assert_eq!(counts["revoked"], 0);
+    assert!(
+        !counts.to_string().contains(ENROLL_TOKEN) && !counts.to_string().contains(fresh_token),
+        "status route must never return token values"
+    );
+    let (status, body) = get_json(
+        server.address,
+        "/api/v1/admin/device-enrollments?extra=1",
+        &cookie,
+    );
+    assert_eq!(status, 400, "status query: {body}");
+    assert_eq!(body["error"], "invalid_query");
+
+    // Reissue requires fresh owner reauthentication and an empty object body.
+    let (status, body) = post_with_session(
+        server.address,
+        "/api/v1/admin/device-enrollments/reissue",
+        &cookie,
+        &csrf,
+        "{}",
+    );
+    assert_eq!(status, 403, "reissue before reauth: {body}");
+    assert_eq!(body["error"], "fresh reauthentication required");
+    let reauth_body = format!(r#"{{"password":"{OWNER_REAUTH}"}}"#);
+    let (status, body) = post_with_session(
+        server.address,
+        "/api/v1/auth/reauth",
+        &cookie,
+        &csrf,
+        &reauth_body,
+    );
+    assert_eq!(status, 200, "reauth: {body}");
+    let (status, body) = post_with_session(
+        server.address,
+        "/api/v1/admin/device-enrollments/reissue",
+        &cookie,
+        &csrf,
+        r#"{"unexpected":true}"#,
+    );
+    assert_eq!(status, 400, "reissue invalid body: {body}");
+    assert_eq!(body["error"], "invalid_body");
+
+    // The admin issuance route records a fresh pending token hash.
+    let (status, issued) = post_with_session(
+        server.address,
+        "/api/v1/admin/device-enrollments",
+        &cookie,
+        &csrf,
+        "{}",
+    );
+    assert_eq!(status, 200, "issue: {issued}");
+    assert_exact_keys(&issued, &["enrollment_token"], "issue response");
+    let issued_token = issued["enrollment_token"]
+        .as_str()
+        .expect("issued token")
+        .to_string();
+    assert!(
+        is_generated_enrollment_token(&issued_token),
+        "issued token format: {issued_token}"
+    );
+    let (status, counts) = get_json(server.address, "/api/v1/admin/device-enrollments", &cookie);
+    assert_eq!(status, 200);
+    assert_eq!(counts["pending"], 1);
+    assert_eq!(counts["consumed"], 2);
+    assert_eq!(counts["revoked"], 0);
+
+    let (status, reissued) = post_with_session(
+        server.address,
+        "/api/v1/admin/device-enrollments/reissue",
+        &cookie,
+        &csrf,
+        "{}",
+    );
+    assert_eq!(status, 200, "reissue: {reissued}");
+    assert_exact_keys(&reissued, &["enrollment_token"], "reissue response");
+    let reissued_token = reissued["enrollment_token"]
+        .as_str()
+        .expect("reissued token")
+        .to_string();
+    assert!(
+        is_generated_enrollment_token(&reissued_token),
+        "reissued token format: {reissued_token}"
+    );
+    assert!(
+        !reissued.to_string().contains(fresh_token) && !reissued.to_string().contains(ENROLL_TOKEN)
+    );
+    let (status, counts) = get_json(server.address, "/api/v1/admin/device-enrollments", &cookie);
+    assert_eq!(status, 200);
+    assert_eq!(counts["pending"], 1);
+    assert_eq!(counts["consumed"], 2);
+    assert_eq!(counts["revoked"], 1);
+
+    // The reissue revoked the pending issued token; the reissued token
+    // enrolls exactly once and every earlier token stays dead.
+    assert_eq!(try_enroll(server.address, &issued_token), 401);
+    assert_eq!(try_enroll(server.address, &reissued_token), 200);
+    assert_eq!(try_enroll(server.address, &reissued_token), 401);
+    assert_eq!(try_enroll(server.address, ENROLL_TOKEN), 401);
+    assert_eq!(try_enroll(server.address, fresh_token), 401);
+    let (status, counts) = get_json(server.address, "/api/v1/admin/device-enrollments", &cookie);
+    assert_eq!(status, 200);
+    assert_eq!(counts["pending"], 0);
+    assert_eq!(counts["consumed"], 3);
+    assert_eq!(counts["revoked"], 1);
+
+    let (code, stderr, lines) = stop_store_serve(server, &stop_file);
+    assert_eq!(code, 0, "second store serve stop failed: {stderr}");
+    let stdout = lines.join("\n");
+    for secret in [
+        ENROLL_TOKEN,
+        fresh_token,
+        issued_token.as_str(),
+        reissued_token.as_str(),
+        OWNER_REAUTH,
+    ] {
+        assert!(!stdout.contains(secret), "secret leaked to stdout");
+        assert!(!stderr.contains(secret), "secret leaked to stderr");
+    }
+    for path in [
+        &store,
+        &db,
+        &audit_db,
+        &PathBuf::from(format!("{}-wal", store.display())),
+        &PathBuf::from(format!("{}-shm", store.display())),
+        &PathBuf::from(format!("{}-wal", db.display())),
+        &PathBuf::from(format!("{}-shm", db.display())),
+        &PathBuf::from(format!("{}-wal", audit_db.display())),
+        &PathBuf::from(format!("{}-shm", audit_db.display())),
+    ] {
+        if !path.exists() {
+            continue;
+        }
+        for secret in [
+            ENROLL_TOKEN,
+            fresh_token,
+            issued_token.as_str(),
+            reissued_token.as_str(),
+            OWNER_REAUTH,
+        ] {
+            assert!(
+                !file_contains(path, secret.as_bytes()),
+                "secret leaked into {}",
+                path.display()
+            );
+        }
+    }
+    let mut found_reissued = false;
+    for entry in fs::read_dir(dir.path()).expect("read dir") {
+        let path = entry.expect("entry").path();
+        if path.is_file()
+            && (file_contains(&path, reissued_token.as_bytes())
+                || file_contains(&path, issued_token.as_bytes()))
+        {
+            found_reissued = true;
+        }
+    }
+    assert!(
+        !found_reissued,
+        "issued and reissued tokens must not be persisted anywhere on disk"
+    );
+    let audit = rusqlite::Connection::open(&audit_db).expect("audit open");
+    let reissued_rows: Vec<String> = audit
+        .prepare(
+            "SELECT detail_json FROM audit_log WHERE action = 'enrollment' AND outcome = 'allowed' AND detail_json LIKE '%enrollment_reissued%'",
+        )
+        .expect("prepare")
+        .query_map([], |row| row.get(0))
+        .expect("query")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect");
+    assert_eq!(reissued_rows, vec![r#"{"enrollment_reissued":true}"#]);
+    let issued_rows: Vec<String> = audit
+        .prepare(
+            "SELECT detail_json FROM audit_log WHERE action = 'enrollment' AND outcome = 'allowed' AND detail_json LIKE '%enrollment_issued%'",
+        )
+        .expect("prepare")
+        .query_map([], |row| row.get(0))
+        .expect("query")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect");
+    assert_eq!(issued_rows, vec![r#"{"enrollment_issued":true}"#]);
+
+    // A restart over the same store keeps the revoked/consumed counts.
+    let third_token = "enroll-token-abcdef1234567890";
+    fs::write(&token_file, third_token).expect("third token file");
+    let server = spawn_store_serve(
+        &db,
+        &root,
+        &stop_file,
+        &audit_db,
+        &token_file,
+        &reauth_file,
+        Some(&store),
+        true,
+    );
+    assert_eq!(try_enroll(server.address, &reissued_token), 401);
+    assert_eq!(try_enroll(server.address, &issued_token), 401);
+    let (cookie, _) = enroll(server.address, third_token);
+    let (status, counts) = get_json(server.address, "/api/v1/admin/device-enrollments", &cookie);
+    assert_eq!(status, 200);
+    assert_eq!(counts["pending"], 0);
+    assert_eq!(counts["consumed"], 4);
+    assert_eq!(counts["revoked"], 1);
+    let (code, stderr, _) = stop_store_serve(server, &stop_file);
+    assert_eq!(code, 0, "third store serve stop failed: {stderr}");
+
+    // A drifted store schema fails closed before the ready line.
+    let drifted = dir.path().join("drifted-store.sqlite");
+    let conn = rusqlite::Connection::open(&drifted).expect("drifted conn");
+    conn.execute_batch(
+        "CREATE TABLE enrollment_tokens (
+            token_hash TEXT PRIMARY KEY,
+            state TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        ) STRICT;",
+    )
+    .expect("drifted schema");
+    drop(conn);
+    let mut args = serve_args(&db, &root, "http://127.0.0.1:9", false);
+    args.extend(api_args(
+        "127.0.0.1:0",
+        ORIGIN,
+        &audit_db,
+        &token_file,
+        &reauth_file,
+    ));
+    args.extend([
+        "--api-enrollment-token-store".into(),
+        drifted.display().to_string(),
+    ]);
+    let output = Command::new(env!("CARGO_BIN_EXE_synapbench"))
+        .args(&args)
+        .output()
+        .expect("run drifted store serve");
+    assert!(!output.status.success());
+    assert!(
+        output.stdout.is_empty(),
+        "drifted store must fail before the ready line: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("product API enrollment token store failed: enrollment token store schema"),
+        "expected store schema label: {stderr}"
+    );
+}
+
+#[test]
+fn cli_serve_api_admin_token_routes_keep_in_memory_behavior_and_guards() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("memory-api.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    copy_fixture_project("project-a", &root);
+    let token_file = dir.path().join("enroll.token");
+    fs::write(&token_file, ENROLL_TOKEN).expect("token file");
+    let reauth_file = dir.path().join("owner.reauth");
+    fs::write(&reauth_file, OWNER_REAUTH).expect("reauth file");
+    let audit_db = dir.path().join("audit.db");
+    let stop_file = dir.path().join("service.stop");
+
+    // Write-enabled instance without a durable store: status is unavailable,
+    // reissue rotates the in-memory token.
+    let server = spawn_store_serve(
+        &db,
+        &root,
+        &stop_file,
+        &audit_db,
+        &token_file,
+        &reauth_file,
+        None,
+        true,
+    );
+    let (cookie, csrf) = enroll(server.address, ENROLL_TOKEN);
+    let (status, body) = get_json(server.address, "/api/v1/admin/device-enrollments", &cookie);
+    assert_eq!(status, 503, "status without store: {body}");
+    assert_eq!(body["error"], "source_unavailable");
+    let reauth_body = format!(r#"{{"password":"{OWNER_REAUTH}"}}"#);
+    let (status, body) = post_with_session(
+        server.address,
+        "/api/v1/auth/reauth",
+        &cookie,
+        &csrf,
+        &reauth_body,
+    );
+    assert_eq!(status, 200, "reauth: {body}");
+    let (status, reissued) = post_with_session(
+        server.address,
+        "/api/v1/admin/device-enrollments/reissue",
+        &cookie,
+        &csrf,
+        "{}",
+    );
+    assert_eq!(status, 200, "in-memory reissue: {reissued}");
+    let reissued_token = reissued["enrollment_token"]
+        .as_str()
+        .expect("reissued token")
+        .to_string();
+    assert!(is_generated_enrollment_token(&reissued_token));
+    assert_eq!(try_enroll(server.address, ENROLL_TOKEN), 401);
+    assert_eq!(try_enroll(server.address, &reissued_token), 200);
+    assert_eq!(try_enroll(server.address, &reissued_token), 401);
+    let (code, stderr, _) = stop_store_serve(server, &stop_file);
+    assert_eq!(code, 0, "memory serve stop failed: {stderr}");
+
+    // Read-only instance: the admin routes stay behind route_not_allowed.
+    let fresh_token = "enroll-token-abcdef1234567890";
+    fs::write(&token_file, fresh_token).expect("fresh token file");
+    let server = spawn_store_serve(
+        &db,
+        &root,
+        &stop_file,
+        &audit_db,
+        &token_file,
+        &reauth_file,
+        None,
+        false,
+    );
+    let (cookie, csrf) = enroll(server.address, fresh_token);
+    let (status, body) = get_json(server.address, "/api/v1/admin/device-enrollments", &cookie);
+    assert_eq!(status, 403, "read-only status: {body}");
+    assert_eq!(body["error"], "route_not_allowed");
+    let (status, body) = post_with_session(
+        server.address,
+        "/api/v1/admin/device-enrollments/reissue",
+        &cookie,
+        &csrf,
+        "{}",
+    );
+    assert_eq!(status, 403, "read-only reissue: {body}");
+    assert_eq!(body["error"], "route_not_allowed");
+    let (status, body) = post_with_session(
+        server.address,
+        "/api/v1/admin/device-enrollments",
+        &cookie,
+        &csrf,
+        "{}",
+    );
+    assert_eq!(status, 403, "read-only issuance: {body}");
+    assert_eq!(body["error"], "route_not_allowed");
+    let (code, stderr, _) = stop_store_serve(server, &stop_file);
+    assert_eq!(code, 0, "read-only serve stop failed: {stderr}");
+}
+
+#[test]
+fn cli_serve_refuses_invalid_enrollment_token_store_paths_before_opening_the_database() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    let db = dir.path().join("store-preflight.sqlite");
+    let mut args = valid_api_command(&dir, &db, &root, "127.0.0.1:0");
+    args.extend([
+        "--api-enrollment-token-store".into(),
+        db.display().to_string(),
+    ]);
+    let output = Command::new(env!("CARGO_BIN_EXE_synapbench"))
+        .args(&args)
+        .output()
+        .expect("run serve");
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("invalid service input: api_enrollment_token_store"),
+        "db collision label: {stderr}"
+    );
+    assert!(!db.exists(), "preflight refusal must precede database open");
+
+    let audit_db = dir.path().join("audit.db");
+    let mut args = valid_api_command(&dir, &db, &root, "127.0.0.1:0");
+    args.extend([
+        "--api-enrollment-token-store".into(),
+        audit_db.display().to_string(),
+    ]);
+    let output = Command::new(env!("CARGO_BIN_EXE_synapbench"))
+        .args(&args)
+        .output()
+        .expect("run serve");
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("invalid service input: api_enrollment_token_store"),
+        "audit collision label: {stderr}"
+    );
+    assert!(!db.exists());
+
+    let mut args = valid_api_command(&dir, &db, &root, "127.0.0.1:0");
+    args.extend([
+        "--api-enrollment-token-store".into(),
+        "bad\nstore.sqlite".into(),
+    ]);
+    let output = Command::new(env!("CARGO_BIN_EXE_synapbench"))
+        .args(&args)
+        .output()
+        .expect("run serve");
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("invalid service input: api_enrollment_token_store"),
+        "control path label: {stderr}"
+    );
+    assert!(!db.exists());
+
+    // The flag alone belongs to the API group and is refused as api_flags.
+    let store = dir.path().join("store.sqlite");
+    let mut args = serve_args(&db, &root, "http://127.0.0.1:9", false);
+    args.extend([
+        "--api-enrollment-token-store".into(),
+        store.display().to_string(),
+    ]);
+    let output = Command::new(env!("CARGO_BIN_EXE_synapbench"))
+        .args(&args)
+        .output()
+        .expect("run serve");
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("invalid service input: api_flags"),
+        "partial group label: {stderr}"
+    );
+    assert!(!db.exists());
+    assert!(!store.exists());
 }

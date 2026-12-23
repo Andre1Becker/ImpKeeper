@@ -534,7 +534,7 @@ export const fixture: ShellFixture = {
       },
     ],
     quotaUsage: {
-      contract_version: 11,
+      contract_version: 12,
       project_id: PROJECT_ID,
       snapshots: [
         {
