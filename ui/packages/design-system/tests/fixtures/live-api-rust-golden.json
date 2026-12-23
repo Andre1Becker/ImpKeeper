@@ -105,6 +105,109 @@
     "truncated": false
   },
   "write": {
+    "control_before_reauth": {
+      "body": {
+        "error": "fresh_reauth_required"
+      },
+      "content_type": "application/json",
+      "status": 403
+    },
+    "control_blocked": {
+      "body": {
+        "error": "control_blocked"
+      },
+      "content_type": "application/json",
+      "status": 409
+    },
+    "control_cancel": {
+      "body": {
+        "contract_version": 11,
+        "task": {
+          "attempt": 1,
+          "next_eligible_at": null,
+          "resume_policy": "auto",
+          "status": "cancelled",
+          "step": 0,
+          "task_id": "task-gamma",
+          "updated_at": 1767225600,
+          "version": 5,
+          "wait_reason": null
+        }
+      },
+      "content_type": "application/json",
+      "status": 200
+    },
+    "control_invalid_body": {
+      "body": {
+        "error": "invalid_body"
+      },
+      "content_type": "application/json",
+      "status": 400
+    },
+    "control_invalid_transition": {
+      "body": {
+        "error": "invalid_transition"
+      },
+      "content_type": "application/json",
+      "status": 409
+    },
+    "control_missing_checkpoint": {
+      "body": {
+        "error": "missing_checkpoint"
+      },
+      "content_type": "application/json",
+      "status": 409
+    },
+    "control_not_found": {
+      "body": {
+        "error": "not_found"
+      },
+      "content_type": "application/json",
+      "status": 404
+    },
+    "control_resume": {
+      "body": {
+        "contract_version": 11,
+        "task": {
+          "attempt": 1,
+          "next_eligible_at": null,
+          "resume_policy": "auto",
+          "status": "queued",
+          "step": 0,
+          "task_id": "task-gamma",
+          "updated_at": 1767225600,
+          "version": 4,
+          "wait_reason": null
+        }
+      },
+      "content_type": "application/json",
+      "status": 200
+    },
+    "control_stop": {
+      "body": {
+        "contract_version": 11,
+        "task": {
+          "attempt": 1,
+          "next_eligible_at": null,
+          "resume_policy": "auto",
+          "status": "stopped",
+          "step": 0,
+          "task_id": "task-gamma",
+          "updated_at": 1767225600,
+          "version": 3,
+          "wait_reason": null
+        }
+      },
+      "content_type": "application/json",
+      "status": 200
+    },
+    "control_version_conflict": {
+      "body": {
+        "error": "version_conflict"
+      },
+      "content_type": "application/json",
+      "status": 409
+    },
     "reauth_success": {
       "body": {
         "reauthenticated": true

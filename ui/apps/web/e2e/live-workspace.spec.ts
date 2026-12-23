@@ -105,6 +105,14 @@ interface LiveRequests {
   enrollHeaders: Array<Record<string, string>>;
 }
 
+function controlBody(key: string): unknown {
+  const body = golden.write[key]!.body as {
+    contract_version: number;
+    task: Record<string, unknown>;
+  };
+  return { contract_version: body.contract_version, task: { ...body.task, task_id: 'task-alpha' } };
+}
+
 function createdTaskFrame(): string {
   return `id: 1\nevent: task_event\ndata: ${JSON.stringify({
     contract_version: 11,
@@ -242,14 +250,21 @@ test('live workspace connects, replays with cursor reconnect, keeps drafts and s
   expect(await page.locator('body').innerText()).not.toContain(HIDDEN);
   expect(await page.content()).not.toContain(HIDDEN);
 
-  const authorityButtons = await page
-    .getByRole('button')
-    .evaluateAll((buttons) =>
-      buttons
-        .map((button) => (button.textContent ?? '').trim())
-        .filter((label) => /^(approve|deny|pause|stop|cancel|steer)/i.test(label)),
-    );
-  expect(authorityButtons).toEqual([]);
+  const authorityButtons = await page.getByRole('button').evaluateAll((buttons) =>
+    buttons
+      .map((button) => ({
+        testId: button.getAttribute('data-testid'),
+        label: (button.textContent ?? '').trim(),
+      }))
+      .filter((button) => /^(approve|deny|pause|stop|cancel|steer|resume)/i.test(button.label)),
+  );
+  // The only authority-shaped controls are the fixed live task controls for
+  // the selected task; no approve, deny, pause or steering control exists.
+  expect(authorityButtons).toEqual([
+    { testId: 'live-control-stop', label: 'Stop task' },
+    { testId: 'live-control-cancel', label: 'Cancel task' },
+    { testId: 'live-control-resume', label: 'Resume task' },
+  ]);
 
   const html = await page.content();
   expect(html).not.toContain(ENROLL_TOKEN);
@@ -699,4 +714,268 @@ test('live writer keeps refusals visible, never retries and passes accessibility
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze();
   expect(zoomAxe.violations).toEqual([]);
+});
+
+test('live task controls stop, cancel and resume only after confirmation and pass accessibility', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
+  expectedConsoleErrors = [
+    'Failed to load resource: the server responded with a status of 409 (Conflict)',
+    'Failed to load resource: the server responded with a status of 409 (Conflict)',
+    'Failed to load resource: the server responded with a status of 409 (Conflict)',
+    'Failed to load resource: the server responded with a status of 409 (Conflict)',
+    'Failed to load resource: the server responded with a status of 403 (Forbidden)',
+    'Failed to load resource: the server responded with a status of 404 (Not Found)',
+    'Failed to load resource: the server responded with a status of 400 (Bad Request)',
+  ];
+  const secret = 'owner-reauth-fixture-secret';
+  const controlLog: Array<{
+    path: string;
+    headers: Record<string, string>;
+    body: unknown;
+  }> = [];
+  const controlResponses = [
+    { status: 200, body: controlBody('control_stop') },
+    { status: 200, body: controlBody('control_resume') },
+    { status: 200, body: controlBody('control_cancel') },
+    { status: 409, body: golden.write.control_version_conflict!.body },
+    { status: 403, body: golden.write.control_before_reauth!.body },
+    { status: 409, body: golden.write.control_invalid_transition!.body },
+    { status: 409, body: golden.write.control_missing_checkpoint!.body },
+    { status: 409, body: golden.write.control_blocked!.body },
+    { status: 404, body: golden.write.control_not_found!.body },
+    { status: 400, body: golden.write.control_invalid_body!.body },
+  ];
+  let controlIndex = 0;
+  const paths: string[] = [];
+  await page.route(/\/api\/v1\//, async (route: Route) => {
+    const request = route.request();
+    const url = request.url();
+    const pathname = new URL(url).pathname;
+    paths.push(pathname);
+    if (url.endsWith('/api/v1/auth/enroll')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        }),
+      });
+      return;
+    }
+    if (url.endsWith('/api/v1/auth/reauth')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(golden.write.reauth_success!.body),
+      });
+      return;
+    }
+    if (url.includes('/events')) {
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+        body: `event: resync\ndata: ${JSON.stringify({
+          contract_version: 11,
+          error: 'resync_required',
+          min_seq: 2,
+        })}\n\n`,
+      });
+      return;
+    }
+    if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(golden.task_list),
+      });
+      return;
+    }
+    if (url.endsWith(`/projects/${golden.project_id}/tasks/task-alpha/control`)) {
+      controlLog.push({ path: pathname, headers: request.headers(), body: request.postDataJSON() });
+      const response = controlResponses[Math.min(controlIndex, controlResponses.length - 1)]!;
+      controlIndex += 1;
+      await route.fulfill({
+        status: response.status,
+        contentType: 'application/json',
+        body: JSON.stringify(response.body),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'not_found' }),
+    });
+  });
+
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await connect(page);
+  const controls = page.getByRole('region', { name: 'Task controls' });
+  await expect(controls).toBeVisible();
+  await expect(page.getByTestId('live-control-stop')).toHaveText('Stop task');
+  await expect(page.getByTestId('live-control-cancel')).toHaveText('Cancel task');
+  await expect(page.getByTestId('live-control-resume')).toHaveText('Resume task');
+  await expect(page.locator('[data-testid="live-control-pause"]')).toHaveCount(0);
+  expect(controlLog).toHaveLength(0);
+
+  // The confirmation gate names project, task id, action and expected version
+  // and sends nothing until confirmed.
+  await page.getByTestId('live-control-stop').click();
+  const confirmText = page.getByTestId('live-control-confirm-text');
+  await expect(confirmText).toContainText('Stop');
+  await expect(confirmText).toContainText('task-alpha');
+  await expect(confirmText).toContainText(golden.project_id);
+  await expect(confirmText).toContainText('expected version 2');
+  await expect(page.getByTestId('live-control-confirm')).toHaveText('Confirm stop task');
+  expect(controlLog).toHaveLength(0);
+  await page.getByTestId('live-control-close').click();
+  await expect(page.getByTestId('live-control-confirm-panel')).toHaveCount(0);
+  expect(controlLog).toHaveLength(0);
+
+  // Keyboard operation: Enter on Stop opens the gate and moves focus to the
+  // confirm control, so Enter sends the one request without tabbing from the
+  // top; focus returns to the action button afterwards.
+  await page.getByTestId('live-control-stop').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-control-confirm-panel')).toBeVisible();
+  await expect(page.getByTestId('live-control-stop')).toBeEnabled();
+  await expect(page.getByTestId('live-control-confirm')).toBeFocused();
+  expect(controlLog).toHaveLength(0);
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-control-status')).toContainText(
+    'Task task-alpha stop accepted (stopped, version 3).',
+  );
+  await expect(page.getByTestId('live-control-stop')).toBeFocused();
+  expect(controlLog).toHaveLength(1);
+  expect(controlLog[0]!.path).toBe(
+    `/api/v1/projects/${golden.project_id}/tasks/task-alpha/control`,
+  );
+  expect(controlLog[0]!.body).toEqual({ action: 'stop', expected_version: 2 });
+  expect(controlLog[0]!.headers['x-csrf-token']).toBe(CSRF);
+  expect(controlLog[0]!.headers['origin']).toBe(BASE_URL);
+  expect(controlLog[0]!.headers['content-type']).toContain('application/json');
+  const stoppedRow = page.getByTestId('live-task-task-alpha');
+  await expect(stoppedRow).toContainText('Stopped');
+  await expect(stoppedRow).toContainText('Version 3');
+  await expect(stoppedRow).toHaveAttribute('aria-pressed', 'true');
+
+  // The merged summary version feeds the next confirmation gate.
+  await page.getByTestId('live-control-resume').click();
+  await expect(confirmText).toContainText('Resume');
+  await expect(confirmText).toContainText('expected version 3');
+  await page.getByTestId('live-control-confirm').click();
+  await expect(page.getByTestId('live-control-status')).toContainText(
+    'Task task-alpha resume accepted (queued, version 4).',
+  );
+  expect(controlLog).toHaveLength(2);
+  expect(controlLog[1]!.body).toEqual({ action: 'resume', expected_version: 3 });
+  await expect(stoppedRow).toContainText('Queued');
+  await expect(stoppedRow).toContainText('Version 4');
+
+  await page.getByTestId('live-control-cancel').click();
+  await expect(confirmText).toContainText('Cancel');
+  await expect(confirmText).toContainText('expected version 4');
+  await page.getByTestId('live-control-confirm').click();
+  await expect(page.getByTestId('live-control-status')).toContainText(
+    'Task task-alpha cancel accepted (cancelled, version 5).',
+  );
+  expect(controlLog).toHaveLength(3);
+  expect(controlLog[2]!.body).toEqual({ action: 'cancel', expected_version: 4 });
+  await expect(stoppedRow).toContainText('Cancelled');
+  await expect(stoppedRow).toContainText('Version 5');
+
+  // Refusals keep the fixed labels, the selection and the list; one request
+  // per confirmed action and no automatic retry.
+  await page.getByTestId('live-reauth-secret-input').fill(secret);
+  await page.getByTestId('live-reauth-button').click();
+  await expect(page.getByTestId('live-reauth-state')).toHaveAttribute('data-reauth', 'fresh');
+  await page.getByTestId('live-control-stop').click();
+  await page.getByTestId('live-control-confirm').click();
+  await expect(page.getByTestId('live-control-error')).toContainText(
+    'Task changed; reload required',
+  );
+  expect(controlLog).toHaveLength(4);
+  await expect(page.getByTestId('live-reauth-state')).toHaveAttribute('data-reauth', 'fresh');
+  await expect(stoppedRow).toHaveAttribute('aria-pressed', 'true');
+  await expect(stoppedRow).toContainText('Version 5');
+
+  await page.getByTestId('live-reauth-secret-input').fill('typed-second-secret');
+  await page.getByTestId('live-control-stop').click();
+  await page.getByTestId('live-control-confirm').click();
+  await expect(page.getByTestId('live-control-error')).toContainText(
+    'Fresh reauthentication required',
+  );
+  await expect(page.getByTestId('live-reauth-state')).toHaveAttribute('data-reauth', 'none');
+  await expect(page.getByTestId('live-reauth-secret-input')).toHaveValue('');
+  expect(controlLog).toHaveLength(5);
+  await page.waitForTimeout(400);
+  expect(controlLog).toHaveLength(5);
+  expect(await page.content()).not.toContain(secret);
+
+  for (const [label, expectedLength] of [
+    ['Task status does not allow this action', 6],
+    ['No retained checkpoint to resume', 7],
+    ['Blocked by a task control guard', 8],
+    ['Not found', 9],
+    ['Request body rejected', 10],
+  ] as const) {
+    await page.getByTestId('live-control-stop').click();
+    await page.getByTestId('live-control-confirm').click();
+    await expect(page.getByTestId('live-control-error')).toContainText(label);
+    expect(controlLog).toHaveLength(expectedLength);
+    await expect(stoppedRow).toHaveAttribute('aria-pressed', 'true');
+  }
+  await expect(page.getByTestId('live-task-task-beta')).toContainText('Queued');
+
+  // Keep the confirmation gate open while auditing accessibility.
+  await page.getByTestId('live-control-stop').click();
+  await expect(page.getByTestId('live-control-confirm-panel')).toBeVisible();
+  const metrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    verticalOverflow: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+  }));
+  expect(metrics.horizontalOverflow).toBeLessThanOrEqual(1);
+  expect(metrics.verticalOverflow).toBeLessThanOrEqual(1);
+  const axe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(axe.violations).toEqual([]);
+
+  await page.setViewportSize({ width: 640, height: 450 });
+  const zoomMetrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  }));
+  expect(zoomMetrics.horizontalOverflow).toBeLessThanOrEqual(1);
+  const zoomAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(zoomAxe.violations).toEqual([]);
+
+  // The open confirmation gate also passes axe in the light appearance.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.reload();
+  await connect(page);
+  await page.getByTestId('live-control-stop').click();
+  await expect(page.getByTestId('live-control-confirm-panel')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-resolved', 'light');
+  const lightAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(lightAxe.violations).toEqual([]);
+
+  expect(
+    paths.every(
+      (pathname) =>
+        pathname === '/api/v1/auth/enroll' ||
+        pathname === '/api/v1/auth/reauth' ||
+        pathname === `/api/v1/projects/${golden.project_id}/tasks` ||
+        pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/events` ||
+        pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/control`,
+    ),
+  ).toBe(true);
 });

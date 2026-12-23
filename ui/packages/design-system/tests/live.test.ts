@@ -3,12 +3,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  LIVE_CONTROL_ACTIONS,
   LIVE_DRAFT_INVALID,
+  LIVE_EXPECTED_VERSION_MAX,
   LIVE_GOAL_DRAFT_INVALID,
   LIVE_GOAL_MAX_CHARS,
   LIVE_ERROR_ALREADY_EXISTS,
+  LIVE_ERROR_CONTROL_BLOCKED,
   LIVE_ERROR_FRESH_REAUTH,
   LIVE_ERROR_INVALID_BODY,
+  LIVE_ERROR_INVALID_TRANSITION,
+  LIVE_ERROR_MISSING_CHECKPOINT,
+  LIVE_ERROR_VERSION_CONFLICT,
   LIVE_FRAME_KEYS,
   LIVE_PAYLOAD_INVALID,
   LIVE_PRODUCT_API_CONTRACT_VERSION,
@@ -25,12 +31,15 @@ import {
   LIVE_ERROR_RESYNC_REQUIRED,
   LIVE_WRITE_RESPONSE_KEYS,
   activityItem,
+  controlLiveTask,
   createSseDecoder,
   enrollLiveDevice,
   fetchLiveTaskList,
   formatLiveTimestamp,
   groupActivity,
   initialLiveStreamState,
+  isLiveControlAction,
+  isLiveExpectedVersion,
   isLiveGoal,
   isLiveReauthSecret,
   liveDraftKey,
@@ -45,6 +54,7 @@ import {
   liveStreamRetryDelayMs,
   mergeLiveTask,
   parseLiveEnrollment,
+  parseLiveControlResponse,
   parseLiveErrorResponse,
   parseLiveEventFrame,
   parseLiveReauthResponse,
@@ -90,11 +100,11 @@ const golden = JSON.parse(readFileSync(goldenPath, 'utf8')) as {
 };
 
 function rustNumberConst(source: string, name: string): string {
-  const match = new RegExp(`pub const ${name}: [a-z0-9]+ = (\\d+);`).exec(source);
+  const match = new RegExp(`pub const ${name}: [a-z0-9]+ = ([0-9_]+);`).exec(source);
   if (!match) {
     throw new Error(`missing Rust constant ${name}`);
   }
-  return match[1]!;
+  return match[1]!.replace(/_/g, '');
 }
 
 function rustStringArray(source: string, name: string): string[] {
@@ -232,6 +242,27 @@ describe('live product API contract binding', () => {
     for (const label of ['malformed json', 'reauthentication failed']) {
       expect(remoteSource, label).toContain(`json!({"error": "${label}"})`);
     }
+    expect(LIVE_CONTROL_ACTIONS).toEqual(['stop', 'cancel', 'resume']);
+    expect(rustNumberConst(productApiSource, 'PRODUCT_MAX_EXPECTED_VERSION')).toBe(
+      String(LIVE_EXPECTED_VERSION_MAX),
+    );
+    expect(LIVE_ERROR_VERSION_CONFLICT).toBe('version_conflict');
+    expect(LIVE_ERROR_INVALID_TRANSITION).toBe('invalid_transition');
+    expect(LIVE_ERROR_MISSING_CHECKPOINT).toBe('missing_checkpoint');
+    expect(LIVE_ERROR_CONTROL_BLOCKED).toBe('control_blocked');
+    for (const [name, label] of [
+      ['PRODUCT_ERROR_VERSION_CONFLICT', 'version_conflict'],
+      ['PRODUCT_ERROR_INVALID_TRANSITION', 'invalid_transition'],
+      ['PRODUCT_ERROR_MISSING_CHECKPOINT', 'missing_checkpoint'],
+      ['PRODUCT_ERROR_CONTROL_BLOCKED', 'control_blocked'],
+    ] as const) {
+      const match = new RegExp(`pub const ${name}: &str = "([a-z_]+)";`).exec(productApiSource);
+      expect(match?.[1], name).toBe(label);
+    }
+    for (const action of ['stop', 'cancel', 'resume', 'pause']) {
+      expect(productApiSource, action).toContain(`"${action}" => Some(Self::`);
+    }
+    expect(remoteSource).toContain('segments[6] == "control"');
   });
 
   it('parses the Rust-generated task list, detail and event stream golden', () => {
@@ -482,6 +513,90 @@ describe('live product API contract binding', () => {
       ok: true,
       value: { kind: 'denied', status: 403, error: 'csrf or origin check failed' },
     });
+  });
+
+  it('parses every Rust-generated control response and fails closed on malformed variants', () => {
+    const stopped = parseLiveControlResponse(golden.write.control_stop!.body, 'task-gamma');
+    expect(stopped.ok).toBe(true);
+    if (stopped.ok) {
+      expect(stopped.value.task_id).toBe('task-gamma');
+      expect(stopped.value.status).toBe('stopped');
+      expect(stopped.value.version).toBe(3);
+      expect(stopped.value.step).toBe(0);
+    }
+    const resumed = parseLiveControlResponse(golden.write.control_resume!.body, 'task-gamma');
+    expect(resumed.ok && resumed.value.status).toBe('queued');
+    expect(resumed.ok && resumed.value.version).toBe(4);
+    const cancelled = parseLiveControlResponse(golden.write.control_cancel!.body, 'task-gamma');
+    expect(cancelled.ok && cancelled.value.status).toBe('cancelled');
+    expect(cancelled.ok && cancelled.value.version).toBe(5);
+
+    for (const [body, expectedId, label] of [
+      [golden.write.control_stop!.body, 'task-other', LIVE_PAYLOAD_INVALID],
+      [
+        { ...(golden.write.control_stop!.body as Record<string, unknown>), extra: true },
+        'task-gamma',
+        LIVE_PAYLOAD_INVALID,
+      ],
+      [
+        {
+          contract_version: 10,
+          task: (golden.write.control_stop!.body as { task: unknown }).task,
+        },
+        'task-gamma',
+        LIVE_CONTRACT_VERSION,
+      ],
+      [
+        { contract_version: 11, task: { task_id: 'task-gamma' } },
+        'task-gamma',
+        LIVE_PAYLOAD_INVALID,
+      ],
+      [golden.write.control_stop!.body, 'bad id', LIVE_PAYLOAD_INVALID],
+      [null, 'task-gamma', LIVE_PAYLOAD_INVALID],
+    ] as const) {
+      expect(parseLiveControlResponse(body, expectedId), JSON.stringify(body)).toEqual({
+        ok: false,
+        label,
+      });
+    }
+
+    for (const [key, error] of [
+      ['control_version_conflict', 'version_conflict'],
+      ['control_invalid_transition', 'invalid_transition'],
+      ['control_missing_checkpoint', 'missing_checkpoint'],
+      ['control_blocked', 'control_blocked'],
+    ] as const) {
+      const record = golden.write[key]!;
+      expect(record.status, key).toBe(409);
+      expect(parseLiveErrorResponse(record.status, record.body), key).toEqual({
+        ok: true,
+        value: { kind: 'protocol', status: 409, error },
+      });
+    }
+    expect(
+      parseLiveErrorResponse(
+        golden.write.control_invalid_body!.status,
+        golden.write.control_invalid_body!.body,
+      ),
+    ).toEqual({ ok: true, value: { kind: 'protocol', status: 400, error: 'invalid_body' } });
+    expect(
+      parseLiveErrorResponse(
+        golden.write.control_not_found!.status,
+        golden.write.control_not_found!.body,
+      ),
+    ).toEqual({ ok: true, value: { kind: 'denied', status: 404, error: 'not_found' } });
+    expect(
+      parseLiveErrorResponse(
+        golden.write.control_before_reauth!.status,
+        golden.write.control_before_reauth!.body,
+      ),
+    ).toEqual({ ok: true, value: { kind: 'reauth', status: 403, error: 'fresh_reauth_required' } });
+    expect(liveErrorLabel('version_conflict')).toBe('Task changed; reload required');
+    expect(liveErrorLabel('invalid_transition')).toBe('Task status does not allow this action');
+    expect(liveErrorLabel('missing_checkpoint')).toBe('No retained checkpoint to resume');
+    expect(liveErrorLabel('control_blocked')).toBe('Blocked by a task control guard');
+    expect(liveErrorLabel('not_found')).toBe('Not found');
+    expect(liveErrorLabel('route_not_allowed')).toBe('Route not allowed');
   });
 });
 
@@ -823,6 +938,226 @@ describe('live write client helpers', () => {
     );
     expect(alreadyTruncated.truncated).toBe(true);
     expect(alreadyTruncated.tasks).toHaveLength(LIVE_TASK_LIST_LIMIT);
+  });
+});
+
+describe('live task control client helpers', () => {
+  it('sends one control action with the exact body, CSRF header and no retry', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return fakeJsonResponse(200, golden.write.control_stop!.body);
+    }) as unknown as typeof fetch;
+    const result = await controlLiveTask({
+      apiBase: '/proxy',
+      projectId: golden.project_id,
+      taskId: 'task-gamma',
+      action: 'stop',
+      expectedVersion: 2,
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl,
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.task_id).toBe('task-gamma');
+      expect(result.value.status).toBe('stopped');
+      expect(result.value.version).toBe(3);
+    }
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe(
+      `/proxy/api/v1/projects/${golden.project_id}/tasks/task-gamma/control`,
+    );
+    expect(calls[0]!.init.method).toBe('POST');
+    expect(calls[0]!.init.credentials).toBe('same-origin');
+    expect(calls[0]!.init.headers).toMatchObject({
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': 'csrf-token-0123456789',
+    });
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+      action: 'stop',
+      expected_version: 2,
+    });
+    // The request body emits each required key exactly once and never carries
+    // a pause checkpoint.
+    expect(String(calls[0]!.init.body).match(/"action"/g)).toHaveLength(1);
+    expect(String(calls[0]!.init.body).match(/"expected_version"/g)).toHaveLength(1);
+    expect(String(calls[0]!.init.body)).not.toContain('checkpoint');
+
+    for (const [action, body, expectedStatus, expectedVersion] of [
+      ['cancel', golden.write.control_cancel!.body, 'cancelled', 4],
+      ['resume', golden.write.control_resume!.body, 'queued', 3],
+    ] as const) {
+      let actionCalls = 0;
+      const one = await controlLiveTask({
+        apiBase: '',
+        projectId: golden.project_id,
+        taskId: 'task-gamma',
+        action,
+        expectedVersion,
+        csrfToken: 'csrf-token-0123456789',
+        fetchImpl: (async () => {
+          actionCalls += 1;
+          return fakeJsonResponse(200, body);
+        }) as unknown as typeof fetch,
+      });
+      expect(one.ok && one.value.status, action).toBe(expectedStatus);
+      expect(actionCalls, action).toBe(1);
+    }
+
+    // A refusal performs exactly one request too (no automatic retry).
+    let refusedCalls = 0;
+    const refused = await controlLiveTask({
+      apiBase: '',
+      projectId: golden.project_id,
+      taskId: 'task-gamma',
+      action: 'resume',
+      expectedVersion: 3,
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl: (async () => {
+        refusedCalls += 1;
+        return fakeJsonResponse(409, golden.write.control_version_conflict!.body);
+      }) as unknown as typeof fetch,
+    });
+    expect(refused).toEqual({ ok: false, label: 'version_conflict' });
+    expect(refusedCalls).toBe(1);
+
+    for (const [status, body, label] of [
+      [403, golden.write.control_before_reauth!.body, 'fresh_reauth_required'],
+      [400, golden.write.control_invalid_body!.body, 'invalid_body'],
+      [404, golden.write.control_not_found!.body, 'not_found'],
+      [409, golden.write.control_invalid_transition!.body, 'invalid_transition'],
+      [409, golden.write.control_missing_checkpoint!.body, 'missing_checkpoint'],
+      [409, golden.write.control_blocked!.body, 'control_blocked'],
+      [503, { error: 'source_unavailable' }, 'source_unavailable'],
+      [403, { error: 'route_not_allowed' }, 'route_not_allowed'],
+      [403, { error: 'owner_required' }, 'owner_required'],
+    ] as const) {
+      let callsForLabel = 0;
+      expect(
+        await controlLiveTask({
+          apiBase: '',
+          projectId: golden.project_id,
+          taskId: 'task-gamma',
+          action: 'stop',
+          expectedVersion: 2,
+          csrfToken: 'csrf-token-0123456789',
+          fetchImpl: (async () => {
+            callsForLabel += 1;
+            return fakeJsonResponse(status, body);
+          }) as unknown as typeof fetch,
+        }),
+        JSON.stringify(body),
+      ).toEqual({ ok: false, label });
+      expect(callsForLabel, JSON.stringify(body)).toBe(1);
+    }
+  });
+
+  it('validates the action and expected version before any request', async () => {
+    expect(isLiveControlAction('stop')).toBe(true);
+    expect(isLiveControlAction('cancel')).toBe(true);
+    expect(isLiveControlAction('resume')).toBe(true);
+    for (const value of ['pause', 'STOP', '', 'restart', null, 1]) {
+      expect(isLiveControlAction(value), String(value)).toBe(false);
+    }
+    expect(isLiveExpectedVersion(1)).toBe(true);
+    expect(isLiveExpectedVersion(LIVE_EXPECTED_VERSION_MAX)).toBe(true);
+    for (const value of [0, -1, 1.5, LIVE_EXPECTED_VERSION_MAX + 1, Number.NaN, '1', null]) {
+      expect(isLiveExpectedVersion(value), String(value)).toBe(false);
+    }
+
+    let invalidCalls = 0;
+    const noNetwork = (async () => {
+      invalidCalls += 1;
+      return fakeJsonResponse(200, golden.write.control_stop!.body);
+    }) as unknown as typeof fetch;
+    const baseInput = {
+      apiBase: '',
+      projectId: golden.project_id,
+      taskId: 'task-gamma',
+      action: 'stop' as const,
+      expectedVersion: 2,
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl: noNetwork,
+    };
+    for (const patch of [
+      { action: 'pause' as unknown as 'stop' },
+      { expectedVersion: 0 },
+      { expectedVersion: LIVE_EXPECTED_VERSION_MAX + 1 },
+      { expectedVersion: 1.5 },
+      { csrfToken: '' },
+      { taskId: 'bad id' },
+      { projectId: 'bad id' },
+      { apiBase: 'https://example.test' },
+    ]) {
+      expect(await controlLiveTask({ ...baseInput, ...patch }), JSON.stringify(patch)).toEqual({
+        ok: false,
+        label: patch.apiBase ? LIVE_API_BASE_INVALID : LIVE_PAYLOAD_INVALID,
+      });
+    }
+    expect(invalidCalls).toBe(0);
+  });
+
+  it('requires status 200, fails closed on malformed bodies and maps network errors once', async () => {
+    const input = {
+      apiBase: '',
+      projectId: golden.project_id,
+      taskId: 'task-gamma',
+      action: 'stop' as const,
+      expectedVersion: 2,
+      csrfToken: 'csrf-token-0123456789',
+    };
+    expect(
+      await controlLiveTask({
+        ...input,
+        fetchImpl: (async () =>
+          fakeJsonResponse(201, golden.write.control_stop!.body)) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      await controlLiveTask({
+        ...input,
+        fetchImpl: (async () =>
+          fakeJsonResponse(200, {
+            contract_version: 10,
+            task: (golden.write.control_stop!.body as { task: unknown }).task,
+          })) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_CONTRACT_VERSION });
+    expect(
+      await controlLiveTask({
+        ...input,
+        fetchImpl: (async () =>
+          fakeJsonResponse(200, {
+            contract_version: 11,
+            task: {
+              ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
+              task_id: 'task-other',
+            },
+          })) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      await controlLiveTask({
+        ...input,
+        fetchImpl: (async () =>
+          fakeJsonResponse(409, {
+            error: 'resync_required',
+            min_seq: 2,
+          })) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+
+    let networkCalls = 0;
+    const offline = (async () => {
+      networkCalls += 1;
+      throw new Error('offline');
+    }) as unknown as typeof fetch;
+    expect(await controlLiveTask({ ...input, fetchImpl: offline })).toEqual({
+      ok: false,
+      label: 'network_error',
+    });
+    expect(networkCalls).toBe(1);
   });
 });
 

@@ -6,7 +6,8 @@
  * keeps the CSRF token in memory only and renders the live task list plus the
  * stored task event stream over fetch-based SSE with cursor reconnect, replay
  * and an explicit visible resync state. The owner write section records a
- * fresh reauthentication and submits one task id plus its required bounded goal
+ * fresh reauthentication, submits one task id plus its required bounded goal
+ * and offers the selected task's stop, cancel and resume controls, each only
  * after an explicit confirmation (one request per user action, never retried
  * automatically). Composer drafts are kept in local storage per project and
  * task and are never sent.
@@ -15,6 +16,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   LIVE_API_BASE_INVALID,
+  LIVE_CONTROL_ACTIONS,
   LIVE_CONTRACT_VERSION,
   LIVE_DRAFT_INVALID,
   LIVE_ERROR_FRESH_REAUTH,
@@ -23,6 +25,7 @@ import {
   LIVE_SOURCE_LABEL,
   LIVE_STREAM_EVENT_LIMIT,
   LIVE_STREAM_PROTOCOL,
+  controlLiveTask,
   enrollLiveDevice,
   fetchLiveTaskList,
   formatLiveTimestamp,
@@ -41,6 +44,7 @@ import {
   validateLiveApiBase,
   writeLiveDraft,
   writeLiveGoalDraft,
+  type LiveControlAction,
   type LiveDraftStorage,
   type LiveStreamSnapshot,
   type LiveTaskList,
@@ -144,6 +148,18 @@ function writeErrorText(label: string): string {
   return liveErrorLabel(label);
 }
 
+const CONTROL_BUTTON_LABELS: Record<LiveControlAction, string> = {
+  stop: 'Stop task',
+  cancel: 'Cancel task',
+  resume: 'Resume task',
+};
+
+const CONTROL_ACTION_VERBS: Record<LiveControlAction, string> = {
+  stop: 'Stop',
+  cancel: 'Cancel',
+  resume: 'Resume',
+};
+
 function taskMeta(task: LiveTaskSummary): string[] {
   const parts = [
     `Step ${task.step}`,
@@ -199,6 +215,17 @@ export function LiveWorkspace({
   const [writeStatus, setWriteStatus] = useState<string | null>(null);
   const [writeBusy, setWriteBusy] = useState(false);
   const writeBusyRef = useRef(false);
+  const [pendingControl, setPendingControl] = useState<{
+    action: LiveControlAction;
+    expectedVersion: number;
+  } | null>(null);
+  const [controlError, setControlError] = useState<string | null>(null);
+  const [controlStatus, setControlStatus] = useState<string | null>(null);
+  const [controlBusy, setControlBusy] = useState(false);
+  const controlBusyRef = useRef(false);
+  const controlTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const controlFocusReturnRef = useRef<HTMLButtonElement | null>(null);
+  const controlConfirmRef = useRef<HTMLButtonElement | null>(null);
   const sessionEpochRef = useRef(0);
   const taskListRef = useRef<LiveTaskList | null>(null);
 
@@ -215,6 +242,9 @@ export function LiveWorkspace({
     setPendingSubmit(null);
     setWriteError(null);
     setWriteStatus(null);
+    setPendingControl(null);
+    setControlError(null);
+    setControlStatus(null);
   }, []);
 
   const systemDark = useMemo(() => prefersDark(), []);
@@ -557,10 +587,111 @@ export function LiveWorkspace({
   };
   const activeStream = streamTaskId === selectedTaskId ? stream : initialLiveStreamState();
 
+  useEffect(() => {
+    controlFocusReturnRef.current = null;
+    setPendingControl(null);
+    setControlError(null);
+    setControlStatus(null);
+  }, [connectedProject, selectedTaskId]);
+
+  useEffect(() => {
+    if (pendingControl !== null) {
+      controlFocusReturnRef.current = controlTriggerRef.current;
+      controlConfirmRef.current?.focus();
+      return;
+    }
+    const previous = controlFocusReturnRef.current;
+    controlFocusReturnRef.current = null;
+    previous?.focus();
+  }, [pendingControl]);
+
   const events = activeStream.events;
   const groups = useMemo(() => groupActivity(events.map((frame) => frame.event)), [events]);
   const items = groups[0]?.items ?? [];
   const selectedTask = taskList?.tasks.find((task) => task.task_id === selectedTaskId) ?? null;
+
+  const reviewControl = (action: LiveControlAction) => {
+    if (selectedTask === null || connectedProject === null || controlBusyRef.current) {
+      return;
+    }
+    setControlError(null);
+    setControlStatus(null);
+    setPendingControl({ action, expectedVersion: selectedTask.version });
+  };
+
+  const closeControlConfirm = () => {
+    if (controlBusyRef.current) {
+      return;
+    }
+    setPendingControl(null);
+    setControlError(null);
+  };
+
+  const confirmControl = async () => {
+    if (
+      csrfToken === null ||
+      connectedProject === null ||
+      selectedTaskId === null ||
+      pendingControl === null ||
+      controlBusyRef.current
+    ) {
+      return;
+    }
+    const project = connectedProject;
+    const taskId = selectedTaskId;
+    const epoch = sessionEpochRef.current;
+    const { action, expectedVersion } = pendingControl;
+    controlBusyRef.current = true;
+    setControlBusy(true);
+    setControlError(null);
+    setControlStatus(null);
+    const result = await controlLiveTask({
+      apiBase: base,
+      projectId: project,
+      taskId,
+      action,
+      expectedVersion,
+      csrfToken,
+      fetchImpl,
+    });
+    controlBusyRef.current = false;
+    setControlBusy(false);
+    if (sessionEpochRef.current !== epoch) {
+      return;
+    }
+    setPendingControl(null);
+    if (!result.ok) {
+      if (result.label === LIVE_ERROR_FRESH_REAUTH) {
+        setReauthActive(false);
+        setReauthSecret('');
+      }
+      setControlError(writeErrorText(result.label));
+      return;
+    }
+    const updated = result.value;
+    const current = taskListRef.current;
+    if (current === null || current.project_id !== project) {
+      setControlStatus(
+        `Task ${updated.task_id} ${action} accepted (${updated.status}, version ${updated.version}).`,
+      );
+      return;
+    }
+    const merged = mergeLiveTask(current, updated);
+    setTaskList(merged);
+    if (merged.tasks.some((task) => task.task_id === updated.task_id)) {
+      setSelectedTaskId(updated.task_id);
+      setControlStatus(
+        `Task ${updated.task_id} ${action} accepted (${updated.status}, version ${updated.version}).`,
+      );
+    } else {
+      // Defensive, mirroring the submission path: mergeLiveTask re-inserts the
+      // selected task id, so a selected control target stays inside the
+      // 256-entry window.
+      setControlStatus(
+        `Task ${updated.task_id} ${action} accepted (${updated.status}); it lies beyond the 256-entry list window.`,
+      );
+    }
+  };
 
   if (!baseResult.ok) {
     return (
@@ -601,8 +732,8 @@ export function LiveWorkspace({
         </div>
         <p className="sb-live-note" data-testid="live-note">
           Live view: the task list and stored task events arrive from the product API. An owner can
-          re-authenticate and submit a task id and required goal here; task controls, approvals,
-          steering and configuration stay outside this view.
+          re-authenticate, submit a task id and required goal and stop, cancel or resume the
+          selected task here; approvals, steering, pause and configuration stay outside this view.
         </p>
       </header>
 
@@ -885,6 +1016,88 @@ export function LiveWorkspace({
               </p>
             ) : null}
           </section>
+
+          {selectedTask !== null ? (
+            <section
+              className="sb-live-card"
+              aria-label="Task controls"
+              data-testid="live-task-controls"
+            >
+              <h2>Task controls</h2>
+              <p className="sb-live-hint" data-testid="live-controls-note">
+                Stop, cancel or resume the selected task <code>{selectedTask.task_id}</code> through
+                the product API control route. Each action needs fresh owner reauthentication and an
+                explicit confirmation; pause, steering, approvals and configuration stay outside
+                this view.
+              </p>
+              <div className="sb-live-actions">
+                {LIVE_CONTROL_ACTIONS.map((action) => (
+                  <button
+                    key={action}
+                    type="button"
+                    className="sb-live-button"
+                    data-testid={`live-control-${action}`}
+                    disabled={controlBusy}
+                    onClick={(event) => {
+                      controlTriggerRef.current = event.currentTarget;
+                      reviewControl(action);
+                    }}
+                  >
+                    {CONTROL_BUTTON_LABELS[action]}
+                  </button>
+                ))}
+              </div>
+              {pendingControl !== null ? (
+                <div
+                  className="sb-live-confirm"
+                  role="group"
+                  aria-label="Confirm task control"
+                  data-testid="live-control-confirm-panel"
+                >
+                  <p data-testid="live-control-confirm-text">
+                    {CONTROL_ACTION_VERBS[pendingControl.action]} task <code>{selectedTaskId}</code>{' '}
+                    in project <code>{connectedProject}</code> at expected version{' '}
+                    <code>{pendingControl.expectedVersion}</code>? This sends one control request to
+                    the product API.
+                  </p>
+                  <div className="sb-live-actions">
+                    <button
+                      type="button"
+                      className="sb-live-primary"
+                      data-testid="live-control-confirm"
+                      ref={controlConfirmRef}
+                      disabled={controlBusy}
+                      onClick={() => {
+                        void confirmControl();
+                      }}
+                    >
+                      Confirm {pendingControl.action} task
+                    </button>
+                    <button
+                      type="button"
+                      className="sb-live-button"
+                      data-testid="live-control-close"
+                      disabled={controlBusy}
+                      onClick={closeControlConfirm}
+                    >
+                      Close confirmation
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+              {controlError !== null ? (
+                <div className="sb-live-banner" role="alert" data-testid="live-control-error">
+                  <span className="ph ph-warning-circle" aria-hidden="true" />
+                  <span>{controlError}</span>
+                </div>
+              ) : null}
+              {controlStatus !== null ? (
+                <p className="sb-live-status" role="status" data-testid="live-control-status">
+                  {controlStatus}
+                </p>
+              ) : null}
+            </section>
+          ) : null}
 
           <div className="sb-live-grid">
             <section className="sb-live-card" aria-label="Live task list">

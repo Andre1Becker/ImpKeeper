@@ -3,11 +3,12 @@
  * decoder, a read-only stream state machine and same-origin fetch helpers for
  * the accepted WP13 product API contract version 11.
  *
- * The client writes one task id and its required bounded goal after an explicit
- * confirmation and records an owner reauthentication with the secret kept only
- * in the request body, never in a URL or storage; it never writes approvals,
- * controls or configuration and never renders payload free text: activity
- * labels come from the shared whitelist in `activity.ts`.
+ * The client submits one task id and its required bounded goal and sends
+ * explicit stop, cancel and resume control actions, each after an explicit
+ * confirmation, and records an owner reauthentication with the secret kept
+ * only in the request body, never in a URL or storage; it never writes
+ * approvals, pause, steering or configuration and never renders payload free
+ * text: activity labels come from the shared whitelist in `activity.ts`.
  */
 
 import {
@@ -48,12 +49,19 @@ export const LIVE_WRITE_RESPONSE_KEYS = ['contract_version', 'task'] as const;
 export const LIVE_REAUTH_KEYS = ['reauthenticated'] as const;
 export const LIVE_RESUME_POLICIES = ['auto', 'manual'] as const;
 export type LiveResumePolicy = (typeof LIVE_RESUME_POLICIES)[number];
+export const LIVE_CONTROL_ACTIONS = ['stop', 'cancel', 'resume'] as const;
+export type LiveControlAction = (typeof LIVE_CONTROL_ACTIONS)[number];
+export const LIVE_EXPECTED_VERSION_MAX = 1_000_000;
 
 export const LIVE_SOURCE_LABEL = 'Live product API';
 export const LIVE_ERROR_RESYNC_REQUIRED = 'resync_required';
 export const LIVE_ERROR_FRESH_REAUTH = 'fresh_reauth_required';
 export const LIVE_ERROR_ALREADY_EXISTS = 'task_already_exists';
 export const LIVE_ERROR_INVALID_BODY = 'invalid_body';
+export const LIVE_ERROR_VERSION_CONFLICT = 'version_conflict';
+export const LIVE_ERROR_INVALID_TRANSITION = 'invalid_transition';
+export const LIVE_ERROR_MISSING_CHECKPOINT = 'missing_checkpoint';
+export const LIVE_ERROR_CONTROL_BLOCKED = 'control_blocked';
 export const LIVE_REAUTH_SECRET_MAX_CHARS = 512;
 export const LIVE_GOAL_MAX_CHARS = 512;
 export const LIVE_PAYLOAD_INVALID = 'interface_live_payload';
@@ -93,6 +101,10 @@ const ERROR_LABELS: Record<string, { status: number; kind: LiveErrorKind }> = {
   invalid_body: { status: 400, kind: 'protocol' },
   'malformed json': { status: 400, kind: 'protocol' },
   task_already_exists: { status: 409, kind: 'protocol' },
+  version_conflict: { status: 409, kind: 'protocol' },
+  invalid_transition: { status: 409, kind: 'protocol' },
+  missing_checkpoint: { status: 409, kind: 'protocol' },
+  control_blocked: { status: 409, kind: 'protocol' },
   source_unavailable: { status: 503, kind: 'unavailable' },
 };
 
@@ -527,6 +539,14 @@ export function liveErrorLabel(error: string): string {
       return 'Request body rejected';
     case 'task_already_exists':
       return 'Task already exists';
+    case 'version_conflict':
+      return 'Task changed; reload required';
+    case 'invalid_transition':
+      return 'Task status does not allow this action';
+    case 'missing_checkpoint':
+      return 'No retained checkpoint to resume';
+    case 'control_blocked':
+      return 'Blocked by a task control guard';
     case 'not_found':
       return 'Not found';
     case 'source_unavailable':
@@ -1034,6 +1054,94 @@ export async function submitLiveTask(input: {
     return { ok: false, label: LIVE_PAYLOAD_INVALID };
   }
   return parseLiveSubmitResponse(body.value, input.taskId);
+}
+
+/** True only for the control actions this slice offers (`stop`, `cancel`, `resume`). */
+export function isLiveControlAction(value: unknown): value is LiveControlAction {
+  return typeof value === 'string' && (LIVE_CONTROL_ACTIONS as readonly string[]).includes(value);
+}
+
+/** Validates `expected_version` against the accepted `1..=1_000_000` range. */
+export function isLiveExpectedVersion(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value >= 1 &&
+    value <= LIVE_EXPECTED_VERSION_MAX
+  );
+}
+
+/**
+ * Parses the `200` task-control response (`contract_version` plus the
+ * nine-key task summary). The control route returns the same exact shape as
+ * the task-submission response, so the parser is shared; the returned task id
+ * must echo the task in the control path.
+ */
+export function parseLiveControlResponse(
+  input: unknown,
+  expectedTaskId: string,
+): ParseResult<LiveTaskSummary> {
+  return parseLiveSubmitResponse(input, expectedTaskId);
+}
+
+/**
+ * Sends one explicit task control action (`stop`, `cancel` or `resume`) to
+ * `POST /api/v1/projects/{project}/tasks/{task}/control` with the exact-key
+ * JSON body `{action, expected_version}`, the session `X-CSRF-Token` header
+ * and same-origin credentials. Pause is never accepted; the helper performs
+ * exactly one request per explicit call and never retries automatically.
+ */
+export async function controlLiveTask(input: {
+  apiBase: string;
+  projectId: string;
+  taskId: string;
+  action: LiveControlAction;
+  expectedVersion: number;
+  csrfToken: string;
+  fetchImpl?: typeof fetch;
+}): Promise<ParseResult<LiveTaskSummary>> {
+  const base = validateLiveApiBase(input.apiBase);
+  if (!base.ok) {
+    return base;
+  }
+  if (
+    !isLiveProjectToken(input.projectId) ||
+    !isLiveTaskToken(input.taskId) ||
+    !isLiveControlAction(input.action) ||
+    !isLiveExpectedVersion(input.expectedVersion) ||
+    input.csrfToken.length === 0
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  let response: Response;
+  try {
+    response = await (input.fetchImpl ?? fetch)(
+      apiPath(base.value, `/api/v1/projects/${input.projectId}/tasks/${input.taskId}/control`),
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': input.csrfToken,
+        },
+        body: JSON.stringify({
+          action: input.action,
+          expected_version: input.expectedVersion,
+        }),
+      },
+    );
+  } catch {
+    return { ok: false, label: 'network_error' };
+  }
+  const body = await readJsonBody(response);
+  if (!response.ok) {
+    return mapLiveWriteFailure(response.status, body);
+  }
+  if (response.status !== 200 || !body.ok) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return parseLiveControlResponse(body.value, input.taskId);
 }
 
 /**

@@ -405,6 +405,136 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
     );
     assert_eq!(submit_unauthenticated.status, 401, "unauthenticated submit");
 
+    let control_path = |task: &str| format!("/api/v1/projects/{PROJECT}/tasks/{task}/control");
+    let control_invalid_body = post_json(
+        addr,
+        &control_path("task-gamma"),
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"action":"resume","expected_version":0}"#,
+    );
+    assert_eq!(control_invalid_body.status, 400, "control invalid body");
+    let control_not_found = post_json(
+        addr,
+        &control_path("task-missing"),
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"action":"stop","expected_version":2}"#,
+    );
+    assert_eq!(control_not_found.status, 404, "control not found");
+    // The goal-bearing `task-gamma` is queued at version 2 with a retained
+    // step-0 checkpoint: stop, resume, stale stop, cancel and a terminal
+    // cancel refusal in that order.
+    let control_stop = post_json(
+        addr,
+        &control_path("task-gamma"),
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"action":"stop","expected_version":2}"#,
+    );
+    assert_eq!(control_stop.status, 200, "control stop");
+    let control_resume = post_json(
+        addr,
+        &control_path("task-gamma"),
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"action":"resume","expected_version":3}"#,
+    );
+    assert_eq!(control_resume.status, 200, "control resume");
+    let control_version_conflict = post_json(
+        addr,
+        &control_path("task-gamma"),
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"action":"stop","expected_version":3}"#,
+    );
+    assert_eq!(
+        control_version_conflict.status, 409,
+        "control version conflict"
+    );
+    let control_cancel = post_json(
+        addr,
+        &control_path("task-gamma"),
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"action":"cancel","expected_version":4}"#,
+    );
+    assert_eq!(control_cancel.status, 200, "control cancel");
+    let control_invalid_transition = post_json(
+        addr,
+        &control_path("task-gamma"),
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"action":"cancel","expected_version":5}"#,
+    );
+    assert_eq!(
+        control_invalid_transition.status, 409,
+        "control invalid transition"
+    );
+    // The goal-less seeded task has no retained checkpoint: stop succeeds and
+    // a resume is refused with `missing_checkpoint`.
+    let goal_less_stop = post_json(
+        addr,
+        &control_path(TASK),
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"action":"stop","expected_version":1}"#,
+    );
+    assert_eq!(goal_less_stop.status, 200, "goal-less control stop");
+    let control_missing_checkpoint = post_json(
+        addr,
+        &control_path(TASK),
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"action":"resume","expected_version":2}"#,
+    );
+    assert_eq!(
+        control_missing_checkpoint.status, 409,
+        "control missing checkpoint"
+    );
+    // A second enrolled session has no fresh reauthentication proof of its own.
+    let issued = post_json(
+        addr,
+        "/api/v1/admin/device-enrollments",
+        Some(&cookie),
+        Some(&csrf),
+        "",
+    );
+    assert_eq!(issued.status, 200, "issue enrollment token");
+    let issued_token = json_body(&issued)["enrollment_token"]
+        .as_str()
+        .expect("issued enrollment token")
+        .to_string();
+    let (second_cookie, second_csrf) = enroll_with_token(addr, &issued_token);
+    let control_before_reauth = post_json(
+        addr,
+        &control_path("task-gamma"),
+        Some(&second_cookie),
+        Some(&second_csrf),
+        r#"{"action":"resume","expected_version":5}"#,
+    );
+    assert_eq!(control_before_reauth.status, 403, "control before reauth");
+    // An active global emergency stop refuses a resume as `control_blocked`.
+    let emergency_stop = post_json(
+        addr,
+        "/api/v1/emergency-stop",
+        Some(&cookie),
+        Some(&csrf),
+        "{}",
+    );
+    assert_eq!(emergency_stop.status, 200, "emergency stop activate");
+    let control_blocked = post_json(
+        addr,
+        &control_path(TASK),
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"action":"resume","expected_version":2}"#,
+    );
+    assert_eq!(
+        control_blocked.status, 409,
+        "control blocked by emergency stop"
+    );
+
     server.shutdown();
     Ok(json!({
         "reauth_success": response_record(&reauth_success),
@@ -417,6 +547,16 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         "submit_duplicate": response_record(&submit_duplicate),
         "submit_created": response_record(&submit_created),
         "submit_unauthenticated": response_record(&submit_unauthenticated),
+        "control_stop": response_record(&control_stop),
+        "control_resume": response_record(&control_resume),
+        "control_cancel": response_record(&control_cancel),
+        "control_version_conflict": response_record(&control_version_conflict),
+        "control_invalid_transition": response_record(&control_invalid_transition),
+        "control_missing_checkpoint": response_record(&control_missing_checkpoint),
+        "control_invalid_body": response_record(&control_invalid_body),
+        "control_not_found": response_record(&control_not_found),
+        "control_before_reauth": response_record(&control_before_reauth),
+        "control_blocked": response_record(&control_blocked),
     }))
 }
 

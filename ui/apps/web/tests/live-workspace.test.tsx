@@ -228,9 +228,17 @@ describe('live product API workspace', () => {
     const authorityButtons = screen
       .getAllByRole('button')
       .filter((button) =>
-        /^(approve|deny|pause|stop|cancel|steer)/i.test(button.textContent ?? ''),
+        /^(approve|deny|pause|stop|cancel|steer|resume)/i.test(button.textContent ?? ''),
       );
-    expect(authorityButtons).toHaveLength(0);
+    // The only authority-shaped controls are the fixed live task controls
+    // for the selected task; no approve, deny, pause or steering control exists.
+    expect(
+      authorityButtons.map((button) => [button.getAttribute('data-testid'), button.textContent]),
+    ).toEqual([
+      ['live-control-stop', 'Stop task'],
+      ['live-control-cancel', 'Cancel task'],
+      ['live-control-resume', 'Resume task'],
+    ]);
     for (const call of calls) {
       const pathname = call.url.split('?')[0]!;
       expect(
@@ -1091,5 +1099,351 @@ describe('live product API workspace', () => {
     expect(screen.getByTestId('live-task-task-alpha').getAttribute('aria-pressed')).toBe('true');
     expect(screen.queryByTestId('live-write-status')).toBeNull();
     expect(calls.some((call) => call.url.includes('/tasks/task-gamma/events'))).toBe(false);
+  });
+
+  it('controls the selected task only after confirmation with the expected version', async () => {
+    const storage = memoryStorage();
+    const calls: Call[] = [];
+    let controlCalls = 0;
+    let controlResponse: () => ReturnType<typeof jsonResponse> = () =>
+      jsonResponse(200, {
+        contract_version: 11,
+        task: {
+          ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
+          task_id: 'task-alpha',
+        },
+      });
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        return jsonResponse(200, {
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        });
+      }
+      if (url.endsWith('/api/v1/auth/reauth')) {
+        return jsonResponse(200, golden.write.reauth_success!.body);
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        return jsonResponse(200, golden.task_list);
+      }
+      if (/\/tasks\/[^/]+\/control$/.test(url)) {
+        controlCalls += 1;
+        return controlResponse();
+      }
+      return jsonResponse(404, { error: 'not_found' });
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    expect(screen.queryByTestId('live-task-controls')).toBeNull();
+    connectForm();
+    await settle();
+
+    const controls = screen.getByRole('region', { name: 'Task controls' });
+    expect(controls).toBeTruthy();
+    expect(screen.getByTestId('live-control-stop').textContent).toBe('Stop task');
+    expect(screen.getByTestId('live-control-cancel').textContent).toBe('Cancel task');
+    expect(screen.getByTestId('live-control-resume').textContent).toBe('Resume task');
+    expect(screen.queryByTestId('live-control-pause')).toBeNull();
+    // No control request on connect, selection or task-list reload.
+    expect(controlCalls).toBe(0);
+    fireEvent.click(screen.getByTestId('live-task-task-beta'));
+    fireEvent.click(screen.getByTestId('live-reload-tasks'));
+    await settle();
+    expect(controlCalls).toBe(0);
+    fireEvent.click(screen.getByTestId('live-task-task-alpha'));
+
+    // The confirmation gate names project, task id, action and version and
+    // sends nothing until it is confirmed.
+    fireEvent.click(screen.getByTestId('live-control-stop'));
+    const confirmText = screen.getByTestId('live-control-confirm-text').textContent ?? '';
+    expect(confirmText).toContain('Stop');
+    expect(confirmText).toContain('task-alpha');
+    expect(confirmText).toContain(golden.project_id);
+    expect(confirmText).toContain('expected version 2');
+    expect(screen.getByTestId('live-control-confirm').textContent).toBe('Confirm stop task');
+    expect(controlCalls).toBe(0);
+    fireEvent.click(screen.getByTestId('live-control-close'));
+    expect(screen.queryByTestId('live-control-confirm-panel')).toBeNull();
+    expect(controlCalls).toBe(0);
+
+    // While the gate is open the action buttons stay enabled so another
+    // action replaces the pending one, focus sits on the confirm button and
+    // changing the selected task closes the gate without sending anything.
+    fireEvent.click(screen.getByTestId('live-control-stop'));
+    expect(document.activeElement).toBe(screen.getByTestId('live-control-confirm'));
+    expect((screen.getByTestId('live-control-stop') as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByTestId('live-control-resume'));
+    expect(screen.getByTestId('live-control-confirm-text').textContent).toContain('Resume');
+    expect(screen.getByTestId('live-control-confirm').textContent).toBe('Confirm resume task');
+    expect(document.activeElement).toBe(screen.getByTestId('live-control-confirm'));
+    expect(controlCalls).toBe(0);
+    fireEvent.click(screen.getByTestId('live-task-task-beta'));
+    expect(screen.queryByTestId('live-control-confirm-panel')).toBeNull();
+    expect(controlCalls).toBe(0);
+    fireEvent.click(screen.getByTestId('live-task-task-alpha'));
+    await settle();
+    expect(controlCalls).toBe(0);
+
+    fireEvent.click(screen.getByTestId('live-control-stop'));
+    fireEvent.click(screen.getByTestId('live-control-confirm'));
+    await settle(60);
+    expect(controlCalls).toBe(1);
+    const controlUrl = `/api/v1/projects/${golden.project_id}/tasks/task-alpha/control`;
+    const first = calls.filter((call) => call.url.endsWith(controlUrl));
+    expect(first).toHaveLength(1);
+    expect(first[0]!.init.method).toBe('POST');
+    expect(first[0]!.init.credentials).toBe('same-origin');
+    expect(first[0]!.init.headers).toMatchObject({
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': CSRF,
+    });
+    expect(JSON.parse(String(first[0]!.init.body))).toEqual({
+      action: 'stop',
+      expected_version: 2,
+    });
+    expect(String(first[0]!.init.body)).not.toContain('checkpoint');
+    expect(screen.queryByTestId('live-control-confirm-panel')).toBeNull();
+    expect(screen.getByTestId('live-control-status').textContent).toBe(
+      'Task task-alpha stop accepted (stopped, version 3).',
+    );
+    const stoppedRow = screen.getByTestId('live-task-task-alpha');
+    expect(stoppedRow.textContent).toContain('Stopped');
+    expect(stoppedRow.textContent).toContain('Version 3');
+    expect(stoppedRow.getAttribute('aria-pressed')).toBe('true');
+    expect(stoppedRow.getAttribute('aria-current')).toBe('true');
+
+    // The next gate takes the updated version from the merged summary.
+    controlResponse = () =>
+      jsonResponse(200, {
+        contract_version: 11,
+        task: {
+          ...(golden.write.control_resume!.body as { task: Record<string, unknown> }).task,
+          task_id: 'task-alpha',
+        },
+      });
+    fireEvent.click(screen.getByTestId('live-control-resume'));
+    expect(screen.getByTestId('live-control-confirm-text').textContent).toContain(
+      'expected version 3',
+    );
+    fireEvent.click(screen.getByTestId('live-control-confirm'));
+    await settle(60);
+    expect(controlCalls).toBe(2);
+    expect(
+      JSON.parse(String(calls.filter((call) => call.url.endsWith(controlUrl))[1]!.init.body)),
+    ).toEqual({
+      action: 'resume',
+      expected_version: 3,
+    });
+    expect(screen.getByTestId('live-task-task-alpha').textContent).toContain('Queued');
+    expect(screen.getByTestId('live-task-task-alpha').textContent).toContain('Version 4');
+    expect(screen.getByTestId('live-control-status').textContent).toBe(
+      'Task task-alpha resume accepted (queued, version 4).',
+    );
+
+    // Establish fresh reauthentication, then refuse with version_conflict:
+    // selection, list and fresh state are kept.
+    fireEvent.change(screen.getByTestId('live-reauth-secret-input'), {
+      target: { value: 'owner-reauth-fixture-secret' },
+    });
+    fireEvent.click(screen.getByTestId('live-reauth-button'));
+    await settle();
+    expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('fresh');
+    controlResponse = () => jsonResponse(409, golden.write.control_version_conflict!.body);
+    fireEvent.click(screen.getByTestId('live-control-cancel'));
+    fireEvent.click(screen.getByTestId('live-control-confirm'));
+    await settle(60);
+    expect(controlCalls).toBe(3);
+    expect(screen.getByTestId('live-control-error').textContent).toContain(
+      'Task changed; reload required',
+    );
+    expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('fresh');
+    expect(screen.getByTestId('live-task-task-alpha').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('live-task-task-alpha').textContent).toContain('Version 4');
+    expect(
+      screen.getAllByTestId(/^live-task-task-/).map((node) => node.getAttribute('data-testid')),
+    ).toEqual(['live-task-task-alpha', 'live-task-task-beta']);
+
+    // A fresh_reauth_required refusal clears the reauthentication state and
+    // the typed secret.
+    fireEvent.change(screen.getByTestId('live-reauth-secret-input'), {
+      target: { value: 'typed-second-secret' },
+    });
+    controlResponse = () => jsonResponse(403, golden.write.control_before_reauth!.body);
+    fireEvent.click(screen.getByTestId('live-control-cancel'));
+    fireEvent.click(screen.getByTestId('live-control-confirm'));
+    await settle(60);
+    expect(controlCalls).toBe(4);
+    expect(screen.getByTestId('live-control-error').textContent).toContain(
+      'Fresh reauthentication required',
+    );
+    expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('none');
+    expect((screen.getByTestId('live-reauth-secret-input') as HTMLInputElement).value).toBe('');
+    expect(screen.getByTestId('live-task-task-alpha').getAttribute('aria-pressed')).toBe('true');
+
+    for (const [key, label, expectedCalls] of [
+      ['control_invalid_transition', 'Task status does not allow this action', 5],
+      ['control_missing_checkpoint', 'No retained checkpoint to resume', 6],
+      ['control_blocked', 'Blocked by a task control guard', 7],
+      ['control_not_found', 'Not found', 8],
+      ['control_invalid_body', 'Request body rejected', 9],
+    ] as const) {
+      const record = golden.write[key]!;
+      controlResponse = () => jsonResponse(record.status, record.body);
+      fireEvent.click(screen.getByTestId('live-control-stop'));
+      fireEvent.click(screen.getByTestId('live-control-confirm'));
+      await settle(60);
+      expect(controlCalls, key).toBe(expectedCalls);
+      expect(screen.getByTestId('live-control-error').textContent, key).toContain(label);
+      expect(screen.getByTestId('live-task-task-alpha').getAttribute('aria-pressed'), key).toBe(
+        'true',
+      );
+    }
+    expect(
+      screen.getAllByTestId(/^live-task-task-/).map((node) => node.getAttribute('data-testid')),
+    ).toEqual(['live-task-task-alpha', 'live-task-task-beta']);
+    expect(screen.getByTestId('live-task-task-alpha').textContent).toContain('Version 4');
+
+    // Disconnect hides the controls again.
+    fireEvent.click(screen.getByTestId('live-disconnect'));
+    expect(screen.queryByTestId('live-task-controls')).toBeNull();
+  });
+
+  it('ignores stale control responses and refuses double activation', async () => {
+    const storage = memoryStorage();
+    const calls: Call[] = [];
+    let enrollCount = 0;
+    let holdControl = false;
+    let controlPending: ((response: unknown) => void) | null = null;
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        enrollCount += 1;
+        return jsonResponse(200, {
+          session_id: `session-${enrollCount}`,
+          cookie_value: `tok-${enrollCount}`,
+          csrf_token: CSRF,
+        });
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        return jsonResponse(200, golden.task_list);
+      }
+      if (/\/tasks\/[^/]+\/control$/.test(url)) {
+        if (holdControl) {
+          return await new Promise<unknown>((resolve) => {
+            controlPending = resolve;
+          });
+        }
+        return jsonResponse(200, {
+          contract_version: 11,
+          task: {
+            ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
+            task_id: 'task-alpha',
+          },
+        });
+      }
+      return jsonResponse(404, { error: 'not_found' });
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    const controlUrl = `/api/v1/projects/${golden.project_id}/tasks/task-alpha/control`;
+
+    // A stale control response from the previous connection is ignored.
+    holdControl = true;
+    fireEvent.click(screen.getByTestId('live-control-stop'));
+    fireEvent.click(screen.getByTestId('live-control-confirm'));
+    await settle();
+    expect(calls.filter((call) => call.url.endsWith(controlUrl))).toHaveLength(1);
+    fireEvent.click(screen.getByTestId('live-disconnect'));
+    holdControl = false;
+    connectForm();
+    await settle();
+    controlPending!(
+      jsonResponse(200, {
+        contract_version: 11,
+        task: {
+          ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
+          task_id: 'task-alpha',
+        },
+      }),
+    );
+    await settle();
+    expect(screen.queryByTestId('live-control-status')).toBeNull();
+    expect(screen.getByTestId('live-task-task-alpha').textContent).toContain('Running');
+    expect(screen.getByTestId('live-task-task-beta').textContent).toContain('Queued');
+
+    // Double activation of the confirm control sends one request.
+    cleanup();
+    let pendingCount = 0;
+    let resolveDouble: ((response: unknown) => void) | null = null;
+    const holdingFetch = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      if (/\/tasks\/[^/]+\/control$/.test(url)) {
+        pendingCount += 1;
+        return await new Promise<unknown>((resolve) => {
+          resolveDouble = resolve;
+        });
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        return jsonResponse(200, {
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        });
+      }
+      return jsonResponse(200, golden.task_list);
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={memoryStorage()}
+        fetchImpl={holdingFetch}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    fireEvent.click(screen.getByTestId('live-control-stop'));
+    fireEvent.click(screen.getByTestId('live-control-confirm'));
+    fireEvent.click(screen.getByTestId('live-control-confirm'));
+    await settle();
+    expect(pendingCount).toBe(1);
+    resolveDouble!(
+      jsonResponse(200, {
+        contract_version: 11,
+        task: {
+          ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
+          task_id: 'task-alpha',
+        },
+      }),
+    );
+    await settle();
+    expect(pendingCount).toBe(1);
+    expect(screen.getByTestId('live-task-task-alpha').textContent).toContain('Stopped');
   });
 });
