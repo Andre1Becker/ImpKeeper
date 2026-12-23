@@ -19,8 +19,8 @@
 //! `steer_task` maps `Database::steer_task`,
 //! `activate_emergency_stop`/`release_emergency_stop` map the existing storage
 //! emergency-stop APIs without schema changes, and `ApprovalStoreSource` maps
-//! the accepted in-memory WP02 `ApprovalStore` into the fixed approval summary
-//! and decision boundary.
+//! the shared WP02 `ApprovalStore` (in-memory fixture or durable SQLite
+//! backing) into the fixed approval summary and decision boundary.
 
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
@@ -1225,7 +1225,10 @@ fn consume_pin_approval_outcome(
     // approval id must not reveal existence or invalidate another project's
     // record, and a same-project scope mismatch is refused without marking
     // the approval invalidated.
-    let Some(stored) = approvals.get(approval_id) else {
+    let Some(stored) = approvals
+        .try_get(approval_id)
+        .map_err(|error| pin_approval_error(&error))?
+    else {
         return Err(ProductControlError::PinApprovalMissing);
     };
     if stored.scope.project_id != expected.project_id {
@@ -1237,7 +1240,8 @@ fn consume_pin_approval_outcome(
     match approvals.revalidate(approval_id, expected) {
         Ok(ApprovalOutcome::Approved { .. }) => {
             let consumed = approvals
-                .get(approval_id)
+                .try_get(approval_id)
+                .map_err(|error| pin_approval_error(&error))?
                 .is_some_and(|stored| matches!(stored.status, ApprovalStatus::Consumed { .. }));
             if consumed {
                 Ok(())
@@ -1261,6 +1265,9 @@ fn pin_approval_error(error: &ApprovalError) -> ProductControlError {
         | ApprovalError::NotApproved
         | ApprovalError::ModelAuthorityDenied => ProductControlError::PinApprovalDenied,
         ApprovalError::LimitReached => ProductControlError::PinApprovalLimit,
+        ApprovalError::SchemaMismatch
+        | ApprovalError::RedactionFailed
+        | ApprovalError::StoreUnavailable => ProductControlError::Unavailable,
     }
 }
 
@@ -1784,7 +1791,8 @@ pub trait ProductApprovalSource: Send + Sync {
     fn withdraw_pin_change(&self, approval_id: &str) -> Result<(), ProductApprovalError>;
 }
 
-/// Approval source over the accepted in-memory WP02 `ApprovalStore`.
+/// Approval source over the shared WP02 `ApprovalStore` (in-memory fixture or
+/// durable SQLite service backing).
 pub struct ApprovalStoreSource {
     store: Arc<ApprovalStore>,
 }
@@ -1804,7 +1812,10 @@ fn map_approval_error(error: ApprovalError) -> ProductApprovalError {
         ApprovalError::Expired => ProductApprovalError::Expired,
         ApprovalError::MaterialChange => ProductApprovalError::ScopeMismatch,
         ApprovalError::ReauthRequired => ProductApprovalError::FreshReauthRequired,
-        ApprovalError::ModelAuthorityDenied => ProductApprovalError::Unavailable,
+        ApprovalError::ModelAuthorityDenied
+        | ApprovalError::SchemaMismatch
+        | ApprovalError::RedactionFailed
+        | ApprovalError::StoreUnavailable => ProductApprovalError::Unavailable,
         ApprovalError::LimitReached => ProductApprovalError::Limit,
     }
 }
@@ -1813,7 +1824,8 @@ impl ProductApprovalSource for ApprovalStoreSource {
     fn list_pending(&self, project_id: &str) -> Result<Vec<ProductApproval>, ProductApprovalError> {
         let mut pending: Vec<Approval> = self
             .store
-            .list_pending()
+            .try_list_pending()
+            .map_err(map_approval_error)?
             .into_iter()
             .filter(|approval| approval.scope.project_id == project_id)
             .collect();
@@ -1830,7 +1842,8 @@ impl ProductApprovalSource for ApprovalStoreSource {
     ) -> Result<ProductApproval, ProductApprovalError> {
         let approval = self
             .store
-            .get(request.approval_id)
+            .try_get(request.approval_id)
+            .map_err(map_approval_error)?
             .ok_or(ProductApprovalError::NotFound)?;
         // An approval of another project is indistinguishable from a missing
         // one (no cross-project existence oracle).
@@ -1870,7 +1883,8 @@ impl ProductApprovalSource for ApprovalStoreSource {
         }
         let decided = self
             .store
-            .get(&approval.id)
+            .try_get(&approval.id)
+            .map_err(map_approval_error)?
             .ok_or(ProductApprovalError::Unavailable)?;
         Ok(ProductApproval::from_store(decided))
     }
@@ -2081,6 +2095,16 @@ mod tests {
             let mapped = pin_approval_error(&error);
             assert_eq!(mapped.label(), label, "approval error {error:?}");
             assert_eq!(mapped.status(), 409, "approval error {error:?}");
+        }
+        for error in [
+            ApprovalError::SchemaMismatch,
+            ApprovalError::RedactionFailed,
+            ApprovalError::StoreUnavailable,
+        ] {
+            let mapped = pin_approval_error(&error);
+            assert_eq!(mapped, ProductControlError::Unavailable);
+            assert_eq!(mapped.label(), "source_unavailable");
+            assert_eq!(mapped.status(), 503);
         }
         assert_eq!(
             ProductControlError::PinApprovalRequired.label(),

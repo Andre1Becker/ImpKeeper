@@ -71,7 +71,8 @@ fn consume_pin_approval(
         Ok(ApprovalOutcome::Approved { .. }) => {
             let consumed = approval
                 .approvals
-                .get(approval.approval_id)
+                .try_get(approval.approval_id)
+                .map_err(|_| OrchestratorError::Failover("pin_approval_denied"))?
                 .is_some_and(|stored| matches!(stored.status, ApprovalStatus::Consumed { .. }));
             if consumed {
                 Ok(())
@@ -98,6 +99,13 @@ fn consume_pin_approval(
         | Err(ApprovalError::ModelAuthorityDenied) => {
             Err(OrchestratorError::Failover("pin_approval_denied"))
         }
+        // A durable-store failure fails closed without authorizing the pin
+        // change; the route layer reports its own source-unavailable label.
+        Err(
+            ApprovalError::SchemaMismatch
+            | ApprovalError::RedactionFailed
+            | ApprovalError::StoreUnavailable,
+        ) => Err(OrchestratorError::Failover("pin_approval_denied")),
         // A submission-time pending-cap refusal cannot occur on the
         // revalidation path; keep a fail-closed denial label.
         Err(ApprovalError::LimitReached) => Err(OrchestratorError::Failover("pin_approval_denied")),

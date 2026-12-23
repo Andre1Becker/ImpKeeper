@@ -2,6 +2,7 @@
 //! journal-based recovery and the WP05 orchestrator persistence boundary.
 
 pub mod activity_achievements;
+pub mod approvals;
 pub mod conflicts;
 pub mod context_engine;
 pub mod context_handover;
@@ -35,6 +36,13 @@ pub mod triggers;
 
 pub use activity_achievements::{
     ACTIVITY_ACHIEVEMENTS_SCHEMA_REASON, has_activity_achievements_schema,
+};
+pub use approvals::{
+    APPROVALS_CONFLICT_LABEL, APPROVALS_INVALID_LABEL, APPROVALS_REDACTION_LABEL,
+    APPROVALS_SCHEMA_REASON, ApprovalRecord, ApprovalRecordStatus, DurableApprovalStore,
+    MAX_APPROVAL_ACTOR_CHARS, MAX_APPROVAL_ID_CHARS, MAX_APPROVAL_PARAMETERS_BYTES,
+    MAX_APPROVAL_REASON_CHARS, MAX_APPROVAL_TARGET_CHARS, MAX_APPROVAL_TOKEN_CHARS,
+    has_approvals_schema,
 };
 pub use conflicts::{
     ConflictPromotionDraft, DiscardConflictRequest, MAX_CONFLICT_CANDIDATES, WriteCandidate,

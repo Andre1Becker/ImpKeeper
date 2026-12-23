@@ -107,6 +107,8 @@ pub enum StorageError {
     Quota(&'static str),
     #[error("route policy rule violation: {0}")]
     RoutePolicy(&'static str),
+    #[error("approval store rule violation: {0}")]
+    Approval(&'static str),
     #[error("context engine rule violation: {0}")]
     Context(&'static str),
     #[error("knowledge rule violation: {0}")]

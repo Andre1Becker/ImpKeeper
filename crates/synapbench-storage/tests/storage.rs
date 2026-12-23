@@ -10,10 +10,11 @@ use synapbench_core::quota::{ProjectPolicy, RouteMode, RouteScopeKind};
 use synapbench_core::redaction::{PayloadRedactor, RedactionError, Redactor};
 use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use synapbench_storage::{
-    Database, EffectReceiver, FinishOutcome, JournalState, LeaseProof, MissedPolicy, NewEffect,
-    ReadBackMode, RecoveryOutcome, ReplayOutcome, RouteScopeSettingDraft, SqliteEffectReceiver,
-    SteerUpdate, StorageError, Transition, TriggerControl, TriggerDraft, TriggerKind, WaitRequest,
-    migrations,
+    APPROVALS_CONFLICT_LABEL, APPROVALS_INVALID_LABEL, APPROVALS_REDACTION_LABEL,
+    APPROVALS_SCHEMA_REASON, ApprovalRecord, ApprovalRecordStatus, Database, DurableApprovalStore,
+    EffectReceiver, FinishOutcome, JournalState, LeaseProof, MissedPolicy, NewEffect, ReadBackMode,
+    RecoveryOutcome, ReplayOutcome, RouteScopeSettingDraft, SqliteEffectReceiver, SteerUpdate,
+    StorageError, Transition, TriggerControl, TriggerDraft, TriggerKind, WaitRequest, migrations,
 };
 
 const NOW: i64 = 1_767_225_600;
@@ -1927,4 +1928,548 @@ fn list_route_scope_settings_bounded_filters_project_orders_and_truncates() {
         db.list_route_scope_settings_bounded(""),
         Err(StorageError::RoutePolicy("route_scope_identity"))
     ));
+}
+
+fn approval_label(error: StorageError) -> &'static str {
+    match error {
+        StorageError::Approval(label) => label,
+        other => panic!("unexpected error: {other}"),
+    }
+}
+
+fn raw_table_count(path: &PathBuf, table: &str) -> i64 {
+    let conn = rusqlite::Connection::open(path).expect("raw sqlite");
+    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+        row.get(0)
+    })
+    .expect("raw count")
+}
+
+fn approval_record(id: &str) -> ApprovalRecord {
+    ApprovalRecord {
+        id: id.to_string(),
+        project_id: "project-a".to_string(),
+        task_id: "task-1".to_string(),
+        tool: "http".to_string(),
+        operation: "publish".to_string(),
+        target: "api.allowed.test:443".to_string(),
+        parameters: json!({"method": "POST", "path": "/v1/post"}),
+        credential_scope: vec!["provider-key".to_string()],
+        risk: "R2Modify".to_string(),
+        scope_hash: "a".repeat(64),
+        status: ApprovalRecordStatus::Pending,
+        one_time: true,
+        created_at: NOW,
+        expires_at: None,
+    }
+}
+
+#[test]
+fn durable_approval_store_persists_states_and_validates_records() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (db, clock, path) = open_db(&dir);
+    assert_eq!(db.schema_version().expect("schema"), 33);
+    assert!(db.has_approvals_schema().expect("approvals schema"));
+    drop(db);
+    let redactor = Redactor::empty();
+    let mut store = DurableApprovalStore::open(&path).expect("open durable store");
+    let id = store.next_approval_id().expect("next id");
+    assert_eq!(id, "approval-000001");
+    let mut record = approval_record(&id);
+    store.insert(&record, &redactor).expect("insert pending");
+    drop(store);
+
+    // Reopening over the same SQLite file preserves the exact pending record.
+    let mut store = DurableApprovalStore::open(&path).expect("reopen durable store");
+    let loaded = store.get(&id).expect("get").expect("record present");
+    assert_eq!(loaded, record);
+    assert_eq!(store.list().expect("list"), vec![record.clone()]);
+    assert_eq!(
+        store.next_approval_id().expect("next id"),
+        "approval-000002"
+    );
+
+    // Every status keeps its explicit detail fields across reopen.
+    record.status = ApprovalRecordStatus::Approved {
+        decided_by: "owner".to_string(),
+        decided_at: NOW + 1,
+        high_assurance: true,
+    };
+    store
+        .update(&ApprovalRecordStatus::Pending, &record, &redactor)
+        .expect("approve");
+    drop(store);
+    let mut store = DurableApprovalStore::open(&path).expect("reopen approved");
+    assert_eq!(store.get(&id).expect("get").expect("approved"), record);
+
+    let approved_status = record.status.clone();
+    record.status = ApprovalRecordStatus::Consumed { at: NOW + 2 };
+    store
+        .update(&approved_status, &record, &redactor)
+        .expect("consume");
+    assert_eq!(
+        store.get(&id).expect("get").expect("consumed").status,
+        ApprovalRecordStatus::Consumed { at: NOW + 2 }
+    );
+
+    let mut denied = store.next_approval_id().expect("next id");
+    assert_eq!(denied, "approval-000002");
+    let mut denied_record = approval_record(&denied);
+    store
+        .insert(&denied_record, &redactor)
+        .expect("insert denied base");
+    denied_record.status = ApprovalRecordStatus::Denied {
+        decided_at: NOW + 3,
+    };
+    store
+        .update(&ApprovalRecordStatus::Pending, &denied_record, &redactor)
+        .expect("deny");
+    assert_eq!(
+        store.get(&denied).expect("get").expect("denied").status,
+        ApprovalRecordStatus::Denied {
+            decided_at: NOW + 3
+        }
+    );
+
+    denied = store.next_approval_id().expect("next id");
+    let mut invalidated = approval_record(&denied);
+    invalidated.status = ApprovalRecordStatus::Invalidated {
+        at: NOW + 4,
+        reason: "material_change".to_string(),
+    };
+    store
+        .insert(&invalidated, &redactor)
+        .expect("insert invalidated");
+    assert_eq!(
+        store
+            .get(&denied)
+            .expect("get")
+            .expect("invalidated")
+            .status,
+        ApprovalRecordStatus::Invalidated {
+            at: NOW + 4,
+            reason: "material_change".to_string(),
+        }
+    );
+
+    denied = store.next_approval_id().expect("next id");
+    let mut expired = approval_record(&denied);
+    expired.expires_at = Some(NOW - 1);
+    expired.status = ApprovalRecordStatus::Expired { at: NOW + 5 };
+    store.insert(&expired, &redactor).expect("insert expired");
+    assert_eq!(store.list().expect("list").len(), 4);
+
+    // Validation fails closed before any SQL write.
+    let mut invalid = approval_record("approval-999999");
+    invalid.scope_hash = "A".repeat(64);
+    assert_eq!(
+        approval_label(store.insert(&invalid, &redactor).unwrap_err()),
+        APPROVALS_INVALID_LABEL
+    );
+    invalid = approval_record("approval-999999");
+    invalid.status = ApprovalRecordStatus::Approved {
+        decided_by: String::new(),
+        decided_at: NOW,
+        high_assurance: false,
+    };
+    assert_eq!(
+        approval_label(store.insert(&invalid, &redactor).unwrap_err()),
+        APPROVALS_INVALID_LABEL
+    );
+    invalid = approval_record("approval-999999");
+    invalid.parameters = json!({"note": "x".repeat(70_000)});
+    assert_eq!(
+        approval_label(store.insert(&invalid, &redactor).unwrap_err()),
+        APPROVALS_INVALID_LABEL
+    );
+    assert_eq!(raw_table_count(&path, "approvals"), 4);
+    let _ = clock;
+}
+
+#[test]
+fn durable_approval_store_refuses_secret_shaped_records_and_keeps_wal_clean() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (db, _clock, path) = open_db(&dir);
+    drop(db);
+    let canary = "APPROVAL_SCOPE_CANARY_4f9a2c";
+    let redactor = Redactor::new([canary]).expect("redactor");
+    let mut store = DurableApprovalStore::open(&path).expect("open durable store");
+    let id = store.next_approval_id().expect("next id");
+    let mut record = approval_record(&id);
+    record.parameters = json!({"note": format!("token={canary}")});
+    assert_eq!(
+        approval_label(store.insert(&record, &redactor).unwrap_err()),
+        APPROVALS_REDACTION_LABEL
+    );
+    assert_eq!(raw_table_count(&path, "approvals"), 0);
+
+    record.parameters = json!({"note": "clean"});
+    store.insert(&record, &redactor).expect("clean insert");
+    record.status = ApprovalRecordStatus::Approved {
+        decided_by: canary.to_string(),
+        decided_at: NOW,
+        high_assurance: false,
+    };
+    assert_eq!(
+        approval_label(
+            store
+                .update(&ApprovalRecordStatus::Pending, &record, &redactor)
+                .unwrap_err()
+        ),
+        APPROVALS_REDACTION_LABEL
+    );
+    assert_eq!(
+        store.get(&id).expect("get").expect("record").status,
+        ApprovalRecordStatus::Pending
+    );
+    drop(store);
+    for suffix in ["", "-wal", "-shm"] {
+        let candidate: PathBuf = format!("{}{}", path.display(), suffix).into();
+        if let Ok(bytes) = fs::read(&candidate) {
+            assert!(
+                !bytes
+                    .windows(canary.len())
+                    .any(|window| window == canary.as_bytes()),
+                "canary found in approval store file {candidate:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn durable_approval_store_refuses_writes_when_redactor_errors() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (db, _clock, path) = open_db(&dir);
+    drop(db);
+    let mut store = DurableApprovalStore::open(&path).expect("open durable store");
+    let id = store.next_approval_id().expect("next id");
+    let record = approval_record(&id);
+    // A failing PayloadRedactor aborts the write fail closed with the fixed
+    // redaction label and leaves no row behind.
+    assert_eq!(
+        approval_label(store.insert(&record, &FailingRedactor).unwrap_err()),
+        APPROVALS_REDACTION_LABEL
+    );
+    assert_eq!(raw_table_count(&path, "approvals"), 0);
+
+    let redactor = Redactor::empty();
+    store.insert(&record, &redactor).expect("clean insert");
+    let mut approved = record.clone();
+    approved.status = ApprovalRecordStatus::Approved {
+        decided_by: "owner".to_string(),
+        decided_at: NOW,
+        high_assurance: false,
+    };
+    assert_eq!(
+        approval_label(
+            store
+                .update(&ApprovalRecordStatus::Pending, &approved, &FailingRedactor)
+                .unwrap_err()
+        ),
+        APPROVALS_REDACTION_LABEL
+    );
+    assert_eq!(
+        store.get(&id).expect("get").expect("record").status,
+        ApprovalRecordStatus::Pending
+    );
+}
+
+#[test]
+fn durable_approval_store_open_does_not_create_or_accept_unmigrated_database() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // A missing path fails closed without leaving an empty SQLite file behind.
+    let missing = dir.path().join("missing-approvals.sqlite");
+    let error = DurableApprovalStore::open(&missing)
+        .err()
+        .expect("missing path must fail closed");
+    assert!(
+        matches!(error, StorageError::Sqlite(_)),
+        "unexpected missing-path error: {error}"
+    );
+    assert!(
+        !missing.exists(),
+        "opening a missing path must not create an empty database file"
+    );
+    // An existing but unmigrated database fails closed with the schema label.
+    let existing = dir.path().join("unmigrated-approvals.sqlite");
+    drop(rusqlite::Connection::open(&existing).expect("create empty sqlite file"));
+    let error = DurableApprovalStore::open(&existing)
+        .err()
+        .expect("unmigrated database must fail closed");
+    assert_eq!(approval_label(error), APPROVALS_SCHEMA_REASON);
+}
+
+#[test]
+fn durable_approval_store_cross_connection_cas_fails_closed_on_stale_transition() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (db, _clock, path) = open_db(&dir);
+    drop(db);
+    let redactor = Redactor::empty();
+    let mut first = DurableApprovalStore::open(&path).expect("first connection");
+    let mut second = DurableApprovalStore::open(&path).expect("second connection");
+
+    let id = first.next_approval_id().expect("next id");
+    let pending = approval_record(&id);
+    first.insert(&pending, &redactor).expect("insert pending");
+    // Both connections read the same pending record before either writes.
+    let seen_first = first.get(&id).expect("get").expect("pending record");
+    let seen_second = second.get(&id).expect("get").expect("pending record");
+    assert_eq!(seen_first, pending);
+    assert_eq!(seen_second, pending);
+
+    let approved = ApprovalRecord {
+        status: ApprovalRecordStatus::Approved {
+            decided_by: "owner".to_string(),
+            decided_at: NOW + 1,
+            high_assurance: false,
+        },
+        ..pending.clone()
+    };
+    first
+        .update(&ApprovalRecordStatus::Pending, &approved, &redactor)
+        .expect("first decision wins");
+
+    // The second connection's stale read cannot overwrite the recorded
+    // decision: its compare-and-set fails closed and changes no row.
+    let stale_deny = ApprovalRecord {
+        status: ApprovalRecordStatus::Denied {
+            decided_at: NOW + 2,
+        },
+        ..seen_second
+    };
+    assert_eq!(
+        approval_label(
+            second
+                .update(&ApprovalRecordStatus::Pending, &stale_deny, &redactor)
+                .unwrap_err()
+        ),
+        APPROVALS_CONFLICT_LABEL
+    );
+    assert_eq!(
+        second.get(&id).expect("get").expect("approved record"),
+        approved
+    );
+
+    // One-time consumption is a compare-and-set from `approved`: both
+    // connections read approved, and only the first transition to `consumed`
+    // wins; the stale second transition changes nothing.
+    let consumed_first = first.get(&id).expect("get").expect("approved record");
+    let consumed_second = second.get(&id).expect("get").expect("approved record");
+    let consumed = ApprovalRecord {
+        status: ApprovalRecordStatus::Consumed { at: NOW + 3 },
+        ..consumed_first.clone()
+    };
+    let expected = consumed_first.status.clone();
+    first
+        .update(&expected, &consumed, &redactor)
+        .expect("first consumption wins");
+    let stale_consumed = ApprovalRecord {
+        status: ApprovalRecordStatus::Consumed { at: NOW + 4 },
+        ..consumed_second.clone()
+    };
+    assert_eq!(
+        approval_label(
+            second
+                .update(&consumed_second.status, &stale_consumed, &redactor)
+                .unwrap_err()
+        ),
+        APPROVALS_CONFLICT_LABEL
+    );
+    assert_eq!(
+        second.get(&id).expect("get").expect("consumed record"),
+        consumed
+    );
+
+    // A missing row still fails closed with the validation label.
+    assert_eq!(
+        approval_label(
+            second
+                .update(
+                    &ApprovalRecordStatus::Pending,
+                    &approval_record("approval-999999"),
+                    &redactor
+                )
+                .unwrap_err()
+        ),
+        APPROVALS_INVALID_LABEL
+    );
+
+    // Sequence allocation inside the insert transaction continues from the
+    // persisted sequence across connections.
+    let second_id = second.next_approval_id().expect("next id");
+    assert_eq!(second_id, "approval-000002");
+    second
+        .insert(&approval_record(&second_id), &redactor)
+        .expect("second connection insert");
+    assert_eq!(first.list().expect("list").len(), 2);
+}
+
+#[test]
+fn schema_32_refuses_durable_approvals_and_upgrade_preserves_rows_without_backfill() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("legacy-approvals.sqlite");
+    let clock = FixedClock::new(NOW);
+    let mut random = DeterministicRandom::new(42);
+    let redactor = Redactor::empty();
+    {
+        let mut db = Database::open_migrated(&path, &clock, &mut random).expect("migrate");
+        assert_eq!(db.schema_version().expect("schema"), 33);
+        db.create_task("project-a", "kept", &clock, &redactor)
+            .expect("kept task");
+    }
+    {
+        let conn = rusqlite::Connection::open(&path).expect("raw sqlite");
+        conn.execute_batch(
+            "DROP TABLE approvals;
+             DELETE FROM schema_migrations WHERE version = 33;",
+        )
+        .expect("downgrade rows");
+    }
+    let db = Database::open(&path).expect("open legacy");
+    assert_eq!(db.schema_version().expect("schema"), 32);
+    assert!(!db.has_approvals_schema().expect("legacy schema probe"));
+    drop(db);
+    let error = DurableApprovalStore::open(&path)
+        .err()
+        .expect("legacy schema must fail closed");
+    assert_eq!(approval_label(error), APPROVALS_SCHEMA_REASON);
+
+    let mut db = Database::open(&path).expect("open upgrade");
+    let applied = db.migrate(&clock).expect("upgrade");
+    assert_eq!(applied.len(), 1);
+    assert_eq!(applied[0].version, 33);
+    assert_eq!(applied[0].name, "0033_approval_store");
+    assert_eq!(db.schema_version().expect("schema"), 33);
+    assert!(db.has_approvals_schema().expect("upgraded schema"));
+    // Existing task and its event survive; nothing is backfilled into approvals.
+    assert_eq!(
+        db.get_task("project-a", "kept").expect("kept").task_id,
+        "kept"
+    );
+    assert_eq!(raw_table_count(&path, "events"), 1);
+    assert_eq!(raw_table_count(&path, "approvals"), 0);
+    drop(db);
+    let store = DurableApprovalStore::open(&path).expect("upgraded store opens");
+    assert!(store.list().expect("empty list").is_empty());
+    // Partial/drifted schema: version 33 without the approvals table fails closed.
+    drop(store);
+    {
+        let conn = rusqlite::Connection::open(&path).expect("raw sqlite");
+        conn.execute_batch("DROP TABLE approvals;").expect("drop");
+    }
+    let error = DurableApprovalStore::open(&path)
+        .err()
+        .expect("partial schema must fail closed");
+    assert_eq!(approval_label(error), APPROVALS_SCHEMA_REASON);
+    let db = Database::open(&path).expect("open partial");
+    assert_eq!(
+        approval_label(db.has_approvals_schema().expect_err("partial schema")),
+        APPROVALS_SCHEMA_REASON
+    );
+    drop(db);
+    // Drifted columns on the current version also fail closed.
+    {
+        let conn = rusqlite::Connection::open(&path).expect("raw sqlite");
+        conn.execute_batch("CREATE TABLE approvals (id TEXT PRIMARY KEY);")
+            .expect("drifted table");
+    }
+    let db = Database::open(&path).expect("open drifted");
+    assert_eq!(
+        approval_label(db.has_approvals_schema().expect_err("drifted schema")),
+        APPROVALS_SCHEMA_REASON
+    );
+    assert_eq!(
+        approval_label(
+            DurableApprovalStore::open(&path)
+                .err()
+                .expect("drifted store fails closed")
+        ),
+        APPROVALS_SCHEMA_REASON
+    );
+    // The exact 22 columns without the STRICT table flag also fail closed.
+    {
+        let conn = rusqlite::Connection::open(&path).expect("raw sqlite");
+        conn.execute_batch(
+            "DROP TABLE approvals;
+             CREATE TABLE approvals (
+                seq INTEGER PRIMARY KEY,
+                id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                tool TEXT NOT NULL,
+                operation TEXT NOT NULL,
+                target TEXT NOT NULL,
+                parameters_json TEXT NOT NULL,
+                credential_scope_json TEXT NOT NULL,
+                risk TEXT NOT NULL,
+                scope_hash TEXT NOT NULL,
+                status TEXT NOT NULL,
+                one_time INTEGER NOT NULL,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER,
+                decided_at INTEGER,
+                decided_by TEXT,
+                high_assurance INTEGER NOT NULL,
+                invalidated_at INTEGER,
+                invalidated_reason TEXT,
+                consumed_at INTEGER,
+                expired_at INTEGER
+             );",
+        )
+        .expect("non-strict table");
+    }
+    let db = Database::open(&path).expect("open non-strict");
+    assert_eq!(
+        approval_label(db.has_approvals_schema().expect_err("non-strict schema")),
+        APPROVALS_SCHEMA_REASON
+    );
+    drop(db);
+    // A permissive table with the same 22 column names fails closed too.
+    {
+        let conn = rusqlite::Connection::open(&path).expect("raw sqlite");
+        conn.execute_batch(
+            "DROP TABLE approvals;
+             CREATE TABLE approvals (
+                seq INTEGER,
+                id TEXT,
+                project_id TEXT,
+                task_id TEXT,
+                tool TEXT,
+                operation TEXT,
+                target TEXT,
+                parameters_json TEXT,
+                credential_scope_json TEXT,
+                risk TEXT,
+                scope_hash TEXT,
+                status TEXT,
+                one_time TEXT,
+                created_at TEXT,
+                expires_at TEXT,
+                decided_at TEXT,
+                decided_by TEXT,
+                high_assurance TEXT,
+                invalidated_at TEXT,
+                invalidated_reason TEXT,
+                consumed_at TEXT,
+                expired_at TEXT
+             );",
+        )
+        .expect("permissive drifted table");
+    }
+    let db = Database::open(&path).expect("open permissive drift");
+    assert_eq!(
+        approval_label(
+            db.has_approvals_schema()
+                .expect_err("permissive drifted schema")
+        ),
+        APPROVALS_SCHEMA_REASON
+    );
+    assert_eq!(
+        approval_label(
+            DurableApprovalStore::open(&path)
+                .err()
+                .expect("permissive drifted store fails closed")
+        ),
+        APPROVALS_SCHEMA_REASON
+    );
 }

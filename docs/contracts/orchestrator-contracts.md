@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Contract | `ORCHESTRATOR_CONTRACT_VERSION = 37`, `CHECKPOINT_SCHEMA_VERSION = 1` |
-| SQLite schema | 32 |
+| SQLite schema | 33 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
 | Latest change | Version 37, 2026-12-21, [ADR 0089](../adr/0089-wp05-drift-stagnation-detection.md): checkpoint drift and stagnation detection |
 | History | [Version changelog](changelog/orchestrator-contracts.md), [slice evidence](../packages/evidence/WP05-orchestrator-slices.md) |

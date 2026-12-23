@@ -539,6 +539,16 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
     })?;
     let mut random = SystemRandom;
     let mut orch = Orchestrator::open(&args.db, clock.as_ref(), &mut random)?;
+    // The write-capable service attaches the durable SQLite-backed approval
+    // store over the same migrated database before any request or tick, so
+    // pending approvals and owner decisions survive a full service restart.
+    if let Some(store) = approvals.as_ref() {
+        store.attach_durable(&args.db, redactor.clone()).map_err(
+            |err| -> Box<dyn std::error::Error> {
+                format!("product API approval store failed: {}", err.label()).into()
+            },
+        )?;
+    }
     let mut api_server = match (&product_api, api_audit) {
         (Some(options), Some(audit)) => {
             let product_db = Database::open_migrated(&args.db, clock.as_ref(), &mut random)?;

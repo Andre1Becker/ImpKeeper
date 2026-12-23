@@ -1,10 +1,17 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use synapbench_core::clock::Clock;
+use synapbench_core::redaction::Redactor;
+use synapbench_storage::approvals::{
+    APPROVALS_CONFLICT_LABEL, APPROVALS_REDACTION_LABEL, APPROVALS_SCHEMA_REASON, ApprovalRecord,
+    ApprovalRecordStatus, DurableApprovalStore,
+};
+use synapbench_storage::error::StorageError;
 use thiserror::Error;
 
 use crate::policy::RiskTier;
@@ -32,6 +39,41 @@ pub enum ApprovalError {
     ModelAuthorityDenied,
     #[error("approval pending limit reached")]
     LimitReached,
+    #[error("approval store schema mismatch")]
+    SchemaMismatch,
+    #[error("approval redaction failed")]
+    RedactionFailed,
+    #[error("approval store unavailable")]
+    StoreUnavailable,
+}
+
+impl ApprovalError {
+    /// Fixed label for durable-store failures and store refusals used by the
+    /// service startup and tests; route layers keep their own fixed labels.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::NotFound => "not_found",
+            Self::NotPending => "not_pending",
+            Self::NotApproved => "not_approved",
+            Self::Expired => "expired",
+            Self::MaterialChange => "material_change",
+            Self::AlreadyConsumed => "consumed",
+            Self::ReauthRequired => "reauth_required",
+            Self::ModelAuthorityDenied => "model_authority_denied",
+            Self::LimitReached => "limit_reached",
+            Self::SchemaMismatch => APPROVALS_SCHEMA_REASON,
+            Self::RedactionFailed => APPROVALS_REDACTION_LABEL,
+            Self::StoreUnavailable => "approval_store_unavailable",
+        }
+    }
+}
+
+fn map_store_error(error: StorageError) -> ApprovalError {
+    match error {
+        StorageError::Approval(APPROVALS_SCHEMA_REASON) => ApprovalError::SchemaMismatch,
+        StorageError::Approval(APPROVALS_REDACTION_LABEL) => ApprovalError::RedactionFailed,
+        _ => ApprovalError::StoreUnavailable,
+    }
 }
 
 /// Immutable scope an approval is bound to. Any material change to one of
@@ -132,10 +174,13 @@ pub struct Approval {
     pub one_time: bool,
 }
 
-/// In-memory approval store with an injected clock. Reading the inbox never
-/// approves anything; only an authenticated owner decision creates consent.
+/// Approval store with an injected clock. The accepted in-memory backing is
+/// used by fixture paths; a durable SQLite-backed variant over the registered
+/// `approvals` table is used by the write-capable service so pending approvals
+/// survive restart. Reading the inbox never approves anything; only an
+/// authenticated owner decision creates consent.
 pub struct ApprovalStore {
-    inner: Mutex<StoreState>,
+    inner: Mutex<StoreBackend>,
     clock: Box<dyn Clock>,
 }
 
@@ -150,6 +195,268 @@ struct StoreState {
     counter: u64,
 }
 
+struct DurableBackend {
+    store: DurableApprovalStore,
+    redactor: Redactor,
+}
+
+enum StoreBackend {
+    Memory(StoreState),
+    Durable(DurableBackend),
+}
+
+trait ApprovalBackend {
+    fn next_id(&mut self) -> Result<String, ApprovalError>;
+    fn get(&mut self, id: &str) -> Result<Option<Approval>, ApprovalError>;
+    fn list(&mut self) -> Result<Vec<Approval>, ApprovalError>;
+    fn insert(&mut self, approval: &Approval) -> Result<(), ApprovalError>;
+    /// Compare-and-set a transition from `expected` to `approval.status`. A
+    /// stale expected status fails closed with the current-state label.
+    fn update(
+        &mut self,
+        expected: &ApprovalStatus,
+        approval: &Approval,
+    ) -> Result<(), ApprovalError>;
+}
+
+impl ApprovalBackend for StoreState {
+    fn next_id(&mut self) -> Result<String, ApprovalError> {
+        self.counter += 1;
+        Ok(format!("approval-{:06}", self.counter))
+    }
+
+    fn get(&mut self, id: &str) -> Result<Option<Approval>, ApprovalError> {
+        Ok(self.approvals.get(id).cloned())
+    }
+
+    fn list(&mut self) -> Result<Vec<Approval>, ApprovalError> {
+        Ok(self.approvals.values().cloned().collect())
+    }
+
+    fn insert(&mut self, approval: &Approval) -> Result<(), ApprovalError> {
+        self.approvals.insert(approval.id.clone(), approval.clone());
+        Ok(())
+    }
+
+    fn update(
+        &mut self,
+        expected: &ApprovalStatus,
+        approval: &Approval,
+    ) -> Result<(), ApprovalError> {
+        let Some(current) = self.approvals.get(&approval.id) else {
+            return Err(ApprovalError::StoreUnavailable);
+        };
+        if status_label(&current.status) != status_label(expected) {
+            return Err(match current.status {
+                ApprovalStatus::Consumed { .. } => ApprovalError::AlreadyConsumed,
+                _ => ApprovalError::NotPending,
+            });
+        }
+        self.approvals.insert(approval.id.clone(), approval.clone());
+        Ok(())
+    }
+}
+
+fn status_label(status: &ApprovalStatus) -> &'static str {
+    match status {
+        ApprovalStatus::Pending => "pending",
+        ApprovalStatus::Approved { .. } => "approved",
+        ApprovalStatus::Denied { .. } => "denied",
+        ApprovalStatus::Invalidated { .. } => "invalidated",
+        ApprovalStatus::Consumed { .. } => "consumed",
+        ApprovalStatus::Expired { .. } => "expired",
+    }
+}
+
+fn record_status(status: &ApprovalStatus) -> ApprovalRecordStatus {
+    match status {
+        ApprovalStatus::Pending => ApprovalRecordStatus::Pending,
+        ApprovalStatus::Approved {
+            decided_by,
+            decided_at,
+            high_assurance,
+        } => ApprovalRecordStatus::Approved {
+            decided_by: decided_by.clone(),
+            decided_at: *decided_at,
+            high_assurance: *high_assurance,
+        },
+        ApprovalStatus::Denied { decided_at } => ApprovalRecordStatus::Denied {
+            decided_at: *decided_at,
+        },
+        ApprovalStatus::Invalidated { at, reason } => ApprovalRecordStatus::Invalidated {
+            at: *at,
+            reason: reason.clone(),
+        },
+        ApprovalStatus::Consumed { at } => ApprovalRecordStatus::Consumed { at: *at },
+        ApprovalStatus::Expired { at } => ApprovalRecordStatus::Expired { at: *at },
+    }
+}
+
+fn status_from_record(status: ApprovalRecordStatus) -> ApprovalStatus {
+    match status {
+        ApprovalRecordStatus::Pending => ApprovalStatus::Pending,
+        ApprovalRecordStatus::Approved {
+            decided_by,
+            decided_at,
+            high_assurance,
+        } => ApprovalStatus::Approved {
+            decided_by,
+            decided_at,
+            high_assurance,
+        },
+        ApprovalRecordStatus::Denied { decided_at } => ApprovalStatus::Denied { decided_at },
+        ApprovalRecordStatus::Invalidated { at, reason } => {
+            ApprovalStatus::Invalidated { at, reason }
+        }
+        ApprovalRecordStatus::Consumed { at } => ApprovalStatus::Consumed { at },
+        ApprovalRecordStatus::Expired { at } => ApprovalStatus::Expired { at },
+    }
+}
+
+fn record_from_approval(approval: &Approval) -> Result<ApprovalRecord, ApprovalError> {
+    let risk = serde_json::to_value(approval.scope.risk)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .ok_or(ApprovalError::StoreUnavailable)?;
+    Ok(ApprovalRecord {
+        id: approval.id.clone(),
+        project_id: approval.scope.project_id.clone(),
+        task_id: approval.scope.task_id.clone(),
+        tool: approval.scope.tool.clone(),
+        operation: approval.scope.operation.clone(),
+        target: approval.scope.target.clone(),
+        parameters: approval.scope.parameters.clone(),
+        credential_scope: approval.scope.credential_scope.clone(),
+        risk,
+        scope_hash: approval.scope_hash.clone(),
+        status: record_status(&approval.status),
+        one_time: approval.one_time,
+        created_at: approval.created_at,
+        expires_at: approval.expires_at,
+    })
+}
+
+fn approval_from_record(record: ApprovalRecord) -> Result<Approval, ApprovalError> {
+    let risk = serde_json::from_value::<RiskTier>(Value::String(record.risk))
+        .map_err(|_| ApprovalError::StoreUnavailable)?;
+    Ok(Approval {
+        id: record.id,
+        scope: ApprovalScope {
+            project_id: record.project_id,
+            task_id: record.task_id,
+            tool: record.tool,
+            operation: record.operation,
+            target: record.target,
+            parameters: record.parameters,
+            credential_scope: record.credential_scope,
+            risk,
+        },
+        scope_hash: record.scope_hash,
+        status: status_from_record(record.status),
+        created_at: record.created_at,
+        expires_at: record.expires_at,
+        one_time: record.one_time,
+    })
+}
+
+impl ApprovalBackend for DurableBackend {
+    fn next_id(&mut self) -> Result<String, ApprovalError> {
+        self.store.next_approval_id().map_err(map_store_error)
+    }
+
+    fn get(&mut self, id: &str) -> Result<Option<Approval>, ApprovalError> {
+        self.store
+            .get(id)
+            .map_err(map_store_error)?
+            .map(approval_from_record)
+            .transpose()
+    }
+
+    fn list(&mut self) -> Result<Vec<Approval>, ApprovalError> {
+        self.store
+            .list()
+            .map_err(map_store_error)?
+            .into_iter()
+            .map(approval_from_record)
+            .collect()
+    }
+
+    fn insert(&mut self, approval: &Approval) -> Result<(), ApprovalError> {
+        let record = record_from_approval(approval)?;
+        self.store
+            .insert(&record, &self.redactor)
+            .map_err(map_store_error)
+    }
+
+    fn update(
+        &mut self,
+        expected: &ApprovalStatus,
+        approval: &Approval,
+    ) -> Result<(), ApprovalError> {
+        let expected_record = record_status(expected);
+        let record = record_from_approval(approval)?;
+        match self.store.update(&expected_record, &record, &self.redactor) {
+            Ok(()) => Ok(()),
+            Err(StorageError::Approval(APPROVALS_CONFLICT_LABEL)) => {
+                // Another connection or process changed the row between our
+                // read and this transition: report the current-state label
+                // and never overwrite the recorded decision or consumption.
+                match self.store.get(&approval.id).map_err(map_store_error)? {
+                    None => Err(ApprovalError::NotFound),
+                    Some(current) => match current.status {
+                        ApprovalRecordStatus::Consumed { .. } => {
+                            Err(ApprovalError::AlreadyConsumed)
+                        }
+                        _ => Err(ApprovalError::NotPending),
+                    },
+                }
+            }
+            Err(error) => Err(map_store_error(error)),
+        }
+    }
+}
+
+impl ApprovalBackend for StoreBackend {
+    fn next_id(&mut self) -> Result<String, ApprovalError> {
+        match self {
+            StoreBackend::Memory(state) => state.next_id(),
+            StoreBackend::Durable(backend) => backend.next_id(),
+        }
+    }
+
+    fn get(&mut self, id: &str) -> Result<Option<Approval>, ApprovalError> {
+        match self {
+            StoreBackend::Memory(state) => state.get(id),
+            StoreBackend::Durable(backend) => backend.get(id),
+        }
+    }
+
+    fn list(&mut self) -> Result<Vec<Approval>, ApprovalError> {
+        match self {
+            StoreBackend::Memory(state) => state.list(),
+            StoreBackend::Durable(backend) => backend.list(),
+        }
+    }
+
+    fn insert(&mut self, approval: &Approval) -> Result<(), ApprovalError> {
+        match self {
+            StoreBackend::Memory(state) => state.insert(approval),
+            StoreBackend::Durable(backend) => backend.insert(approval),
+        }
+    }
+
+    fn update(
+        &mut self,
+        expected: &ApprovalStatus,
+        approval: &Approval,
+    ) -> Result<(), ApprovalError> {
+        match self {
+            StoreBackend::Memory(state) => state.update(expected, approval),
+            StoreBackend::Durable(backend) => backend.update(expected, approval),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApprovalOutcome {
     Approved { high_assurance: bool },
@@ -157,14 +464,58 @@ pub enum ApprovalOutcome {
 }
 
 impl ApprovalStore {
+    /// Accepted in-memory approval store used by fixture paths.
     pub fn new(clock: Box<dyn Clock>) -> Self {
         Self {
-            inner: Mutex::new(StoreState {
+            inner: Mutex::new(StoreBackend::Memory(StoreState {
                 approvals: HashMap::new(),
                 counter: 0,
-            }),
+            })),
             clock,
         }
+    }
+
+    /// Durable SQLite-backed approval store over an already migrated database.
+    /// Fails closed with `ApprovalError::SchemaMismatch` on an old, partial or
+    /// drifted schema.
+    pub fn open_durable(
+        path: impl AsRef<Path>,
+        clock: Box<dyn Clock>,
+        redactor: Redactor,
+    ) -> Result<Self, ApprovalError> {
+        let store = DurableApprovalStore::open(path).map_err(map_store_error)?;
+        Ok(Self {
+            inner: Mutex::new(StoreBackend::Durable(DurableBackend { store, redactor })),
+            clock,
+        })
+    }
+
+    /// Replace an empty in-memory backing with a durable SQLite backing over
+    /// the given migrated database. Refuses a non-empty store and an already
+    /// durable backing so no approval record can be lost silently.
+    pub fn attach_durable(
+        &self,
+        path: impl AsRef<Path>,
+        redactor: Redactor,
+    ) -> Result<(), ApprovalError> {
+        let mut guard = self.inner.lock().expect("approval store lock");
+        match &*guard {
+            StoreBackend::Memory(state) if state.approvals.is_empty() => {}
+            StoreBackend::Memory(_) | StoreBackend::Durable(_) => {
+                return Err(ApprovalError::StoreUnavailable);
+            }
+        }
+        let store = DurableApprovalStore::open(path).map_err(map_store_error)?;
+        *guard = StoreBackend::Durable(DurableBackend { store, redactor });
+        Ok(())
+    }
+
+    /// True when this store persists through the durable SQLite backing.
+    pub fn is_durable(&self) -> bool {
+        matches!(
+            &*self.inner.lock().expect("approval store lock"),
+            StoreBackend::Durable(_)
+        )
     }
 
     pub fn submit(
@@ -174,9 +525,8 @@ impl ApprovalStore {
         one_time: bool,
     ) -> Result<String, ApprovalError> {
         let now = self.clock.now_unix_seconds();
-        let mut state = self.inner.lock().expect("approval store lock");
-        state.counter += 1;
-        let id = format!("approval-{:06}", state.counter);
+        let mut backend = self.inner.lock().expect("approval store lock");
+        let id = backend.next_id()?;
         let approval = Approval {
             id: id.clone(),
             scope_hash: scope.request_hash(),
@@ -186,7 +536,7 @@ impl ApprovalStore {
             expires_at,
             one_time,
         };
-        state.approvals.insert(id.clone(), approval);
+        backend.insert(&approval)?;
         Ok(id)
     }
 
@@ -203,17 +553,16 @@ impl ApprovalStore {
     ) -> Result<String, ApprovalError> {
         let now = self.clock.now_unix_seconds();
         let scope_hash = scope.request_hash();
-        let mut state = self.inner.lock().expect("approval store lock");
-        if let Some(existing) = state
-            .approvals
-            .values()
+        let mut backend = self.inner.lock().expect("approval store lock");
+        if let Some(existing) = backend
+            .list()?
+            .into_iter()
             .filter(|approval| approval.scope_hash == scope_hash)
             .max_by_key(|approval| approval_counter(&approval.id))
         {
-            return Ok(existing.id.clone());
+            return Ok(existing.id);
         }
-        state.counter += 1;
-        let id = format!("approval-{:06}", state.counter);
+        let id = backend.next_id()?;
         let approval = Approval {
             id: id.clone(),
             scope_hash,
@@ -223,7 +572,7 @@ impl ApprovalStore {
             expires_at,
             one_time,
         };
-        state.approvals.insert(id.clone(), approval);
+        backend.insert(&approval)?;
         Ok(id)
     }
 
@@ -246,19 +595,20 @@ impl ApprovalStore {
     ) -> Result<(Approval, bool), ApprovalError> {
         let now = self.clock.now_unix_seconds();
         let scope_hash = scope.request_hash();
-        let mut state = self.inner.lock().expect("approval store lock");
-        for approval in state.approvals.values_mut() {
+        let mut backend = self.inner.lock().expect("approval store lock");
+        let mut approvals = backend.list()?;
+        for approval in &mut approvals {
             if matches!(approval.status, ApprovalStatus::Pending)
                 && approval
                     .expires_at
                     .is_some_and(|expires_at| now >= expires_at)
             {
                 approval.status = ApprovalStatus::Expired { at: now };
+                backend.update(&ApprovalStatus::Pending, approval)?;
             }
         }
-        if let Some(existing) = state
-            .approvals
-            .values()
+        if let Some(existing) = approvals
+            .iter()
             .filter(|approval| {
                 matches!(approval.status, ApprovalStatus::Pending)
                     && approval.scope_hash == scope_hash
@@ -269,9 +619,8 @@ impl ApprovalStore {
         {
             return Ok((existing.clone(), false));
         }
-        let pending = state
-            .approvals
-            .values()
+        let pending = approvals
+            .iter()
             .filter(|approval| {
                 matches!(approval.status, ApprovalStatus::Pending)
                     && approval.scope.tool == scope.tool
@@ -281,10 +630,9 @@ impl ApprovalStore {
         if pending >= max_pending {
             return Err(ApprovalError::LimitReached);
         }
-        state.counter += 1;
-        let id = format!("approval-{:06}", state.counter);
+        let id = backend.next_id()?;
         let approval = Approval {
-            id: id.clone(),
+            id,
             scope_hash,
             scope,
             status: ApprovalStatus::Pending,
@@ -292,20 +640,25 @@ impl ApprovalStore {
             expires_at,
             one_time,
         };
-        state.approvals.insert(id, approval.clone());
+        backend.insert(&approval)?;
         Ok((approval, true))
     }
 
     /// List pending requests for the approval inbox. This is read-only and
     /// grants no authority.
     pub fn list_pending(&self) -> Vec<Approval> {
-        let state = self.inner.lock().expect("approval store lock");
-        state
-            .approvals
-            .values()
-            .filter(|a| matches!(a.status, ApprovalStatus::Pending))
-            .cloned()
-            .collect()
+        self.try_list_pending().unwrap_or_default()
+    }
+
+    /// Fallible read-only inbox listing for trusted-host callers: a durable
+    /// store failure fails closed instead of looking like an empty inbox.
+    pub fn try_list_pending(&self) -> Result<Vec<Approval>, ApprovalError> {
+        let mut backend = self.inner.lock().expect("approval store lock");
+        Ok(backend
+            .list()?
+            .into_iter()
+            .filter(|approval| matches!(approval.status, ApprovalStatus::Pending))
+            .collect())
     }
 
     /// Record an explicit owner decision bound to the exact scope hash.
@@ -317,8 +670,10 @@ impl ApprovalStore {
         reauth: Option<&ReauthProof>,
     ) -> Result<(), ApprovalError> {
         let now = self.clock.now_unix_seconds();
-        let mut state = self.inner.lock().expect("approval store lock");
-        let approval = state.approvals.get_mut(id).ok_or(ApprovalError::NotFound)?;
+        let mut backend = self.inner.lock().expect("approval store lock");
+        let Some(mut approval) = backend.get(id)? else {
+            return Err(ApprovalError::NotFound);
+        };
         // A decided approval keeps its recorded status; expiry only applies to
         // a pending request.
         if !matches!(approval.status, ApprovalStatus::Pending) {
@@ -328,6 +683,7 @@ impl ApprovalStore {
             && now >= expires_at
         {
             approval.status = ApprovalStatus::Expired { at: now };
+            backend.update(&ApprovalStatus::Pending, &approval)?;
             return Err(ApprovalError::Expired);
         }
         if approval.scope_hash != presented_scope.request_hash() {
@@ -335,6 +691,7 @@ impl ApprovalStore {
                 at: now,
                 reason: "material_change_at_decision".into(),
             };
+            backend.update(&ApprovalStatus::Pending, &approval)?;
             return Err(ApprovalError::MaterialChange);
         }
         let needs_high_assurance = matches!(
@@ -352,6 +709,7 @@ impl ApprovalStore {
             decided_at: now,
             high_assurance: needs_high_assurance,
         };
+        backend.update(&ApprovalStatus::Pending, &approval)?;
         Ok(())
     }
 
@@ -359,8 +717,10 @@ impl ApprovalStore {
     /// becomes `Expired` and is refused instead of being denied.
     pub fn deny(&self, id: &str) -> Result<(), ApprovalError> {
         let now = self.clock.now_unix_seconds();
-        let mut state = self.inner.lock().expect("approval store lock");
-        let approval = state.approvals.get_mut(id).ok_or(ApprovalError::NotFound)?;
+        let mut backend = self.inner.lock().expect("approval store lock");
+        let Some(mut approval) = backend.get(id)? else {
+            return Err(ApprovalError::NotFound);
+        };
         // A decided approval keeps its recorded status; expiry only applies to
         // a pending request.
         if !matches!(approval.status, ApprovalStatus::Pending) {
@@ -370,9 +730,11 @@ impl ApprovalStore {
             && now >= expires_at
         {
             approval.status = ApprovalStatus::Expired { at: now };
+            backend.update(&ApprovalStatus::Pending, &approval)?;
             return Err(ApprovalError::Expired);
         }
         approval.status = ApprovalStatus::Denied { decided_at: now };
+        backend.update(&ApprovalStatus::Pending, &approval)?;
         Ok(())
     }
 
@@ -381,12 +743,16 @@ impl ApprovalStore {
     /// record; new cleanup paths must use [`Self::withdraw_pending`].
     pub fn withdraw(&self, id: &str) -> Result<(), ApprovalError> {
         let now = self.clock.now_unix_seconds();
-        let mut state = self.inner.lock().expect("approval store lock");
-        let approval = state.approvals.get_mut(id).ok_or(ApprovalError::NotFound)?;
+        let mut backend = self.inner.lock().expect("approval store lock");
+        let Some(mut approval) = backend.get(id)? else {
+            return Err(ApprovalError::NotFound);
+        };
+        let expected = approval.status.clone();
         approval.status = ApprovalStatus::Invalidated {
             at: now,
             reason: "withdrawn_by_owner".into(),
         };
+        backend.update(&expected, &approval)?;
         Ok(())
     }
 
@@ -396,8 +762,10 @@ impl ApprovalStore {
     /// `ApprovalError::NotPending`.
     pub fn withdraw_pending(&self, id: &str) -> Result<(), ApprovalError> {
         let now = self.clock.now_unix_seconds();
-        let mut state = self.inner.lock().expect("approval store lock");
-        let approval = state.approvals.get_mut(id).ok_or(ApprovalError::NotFound)?;
+        let mut backend = self.inner.lock().expect("approval store lock");
+        let Some(mut approval) = backend.get(id)? else {
+            return Err(ApprovalError::NotFound);
+        };
         if !matches!(approval.status, ApprovalStatus::Pending) {
             return Err(ApprovalError::NotPending);
         }
@@ -405,6 +773,7 @@ impl ApprovalStore {
             at: now,
             reason: "withdrawn_by_owner".into(),
         };
+        backend.update(&ApprovalStatus::Pending, &approval)?;
         Ok(())
     }
 
@@ -412,10 +781,13 @@ impl ApprovalStore {
     /// consent.
     pub fn resolve_timeout(&self, id: &str) -> Result<(), ApprovalError> {
         let now = self.clock.now_unix_seconds();
-        let mut state = self.inner.lock().expect("approval store lock");
-        let approval = state.approvals.get_mut(id).ok_or(ApprovalError::NotFound)?;
+        let mut backend = self.inner.lock().expect("approval store lock");
+        let Some(mut approval) = backend.get(id)? else {
+            return Err(ApprovalError::NotFound);
+        };
         if matches!(approval.status, ApprovalStatus::Pending) {
             approval.status = ApprovalStatus::Denied { decided_at: now };
+            backend.update(&ApprovalStatus::Pending, &approval)?;
         }
         Ok(())
     }
@@ -430,8 +802,10 @@ impl ApprovalStore {
         presented_scope: &ApprovalScope,
     ) -> Result<ApprovalOutcome, ApprovalError> {
         let now = self.clock.now_unix_seconds();
-        let mut state = self.inner.lock().expect("approval store lock");
-        let approval = state.approvals.get_mut(id).ok_or(ApprovalError::NotFound)?;
+        let mut backend = self.inner.lock().expect("approval store lock");
+        let Some(mut approval) = backend.get(id)? else {
+            return Err(ApprovalError::NotFound);
+        };
         if let Some(expires_at) = approval.expires_at
             && now >= expires_at
             && matches!(
@@ -439,21 +813,27 @@ impl ApprovalStore {
                 ApprovalStatus::Pending | ApprovalStatus::Approved { .. }
             )
         {
+            let expected = approval.status.clone();
             approval.status = ApprovalStatus::Expired { at: now };
+            backend.update(&expected, &approval)?;
             return Err(ApprovalError::Expired);
         }
         if approval.scope_hash != presented_scope.request_hash() {
+            let expected = approval.status.clone();
             approval.status = ApprovalStatus::Invalidated {
                 at: now,
                 reason: "material_change".into(),
             };
+            backend.update(&expected, &approval)?;
             return Err(ApprovalError::MaterialChange);
         }
         match &approval.status {
             ApprovalStatus::Approved { high_assurance, .. } => {
                 let high_assurance = *high_assurance;
                 if approval.one_time {
+                    let expected = approval.status.clone();
                     approval.status = ApprovalStatus::Consumed { at: now };
+                    backend.update(&expected, &approval)?;
                 }
                 Ok(ApprovalOutcome::Approved { high_assurance })
             }
@@ -474,8 +854,14 @@ impl ApprovalStore {
     }
 
     pub fn get(&self, id: &str) -> Option<Approval> {
-        let state = self.inner.lock().expect("approval store lock");
-        state.approvals.get(id).cloned()
+        self.try_get(id).ok().flatten()
+    }
+
+    /// Fallible single-record lookup for trusted-host callers: a durable
+    /// store failure fails closed instead of looking like a missing approval.
+    pub fn try_get(&self, id: &str) -> Result<Option<Approval>, ApprovalError> {
+        let mut backend = self.inner.lock().expect("approval store lock");
+        backend.get(id)
     }
 }
 
@@ -501,6 +887,12 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc;
     use synapbench_core::clock::FixedClock;
+    use synapbench_storage::Database;
+
+    fn migrate_database(path: &std::path::Path, clock: &FixedClock) {
+        let mut db = Database::open(path).expect("open storage");
+        db.migrate(clock).expect("migrate storage");
+    }
 
     fn scope(risk: RiskTier) -> ApprovalScope {
         ApprovalScope {
@@ -1057,5 +1449,371 @@ mod tests {
             Err(ApprovalError::ModelAuthorityDenied)
         );
         assert!(reject_model_authority("owner").is_ok());
+    }
+
+    #[test]
+    fn durable_store_survives_reopen_and_consumes_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("durable-approvals.sqlite");
+        let clock = Arc::new(FixedClock::new(1000));
+        migrate_database(&path, &FixedClock::new(1000));
+        let store = ApprovalStore::open_durable(
+            &path,
+            Box::new(SharedClock(clock.clone())),
+            Redactor::empty(),
+        )
+        .expect("open durable store");
+        assert!(store.is_durable());
+        let s = scope(RiskTier::R2Modify);
+        let id = store.submit(s.clone(), None, true).expect("submit");
+        assert_eq!(id, "approval-000001");
+        assert_eq!(store.try_list_pending().expect("pending").len(), 1);
+        drop(store);
+
+        // Reopen over the same SQLite file: the pending request and exact
+        // scope binding survive a full restart.
+        let store = ApprovalStore::open_durable(
+            &path,
+            Box::new(SharedClock(clock.clone())),
+            Redactor::empty(),
+        )
+        .expect("reopen durable store");
+        let loaded = store.try_get(&id).expect("get").expect("pending record");
+        assert_eq!(loaded.status, ApprovalStatus::Pending);
+        assert_eq!(loaded.scope, s);
+        assert_eq!(loaded.scope_hash, s.request_hash());
+        assert_eq!(
+            store.revalidate(&id, &s),
+            Ok(ApprovalOutcome::AwaitingDecision)
+        );
+        let fresh = owner_reauth(1000);
+        store
+            .approve(&id, &s, "owner", Some(&fresh))
+            .expect("approve exact hash");
+        drop(store);
+
+        let store = ApprovalStore::open_durable(
+            &path,
+            Box::new(SharedClock(clock.clone())),
+            Redactor::empty(),
+        )
+        .expect("reopen approved");
+        assert!(matches!(
+            store.try_get(&id).expect("get").expect("approved").status,
+            ApprovalStatus::Approved {
+                decided_by: ref actor,
+                decided_at: 1000,
+                high_assurance: false,
+            } if actor == "owner"
+        ));
+        assert_eq!(
+            store.revalidate(&id, &s),
+            Ok(ApprovalOutcome::Approved {
+                high_assurance: false
+            })
+        );
+        assert!(matches!(
+            store.try_get(&id).expect("get").expect("consumed").status,
+            ApprovalStatus::Consumed { at: 1000 }
+        ));
+        assert_eq!(
+            store.revalidate(&id, &s),
+            Err(ApprovalError::AlreadyConsumed)
+        );
+        // A later invocation for the exact scope reuses the recorded decision
+        // and never creates a duplicate pending request.
+        assert_eq!(store.resolve_or_submit(s.clone(), None, true).unwrap(), id);
+        assert!(store.try_list_pending().expect("pending").is_empty());
+        // The next generated id continues after the persisted creation sequence.
+        let mut other = s.clone();
+        other.task_id = "task-2".into();
+        let second = store.submit(other, None, true).expect("second submit");
+        assert_eq!(second, "approval-000002");
+    }
+
+    #[test]
+    fn durable_store_matches_pending_reuse_expiry_and_denial_semantics() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("durable-semantics.sqlite");
+        let clock = Arc::new(FixedClock::new(1000));
+        migrate_database(&path, &FixedClock::new(1000));
+        let store = ApprovalStore::open_durable(
+            &path,
+            Box::new(SharedClock(clock.clone())),
+            Redactor::empty(),
+        )
+        .expect("open durable store");
+        let original = scope(RiskTier::R2Modify);
+        let (first, created) = store
+            .submit_reusing_pending(original.clone(), Some(2000), true, 2)
+            .expect("first pending");
+        assert!(created);
+        let (reused, created) = store
+            .submit_reusing_pending(original.clone(), Some(2000), true, 2)
+            .expect("reused pending");
+        assert_eq!(reused.id, first.id);
+        assert!(!created);
+        let mut other = original.clone();
+        other.task_id = "task-2".into();
+        assert!(
+            store
+                .submit_reusing_pending(other, Some(1500), true, 2)
+                .is_ok()
+        );
+        assert_eq!(store.try_list_pending().expect("pending").len(), 2);
+
+        // A pending record at expiry becomes Expired and is excluded from reuse
+        // and the pending cap after reopening.
+        clock.set(2000);
+        let (fresh, created) = store
+            .submit_reusing_pending(original.clone(), Some(3000), true, 1)
+            .expect("expired record does not consume the cap");
+        assert!(created);
+        assert_ne!(fresh.id, first.id);
+        assert!(matches!(
+            store
+                .try_get(&first.id)
+                .expect("get")
+                .expect("expired")
+                .status,
+            ApprovalStatus::Expired { at: 2000 }
+        ));
+
+        // Denial keeps its fixed label and status across reopen.
+        store.deny(&fresh.id).expect("deny");
+        assert_eq!(
+            store.revalidate(&fresh.id, &original),
+            Err(ApprovalError::NotApproved)
+        );
+        assert!(matches!(
+            store
+                .try_get(&fresh.id)
+                .expect("get")
+                .expect("denied")
+                .status,
+            ApprovalStatus::Denied { .. }
+        ));
+        drop(store);
+        let store = ApprovalStore::open_durable(
+            &path,
+            Box::new(SharedClock(clock.clone())),
+            Redactor::empty(),
+        )
+        .expect("reopen");
+        assert_eq!(
+            store.revalidate(&first.id, &original),
+            Err(ApprovalError::Expired)
+        );
+        assert!(matches!(
+            store
+                .try_get(&fresh.id)
+                .expect("get")
+                .expect("denied")
+                .status,
+            ApprovalStatus::Denied { .. }
+        ));
+        assert_eq!(
+            store
+                .resolve_or_submit(original.clone(), None, true)
+                .unwrap(),
+            fresh.id
+        );
+
+        // Material-change invalidation is persisted and keeps its status.
+        let mut third = original.clone();
+        third.task_id = "task-3".into();
+        let (pending, _) = store
+            .submit_reusing_pending(third.clone(), None, true, 4)
+            .expect("third pending");
+        let mut mutated = third;
+        mutated.parameters = json!({"method": "POST", "path": "/v1/delete-all"});
+        assert_eq!(
+            store.revalidate(&pending.id, &mutated),
+            Err(ApprovalError::MaterialChange)
+        );
+        drop(store);
+        let store = ApprovalStore::open_durable(
+            &path,
+            Box::new(SharedClock(clock.clone())),
+            Redactor::empty(),
+        )
+        .expect("reopen invalidated");
+        assert!(matches!(
+            store
+                .try_get(&pending.id)
+                .expect("get")
+                .expect("invalidated")
+                .status,
+            ApprovalStatus::Invalidated { reason, .. } if reason == "material_change"
+        ));
+    }
+
+    #[test]
+    fn durable_store_fails_closed_on_redaction_schema_and_attach() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("durable-redaction.sqlite");
+        let clock = FixedClock::new(1000);
+        // A missing path fails closed without creating an empty database file.
+        let missing = dir.path().join("missing.sqlite");
+        assert!(matches!(
+            ApprovalStore::open_durable(
+                &missing,
+                Box::new(FixedClock::new(1000)),
+                Redactor::empty()
+            ),
+            Err(ApprovalError::StoreUnavailable)
+        ));
+        assert!(
+            !missing.exists(),
+            "opening a missing path must not create an empty database file"
+        );
+        // An existing but unmigrated database fails closed with the schema
+        // error label.
+        let unmigrated = dir.path().join("unmigrated.sqlite");
+        drop(Database::open(&unmigrated).expect("create unmigrated database"));
+        assert!(matches!(
+            ApprovalStore::open_durable(
+                &unmigrated,
+                Box::new(FixedClock::new(1000)),
+                Redactor::empty()
+            ),
+            Err(ApprovalError::SchemaMismatch)
+        ));
+        migrate_database(&path, &clock);
+        let canary = "APPROVAL_STORE_CANARY_3d8e71";
+        let redactor = Redactor::new([canary]).expect("redactor");
+        let store = ApprovalStore::open_durable(
+            &path,
+            Box::new(SharedClock(Arc::new(FixedClock::new(1000)))),
+            redactor.clone(),
+        )
+        .expect("durable store");
+        let mut secret_scope = scope(RiskTier::R2Modify);
+        secret_scope.parameters = json!({"note": format!("token={canary}")});
+        assert_eq!(
+            store.submit(secret_scope, None, true),
+            Err(ApprovalError::RedactionFailed)
+        );
+        assert!(store.try_list_pending().expect("pending").is_empty());
+        drop(store);
+        for suffix in ["", "-wal", "-shm"] {
+            let candidate = format!("{}{}", path.display(), suffix);
+            if let Ok(bytes) = std::fs::read(&candidate) {
+                assert!(
+                    !bytes
+                        .windows(canary.len())
+                        .any(|window| window == canary.as_bytes()),
+                    "canary found in durable store file {candidate}"
+                );
+            }
+        }
+
+        // attach_durable refuses a non-empty or already durable store and
+        // upgrades an empty in-memory store in place.
+        let memory = ApprovalStore::new(Box::new(FixedClock::new(1000)));
+        let s = scope(RiskTier::R2Modify);
+        memory.submit(s.clone(), None, true).expect("memory submit");
+        assert_eq!(
+            memory.attach_durable(&path, Redactor::empty()),
+            Err(ApprovalError::StoreUnavailable)
+        );
+        assert!(!memory.is_durable());
+        let empty = ApprovalStore::new(Box::new(SharedClock(Arc::new(FixedClock::new(1000)))));
+        empty
+            .attach_durable(&path, Redactor::empty())
+            .expect("attach empty store");
+        assert!(empty.is_durable());
+        let id = empty.submit(s.clone(), None, true).expect("durable submit");
+        drop(empty);
+        let reopened = ApprovalStore::open_durable(
+            &path,
+            Box::new(SharedClock(Arc::new(FixedClock::new(1000)))),
+            Redactor::empty(),
+        )
+        .expect("reopen");
+        assert_eq!(reopened.try_get(&id).expect("get").unwrap().scope, s);
+        assert_eq!(
+            reopened.attach_durable(&path, Redactor::empty()),
+            Err(ApprovalError::StoreUnavailable)
+        );
+    }
+
+    #[test]
+    fn durable_store_cross_connection_consumption_is_atomic_and_stale_decision_fails_closed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("durable-cross-connection.sqlite");
+        let clock = Arc::new(FixedClock::new(1000));
+        migrate_database(&path, &FixedClock::new(1000));
+        let fresh = owner_reauth(1000);
+        let base_scope = scope(RiskTier::R2Modify);
+        for round in 0..3 {
+            // Two durable stores open their own SQLite connections to the same
+            // database file, as two service connections or processes would.
+            let first = Arc::new(
+                ApprovalStore::open_durable(
+                    &path,
+                    Box::new(SharedClock(clock.clone())),
+                    Redactor::empty(),
+                )
+                .expect("first durable store"),
+            );
+            let second = Arc::new(
+                ApprovalStore::open_durable(
+                    &path,
+                    Box::new(SharedClock(clock.clone())),
+                    Redactor::empty(),
+                )
+                .expect("second durable store"),
+            );
+            let mut round_scope = base_scope.clone();
+            round_scope.task_id = format!("task-cross-{round}");
+            let id = first
+                .submit(round_scope.clone(), None, true)
+                .expect("submit");
+            // The first connection records the owner decision; a stale
+            // decision attempt from the second connection fails closed and
+            // leaves the recorded decision unchanged.
+            first
+                .approve(&id, &round_scope, "owner", Some(&fresh))
+                .expect("first decision wins");
+            assert_eq!(
+                second.approve(&id, &round_scope, "owner", Some(&fresh)),
+                Err(ApprovalError::NotPending)
+            );
+            assert!(matches!(
+                second.try_get(&id).expect("get").expect("record").status,
+                ApprovalStatus::Approved { .. }
+            ));
+
+            // Both connections race to consume the one-time approval over
+            // separate SQLite connections: exactly one consumption succeeds
+            // and the losing stale transition reports `AlreadyConsumed`.
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let mut handles = Vec::new();
+            for store in [Arc::clone(&first), Arc::clone(&second)] {
+                let barrier = Arc::clone(&barrier);
+                let id = id.clone();
+                let scope = round_scope.clone();
+                handles.push(std::thread::spawn(move || {
+                    barrier.wait();
+                    store.revalidate(&id, &scope)
+                }));
+            }
+            let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+            let approved = results
+                .iter()
+                .filter(|result| matches!(result, Ok(ApprovalOutcome::Approved { .. })))
+                .count();
+            assert_eq!(approved, 1, "round {round}: {results:?}");
+            let consumed = results
+                .iter()
+                .filter(|result| matches!(result, Err(ApprovalError::AlreadyConsumed)))
+                .count();
+            assert_eq!(consumed, 1, "round {round}: {results:?}");
+            assert!(matches!(
+                second.try_get(&id).expect("get").expect("record").status,
+                ApprovalStatus::Consumed { .. }
+            ));
+        }
     }
 }
