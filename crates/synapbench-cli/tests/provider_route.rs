@@ -539,7 +539,7 @@ fn run_provider_route_completes_with_broker_credentials_over_tls() {
         out.stdout, out.stderr
     );
     let value = out.json();
-    assert_eq!(value["contract_version"], 17);
+    assert_eq!(value["contract_version"], 18);
     assert_eq!(value["project_id"], PROJECT);
     assert_eq!(value["task_id"], TASK);
     assert_eq!(value["outcome"], "completed");
@@ -861,12 +861,12 @@ fn serve_provider_route_completes_seeded_task_in_one_tick() {
     assert_eq!(lines.len(), 2, "one tick and one summary line: {lines:?}");
     let tick: Value = serde_json::from_str(lines[0]).expect("tick json");
     let summary: Value = serde_json::from_str(lines[1]).expect("summary json");
-    assert_eq!(tick["contract_version"], 17);
+    assert_eq!(tick["contract_version"], 18);
     assert_eq!(tick["kind"], "ran");
-    assert_eq!(tick["runner"]["contract_version"], 17);
+    assert_eq!(tick["runner"]["contract_version"], 18);
     assert_eq!(tick["runner"]["outcome"], "completed");
     assert_eq!(tick["runner"]["answer"], ANSWER);
-    assert_eq!(summary["contract_version"], 17);
+    assert_eq!(summary["contract_version"], 18);
     assert_eq!(summary["stop_reason"], "tick_limit");
     assert_eq!(summary["ticks"], 1);
     assert_eq!(summary["completed"], 1);
@@ -1023,6 +1023,27 @@ fn serve_provider_route_refuses_invalid_inputs_before_store_open() {
         "colliding API audit path must not open the broker audit database"
     );
 
+    // A Unix socket path colliding with a route store is refused as provider_route.
+    let socket_dir = dir.path().join("socket-dir");
+    fs::create_dir_all(&socket_dir).unwrap();
+    let mut collided_socket = base(Some(&fixture.route_file), "cli-serve");
+    collided_socket.extend([
+        "--api-unix-socket".to_string(),
+        fixture.grant_store_file.display().to_string(),
+        "--api-allowed-origin".to_string(),
+        "https://console.example.test".to_string(),
+        "--api-audit-db".to_string(),
+        socket_dir.join("api-audit.db").display().to_string(),
+        "--api-enrollment-token-file".to_string(),
+        token_file.display().to_string(),
+        "--api-owner-reauth-file".to_string(),
+        reauth_file.display().to_string(),
+    ]);
+    assert_refused(
+        &cli(&collided_socket),
+        "invalid service input: provider_route",
+    );
+
     let requests = server.finish();
     assert!(requests.is_empty());
 }
@@ -1076,13 +1097,13 @@ fn serve_provider_route_consent_missing_and_declined_fail_without_http() {
         assert_eq!(lines.len(), 2, "one tick and one summary: {lines:?}");
         let tick: Value = serde_json::from_str(lines[0]).unwrap();
         let summary: Value = serde_json::from_str(lines[1]).unwrap();
-        assert_eq!(tick["contract_version"], 17);
+        assert_eq!(tick["contract_version"], 18);
         assert_eq!(tick["kind"], "ran");
-        assert_eq!(tick["runner"]["contract_version"], 17);
+        assert_eq!(tick["runner"]["contract_version"], 18);
         assert_eq!(tick["runner"]["outcome"], "failed");
         assert_eq!(tick["runner"]["reason"], "consent_required");
         assert_eq!(tick["runner"]["provider_turns"], 1);
-        assert_eq!(summary["contract_version"], 17);
+        assert_eq!(summary["contract_version"], 18);
         assert_eq!(summary["stop_reason"], "tick_limit");
         assert_eq!(summary["failed"], 1);
         let grants = GrantStore::open(&fixture.grant_store_file)
@@ -1162,14 +1183,14 @@ fn serve_provider_route_with_api_write_shares_approvals_and_completes_task() {
     let ready: Value = serde_json::from_str(lines[0]).unwrap();
     let tick: Value = serde_json::from_str(lines[1]).unwrap();
     let summary: Value = serde_json::from_str(lines[2]).unwrap();
-    assert_eq!(ready["contract_version"], 17);
+    assert_eq!(ready["contract_version"], 18);
     assert_eq!(ready["kind"], "product_api_ready");
     assert!(ready["address"].as_str().unwrap().starts_with("127.0.0.1:"));
-    assert_eq!(tick["contract_version"], 17);
+    assert_eq!(tick["contract_version"], 18);
     assert_eq!(tick["kind"], "ran");
     assert_eq!(tick["runner"]["outcome"], "completed");
     assert_eq!(tick["runner"]["answer"], ANSWER);
-    assert_eq!(summary["contract_version"], 17);
+    assert_eq!(summary["contract_version"], 18);
     assert_eq!(summary["stop_reason"], "tick_limit");
     assert_eq!(summary["completed"], 1);
     assert_eq!(requests.len(), 2);

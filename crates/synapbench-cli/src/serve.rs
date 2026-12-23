@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -33,6 +33,7 @@ use crate::provider_route::{
 use crate::run::{report_job, report_worker_binary};
 
 const MAX_API_ORIGIN_BYTES: usize = 128;
+const MAX_API_HOST_BYTES: usize = 128;
 const MIN_API_SECRET_BYTES: usize = 16;
 const MAX_API_SECRET_BYTES: usize = 512;
 const MAX_API_PATH_CHARS: usize = 1024;
@@ -41,8 +42,11 @@ const PRODUCT_API_READY_KIND: &str = "product_api_ready";
 /// Long-running single-project worker loop over the durable queue on an
 /// explicit loopback openai-compatible provider route, with optional product-API
 /// exposure on an explicit loopback remote boundary (read-only by default, write
-/// and control routes behind `--api-write`) or on an explicit LAN TLS remote
-/// boundary when `--api-tls-cert` and `--api-tls-key` are given.
+/// and control routes behind `--api-write`), on an explicit LAN TLS remote
+/// boundary when `--api-tls-cert` and `--api-tls-key` are given, on an
+/// owner-only Unix-domain socket with `--api-unix-socket` or on a loopback
+/// reverse-proxy boundary with `--api-reverse-proxy`, `--api-trusted-proxy`
+/// and `--api-allowed-host`.
 #[derive(Debug, Args)]
 pub struct ServeArgs {
     /// SQLite database path (opened and migrated).
@@ -126,16 +130,45 @@ pub struct ServeArgs {
     /// TLS private key PEM file for the LAN product API (requires --api-tls-cert).
     #[arg(long)]
     pub api_tls_key: Option<PathBuf>,
+    /// Unix-domain socket path for the product API (owner-only 0600 socket; replaces --api-addr).
+    #[arg(long)]
+    pub api_unix_socket: Option<PathBuf>,
+    /// Serve the product API on a loopback plain-HTTP boundary behind a local TLS-terminating reverse proxy (requires --api-addr, --api-trusted-proxy and --api-allowed-host).
+    #[arg(long)]
+    pub api_reverse_proxy: bool,
+    /// Trusted reverse-proxy IP address (repeatable; requires --api-reverse-proxy).
+    #[arg(long = "api-trusted-proxy")]
+    pub api_trusted_proxies: Vec<String>,
+    /// Allowed Host header value for the reverse-proxy mode (repeatable; requires --api-reverse-proxy).
+    #[arg(long = "api-allowed-host")]
+    pub api_allowed_hosts: Vec<String>,
+}
+
+enum ApiTransport {
+    Loopback {
+        addr: SocketAddr,
+    },
+    LanTls {
+        addr: SocketAddr,
+        tls: TlsConfig,
+    },
+    ReverseProxy {
+        addr: SocketAddr,
+        trusted_proxies: Vec<IpAddr>,
+        allowed_hosts: Vec<String>,
+    },
+    UnixSocket {
+        path: PathBuf,
+    },
 }
 
 struct ProductApiOptions {
-    addr: SocketAddr,
+    transport: ApiTransport,
     allowed_origins: Vec<String>,
     audit_db: PathBuf,
     enrollment_token: String,
     owner_reauth_secret: String,
     write_enabled: bool,
-    tls: Option<TlsConfig>,
 }
 
 #[derive(Serialize)]
@@ -251,6 +284,24 @@ fn validate_tls_pem_path(path: &Path) -> Result<(), Box<dyn std::error::Error>> 
     Ok(())
 }
 
+fn validate_unix_socket_path(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(text) = path.to_str() else {
+        return Err(invalid_api_input("api_unix_socket"));
+    };
+    if text.is_empty() || text.len() > MAX_API_PATH_CHARS || text.chars().any(char::is_control) {
+        return Err(invalid_api_input("api_unix_socket"));
+    }
+    Ok(())
+}
+
+fn valid_allowed_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= MAX_API_HOST_BYTES
+        && host.bytes().all(|b| {
+            (0x21..=0x7e).contains(&b) && !matches!(b, b'/' | b'\\' | b'?' | b'#' | b'@' | b',')
+        })
+}
+
 fn validate_product_api_args(
     args: &ServeArgs,
 ) -> Result<Option<ProductApiOptions>, Box<dyn std::error::Error>> {
@@ -261,15 +312,20 @@ fn validate_product_api_args(
         || args.api_owner_reauth_file.is_some()
         || args.api_write
         || args.api_tls_cert.is_some()
-        || args.api_tls_key.is_some();
+        || args.api_tls_key.is_some()
+        || args.api_unix_socket.is_some()
+        || args.api_reverse_proxy
+        || !args.api_trusted_proxies.is_empty()
+        || !args.api_allowed_hosts.is_empty();
     if !group_present {
         return Ok(None);
     }
-    let complete = args.api_addr.is_some()
-        && !args.api_allowed_origins.is_empty()
-        && args.api_audit_db.is_some()
-        && args.api_enrollment_token_file.is_some()
-        && args.api_owner_reauth_file.is_some();
+    let complete =
+        (args.api_addr.is_some() || args.api_unix_socket.is_some() || args.api_reverse_proxy)
+            && !args.api_allowed_origins.is_empty()
+            && args.api_audit_db.is_some()
+            && args.api_enrollment_token_file.is_some()
+            && args.api_owner_reauth_file.is_some();
     if !complete {
         return Err(invalid_api_input("api_flags"));
     }
@@ -285,19 +341,94 @@ fn validate_product_api_args(
         }
         _ => return Err(invalid_api_input("api_tls")),
     };
-    let addr_text = args.api_addr.as_deref().unwrap_or_default();
-    let addr: SocketAddr = addr_text
-        .parse()
-        .map_err(|_| invalid_api_input("api_addr"))?;
-    if tls.is_some() {
-        // LAN TLS mode binds a unicast address only: the wildcard form
-        // (including the IPv4-mapped IPv6 `::ffff:0.0.0.0`), multicast and
-        // broadcast addresses are refused up front.
-        if unspecified_bind(addr.ip()) || multicast_or_broadcast(addr.ip()) {
+    let reverse_inputs_present =
+        !args.api_trusted_proxies.is_empty() || !args.api_allowed_hosts.is_empty();
+    let transport = if let Some(socket_path) = &args.api_unix_socket {
+        if args.api_addr.is_some()
+            || tls.is_some()
+            || args.api_reverse_proxy
+            || reverse_inputs_present
+        {
+            return Err(invalid_api_input("api_mode"));
+        }
+        validate_unix_socket_path(socket_path)?;
+        ApiTransport::UnixSocket {
+            path: socket_path.clone(),
+        }
+    } else if args.api_reverse_proxy {
+        if tls.is_some() {
+            return Err(invalid_api_input("api_mode"));
+        }
+        if args.api_trusted_proxies.is_empty() || args.api_allowed_hosts.is_empty() {
+            return Err(invalid_api_input("api_reverse_proxy"));
+        }
+        let mut trusted_proxies = Vec::with_capacity(args.api_trusted_proxies.len());
+        for text in &args.api_trusted_proxies {
+            let ip: IpAddr = text
+                .parse()
+                .map_err(|_| invalid_api_input("api_reverse_proxy"))?;
+            trusted_proxies.push(ip);
+        }
+        let mut allowed_hosts = Vec::with_capacity(args.api_allowed_hosts.len());
+        for host in &args.api_allowed_hosts {
+            if !valid_allowed_host(host) {
+                return Err(invalid_api_input("api_reverse_proxy"));
+            }
+            allowed_hosts.push(host.clone());
+        }
+        let addr_text = args.api_addr.as_deref().unwrap_or_default();
+        let addr: SocketAddr = addr_text
+            .parse()
+            .map_err(|_| invalid_api_input("api_addr"))?;
+        if !addr.ip().is_loopback() {
             return Err(invalid_api_input("api_addr"));
         }
-    } else if !addr.ip().is_loopback() {
-        return Err(invalid_api_input("api_addr"));
+        ApiTransport::ReverseProxy {
+            addr,
+            trusted_proxies,
+            allowed_hosts,
+        }
+    } else {
+        if reverse_inputs_present {
+            return Err(invalid_api_input("api_reverse_proxy"));
+        }
+        let addr_text = args.api_addr.as_deref().unwrap_or_default();
+        let addr: SocketAddr = addr_text
+            .parse()
+            .map_err(|_| invalid_api_input("api_addr"))?;
+        if let Some(tls) = tls {
+            // LAN TLS mode binds a unicast address only: the wildcard form
+            // (including the IPv4-mapped IPv6 `::ffff:0.0.0.0`), multicast and
+            // broadcast addresses are refused up front.
+            if unspecified_bind(addr.ip()) || multicast_or_broadcast(addr.ip()) {
+                return Err(invalid_api_input("api_addr"));
+            }
+            ApiTransport::LanTls { addr, tls }
+        } else {
+            if !addr.ip().is_loopback() {
+                return Err(invalid_api_input("api_addr"));
+            }
+            ApiTransport::Loopback { addr }
+        }
+    };
+    // The socket transport removes an existing target path at startup, so its
+    // path must differ from every other configured path unconditionally.
+    if let ApiTransport::UnixSocket { path } = &transport {
+        let other_paths: [Option<&Path>; 6] = [
+            Some(args.db.as_path()),
+            args.api_audit_db.as_deref(),
+            args.api_enrollment_token_file.as_deref(),
+            args.api_owner_reauth_file.as_deref(),
+            args.stop_file.as_deref(),
+            args.worker.as_deref(),
+        ];
+        if other_paths
+            .into_iter()
+            .flatten()
+            .any(|other| same_path(path, other))
+        {
+            return Err(invalid_api_input("api_unix_socket"));
+        }
     }
     for origin in &args.api_allowed_origins {
         if !valid_origin(origin) {
@@ -328,13 +459,12 @@ fn validate_product_api_args(
         "api_owner_reauth_file",
     )?;
     Ok(Some(ProductApiOptions {
-        addr,
+        transport,
         allowed_origins: args.api_allowed_origins.clone(),
         audit_db,
         enrollment_token,
         owner_reauth_secret,
         write_enabled: args.api_write,
-        tls,
     }))
 }
 
@@ -355,12 +485,16 @@ fn validate_combined_paths(
     if let Some(ca) = &provider.ca_certificate_file {
         paths.push(ca);
     }
+    if let Some(route_file) = &args.provider_route {
+        paths.push(route_file);
+    }
     for path in [
         &args.api_audit_db,
         &args.api_enrollment_token_file,
         &args.api_owner_reauth_file,
         &args.api_tls_cert,
         &args.api_tls_key,
+        &args.api_unix_socket,
     ]
     .into_iter()
     .flatten()
@@ -450,6 +584,12 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
         })?;
     }
     let product_api = validate_product_api_args(args)?;
+    if let Some(options) = &product_api
+        && let ApiTransport::UnixSocket { path } = &options.transport
+        && same_path(path, &worker)
+    {
+        return Err(invalid_api_input("api_unix_socket"));
+    }
     if let Some(config) = &provider_config {
         validate_combined_paths(args, config)?;
     }
@@ -579,14 +719,10 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
         (Some(options), Some(audit)) => {
             let product_db = Database::open_migrated(&args.db, clock.as_ref(), &mut random)?;
             let product: Arc<dyn ProductDataSource> = Arc::new(StorageProductData::new(product_db));
-            let config = RemoteConfig {
-                mode: Some(if options.tls.is_some() {
-                    BindMode::Lan
-                } else {
-                    BindMode::Loopback
-                }),
-                bind_addr: Some(options.addr),
-                tls: options.tls.clone(),
+            let mut config = RemoteConfig {
+                mode: None,
+                bind_addr: None,
+                tls: None,
                 trusted_proxies: vec![],
                 allowed_hosts: vec![],
                 allowed_origins: options.allowed_origins.clone(),
@@ -595,6 +731,31 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
                 socket_path: None,
                 allow_wildcard_with_tls: false,
             };
+            match &options.transport {
+                ApiTransport::Loopback { addr } => {
+                    config.mode = Some(BindMode::Loopback);
+                    config.bind_addr = Some(*addr);
+                }
+                ApiTransport::LanTls { addr, tls } => {
+                    config.mode = Some(BindMode::Lan);
+                    config.bind_addr = Some(*addr);
+                    config.tls = Some(tls.clone());
+                }
+                ApiTransport::ReverseProxy {
+                    addr,
+                    trusted_proxies,
+                    allowed_hosts,
+                } => {
+                    config.mode = Some(BindMode::ReverseProxy);
+                    config.bind_addr = Some(*addr);
+                    config.trusted_proxies = trusted_proxies.clone();
+                    config.allowed_hosts = allowed_hosts.clone();
+                }
+                ApiTransport::UnixSocket { path } => {
+                    config.mode = Some(BindMode::LocalSocket);
+                    config.socket_path = Some(path.clone());
+                }
+            }
             let server = if options.write_enabled {
                 let control_db = Database::open_migrated(&args.db, clock.as_ref(), &mut random)?;
                 let mut control =
@@ -629,11 +790,13 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
                 )
             }
             .map_err(|err| format!("product API startup failed: {err}"))?;
-            let address = server.address().map(|addr| addr.to_string()).ok_or_else(
-                || -> Box<dyn std::error::Error> {
+            let address = server
+                .address()
+                .map(|addr| addr.to_string())
+                .or_else(|| server.socket_path().map(|path| path.display().to_string()))
+                .ok_or_else(|| -> Box<dyn std::error::Error> {
                     "product API address unavailable".to_string().into()
-                },
-            )?;
+                })?;
             let ready = ProductApiReadyLine {
                 contract_version: RUNNER_CONTRACT_VERSION,
                 kind: PRODUCT_API_READY_KIND,

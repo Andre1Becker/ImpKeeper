@@ -316,6 +316,28 @@ fn raw_http(addr: SocketAddr, request: &str) -> (u16, String, String) {
     (status, head.to_string(), body.to_string())
 }
 
+fn raw_unix_http(path: &Path, request: &str) -> (u16, String, String) {
+    use std::os::unix::net::UnixStream;
+    let mut stream = UnixStream::connect(path).expect("connect unix socket");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw);
+    let text = String::from_utf8_lossy(&raw).to_string();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    (status, head.to_string(), body.to_string())
+}
+
 fn enroll(addr: SocketAddr, token: &str) -> (String, String) {
     let request = format!(
         "POST /api/v1/auth/enroll HTTP/1.1\r\nHost: localhost\r\nX-Enrollment-Token: {token}\r\nX-Device-Name: test-device\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -637,12 +659,12 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
     stdout_lines.push(ready_line.clone());
     assert!(
         ready_line
-            .starts_with("{\"contract_version\":17,\"kind\":\"product_api_ready\",\"address\":\""),
+            .starts_with("{\"contract_version\":18,\"kind\":\"product_api_ready\",\"address\":\""),
         "ready line shape and key order: {ready_line}"
     );
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_exact_keys(&ready, &READY_KEYS, "ready line");
-    assert_eq!(ready["contract_version"], 17);
+    assert_eq!(ready["contract_version"], 18);
     assert_eq!(ready["kind"], "product_api_ready");
     let address: SocketAddr = ready["address"]
         .as_str()
@@ -966,10 +988,10 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
             break value;
         }
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 17);
+        assert_eq!(value["contract_version"], 18);
     };
     assert_exact_keys(&summary, &SUMMARY_KEYS, "summary line");
-    assert_eq!(summary["contract_version"], 17);
+    assert_eq!(summary["contract_version"], 18);
     assert_eq!(summary["stop_reason"], "stop_requested");
     assert_eq!(summary["completed"], 1);
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -1543,6 +1565,360 @@ fn cli_serve_refuses_invalid_product_api_inputs_before_opening_the_database() {
                 }
             }),
         ),
+        (
+            "api_mode",
+            Box::new(|args| {
+                args.extend(["--api-unix-socket".into(), "/tmp/synapbench.sock".into()]);
+            }),
+        ),
+        (
+            "api_mode",
+            Box::new({
+                let cert = tls.cert_path.display().to_string();
+                let key = tls.key_path.display().to_string();
+                move |args| {
+                    remove_flag(args, "--api-addr");
+                    args.extend([
+                        "--api-unix-socket".into(),
+                        "/tmp/synapbench.sock".into(),
+                        "--api-tls-cert".into(),
+                        cert.clone(),
+                        "--api-tls-key".into(),
+                        key.clone(),
+                    ]);
+                }
+            }),
+        ),
+        (
+            "api_mode",
+            Box::new(|args| {
+                remove_flag(args, "--api-addr");
+                args.extend([
+                    "--api-unix-socket".into(),
+                    "/tmp/synapbench.sock".into(),
+                    "--api-reverse-proxy".into(),
+                    "--api-trusted-proxy".into(),
+                    "127.0.0.1".into(),
+                    "--api-allowed-host".into(),
+                    "app.example.test".into(),
+                ]);
+            }),
+        ),
+        (
+            "api_mode",
+            Box::new({
+                let cert = tls.cert_path.display().to_string();
+                let key = tls.key_path.display().to_string();
+                move |args| {
+                    args.extend([
+                        "--api-reverse-proxy".into(),
+                        "--api-trusted-proxy".into(),
+                        "127.0.0.1".into(),
+                        "--api-allowed-host".into(),
+                        "app.example.test".into(),
+                        "--api-tls-cert".into(),
+                        cert.clone(),
+                        "--api-tls-key".into(),
+                        key.clone(),
+                    ]);
+                }
+            }),
+        ),
+        (
+            "api_unix_socket",
+            Box::new(|args| {
+                remove_flag(args, "--api-addr");
+                args.extend(["--api-unix-socket".into(), "bad\nsock".into()]);
+            }),
+        ),
+        (
+            "api_unix_socket",
+            Box::new(|args| {
+                remove_flag(args, "--api-addr");
+                let long = "a".repeat(1025);
+                args.extend(["--api-unix-socket".into(), long]);
+            }),
+        ),
+        (
+            "api_reverse_proxy",
+            Box::new(|args| {
+                args.extend([
+                    "--api-reverse-proxy".into(),
+                    "--api-allowed-host".into(),
+                    "app.example.test".into(),
+                ]);
+            }),
+        ),
+        (
+            "api_reverse_proxy",
+            Box::new(|args| {
+                args.extend([
+                    "--api-reverse-proxy".into(),
+                    "--api-trusted-proxy".into(),
+                    "127.0.0.1".into(),
+                ]);
+            }),
+        ),
+        (
+            "api_reverse_proxy",
+            Box::new(|args| {
+                args.extend(["--api-trusted-proxy".into(), "127.0.0.1".into()]);
+            }),
+        ),
+        (
+            "api_reverse_proxy",
+            Box::new(|args| {
+                args.extend(["--api-allowed-host".into(), "app.example.test".into()]);
+            }),
+        ),
+        (
+            "api_reverse_proxy",
+            Box::new(|args| {
+                args.extend([
+                    "--api-reverse-proxy".into(),
+                    "--api-trusted-proxy".into(),
+                    "not-an-ip".into(),
+                    "--api-allowed-host".into(),
+                    "app.example.test".into(),
+                ]);
+            }),
+        ),
+        (
+            "api_reverse_proxy",
+            Box::new(|args| {
+                args.extend([
+                    "--api-reverse-proxy".into(),
+                    "--api-trusted-proxy".into(),
+                    "127.0.0.1".into(),
+                    "--api-allowed-host".into(),
+                    "".into(),
+                ]);
+            }),
+        ),
+        (
+            "api_reverse_proxy",
+            Box::new(|args| {
+                args.extend([
+                    "--api-reverse-proxy".into(),
+                    "--api-trusted-proxy".into(),
+                    "127.0.0.1".into(),
+                    "--api-allowed-host".into(),
+                    "bad host".into(),
+                ]);
+            }),
+        ),
+        (
+            "api_reverse_proxy",
+            Box::new(|args| {
+                args.extend([
+                    "--api-reverse-proxy".into(),
+                    "--api-trusted-proxy".into(),
+                    "127.0.0.1".into(),
+                    "--api-allowed-host".into(),
+                    "bad\nhost".into(),
+                ]);
+            }),
+        ),
+        (
+            "api_reverse_proxy",
+            Box::new(|args| {
+                let long_host = "a".repeat(129);
+                args.extend([
+                    "--api-reverse-proxy".into(),
+                    "--api-trusted-proxy".into(),
+                    "127.0.0.1".into(),
+                    "--api-allowed-host".into(),
+                    long_host,
+                ]);
+            }),
+        ),
+        (
+            "api_reverse_proxy",
+            Box::new(|args| {
+                args.extend([
+                    "--api-reverse-proxy".into(),
+                    "--api-trusted-proxy".into(),
+                    "127.0.0.1".into(),
+                    "--api-allowed-host".into(),
+                    "bad/host".into(),
+                ]);
+            }),
+        ),
+        (
+            "api_addr",
+            Box::new(|args| {
+                replace_flag_value(args, "--api-addr", "192.0.2.10:8443");
+                args.extend([
+                    "--api-reverse-proxy".into(),
+                    "--api-trusted-proxy".into(),
+                    "127.0.0.1".into(),
+                    "--api-allowed-host".into(),
+                    "app.example.test".into(),
+                ]);
+            }),
+        ),
+        (
+            "api_addr",
+            Box::new(|args| {
+                replace_flag_value(args, "--api-addr", "not-an-address");
+                args.extend([
+                    "--api-reverse-proxy".into(),
+                    "--api-trusted-proxy".into(),
+                    "127.0.0.1".into(),
+                    "--api-allowed-host".into(),
+                    "app.example.test".into(),
+                ]);
+            }),
+        ),
+        (
+            "api_addr",
+            Box::new(|args| {
+                remove_flag(args, "--api-addr");
+                args.extend([
+                    "--api-reverse-proxy".into(),
+                    "--api-trusted-proxy".into(),
+                    "127.0.0.1".into(),
+                    "--api-allowed-host".into(),
+                    "app.example.test".into(),
+                ]);
+            }),
+        ),
+        (
+            "api_reverse_proxy",
+            Box::new(|args| {
+                remove_flag(args, "--api-addr");
+                args.extend(["--api-reverse-proxy".into()]);
+            }),
+        ),
+        (
+            "api_reverse_proxy",
+            Box::new(|args| {
+                replace_flag_value(args, "--api-addr", "not-an-address");
+                args.extend(["--api-reverse-proxy".into()]);
+            }),
+        ),
+        (
+            "api_reverse_proxy",
+            Box::new(|args| {
+                replace_flag_value(args, "--api-addr", "192.0.2.10:8443");
+                args.extend(["--api-reverse-proxy".into()]);
+            }),
+        ),
+        (
+            "api_reverse_proxy",
+            Box::new(|args| {
+                args.extend([
+                    "--api-reverse-proxy".into(),
+                    "--api-trusted-proxy".into(),
+                    "127.0.0.1".into(),
+                    "--api-allowed-host".into(),
+                    "bad\\host".into(),
+                ]);
+            }),
+        ),
+        (
+            "api_reverse_proxy",
+            Box::new(|args| {
+                args.extend([
+                    "--api-reverse-proxy".into(),
+                    "--api-trusted-proxy".into(),
+                    "127.0.0.1".into(),
+                    "--api-allowed-host".into(),
+                    "bad?host".into(),
+                ]);
+            }),
+        ),
+        (
+            "api_reverse_proxy",
+            Box::new(|args| {
+                args.extend([
+                    "--api-reverse-proxy".into(),
+                    "--api-trusted-proxy".into(),
+                    "127.0.0.1".into(),
+                    "--api-allowed-host".into(),
+                    "bad#host".into(),
+                ]);
+            }),
+        ),
+        (
+            "api_reverse_proxy",
+            Box::new(|args| {
+                args.extend([
+                    "--api-reverse-proxy".into(),
+                    "--api-trusted-proxy".into(),
+                    "127.0.0.1".into(),
+                    "--api-allowed-host".into(),
+                    "bad@host".into(),
+                ]);
+            }),
+        ),
+        (
+            "api_reverse_proxy",
+            Box::new(|args| {
+                args.extend([
+                    "--api-reverse-proxy".into(),
+                    "--api-trusted-proxy".into(),
+                    "127.0.0.1".into(),
+                    "--api-allowed-host".into(),
+                    "bad,host".into(),
+                ]);
+            }),
+        ),
+        (
+            "api_unix_socket",
+            Box::new(|args| {
+                let index = args
+                    .iter()
+                    .position(|arg| arg == "--db")
+                    .expect("--db flag");
+                let db = args[index + 1].clone();
+                remove_flag(args, "--api-addr");
+                args.extend(["--api-unix-socket".into(), db]);
+            }),
+        ),
+        (
+            "api_unix_socket",
+            Box::new(|args| {
+                let index = args
+                    .iter()
+                    .position(|arg| arg == "--api-audit-db")
+                    .expect("--api-audit-db flag");
+                let audit = args[index + 1].clone();
+                remove_flag(args, "--api-addr");
+                args.extend(["--api-unix-socket".into(), audit]);
+            }),
+        ),
+        (
+            "api_unix_socket",
+            Box::new(|args| {
+                let index = args
+                    .iter()
+                    .position(|arg| arg == "--api-enrollment-token-file")
+                    .expect("--api-enrollment-token-file flag");
+                let token = args[index + 1].clone();
+                remove_flag(args, "--api-addr");
+                args.extend(["--api-unix-socket".into(), token]);
+            }),
+        ),
+        (
+            "api_flags",
+            Box::new(|args| {
+                remove_flag(args, "--api-addr");
+                remove_flag(args, "--api-owner-reauth-file");
+                args.extend(["--api-unix-socket".into(), "/tmp/synapbench.sock".into()]);
+            }),
+        ),
+        (
+            "api_unix_socket",
+            Box::new(|args| {
+                remove_flag(args, "--api-addr");
+                let worker = Path::new(env!("CARGO_BIN_EXE_synapbench"))
+                    .with_file_name("synapbench-report-worker")
+                    .display()
+                    .to_string();
+                args.extend(["--api-unix-socket".into(), worker]);
+            }),
+        ),
     ];
 
     for (index, (label, edit)) in cases.into_iter().enumerate() {
@@ -1586,6 +1962,24 @@ fn cli_serve_refuses_invalid_product_api_inputs_before_opening_the_database() {
         "empty audit path must be refused by argument parsing"
     );
     assert!(!db.exists(), "empty audit path must not open the database");
+
+    // An empty Unix socket path is refused by clap's argument parsing before any
+    // database is opened (it never reaches the service validator label).
+    let db = dir.path().join("empty-socket.sqlite");
+    let mut args = valid_api_command(&dir, &db, &root, "127.0.0.1:0");
+    remove_flag(&mut args, "--api-addr");
+    args.extend(["--api-unix-socket".into(), "".into()]);
+    let output = Command::new(env!("CARGO_BIN_EXE_synapbench"))
+        .args(&args)
+        .output()
+        .expect("run serve");
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--api-unix-socket"),
+        "empty socket path must be refused by argument parsing"
+    );
+    assert!(!db.exists(), "empty socket path must not open the database");
 }
 
 #[test]
@@ -1728,12 +2122,12 @@ fn spawn_api_serve(
         .expect("read product API ready line");
     assert!(
         ready_line
-            .starts_with("{\"contract_version\":17,\"kind\":\"product_api_ready\",\"address\":\""),
+            .starts_with("{\"contract_version\":18,\"kind\":\"product_api_ready\",\"address\":\""),
         "ready line shape and key order: {ready_line}"
     );
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_exact_keys(&ready, &READY_KEYS, "ready line");
-    assert_eq!(ready["contract_version"], 17);
+    assert_eq!(ready["contract_version"], 18);
     assert_eq!(ready["kind"], "product_api_ready");
     let address: SocketAddr = ready["address"]
         .as_str()
@@ -1750,7 +2144,7 @@ fn spawn_api_serve(
     let tick_value: Value = serde_json::from_str(&first_tick)
         .unwrap_or_else(|_| panic!("non-JSON first stdout line: {first_tick}"));
     assert_exact_keys(&tick_value, &TICK_KEYS, "first tick line");
-    assert_eq!(tick_value["contract_version"], 17);
+    assert_eq!(tick_value["contract_version"], 18);
     assert_eq!(tick_value["tick"], 1);
     assert_eq!(tick_value["kind"], "idle");
     stdout_lines.push(first_tick);
@@ -1773,11 +2167,11 @@ fn read_api_summary(lines: &mut Vec<String>, rx: &Receiver<String>) -> Value {
             serde_json::from_str(&line).unwrap_or_else(|_| panic!("non-JSON stdout line: {line}"));
         if value.get("stop_reason").is_some() {
             assert_exact_keys(&value, &SUMMARY_KEYS, "summary line");
-            assert_eq!(value["contract_version"], 17);
+            assert_eq!(value["contract_version"], 18);
             return value;
         }
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 17);
+        assert_eq!(value["contract_version"], 18);
     }
 }
 
@@ -2214,7 +2608,7 @@ fn cli_serve_api_write_goal_less_task_stays_polling_and_is_cancellable_via_api()
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 17);
+        assert_eq!(value["contract_version"], 18);
         if value["kind"] == "busy" && value["reason"] == "goal_missing" {
             busy_tick = Some(value);
         }
@@ -2257,7 +2651,7 @@ fn cli_serve_api_write_goal_less_task_stays_polling_and_is_cancellable_via_api()
             break;
         }
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 17);
+        assert_eq!(value["contract_version"], 18);
         if value["kind"] == "idle" && value["task_id"].is_null() {
             idle_seen = true;
         }
@@ -2446,7 +2840,7 @@ fn cli_serve_api_write_pause_route_pauses_goal_less_task_at_safe_point_checkpoin
         if value.get("stop_reason").is_some() {
             break;
         }
-        assert_eq!(value["contract_version"], 17);
+        assert_eq!(value["contract_version"], 18);
         if value["kind"] == "idle" && value["task_id"].is_null() {
             idle_seen = true;
         }
@@ -3261,7 +3655,7 @@ fn cli_serve_api_write_goal_submission_executes_through_the_service_loop() {
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 17);
+        assert_eq!(value["contract_version"], 18);
         if value["kind"] == "ran" && value["task_id"] == "task-goal" {
             ran = Some(value);
         }
@@ -3273,7 +3667,7 @@ fn cli_serve_api_write_goal_submission_executes_through_the_service_loop() {
     let ran = ran.expect("ran tick");
     assert_eq!(ran["reason"], Value::Null);
     let runner = &ran["runner"];
-    assert_eq!(runner["contract_version"], 17);
+    assert_eq!(runner["contract_version"], 18);
     assert_eq!(runner["project_id"], PROJECT);
     assert_eq!(runner["task_id"], "task-goal");
     assert_eq!(runner["outcome"], "completed");
@@ -3476,7 +3870,7 @@ fn cli_serve_api_write_shared_approval_source_decides_waiting_task() {
             srv.stdout_lines.push(line.clone());
             let value: Value = serde_json::from_str(&line).expect("tick JSON");
             assert_exact_keys(&value, &TICK_KEYS, "tick line");
-            assert_eq!(value["contract_version"], 17);
+            assert_eq!(value["contract_version"], 18);
             if value["kind"] == "ran"
                 && value["task_id"] == task
                 && value["runner"]["outcome"] == expected_outcome
@@ -4073,12 +4467,12 @@ fn cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anony
     stdout_lines.push(ready_line.clone());
     assert!(
         ready_line
-            .starts_with("{\"contract_version\":17,\"kind\":\"product_api_ready\",\"address\":\""),
+            .starts_with("{\"contract_version\":18,\"kind\":\"product_api_ready\",\"address\":\""),
         "ready line shape and key order: {ready_line}"
     );
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_exact_keys(&ready, &READY_KEYS, "ready line");
-    assert_eq!(ready["contract_version"], 17);
+    assert_eq!(ready["contract_version"], 18);
     assert_eq!(ready["kind"], "product_api_ready");
     let address: SocketAddr = ready["address"]
         .as_str()
@@ -4094,7 +4488,7 @@ fn cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anony
     let tick_value: Value = serde_json::from_str(&first_tick)
         .unwrap_or_else(|_| panic!("non-JSON first stdout line: {first_tick}"));
     assert_exact_keys(&tick_value, &TICK_KEYS, "first tick line");
-    assert_eq!(tick_value["contract_version"], 17);
+    assert_eq!(tick_value["contract_version"], 18);
     assert_eq!(tick_value["tick"], 1);
     assert_eq!(tick_value["kind"], "idle");
     stdout_lines.push(first_tick);
@@ -4581,12 +4975,12 @@ fn cli_serve_api_lan_tls_read_only_mode_serves_reads_and_refuses_write_routes() 
     stdout_lines.push(ready_line.clone());
     assert!(
         ready_line
-            .starts_with("{\"contract_version\":17,\"kind\":\"product_api_ready\",\"address\":\""),
+            .starts_with("{\"contract_version\":18,\"kind\":\"product_api_ready\",\"address\":\""),
         "ready line shape and key order: {ready_line}"
     );
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_exact_keys(&ready, &READY_KEYS, "ready line");
-    assert_eq!(ready["contract_version"], 17);
+    assert_eq!(ready["contract_version"], 18);
     let address: SocketAddr = ready["address"]
         .as_str()
         .expect("bound address")
@@ -4763,7 +5157,7 @@ fn cli_serve_api_write_approval_persistence_survives_restart() {
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 17);
+        assert_eq!(value["contract_version"], 18);
         if value["kind"] == "ran" && value["runner"]["outcome"] == "waiting" {
             break value;
         }
@@ -4901,7 +5295,7 @@ fn cli_serve_api_write_approval_persistence_survives_restart() {
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 17);
+        assert_eq!(value["contract_version"], 18);
         if value["kind"] == "ran"
             && value["task_id"] == "task-restart"
             && value["runner"]["outcome"] == "completed"
@@ -4945,7 +5339,7 @@ fn cli_serve_api_write_approval_persistence_survives_restart() {
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 17);
+        assert_eq!(value["contract_version"], 18);
         if value["kind"] == "ran"
             && value["task_id"] == "task-deny"
             && value["runner"]["outcome"] == "waiting"
@@ -5030,7 +5424,7 @@ fn cli_serve_api_write_approval_persistence_survives_restart() {
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 17);
+        assert_eq!(value["contract_version"], 18);
         if value["kind"] == "ran"
             && value["task_id"] == "task-deny"
             && value["runner"]["outcome"] == "failed"
@@ -5232,7 +5626,7 @@ fn cli_serve_api_write_pending_approval_survives_forced_kill() {
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 17);
+        assert_eq!(value["contract_version"], 18);
         if value["kind"] == "ran" && value["runner"]["outcome"] == "waiting" {
             break value;
         }
@@ -5515,4 +5909,521 @@ fn cli_serve_api_write_pin_change_approval_survives_restart() {
     stop_and_collect(srv, "pin process 2");
     assert_no_secrets_in_file_set("service database", &db);
     assert_no_secrets_in_file_set("audit database", &audit_db);
+}
+
+#[test]
+fn cli_serve_api_unix_socket_mode_enrolls_reads_and_refuses_anonymous() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("unix-socket.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    copy_fixture_project("project-a", &root);
+    let token_file = dir.path().join("enroll.token");
+    fs::write(&token_file, ENROLL_TOKEN).expect("token file");
+    let reauth_file = dir.path().join("owner.reauth");
+    fs::write(&reauth_file, OWNER_REAUTH).expect("reauth file");
+    let audit_db = dir.path().join("audit.db");
+    let stop_file = dir.path().join("service.stop");
+    let socket_path = dir.path().join("api.sock");
+    let socket_text = socket_path.display().to_string();
+    assert!(
+        socket_text.len() < 100,
+        "unix socket path must fit the platform sun_path limit: {socket_text}"
+    );
+
+    let mut args = serve_args(&db, &root, "http://127.0.0.1:9", false);
+    args.extend([
+        "--poll-millis".to_string(),
+        "10000".to_string(),
+        "--stop-file".to_string(),
+        stop_file.display().to_string(),
+    ]);
+    args.extend([
+        "--api-allowed-origin".into(),
+        ORIGIN.into(),
+        "--api-audit-db".into(),
+        audit_db.display().to_string(),
+        "--api-enrollment-token-file".into(),
+        token_file.display().to_string(),
+        "--api-owner-reauth-file".into(),
+        reauth_file.display().to_string(),
+        "--api-unix-socket".into(),
+        socket_text.clone(),
+    ]);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_synapbench"))
+        .args(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve");
+    let stdout = child.stdout.take().expect("stdout");
+    let stderr = child.stderr.take().expect("stderr");
+    let mut child = ChildGuard::new(child);
+    let (tx, rx): (_, Receiver<String>) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let stderr_thread = thread::spawn(move || {
+        let mut text = String::new();
+        let _ = BufReader::new(stderr).read_to_string(&mut text);
+        text
+    });
+
+    let mut stdout_lines: Vec<String> = Vec::new();
+    let ready_line = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("read product API ready line");
+    stdout_lines.push(ready_line.clone());
+    assert!(
+        ready_line
+            .starts_with("{\"contract_version\":18,\"kind\":\"product_api_ready\",\"address\":\""),
+        "ready line shape and key order: {ready_line}"
+    );
+    let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
+    assert_exact_keys(&ready, &READY_KEYS, "ready line");
+    assert_eq!(ready["contract_version"], 18);
+    assert_eq!(ready["kind"], "product_api_ready");
+    assert_eq!(
+        ready["address"], socket_text,
+        "ready line must report the Unix socket path as address"
+    );
+    let first_tick = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("read first tick line");
+    let tick_value: Value = serde_json::from_str(&first_tick).expect("tick JSON");
+    assert_exact_keys(&tick_value, &TICK_KEYS, "first tick line");
+    assert_eq!(tick_value["contract_version"], 18);
+    assert_eq!(tick_value["tick"], 1);
+    assert_eq!(tick_value["kind"], "idle");
+    stdout_lines.push(first_tick);
+
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(&socket_path)
+            .expect("socket metadata")
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    assert_eq!(mode, 0o600, "the unix socket must be owner-only (0600)");
+
+    let (status, _, body) = raw_unix_http(
+        &socket_path,
+        "GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(status, 200, "health over the unix socket: {body}");
+
+    let (status, _, body) = raw_unix_http(
+        &socket_path,
+        "GET /api/v1/projects/project-a/tasks HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(
+        status, 401,
+        "anonymous unix socket request must be denied: {body}"
+    );
+
+    let enroll_request = format!(
+        "POST /api/v1/auth/enroll HTTP/1.1\r\nHost: localhost\r\nX-Enrollment-Token: {ENROLL_TOKEN}\r\nX-Device-Name: unix-device\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let (status, head, body) = raw_unix_http(&socket_path, &enroll_request);
+    assert_eq!(status, 200, "unix socket enrollment: {body}");
+    let enrolled: Value = serde_json::from_str(&body).expect("enroll JSON");
+    let cookie = enrolled["cookie_value"]
+        .as_str()
+        .expect("cookie")
+        .to_string();
+    let csrf = enrolled["csrf_token"].as_str().expect("csrf").to_string();
+    assert!(
+        head.contains(&format!(
+            "Set-Cookie: synapbench_session={cookie}; HttpOnly; SameSite=Strict; Path=/"
+        )),
+        "socket enrollment must set the plain session cookie: {head}"
+    );
+
+    let (status, _, body) = raw_unix_http(&socket_path, &enroll_request);
+    assert_eq!(
+        status, 401,
+        "a consumed enrollment token must be refused over the socket: {body}"
+    );
+
+    let list_request = format!(
+        "GET /api/v1/projects/project-a/tasks HTTP/1.1\r\nHost: localhost\r\nCookie: synapbench_session={cookie}\r\nConnection: close\r\n\r\n"
+    );
+    let (status, _, body) = raw_unix_http(&socket_path, &list_request);
+    assert_eq!(status, 200, "unix socket task list: {body}");
+    let list: Value = serde_json::from_str(&body).expect("task list JSON");
+    assert_exact_keys(&list, &LIST_KEYS, "unix socket task list");
+    assert_eq!(list["contract_version"], 11);
+    assert_eq!(list["project_id"], PROJECT);
+    assert_eq!(list["tasks"].as_array().map(Vec::len), Some(0));
+
+    let reauth_body = format!("{{\"password\":\"{OWNER_REAUTH}\"}}");
+    let reauth_request = format!(
+        "POST /api/v1/auth/reauth HTTP/1.1\r\nHost: localhost\r\nOrigin: {ORIGIN}\r\nCookie: synapbench_session={cookie}\r\nX-CSRF-Token: {csrf}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reauth_body}",
+        reauth_body.len()
+    );
+    let (status, _, body) = raw_unix_http(&socket_path, &reauth_request);
+    assert_eq!(
+        status, 403,
+        "read-only unix socket reauth must be refused: {body}"
+    );
+    assert!(
+        body.contains("route_not_allowed"),
+        "read-only reauth must answer route_not_allowed: {body}"
+    );
+
+    fs::write(&stop_file, b"stop").expect("stop file");
+    let summary = read_api_summary(&mut stdout_lines, &rx);
+    assert_eq!(summary["stop_reason"], "stop_requested");
+    let exit = child.wait();
+    assert!(
+        exit.success(),
+        "serve must exit zero after stop_requested: {exit:?}"
+    );
+    for line in rx.try_iter() {
+        stdout_lines.push(line);
+    }
+    let stderr_text = stderr_thread.join().expect("stderr thread");
+    assert_absent("stdout", &stdout_lines.join("\n"));
+    assert_absent("stderr", &stderr_text);
+    assert_no_secrets_in_file_set("service database", &db);
+    assert_no_secrets_in_file_set("audit database", &audit_db);
+}
+
+#[test]
+fn cli_serve_api_reverse_proxy_mode_enrolls_and_enforces_host_allowlist() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("reverse-proxy.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    copy_fixture_project("project-a", &root);
+    let token_file = dir.path().join("enroll.token");
+    fs::write(&token_file, ENROLL_TOKEN).expect("token file");
+    let reauth_file = dir.path().join("owner.reauth");
+    fs::write(&reauth_file, OWNER_REAUTH).expect("reauth file");
+    let audit_db = dir.path().join("audit.db");
+    let stop_file = dir.path().join("service.stop");
+
+    let mut args = serve_args(&db, &root, "http://127.0.0.1:9", false);
+    args.extend([
+        "--poll-millis".to_string(),
+        "10000".to_string(),
+        "--stop-file".to_string(),
+        stop_file.display().to_string(),
+    ]);
+    args.extend(api_args(
+        "127.0.0.1:0",
+        "https://app.example.test",
+        &audit_db,
+        &token_file,
+        &reauth_file,
+    ));
+    args.extend([
+        "--api-reverse-proxy".into(),
+        "--api-trusted-proxy".into(),
+        "127.0.0.1".into(),
+        "--api-allowed-host".into(),
+        "app.example.test".into(),
+    ]);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_synapbench"))
+        .args(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve");
+    let stdout = child.stdout.take().expect("stdout");
+    let stderr = child.stderr.take().expect("stderr");
+    let mut child = ChildGuard::new(child);
+    let (tx, rx): (_, Receiver<String>) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let stderr_thread = thread::spawn(move || {
+        let mut text = String::new();
+        let _ = BufReader::new(stderr).read_to_string(&mut text);
+        text
+    });
+
+    let mut stdout_lines: Vec<String> = Vec::new();
+    let ready_line = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("read product API ready line");
+    stdout_lines.push(ready_line.clone());
+    assert!(
+        ready_line
+            .starts_with("{\"contract_version\":18,\"kind\":\"product_api_ready\",\"address\":\""),
+        "ready line shape and key order: {ready_line}"
+    );
+    let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
+    assert_exact_keys(&ready, &READY_KEYS, "ready line");
+    assert_eq!(ready["contract_version"], 18);
+    let address: SocketAddr = ready["address"]
+        .as_str()
+        .expect("bound address")
+        .parse()
+        .expect("socket address");
+    assert!(address.ip().is_loopback());
+    let first_tick = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("read first tick line");
+    let tick_value: Value = serde_json::from_str(&first_tick).expect("tick JSON");
+    assert_exact_keys(&tick_value, &TICK_KEYS, "first tick line");
+    assert_eq!(tick_value["contract_version"], 18);
+    assert_eq!(tick_value["kind"], "idle");
+    stdout_lines.push(first_tick);
+
+    let anon = raw_http(
+        address,
+        "GET /api/v1/projects/project-a/tasks HTTP/1.1\r\nHost: app.example.test\r\nX-Forwarded-Proto: https\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(
+        anon.0, 401,
+        "anonymous request through the proxy must be denied: {anon:?}"
+    );
+
+    let enroll_request = format!(
+        "POST /api/v1/auth/enroll HTTP/1.1\r\nHost: app.example.test\r\nX-Forwarded-Proto: https\r\nX-Enrollment-Token: {ENROLL_TOKEN}\r\nX-Device-Name: proxy-device\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let (status, head, body) = raw_http(address, &enroll_request);
+    assert_eq!(status, 200, "enrollment through the reverse proxy: {body}");
+    let enrolled: Value = serde_json::from_str(&body).expect("enroll JSON");
+    let cookie = enrolled["cookie_value"]
+        .as_str()
+        .expect("cookie")
+        .to_string();
+    let csrf = enrolled["csrf_token"].as_str().expect("csrf").to_string();
+    assert!(
+        head.contains(&format!(
+            "Set-Cookie: synapbench_session={cookie}; HttpOnly; Secure; SameSite=Strict; Path=/"
+        )),
+        "reverse-proxy enrollment must set the secure session cookie: {head}"
+    );
+
+    let list_request = format!(
+        "GET /api/v1/projects/project-a/tasks HTTP/1.1\r\nHost: app.example.test\r\nX-Forwarded-Proto: https\r\nCookie: synapbench_session={cookie}\r\nConnection: close\r\n\r\n"
+    );
+    let (status, _, body) = raw_http(address, &list_request);
+    assert_eq!(status, 200, "reverse-proxy task list: {body}");
+    let list: Value = serde_json::from_str(&body).expect("task list JSON");
+    assert_exact_keys(&list, &LIST_KEYS, "reverse-proxy task list");
+    assert_eq!(list["contract_version"], 11);
+    assert_eq!(list["project_id"], PROJECT);
+    assert_eq!(list["tasks"].as_array().map(Vec::len), Some(0));
+
+    let bad_host_request = format!(
+        "GET /api/v1/projects/project-a/tasks HTTP/1.1\r\nHost: evil.example.test\r\nX-Forwarded-Proto: https\r\nCookie: synapbench_session={cookie}\r\nConnection: close\r\n\r\n"
+    );
+    let (status, _, body) = raw_http(address, &bad_host_request);
+    assert_eq!(status, 403, "disallowed Host must be refused: {body}");
+    assert!(
+        body.contains("host or proxy not allowed"),
+        "disallowed Host answer: {body}"
+    );
+    assert!(
+        !body.contains("\"tasks\""),
+        "disallowed Host must not receive task data: {body}"
+    );
+
+    let reauth_body = format!("{{\"password\":\"{OWNER_REAUTH}\"}}");
+    let reauth_request = format!(
+        "POST /api/v1/auth/reauth HTTP/1.1\r\nHost: app.example.test\r\nX-Forwarded-Proto: https\r\nOrigin: https://app.example.test\r\nCookie: synapbench_session={cookie}\r\nX-CSRF-Token: {csrf}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reauth_body}",
+        reauth_body.len()
+    );
+    let (status, _, body) = raw_http(address, &reauth_request);
+    assert_eq!(
+        status, 403,
+        "read-only reverse-proxy reauth must be refused: {body}"
+    );
+    assert!(body.contains("route_not_allowed"));
+
+    fs::write(&stop_file, b"stop").expect("stop file");
+    let summary = read_api_summary(&mut stdout_lines, &rx);
+    assert_eq!(summary["stop_reason"], "stop_requested");
+    let exit = child.wait();
+    assert!(exit.success(), "serve must exit zero: {exit:?}");
+    for line in rx.try_iter() {
+        stdout_lines.push(line);
+    }
+    let stderr_text = stderr_thread.join().expect("stderr thread");
+    assert_absent("stdout", &stdout_lines.join("\n"));
+    assert_absent("stderr", &stderr_text);
+    assert_no_secrets_in_file_set("service database", &db);
+    assert_no_secrets_in_file_set("audit database", &audit_db);
+
+    let audit = rusqlite::Connection::open(&audit_db).expect("open audit db");
+    let denied: i64 = audit
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE outcome = 'denied' AND detail_json LIKE '%untrusted_proxy_or_host%'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("disallowed host audit rows");
+    assert_eq!(
+        denied, 1,
+        "the disallowed-Host refusal must be audited as untrusted_proxy_or_host"
+    );
+}
+
+#[test]
+fn cli_serve_api_reverse_proxy_refuses_authenticated_requests_from_untrusted_peer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("reverse-proxy-untrusted.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    copy_fixture_project("project-a", &root);
+    let token_file = dir.path().join("enroll.token");
+    fs::write(&token_file, ENROLL_TOKEN).expect("token file");
+    let reauth_file = dir.path().join("owner.reauth");
+    fs::write(&reauth_file, OWNER_REAUTH).expect("reauth file");
+    let audit_db = dir.path().join("audit.db");
+    let stop_file = dir.path().join("service.stop");
+
+    let mut args = serve_args(&db, &root, "http://127.0.0.1:9", false);
+    args.extend([
+        "--poll-millis".to_string(),
+        "10000".to_string(),
+        "--stop-file".to_string(),
+        stop_file.display().to_string(),
+    ]);
+    args.extend(api_args(
+        "127.0.0.1:0",
+        "https://app.example.test",
+        &audit_db,
+        &token_file,
+        &reauth_file,
+    ));
+    args.extend([
+        "--api-reverse-proxy".into(),
+        "--api-trusted-proxy".into(),
+        "127.0.0.2".into(),
+        "--api-allowed-host".into(),
+        "app.example.test".into(),
+    ]);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_synapbench"))
+        .args(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve");
+    let stdout = child.stdout.take().expect("stdout");
+    let mut child = ChildGuard::new(child);
+    let (tx, rx): (_, Receiver<String>) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut stdout_lines: Vec<String> = Vec::new();
+    let ready_line = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("read product API ready line");
+    stdout_lines.push(ready_line.clone());
+    let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
+    assert_eq!(ready["contract_version"], 18);
+    let address: SocketAddr = ready["address"]
+        .as_str()
+        .expect("bound address")
+        .parse()
+        .expect("socket address");
+    let _first_tick = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("read first tick line");
+
+    // Enrollment is unauthenticated at the boundary (one-time token required).
+    let enroll_request = format!(
+        "POST /api/v1/auth/enroll HTTP/1.1\r\nHost: app.example.test\r\nX-Forwarded-Proto: https\r\nX-Enrollment-Token: {ENROLL_TOKEN}\r\nX-Device-Name: untrusted-device\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let (status, _, body) = raw_http(address, &enroll_request);
+    assert_eq!(status, 200, "enrollment from a non-trusted peer: {body}");
+    let enrolled: Value = serde_json::from_str(&body).expect("enroll JSON");
+    let cookie = enrolled["cookie_value"]
+        .as_str()
+        .expect("cookie")
+        .to_string();
+
+    let list_request = format!(
+        "GET /api/v1/projects/project-a/tasks HTTP/1.1\r\nHost: app.example.test\r\nX-Forwarded-Proto: https\r\nCookie: synapbench_session={cookie}\r\nConnection: close\r\n\r\n"
+    );
+    let (status, _, body) = raw_http(address, &list_request);
+    assert_eq!(
+        status, 403,
+        "authenticated request from an untrusted peer must be refused: {body}"
+    );
+    assert!(
+        body.contains("host or proxy not allowed"),
+        "untrusted peer answer: {body}"
+    );
+    assert!(
+        !body.contains("\"tasks\""),
+        "untrusted peer must not receive task data: {body}"
+    );
+
+    fs::write(&stop_file, b"stop").expect("stop file");
+    let summary = read_api_summary(&mut stdout_lines, &rx);
+    assert_eq!(summary["stop_reason"], "stop_requested");
+    let exit = child.wait();
+    assert!(exit.success(), "serve must exit zero: {exit:?}");
+
+    let audit = rusqlite::Connection::open(&audit_db).expect("open audit db");
+    let denied: i64 = audit
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE outcome = 'denied' AND detail_json LIKE '%untrusted_proxy_or_host%'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("untrusted proxy audit rows");
+    assert_eq!(
+        denied, 1,
+        "the refused untrusted-proxy request must be audited"
+    );
+}
+
+#[test]
+fn cli_serve_refuses_non_utf8_unix_socket_path_before_opening_the_database() {
+    use std::os::unix::ffi::OsStringExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("root");
+    let db = dir.path().join("non-utf8-socket.sqlite");
+    let mut args = valid_api_command(&dir, &db, &root, "127.0.0.1:0");
+    remove_flag(&mut args, "--api-addr");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_synapbench"));
+    command.args(&args);
+    command.arg("--api-unix-socket");
+    command.arg(std::ffi::OsString::from_vec(vec![
+        b'/', b't', b'm', b'p', b'/', 0xff, b's',
+    ]));
+    let output = command.output().expect("run serve");
+    assert!(!output.status.success(), "non-UTF-8 socket path must fail");
+    assert!(
+        output.stdout.is_empty(),
+        "refusal must print no stdout: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("invalid service input: api_unix_socket"),
+        "expected api_unix_socket label: {stderr}"
+    );
+    assert!(
+        !db.exists(),
+        "refusal must happen before the database opens"
+    );
 }
