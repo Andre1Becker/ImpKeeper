@@ -2,14 +2,15 @@
 
 Procedure for reaching the `synapbench serve` product API from a second device on the same LAN over TLS. It uses the accepted WP02 remote boundary in `BindMode::Lan` (introduced in runner contract version 14, current runner contract version 20, [ADR 0111](../adr/0111-wp05-service-lan-tls.md)). Everything below is a host procedure: run it against the real service, keep certificates and secret files outside the repository, and record the outcome separately from fixture evidence.
 
-**Evidence boundary.** The automated slice evidence is loopback TLS with a synthetic self-signed certificate (`crates/synapbench-cli/tests/service_product_api.rs`). A real second device on the LAN, a real certificate and the MVP scenario are owner-executed live evidence and stay open until recorded.
+**Evidence boundary.** The automated slice evidence is loopback TLS with a synthetic self-signed certificate (`crates/synapbench-cli/tests/service_product_api.rs`). A real second device on the LAN, a real certificate and the MVP scenario are owner-executed live evidence: the real second-device demonstration on 2026-12-23 is recorded in the [WP05 evidence](../packages/evidence/WP05-orchestrator-slices.md#live-evidence--second-lan-device-over-tls-2026-12-23) with a loopback fixture provider route; the live provider route and the full MVP scenario remain open until recorded.
 
 ## 1. Prerequisites
 
 - The service host and the second device are on the same LAN; the service host has a stable LAN address (example `192.168.1.20`).
+- The service host firewall allows the second device's address/subnet to the chosen TLS port (example `sudo ufw allow from 172.18.0.0/16 to any port 8443 proto tcp`); without that rule ping can work while every TCP connection is dropped.
 - A built `synapbench` binary with the `synapbench-report-worker` binary beside it (or pass `--worker <path>`) and `curl` on the service host; `serve` resolves the report worker before it starts.
 - A prepared project root directory (for example a copy of `fixtures/mvp/project-a`) containing the bound report `reports/test-report.json` and the cited source files; `--project-root` must be an existing directory.
-- On the second device: `curl` and the copied certificate; sections 5–7 run there, sections 2–4 on the service host.
+- On the second device: `curl` and the copied certificate; sections 5–7 run there, sections 2–4 on the service host. For sections 6–7 the second device also needs the enrollment token value (for `X-Enrollment-Token`) and the owner re-authentication secret value (for `/api/v1/auth/reauth`): copy the files mode 0600 or enter the values at a prompt, and remove them after the run. Keep the session cookie, CSRF token and secrets in memory only.
 - Three secret files outside the repository: the one-time enrollment token file (generate it with `synapbench enrollment issue --token-file ~/.config/synapbench/enroll.token`; 16–512 printable characters, mode 0600), the owner re-authentication secret (same length and character rules) and the TLS private key. Restrict them (for example `chmod 600`); keep them outside the repository. Optionally keep a durable token store (`--api-enrollment-token-store`, for example `~/.local/share/synapbench/enroll-store.sqlite`, mode 0600) outside the repository; it stores only SHA-256 token hashes.
 - At least one allowed browser origin, for example `https://192.168.1.20:8443` for the browser shell or API client on the LAN.
 
@@ -70,6 +71,8 @@ synapbench serve \
 ```
 
 `--api-write` reaches the accepted write/control routes, the approval inbox and decision routes, the fresh owner re-authentication route, session revocation and device-enrollment issuance used in sections 6 and 7; without it the instance is read-only over the same TLS boundary and those routes answer `403 {"error":"route_not_allowed"}`. Drop the stop-file flag only if you stop the service another way. The first stdout line is the ready line: `{"contract_version":20,"kind":"product_api_ready","address":"192.168.1.20:8443"}`; because the TLS pair is set, reach it with `https://`.
+
+`--base-url` (or `--provider-route`) must stay reachable while the task runs. The 2026-12-23 second-device run used a loopback fixture provider on `127.0.0.1:11500` that answered the WP04 tool-call turn for both the initial and the post-approval provider turn, then the citation turn (3 requests); a citation-only second response fails closed with runner outcome `failed`, reason `missing_evidence` and `tool_dispatched: false`.
 
 Refused before startup: only one of `--api-tls-cert`/`--api-tls-key`, a certificate/key path that is unreadable, missing, a directory, a symlink, not a regular file, empty, control-character-bearing or over 1024 bytes (`invalid service input: api_tls`), the wildcard addresses `0.0.0.0`, `::` and the IPv4-mapped IPv6 form `::ffff:0.0.0.0` as well as multicast/broadcast addresses (`invalid service input: api_addr`) and an unparseable certificate, a mismatched certificate/key pair or an expired certificate (`product API startup failed`). A missing or unreadable path is already refused as `api_tls`. The PEM paths must be regular files: symlinked certificate layouts (for example certbot `live/` links or container secret mounts) are refused as `api_tls`, so copy the real files into place (mode 600 for the key).
 
