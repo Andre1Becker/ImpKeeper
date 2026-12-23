@@ -421,6 +421,212 @@
       "content_type": "application/json",
       "status": 401
     },
+    "route_scope_before_reauth": {
+      "body": {
+        "error": "fresh_reauth_required"
+      },
+      "content_type": "application/json",
+      "status": 403
+    },
+    "route_scope_clear": {
+      "body": {
+        "action": "clear",
+        "contract_version": 11,
+        "setting": {
+          "allowed_providers": ["provider-a", "provider-b"],
+          "local_only": false,
+          "paid_fallback_authorized": true,
+          "pinned_model": null,
+          "pinned_provider": null,
+          "policy": "standard",
+          "route_mode": "automatic",
+          "scope": "project",
+          "scope_ref": "golden-project",
+          "updated_at": 1767225600
+        }
+      },
+      "content_type": "application/json",
+      "status": 200
+    },
+    "route_scope_invalid_body": {
+      "body": {
+        "error": "invalid_body"
+      },
+      "content_type": "application/json",
+      "status": 400
+    },
+    "route_scope_list": {
+      "body": {
+        "contract_version": 11,
+        "project_id": "golden-project",
+        "settings": [
+          {
+            "allowed_providers": ["provider-a", "provider-b"],
+            "local_only": false,
+            "paid_fallback_authorized": true,
+            "pinned_model": null,
+            "pinned_provider": null,
+            "policy": "standard",
+            "route_mode": "automatic",
+            "scope": "project",
+            "scope_ref": "golden-project",
+            "updated_at": 1767225600
+          }
+        ],
+        "truncated": false
+      },
+      "content_type": "application/json",
+      "status": 200
+    },
+    "route_scope_pin_approval": {
+      "body": {
+        "approval": {
+          "approval_id": "approval-000005",
+          "created_at": 1767225600,
+          "credential_scope": [],
+          "decided_at": null,
+          "decided_by": null,
+          "expires_at": null,
+          "one_time": true,
+          "operation": "pin_change",
+          "parameters": {
+            "pinned_model": "model-a",
+            "pinned_provider": "provider-a",
+            "scope": "project",
+            "scope_ref": "golden-project"
+          },
+          "project_id": "golden-project",
+          "risk": "R2_modify",
+          "scope_hash": "f4c68fa9367c681e150e1f5b91e1f52cbce60e4b6023e72bf2355ff4d8717a45",
+          "status": "pending",
+          "target": "project:golden-project",
+          "task_id": "",
+          "tool": "route_scope"
+        },
+        "contract_version": 11
+      },
+      "content_type": "application/json",
+      "status": 200
+    },
+    "route_scope_pin_approval_invalid_body": {
+      "body": {
+        "error": "invalid_body"
+      },
+      "content_type": "application/json",
+      "status": 400
+    },
+    "route_scope_pin_approval_reuse": {
+      "body": {
+        "approval": {
+          "approval_id": "approval-000005",
+          "created_at": 1767225600,
+          "credential_scope": [],
+          "decided_at": null,
+          "decided_by": null,
+          "expires_at": null,
+          "one_time": true,
+          "operation": "pin_change",
+          "parameters": {
+            "pinned_model": "model-a",
+            "pinned_provider": "provider-a",
+            "scope": "project",
+            "scope_ref": "golden-project"
+          },
+          "project_id": "golden-project",
+          "risk": "R2_modify",
+          "scope_hash": "f4c68fa9367c681e150e1f5b91e1f52cbce60e4b6023e72bf2355ff4d8717a45",
+          "status": "pending",
+          "target": "project:golden-project",
+          "task_id": "",
+          "tool": "route_scope"
+        },
+        "contract_version": 11
+      },
+      "content_type": "application/json",
+      "status": 200
+    },
+    "route_scope_pin_consumed": {
+      "body": {
+        "error": "pin_approval_consumed"
+      },
+      "content_type": "application/json",
+      "status": 409
+    },
+    "route_scope_pin_denied": {
+      "body": {
+        "error": "pin_approval_denied"
+      },
+      "content_type": "application/json",
+      "status": 409
+    },
+    "route_scope_pin_mismatch": {
+      "body": {
+        "error": "pin_approval_mismatch"
+      },
+      "content_type": "application/json",
+      "status": 409
+    },
+    "route_scope_pin_missing": {
+      "body": {
+        "error": "pin_approval_missing"
+      },
+      "content_type": "application/json",
+      "status": 409
+    },
+    "route_scope_pin_pending": {
+      "body": {
+        "error": "pin_approval_pending"
+      },
+      "content_type": "application/json",
+      "status": 409
+    },
+    "route_scope_pin_required": {
+      "body": {
+        "error": "pin_approval_required"
+      },
+      "content_type": "application/json",
+      "status": 409
+    },
+    "route_scope_set": {
+      "body": {
+        "action": "set",
+        "contract_version": 11,
+        "setting": {
+          "allowed_providers": ["provider-a", "provider-b"],
+          "local_only": false,
+          "paid_fallback_authorized": true,
+          "pinned_model": null,
+          "pinned_provider": null,
+          "policy": "standard",
+          "route_mode": "automatic",
+          "scope": "project",
+          "scope_ref": "golden-project",
+          "updated_at": 1767225600
+        }
+      },
+      "content_type": "application/json",
+      "status": 200
+    },
+    "route_scope_set_approved": {
+      "body": {
+        "action": "set",
+        "contract_version": 11,
+        "setting": {
+          "allowed_providers": null,
+          "local_only": false,
+          "paid_fallback_authorized": null,
+          "pinned_model": "model-a",
+          "pinned_provider": "provider-a",
+          "policy": "standard",
+          "route_mode": "pinned",
+          "scope": "project",
+          "scope_ref": "golden-project",
+          "updated_at": 1767225600
+        }
+      },
+      "content_type": "application/json",
+      "status": 200
+    },
     "steer_before_reauth": {
       "body": {
         "error": "fresh_reauth_required"

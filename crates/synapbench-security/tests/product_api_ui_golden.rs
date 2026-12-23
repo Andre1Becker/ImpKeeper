@@ -6,6 +6,8 @@
 //!
 //! `UPDATE_LIVE_GOLDEN=1 cargo test -p synapbench-security --test product_api_ui_golden`
 
+#![recursion_limit = "256"]
+
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -293,15 +295,10 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         Arc::clone(&clock_dyn),
     )?);
     let product: Arc<dyn ProductDataSource> = Arc::new(StorageProductData::new(read_db));
-    let control: Arc<dyn ProductControlSource> = Arc::new(StorageProductControl::new(
-        control_db,
-        Arc::clone(&clock_dyn),
-        redactor,
-    ));
-    // Pending approvals in the project for the real inbox and decision routes:
-    // one to approve, one to deny, one for a scope mismatch and a later
-    // before-reauth refusal, and one already past its expiry at the fixed
-    // fixture clock instant.
+    // Pending approvals in the project for the real inbox, decision and
+    // route-scope pin-approval routes: one to approve, one to deny, one for a
+    // scope mismatch and a later before-reauth refusal, and one already past
+    // its expiry at the fixed fixture clock instant.
     let approval_store = Arc::new(ApprovalStore::new(Box::new(SharedClock(Arc::clone(clock)))));
     let approval_scope = |task_id: &str,
                           tool: &str,
@@ -366,6 +363,12 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
     );
     let expired_hash = expired_scope.request_hash();
     let expired_id = approval_store.submit(expired_scope, Some(NOW), false)?;
+    // The control bridge shares the same in-memory approval store so a
+    // contract-version-9 pin change consumes the exact one-time approval.
+    let control: Arc<dyn ProductControlSource> = Arc::new(
+        StorageProductControl::new(control_db, Arc::clone(&clock_dyn), redactor)
+            .with_approvals(Arc::clone(&approval_store)),
+    );
     let config = RemoteConfig {
         mode: Some(BindMode::Loopback),
         bind_addr: Some("127.0.0.1:0".parse()?),
@@ -837,6 +840,396 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         approval_decision_before_reauth.status, 403,
         "approval decision before reauth"
     );
+    // Route-scope and pin-approval routes: invalid body, a non-pin set with a
+    // listing, a second enrolled session without fresh reauthentication, a
+    // non-pin clear, then the pin-change approval flow (required, pending,
+    // identical reuse, invalid body, pending refusal, denied refusal, missing
+    // approval, scope mismatch, approved set, consumed approval).
+    let route_scope_path = format!("/api/v1/projects/{PROJECT}/route-scope");
+    let pin_approval_path = format!("{route_scope_path}/pin-approval");
+    let route_scope_invalid = post_json(
+        addr,
+        &route_scope_path,
+        Some(&cookie),
+        Some(&csrf),
+        &json!({
+            "action": "set",
+            "scope": "global",
+            "scope_ref": PROJECT,
+            "route_mode": "automatic",
+            "policy": "standard",
+            "local_only": false,
+        })
+        .to_string(),
+    );
+    assert_eq!(route_scope_invalid.status, 400, "route-scope invalid body");
+    let route_scope_set_body = json!({
+        "action": "set",
+        "scope": "project",
+        "scope_ref": PROJECT,
+        "route_mode": "automatic",
+        "policy": "standard",
+        "local_only": false,
+        "allowed_providers": ["provider-a", "provider-b"],
+        "paid_fallback_authorized": true,
+    })
+    .to_string();
+    let route_scope_set = post_json(
+        addr,
+        &route_scope_path,
+        Some(&cookie),
+        Some(&csrf),
+        &route_scope_set_body,
+    );
+    assert_eq!(route_scope_set.status, 200, "route-scope set");
+    let route_scope_set_value = json_body(&route_scope_set);
+    assert_eq!(
+        route_scope_set_value["setting"]["scope"],
+        json!("project"),
+        "route-scope set echoes scope"
+    );
+    assert_eq!(
+        route_scope_set_value["setting"]["scope_ref"],
+        json!(PROJECT),
+        "route-scope set echoes scope_ref"
+    );
+    let route_scope_list = get(addr, &route_scope_path, Some(&cookie), None);
+    assert_eq!(route_scope_list.status, 200, "route-scope list");
+    let route_scope_list_value = json_body(&route_scope_list);
+    assert_eq!(
+        route_scope_list_value["settings"].as_array().map(Vec::len),
+        Some(1),
+        "route-scope listing holds the set row"
+    );
+    let route_scope_before_reauth = post_json(
+        addr,
+        &route_scope_path,
+        Some(&second_cookie),
+        Some(&second_csrf),
+        &route_scope_set_body,
+    );
+    assert_eq!(
+        route_scope_before_reauth.status, 403,
+        "route-scope before reauth"
+    );
+    let route_scope_clear = post_json(
+        addr,
+        &route_scope_path,
+        Some(&cookie),
+        Some(&csrf),
+        &json!({ "action": "clear", "scope": "project", "scope_ref": PROJECT }).to_string(),
+    );
+    assert_eq!(route_scope_clear.status, 200, "route-scope clear");
+    let route_scope_clear_value = json_body(&route_scope_clear);
+    assert_eq!(
+        route_scope_clear_value["setting"]["scope_ref"],
+        json!(PROJECT),
+        "route-scope clear returns the removed row"
+    );
+    let pinned_set_body = |approval_id: Option<&str>| {
+        let mut body = json!({
+            "action": "set",
+            "scope": "project",
+            "scope_ref": PROJECT,
+            "route_mode": "pinned",
+            "policy": "standard",
+            "local_only": false,
+            "pinned_provider": "provider-a",
+            "pinned_model": "model-a",
+        });
+        if let Some(approval_id) = approval_id {
+            body["approval_id"] = json!(approval_id);
+        }
+        body.to_string()
+    };
+    let route_scope_pin_required = post_json(
+        addr,
+        &route_scope_path,
+        Some(&cookie),
+        Some(&csrf),
+        &pinned_set_body(None),
+    );
+    assert_eq!(
+        route_scope_pin_required.status, 409,
+        "route-scope pin required"
+    );
+    let pin_request_set_body = json!({
+        "action": "set",
+        "scope": "project",
+        "scope_ref": PROJECT,
+        "pinned_provider": "provider-a",
+        "pinned_model": "model-a",
+    })
+    .to_string();
+    let route_scope_pin_approval = post_json(
+        addr,
+        &pin_approval_path,
+        Some(&cookie),
+        Some(&csrf),
+        &pin_request_set_body,
+    );
+    assert_eq!(
+        route_scope_pin_approval.status, 200,
+        "route-scope pin approval request"
+    );
+    let pin_approval_value = json_body(&route_scope_pin_approval);
+    assert_eq!(
+        pin_approval_value["approval"]["status"],
+        json!("pending"),
+        "pin approval is pending"
+    );
+    assert_eq!(
+        pin_approval_value["approval"]["one_time"],
+        json!(true),
+        "pin approval is one-time"
+    );
+    assert_eq!(
+        pin_approval_value["approval"]["expires_at"],
+        Value::Null,
+        "pin approval has no expiry"
+    );
+    assert_eq!(
+        pin_approval_value["approval"]["tool"],
+        json!("route_scope"),
+        "pin approval tool"
+    );
+    assert_eq!(
+        pin_approval_value["approval"]["operation"],
+        json!("pin_change"),
+        "pin approval operation"
+    );
+    assert_eq!(
+        pin_approval_value["approval"]["target"],
+        json!(format!("project:{PROJECT}")),
+        "pin approval target"
+    );
+    assert_eq!(
+        pin_approval_value["approval"]["risk"],
+        json!("R2_modify"),
+        "pin approval risk"
+    );
+    assert_eq!(
+        pin_approval_value["approval"]["credential_scope"],
+        json!([]),
+        "pin approval credential scope"
+    );
+    assert_eq!(
+        pin_approval_value["approval"]["parameters"],
+        json!({
+            "scope": "project",
+            "scope_ref": PROJECT,
+            "pinned_provider": "provider-a",
+            "pinned_model": "model-a",
+        }),
+        "pin approval parameters"
+    );
+    let pending_pin_id = pin_approval_value["approval"]["approval_id"]
+        .as_str()
+        .expect("pending pin approval id")
+        .to_string();
+    let pending_pin_hash = pin_approval_value["approval"]["scope_hash"]
+        .as_str()
+        .expect("pending pin approval hash")
+        .to_string();
+    let route_scope_pin_approval_reuse = post_json(
+        addr,
+        &pin_approval_path,
+        Some(&cookie),
+        Some(&csrf),
+        &pin_request_set_body,
+    );
+    assert_eq!(
+        route_scope_pin_approval_reuse.status, 200,
+        "route-scope pin approval reuse"
+    );
+    assert_eq!(
+        json_body(&route_scope_pin_approval_reuse)["approval"]["approval_id"],
+        json!(pending_pin_id),
+        "identical pending pin approval is reused"
+    );
+    let route_scope_pin_approval_invalid_body = post_json(
+        addr,
+        &pin_approval_path,
+        Some(&cookie),
+        Some(&csrf),
+        &json!({
+            "action": "clear",
+            "scope": "project",
+            "scope_ref": PROJECT,
+            "pinned_provider": null,
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        route_scope_pin_approval_invalid_body.status, 400,
+        "pin approval invalid body"
+    );
+    let route_scope_pin_pending = post_json(
+        addr,
+        &route_scope_path,
+        Some(&cookie),
+        Some(&csrf),
+        &pinned_set_body(Some(&pending_pin_id)),
+    );
+    assert_eq!(
+        route_scope_pin_pending.status, 409,
+        "route-scope pin pending"
+    );
+    let decide_pin = |approval_id: &str, scope_hash: &str, decision: &str| {
+        post_json(
+            addr,
+            &decision_path(approval_id),
+            Some(&cookie),
+            Some(&csrf),
+            &json!({ "decision": decision, "expected_scope_hash": scope_hash }).to_string(),
+        )
+    };
+    let pin_deny = decide_pin(&pending_pin_id, &pending_pin_hash, "deny");
+    assert_eq!(pin_deny.status, 200, "pin approval denied");
+    let route_scope_pin_denied = post_json(
+        addr,
+        &route_scope_path,
+        Some(&cookie),
+        Some(&csrf),
+        &pinned_set_body(Some(&pending_pin_id)),
+    );
+    assert_eq!(route_scope_pin_denied.status, 409, "route-scope pin denied");
+    let route_scope_pin_missing = post_json(
+        addr,
+        &route_scope_path,
+        Some(&cookie),
+        Some(&csrf),
+        &pinned_set_body(Some("approval-999999")),
+    );
+    assert_eq!(
+        route_scope_pin_missing.status, 409,
+        "route-scope pin missing"
+    );
+    let pin_mismatch_request = post_json(
+        addr,
+        &pin_approval_path,
+        Some(&cookie),
+        Some(&csrf),
+        &json!({
+            "action": "set",
+            "scope": "task",
+            "scope_ref": "task-alpha",
+            "pinned_provider": "provider-a",
+            "pinned_model": "model-a",
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        pin_mismatch_request.status, 200,
+        "pin approval mismatch request"
+    );
+    let mismatch_pin_id = json_body(&pin_mismatch_request)["approval"]["approval_id"]
+        .as_str()
+        .expect("mismatch pin approval id")
+        .to_string();
+    let route_scope_pin_mismatch = post_json(
+        addr,
+        &route_scope_path,
+        Some(&cookie),
+        Some(&csrf),
+        &pinned_set_body(Some(&mismatch_pin_id)),
+    );
+    assert_eq!(
+        route_scope_pin_mismatch.status, 409,
+        "route-scope pin mismatch"
+    );
+    let pin_approval_approved = post_json(
+        addr,
+        &pin_approval_path,
+        Some(&cookie),
+        Some(&csrf),
+        &pin_request_set_body,
+    );
+    assert_eq!(
+        pin_approval_approved.status, 200,
+        "route-scope approved pin request"
+    );
+    let approved_pin_value = json_body(&pin_approval_approved);
+    let approved_pin_id = approved_pin_value["approval"]["approval_id"]
+        .as_str()
+        .expect("approved pin approval id")
+        .to_string();
+    let approved_pin_hash = approved_pin_value["approval"]["scope_hash"]
+        .as_str()
+        .expect("approved pin approval hash")
+        .to_string();
+    assert_ne!(
+        approved_pin_id, pending_pin_id,
+        "a decided pin approval is not reused"
+    );
+    let pin_approve = decide_pin(&approved_pin_id, &approved_pin_hash, "approve");
+    assert_eq!(pin_approve.status, 200, "pin approval approved");
+    let route_scope_set_approved = post_json(
+        addr,
+        &route_scope_path,
+        Some(&cookie),
+        Some(&csrf),
+        &pinned_set_body(Some(&approved_pin_id)),
+    );
+    assert_eq!(
+        route_scope_set_approved.status, 200,
+        "route-scope approved set"
+    );
+    let approved_setting = json_body(&route_scope_set_approved);
+    assert_eq!(
+        approved_setting["setting"]["pinned_provider"],
+        json!("provider-a"),
+        "approved set stores the pinned provider"
+    );
+    assert_eq!(
+        approved_setting["setting"]["pinned_model"],
+        json!("model-a"),
+        "approved set stores the pinned model"
+    );
+    let pin_clear_request = post_json(
+        addr,
+        &pin_approval_path,
+        Some(&cookie),
+        Some(&csrf),
+        &json!({ "action": "clear", "scope": "project", "scope_ref": PROJECT }).to_string(),
+    );
+    assert_eq!(pin_clear_request.status, 200, "pin clear approval request");
+    let pin_clear_value = json_body(&pin_clear_request);
+    let pin_clear_id = pin_clear_value["approval"]["approval_id"]
+        .as_str()
+        .expect("pin clear approval id")
+        .to_string();
+    let pin_clear_hash = pin_clear_value["approval"]["scope_hash"]
+        .as_str()
+        .expect("pin clear approval hash")
+        .to_string();
+    let pin_clear_approve = decide_pin(&pin_clear_id, &pin_clear_hash, "approve");
+    assert_eq!(pin_clear_approve.status, 200, "pin clear approval approved");
+    let pinned_clear = post_json(
+        addr,
+        &route_scope_path,
+        Some(&cookie),
+        Some(&csrf),
+        &json!({
+            "action": "clear",
+            "scope": "project",
+            "scope_ref": PROJECT,
+            "approval_id": pin_clear_id,
+        })
+        .to_string(),
+    );
+    assert_eq!(pinned_clear.status, 200, "approved pinned clear");
+    let route_scope_pin_consumed = post_json(
+        addr,
+        &route_scope_path,
+        Some(&cookie),
+        Some(&csrf),
+        &pinned_set_body(Some(&approved_pin_id)),
+    );
+    assert_eq!(
+        route_scope_pin_consumed.status, 409,
+        "route-scope pin consumed"
+    );
     // An active global emergency stop refuses a resume as `control_blocked`.
     let emergency_stop = post_json(
         addr,
@@ -896,6 +1289,23 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         "approval_decision_not_found": response_record(&approval_decision_not_found),
         "approval_decision_invalid_body": response_record(&approval_decision_invalid_body),
         "approval_decision_before_reauth": response_record(&approval_decision_before_reauth),
+        "route_scope_list": response_record(&route_scope_list),
+        "route_scope_set": response_record(&route_scope_set),
+        "route_scope_clear": response_record(&route_scope_clear),
+        "route_scope_invalid_body": response_record(&route_scope_invalid),
+        "route_scope_before_reauth": response_record(&route_scope_before_reauth),
+        "route_scope_pin_required": response_record(&route_scope_pin_required),
+        "route_scope_pin_approval": response_record(&route_scope_pin_approval),
+        "route_scope_pin_approval_reuse": response_record(&route_scope_pin_approval_reuse),
+        "route_scope_pin_approval_invalid_body": response_record(
+            &route_scope_pin_approval_invalid_body,
+        ),
+        "route_scope_pin_missing": response_record(&route_scope_pin_missing),
+        "route_scope_pin_pending": response_record(&route_scope_pin_pending),
+        "route_scope_pin_denied": response_record(&route_scope_pin_denied),
+        "route_scope_pin_mismatch": response_record(&route_scope_pin_mismatch),
+        "route_scope_pin_consumed": response_record(&route_scope_pin_consumed),
+        "route_scope_set_approved": response_record(&route_scope_set_approved),
     }))
 }
 

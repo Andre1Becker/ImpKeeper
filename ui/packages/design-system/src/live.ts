@@ -6,11 +6,13 @@
  * The client submits one task id and its required bounded goal, sends
  * explicit stop, cancel and resume control actions and note-only steering,
  * reads the pending approval inbox on demand and sends explicit owner
- * approval decisions bound to the expected scope hash, each after an explicit
- * confirmation, and records an owner reauthentication with the secret kept
- * only in the request body, never in a URL or storage; it never creates
- * approvals, writes pause or configuration and never renders payload free
- * text: activity labels come from the shared whitelist in `activity.ts`.
+ * approval decisions bound to the expected scope hash, reads stored
+ * route-scope settings on demand and sends confirmed exact-key route-scope
+ * set/clear and pin-approval requests, each after an explicit confirmation,
+ * and records an owner reauthentication with the secret kept only in the
+ * request body, never in a URL or storage; it never creates approvals, writes
+ * pause and never renders payload free text: activity labels come from the
+ * shared whitelist in `activity.ts`.
  */
 
 import {
@@ -110,6 +112,88 @@ export const LIVE_APPROVAL_RISK_LABELS = [
 export const LIVE_APPROVAL_DECISIONS = ['approve', 'deny'] as const;
 export type LiveApprovalDecision = (typeof LIVE_APPROVAL_DECISIONS)[number];
 export const LIVE_APPROVAL_DECISION_BODY_KEYS = ['decision', 'expected_scope_hash'] as const;
+export const LIVE_ROUTE_SCOPE_LIST_LIMIT = 256;
+export const LIVE_ROUTE_SCOPE_PROVIDER_LIMIT = 32;
+export const LIVE_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS = 64;
+export const LIVE_ROUTE_SCOPE_PIN_PROVIDER_CHARS = 64;
+export const LIVE_ROUTE_SCOPE_PIN_MODEL_CHARS = 128;
+export const LIVE_ROUTE_SCOPE_REF_CHARS = 128;
+export const LIVE_PIN_APPROVAL_ID_CHARS = 64;
+export const LIVE_ROUTE_SCOPES = ['project', 'agent', 'task'] as const;
+export type LiveRouteScopeScope = (typeof LIVE_ROUTE_SCOPES)[number];
+export const LIVE_ROUTE_MODES = [
+  'automatic',
+  'quality',
+  'balanced',
+  'economy',
+  'subscription_first',
+  'local_first',
+  'manual',
+  'pinned',
+] as const;
+export type LiveRouteScopeMode = (typeof LIVE_ROUTE_MODES)[number];
+export const LIVE_ROUTE_POLICIES = [
+  'local_only',
+  'approved_providers',
+  'standard',
+  'restricted',
+  'custom',
+] as const;
+export type LiveRouteScopePolicy = (typeof LIVE_ROUTE_POLICIES)[number];
+export const LIVE_ROUTE_SCOPE_SETTING_KEYS = [
+  'scope',
+  'scope_ref',
+  'route_mode',
+  'policy',
+  'local_only',
+  'allowed_providers',
+  'pinned_provider',
+  'pinned_model',
+  'paid_fallback_authorized',
+  'updated_at',
+] as const;
+export const LIVE_ROUTE_SCOPE_LIST_KEYS = [
+  'contract_version',
+  'project_id',
+  'settings',
+  'truncated',
+] as const;
+export const LIVE_ROUTE_SCOPE_WRITE_RESPONSE_KEYS = [
+  'contract_version',
+  'action',
+  'setting',
+] as const;
+export const LIVE_ROUTE_SCOPE_SET_BODY_KEYS = [
+  'action',
+  'scope',
+  'scope_ref',
+  'route_mode',
+  'policy',
+  'local_only',
+  'allowed_providers',
+  'pinned_provider',
+  'pinned_model',
+  'paid_fallback_authorized',
+  'approval_id',
+] as const;
+export const LIVE_ROUTE_SCOPE_CLEAR_BODY_KEYS = [
+  'action',
+  'scope',
+  'scope_ref',
+  'approval_id',
+] as const;
+export const LIVE_ROUTE_SCOPE_PIN_APPROVAL_SET_BODY_KEYS = [
+  'action',
+  'scope',
+  'scope_ref',
+  'pinned_provider',
+  'pinned_model',
+] as const;
+export const LIVE_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS = [
+  'action',
+  'scope',
+  'scope_ref',
+] as const;
 
 export const LIVE_SOURCE_LABEL = 'Live product API';
 export const LIVE_ERROR_RESYNC_REQUIRED = 'resync_required';
@@ -123,6 +207,16 @@ export const LIVE_ERROR_CONTROL_BLOCKED = 'control_blocked';
 export const LIVE_ERROR_INVALID_QUERY = 'invalid_query';
 export const LIVE_ERROR_SCOPE_MISMATCH = 'scope_mismatch';
 export const LIVE_ERROR_APPROVAL_EXPIRED = 'approval_expired';
+export const LIVE_ERROR_PIN_APPROVAL_REQUIRED = 'pin_approval_required';
+export const LIVE_ERROR_PIN_APPROVAL_MISSING = 'pin_approval_missing';
+export const LIVE_ERROR_PIN_APPROVAL_PENDING = 'pin_approval_pending';
+export const LIVE_ERROR_PIN_APPROVAL_DENIED = 'pin_approval_denied';
+export const LIVE_ERROR_PIN_APPROVAL_EXPIRED = 'pin_approval_expired';
+export const LIVE_ERROR_PIN_APPROVAL_CONSUMED = 'pin_approval_consumed';
+export const LIVE_ERROR_PIN_APPROVAL_MISMATCH = 'pin_approval_mismatch';
+export const LIVE_ERROR_PIN_APPROVAL_REAUTH = 'pin_approval_reauth';
+export const LIVE_ERROR_PIN_APPROVAL_NOT_ONE_TIME = 'pin_approval_not_one_time';
+export const LIVE_ERROR_PIN_APPROVAL_LIMIT = 'pin_approval_limit';
 export const LIVE_REAUTH_SECRET_MAX_CHARS = 512;
 export const LIVE_GOAL_MAX_CHARS = 512;
 export const LIVE_PAYLOAD_INVALID = 'interface_live_payload';
@@ -173,6 +267,16 @@ const ERROR_LABELS: Record<string, { status: number; kind: LiveErrorKind }> = {
   control_blocked: { status: 409, kind: 'protocol' },
   scope_mismatch: { status: 409, kind: 'protocol' },
   approval_expired: { status: 409, kind: 'protocol' },
+  pin_approval_required: { status: 409, kind: 'protocol' },
+  pin_approval_missing: { status: 409, kind: 'protocol' },
+  pin_approval_pending: { status: 409, kind: 'protocol' },
+  pin_approval_denied: { status: 409, kind: 'protocol' },
+  pin_approval_expired: { status: 409, kind: 'protocol' },
+  pin_approval_consumed: { status: 409, kind: 'protocol' },
+  pin_approval_mismatch: { status: 409, kind: 'protocol' },
+  pin_approval_reauth: { status: 409, kind: 'protocol' },
+  pin_approval_not_one_time: { status: 409, kind: 'protocol' },
+  pin_approval_limit: { status: 409, kind: 'protocol' },
   source_unavailable: { status: 503, kind: 'unavailable' },
 };
 
@@ -621,6 +725,26 @@ export function liveErrorLabel(error: string): string {
       return 'Approval scope changed; reload required';
     case 'approval_expired':
       return 'Approval expired';
+    case 'pin_approval_required':
+      return 'Pin change requires an approval';
+    case 'pin_approval_missing':
+      return 'Pin approval not found';
+    case 'pin_approval_pending':
+      return 'Pin approval is still pending; decide it in the approval inbox';
+    case 'pin_approval_denied':
+      return 'Pin approval was denied';
+    case 'pin_approval_expired':
+      return 'Pin approval expired';
+    case 'pin_approval_consumed':
+      return 'Pin approval was already consumed';
+    case 'pin_approval_mismatch':
+      return 'Pin approval does not match this change';
+    case 'pin_approval_reauth':
+      return 'Fresh reauthentication required for pin approval';
+    case 'pin_approval_not_one_time':
+      return 'Pin approval is not one-time';
+    case 'pin_approval_limit':
+      return 'Pin approval limit reached';
     case 'not_found':
       return 'Not found';
     case 'source_unavailable':
@@ -1736,6 +1860,764 @@ export async function decideLiveApproval(input: {
     projectId: input.projectId,
     approvalId: input.approvalId,
   });
+}
+
+/** True only for the accepted route-scope scope values (`project`, `agent`, `task`). */
+export function isLiveRouteScopeScope(value: unknown): value is LiveRouteScopeScope {
+  return typeof value === 'string' && (LIVE_ROUTE_SCOPES as readonly string[]).includes(value);
+}
+
+/** True only for the accepted route-mode values. */
+export function isLiveRouteScopeMode(value: unknown): value is LiveRouteScopeMode {
+  return typeof value === 'string' && (LIVE_ROUTE_MODES as readonly string[]).includes(value);
+}
+
+/** True only for the accepted route-scope policy values. */
+export function isLiveRouteScopePolicy(value: unknown): value is LiveRouteScopePolicy {
+  return typeof value === 'string' && (LIVE_ROUTE_POLICIES as readonly string[]).includes(value);
+}
+
+/**
+ * Validates a route-scope token: 1..=max characters, ASCII alphanumeric or
+ * `_`, `-`, `.` or `:` only. Non-ASCII input is refused, mirroring the Rust
+ * `valid_product_route_scope_token` byte/character rule.
+ */
+export function isLiveRouteScopeToken(value: unknown, maxChars: number): value is string {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const chars = Array.from(value);
+  if (chars.length === 0 || chars.length > maxChars) {
+    return false;
+  }
+  for (const char of chars) {
+    const code = char.codePointAt(0) ?? 0;
+    const allowed =
+      (code >= 0x30 && code <= 0x39) ||
+      (code >= 0x41 && code <= 0x5a) ||
+      (code >= 0x61 && code <= 0x7a) ||
+      code === 0x5f ||
+      code === 0x2d ||
+      code === 0x2e ||
+      code === 0x3a;
+    if (!allowed) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export interface LiveRouteScopeSetting {
+  scope: LiveRouteScopeScope;
+  scope_ref: string;
+  route_mode: LiveRouteScopeMode;
+  policy: LiveRouteScopePolicy;
+  local_only: boolean;
+  allowed_providers: string[] | null;
+  pinned_provider: string | null;
+  pinned_model: string | null;
+  paid_fallback_authorized: boolean | null;
+  updated_at: number;
+}
+
+export interface LiveRouteScopeList {
+  project_id: string;
+  settings: LiveRouteScopeSetting[];
+  truncated: boolean;
+}
+
+/**
+ * Parses the exact ten-key stored route-scope setting row fail-closed. A
+ * `project` scope row must reference the authorized project itself; provider
+ * lists are at most 32 unique bounded tokens; pin tokens and the booleans
+ * are null or bounded. `updated_at` must be a non-negative safe integer.
+ */
+export function parseLiveRouteScopeSetting(
+  input: unknown,
+  expectedProjectId: string,
+): ParseResult<LiveRouteScopeSetting> {
+  if (
+    !isRecord(input) ||
+    !hasExactKeys(input, LIVE_ROUTE_SCOPE_SETTING_KEYS) ||
+    !isLiveProjectToken(expectedProjectId)
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (!isLiveRouteScopeScope(input.scope)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (
+    !isLiveRouteScopeToken(input.scope_ref, LIVE_ROUTE_SCOPE_REF_CHARS) ||
+    (input.scope === 'project' && input.scope_ref !== expectedProjectId)
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (!isLiveRouteScopeMode(input.route_mode) || !isLiveRouteScopePolicy(input.policy)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (typeof input.local_only !== 'boolean') {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  let allowedProviders: string[] | null;
+  if (input.allowed_providers === null) {
+    allowedProviders = null;
+  } else if (Array.isArray(input.allowed_providers)) {
+    if (input.allowed_providers.length > LIVE_ROUTE_SCOPE_PROVIDER_LIMIT) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    const seen: string[] = [];
+    for (const item of input.allowed_providers) {
+      if (
+        !isLiveRouteScopeToken(item, LIVE_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS) ||
+        seen.includes(item)
+      ) {
+        return { ok: false, label: LIVE_PAYLOAD_INVALID };
+      }
+      seen.push(item);
+    }
+    allowedProviders = seen;
+  } else {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  let pinnedProvider: string | null;
+  if (input.pinned_provider === null) {
+    pinnedProvider = null;
+  } else if (isLiveRouteScopeToken(input.pinned_provider, LIVE_ROUTE_SCOPE_PIN_PROVIDER_CHARS)) {
+    pinnedProvider = input.pinned_provider;
+  } else {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  let pinnedModel: string | null;
+  if (input.pinned_model === null) {
+    pinnedModel = null;
+  } else if (isLiveRouteScopeToken(input.pinned_model, LIVE_ROUTE_SCOPE_PIN_MODEL_CHARS)) {
+    pinnedModel = input.pinned_model;
+  } else {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  let paidFallback: boolean | null;
+  if (input.paid_fallback_authorized === null) {
+    paidFallback = null;
+  } else if (typeof input.paid_fallback_authorized === 'boolean') {
+    paidFallback = input.paid_fallback_authorized;
+  } else {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (!isSafeNonNegativeInteger(input.updated_at)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return {
+    ok: true,
+    value: {
+      scope: input.scope,
+      scope_ref: input.scope_ref,
+      route_mode: input.route_mode,
+      policy: input.policy,
+      local_only: input.local_only,
+      allowed_providers: allowedProviders,
+      pinned_provider: pinnedProvider,
+      pinned_model: pinnedModel,
+      paid_fallback_authorized: paidFallback,
+      updated_at: input.updated_at,
+    },
+  };
+}
+
+/**
+ * Parses the `200` route-scope listing response (`{contract_version,
+ * project_id, settings, truncated}`): exact keys, the project echo equal to
+ * the requested project, at most 256 rows in strictly ascending
+ * `(scope, scope_ref)` ASCII order without duplicates, and `truncated: true`
+ * only with 256 rows.
+ */
+export function parseLiveRouteScopeList(
+  input: unknown,
+  expectedProjectId: string,
+): ParseResult<LiveRouteScopeList> {
+  if (!isRecord(input) || !hasExactKeys(input, LIVE_ROUTE_SCOPE_LIST_KEYS)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.contract_version !== LIVE_PRODUCT_API_CONTRACT_VERSION) {
+    return { ok: false, label: LIVE_CONTRACT_VERSION };
+  }
+  if (input.project_id !== expectedProjectId || !isLiveProjectToken(input.project_id)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (typeof input.truncated !== 'boolean' || !Array.isArray(input.settings)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.settings.length > LIVE_ROUTE_SCOPE_LIST_LIMIT) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.truncated && input.settings.length !== LIVE_ROUTE_SCOPE_LIST_LIMIT) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const settings: LiveRouteScopeSetting[] = [];
+  let previousScope = '';
+  let previousRef = '';
+  for (const raw of input.settings) {
+    const parsed = parseLiveRouteScopeSetting(raw, expectedProjectId);
+    if (!parsed.ok) {
+      return parsed;
+    }
+    const { scope, scope_ref: scopeRef } = parsed.value;
+    if (
+      settings.length > 0 &&
+      (scope < previousScope || (scope === previousScope && scopeRef <= previousRef))
+    ) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    previousScope = scope;
+    previousRef = scopeRef;
+    settings.push(parsed.value);
+  }
+  return {
+    ok: true,
+    value: { project_id: input.project_id, settings, truncated: input.truncated },
+  };
+}
+
+/**
+ * Parses the `200` route-scope set response (`{contract_version, action:
+ * "set", setting: <ten-key row>}`) with the requested scope and scope_ref
+ * echoed by the returned setting.
+ */
+export function parseLiveRouteScopeSetResponse(
+  input: unknown,
+  expected: { projectId: string; scope: LiveRouteScopeScope; scopeRef: string },
+): ParseResult<LiveRouteScopeSetting> {
+  if (!isRecord(input) || !hasExactKeys(input, LIVE_ROUTE_SCOPE_WRITE_RESPONSE_KEYS)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.contract_version !== LIVE_PRODUCT_API_CONTRACT_VERSION) {
+    return { ok: false, label: LIVE_CONTRACT_VERSION };
+  }
+  if (input.action !== 'set' || !isRouteScopeEchoExpected(expected)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const setting = parseLiveRouteScopeSetting(input.setting, expected.projectId);
+  if (!setting.ok) {
+    return setting;
+  }
+  if (setting.value.scope !== expected.scope || setting.value.scope_ref !== expected.scopeRef) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return setting;
+}
+
+/**
+ * Parses the `200` route-scope clear response (`{contract_version, action:
+ * "clear", setting: <ten-key row> | null}`); when a removed row is returned
+ * its scope and scope_ref must echo the request.
+ */
+export function parseLiveRouteScopeClearResponse(
+  input: unknown,
+  expected: { projectId: string; scope: LiveRouteScopeScope; scopeRef: string },
+): ParseResult<LiveRouteScopeSetting | null> {
+  if (!isRecord(input) || !hasExactKeys(input, LIVE_ROUTE_SCOPE_WRITE_RESPONSE_KEYS)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.contract_version !== LIVE_PRODUCT_API_CONTRACT_VERSION) {
+    return { ok: false, label: LIVE_CONTRACT_VERSION };
+  }
+  if (input.action !== 'clear' || !isRouteScopeEchoExpected(expected)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.setting === null) {
+    return { ok: true, value: null };
+  }
+  const setting = parseLiveRouteScopeSetting(input.setting, expected.projectId);
+  if (!setting.ok) {
+    return setting;
+  }
+  if (setting.value.scope !== expected.scope || setting.value.scope_ref !== expected.scopeRef) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return setting;
+}
+
+function isRouteScopeEchoExpected(expected: {
+  projectId: string;
+  scope: LiveRouteScopeScope;
+  scopeRef: string;
+}): boolean {
+  return (
+    isLiveProjectToken(expected.projectId) &&
+    isLiveRouteScopeScope(expected.scope) &&
+    isLiveRouteScopeToken(expected.scopeRef, LIVE_ROUTE_SCOPE_REF_CHARS) &&
+    (expected.scope !== 'project' || expected.scopeRef === expected.projectId)
+  );
+}
+
+/**
+ * Parses the `200` pin-approval request response (`{contract_version,
+ * approval}`) reusing the accepted sixteen-key approval summary parser and
+ * requiring the pending one-time pin-change invariants bound to the requested
+ * project, scope reference and pin pair.
+ */
+export function parseLivePinApprovalResponse(
+  input: unknown,
+  expected: {
+    projectId: string;
+    scope: LiveRouteScopeScope;
+    scopeRef: string;
+    pinnedProvider: string | null;
+    pinnedModel: string | null;
+  },
+): ParseResult<LiveApprovalSummary> {
+  if (!isRecord(input) || !hasExactKeys(input, LIVE_APPROVAL_RESPONSE_KEYS)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.contract_version !== LIVE_PRODUCT_API_CONTRACT_VERSION) {
+    return { ok: false, label: LIVE_CONTRACT_VERSION };
+  }
+  if (!isRouteScopeEchoExpected(expected)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (
+    expected.pinnedProvider !== null &&
+    !isLiveRouteScopeToken(expected.pinnedProvider, LIVE_ROUTE_SCOPE_PIN_PROVIDER_CHARS)
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (
+    expected.pinnedModel !== null &&
+    !isLiveRouteScopeToken(expected.pinnedModel, LIVE_ROUTE_SCOPE_PIN_MODEL_CHARS)
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const approval = parseLiveApprovalSummary(input.approval);
+  if (!approval.ok) {
+    return approval;
+  }
+  const value = approval.value;
+  if (
+    value.project_id !== expected.projectId ||
+    value.status !== 'pending' ||
+    !value.one_time ||
+    value.expires_at !== null ||
+    value.decided_at !== null ||
+    value.decided_by !== null ||
+    value.tool !== 'route_scope' ||
+    value.operation !== 'pin_change' ||
+    value.target !== `${expected.scope}:${expected.scopeRef}` ||
+    value.risk !== 'R2_modify' ||
+    value.credential_scope.length !== 0 ||
+    !isRecord(value.parameters) ||
+    !hasExactKeys(value.parameters, ['scope', 'scope_ref', 'pinned_provider', 'pinned_model']) ||
+    value.parameters.scope !== expected.scope ||
+    value.parameters.scope_ref !== expected.scopeRef ||
+    value.parameters.pinned_provider !== expected.pinnedProvider ||
+    value.parameters.pinned_model !== expected.pinnedModel
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return approval;
+}
+
+/**
+ * Reads the stored route-scope setting listing
+ * (`GET /api/v1/projects/{project}/route-scope`) with same-origin
+ * credentials, `Accept: application/json` and no request parameters. The
+ * helper performs exactly one request per explicit call and never retries
+ * automatically.
+ */
+export async function listLiveRouteScope(input: {
+  apiBase: string;
+  projectId: string;
+  fetchImpl?: typeof fetch;
+}): Promise<ParseResult<LiveRouteScopeList>> {
+  const base = validateLiveApiBase(input.apiBase);
+  if (!base.ok) {
+    return base;
+  }
+  if (!isLiveProjectToken(input.projectId)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  let response: Response;
+  try {
+    response = await (input.fetchImpl ?? fetch)(
+      apiPath(base.value, `/api/v1/projects/${input.projectId}/route-scope`),
+      { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' } },
+    );
+  } catch {
+    return { ok: false, label: 'network_error' };
+  }
+  const body = await readJsonBody(response);
+  if (!response.ok) {
+    if (!body.ok) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    const mapped = parseLiveErrorResponse(response.status, body.value);
+    if (!mapped.ok) {
+      return mapped;
+    }
+    return {
+      ok: false,
+      label: mapped.value.kind === 'resync' ? LIVE_PAYLOAD_INVALID : mapped.value.error,
+    };
+  }
+  if (response.status !== 200 || !body.ok) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return parseLiveRouteScopeList(body.value, input.projectId);
+}
+
+export interface LiveRouteScopeSetInput {
+  apiBase: string;
+  projectId: string;
+  scope: LiveRouteScopeScope;
+  scopeRef: string;
+  routeMode: LiveRouteScopeMode;
+  policy: LiveRouteScopePolicy;
+  localOnly: boolean;
+  allowedProviders?: string[] | null;
+  pinnedProvider?: string | null;
+  pinnedModel?: string | null;
+  paidFallbackAuthorized?: boolean | null;
+  approvalId?: string;
+  csrfToken: string;
+  fetchImpl?: typeof fetch;
+}
+
+/**
+ * Sends one explicit route-scope set request to
+ * `POST /api/v1/projects/{project}/route-scope` with the exact-key JSON body
+ * containing `action: "set"`, the six required keys and only the optional
+ * keys actually supplied (`approval_id` only when non-empty; explicit `null`
+ * only for the four nullable optionals), same-origin credentials,
+ * `Accept`/`Content-Type: application/json` and the in-memory `X-CSRF-Token`
+ * header. Values are validated before any request; the helper performs
+ * exactly one request per explicit call and never retries automatically.
+ */
+export async function setLiveRouteScope(
+  input: LiveRouteScopeSetInput,
+): Promise<ParseResult<LiveRouteScopeSetting>> {
+  const base = validateLiveApiBase(input.apiBase);
+  if (!base.ok) {
+    return base;
+  }
+  if (
+    !isLiveProjectToken(input.projectId) ||
+    !isLiveRouteScopeScope(input.scope) ||
+    !isLiveRouteScopeToken(input.scopeRef, LIVE_ROUTE_SCOPE_REF_CHARS) ||
+    (input.scope === 'project' && input.scopeRef !== input.projectId) ||
+    !isLiveRouteScopeMode(input.routeMode) ||
+    !isLiveRouteScopePolicy(input.policy) ||
+    typeof input.localOnly !== 'boolean' ||
+    input.csrfToken.length === 0
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const body: Record<string, unknown> = {
+    action: 'set',
+    scope: input.scope,
+    scope_ref: input.scopeRef,
+    route_mode: input.routeMode,
+    policy: input.policy,
+    local_only: input.localOnly,
+  };
+  if (input.allowedProviders !== undefined) {
+    if (input.allowedProviders === null) {
+      body.allowed_providers = null;
+    } else if (Array.isArray(input.allowedProviders)) {
+      if (input.allowedProviders.length > LIVE_ROUTE_SCOPE_PROVIDER_LIMIT) {
+        return { ok: false, label: LIVE_PAYLOAD_INVALID };
+      }
+      const seen: string[] = [];
+      for (const item of input.allowedProviders) {
+        if (
+          !isLiveRouteScopeToken(item, LIVE_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS) ||
+          seen.includes(item)
+        ) {
+          return { ok: false, label: LIVE_PAYLOAD_INVALID };
+        }
+        seen.push(item);
+      }
+      body.allowed_providers = seen;
+    } else {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+  }
+  if (input.pinnedProvider !== undefined) {
+    if (
+      input.pinnedProvider !== null &&
+      !isLiveRouteScopeToken(input.pinnedProvider, LIVE_ROUTE_SCOPE_PIN_PROVIDER_CHARS)
+    ) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    body.pinned_provider = input.pinnedProvider;
+  }
+  if (input.pinnedModel !== undefined) {
+    if (
+      input.pinnedModel !== null &&
+      !isLiveRouteScopeToken(input.pinnedModel, LIVE_ROUTE_SCOPE_PIN_MODEL_CHARS)
+    ) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    body.pinned_model = input.pinnedModel;
+  }
+  if (input.paidFallbackAuthorized !== undefined) {
+    if (
+      input.paidFallbackAuthorized !== null &&
+      typeof input.paidFallbackAuthorized !== 'boolean'
+    ) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    body.paid_fallback_authorized = input.paidFallbackAuthorized;
+  }
+  if (input.approvalId !== undefined) {
+    if (typeof input.approvalId !== 'string') {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    if (input.approvalId.length > 0) {
+      if (!isLiveRouteScopeToken(input.approvalId, LIVE_PIN_APPROVAL_ID_CHARS)) {
+        return { ok: false, label: LIVE_PAYLOAD_INVALID };
+      }
+      body.approval_id = input.approvalId;
+    }
+  }
+  let response: Response;
+  try {
+    response = await (input.fetchImpl ?? fetch)(
+      apiPath(base.value, `/api/v1/projects/${input.projectId}/route-scope`),
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': input.csrfToken,
+        },
+        body: JSON.stringify(body),
+      },
+    );
+  } catch {
+    return { ok: false, label: 'network_error' };
+  }
+  const responseBody = await readJsonBody(response);
+  if (!response.ok) {
+    return mapLiveWriteFailure(response.status, responseBody);
+  }
+  if (response.status !== 200 || !responseBody.ok) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return parseLiveRouteScopeSetResponse(responseBody.value, {
+    projectId: input.projectId,
+    scope: input.scope,
+    scopeRef: input.scopeRef,
+  });
+}
+
+/**
+ * Sends one explicit route-scope clear request to
+ * `POST /api/v1/projects/{project}/route-scope` with the exact-key JSON body
+ * `{action: "clear", scope, scope_ref}` plus `approval_id` only when
+ * non-empty, same-origin credentials, `Accept`/`Content-Type:
+ * application/json` and the in-memory `X-CSRF-Token` header. Performs
+ * exactly one request per explicit call and never retries automatically.
+ */
+export async function clearLiveRouteScope(input: {
+  apiBase: string;
+  projectId: string;
+  scope: LiveRouteScopeScope;
+  scopeRef: string;
+  approvalId?: string;
+  csrfToken: string;
+  fetchImpl?: typeof fetch;
+}): Promise<ParseResult<LiveRouteScopeSetting | null>> {
+  const base = validateLiveApiBase(input.apiBase);
+  if (!base.ok) {
+    return base;
+  }
+  if (
+    !isLiveProjectToken(input.projectId) ||
+    !isLiveRouteScopeScope(input.scope) ||
+    !isLiveRouteScopeToken(input.scopeRef, LIVE_ROUTE_SCOPE_REF_CHARS) ||
+    (input.scope === 'project' && input.scopeRef !== input.projectId) ||
+    input.csrfToken.length === 0
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const body: Record<string, unknown> = {
+    action: 'clear',
+    scope: input.scope,
+    scope_ref: input.scopeRef,
+  };
+  if (input.approvalId !== undefined) {
+    if (typeof input.approvalId !== 'string') {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    if (input.approvalId.length > 0) {
+      if (!isLiveRouteScopeToken(input.approvalId, LIVE_PIN_APPROVAL_ID_CHARS)) {
+        return { ok: false, label: LIVE_PAYLOAD_INVALID };
+      }
+      body.approval_id = input.approvalId;
+    }
+  }
+  let response: Response;
+  try {
+    response = await (input.fetchImpl ?? fetch)(
+      apiPath(base.value, `/api/v1/projects/${input.projectId}/route-scope`),
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': input.csrfToken,
+        },
+        body: JSON.stringify(body),
+      },
+    );
+  } catch {
+    return { ok: false, label: 'network_error' };
+  }
+  const responseBody = await readJsonBody(response);
+  if (!response.ok) {
+    return mapLiveWriteFailure(response.status, responseBody);
+  }
+  if (response.status !== 200 || !responseBody.ok) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return parseLiveRouteScopeClearResponse(responseBody.value, {
+    projectId: input.projectId,
+    scope: input.scope,
+    scopeRef: input.scopeRef,
+  });
+}
+
+/**
+ * Sends one explicit pin-approval request to
+ * `POST /api/v1/projects/{project}/route-scope/pin-approval` with the
+ * exact-key JSON body `{action: "set", scope, scope_ref, pinned_provider,
+ * pinned_model}` (nullable pins) or `{action: "clear", scope, scope_ref}`,
+ * same-origin credentials, `Accept`/`Content-Type: application/json` and the
+ * in-memory `X-CSRF-Token` header. Performs exactly one request per explicit
+ * call and never retries automatically.
+ */
+export async function requestLivePinApproval(
+  input: {
+    apiBase: string;
+    projectId: string;
+    scope: LiveRouteScopeScope;
+    scopeRef: string;
+    csrfToken: string;
+    fetchImpl?: typeof fetch;
+  } & (
+    | {
+        action: 'set';
+        pinnedProvider: string | null;
+        pinnedModel: string | null;
+      }
+    | { action: 'clear' }
+  ),
+): Promise<ParseResult<LiveApprovalSummary>> {
+  const base = validateLiveApiBase(input.apiBase);
+  if (!base.ok) {
+    return base;
+  }
+  if (
+    !isLiveProjectToken(input.projectId) ||
+    !isLiveRouteScopeScope(input.scope) ||
+    !isLiveRouteScopeToken(input.scopeRef, LIVE_ROUTE_SCOPE_REF_CHARS) ||
+    (input.scope === 'project' && input.scopeRef !== input.projectId) ||
+    input.csrfToken.length === 0
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  let body: Record<string, unknown>;
+  let pinnedProvider: string | null = null;
+  let pinnedModel: string | null = null;
+  if (input.action === 'set') {
+    pinnedProvider = input.pinnedProvider ?? null;
+    pinnedModel = input.pinnedModel ?? null;
+    if (
+      input.pinnedProvider === undefined ||
+      input.pinnedModel === undefined ||
+      (pinnedProvider !== null &&
+        !isLiveRouteScopeToken(pinnedProvider, LIVE_ROUTE_SCOPE_PIN_PROVIDER_CHARS)) ||
+      (pinnedModel !== null &&
+        !isLiveRouteScopeToken(pinnedModel, LIVE_ROUTE_SCOPE_PIN_MODEL_CHARS))
+    ) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    body = {
+      action: 'set',
+      scope: input.scope,
+      scope_ref: input.scopeRef,
+      pinned_provider: pinnedProvider,
+      pinned_model: pinnedModel,
+    };
+  } else if (input.action === 'clear') {
+    body = { action: 'clear', scope: input.scope, scope_ref: input.scopeRef };
+  } else {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  let response: Response;
+  try {
+    response = await (input.fetchImpl ?? fetch)(
+      apiPath(base.value, `/api/v1/projects/${input.projectId}/route-scope/pin-approval`),
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': input.csrfToken,
+        },
+        body: JSON.stringify(body),
+      },
+    );
+  } catch {
+    return { ok: false, label: 'network_error' };
+  }
+  const responseBody = await readJsonBody(response);
+  if (!response.ok) {
+    return mapLiveWriteFailure(response.status, responseBody);
+  }
+  if (response.status !== 200 || !responseBody.ok) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return parseLivePinApprovalResponse(responseBody.value, {
+    projectId: input.projectId,
+    scope: input.scope,
+    scopeRef: input.scopeRef,
+    pinnedProvider,
+    pinnedModel,
+  });
+}
+
+/**
+ * Merges one parsed route-scope setting into a validated listing in strictly
+ * ascending `(scope, scope_ref)` ASCII order, keeping the 256-entry cap:
+ * `truncated` stays true when the list was already truncated or the cap drops
+ * an entry. Returns a new object and never mutates the inputs.
+ */
+export function mergeLiveRouteScopeSetting(
+  list: LiveRouteScopeList,
+  setting: LiveRouteScopeSetting,
+): LiveRouteScopeList {
+  const settings = list.settings.filter(
+    (entry) => !(entry.scope === setting.scope && entry.scope_ref === setting.scope_ref),
+  );
+  settings.push(setting);
+  settings.sort((left, right) => {
+    if (left.scope !== right.scope) {
+      return left.scope < right.scope ? -1 : 1;
+    }
+    if (left.scope_ref === right.scope_ref) {
+      return 0;
+    }
+    return left.scope_ref < right.scope_ref ? -1 : 1;
+  });
+  const dropped = settings.length > LIVE_ROUTE_SCOPE_LIST_LIMIT;
+  const capped = dropped ? settings.slice(0, LIVE_ROUTE_SCOPE_LIST_LIMIT) : settings;
+  return {
+    project_id: list.project_id,
+    settings: capped,
+    truncated: list.truncated || dropped,
+  };
 }
 
 /**

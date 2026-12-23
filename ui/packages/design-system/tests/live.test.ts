@@ -25,9 +25,36 @@ import {
   LIVE_ERROR_INVALID_QUERY,
   LIVE_ERROR_INVALID_TRANSITION,
   LIVE_ERROR_MISSING_CHECKPOINT,
+  LIVE_ERROR_PIN_APPROVAL_CONSUMED,
+  LIVE_ERROR_PIN_APPROVAL_DENIED,
+  LIVE_ERROR_PIN_APPROVAL_EXPIRED,
+  LIVE_ERROR_PIN_APPROVAL_LIMIT,
+  LIVE_ERROR_PIN_APPROVAL_MISMATCH,
+  LIVE_ERROR_PIN_APPROVAL_MISSING,
+  LIVE_ERROR_PIN_APPROVAL_NOT_ONE_TIME,
+  LIVE_ERROR_PIN_APPROVAL_PENDING,
+  LIVE_ERROR_PIN_APPROVAL_REAUTH,
+  LIVE_ERROR_PIN_APPROVAL_REQUIRED,
   LIVE_ERROR_SCOPE_MISMATCH,
   LIVE_ERROR_VERSION_CONFLICT,
   LIVE_NOTE_MAX_CHARS,
+  LIVE_PIN_APPROVAL_ID_CHARS,
+  LIVE_ROUTE_MODES,
+  LIVE_ROUTE_POLICIES,
+  LIVE_ROUTE_SCOPES,
+  LIVE_ROUTE_SCOPE_CLEAR_BODY_KEYS,
+  LIVE_ROUTE_SCOPE_LIST_KEYS,
+  LIVE_ROUTE_SCOPE_LIST_LIMIT,
+  LIVE_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS,
+  LIVE_ROUTE_SCOPE_PIN_APPROVAL_SET_BODY_KEYS,
+  LIVE_ROUTE_SCOPE_PIN_MODEL_CHARS,
+  LIVE_ROUTE_SCOPE_PIN_PROVIDER_CHARS,
+  LIVE_ROUTE_SCOPE_PROVIDER_LIMIT,
+  LIVE_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS,
+  LIVE_ROUTE_SCOPE_REF_CHARS,
+  LIVE_ROUTE_SCOPE_SET_BODY_KEYS,
+  LIVE_ROUTE_SCOPE_SETTING_KEYS,
+  LIVE_ROUTE_SCOPE_WRITE_RESPONSE_KEYS,
   LIVE_STEER_BODY_KEYS,
   LIVE_STEER_MAX_ITEMS,
   LIVE_STEP_MAX,
@@ -47,6 +74,7 @@ import {
   LIVE_ERROR_RESYNC_REQUIRED,
   LIVE_WRITE_RESPONSE_KEYS,
   activityItem,
+  clearLiveRouteScope,
   controlLiveTask,
   createSseDecoder,
   decideLiveApproval,
@@ -62,9 +90,14 @@ import {
   isLiveExpectedVersion,
   isLiveGoal,
   isLiveReauthSecret,
+  isLiveRouteScopeMode,
+  isLiveRouteScopePolicy,
+  isLiveRouteScopeScope,
+  isLiveRouteScopeToken,
   isLiveSteerNote,
   isLiveSteerStep,
   listLiveApprovals,
+  listLiveRouteScope,
   liveApprovalDecisionErrorLabel,
   liveDraftKey,
   liveGoalDraftKey,
@@ -76,6 +109,7 @@ import {
   liveStreamOpen,
   liveStreamResync,
   liveStreamRetryDelayMs,
+  mergeLiveRouteScopeSetting,
   mergeLiveTask,
   parseLiveApprovalDecisionResponse,
   parseLiveApprovalList,
@@ -84,8 +118,13 @@ import {
   parseLiveControlResponse,
   parseLiveErrorResponse,
   parseLiveEventFrame,
+  parseLivePinApprovalResponse,
   parseLiveReauthResponse,
   parseLiveResyncFrame,
+  parseLiveRouteScopeClearResponse,
+  parseLiveRouteScopeList,
+  parseLiveRouteScopeSetResponse,
+  parseLiveRouteScopeSetting,
   parseLiveSteerResponse,
   parseLiveSubmitResponse,
   parseLiveTaskDetail,
@@ -94,7 +133,9 @@ import {
   readLiveDraft,
   readLiveGoalDraft,
   reauthLiveOwner,
+  requestLivePinApproval,
   runLiveTaskStream,
+  setLiveRouteScope,
   steerLiveTask,
   submitLiveTask,
   validateLiveApiBase,
@@ -144,6 +185,16 @@ function rustStringArray(source: string, name: string): string[] {
   const match = new RegExp(`pub const ${name}: \\[&str; \\d+\\]\\s*=\\s*\\[([^\\]]*)\\];`).exec(
     source,
   );
+  if (!match) {
+    throw new Error(`missing Rust array ${name}`);
+  }
+  return [...match![1]!.matchAll(/"([a-z_]+)"/g)].map((item) => item[1]!);
+}
+
+function rustStringArrayOptionalPub(source: string, name: string): string[] {
+  const match = new RegExp(
+    `(?:pub )?const ${name}: \\[&str; \\d+\\]\\s*=\\s*\\[([^\\]]*)\\]\\s*;`,
+  ).exec(source);
   if (!match) {
     throw new Error(`missing Rust array ${name}`);
   }
@@ -3078,5 +3129,1443 @@ describe('live draft retention and formatting', () => {
     expect(formatLiveTimestamp(-1)).toBe('Unknown time');
     expect(formatLiveTimestamp(253402300800)).toBe('Unknown time');
     expect(formatLiveTimestamp(1.5)).toBe('Unknown time');
+  });
+});
+
+describe('live route-scope contract binding and parsers', () => {
+  const setting = () =>
+    (golden.write.route_scope_set!.body as { setting: Record<string, unknown> }).setting;
+  const pinApprovalBody = () =>
+    golden.write.route_scope_pin_approval!.body as {
+      contract_version: number;
+      approval: Record<string, unknown>;
+    };
+
+  it('matches the Rust route-scope key sets, bounds, value lists and pin labels', () => {
+    expect(rustStringArray(productApiSource, 'PRODUCT_ROUTE_SCOPE_SETTING_KEYS')).toEqual([
+      ...LIVE_ROUTE_SCOPE_SETTING_KEYS,
+    ]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS')).toEqual([
+      ...LIVE_ROUTE_SCOPE_LIST_KEYS,
+    ]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS')).toEqual([
+      ...LIVE_ROUTE_SCOPE_WRITE_RESPONSE_KEYS,
+    ]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_ROUTE_SCOPE_SET_BODY_KEYS')).toEqual([
+      ...LIVE_ROUTE_SCOPE_SET_BODY_KEYS,
+    ]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS')).toEqual([
+      ...LIVE_ROUTE_SCOPE_CLEAR_BODY_KEYS,
+    ]);
+    expect(
+      rustStringArray(productApiSource, 'PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_SET_BODY_KEYS'),
+    ).toEqual([...LIVE_ROUTE_SCOPE_PIN_APPROVAL_SET_BODY_KEYS]);
+    expect(
+      rustStringArray(productApiSource, 'PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS'),
+    ).toEqual([...LIVE_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS]);
+    expect(rustNumberConst(productApiSource, 'PRODUCT_ROUTE_SCOPE_LIST_LIMIT')).toBe(
+      String(LIVE_ROUTE_SCOPE_LIST_LIMIT),
+    );
+    expect(rustNumberConst(productApiSource, 'PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT')).toBe(
+      String(LIVE_ROUTE_SCOPE_PROVIDER_LIMIT),
+    );
+    expect(rustNumberConst(productApiSource, 'PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS')).toBe(
+      String(LIVE_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS),
+    );
+    expect(rustNumberConst(productApiSource, 'PRODUCT_ROUTE_SCOPE_PIN_PROVIDER_CHARS')).toBe(
+      String(LIVE_ROUTE_SCOPE_PIN_PROVIDER_CHARS),
+    );
+    expect(rustNumberConst(productApiSource, 'PRODUCT_ROUTE_SCOPE_PIN_MODEL_CHARS')).toBe(
+      String(LIVE_ROUTE_SCOPE_PIN_MODEL_CHARS),
+    );
+    expect(rustNumberConst(productApiSource, 'PRODUCT_ROUTE_SCOPE_REF_CHARS')).toBe(
+      String(LIVE_ROUTE_SCOPE_REF_CHARS),
+    );
+    expect(rustNumberConst(productApiSource, 'PRODUCT_PIN_APPROVAL_ID_CHARS')).toBe(
+      String(LIVE_PIN_APPROVAL_ID_CHARS),
+    );
+    expect(LIVE_ROUTE_SCOPE_SETTING_KEYS).toHaveLength(10);
+    expect(LIVE_ROUTE_SCOPE_LIST_KEYS).toHaveLength(4);
+    expect(LIVE_ROUTE_SCOPE_WRITE_RESPONSE_KEYS).toHaveLength(3);
+    expect(LIVE_ROUTE_SCOPE_SET_BODY_KEYS).toHaveLength(11);
+    expect(LIVE_ROUTE_SCOPE_CLEAR_BODY_KEYS).toHaveLength(4);
+    expect(LIVE_ROUTE_SCOPE_PIN_APPROVAL_SET_BODY_KEYS).toHaveLength(5);
+    expect(LIVE_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS).toHaveLength(3);
+    expect(rustStringArrayOptionalPub(remoteSource, 'PRODUCT_ROUTE_SCOPES')).toEqual([
+      ...LIVE_ROUTE_SCOPES,
+    ]);
+    expect(rustStringArrayOptionalPub(remoteSource, 'PRODUCT_ROUTE_MODES')).toEqual([
+      ...LIVE_ROUTE_MODES,
+    ]);
+    expect(rustStringArrayOptionalPub(remoteSource, 'PRODUCT_ROUTE_POLICIES')).toEqual([
+      ...LIVE_ROUTE_POLICIES,
+    ]);
+    expect(LIVE_ROUTE_SCOPES).toEqual(['project', 'agent', 'task']);
+    expect(LIVE_ROUTE_MODES).toEqual([
+      'automatic',
+      'quality',
+      'balanced',
+      'economy',
+      'subscription_first',
+      'local_first',
+      'manual',
+      'pinned',
+    ]);
+    expect(LIVE_ROUTE_POLICIES).toEqual([
+      'local_only',
+      'approved_providers',
+      'standard',
+      'restricted',
+      'custom',
+    ]);
+    expect(remoteSource).toContain('fn valid_product_route_scope_token');
+    expect(remoteSource).toContain('segments[4] == "route-scope"');
+    expect(remoteSource).toContain('segments[5] == "pin-approval"');
+    for (const [rustName, liveValue, label, text] of [
+      [
+        'PRODUCT_ERROR_PIN_APPROVAL_REQUIRED',
+        LIVE_ERROR_PIN_APPROVAL_REQUIRED,
+        'pin_approval_required',
+        'Pin change requires an approval',
+      ],
+      [
+        'PRODUCT_ERROR_PIN_APPROVAL_MISSING',
+        LIVE_ERROR_PIN_APPROVAL_MISSING,
+        'pin_approval_missing',
+        'Pin approval not found',
+      ],
+      [
+        'PRODUCT_ERROR_PIN_APPROVAL_PENDING',
+        LIVE_ERROR_PIN_APPROVAL_PENDING,
+        'pin_approval_pending',
+        'Pin approval is still pending; decide it in the approval inbox',
+      ],
+      [
+        'PRODUCT_ERROR_PIN_APPROVAL_DENIED',
+        LIVE_ERROR_PIN_APPROVAL_DENIED,
+        'pin_approval_denied',
+        'Pin approval was denied',
+      ],
+      [
+        'PRODUCT_ERROR_PIN_APPROVAL_EXPIRED',
+        LIVE_ERROR_PIN_APPROVAL_EXPIRED,
+        'pin_approval_expired',
+        'Pin approval expired',
+      ],
+      [
+        'PRODUCT_ERROR_PIN_APPROVAL_CONSUMED',
+        LIVE_ERROR_PIN_APPROVAL_CONSUMED,
+        'pin_approval_consumed',
+        'Pin approval was already consumed',
+      ],
+      [
+        'PRODUCT_ERROR_PIN_APPROVAL_MISMATCH',
+        LIVE_ERROR_PIN_APPROVAL_MISMATCH,
+        'pin_approval_mismatch',
+        'Pin approval does not match this change',
+      ],
+      [
+        'PRODUCT_ERROR_PIN_APPROVAL_REAUTH',
+        LIVE_ERROR_PIN_APPROVAL_REAUTH,
+        'pin_approval_reauth',
+        'Fresh reauthentication required for pin approval',
+      ],
+      [
+        'PRODUCT_ERROR_PIN_APPROVAL_NOT_ONE_TIME',
+        LIVE_ERROR_PIN_APPROVAL_NOT_ONE_TIME,
+        'pin_approval_not_one_time',
+        'Pin approval is not one-time',
+      ],
+      [
+        'PRODUCT_ERROR_PIN_APPROVAL_LIMIT',
+        LIVE_ERROR_PIN_APPROVAL_LIMIT,
+        'pin_approval_limit',
+        'Pin approval limit reached',
+      ],
+    ] as const) {
+      expect(liveValue).toBe(label);
+      const match = new RegExp(`pub const ${rustName}: &str = "([a-z_]+)";`).exec(productApiSource);
+      expect(match?.[1], rustName).toBe(label);
+      expect(liveErrorLabel(label)).toBe(text);
+      expect(parseLiveErrorResponse(409, { error: label }), label).toEqual({
+        ok: true,
+        value: { kind: 'protocol', status: 409, error: label },
+      });
+    }
+  });
+
+  it('parses every Rust-generated route-scope and pin-approval response and fails closed on refusals', () => {
+    const listRecord = golden.write.route_scope_list!;
+    expect(listRecord.status).toBe(200);
+    expect(listRecord.content_type).toContain('application/json');
+    const list = parseLiveRouteScopeList(listRecord.body, golden.project_id);
+    expect(list.ok).toBe(true);
+    if (!list.ok) {
+      throw new Error(list.label);
+    }
+    expect(list.value.project_id).toBe(golden.project_id);
+    expect(list.value.truncated).toBe(false);
+    expect(list.value.settings).toHaveLength(1);
+    const listed = list.value.settings[0]!;
+    expect(listed.scope).toBe('project');
+    expect(listed.scope_ref).toBe(golden.project_id);
+    expect(listed.route_mode).toBe('automatic');
+    expect(listed.policy).toBe('standard');
+    expect(listed.local_only).toBe(false);
+    expect(listed.allowed_providers).toEqual(['provider-a', 'provider-b']);
+    expect(listed.pinned_provider).toBeNull();
+    expect(listed.pinned_model).toBeNull();
+    expect(listed.paid_fallback_authorized).toBe(true);
+    expect(listed.updated_at).toBe(1767225600);
+
+    const setRecord = golden.write.route_scope_set!;
+    expect(setRecord.status).toBe(200);
+    expect(setRecord.content_type).toContain('application/json');
+    const set = parseLiveRouteScopeSetResponse(setRecord.body, {
+      projectId: golden.project_id,
+      scope: 'project',
+      scopeRef: golden.project_id,
+    });
+    expect(set.ok).toBe(true);
+    if (set.ok) {
+      expect(set.value.scope_ref).toBe(golden.project_id);
+      expect(set.value.allowed_providers).toEqual(['provider-a', 'provider-b']);
+    }
+    const clearRecord = golden.write.route_scope_clear!;
+    expect(clearRecord.status).toBe(200);
+    const cleared = parseLiveRouteScopeClearResponse(clearRecord.body, {
+      projectId: golden.project_id,
+      scope: 'project',
+      scopeRef: golden.project_id,
+    });
+    expect(cleared.ok).toBe(true);
+    if (cleared.ok) {
+      expect(cleared.value?.scope_ref).toBe(golden.project_id);
+    }
+    const approvedRecord = golden.write.route_scope_set_approved!;
+    expect(approvedRecord.status).toBe(200);
+    const approvedSet = parseLiveRouteScopeSetResponse(approvedRecord.body, {
+      projectId: golden.project_id,
+      scope: 'project',
+      scopeRef: golden.project_id,
+    });
+    expect(approvedSet.ok).toBe(true);
+    if (approvedSet.ok) {
+      expect(approvedSet.value.route_mode).toBe('pinned');
+      expect(approvedSet.value.pinned_provider).toBe('provider-a');
+      expect(approvedSet.value.pinned_model).toBe('model-a');
+    }
+
+    const pinRecord = golden.write.route_scope_pin_approval!;
+    expect(pinRecord.status).toBe(200);
+    expect(pinRecord.content_type).toContain('application/json');
+    const pin = parseLivePinApprovalResponse(pinRecord.body, {
+      projectId: golden.project_id,
+      scope: 'project',
+      scopeRef: golden.project_id,
+      pinnedProvider: 'provider-a',
+      pinnedModel: 'model-a',
+    });
+    expect(pin.ok).toBe(true);
+    if (!pin.ok) {
+      throw new Error(pin.label);
+    }
+    expect(pin.value.approval_id).toBe('approval-000005');
+    expect(pin.value.project_id).toBe(golden.project_id);
+    expect(pin.value.task_id).toBe('');
+    expect(pin.value.tool).toBe('route_scope');
+    expect(pin.value.operation).toBe('pin_change');
+    expect(pin.value.target).toBe(`project:${golden.project_id}`);
+    expect(pin.value.risk).toBe('R2_modify');
+    expect(pin.value.credential_scope).toEqual([]);
+    expect(pin.value.status).toBe('pending');
+    expect(pin.value.one_time).toBe(true);
+    expect(pin.value.expires_at).toBeNull();
+    expect(pin.value.decided_at).toBeNull();
+    expect(pin.value.decided_by).toBeNull();
+    expect(pin.value.parameters).toEqual({
+      scope: 'project',
+      scope_ref: golden.project_id,
+      pinned_provider: 'provider-a',
+      pinned_model: 'model-a',
+    });
+    expect(pin.value.scope_hash).toMatch(/^[0-9a-f]{64}$/);
+    const reuseRecord = golden.write.route_scope_pin_approval_reuse!;
+    expect(reuseRecord.status).toBe(200);
+    const reused = parseLivePinApprovalResponse(reuseRecord.body, {
+      projectId: golden.project_id,
+      scope: 'project',
+      scopeRef: golden.project_id,
+      pinnedProvider: 'provider-a',
+      pinnedModel: 'model-a',
+    });
+    expect(reused.ok).toBe(true);
+    if (reused.ok) {
+      expect(reused.value.approval_id).toBe(pin.value.approval_id);
+    }
+
+    for (const [key, status, error, kind] of [
+      ['route_scope_invalid_body', 400, 'invalid_body', 'protocol'],
+      ['route_scope_before_reauth', 403, 'fresh_reauth_required', 'reauth'],
+      ['route_scope_pin_required', 409, 'pin_approval_required', 'protocol'],
+      ['route_scope_pin_approval_invalid_body', 400, 'invalid_body', 'protocol'],
+      ['route_scope_pin_missing', 409, 'pin_approval_missing', 'protocol'],
+      ['route_scope_pin_pending', 409, 'pin_approval_pending', 'protocol'],
+      ['route_scope_pin_denied', 409, 'pin_approval_denied', 'protocol'],
+      ['route_scope_pin_mismatch', 409, 'pin_approval_mismatch', 'protocol'],
+      ['route_scope_pin_consumed', 409, 'pin_approval_consumed', 'protocol'],
+    ] as const) {
+      const record = golden.write[key]!;
+      expect(record.status, key).toBe(status);
+      expect(parseLiveErrorResponse(record.status, record.body), key).toEqual({
+        ok: true,
+        value: { kind, status, error },
+      });
+    }
+  });
+
+  it('validates route-scope tokens, settings, lists and write responses fail-closed', () => {
+    expect(isLiveRouteScopeToken('a', 1)).toBe(true);
+    expect(isLiveRouteScopeToken('abc_ABC-1.2:3', 128)).toBe(true);
+    expect(isLiveRouteScopeToken('x'.repeat(128), 128)).toBe(true);
+    for (const value of [
+      '',
+      'bad token',
+      'x'.repeat(129),
+      'é',
+      'aé',
+      'slash/id',
+      'a\nb',
+      null,
+      7,
+    ]) {
+      expect(isLiveRouteScopeToken(value, 128), String(value)).toBe(false);
+    }
+    expect(isLiveRouteScopeToken('x'.repeat(64), 64)).toBe(true);
+    expect(isLiveRouteScopeToken('x'.repeat(65), 64)).toBe(false);
+    for (const scope of LIVE_ROUTE_SCOPES) {
+      expect(isLiveRouteScopeScope(scope)).toBe(true);
+    }
+    for (const value of ['global', 'request', 'Project', '', null]) {
+      expect(isLiveRouteScopeScope(value), String(value)).toBe(false);
+    }
+    for (const mode of LIVE_ROUTE_MODES) {
+      expect(isLiveRouteScopeMode(mode)).toBe(true);
+    }
+    for (const policy of LIVE_ROUTE_POLICIES) {
+      expect(isLiveRouteScopePolicy(policy)).toBe(true);
+    }
+    expect(isLiveRouteScopeMode('turbo')).toBe(false);
+    expect(isLiveRouteScopePolicy('open')).toBe(false);
+
+    const validSetting = setting();
+    expect(parseLiveRouteScopeSetting(validSetting, golden.project_id).ok).toBe(true);
+    expect(
+      parseLiveRouteScopeSetting(
+        { ...validSetting, scope: 'agent', scope_ref: 'agent-1', allowed_providers: null },
+        golden.project_id,
+      ).ok,
+    ).toBe(true);
+    const { updated_at: _omittedUpdatedAt, ...missingUpdated } = validSetting;
+    for (const value of [
+      { ...validSetting, extra: 1 },
+      missingUpdated,
+      { ...validSetting, scope: 'global' },
+      { ...validSetting, scope: 'Project' },
+      { ...validSetting, scope_ref: 'other-project' },
+      { ...validSetting, scope_ref: 'bad ref' },
+      { ...validSetting, scope_ref: 'é' },
+      { ...validSetting, scope_ref: 'a'.repeat(129) },
+      { ...validSetting, route_mode: 'turbo' },
+      { ...validSetting, policy: 'open' },
+      { ...validSetting, local_only: 'false' },
+      { ...validSetting, allowed_providers: 'provider-a' },
+      { ...validSetting, allowed_providers: [1] },
+      { ...validSetting, allowed_providers: ['bad token'] },
+      { ...validSetting, allowed_providers: ['provider-a', 'provider-a'] },
+      {
+        ...validSetting,
+        allowed_providers: Array.from({ length: 33 }, (_, index) => `p-${index}`),
+      },
+      { ...validSetting, pinned_provider: 'a'.repeat(65) },
+      { ...validSetting, pinned_provider: 'bad provider' },
+      { ...validSetting, pinned_provider: 1 },
+      { ...validSetting, pinned_model: 'a'.repeat(129) },
+      { ...validSetting, pinned_model: 'bad model' },
+      { ...validSetting, paid_fallback_authorized: 'true' },
+      { ...validSetting, paid_fallback_authorized: 1 },
+      { ...validSetting, updated_at: -1 },
+      { ...validSetting, updated_at: 1.5 },
+      { ...validSetting, updated_at: '0' },
+      null,
+    ]) {
+      expect(parseLiveRouteScopeSetting(value, golden.project_id), JSON.stringify(value)).toEqual({
+        ok: false,
+        label: LIVE_PAYLOAD_INVALID,
+      });
+    }
+    expect(
+      parseLiveRouteScopeSetting(
+        {
+          ...validSetting,
+          allowed_providers: Array.from({ length: 32 }, (_, index) => `p-${index}`),
+        },
+        golden.project_id,
+      ).ok,
+    ).toBe(true);
+
+    const validList = golden.write.route_scope_list!.body as Record<string, unknown>;
+    expect(parseLiveRouteScopeList(validList, golden.project_id).ok).toBe(true);
+    expect(
+      parseLiveRouteScopeList({ ...validList, contract_version: 10 }, golden.project_id),
+    ).toEqual({ ok: false, label: LIVE_CONTRACT_VERSION });
+    expect(parseLiveRouteScopeList(validList, 'project-b')).toEqual({
+      ok: false,
+      label: LIVE_PAYLOAD_INVALID,
+    });
+    const projectRow = validSetting;
+    const agentRow = { ...validSetting, scope: 'agent', scope_ref: 'agent-1' };
+    const sortedTwo = [agentRow, projectRow];
+    expect(
+      parseLiveRouteScopeList({ ...validList, settings: sortedTwo }, golden.project_id).ok,
+    ).toBe(true);
+    for (const badList of [
+      { ...validList, extra: true },
+      { ...validList, truncated: true },
+      { ...validList, settings: 'none' },
+      { ...validList, settings: [projectRow, agentRow] },
+      { ...validList, settings: [projectRow, projectRow] },
+      { ...validList, settings: [{ ...projectRow, scope_ref: 'other-project' }] },
+      {
+        ...validList,
+        settings: Array.from({ length: 257 }, (_, index) => ({
+          ...agentRow,
+          scope_ref: `agent-${String(index).padStart(3, '0')}`,
+        })),
+      },
+    ]) {
+      expect(parseLiveRouteScopeList(badList, golden.project_id), JSON.stringify(badList)).toEqual({
+        ok: false,
+        label: LIVE_PAYLOAD_INVALID,
+      });
+    }
+    const cappedRows = Array.from({ length: 256 }, (_, index) => ({
+      ...agentRow,
+      scope_ref: `agent-${String(index).padStart(3, '0')}`,
+    }));
+    expect(
+      parseLiveRouteScopeList(
+        { ...validList, settings: cappedRows, truncated: true },
+        golden.project_id,
+      ).ok,
+    ).toBe(true);
+    expect(
+      parseLiveRouteScopeList(
+        { ...validList, settings: cappedRows.slice(0, 255), truncated: true },
+        golden.project_id,
+      ),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+
+    const validSet = golden.write.route_scope_set!.body as Record<string, unknown>;
+    expect(
+      parseLiveRouteScopeSetResponse(validSet, {
+        projectId: golden.project_id,
+        scope: 'project',
+        scopeRef: golden.project_id,
+      }).ok,
+    ).toBe(true);
+    const setRow = setting();
+    for (const [value, expected] of [
+      [
+        { ...validSet, contract_version: 10 },
+        { ok: false, label: LIVE_CONTRACT_VERSION },
+      ],
+      [
+        { ...validSet, extra: true },
+        { ok: false, label: LIVE_PAYLOAD_INVALID },
+      ],
+      [
+        { ...validSet, action: 'clear' },
+        { ok: false, label: LIVE_PAYLOAD_INVALID },
+      ],
+      [
+        { ...validSet, setting: null },
+        { ok: false, label: LIVE_PAYLOAD_INVALID },
+      ],
+      [
+        { ...validSet, setting: { ...setRow, scope: 'agent', scope_ref: 'agent-1' } },
+        { ok: false, label: LIVE_PAYLOAD_INVALID },
+      ],
+      [
+        { ...validSet, setting: { ...setRow, scope_ref: 'other-project', scope: 'project' } },
+        { ok: false, label: LIVE_PAYLOAD_INVALID },
+      ],
+    ] as const) {
+      expect(
+        parseLiveRouteScopeSetResponse(value, {
+          projectId: golden.project_id,
+          scope: 'project',
+          scopeRef: golden.project_id,
+        }),
+        JSON.stringify(value),
+      ).toEqual(expected);
+    }
+    expect(
+      parseLiveRouteScopeSetResponse(validSet, {
+        projectId: golden.project_id,
+        scope: 'project',
+        scopeRef: 'other-project',
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+
+    const validClear = golden.write.route_scope_clear!.body as Record<string, unknown>;
+    const resolvedClear: Record<string, unknown> = {
+      contract_version: 11,
+      action: 'clear',
+      setting: null,
+    };
+    expect(
+      parseLiveRouteScopeClearResponse(resolvedClear, {
+        projectId: golden.project_id,
+        scope: 'project',
+        scopeRef: golden.project_id,
+      }),
+    ).toEqual({ ok: true, value: null });
+    expect(
+      parseLiveRouteScopeClearResponse(validClear, {
+        projectId: golden.project_id,
+        scope: 'project',
+        scopeRef: golden.project_id,
+      }).ok,
+    ).toBe(true);
+    for (const [value, expected] of [
+      [
+        { ...validClear, contract_version: 10 },
+        { ok: false, label: LIVE_CONTRACT_VERSION },
+      ],
+      [
+        { ...validClear, extra: true },
+        { ok: false, label: LIVE_PAYLOAD_INVALID },
+      ],
+      [
+        { ...validClear, action: 'set' },
+        { ok: false, label: LIVE_PAYLOAD_INVALID },
+      ],
+      [
+        { ...validClear, setting: { ...setRow, scope: 'agent', scope_ref: 'agent-1' } },
+        { ok: false, label: LIVE_PAYLOAD_INVALID },
+      ],
+      [
+        { ...validClear, setting: { ...setRow, extra: 1 } },
+        { ok: false, label: LIVE_PAYLOAD_INVALID },
+      ],
+    ] as const) {
+      expect(
+        parseLiveRouteScopeClearResponse(value, {
+          projectId: golden.project_id,
+          scope: 'project',
+          scopeRef: golden.project_id,
+        }),
+        JSON.stringify(value),
+      ).toEqual(expected);
+    }
+
+    const validPin = pinApprovalBody();
+    const pinExpected = {
+      projectId: golden.project_id,
+      scope: 'project' as const,
+      scopeRef: golden.project_id,
+      pinnedProvider: 'provider-a',
+      pinnedModel: 'model-a',
+    };
+    expect(parseLivePinApprovalResponse(validPin, pinExpected).ok).toBe(true);
+    const approvalRow = validPin.approval;
+    for (const [value, expected] of [
+      [
+        { ...validPin, contract_version: 10 },
+        { ok: false, label: LIVE_CONTRACT_VERSION },
+      ],
+      [
+        { ...validPin, extra: true },
+        { ok: false, label: LIVE_PAYLOAD_INVALID },
+      ],
+      [
+        { ...validPin, approval: null },
+        { ok: false, label: LIVE_PAYLOAD_INVALID },
+      ],
+      [
+        { ...validPin, approval: { ...approvalRow, one_time: false } },
+        { ok: false, label: LIVE_PAYLOAD_INVALID },
+      ],
+      [
+        { ...validPin, approval: { ...approvalRow, expires_at: 1767225600 } },
+        { ok: false, label: LIVE_PAYLOAD_INVALID },
+      ],
+      [
+        { ...validPin, approval: { ...approvalRow, tool: 'filesystem' } },
+        { ok: false, label: LIVE_PAYLOAD_INVALID },
+      ],
+      [
+        { ...validPin, approval: { ...approvalRow, operation: 'write_file' } },
+        { ok: false, label: LIVE_PAYLOAD_INVALID },
+      ],
+      [
+        { ...validPin, approval: { ...approvalRow, target: 'task:task-alpha' } },
+        { ok: false, label: LIVE_PAYLOAD_INVALID },
+      ],
+      [
+        { ...validPin, approval: { ...approvalRow, risk: 'R1_low' } },
+        { ok: false, label: LIVE_PAYLOAD_INVALID },
+      ],
+      [
+        { ...validPin, approval: { ...approvalRow, credential_scope: ['workspace-files'] } },
+        { ok: false, label: LIVE_PAYLOAD_INVALID },
+      ],
+      [
+        {
+          ...validPin,
+          approval: {
+            ...approvalRow,
+            parameters: {
+              scope: 'project',
+              scope_ref: golden.project_id,
+              pinned_provider: 'provider-a',
+              pinned_model: 'model-a',
+              extra: true,
+            },
+          },
+        },
+        { ok: false, label: LIVE_PAYLOAD_INVALID },
+      ],
+      [
+        {
+          ...validPin,
+          approval: {
+            ...approvalRow,
+            parameters: {
+              scope: 'project',
+              scope_ref: golden.project_id,
+              pinned_provider: 'provider-b',
+              pinned_model: 'model-a',
+            },
+          },
+        },
+        { ok: false, label: LIVE_PAYLOAD_INVALID },
+      ],
+      [
+        { ...validPin, approval: { ...approvalRow, project_id: 'project-b' } },
+        { ok: false, label: LIVE_PAYLOAD_INVALID },
+      ],
+    ] as const) {
+      expect(parseLivePinApprovalResponse(value, pinExpected), JSON.stringify(value)).toEqual(
+        expected,
+      );
+    }
+    expect(
+      parseLivePinApprovalResponse(validPin, { ...pinExpected, pinnedModel: 'model-b' }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      parseLivePinApprovalResponse(validPin, { ...pinExpected, scopeRef: 'other-project' }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      parseLivePinApprovalResponse(validPin, { ...pinExpected, projectId: 'project-b' }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+  });
+});
+
+describe('live route-scope client helpers', () => {
+  const listBody = () => golden.write.route_scope_list!.body;
+  const setBody = () => golden.write.route_scope_set!.body;
+  const clearBody = () => golden.write.route_scope_clear!.body;
+  const pinBody = () => golden.write.route_scope_pin_approval!.body;
+  const validSetInput = {
+    apiBase: '/proxy',
+    projectId: golden.project_id,
+    scope: 'project' as const,
+    scopeRef: golden.project_id,
+    routeMode: 'automatic' as const,
+    policy: 'standard' as const,
+    localOnly: false,
+    allowedProviders: ['provider-a', 'provider-b'],
+    pinnedProvider: null,
+    pinnedModel: null,
+    paidFallbackAuthorized: true,
+    approvalId: 'approval-000005',
+    csrfToken: 'csrf-token-0123456789',
+  };
+  const validClearInput = {
+    apiBase: '',
+    projectId: golden.project_id,
+    scope: 'project' as const,
+    scopeRef: golden.project_id,
+    approvalId: 'approval-000005',
+    csrfToken: 'csrf-token-0123456789',
+  };
+  const validPinSetInput = {
+    apiBase: '',
+    projectId: golden.project_id,
+    action: 'set' as const,
+    scope: 'project' as const,
+    scopeRef: golden.project_id,
+    pinnedProvider: 'provider-a',
+    pinnedModel: 'model-a',
+    csrfToken: 'csrf-token-0123456789',
+  };
+
+  it('lists route scope with one same-origin GET and no parameters', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return fakeJsonResponse(200, listBody());
+    }) as unknown as typeof fetch;
+    const result = await listLiveRouteScope({
+      apiBase: '/proxy',
+      projectId: golden.project_id,
+      fetchImpl,
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.project_id).toBe(golden.project_id);
+      expect(result.value.settings).toHaveLength(1);
+      expect(result.value.truncated).toBe(false);
+    }
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe(`/proxy/api/v1/projects/${golden.project_id}/route-scope`);
+    expect(calls[0]!.url).not.toContain('?');
+    expect(calls[0]!.init.method).toBe('GET');
+    expect(calls[0]!.init.credentials).toBe('same-origin');
+    expect(calls[0]!.init.headers).toEqual({ Accept: 'application/json' });
+    expect(calls[0]!.init.body).toBeUndefined();
+
+    for (const [status, goldenBody, label] of [
+      [400, golden.write.route_scope_invalid_body!.body, 'invalid_body'],
+      [403, golden.errors.project_not_allowed!.body, 'project not allowed'],
+      [401, golden.errors.unauthorized!.body, 'authentication required'],
+      [503, golden.errors.source_unavailable!.body, 'source_unavailable'],
+      [403, { error: 'route_not_allowed' }, 'route_not_allowed'],
+      [403, { error: 'owner_required' }, 'owner_required'],
+    ] as const) {
+      let callsForLabel = 0;
+      expect(
+        await listLiveRouteScope({
+          apiBase: '',
+          projectId: golden.project_id,
+          fetchImpl: (async () => {
+            callsForLabel += 1;
+            return fakeJsonResponse(status, goldenBody);
+          }) as unknown as typeof fetch,
+        }),
+        JSON.stringify(goldenBody),
+      ).toEqual({ ok: false, label });
+      expect(callsForLabel).toBe(1);
+    }
+    expect(
+      await listLiveRouteScope({
+        apiBase: '',
+        projectId: golden.project_id,
+        fetchImpl: (async () => fakeJsonResponse(201, listBody())) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      await listLiveRouteScope({
+        apiBase: '',
+        projectId: golden.project_id,
+        fetchImpl: (async () =>
+          fakeJsonResponse(200, {
+            ...(listBody() as Record<string, unknown>),
+            contract_version: 10,
+          })) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_CONTRACT_VERSION });
+
+    let invalidCalls = 0;
+    const noNetwork = (async () => {
+      invalidCalls += 1;
+      return fakeJsonResponse(200, listBody());
+    }) as unknown as typeof fetch;
+    expect(
+      await listLiveRouteScope({ apiBase: '', projectId: 'bad id', fetchImpl: noNetwork }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      await listLiveRouteScope({
+        apiBase: 'https://example.test',
+        projectId: golden.project_id,
+        fetchImpl: noNetwork,
+      }),
+    ).toEqual({ ok: false, label: LIVE_API_BASE_INVALID });
+    expect(invalidCalls).toBe(0);
+
+    let networkCalls = 0;
+    const offline = (async () => {
+      networkCalls += 1;
+      throw new Error('offline');
+    }) as unknown as typeof fetch;
+    expect(
+      await listLiveRouteScope({ apiBase: '', projectId: golden.project_id, fetchImpl: offline }),
+    ).toEqual({ ok: false, label: 'network_error' });
+    expect(networkCalls).toBe(1);
+  });
+
+  it('sets route scope with exact bodies, optional absence and no retry', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return fakeJsonResponse(200, setBody());
+    }) as unknown as typeof fetch;
+    const result = await setLiveRouteScope({ ...validSetInput, fetchImpl });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.scope_ref).toBe(golden.project_id);
+      expect(result.value.allowed_providers).toEqual(['provider-a', 'provider-b']);
+    }
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe(`/proxy/api/v1/projects/${golden.project_id}/route-scope`);
+    expect(calls[0]!.init.method).toBe('POST');
+    expect(calls[0]!.init.credentials).toBe('same-origin');
+    expect(calls[0]!.init.headers).toMatchObject({
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': 'csrf-token-0123456789',
+    });
+    const body = JSON.parse(String(calls[0]!.init.body)) as Record<string, unknown>;
+    expect(body).toEqual({
+      action: 'set',
+      scope: 'project',
+      scope_ref: golden.project_id,
+      route_mode: 'automatic',
+      policy: 'standard',
+      local_only: false,
+      allowed_providers: ['provider-a', 'provider-b'],
+      pinned_provider: null,
+      pinned_model: null,
+      paid_fallback_authorized: true,
+      approval_id: 'approval-000005',
+    });
+    expect(Object.keys(body).sort()).toEqual([...LIVE_ROUTE_SCOPE_SET_BODY_KEYS].sort());
+    for (const key of LIVE_ROUTE_SCOPE_SET_BODY_KEYS) {
+      expect(String(calls[0]!.init.body).match(new RegExp(`"${key}"`, 'g')), key).toHaveLength(1);
+    }
+
+    // Only the six required keys are sent when every optional key is omitted
+    // and an empty approval id is treated as absent.
+    const minimal: Array<{ url: string; init: RequestInit }> = [];
+    const minimalResult = await setLiveRouteScope({
+      apiBase: '',
+      projectId: golden.project_id,
+      scope: 'project',
+      scopeRef: golden.project_id,
+      routeMode: 'automatic',
+      policy: 'standard',
+      localOnly: false,
+      approvalId: '',
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl: (async (url: string, init: RequestInit) => {
+        minimal.push({ url, init });
+        return fakeJsonResponse(200, setBody());
+      }) as unknown as typeof fetch,
+    });
+    expect(minimalResult.ok).toBe(true);
+    const minimalBody = JSON.parse(String(minimal[0]!.init.body)) as Record<string, unknown>;
+    expect(Object.keys(minimalBody).sort()).toEqual(
+      ['action', 'local_only', 'policy', 'route_mode', 'scope', 'scope_ref'].sort(),
+    );
+
+    // Explicit JSON null is preserved for the four nullable optionals.
+    const nulls: Array<{ url: string; init: RequestInit }> = [];
+    const nullResult = await setLiveRouteScope({
+      apiBase: '',
+      projectId: golden.project_id,
+      scope: 'agent',
+      scopeRef: 'agent-1',
+      routeMode: 'pinned',
+      policy: 'restricted',
+      localOnly: true,
+      allowedProviders: null,
+      pinnedProvider: null,
+      pinnedModel: null,
+      paidFallbackAuthorized: null,
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl: (async (url: string, init: RequestInit) => {
+        nulls.push({ url, init });
+        return fakeJsonResponse(200, {
+          ...(setBody() as Record<string, unknown>),
+          setting: {
+            ...(setBody() as { setting: Record<string, unknown> }).setting,
+            scope: 'agent',
+            scope_ref: 'agent-1',
+            local_only: true,
+            allowed_providers: null,
+            paid_fallback_authorized: null,
+          },
+        });
+      }) as unknown as typeof fetch,
+    });
+    expect(nullResult.ok).toBe(true);
+    const nullBody = JSON.parse(String(nulls[0]!.init.body)) as Record<string, unknown>;
+    expect(nullBody.allowed_providers).toBeNull();
+    expect(nullBody.pinned_provider).toBeNull();
+    expect(nullBody.pinned_model).toBeNull();
+    expect(nullBody.paid_fallback_authorized).toBeNull();
+    expect('approval_id' in nullBody).toBe(false);
+    expect(Object.keys(nullBody).sort()).toEqual(
+      [
+        'action',
+        'scope',
+        'scope_ref',
+        'route_mode',
+        'policy',
+        'local_only',
+        'allowed_providers',
+        'pinned_provider',
+        'pinned_model',
+        'paid_fallback_authorized',
+      ].sort(),
+    );
+
+    for (const [status, goldenBody, label] of [
+      [409, golden.write.route_scope_pin_required!.body, 'pin_approval_required'],
+      [409, golden.write.route_scope_pin_missing!.body, 'pin_approval_missing'],
+      [409, golden.write.route_scope_pin_pending!.body, 'pin_approval_pending'],
+      [409, golden.write.route_scope_pin_denied!.body, 'pin_approval_denied'],
+      [409, golden.write.route_scope_pin_mismatch!.body, 'pin_approval_mismatch'],
+      [409, golden.write.route_scope_pin_consumed!.body, 'pin_approval_consumed'],
+      [409, { error: 'pin_approval_expired' }, 'pin_approval_expired'],
+      [409, { error: 'pin_approval_reauth' }, 'pin_approval_reauth'],
+      [409, { error: 'pin_approval_not_one_time' }, 'pin_approval_not_one_time'],
+      [409, { error: 'pin_approval_limit' }, 'pin_approval_limit'],
+      [400, golden.write.route_scope_invalid_body!.body, 'invalid_body'],
+      [403, golden.write.route_scope_before_reauth!.body, 'fresh_reauth_required'],
+      [503, { error: 'source_unavailable' }, 'source_unavailable'],
+      [403, { error: 'route_not_allowed' }, 'route_not_allowed'],
+      [403, { error: 'owner_required' }, 'owner_required'],
+      [400, { error: 'invalid_query' }, 'invalid_query'],
+    ] as const) {
+      let callsForLabel = 0;
+      expect(
+        await setLiveRouteScope({
+          ...validSetInput,
+          apiBase: '',
+          fetchImpl: (async () => {
+            callsForLabel += 1;
+            return fakeJsonResponse(status, goldenBody);
+          }) as unknown as typeof fetch,
+        }),
+        JSON.stringify(goldenBody),
+      ).toEqual({ ok: false, label });
+      expect(callsForLabel, JSON.stringify(goldenBody)).toBe(1);
+    }
+
+    let invalidCalls = 0;
+    const noNetwork = (async () => {
+      invalidCalls += 1;
+      return fakeJsonResponse(200, setBody());
+    }) as unknown as typeof fetch;
+    const validationPatches: Array<Record<string, unknown>> = [
+      { scope: 'global' },
+      { scope: 'Project' },
+      { scopeRef: 'bad ref' },
+      { scopeRef: 'é' },
+      { scopeRef: 'a'.repeat(129) },
+      { scopeRef: 'other-project' },
+      { routeMode: 'turbo' },
+      { policy: 'open' },
+      { localOnly: 'false' },
+      { allowedProviders: Array.from({ length: 33 }, (_, index) => `p-${index}`) },
+      { allowedProviders: ['provider-a', 'provider-a'] },
+      { allowedProviders: ['bad token'] },
+      { allowedProviders: 'none' },
+      { pinnedProvider: 'a'.repeat(65) },
+      { pinnedProvider: 'bad provider' },
+      { pinnedModel: 'a'.repeat(129) },
+      { pinnedModel: 'bad model' },
+      { paidFallbackAuthorized: 'true' },
+      { approvalId: 'a'.repeat(65) },
+      { approvalId: 'bad id' },
+      { approvalId: null },
+      { csrfToken: '' },
+      { projectId: 'bad id' },
+    ];
+    for (const patch of validationPatches) {
+      expect(
+        await setLiveRouteScope({
+          ...validSetInput,
+          ...patch,
+          apiBase: '',
+          fetchImpl: noNetwork,
+        } as Parameters<typeof setLiveRouteScope>[0]),
+        JSON.stringify(patch),
+      ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    }
+    expect(
+      await setLiveRouteScope({
+        ...validSetInput,
+        apiBase: 'https://example.test',
+        fetchImpl: noNetwork,
+      }),
+    ).toEqual({ ok: false, label: LIVE_API_BASE_INVALID });
+    expect(invalidCalls).toBe(0);
+
+    expect(
+      await setLiveRouteScope({
+        ...validSetInput,
+        apiBase: '',
+        fetchImpl: (async () => fakeJsonResponse(201, setBody())) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      await setLiveRouteScope({
+        ...validSetInput,
+        apiBase: '',
+        fetchImpl: (async () =>
+          fakeJsonResponse(200, {
+            ...(setBody() as Record<string, unknown>),
+            contract_version: 10,
+          })) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_CONTRACT_VERSION });
+    expect(
+      await setLiveRouteScope({
+        ...validSetInput,
+        apiBase: '',
+        fetchImpl: (async () =>
+          fakeJsonResponse(200, {
+            ...(setBody() as Record<string, unknown>),
+            setting: {
+              ...(setBody() as { setting: Record<string, unknown> }).setting,
+              scope_ref: 'other-project',
+            },
+          })) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      await setLiveRouteScope({
+        ...validSetInput,
+        apiBase: '',
+        fetchImpl: (async () =>
+          fakeJsonResponse(409, {
+            error: 'resync_required',
+            min_seq: 2,
+          })) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+
+    let networkCalls = 0;
+    const offline = (async () => {
+      networkCalls += 1;
+      throw new Error('offline');
+    }) as unknown as typeof fetch;
+    expect(await setLiveRouteScope({ ...validSetInput, apiBase: '', fetchImpl: offline })).toEqual({
+      ok: false,
+      label: 'network_error',
+    });
+    expect(networkCalls).toBe(1);
+  });
+
+  it('clears route scope with exact bodies, approval presence and no retry', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return fakeJsonResponse(200, clearBody());
+    }) as unknown as typeof fetch;
+    const result = await clearLiveRouteScope({ ...validClearInput, fetchImpl });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value?.scope_ref).toBe(golden.project_id);
+    }
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe(`/api/v1/projects/${golden.project_id}/route-scope`);
+    expect(calls[0]!.init.method).toBe('POST');
+    expect(calls[0]!.init.credentials).toBe('same-origin');
+    expect(calls[0]!.init.headers).toMatchObject({
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': 'csrf-token-0123456789',
+    });
+    const body = JSON.parse(String(calls[0]!.init.body)) as Record<string, unknown>;
+    expect(body).toEqual({
+      action: 'clear',
+      scope: 'project',
+      scope_ref: golden.project_id,
+      approval_id: 'approval-000005',
+    });
+    expect(Object.keys(body).sort()).toEqual([...LIVE_ROUTE_SCOPE_CLEAR_BODY_KEYS].sort());
+
+    const omitted: Array<{ url: string; init: RequestInit }> = [];
+    const omittedResult = await clearLiveRouteScope({
+      apiBase: '',
+      projectId: golden.project_id,
+      scope: 'project',
+      scopeRef: golden.project_id,
+      approvalId: '',
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl: (async (url: string, init: RequestInit) => {
+        omitted.push({ url, init });
+        return fakeJsonResponse(200, {
+          contract_version: 11,
+          action: 'clear',
+          setting: null,
+        });
+      }) as unknown as typeof fetch,
+    });
+    expect(omittedResult).toEqual({ ok: true, value: null });
+    const omittedBody = JSON.parse(String(omitted[0]!.init.body)) as Record<string, unknown>;
+    expect(Object.keys(omittedBody).sort()).toEqual(['action', 'scope', 'scope_ref'].sort());
+
+    for (const [status, goldenBody, label] of [
+      [403, golden.write.route_scope_before_reauth!.body, 'fresh_reauth_required'],
+      [409, golden.write.route_scope_pin_required!.body, 'pin_approval_required'],
+      [409, golden.write.route_scope_pin_consumed!.body, 'pin_approval_consumed'],
+      [400, golden.write.route_scope_invalid_body!.body, 'invalid_body'],
+      [503, { error: 'source_unavailable' }, 'source_unavailable'],
+      [403, { error: 'route_not_allowed' }, 'route_not_allowed'],
+      [403, { error: 'owner_required' }, 'owner_required'],
+    ] as const) {
+      let callsForLabel = 0;
+      expect(
+        await clearLiveRouteScope({
+          ...validClearInput,
+          fetchImpl: (async () => {
+            callsForLabel += 1;
+            return fakeJsonResponse(status, goldenBody);
+          }) as unknown as typeof fetch,
+        }),
+        JSON.stringify(goldenBody),
+      ).toEqual({ ok: false, label });
+      expect(callsForLabel).toBe(1);
+    }
+
+    let invalidCalls = 0;
+    const noNetwork = (async () => {
+      invalidCalls += 1;
+      return fakeJsonResponse(200, clearBody());
+    }) as unknown as typeof fetch;
+    for (const patch of [
+      { scope: 'global' },
+      { scopeRef: 'bad ref' },
+      { scopeRef: 'é' },
+      { scopeRef: 'other-project' },
+      { approvalId: 'a'.repeat(65) },
+      { approvalId: 'bad id' },
+      { approvalId: null },
+      { csrfToken: '' },
+      { projectId: 'bad id' },
+    ]) {
+      expect(
+        await clearLiveRouteScope({
+          ...validClearInput,
+          ...patch,
+          fetchImpl: noNetwork,
+        } as Parameters<typeof clearLiveRouteScope>[0]),
+        JSON.stringify(patch),
+      ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    }
+    expect(
+      await clearLiveRouteScope({
+        ...validClearInput,
+        apiBase: 'https://example.test',
+        fetchImpl: noNetwork,
+      }),
+    ).toEqual({ ok: false, label: LIVE_API_BASE_INVALID });
+    expect(invalidCalls).toBe(0);
+
+    expect(
+      await clearLiveRouteScope({
+        ...validClearInput,
+        fetchImpl: (async () => fakeJsonResponse(201, clearBody())) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      await clearLiveRouteScope({
+        ...validClearInput,
+        fetchImpl: (async () =>
+          fakeJsonResponse(200, {
+            ...(clearBody() as Record<string, unknown>),
+            contract_version: 10,
+          })) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_CONTRACT_VERSION });
+    expect(
+      await clearLiveRouteScope({
+        ...validClearInput,
+        fetchImpl: (async () =>
+          fakeJsonResponse(200, {
+            ...(clearBody() as Record<string, unknown>),
+            setting: {
+              ...(clearBody() as { setting: Record<string, unknown> }).setting,
+              scope_ref: 'other-project',
+            },
+          })) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+
+    let networkCalls = 0;
+    const offline = (async () => {
+      networkCalls += 1;
+      throw new Error('offline');
+    }) as unknown as typeof fetch;
+    expect(await clearLiveRouteScope({ ...validClearInput, fetchImpl: offline })).toEqual({
+      ok: false,
+      label: 'network_error',
+    });
+    expect(networkCalls).toBe(1);
+  });
+
+  it('requests pin approval with exact set and clear bodies and no retry', async () => {
+    const setCalls: Array<{ url: string; init: RequestInit }> = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      setCalls.push({ url, init });
+      return fakeJsonResponse(200, pinBody());
+    }) as unknown as typeof fetch;
+    const result = await requestLivePinApproval({ ...validPinSetInput, fetchImpl });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.approval_id).toBe('approval-000005');
+      expect(result.value.status).toBe('pending');
+      expect(result.value.parameters).toEqual({
+        scope: 'project',
+        scope_ref: golden.project_id,
+        pinned_provider: 'provider-a',
+        pinned_model: 'model-a',
+      });
+    }
+    expect(setCalls).toHaveLength(1);
+    expect(setCalls[0]!.url).toBe(`/api/v1/projects/${golden.project_id}/route-scope/pin-approval`);
+    expect(setCalls[0]!.init.method).toBe('POST');
+    expect(setCalls[0]!.init.credentials).toBe('same-origin');
+    expect(setCalls[0]!.init.headers).toMatchObject({
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': 'csrf-token-0123456789',
+    });
+    const setReqBody = JSON.parse(String(setCalls[0]!.init.body)) as Record<string, unknown>;
+    expect(setReqBody).toEqual({
+      action: 'set',
+      scope: 'project',
+      scope_ref: golden.project_id,
+      pinned_provider: 'provider-a',
+      pinned_model: 'model-a',
+    });
+    expect(Object.keys(setReqBody).sort()).toEqual(
+      [...LIVE_ROUTE_SCOPE_PIN_APPROVAL_SET_BODY_KEYS].sort(),
+    );
+
+    const nullPins: Array<{ url: string; init: RequestInit }> = [];
+    const nullResult = await requestLivePinApproval({
+      ...validPinSetInput,
+      pinnedProvider: null,
+      pinnedModel: null,
+      fetchImpl: (async (url: string, init: RequestInit) => {
+        nullPins.push({ url, init });
+        const body = pinBody() as { contract_version: number; approval: Record<string, unknown> };
+        return fakeJsonResponse(200, {
+          contract_version: 11,
+          approval: {
+            ...body.approval,
+            parameters: {
+              scope: 'project',
+              scope_ref: golden.project_id,
+              pinned_provider: null,
+              pinned_model: null,
+            },
+          },
+        });
+      }) as unknown as typeof fetch,
+    });
+    expect(nullResult.ok).toBe(true);
+    const nullBody = JSON.parse(String(nullPins[0]!.init.body)) as Record<string, unknown>;
+    expect(nullBody.pinned_provider).toBeNull();
+    expect(nullBody.pinned_model).toBeNull();
+
+    const clearCalls: Array<{ url: string; init: RequestInit }> = [];
+    const clearResult = await requestLivePinApproval({
+      apiBase: '',
+      projectId: golden.project_id,
+      action: 'clear',
+      scope: 'project',
+      scopeRef: golden.project_id,
+      csrfToken: 'csrf-token-0123456789',
+      fetchImpl: (async (url: string, init: RequestInit) => {
+        clearCalls.push({ url, init });
+        const body = pinBody() as { contract_version: number; approval: Record<string, unknown> };
+        return fakeJsonResponse(200, {
+          contract_version: 11,
+          approval: {
+            ...body.approval,
+            parameters: {
+              scope: 'project',
+              scope_ref: golden.project_id,
+              pinned_provider: null,
+              pinned_model: null,
+            },
+          },
+        });
+      }) as unknown as typeof fetch,
+    });
+    expect(clearResult.ok).toBe(true);
+    const clearReqBody = JSON.parse(String(clearCalls[0]!.init.body)) as Record<string, unknown>;
+    expect(clearReqBody).toEqual({
+      action: 'clear',
+      scope: 'project',
+      scope_ref: golden.project_id,
+    });
+    expect(Object.keys(clearReqBody).sort()).toEqual(
+      [...LIVE_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS].sort(),
+    );
+
+    for (const [status, goldenBody, label] of [
+      [409, { error: 'pin_approval_limit' }, 'pin_approval_limit'],
+      [409, golden.write.route_scope_pin_mismatch!.body, 'pin_approval_mismatch'],
+      [403, golden.write.route_scope_before_reauth!.body, 'fresh_reauth_required'],
+      [400, golden.write.route_scope_pin_approval_invalid_body!.body, 'invalid_body'],
+      [503, { error: 'source_unavailable' }, 'source_unavailable'],
+      [403, { error: 'route_not_allowed' }, 'route_not_allowed'],
+      [403, { error: 'owner_required' }, 'owner_required'],
+    ] as const) {
+      let callsForLabel = 0;
+      expect(
+        await requestLivePinApproval({
+          ...validPinSetInput,
+          fetchImpl: (async () => {
+            callsForLabel += 1;
+            return fakeJsonResponse(status, goldenBody);
+          }) as unknown as typeof fetch,
+        }),
+        JSON.stringify(goldenBody),
+      ).toEqual({ ok: false, label });
+      expect(callsForLabel).toBe(1);
+    }
+
+    let invalidCalls = 0;
+    const noNetwork = (async () => {
+      invalidCalls += 1;
+      return fakeJsonResponse(200, pinBody());
+    }) as unknown as typeof fetch;
+    for (const patch of [
+      { action: 'pause' },
+      { scope: 'global' },
+      { scopeRef: 'bad ref' },
+      { scopeRef: 'é' },
+      { scopeRef: 'other-project' },
+      { pinnedProvider: 'bad provider' },
+      { pinnedProvider: 'a'.repeat(65) },
+      { pinnedModel: 'bad model' },
+      { pinnedModel: 'a'.repeat(129) },
+      { pinnedProvider: undefined },
+      { pinnedModel: undefined },
+      { csrfToken: '' },
+      { projectId: 'bad id' },
+    ]) {
+      expect(
+        await requestLivePinApproval({
+          ...validPinSetInput,
+          ...patch,
+          fetchImpl: noNetwork,
+        } as Parameters<typeof requestLivePinApproval>[0]),
+        JSON.stringify(patch),
+      ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    }
+    expect(
+      await requestLivePinApproval({
+        ...validPinSetInput,
+        apiBase: 'https://example.test',
+        fetchImpl: noNetwork,
+      }),
+    ).toEqual({ ok: false, label: LIVE_API_BASE_INVALID });
+    expect(invalidCalls).toBe(0);
+
+    expect(
+      await requestLivePinApproval({
+        ...validPinSetInput,
+        fetchImpl: (async () => fakeJsonResponse(201, pinBody())) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      await requestLivePinApproval({
+        ...validPinSetInput,
+        fetchImpl: (async () =>
+          fakeJsonResponse(200, {
+            ...(pinBody() as Record<string, unknown>),
+            contract_version: 10,
+          })) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_CONTRACT_VERSION });
+    expect(
+      await requestLivePinApproval({
+        ...validPinSetInput,
+        pinnedModel: 'model-b',
+        fetchImpl: (async () => fakeJsonResponse(200, pinBody())) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      await requestLivePinApproval({
+        ...validPinSetInput,
+        fetchImpl: (async () =>
+          fakeJsonResponse(409, {
+            error: 'resync_required',
+            min_seq: 2,
+          })) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+
+    let networkCalls = 0;
+    const offline = (async () => {
+      networkCalls += 1;
+      throw new Error('offline');
+    }) as unknown as typeof fetch;
+    expect(await requestLivePinApproval({ ...validPinSetInput, fetchImpl: offline })).toEqual({
+      ok: false,
+      label: 'network_error',
+    });
+    expect(networkCalls).toBe(1);
+  });
+
+  it('merges route-scope settings in sorted unique order with the 256-entry cap', () => {
+    const row = (scope: 'project' | 'agent' | 'task', scopeRef: string) => ({
+      ...(golden.write.route_scope_set!.body as { setting: Record<string, unknown> }).setting,
+      scope,
+      scope_ref: scopeRef,
+    });
+    const list = {
+      project_id: golden.project_id,
+      settings: [
+        parseLiveRouteScopeSetting(row('project', golden.project_id), golden.project_id),
+        parseLiveRouteScopeSetting(row('task', 'task-1'), golden.project_id),
+      ],
+      truncated: false,
+    };
+    const settings = list.settings.map((entry) => {
+      if (!entry.ok) throw new Error(entry.label);
+      return entry.value;
+    });
+    const agent = parseLiveRouteScopeSetting(row('agent', 'agent-1'), golden.project_id);
+    if (!agent.ok) throw new Error(agent.label);
+    const merged = mergeLiveRouteScopeSetting(
+      { project_id: golden.project_id, settings, truncated: false },
+      agent.value,
+    );
+    expect(merged.settings.map((entry) => `${entry.scope}:${entry.scope_ref}`)).toEqual([
+      'agent:agent-1',
+      `project:${golden.project_id}`,
+      'task:task-1',
+    ]);
+    const replaced = mergeLiveRouteScopeSetting(merged, {
+      ...agent.value,
+      route_mode: 'pinned',
+      pinned_provider: 'provider-a',
+    });
+    expect(replaced.settings).toHaveLength(3);
+    expect(replaced.settings[0]!.route_mode).toBe('pinned');
+    const full = Array.from({ length: LIVE_ROUTE_SCOPE_LIST_LIMIT }, (_, index) => ({
+      ...settings[0]!,
+      scope: 'task' as const,
+      scope_ref: `task-${String(index).padStart(3, '0')}`,
+    }));
+    const capped = mergeLiveRouteScopeSetting(
+      { project_id: golden.project_id, settings: full, truncated: false },
+      { ...settings[0]!, scope: 'task', scope_ref: 'task-999' },
+    );
+    expect(capped.settings).toHaveLength(LIVE_ROUTE_SCOPE_LIST_LIMIT);
+    expect(capped.truncated).toBe(true);
+    expect(capped.settings.at(-1)!.scope_ref).toBe('task-255');
   });
 });

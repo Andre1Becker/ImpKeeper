@@ -2576,4 +2576,822 @@ describe('live product API workspace', () => {
       'Approval approval-000001 approved.',
     );
   });
+
+  it('loads route scope on demand and sets, clears and requests pin approval only after confirmation', async () => {
+    const storage = memoryStorage();
+    const calls: Call[] = [];
+    let routeScopeListCalls = 0;
+    let routeScopeSetCalls = 0;
+    let routeScopeClearCalls = 0;
+    let pinApprovalCalls = 0;
+    const listBody = golden.write.route_scope_list!.body as {
+      contract_version: number;
+      project_id: string;
+      settings: Array<Record<string, unknown>>;
+      truncated: boolean;
+    };
+    const setBody = golden.write.route_scope_set!.body as {
+      contract_version: number;
+      action: string;
+      setting: Record<string, unknown>;
+    };
+    const clearBody = golden.write.route_scope_clear!.body as {
+      contract_version: number;
+      action: string;
+      setting: Record<string, unknown> | null;
+    };
+    const pinBody = golden.write.route_scope_pin_approval!.body as {
+      contract_version: number;
+      approval: Record<string, unknown>;
+    };
+    let listResponse: () => ReturnType<typeof jsonResponse> = () => jsonResponse(200, listBody);
+    let setResponse: () => ReturnType<typeof jsonResponse> = () => jsonResponse(200, setBody);
+    let clearResponse: () => ReturnType<typeof jsonResponse> = () => jsonResponse(200, clearBody);
+    let pinResponse: () => ReturnType<typeof jsonResponse> = () => jsonResponse(200, pinBody);
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        return jsonResponse(200, {
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        });
+      }
+      if (url.endsWith('/api/v1/auth/reauth')) {
+        return jsonResponse(200, golden.write.reauth_success!.body);
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        return jsonResponse(200, golden.task_list);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/route-scope/pin-approval`)) {
+        pinApprovalCalls += 1;
+        return pinResponse();
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/route-scope`)) {
+        if ((init.method ?? 'GET') === 'GET') {
+          routeScopeListCalls += 1;
+          return listResponse();
+        }
+        const body = JSON.parse(String(init.body)) as { action: string };
+        if (body.action === 'set') {
+          routeScopeSetCalls += 1;
+          return setResponse();
+        }
+        routeScopeClearCalls += 1;
+        return clearResponse();
+      }
+      return jsonResponse(404, { error: 'not_found' });
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    expect(screen.queryByTestId('live-route-scope')).toBeNull();
+    connectForm();
+    await settle();
+    expect(screen.getByRole('region', { name: 'Route scope' })).toBeTruthy();
+    expect(screen.getByTestId('live-route-scope-load').textContent).toBe('Load route scope');
+    expect(screen.getByTestId('live-route-scope-empty').textContent).toBe('No route scope loaded.');
+    expect(routeScopeListCalls).toBe(0);
+    expect(routeScopeSetCalls).toBe(0);
+    expect(routeScopeClearCalls).toBe(0);
+    expect(pinApprovalCalls).toBe(0);
+    fireEvent.click(screen.getByTestId('live-reload-tasks'));
+    fireEvent.change(screen.getByTestId('live-draft'), { target: { value: 'draft text' } });
+    await settle();
+    expect(routeScopeListCalls).toBe(0);
+    expect(routeScopeSetCalls).toBe(0);
+    expect(routeScopeClearCalls).toBe(0);
+    expect(pinApprovalCalls).toBe(0);
+
+    // Explicit load sends one same-origin GET with no parameters and renders
+    // every one of the ten stored setting keys.
+    fireEvent.click(screen.getByTestId('live-route-scope-load'));
+    await settle();
+    expect(routeScopeListCalls).toBe(1);
+    const listUrl = `/api/v1/projects/${golden.project_id}/route-scope`;
+    const listCalls = calls.filter(
+      (call) => call.url.endsWith(listUrl) && (call.init.method ?? 'GET') === 'GET',
+    );
+    expect(listCalls).toHaveLength(1);
+    expect(listCalls[0]!.url).not.toContain('?');
+    expect(listCalls[0]!.init.credentials).toBe('same-origin');
+    expect(listCalls[0]!.init.headers).toEqual({ Accept: 'application/json' });
+    expect(listCalls[0]!.init.body).toBeUndefined();
+    const row = screen.getByTestId(`live-route-scope-setting-project-${golden.project_id}`);
+    for (const text of [
+      'Scope project',
+      `Scope ref ${golden.project_id}`,
+      'Route mode automatic',
+      'Policy standard',
+      'Local only false',
+      'Allowed providers provider-a, provider-b',
+      'Pinned provider None',
+      'Pinned model None',
+      'Paid fallback authorized true',
+      'Updated 2026-01-01 00:00 UTC',
+    ]) {
+      expect(row.textContent, text).toContain(text);
+    }
+    expect(screen.queryByTestId('live-route-scope-list-truncated')).toBeNull();
+
+    // A stored empty provider list renders distinctly from an absent list.
+    listResponse = () =>
+      jsonResponse(200, {
+        ...listBody,
+        settings: [
+          { ...listBody.settings[0]!, allowed_providers: [] },
+          {
+            ...listBody.settings[0]!,
+            scope: 'task',
+            scope_ref: 'task-001',
+            allowed_providers: null,
+          },
+        ],
+      });
+    fireEvent.click(screen.getByTestId('live-route-scope-load'));
+    await settle();
+    expect(
+      screen.getByTestId(`live-route-scope-setting-project-${golden.project_id}`).textContent,
+    ).toContain('Allowed providers Empty list');
+    expect(screen.getByTestId('live-route-scope-setting-task-task-001').textContent).toContain(
+      'Allowed providers None',
+    );
+
+    // Explicit empty state and truncated 256-row note.
+    listResponse = () => jsonResponse(200, { ...listBody, settings: [] });
+    fireEvent.click(screen.getByTestId('live-route-scope-load'));
+    await settle();
+    expect(screen.getByTestId('live-route-scope-empty').textContent).toBe(
+      'No route scope settings in this project.',
+    );
+    const cappedRows = Array.from({ length: 256 }, (_, index) => ({
+      ...listBody.settings[0]!,
+      scope: 'task',
+      scope_ref: `task-${String(index).padStart(3, '0')}`,
+    }));
+    listResponse = () => jsonResponse(200, { ...listBody, settings: cappedRows, truncated: true });
+    fireEvent.click(screen.getByTestId('live-route-scope-load'));
+    await settle();
+    expect(screen.getByTestId('live-route-scope-list-truncated').textContent).toContain('256');
+    expect(document.querySelectorAll('[data-testid^="live-route-scope-setting-"]')).toHaveLength(
+      256,
+    );
+
+    // Reset to an empty listing so the confirmed set visibly merges one row.
+    listResponse = () => jsonResponse(200, { ...listBody, settings: [] });
+    fireEvent.click(screen.getByTestId('live-route-scope-load'));
+    await settle();
+
+    // Client validation refuses invalid tokens/project mismatch before any request
+    // and links the offending field to the alert banner.
+    fireEvent.click(screen.getByTestId('live-route-scope-set-review'));
+    expect(screen.getByTestId('live-route-scope-error').textContent).toContain('Scope reference');
+    expect(screen.getByTestId('live-route-scope-error').id).toBe('live-route-scope-error');
+    expect(screen.getByTestId('live-route-scope-set-scope-ref').getAttribute('aria-invalid')).toBe(
+      'true',
+    );
+    expect(
+      screen.getByTestId('live-route-scope-set-scope-ref').getAttribute('aria-describedby'),
+    ).toBe('live-route-scope-error');
+    fireEvent.change(screen.getByTestId('live-route-scope-set-scope-ref'), {
+      target: { value: 'other-project' },
+    });
+    fireEvent.click(screen.getByTestId('live-route-scope-set-review'));
+    expect(screen.getByTestId('live-route-scope-error').textContent).toContain(
+      'Project scope requires the scope reference to equal the connected project.',
+    );
+    fireEvent.change(screen.getByTestId('live-route-scope-set-scope-ref'), {
+      target: { value: 'bad ref' },
+    });
+    fireEvent.click(screen.getByTestId('live-route-scope-set-review'));
+    expect(screen.getByTestId('live-route-scope-error').textContent).toContain('Scope reference');
+    fireEvent.change(screen.getByTestId('live-route-scope-set-scope-ref'), {
+      target: { value: golden.project_id },
+    });
+    fireEvent.change(screen.getByTestId('live-route-scope-set-allowed-providers'), {
+      target: { value: 'provider-a, bad token' },
+    });
+    fireEvent.click(screen.getByTestId('live-route-scope-set-review'));
+    expect(screen.getByTestId('live-route-scope-error').textContent).toContain('Allowed providers');
+    expect(
+      screen.getByTestId('live-route-scope-set-allowed-providers').getAttribute('aria-invalid'),
+    ).toBe('true');
+    expect(
+      screen.getByTestId('live-route-scope-set-allowed-providers').getAttribute('aria-describedby'),
+    ).toBe('live-route-scope-error');
+    expect(
+      screen.getByTestId('live-route-scope-set-scope-ref').getAttribute('aria-invalid'),
+    ).toBeNull();
+    fireEvent.change(screen.getByTestId('live-route-scope-set-allowed-providers'), {
+      target: { value: 'provider-a, provider-b, provider-a' },
+    });
+    fireEvent.change(screen.getByTestId('live-route-scope-set-pinned-provider'), {
+      target: { value: 'bad provider' },
+    });
+    fireEvent.click(screen.getByTestId('live-route-scope-set-review'));
+    expect(screen.getByTestId('live-route-scope-error').textContent).toContain('Pinned provider');
+    expect(
+      screen.getByTestId('live-route-scope-set-pinned-provider').getAttribute('aria-invalid'),
+    ).toBe('true');
+    expect(
+      screen.getByTestId('live-route-scope-set-pinned-provider').getAttribute('aria-describedby'),
+    ).toBe('live-route-scope-error');
+    fireEvent.change(screen.getByTestId('live-route-scope-set-pinned-provider'), {
+      target: { value: '' },
+    });
+    fireEvent.change(screen.getByTestId('live-route-scope-set-pinned-model'), {
+      target: { value: 'bad model' },
+    });
+    fireEvent.click(screen.getByTestId('live-route-scope-set-review'));
+    expect(screen.getByTestId('live-route-scope-error').textContent).toContain('Pinned model');
+    expect(
+      screen.getByTestId('live-route-scope-set-pinned-model').getAttribute('aria-invalid'),
+    ).toBe('true');
+    expect(
+      screen.getByTestId('live-route-scope-set-pinned-model').getAttribute('aria-describedby'),
+    ).toBe('live-route-scope-error');
+    fireEvent.change(screen.getByTestId('live-route-scope-set-pinned-model'), {
+      target: { value: '' },
+    });
+    fireEvent.change(screen.getByTestId('live-route-scope-set-approval-id'), {
+      target: { value: 'bad approval' },
+    });
+    fireEvent.click(screen.getByTestId('live-route-scope-set-review'));
+    expect(screen.getByTestId('live-route-scope-error').textContent).toContain('Approval id');
+    expect(
+      screen.getByTestId('live-route-scope-set-approval-id').getAttribute('aria-invalid'),
+    ).toBe('true');
+    expect(
+      screen.getByTestId('live-route-scope-set-approval-id').getAttribute('aria-describedby'),
+    ).toBe('live-route-scope-error');
+    fireEvent.change(screen.getByTestId('live-route-scope-set-approval-id'), {
+      target: { value: '' },
+    });
+    fireEvent.change(screen.getByTestId('live-route-scope-set-mode'), {
+      target: { value: 'automatic' },
+    });
+    fireEvent.change(screen.getByTestId('live-route-scope-set-policy'), {
+      target: { value: 'standard' },
+    });
+    fireEvent.change(screen.getByTestId('live-route-scope-set-paid-fallback'), {
+      target: { value: 'true' },
+    });
+    // Duplicate provider tokens parse into a unique list; still no request.
+    expect(routeScopeSetCalls).toBe(0);
+    fireEvent.click(screen.getByTestId('live-route-scope-set-review'));
+    const setGateText = screen.getByTestId('live-route-scope-set-confirm-text').textContent ?? '';
+    for (const text of [
+      golden.project_id,
+      'scope project',
+      `scope_ref ${golden.project_id}`,
+      'route_mode automatic',
+      'policy standard',
+      'local_only false',
+      'allowed_providers provider-a, provider-b',
+      'pinned_provider Not sent (omitted)',
+      'pinned_model Not sent (omitted)',
+      'paid_fallback_authorized true',
+      'approval_id Not sent (omitted)',
+    ]) {
+      expect(setGateText).toContain(text);
+    }
+    expect(document.activeElement).toBe(screen.getByTestId('live-route-scope-set-confirm'));
+    expect(routeScopeSetCalls).toBe(0);
+    fireEvent.click(screen.getByTestId('live-route-scope-set-close'));
+    expect(screen.queryByTestId('live-route-scope-set-confirm-panel')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId('live-route-scope-set-review'));
+
+    fireEvent.click(screen.getByTestId('live-route-scope-set-review'));
+    fireEvent.click(screen.getByTestId('live-route-scope-set-confirm'));
+    await settle();
+    expect(routeScopeSetCalls).toBe(1);
+    const setCall = calls.filter(
+      (call) => call.url.endsWith(listUrl) && call.init.method === 'POST',
+    )[0]!;
+    expect(setCall.init.credentials).toBe('same-origin');
+    expect(setCall.init.headers).toMatchObject({
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': CSRF,
+    });
+    const setReqBody = JSON.parse(String(setCall.init.body)) as Record<string, unknown>;
+    expect(setReqBody).toEqual({
+      action: 'set',
+      scope: 'project',
+      scope_ref: golden.project_id,
+      route_mode: 'automatic',
+      policy: 'standard',
+      local_only: false,
+      allowed_providers: ['provider-a', 'provider-b'],
+      paid_fallback_authorized: true,
+    });
+    expect(screen.queryByTestId('live-route-scope-set-confirm-panel')).toBeNull();
+    expect(screen.getByTestId('live-route-scope-status').textContent).toBe(
+      `Route scope set for project:${golden.project_id}.`,
+    );
+    expect(
+      screen.getByTestId(`live-route-scope-setting-project-${golden.project_id}`),
+    ).toBeTruthy();
+
+    // Clear form gate names project, scope, scope_ref and approval id; one exact
+    // body with approval id removes the row on 200.
+    fireEvent.click(screen.getByTestId('live-route-scope-clear-review'));
+    expect(screen.getByTestId('live-route-scope-error').textContent).toContain('Scope reference');
+    expect(
+      screen.getByTestId('live-route-scope-clear-scope-ref').getAttribute('aria-invalid'),
+    ).toBe('true');
+    expect(
+      screen.getByTestId('live-route-scope-clear-scope-ref').getAttribute('aria-describedby'),
+    ).toBe('live-route-scope-error');
+    fireEvent.change(screen.getByTestId('live-route-scope-clear-scope-ref'), {
+      target: { value: golden.project_id },
+    });
+    fireEvent.change(screen.getByTestId('live-route-scope-clear-approval-id'), {
+      target: { value: 'bad approval' },
+    });
+    fireEvent.click(screen.getByTestId('live-route-scope-clear-review'));
+    expect(screen.getByTestId('live-route-scope-error').textContent).toContain('Approval id');
+    expect(
+      screen.getByTestId('live-route-scope-clear-approval-id').getAttribute('aria-invalid'),
+    ).toBe('true');
+    expect(
+      screen.getByTestId('live-route-scope-clear-approval-id').getAttribute('aria-describedby'),
+    ).toBe('live-route-scope-error');
+    expect(
+      screen.getByTestId('live-route-scope-clear-scope-ref').getAttribute('aria-invalid'),
+    ).toBeNull();
+    fireEvent.change(screen.getByTestId('live-route-scope-clear-approval-id'), {
+      target: { value: '' },
+    });
+    fireEvent.click(screen.getByTestId('live-route-scope-clear-review'));
+    const clearGateText =
+      screen.getByTestId('live-route-scope-clear-confirm-text').textContent ?? '';
+    for (const text of [
+      golden.project_id,
+      'scope project',
+      `scope_ref ${golden.project_id}`,
+      'approval_id Not sent (omitted)',
+    ]) {
+      expect(clearGateText).toContain(text);
+    }
+    expect(routeScopeClearCalls).toBe(0);
+    fireEvent.click(screen.getByTestId('live-route-scope-clear-close'));
+    fireEvent.change(screen.getByTestId('live-route-scope-clear-approval-id'), {
+      target: { value: 'approval-000005' },
+    });
+    fireEvent.click(screen.getByTestId('live-route-scope-clear-review'));
+    fireEvent.click(screen.getByTestId('live-route-scope-clear-confirm'));
+    await settle();
+    expect(routeScopeClearCalls).toBe(1);
+    const clearCall = calls.filter(
+      (call) => call.url.endsWith(listUrl) && call.init.method === 'POST',
+    )[1]!;
+    expect(JSON.parse(String(clearCall.init.body))).toEqual({
+      action: 'clear',
+      scope: 'project',
+      scope_ref: golden.project_id,
+      approval_id: 'approval-000005',
+    });
+    expect(screen.getByTestId('live-route-scope-status').textContent).toBe(
+      `Route scope cleared for project:${golden.project_id}.`,
+    );
+    expect(screen.getByTestId('live-route-scope-empty').textContent).toBe(
+      'No route scope settings in this project.',
+    );
+
+    // A 200 clear with a null setting leaves the listing unchanged.
+    listResponse = () => jsonResponse(200, listBody);
+    fireEvent.click(screen.getByTestId('live-route-scope-load'));
+    await settle();
+    clearResponse = () =>
+      jsonResponse(200, { contract_version: 11, action: 'clear', setting: null });
+    fireEvent.click(screen.getByTestId('live-route-scope-clear-review'));
+    fireEvent.click(screen.getByTestId('live-route-scope-clear-confirm'));
+    await settle();
+    expect(routeScopeClearCalls).toBe(2);
+    expect(screen.getByTestId('live-route-scope-status').textContent).toBe(
+      `No route scope row existed for project:${golden.project_id}.`,
+    );
+    expect(
+      screen.getByTestId(`live-route-scope-setting-project-${golden.project_id}`),
+    ).toBeTruthy();
+
+    // Pin-approval request built from the set form's scope and pinned pair.
+    fireEvent.change(screen.getByTestId('live-route-scope-set-pinned-provider'), {
+      target: { value: 'provider-a' },
+    });
+    fireEvent.change(screen.getByTestId('live-route-scope-set-pinned-model'), {
+      target: { value: 'model-a' },
+    });
+    fireEvent.click(screen.getByTestId('live-route-scope-pin-request-set'));
+    const pinGateText = screen.getByTestId('live-route-scope-pin-confirm-text').textContent ?? '';
+    for (const text of [
+      golden.project_id,
+      'action set',
+      'scope project',
+      `scope_ref ${golden.project_id}`,
+      'pinned_provider provider-a',
+      'pinned_model model-a',
+    ]) {
+      expect(pinGateText).toContain(text);
+    }
+    expect(document.activeElement).toBe(screen.getByTestId('live-route-scope-pin-confirm'));
+    expect(pinApprovalCalls).toBe(0);
+    fireEvent.click(screen.getByTestId('live-route-scope-pin-confirm'));
+    await settle();
+    expect(pinApprovalCalls).toBe(1);
+    const pinCall = calls.filter((call) => call.url.endsWith('/route-scope/pin-approval'))[0]!;
+    expect(pinCall.init.credentials).toBe('same-origin');
+    expect(pinCall.init.headers).toMatchObject({
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': CSRF,
+    });
+    expect(JSON.parse(String(pinCall.init.body))).toEqual({
+      action: 'set',
+      scope: 'project',
+      scope_ref: golden.project_id,
+      pinned_provider: 'provider-a',
+      pinned_model: 'model-a',
+    });
+    expect(screen.getByTestId('live-route-scope-pin-approval-id').textContent).toContain(
+      'approval-000005',
+    );
+    const pinStatus = screen.getByTestId('live-route-scope-status').textContent ?? '';
+    expect(pinStatus).toContain('approval-000005');
+    expect(pinStatus).toContain('Approval inbox');
+    expect(pinStatus).toContain('approval id in the set or clear form');
+
+    // Reloading the listing clears the stale pending-approval hint.
+    fireEvent.click(screen.getByTestId('live-route-scope-load'));
+    await settle();
+    expect(screen.queryByTestId('live-route-scope-pin-approval-id')).toBeNull();
+
+    // Clear form pin-approval request sends the three-key clear body.
+    pinResponse = () => {
+      const body = pinBody as { contract_version: number; approval: Record<string, unknown> };
+      return jsonResponse(200, {
+        contract_version: 11,
+        approval: {
+          ...body.approval,
+          parameters: {
+            scope: 'project',
+            scope_ref: golden.project_id,
+            pinned_provider: null,
+            pinned_model: null,
+          },
+        },
+      });
+    };
+    fireEvent.click(screen.getByTestId('live-route-scope-pin-request-clear'));
+    const clearPinGate = screen.getByTestId('live-route-scope-pin-confirm-text').textContent ?? '';
+    expect(clearPinGate).toContain('action clear');
+    expect(clearPinGate).not.toContain('pinned_provider');
+    fireEvent.click(screen.getByTestId('live-route-scope-pin-confirm'));
+    await settle();
+    expect(pinApprovalCalls).toBe(2);
+    const clearPinCall = calls.filter((call) => call.url.endsWith('/route-scope/pin-approval'))[1]!;
+    expect(JSON.parse(String(clearPinCall.init.body))).toEqual({
+      action: 'clear',
+      scope: 'project',
+      scope_ref: golden.project_id,
+    });
+    expect(screen.getByTestId('live-route-scope-pin-approval-id').textContent).toContain(
+      'approval-000005',
+    );
+    // A successful clear clears the stale pending-approval hint.
+    fireEvent.click(screen.getByTestId('live-route-scope-clear-review'));
+    fireEvent.click(screen.getByTestId('live-route-scope-clear-confirm'));
+    await settle();
+    expect(screen.queryByTestId('live-route-scope-pin-approval-id')).toBeNull();
+    // A successful set also clears the stale pending-approval hint.
+    pinResponse = () => jsonResponse(200, pinBody);
+    fireEvent.click(screen.getByTestId('live-route-scope-pin-request-set'));
+    fireEvent.click(screen.getByTestId('live-route-scope-pin-confirm'));
+    await settle();
+    expect(screen.getByTestId('live-route-scope-pin-approval-id').textContent).toContain(
+      'approval-000005',
+    );
+    setResponse = () => jsonResponse(200, setBody);
+    fireEvent.click(screen.getByTestId('live-route-scope-set-review'));
+    fireEvent.click(screen.getByTestId('live-route-scope-set-confirm'));
+    await settle();
+    expect(screen.queryByTestId('live-route-scope-pin-approval-id')).toBeNull();
+
+    // Refusals show fixed labels with the listing unchanged; pin refusals keep
+    // the fresh reauthentication state and typed secret.
+    fireEvent.change(screen.getByTestId('live-reauth-secret-input'), {
+      target: { value: 'owner-reauth-fixture-secret' },
+    });
+    fireEvent.click(screen.getByTestId('live-reauth-button'));
+    await settle();
+    expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('fresh');
+    fireEvent.change(screen.getByTestId('live-reauth-secret-input'), {
+      target: { value: 'typed-pin-secret' },
+    });
+    setResponse = () =>
+      jsonResponse(
+        golden.write.route_scope_pin_required!.status,
+        golden.write.route_scope_pin_required!.body,
+      );
+    fireEvent.click(screen.getByTestId('live-route-scope-set-review'));
+    fireEvent.click(screen.getByTestId('live-route-scope-set-confirm'));
+    await settle();
+    expect(routeScopeSetCalls).toBe(3);
+    expect(screen.getByTestId('live-route-scope-error').textContent).toContain(
+      'Pin change requires an approval',
+    );
+    expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('fresh');
+    expect((screen.getByTestId('live-reauth-secret-input') as HTMLInputElement).value).toBe(
+      'typed-pin-secret',
+    );
+    expect(
+      screen.getByTestId(`live-route-scope-setting-project-${golden.project_id}`),
+    ).toBeTruthy();
+
+    setResponse = () => jsonResponse(400, golden.write.route_scope_invalid_body!.body);
+    fireEvent.click(screen.getByTestId('live-route-scope-set-review'));
+    fireEvent.click(screen.getByTestId('live-route-scope-set-confirm'));
+    await settle();
+    expect(routeScopeSetCalls).toBe(4);
+    expect(screen.getByTestId('live-route-scope-error').textContent).toContain(
+      'Request body rejected',
+    );
+    expect(
+      screen.getByTestId(`live-route-scope-setting-project-${golden.project_id}`),
+    ).toBeTruthy();
+
+    fireEvent.change(screen.getByTestId('live-reauth-secret-input'), {
+      target: { value: 'typed-second-secret' },
+    });
+    setResponse = () =>
+      jsonResponse(
+        golden.write.route_scope_before_reauth!.status,
+        golden.write.route_scope_before_reauth!.body,
+      );
+    fireEvent.click(screen.getByTestId('live-route-scope-set-review'));
+    fireEvent.click(screen.getByTestId('live-route-scope-set-confirm'));
+    await settle();
+    expect(routeScopeSetCalls).toBe(5);
+    expect(screen.getByTestId('live-route-scope-error').textContent).toContain(
+      'Fresh reauthentication required',
+    );
+    expect(screen.getByTestId('live-reauth-state').getAttribute('data-reauth')).toBe('none');
+    expect((screen.getByTestId('live-reauth-secret-input') as HTMLInputElement).value).toBe('');
+    expect(
+      screen.getByTestId(`live-route-scope-setting-project-${golden.project_id}`),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('live-disconnect'));
+    expect(screen.queryByTestId('live-route-scope')).toBeNull();
+  });
+
+  it('ignores stale route-scope responses and refuses double activation', async () => {
+    const storage = memoryStorage();
+    const calls: Call[] = [];
+    let enrollCount = 0;
+    let holdSet = false;
+    let setPending: ((response: unknown) => void) | null = null;
+    const setBody = golden.write.route_scope_set!.body;
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        enrollCount += 1;
+        return jsonResponse(200, {
+          session_id: `session-${enrollCount}`,
+          cookie_value: `tok-${enrollCount}`,
+          csrf_token: CSRF,
+        });
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        return jsonResponse(200, golden.task_list);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/route-scope`)) {
+        if (init.method === 'POST') {
+          if (holdSet) {
+            return await new Promise<unknown>((resolve) => {
+              setPending = resolve;
+            });
+          }
+          return jsonResponse(200, setBody);
+        }
+        return jsonResponse(200, {
+          contract_version: 11,
+          project_id: golden.project_id,
+          settings: [],
+          truncated: false,
+        });
+      }
+      return jsonResponse(404, { error: 'not_found' });
+    }) as unknown as typeof fetch;
+    const prepareSetGate = () => {
+      fireEvent.change(screen.getByTestId('live-route-scope-set-scope-ref'), {
+        target: { value: golden.project_id },
+      });
+      fireEvent.click(screen.getByTestId('live-route-scope-set-review'));
+    };
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    const setUrl = `/api/v1/projects/${golden.project_id}/route-scope`;
+
+    // A stale set response from the previous connection is ignored.
+    fireEvent.click(screen.getByTestId('live-route-scope-load'));
+    await settle();
+    holdSet = true;
+    prepareSetGate();
+    fireEvent.click(screen.getByTestId('live-route-scope-set-confirm'));
+    await settle();
+    expect(
+      calls.filter((call) => call.url.endsWith(setUrl) && call.init.method === 'POST'),
+    ).toHaveLength(1);
+    fireEvent.click(screen.getByTestId('live-disconnect'));
+    holdSet = false;
+    connectForm();
+    await settle();
+    setPending!(jsonResponse(200, setBody));
+    await settle();
+    expect(screen.queryByTestId('live-route-scope-status')).toBeNull();
+    expect(screen.queryByTestId('live-route-scope-list')).toBeNull();
+    expect(screen.getByTestId('live-route-scope-empty').textContent).toBe('No route scope loaded.');
+
+    // Double activation of the confirm control sends one request.
+    cleanup();
+    let pendingCount = 0;
+    let resolveDouble: ((response: unknown) => void) | null = null;
+    const holdingFetch = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      if (url.endsWith(`/projects/${golden.project_id}/route-scope`)) {
+        if (init.method === 'POST') {
+          pendingCount += 1;
+          return await new Promise<unknown>((resolve) => {
+            resolveDouble = resolve;
+          });
+        }
+        return jsonResponse(200, {
+          contract_version: 11,
+          project_id: golden.project_id,
+          settings: [],
+          truncated: false,
+        });
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        return jsonResponse(200, {
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        });
+      }
+      return jsonResponse(200, golden.task_list);
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={memoryStorage()}
+        fetchImpl={holdingFetch}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    fireEvent.click(screen.getByTestId('live-route-scope-load'));
+    await settle();
+    prepareSetGate();
+    fireEvent.click(screen.getByTestId('live-route-scope-set-confirm'));
+    fireEvent.click(screen.getByTestId('live-route-scope-set-confirm'));
+    await settle();
+    expect(pendingCount).toBe(1);
+    resolveDouble!(jsonResponse(200, setBody));
+    await settle();
+    expect(pendingCount).toBe(1);
+    expect(screen.queryByTestId('live-route-scope-set-confirm-panel')).toBeNull();
+    expect(screen.getByTestId('live-route-scope-status').textContent).toBe(
+      `Route scope set for project:${golden.project_id}.`,
+    );
+  });
+
+  it('keeps the route-scope confirmation focusable while busy and resets busy on disconnect', async () => {
+    const storage = memoryStorage();
+    const pendingSets: Array<(response: unknown) => void> = [];
+    let setCalls = 0;
+    let enrollCount = 0;
+    const setBody = golden.write.route_scope_set!.body;
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        enrollCount += 1;
+        return jsonResponse(200, {
+          session_id: `session-${enrollCount}`,
+          cookie_value: `tok-${enrollCount}`,
+          csrf_token: CSRF,
+        });
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        return jsonResponse(200, golden.task_list);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/route-scope`)) {
+        if (init.method === 'POST') {
+          setCalls += 1;
+          return await new Promise<unknown>((resolve) => {
+            pendingSets.push(resolve);
+          });
+        }
+        return jsonResponse(200, {
+          contract_version: 11,
+          project_id: golden.project_id,
+          settings: [],
+          truncated: false,
+        });
+      }
+      return jsonResponse(404, { error: 'not_found' });
+    }) as unknown as typeof fetch;
+    const prepareSetGate = () => {
+      fireEvent.change(screen.getByTestId('live-route-scope-set-scope-ref'), {
+        target: { value: golden.project_id },
+      });
+      fireEvent.click(screen.getByTestId('live-route-scope-set-review'));
+    };
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    fireEvent.click(screen.getByTestId('live-route-scope-load'));
+    await settle();
+
+    prepareSetGate();
+    const confirm = screen.getByTestId('live-route-scope-set-confirm') as HTMLButtonElement;
+    expect(document.activeElement).toBe(confirm);
+    fireEvent.click(confirm);
+    await settle();
+    expect(setCalls).toBe(1);
+    expect(confirm.disabled).toBe(false);
+    expect(confirm.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(confirm);
+    const close = screen.getByTestId('live-route-scope-set-close') as HTMLButtonElement;
+    expect(close.disabled).toBe(false);
+    expect(close.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(confirm);
+    fireEvent.click(close);
+    await settle();
+    expect(setCalls).toBe(1);
+    expect(screen.getByTestId('live-route-scope-set-confirm-panel')).toBeTruthy();
+
+    // Disconnect resets the in-flight busy state so the next connection's
+    // route-scope controls are usable before the stale promise settles.
+    fireEvent.click(screen.getByTestId('live-disconnect'));
+    connectForm();
+    await settle();
+    expect((screen.getByTestId('live-route-scope-load') as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByTestId('live-route-scope-load'));
+    await settle();
+    prepareSetGate();
+    fireEvent.click(screen.getByTestId('live-route-scope-set-confirm'));
+    await settle();
+    expect(setCalls).toBe(2);
+    expect(screen.getByTestId('live-route-scope-set-confirm').getAttribute('aria-disabled')).toBe(
+      'true',
+    );
+    pendingSets[0]!(jsonResponse(200, setBody));
+    await settle();
+    expect(screen.queryByTestId('live-route-scope-status')).toBeNull();
+    expect(screen.getByTestId('live-route-scope-set-confirm-panel')).toBeTruthy();
+    expect(screen.getByTestId('live-route-scope-set-confirm').getAttribute('aria-disabled')).toBe(
+      'true',
+    );
+    pendingSets[1]!(jsonResponse(200, setBody));
+    await settle();
+    expect(screen.queryByTestId('live-route-scope-set-confirm-panel')).toBeNull();
+    expect(screen.getByTestId('live-route-scope-status').textContent).toBe(
+      `Route scope set for project:${golden.project_id}.`,
+    );
+  });
 });

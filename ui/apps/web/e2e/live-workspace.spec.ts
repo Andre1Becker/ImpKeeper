@@ -1677,3 +1677,440 @@ test('live approval inbox loads on demand and decides only after confirmation an
     ),
   ).toBe(true);
 });
+
+test('live route scope loads on demand and changes only after confirmation and passes accessibility', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
+  expectedConsoleErrors = [
+    'Failed to load resource: the server responded with a status of 409 (Conflict)',
+    'Failed to load resource: the server responded with a status of 403 (Forbidden)',
+  ];
+  const secret = 'owner-reauth-fixture-secret';
+  const listBody = golden.write.route_scope_list!.body;
+  const setBody = golden.write.route_scope_set!.body;
+  const setApprovedBody = golden.write.route_scope_set_approved!.body;
+  const clearBody = golden.write.route_scope_clear!.body;
+  const pinBody = golden.write.route_scope_pin_approval!.body;
+  const listLog: Array<{
+    path: string;
+    method: string;
+    headers: Record<string, string>;
+    body: string | null;
+  }> = [];
+  const writeLog: Array<{
+    path: string;
+    headers: Record<string, string>;
+    body: Record<string, unknown>;
+  }> = [];
+  const pinLog: Array<{
+    path: string;
+    headers: Record<string, string>;
+    body: Record<string, unknown>;
+  }> = [];
+  const paths: string[] = [];
+  let setMode: 'normal' | 'pinRequired' | 'approved' | 'beforeReauth' = 'normal';
+  await page.route(/\/api\/v1\//, async (route: Route) => {
+    const request = route.request();
+    const url = request.url();
+    const pathname = new URL(url).pathname;
+    paths.push(pathname);
+    if (url.endsWith('/api/v1/auth/enroll')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        }),
+      });
+      return;
+    }
+    if (url.endsWith('/api/v1/auth/reauth')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(golden.write.reauth_success!.body),
+      });
+      return;
+    }
+    if (url.includes('/events')) {
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+        body: `event: resync\ndata: ${JSON.stringify({
+          contract_version: 11,
+          error: 'resync_required',
+          min_seq: 2,
+        })}\n\n`,
+      });
+      return;
+    }
+    if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(golden.task_list),
+      });
+      return;
+    }
+    if (url.endsWith(`/projects/${golden.project_id}/route-scope/pin-approval`)) {
+      const body = request.postDataJSON() as Record<string, unknown>;
+      pinLog.push({ path: pathname, headers: request.headers(), body });
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(pinBody),
+      });
+      return;
+    }
+    if (url.endsWith(`/projects/${golden.project_id}/route-scope`)) {
+      if (request.method() === 'GET') {
+        listLog.push({
+          path: pathname,
+          method: request.method(),
+          headers: request.headers(),
+          body: request.postData(),
+        });
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(listBody),
+        });
+        return;
+      }
+      const body = request.postDataJSON() as Record<string, unknown>;
+      writeLog.push({ path: pathname, headers: request.headers(), body });
+      if (body.action === 'clear') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(clearBody),
+        });
+        return;
+      }
+      if (
+        setMode === 'pinRequired' &&
+        body.pinned_provider === 'provider-a' &&
+        body.pinned_model === 'model-a' &&
+        !('approval_id' in body)
+      ) {
+        await route.fulfill({
+          status: 409,
+          contentType: 'application/json',
+          body: JSON.stringify(golden.write.route_scope_pin_required!.body),
+        });
+        return;
+      }
+      if (setMode === 'beforeReauth') {
+        await route.fulfill({
+          status: 403,
+          contentType: 'application/json',
+          body: JSON.stringify(golden.write.route_scope_before_reauth!.body),
+        });
+        return;
+      }
+      if (setMode === 'approved' && body.approval_id === 'approval-000005') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(setApprovedBody),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(setBody),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'not_found' }),
+    });
+  });
+
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await connect(page);
+  await expect(page.getByRole('region', { name: 'Route scope' })).toBeVisible();
+  await expect(page.getByTestId('live-route-scope-load')).toHaveText('Load route scope');
+  await expect(page.getByTestId('live-route-scope-empty')).toHaveText('No route scope loaded.');
+  expect(listLog).toHaveLength(0);
+  expect(writeLog).toHaveLength(0);
+  expect(pinLog).toHaveLength(0);
+  await page.getByTestId('live-reload-tasks').click();
+  await expect(page.getByTestId('live-route-scope-empty')).toHaveText('No route scope loaded.');
+  expect(listLog).toHaveLength(0);
+
+  // Explicit load sends one same-origin GET with no parameters and renders all
+  // ten stored setting keys.
+  await page.getByTestId('live-route-scope-load').click();
+  await expect(page.getByTestId('live-route-scope-list')).toBeVisible();
+  expect(listLog).toHaveLength(1);
+  expect(listLog[0]!.path).toBe(`/api/v1/projects/${golden.project_id}/route-scope`);
+  expect(listLog[0]!.method).toBe('GET');
+  expect(listLog[0]!.headers['accept']).toContain('application/json');
+  expect(listLog[0]!.headers['x-csrf-token']).toBeUndefined();
+  expect(listLog[0]!.body).toBeNull();
+  const row = page.getByTestId(`live-route-scope-setting-project-${golden.project_id}`);
+  for (const text of [
+    'Scope project',
+    `Scope ref ${golden.project_id}`,
+    'Route mode automatic',
+    'Policy standard',
+    'Local only false',
+    'Allowed providers provider-a, provider-b',
+    'Pinned provider None',
+    'Pinned model None',
+    'Paid fallback authorized true',
+    'Updated 2026-01-01 00:00 UTC',
+  ]) {
+    await expect(row).toContainText(text);
+  }
+
+  // Client validation refuses invalid scope references without any request.
+  await page.getByTestId('live-route-scope-set-review').click();
+  await expect(page.getByTestId('live-route-scope-error')).toContainText('Scope reference');
+  await page.getByTestId('live-route-scope-set-scope-ref').fill('other-project');
+  await page.getByTestId('live-route-scope-set-review').click();
+  await expect(page.getByTestId('live-route-scope-error')).toContainText(
+    'Project scope requires the scope reference to equal the connected project.',
+  );
+  expect(writeLog).toHaveLength(0);
+
+  await page.getByTestId('live-route-scope-set-scope-ref').fill(golden.project_id);
+  await page.getByTestId('live-route-scope-set-allowed-providers').fill('provider-a, provider-b');
+  await page.getByTestId('live-route-scope-set-paid-fallback').selectOption('true');
+  await page.getByTestId('live-route-scope-set-review').click();
+  const setGate = page.getByTestId('live-route-scope-set-confirm-text');
+  for (const text of [
+    golden.project_id,
+    'scope project',
+    `scope_ref ${golden.project_id}`,
+    'route_mode automatic',
+    'policy standard',
+    'local_only false',
+    'allowed_providers provider-a, provider-b',
+    'pinned_provider Not sent (omitted)',
+    'pinned_model Not sent (omitted)',
+    'paid_fallback_authorized true',
+    'approval_id Not sent (omitted)',
+  ]) {
+    await expect(setGate).toContainText(text);
+  }
+  await expect(page.getByTestId('live-route-scope-set-confirm')).toBeFocused();
+  expect(writeLog).toHaveLength(0);
+  await page.getByTestId('live-route-scope-set-close').click();
+  await expect(page.getByTestId('live-route-scope-set-confirm-panel')).toHaveCount(0);
+  await expect(page.getByTestId('live-route-scope-set-review')).toBeFocused();
+  expect(writeLog).toHaveLength(0);
+
+  // Keyboard operation: Enter on the focused review button opens the gate and
+  // moves focus to confirm; Enter sends one exact set request.
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-route-scope-set-confirm-panel')).toBeVisible();
+  await expect(page.getByTestId('live-route-scope-set-confirm')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-route-scope-status')).toHaveText(
+    `Route scope set for project:${golden.project_id}.`,
+  );
+  expect(writeLog).toHaveLength(1);
+  expect(writeLog[0]!.path).toBe(`/api/v1/projects/${golden.project_id}/route-scope`);
+  expect(writeLog[0]!.body).toEqual({
+    action: 'set',
+    scope: 'project',
+    scope_ref: golden.project_id,
+    route_mode: 'automatic',
+    policy: 'standard',
+    local_only: false,
+    allowed_providers: ['provider-a', 'provider-b'],
+    paid_fallback_authorized: true,
+  });
+  expect(writeLog[0]!.headers['x-csrf-token']).toBe(CSRF);
+  expect(writeLog[0]!.headers['origin']).toBe(BASE_URL);
+  expect(writeLog[0]!.headers['content-type']).toContain('application/json');
+
+  // Clear form gate names project, scope, scope_ref and approval id; one exact
+  // body removes the row on 200.
+  await page.getByTestId('live-route-scope-clear-scope-ref').fill(golden.project_id);
+  await page.getByTestId('live-route-scope-clear-review').click();
+  const clearGate = page.getByTestId('live-route-scope-clear-confirm-text');
+  await expect(clearGate).toContainText(golden.project_id);
+  await expect(clearGate).toContainText('scope project');
+  await expect(clearGate).toContainText(`scope_ref ${golden.project_id}`);
+  await expect(clearGate).toContainText('approval_id Not sent (omitted)');
+  await expect(page.getByTestId('live-route-scope-clear-confirm')).toBeFocused();
+  expect(writeLog).toHaveLength(1);
+  await page.getByTestId('live-route-scope-clear-confirm').click();
+  await expect(page.getByTestId('live-route-scope-status')).toHaveText(
+    `Route scope cleared for project:${golden.project_id}.`,
+  );
+  expect(writeLog).toHaveLength(2);
+  expect(writeLog[1]!.body).toEqual({
+    action: 'clear',
+    scope: 'project',
+    scope_ref: golden.project_id,
+  });
+  await expect(page.getByTestId('live-route-scope-empty')).toHaveText(
+    'No route scope settings in this project.',
+  );
+
+  // Planned pin-approval request then Approved set: a pin-changing set without
+  // an approval id is refused 409 pin_approval_required with no listing change.
+  setMode = 'pinRequired';
+  await page.getByTestId('live-route-scope-set-pinned-provider').fill('provider-a');
+  await page.getByTestId('live-route-scope-set-pinned-model').fill('model-a');
+  await page.getByTestId('live-route-scope-set-allowed-providers').fill('');
+  await page.getByTestId('live-route-scope-set-paid-fallback').selectOption('absent');
+  await page.getByTestId('live-route-scope-set-mode').selectOption('pinned');
+  await page.getByTestId('live-route-scope-set-review').click();
+  await page.getByTestId('live-route-scope-set-confirm').click();
+  await expect(page.getByTestId('live-route-scope-error')).toContainText(
+    'Pin change requires an approval',
+  );
+  expect(writeLog).toHaveLength(3);
+  expect(writeLog[2]!.body).toEqual({
+    action: 'set',
+    scope: 'project',
+    scope_ref: golden.project_id,
+    route_mode: 'pinned',
+    policy: 'standard',
+    local_only: false,
+    pinned_provider: 'provider-a',
+    pinned_model: 'model-a',
+  });
+  await expect(page.getByTestId('live-route-scope-empty')).toHaveText(
+    'No route scope settings in this project.',
+  );
+
+  await page.getByTestId('live-route-scope-pin-request-set').click();
+  const pinGate = page.getByTestId('live-route-scope-pin-confirm-text');
+  await expect(pinGate).toContainText(golden.project_id);
+  await expect(pinGate).toContainText('action set');
+  await expect(pinGate).toContainText(`scope_ref ${golden.project_id}`);
+  await expect(pinGate).toContainText('pinned_provider provider-a');
+  await expect(pinGate).toContainText('pinned_model model-a');
+  await expect(page.getByTestId('live-route-scope-pin-confirm')).toBeFocused();
+  expect(pinLog).toHaveLength(0);
+  await page.getByTestId('live-route-scope-pin-confirm').click();
+  await expect(page.getByTestId('live-route-scope-pin-approval-id')).toContainText(
+    'approval-000005',
+  );
+  await expect(page.getByTestId('live-route-scope-status')).toContainText('Approval inbox');
+  expect(pinLog).toHaveLength(1);
+  expect(pinLog[0]!.path).toBe(`/api/v1/projects/${golden.project_id}/route-scope/pin-approval`);
+  expect(pinLog[0]!.body).toEqual({
+    action: 'set',
+    scope: 'project',
+    scope_ref: golden.project_id,
+    pinned_provider: 'provider-a',
+    pinned_model: 'model-a',
+  });
+  expect(pinLog[0]!.headers['x-csrf-token']).toBe(CSRF);
+  expect(pinLog[0]!.headers['origin']).toBe(BASE_URL);
+  expect(pinLog[0]!.headers['content-type']).toContain('application/json');
+
+  setMode = 'approved';
+  await page.getByTestId('live-route-scope-set-approval-id').fill('approval-000005');
+  await page.getByTestId('live-route-scope-set-review').click();
+  const approvedGate = page.getByTestId('live-route-scope-set-confirm-text');
+  await expect(approvedGate).toContainText('approval_id approval-000005');
+  await expect(approvedGate).toContainText('pinned_provider provider-a');
+  await page.getByTestId('live-route-scope-set-confirm').click();
+  await expect(page.getByTestId('live-route-scope-status')).toHaveText(
+    `Route scope set for project:${golden.project_id}.`,
+  );
+  expect(writeLog).toHaveLength(4);
+  expect(writeLog[3]!.body).toEqual({
+    action: 'set',
+    scope: 'project',
+    scope_ref: golden.project_id,
+    route_mode: 'pinned',
+    policy: 'standard',
+    local_only: false,
+    pinned_provider: 'provider-a',
+    pinned_model: 'model-a',
+    approval_id: 'approval-000005',
+  });
+  const approvedRow = page.getByTestId(`live-route-scope-setting-project-${golden.project_id}`);
+  await expect(approvedRow).toContainText('Route mode pinned');
+  await expect(approvedRow).toContainText('Pinned provider provider-a');
+  await expect(approvedRow).toContainText('Pinned model model-a');
+
+  // fresh_reauth_required clears the reauthentication state and typed secret
+  // with the listing unchanged and no automatic retry.
+  await page.getByTestId('live-reauth-secret-input').fill(secret);
+  await page.getByTestId('live-reauth-button').click();
+  await expect(page.getByTestId('live-reauth-state')).toHaveAttribute('data-reauth', 'fresh');
+  await page.getByTestId('live-reauth-secret-input').fill('typed-second-secret');
+  setMode = 'beforeReauth';
+  await page.getByTestId('live-route-scope-set-review').click();
+  await page.getByTestId('live-route-scope-set-confirm').click();
+  await expect(page.getByTestId('live-route-scope-error')).toContainText(
+    'Fresh reauthentication required',
+  );
+  await expect(page.getByTestId('live-reauth-state')).toHaveAttribute('data-reauth', 'none');
+  await expect(page.getByTestId('live-reauth-secret-input')).toHaveValue('');
+  expect(writeLog).toHaveLength(5);
+  await page.waitForTimeout(400);
+  expect(writeLog).toHaveLength(5);
+  expect(await page.content()).not.toContain(secret);
+  await expect(approvedRow).toBeVisible();
+
+  // Keep a route-scope confirmation gate open while auditing accessibility.
+  await page.getByTestId('live-route-scope-set-review').click();
+  await expect(page.getByTestId('live-route-scope-set-confirm-panel')).toBeVisible();
+  const metrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    verticalOverflow: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+  }));
+  expect(metrics.horizontalOverflow).toBeLessThanOrEqual(1);
+  expect(metrics.verticalOverflow).toBeLessThanOrEqual(1);
+  const axe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(axe.violations).toEqual([]);
+
+  await page.setViewportSize({ width: 640, height: 450 });
+  const zoomMetrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  }));
+  expect(zoomMetrics.horizontalOverflow).toBeLessThanOrEqual(1);
+  const zoomAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(zoomAxe.violations).toEqual([]);
+
+  // The open route-scope gate also passes axe in the light appearance.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.reload();
+  await connect(page);
+  await expect(page.getByTestId('live-route-scope')).toBeVisible();
+  await page.getByTestId('live-route-scope-load').click();
+  await expect(page.getByTestId('live-route-scope-list')).toBeVisible();
+  await page.getByTestId('live-route-scope-set-scope-ref').fill(golden.project_id);
+  await page.getByTestId('live-route-scope-set-review').click();
+  await expect(page.getByTestId('live-route-scope-set-confirm-panel')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-resolved', 'light');
+  const lightAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(lightAxe.violations).toEqual([]);
+
+  expect(writeLog).toHaveLength(5);
+  expect(
+    paths.every(
+      (pathname) =>
+        pathname === '/api/v1/auth/enroll' ||
+        pathname === '/api/v1/auth/reauth' ||
+        pathname === `/api/v1/projects/${golden.project_id}/tasks` ||
+        pathname === `/api/v1/projects/${golden.project_id}/tasks/task-alpha/events` ||
+        pathname === `/api/v1/projects/${golden.project_id}/route-scope` ||
+        pathname === `/api/v1/projects/${golden.project_id}/route-scope/pin-approval`,
+    ),
+  ).toBe(true);
+});

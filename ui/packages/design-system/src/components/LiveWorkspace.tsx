@@ -27,9 +27,20 @@ import {
   LIVE_GOAL_MAX_CHARS,
   LIVE_NOTE_MAX_CHARS,
   LIVE_PAYLOAD_INVALID,
+  LIVE_PIN_APPROVAL_ID_CHARS,
+  LIVE_ROUTE_MODES,
+  LIVE_ROUTE_POLICIES,
+  LIVE_ROUTE_SCOPES,
+  LIVE_ROUTE_SCOPE_LIST_LIMIT,
+  LIVE_ROUTE_SCOPE_PIN_MODEL_CHARS,
+  LIVE_ROUTE_SCOPE_PIN_PROVIDER_CHARS,
+  LIVE_ROUTE_SCOPE_PROVIDER_LIMIT,
+  LIVE_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS,
+  LIVE_ROUTE_SCOPE_REF_CHARS,
   LIVE_SOURCE_LABEL,
   LIVE_STREAM_EVENT_LIMIT,
   LIVE_STREAM_PROTOCOL,
+  clearLiveRouteScope,
   controlLiveTask,
   decideLiveApproval,
   enrollLiveDevice,
@@ -39,16 +50,21 @@ import {
   isLiveGoal,
   isLiveProjectToken,
   isLiveReauthSecret,
+  isLiveRouteScopeToken,
   isLiveSteerNote,
   isLiveTaskToken,
   listLiveApprovals,
+  listLiveRouteScope,
   liveApprovalDecisionErrorLabel,
   liveErrorLabel,
+  mergeLiveRouteScopeSetting,
   mergeLiveTask,
   readLiveDraft,
   readLiveGoalDraft,
   reauthLiveOwner,
+  requestLivePinApproval,
   runLiveTaskStream,
+  setLiveRouteScope,
   steerLiveTask,
   submitLiveTask,
   validateLiveApiBase,
@@ -59,6 +75,10 @@ import {
   type LiveApprovalSummary,
   type LiveControlAction,
   type LiveDraftStorage,
+  type LiveRouteScopeList,
+  type LiveRouteScopeMode,
+  type LiveRouteScopePolicy,
+  type LiveRouteScopeScope,
   type LiveStreamSnapshot,
   type LiveTaskList,
   type LiveTaskSummary,
@@ -202,6 +222,108 @@ const CONTROL_ACTION_VERBS: Record<LiveControlAction, string> = {
   resume: 'Resume',
 };
 
+interface PendingRouteScopeSet {
+  scope: LiveRouteScopeScope;
+  scopeRef: string;
+  routeMode: LiveRouteScopeMode;
+  policy: LiveRouteScopePolicy;
+  localOnly: boolean;
+  allowedProviders?: string[] | null;
+  pinnedProvider?: string | null;
+  pinnedModel?: string | null;
+  paidFallbackAuthorized?: boolean | null;
+  approvalId?: string;
+}
+
+interface PendingRouteScopeClear {
+  scope: LiveRouteScopeScope;
+  scopeRef: string;
+  approvalId?: string;
+}
+
+interface PendingPinApproval {
+  action: 'set' | 'clear';
+  scope: LiveRouteScopeScope;
+  scopeRef: string;
+  pinnedProvider: string | null;
+  pinnedModel: string | null;
+}
+
+type RouteScopePaidFallbackOption = 'absent' | 'true' | 'false';
+
+type RouteScopeFieldKey =
+  | 'set-scope-ref'
+  | 'set-allowed-providers'
+  | 'set-pinned-provider'
+  | 'set-pinned-model'
+  | 'set-approval-id'
+  | 'clear-scope-ref'
+  | 'clear-approval-id';
+
+function parseRouteScopeAllowedProviders(
+  text: string,
+): { ok: true; value: string[] | undefined } | { ok: false; message: string } {
+  if (text.trim().length === 0) {
+    return { ok: true, value: undefined };
+  }
+  const seen: string[] = [];
+  for (const part of text.split(',')) {
+    const token = part.trim();
+    if (token.length === 0) {
+      return {
+        ok: false,
+        message: 'Allowed providers must be comma-separated tokens without empty entries.',
+      };
+    }
+    if (!isLiveRouteScopeToken(token, LIVE_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS)) {
+      return {
+        ok: false,
+        message: `Allowed providers must be comma-separated tokens of 1-${LIVE_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS} characters without spaces.`,
+      };
+    }
+    if (!seen.includes(token)) {
+      seen.push(token);
+    }
+  }
+  if (seen.length > LIVE_ROUTE_SCOPE_PROVIDER_LIMIT) {
+    return {
+      ok: false,
+      message: `Allowed providers must contain at most ${LIVE_ROUTE_SCOPE_PROVIDER_LIMIT} unique tokens.`,
+    };
+  }
+  return { ok: true, value: seen };
+}
+
+function routeScopeTokenText(value: string | null | undefined): string {
+  if (value === undefined) {
+    return 'Not sent (omitted)';
+  }
+  if (value === null) {
+    return 'null';
+  }
+  return value;
+}
+
+function routeScopeProvidersText(value: string[] | null | undefined): string {
+  if (value === undefined) {
+    return 'Not sent (omitted)';
+  }
+  if (value === null) {
+    return 'null';
+  }
+  return value.length === 0 ? '[]' : value.join(', ');
+}
+
+function routeScopeBooleanText(value: boolean | null | undefined): string {
+  if (value === undefined) {
+    return 'Not sent (omitted)';
+  }
+  if (value === null) {
+    return 'null';
+  }
+  return value ? 'true' : 'false';
+}
+
 function taskMeta(task: LiveTaskSummary): string[] {
   const parts = [
     `Step ${task.step}`,
@@ -299,6 +421,45 @@ export function LiveWorkspace({
   const approvalFocusReturnRef = useRef<HTMLButtonElement | null>(null);
   const approvalConfirmRef = useRef<HTMLButtonElement | null>(null);
   const approvalFallbackRef = useRef<HTMLButtonElement | null>(null);
+  const [routeScopeList, setRouteScopeList] = useState<LiveRouteScopeList | null>(null);
+  const [routeScopeError, setRouteScopeError] = useState<string | null>(null);
+  const [routeScopeStatus, setRouteScopeStatus] = useState<string | null>(null);
+  const [routeScopeInvalidField, setRouteScopeInvalidField] = useState<RouteScopeFieldKey | null>(
+    null,
+  );
+  const [routeScopePendingApprovalId, setRouteScopePendingApprovalId] = useState<string | null>(
+    null,
+  );
+  const [routeScopeLoadBusy, setRouteScopeLoadBusy] = useState(false);
+  const routeScopeLoadBusyRef = useRef(false);
+  const [routeScopeBusy, setRouteScopeBusy] = useState(false);
+  const routeScopeBusyRef = useRef(false);
+  const [pendingRouteScopeSet, setPendingRouteScopeSet] = useState<PendingRouteScopeSet | null>(
+    null,
+  );
+  const [pendingRouteScopeClear, setPendingRouteScopeClear] =
+    useState<PendingRouteScopeClear | null>(null);
+  const [pendingPinApproval, setPendingPinApproval] = useState<PendingPinApproval | null>(null);
+  const routeScopeTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const routeScopeFocusReturnRef = useRef<HTMLButtonElement | null>(null);
+  const routeScopeConfirmRef = useRef<HTMLButtonElement | null>(null);
+  const routeScopeFallbackRef = useRef<HTMLButtonElement | null>(null);
+  const routeScopeSetTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const routeScopeClearTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [routeScopeSetScope, setRouteScopeSetScope] = useState<LiveRouteScopeScope>('project');
+  const [routeScopeSetRefInput, setRouteScopeSetRefInput] = useState('');
+  const [routeScopeSetMode, setRouteScopeSetMode] = useState<LiveRouteScopeMode>('automatic');
+  const [routeScopeSetPolicy, setRouteScopeSetPolicy] = useState<LiveRouteScopePolicy>('standard');
+  const [routeScopeSetLocalOnly, setRouteScopeSetLocalOnly] = useState(false);
+  const [routeScopeSetAllowedInput, setRouteScopeSetAllowedInput] = useState('');
+  const [routeScopeSetPinnedProviderInput, setRouteScopeSetPinnedProviderInput] = useState('');
+  const [routeScopeSetPinnedModelInput, setRouteScopeSetPinnedModelInput] = useState('');
+  const [routeScopeSetPaidFallback, setRouteScopeSetPaidFallback] =
+    useState<RouteScopePaidFallbackOption>('absent');
+  const [routeScopeSetApprovalInput, setRouteScopeSetApprovalInput] = useState('');
+  const [routeScopeClearScope, setRouteScopeClearScope] = useState<LiveRouteScopeScope>('project');
+  const [routeScopeClearRefInput, setRouteScopeClearRefInput] = useState('');
+  const [routeScopeClearApprovalInput, setRouteScopeClearApprovalInput] = useState('');
   const sessionEpochRef = useRef(0);
   const taskListRef = useRef<LiveTaskList | null>(null);
 
@@ -335,6 +496,31 @@ export function LiveWorkspace({
     setPendingApproval(null);
     setApprovalError(null);
     setApprovalStatus(null);
+    routeScopeLoadBusyRef.current = false;
+    setRouteScopeLoadBusy(false);
+    routeScopeBusyRef.current = false;
+    setRouteScopeBusy(false);
+    setRouteScopeList(null);
+    setPendingRouteScopeSet(null);
+    setPendingRouteScopeClear(null);
+    setPendingPinApproval(null);
+    setRouteScopePendingApprovalId(null);
+    setRouteScopeError(null);
+    setRouteScopeInvalidField(null);
+    setRouteScopeStatus(null);
+    setRouteScopeSetScope('project');
+    setRouteScopeSetRefInput('');
+    setRouteScopeSetMode('automatic');
+    setRouteScopeSetPolicy('standard');
+    setRouteScopeSetLocalOnly(false);
+    setRouteScopeSetAllowedInput('');
+    setRouteScopeSetPinnedProviderInput('');
+    setRouteScopeSetPinnedModelInput('');
+    setRouteScopeSetPaidFallback('absent');
+    setRouteScopeSetApprovalInput('');
+    setRouteScopeClearScope('project');
+    setRouteScopeClearRefInput('');
+    setRouteScopeClearApprovalInput('');
   }, []);
 
   const systemDark = useMemo(() => prefersDark(), []);
@@ -770,6 +956,42 @@ export function LiveWorkspace({
     }
   }, [approvalList]);
 
+  useEffect(() => {
+    routeScopeFocusReturnRef.current = null;
+    setPendingRouteScopeSet(null);
+    setPendingRouteScopeClear(null);
+    setPendingPinApproval(null);
+    setRouteScopeError(null);
+    setRouteScopeStatus(null);
+  }, [connectedProject]);
+
+  const routeScopeGateKey =
+    pendingRouteScopeSet !== null
+      ? 'set'
+      : pendingRouteScopeClear !== null
+        ? 'clear'
+        : pendingPinApproval !== null
+          ? 'pin'
+          : null;
+
+  useEffect(() => {
+    if (routeScopeGateKey !== null) {
+      routeScopeFocusReturnRef.current = routeScopeTriggerRef.current;
+      routeScopeConfirmRef.current?.focus();
+      return;
+    }
+    const previous = routeScopeFocusReturnRef.current;
+    routeScopeFocusReturnRef.current = null;
+    if (previous === null) {
+      return;
+    }
+    if (previous.isConnected) {
+      previous.focus();
+      return;
+    }
+    routeScopeFallbackRef.current?.focus();
+  }, [routeScopeGateKey]);
+
   const events = activeStream.events;
   const groups = useMemo(() => groupActivity(events.map((frame) => frame.event)), [events]);
   const items = groups[0]?.items ?? [];
@@ -1084,6 +1306,471 @@ export function LiveWorkspace({
     setApprovalStatus(`Approval ${decided.approval_id} ${decided.status}.`);
   };
 
+  const loadRouteScope = async () => {
+    if (
+      csrfToken === null ||
+      connectedProject === null ||
+      routeScopeLoadBusyRef.current ||
+      routeScopeBusyRef.current
+    ) {
+      return;
+    }
+    const project = connectedProject;
+    const epoch = sessionEpochRef.current;
+    routeScopeLoadBusyRef.current = true;
+    setRouteScopeLoadBusy(true);
+    setPendingRouteScopeSet(null);
+    setPendingRouteScopeClear(null);
+    setPendingPinApproval(null);
+    setRouteScopeError(null);
+    setRouteScopeInvalidField(null);
+    setRouteScopeStatus(null);
+    const result = await listLiveRouteScope({
+      apiBase: base,
+      projectId: project,
+      fetchImpl,
+    });
+    if (sessionEpochRef.current !== epoch) {
+      return;
+    }
+    routeScopeLoadBusyRef.current = false;
+    setRouteScopeLoadBusy(false);
+    if (!result.ok) {
+      if (result.label === LIVE_ERROR_FRESH_REAUTH) {
+        setReauthActive(false);
+        setReauthSecret('');
+      }
+      setRouteScopeError(writeErrorText(result.label));
+      return;
+    }
+    setRouteScopePendingApprovalId(null);
+    setRouteScopeList(result.value);
+  };
+
+  const routeScopeRefError = (
+    scope: LiveRouteScopeScope,
+    scopeRef: string,
+    project: string,
+  ): string | null => {
+    if (!(LIVE_ROUTE_SCOPES as readonly string[]).includes(scope)) {
+      return 'Select a valid route-scope scope.';
+    }
+    if (!isLiveRouteScopeToken(scopeRef, LIVE_ROUTE_SCOPE_REF_CHARS)) {
+      return `Scope reference must be 1-${LIVE_ROUTE_SCOPE_REF_CHARS} characters of letters, digits, underscores, hyphens, dots or colons.`;
+    }
+    if (scope === 'project' && scopeRef !== project) {
+      return 'Project scope requires the scope reference to equal the connected project.';
+    }
+    return null;
+  };
+
+  const reviewRouteScopeSet = () => {
+    if (connectedProject === null || routeScopeBusyRef.current) {
+      return;
+    }
+    const scopeError = routeScopeRefError(
+      routeScopeSetScope,
+      routeScopeSetRefInput,
+      connectedProject,
+    );
+    if (scopeError !== null) {
+      setPendingRouteScopeSet(null);
+      setPendingRouteScopeClear(null);
+      setPendingPinApproval(null);
+      setRouteScopeStatus(null);
+      setRouteScopeInvalidField('set-scope-ref');
+      setRouteScopeError(scopeError);
+      return;
+    }
+    if (!(LIVE_ROUTE_MODES as readonly string[]).includes(routeScopeSetMode)) {
+      setPendingRouteScopeSet(null);
+      setRouteScopeStatus(null);
+      setRouteScopeInvalidField(null);
+      setRouteScopeError('Select a valid route mode.');
+      return;
+    }
+    if (!(LIVE_ROUTE_POLICIES as readonly string[]).includes(routeScopeSetPolicy)) {
+      setPendingRouteScopeSet(null);
+      setRouteScopeStatus(null);
+      setRouteScopeInvalidField(null);
+      setRouteScopeError('Select a valid route policy.');
+      return;
+    }
+    const allowed = parseRouteScopeAllowedProviders(routeScopeSetAllowedInput);
+    if (!allowed.ok) {
+      setPendingRouteScopeSet(null);
+      setRouteScopeStatus(null);
+      setRouteScopeInvalidField('set-allowed-providers');
+      setRouteScopeError(allowed.message);
+      return;
+    }
+    let pinnedProvider: string | undefined;
+    if (routeScopeSetPinnedProviderInput.length > 0) {
+      if (
+        !isLiveRouteScopeToken(
+          routeScopeSetPinnedProviderInput,
+          LIVE_ROUTE_SCOPE_PIN_PROVIDER_CHARS,
+        )
+      ) {
+        setPendingRouteScopeSet(null);
+        setRouteScopeStatus(null);
+        setRouteScopeInvalidField('set-pinned-provider');
+        setRouteScopeError(
+          `Pinned provider must be 1-${LIVE_ROUTE_SCOPE_PIN_PROVIDER_CHARS} characters of letters, digits, underscores, hyphens, dots or colons.`,
+        );
+        return;
+      }
+      pinnedProvider = routeScopeSetPinnedProviderInput;
+    }
+    let pinnedModel: string | undefined;
+    if (routeScopeSetPinnedModelInput.length > 0) {
+      if (!isLiveRouteScopeToken(routeScopeSetPinnedModelInput, LIVE_ROUTE_SCOPE_PIN_MODEL_CHARS)) {
+        setPendingRouteScopeSet(null);
+        setRouteScopeStatus(null);
+        setRouteScopeInvalidField('set-pinned-model');
+        setRouteScopeError(
+          `Pinned model must be 1-${LIVE_ROUTE_SCOPE_PIN_MODEL_CHARS} characters of letters, digits, underscores, hyphens, dots or colons.`,
+        );
+        return;
+      }
+      pinnedModel = routeScopeSetPinnedModelInput;
+    }
+    let approvalId: string | undefined;
+    if (routeScopeSetApprovalInput.length > 0) {
+      if (!isLiveRouteScopeToken(routeScopeSetApprovalInput, LIVE_PIN_APPROVAL_ID_CHARS)) {
+        setPendingRouteScopeSet(null);
+        setRouteScopeStatus(null);
+        setRouteScopeInvalidField('set-approval-id');
+        setRouteScopeError(
+          `Approval id must be 1-${LIVE_PIN_APPROVAL_ID_CHARS} characters of letters, digits, underscores, hyphens, dots or colons.`,
+        );
+        return;
+      }
+      approvalId = routeScopeSetApprovalInput;
+    }
+    const paidFallbackAuthorized =
+      routeScopeSetPaidFallback === 'true'
+        ? true
+        : routeScopeSetPaidFallback === 'false'
+          ? false
+          : undefined;
+    setRouteScopeError(null);
+    setRouteScopeInvalidField(null);
+    setRouteScopeStatus(null);
+    setPendingRouteScopeClear(null);
+    setPendingPinApproval(null);
+    setPendingRouteScopeSet({
+      scope: routeScopeSetScope,
+      scopeRef: routeScopeSetRefInput,
+      routeMode: routeScopeSetMode,
+      policy: routeScopeSetPolicy,
+      localOnly: routeScopeSetLocalOnly,
+      allowedProviders: allowed.value,
+      pinnedProvider,
+      pinnedModel,
+      paidFallbackAuthorized,
+      approvalId,
+    });
+  };
+
+  const reviewRouteScopeClear = () => {
+    if (connectedProject === null || routeScopeBusyRef.current) {
+      return;
+    }
+    const scopeError = routeScopeRefError(
+      routeScopeClearScope,
+      routeScopeClearRefInput,
+      connectedProject,
+    );
+    if (scopeError !== null) {
+      setPendingRouteScopeClear(null);
+      setPendingRouteScopeSet(null);
+      setPendingPinApproval(null);
+      setRouteScopeStatus(null);
+      setRouteScopeInvalidField('clear-scope-ref');
+      setRouteScopeError(scopeError);
+      return;
+    }
+    let approvalId: string | undefined;
+    if (routeScopeClearApprovalInput.length > 0) {
+      if (!isLiveRouteScopeToken(routeScopeClearApprovalInput, LIVE_PIN_APPROVAL_ID_CHARS)) {
+        setPendingRouteScopeClear(null);
+        setRouteScopeStatus(null);
+        setRouteScopeInvalidField('clear-approval-id');
+        setRouteScopeError(
+          `Approval id must be 1-${LIVE_PIN_APPROVAL_ID_CHARS} characters of letters, digits, underscores, hyphens, dots or colons.`,
+        );
+        return;
+      }
+      approvalId = routeScopeClearApprovalInput;
+    }
+    setRouteScopeError(null);
+    setRouteScopeInvalidField(null);
+    setRouteScopeStatus(null);
+    setPendingRouteScopeSet(null);
+    setPendingPinApproval(null);
+    setPendingRouteScopeClear({
+      scope: routeScopeClearScope,
+      scopeRef: routeScopeClearRefInput,
+      approvalId,
+    });
+  };
+
+  const reviewPinApproval = (source: 'set' | 'clear') => {
+    if (connectedProject === null || routeScopeBusyRef.current) {
+      return;
+    }
+    const scope = source === 'set' ? routeScopeSetScope : routeScopeClearScope;
+    const scopeRef = source === 'set' ? routeScopeSetRefInput : routeScopeClearRefInput;
+    const scopeError = routeScopeRefError(scope, scopeRef, connectedProject);
+    if (scopeError !== null) {
+      setPendingPinApproval(null);
+      setRouteScopeStatus(null);
+      setRouteScopeInvalidField(source === 'set' ? 'set-scope-ref' : 'clear-scope-ref');
+      setRouteScopeError(scopeError);
+      return;
+    }
+    let pinnedProvider: string | null = null;
+    let pinnedModel: string | null = null;
+    if (source === 'set') {
+      if (routeScopeSetPinnedProviderInput.length > 0) {
+        if (
+          !isLiveRouteScopeToken(
+            routeScopeSetPinnedProviderInput,
+            LIVE_ROUTE_SCOPE_PIN_PROVIDER_CHARS,
+          )
+        ) {
+          setPendingPinApproval(null);
+          setRouteScopeStatus(null);
+          setRouteScopeInvalidField('set-pinned-provider');
+          setRouteScopeError(
+            `Pinned provider must be 1-${LIVE_ROUTE_SCOPE_PIN_PROVIDER_CHARS} characters of letters, digits, underscores, hyphens, dots or colons.`,
+          );
+          return;
+        }
+        pinnedProvider = routeScopeSetPinnedProviderInput;
+      }
+      if (routeScopeSetPinnedModelInput.length > 0) {
+        if (
+          !isLiveRouteScopeToken(routeScopeSetPinnedModelInput, LIVE_ROUTE_SCOPE_PIN_MODEL_CHARS)
+        ) {
+          setPendingPinApproval(null);
+          setRouteScopeStatus(null);
+          setRouteScopeInvalidField('set-pinned-model');
+          setRouteScopeError(
+            `Pinned model must be 1-${LIVE_ROUTE_SCOPE_PIN_MODEL_CHARS} characters of letters, digits, underscores, hyphens, dots or colons.`,
+          );
+          return;
+        }
+        pinnedModel = routeScopeSetPinnedModelInput;
+      }
+    }
+    setRouteScopeError(null);
+    setRouteScopeInvalidField(null);
+    setRouteScopeStatus(null);
+    setPendingRouteScopeSet(null);
+    setPendingRouteScopeClear(null);
+    setPendingPinApproval({
+      action: source === 'set' ? 'set' : 'clear',
+      scope,
+      scopeRef,
+      pinnedProvider,
+      pinnedModel,
+    });
+  };
+
+  const closeRouteScopeGate = () => {
+    if (routeScopeBusyRef.current) {
+      return;
+    }
+    setPendingRouteScopeSet(null);
+    setPendingRouteScopeClear(null);
+    setPendingPinApproval(null);
+    setRouteScopeError(null);
+    setRouteScopeInvalidField(null);
+  };
+
+  const confirmRouteScopeSet = async () => {
+    if (
+      csrfToken === null ||
+      connectedProject === null ||
+      pendingRouteScopeSet === null ||
+      routeScopeBusyRef.current
+    ) {
+      return;
+    }
+    const project = connectedProject;
+    const epoch = sessionEpochRef.current;
+    const pending = pendingRouteScopeSet;
+    routeScopeBusyRef.current = true;
+    setRouteScopeBusy(true);
+    setRouteScopeError(null);
+    setRouteScopeInvalidField(null);
+    setRouteScopeStatus(null);
+    const result = await setLiveRouteScope({
+      apiBase: base,
+      projectId: project,
+      scope: pending.scope,
+      scopeRef: pending.scopeRef,
+      routeMode: pending.routeMode,
+      policy: pending.policy,
+      localOnly: pending.localOnly,
+      allowedProviders: pending.allowedProviders,
+      pinnedProvider: pending.pinnedProvider,
+      pinnedModel: pending.pinnedModel,
+      paidFallbackAuthorized: pending.paidFallbackAuthorized,
+      approvalId: pending.approvalId,
+      csrfToken,
+      fetchImpl,
+    });
+    if (sessionEpochRef.current !== epoch) {
+      return;
+    }
+    routeScopeBusyRef.current = false;
+    setRouteScopeBusy(false);
+    setPendingRouteScopeSet(null);
+    if (!result.ok) {
+      if (result.label === LIVE_ERROR_FRESH_REAUTH) {
+        setReauthActive(false);
+        setReauthSecret('');
+      }
+      setRouteScopeError(writeErrorText(result.label));
+      return;
+    }
+    const updated = result.value;
+    setRouteScopePendingApprovalId(null);
+    setRouteScopeList((current) =>
+      current === null || current.project_id !== project
+        ? current
+        : mergeLiveRouteScopeSetting(current, updated),
+    );
+    setRouteScopeStatus(`Route scope set for ${updated.scope}:${updated.scope_ref}.`);
+  };
+
+  const confirmRouteScopeClear = async () => {
+    if (
+      csrfToken === null ||
+      connectedProject === null ||
+      pendingRouteScopeClear === null ||
+      routeScopeBusyRef.current
+    ) {
+      return;
+    }
+    const project = connectedProject;
+    const epoch = sessionEpochRef.current;
+    const pending = pendingRouteScopeClear;
+    routeScopeBusyRef.current = true;
+    setRouteScopeBusy(true);
+    setRouteScopeError(null);
+    setRouteScopeInvalidField(null);
+    setRouteScopeStatus(null);
+    const result = await clearLiveRouteScope({
+      apiBase: base,
+      projectId: project,
+      scope: pending.scope,
+      scopeRef: pending.scopeRef,
+      approvalId: pending.approvalId,
+      csrfToken,
+      fetchImpl,
+    });
+    if (sessionEpochRef.current !== epoch) {
+      return;
+    }
+    routeScopeBusyRef.current = false;
+    setRouteScopeBusy(false);
+    setPendingRouteScopeClear(null);
+    if (!result.ok) {
+      if (result.label === LIVE_ERROR_FRESH_REAUTH) {
+        setReauthActive(false);
+        setReauthSecret('');
+      }
+      setRouteScopeError(writeErrorText(result.label));
+      return;
+    }
+    const removed = result.value;
+    setRouteScopePendingApprovalId(null);
+    if (removed !== null) {
+      setRouteScopeList((current) =>
+        current === null || current.project_id !== project
+          ? current
+          : {
+              ...current,
+              settings: current.settings.filter(
+                (entry) =>
+                  !(entry.scope === removed.scope && entry.scope_ref === removed.scope_ref),
+              ),
+            },
+      );
+      setRouteScopeStatus(`Route scope cleared for ${removed.scope}:${removed.scope_ref}.`);
+    } else {
+      setRouteScopeStatus(`No route scope row existed for ${pending.scope}:${pending.scopeRef}.`);
+    }
+  };
+
+  const confirmPinApproval = async () => {
+    if (
+      csrfToken === null ||
+      connectedProject === null ||
+      pendingPinApproval === null ||
+      routeScopeBusyRef.current
+    ) {
+      return;
+    }
+    const project = connectedProject;
+    const epoch = sessionEpochRef.current;
+    const pending = pendingPinApproval;
+    routeScopeBusyRef.current = true;
+    setRouteScopeBusy(true);
+    setRouteScopeError(null);
+    setRouteScopeInvalidField(null);
+    setRouteScopeStatus(null);
+    const result = await requestLivePinApproval(
+      pending.action === 'set'
+        ? {
+            apiBase: base,
+            projectId: project,
+            action: 'set',
+            scope: pending.scope,
+            scopeRef: pending.scopeRef,
+            pinnedProvider: pending.pinnedProvider,
+            pinnedModel: pending.pinnedModel,
+            csrfToken,
+            fetchImpl,
+          }
+        : {
+            apiBase: base,
+            projectId: project,
+            action: 'clear',
+            scope: pending.scope,
+            scopeRef: pending.scopeRef,
+            csrfToken,
+            fetchImpl,
+          },
+    );
+    // Only the request of the current connection epoch clears the busy state:
+    // disconnect/reconnect already reset it (resetWriteState), so a stale
+    // completion can never clear a newer in-flight pin-approval request.
+    if (sessionEpochRef.current !== epoch) {
+      return;
+    }
+    routeScopeBusyRef.current = false;
+    setRouteScopeBusy(false);
+    setPendingPinApproval(null);
+    if (!result.ok) {
+      if (result.label === LIVE_ERROR_FRESH_REAUTH) {
+        setReauthActive(false);
+        setReauthSecret('');
+      }
+      setRouteScopeError(writeErrorText(result.label));
+      return;
+    }
+    const approvalId = result.value.approval_id;
+    setRouteScopePendingApprovalId(approvalId);
+    setRouteScopeStatus(
+      `Pending pin approval ${approvalId}. Decide it in the Approval inbox section, then use the approval id in the set or clear form.`,
+    );
+  };
+
   if (!baseResult.ok) {
     return (
       <main className="sb-live" data-testid="live-workspace" data-live-source="live">
@@ -1124,9 +1811,10 @@ export function LiveWorkspace({
         <p className="sb-live-note" data-testid="live-note">
           Live view: the task list and stored task events arrive from the product API. An owner can
           re-authenticate, submit a task id and required goal, stop, cancel or resume the selected
-          task, send a steering note and load the pending approval inbox with confirmation-gated
-          decisions here; approval creation, pause, configuration and invalidated step or approval
-          selection stay outside this view.
+          task, send a steering note, load the pending approval inbox with confirmation-gated
+          decisions and load or change stored route-scope settings with confirmation-gated set,
+          clear and pin-approval requests here; approval creation, pause, emergency stop and
+          invalidated step or approval selection stay outside this view.
         </p>
       </header>
 
@@ -1768,6 +2456,532 @@ export function LiveWorkspace({
             {approvalStatus !== null ? (
               <p className="sb-live-status" role="status" data-testid="live-approval-status">
                 {approvalStatus}
+              </p>
+            ) : null}
+          </section>
+
+          <section className="sb-live-card" aria-label="Route scope" data-testid="live-route-scope">
+            <h2>Route scope</h2>
+            <p className="sb-live-hint" data-testid="live-route-scope-note">
+              Stored model/effort route-scope settings for the connected project. Loading, setting,
+              clearing and pin-approval requests are explicit; each write needs fresh owner
+              reauthentication and an explicit confirmation.
+            </p>
+            <div className="sb-live-actions">
+              <button
+                type="button"
+                className="sb-live-button"
+                data-testid="live-route-scope-load"
+                ref={routeScopeFallbackRef}
+                disabled={routeScopeLoadBusy}
+                onClick={() => {
+                  void loadRouteScope();
+                }}
+              >
+                Load route scope
+              </button>
+            </div>
+            {routeScopeList === null ? (
+              <p className="sb-live-empty" data-testid="live-route-scope-empty">
+                No route scope loaded.
+              </p>
+            ) : routeScopeList.settings.length === 0 ? (
+              <p className="sb-live-empty" data-testid="live-route-scope-empty">
+                No route scope settings in this project.
+              </p>
+            ) : (
+              <ul className="sb-live-approvals" data-testid="live-route-scope-list">
+                {routeScopeList.settings.map((setting) => (
+                  <li
+                    key={`${setting.scope}:${setting.scope_ref}`}
+                    className="sb-live-approval"
+                    data-testid={`live-route-scope-setting-${setting.scope}-${setting.scope_ref}`}
+                  >
+                    <span className="sb-live-task-head">
+                      <code className="sb-live-task-id">
+                        {setting.scope}:{setting.scope_ref}
+                      </code>
+                      <span className="sb-live-conn-state">
+                        <span className="ph ph-shield-check" aria-hidden="true" />
+                        {setting.route_mode}
+                      </span>
+                    </span>
+                    <span className="sb-live-task-meta">
+                      Scope {setting.scope} · Scope ref {setting.scope_ref} · Route mode{' '}
+                      {setting.route_mode} · Policy {setting.policy} · Local only{' '}
+                      {setting.local_only ? 'true' : 'false'}
+                    </span>
+                    <span className="sb-live-task-meta">
+                      Allowed providers{' '}
+                      {setting.allowed_providers === null
+                        ? 'None'
+                        : setting.allowed_providers.length === 0
+                          ? 'Empty list'
+                          : setting.allowed_providers.join(', ')}{' '}
+                      · Pinned provider {setting.pinned_provider ?? 'None'} · Pinned model{' '}
+                      {setting.pinned_model ?? 'None'} · Paid fallback authorized{' '}
+                      {setting.paid_fallback_authorized === null
+                        ? 'None'
+                        : setting.paid_fallback_authorized
+                          ? 'true'
+                          : 'false'}{' '}
+                      · Updated {formatLiveTimestamp(setting.updated_at)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {routeScopeList?.truncated ? (
+              <p className="sb-live-hint" data-testid="live-route-scope-list-truncated">
+                The route-scope listing is capped at {LIVE_ROUTE_SCOPE_LIST_LIMIT} settings; more
+                may exist.
+              </p>
+            ) : null}
+
+            <h3>Set route scope</h3>
+            <form
+              className="sb-live-form"
+              data-testid="live-route-scope-set-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                routeScopeTriggerRef.current = routeScopeSetTriggerRef.current;
+                reviewRouteScopeSet();
+              }}
+            >
+              <label className="sb-live-field">
+                <span>Scope</span>
+                <select
+                  name="route-scope-set-scope"
+                  data-testid="live-route-scope-set-scope"
+                  value={routeScopeSetScope}
+                  onChange={(event) =>
+                    setRouteScopeSetScope(event.target.value as LiveRouteScopeScope)
+                  }
+                >
+                  {LIVE_ROUTE_SCOPES.map((scope) => (
+                    <option key={scope} value={scope}>
+                      {scope}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="sb-live-field">
+                <span>Scope reference</span>
+                <input
+                  type="text"
+                  name="route-scope-set-scope-ref"
+                  data-testid="live-route-scope-set-scope-ref"
+                  value={routeScopeSetRefInput}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={routeScopeInvalidField === 'set-scope-ref' ? true : undefined}
+                  aria-describedby={
+                    routeScopeInvalidField === 'set-scope-ref'
+                      ? 'live-route-scope-error'
+                      : undefined
+                  }
+                  onChange={(event) => setRouteScopeSetRefInput(event.target.value)}
+                />
+              </label>
+              <label className="sb-live-field">
+                <span>Route mode</span>
+                <select
+                  name="route-scope-set-mode"
+                  data-testid="live-route-scope-set-mode"
+                  value={routeScopeSetMode}
+                  onChange={(event) =>
+                    setRouteScopeSetMode(event.target.value as LiveRouteScopeMode)
+                  }
+                >
+                  {LIVE_ROUTE_MODES.map((mode) => (
+                    <option key={mode} value={mode}>
+                      {mode}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="sb-live-field">
+                <span>Policy</span>
+                <select
+                  name="route-scope-set-policy"
+                  data-testid="live-route-scope-set-policy"
+                  value={routeScopeSetPolicy}
+                  onChange={(event) =>
+                    setRouteScopeSetPolicy(event.target.value as LiveRouteScopePolicy)
+                  }
+                >
+                  {LIVE_ROUTE_POLICIES.map((policy) => (
+                    <option key={policy} value={policy}>
+                      {policy}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="sb-live-field">
+                <span>Local only</span>
+                <input
+                  type="checkbox"
+                  name="route-scope-set-local-only"
+                  data-testid="live-route-scope-set-local-only"
+                  checked={routeScopeSetLocalOnly}
+                  onChange={(event) => setRouteScopeSetLocalOnly(event.target.checked)}
+                />
+              </label>
+              <label className="sb-live-field">
+                <span>Allowed providers (optional, comma-separated)</span>
+                <input
+                  type="text"
+                  name="route-scope-set-allowed-providers"
+                  data-testid="live-route-scope-set-allowed-providers"
+                  value={routeScopeSetAllowedInput}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={
+                    routeScopeInvalidField === 'set-allowed-providers' ? true : undefined
+                  }
+                  aria-describedby={
+                    routeScopeInvalidField === 'set-allowed-providers'
+                      ? 'live-route-scope-error'
+                      : undefined
+                  }
+                  onChange={(event) => setRouteScopeSetAllowedInput(event.target.value)}
+                />
+              </label>
+              <label className="sb-live-field">
+                <span>Pinned provider (optional)</span>
+                <input
+                  type="text"
+                  name="route-scope-set-pinned-provider"
+                  data-testid="live-route-scope-set-pinned-provider"
+                  value={routeScopeSetPinnedProviderInput}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={routeScopeInvalidField === 'set-pinned-provider' ? true : undefined}
+                  aria-describedby={
+                    routeScopeInvalidField === 'set-pinned-provider'
+                      ? 'live-route-scope-error'
+                      : undefined
+                  }
+                  onChange={(event) => setRouteScopeSetPinnedProviderInput(event.target.value)}
+                />
+              </label>
+              <label className="sb-live-field">
+                <span>Pinned model (optional)</span>
+                <input
+                  type="text"
+                  name="route-scope-set-pinned-model"
+                  data-testid="live-route-scope-set-pinned-model"
+                  value={routeScopeSetPinnedModelInput}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={routeScopeInvalidField === 'set-pinned-model' ? true : undefined}
+                  aria-describedby={
+                    routeScopeInvalidField === 'set-pinned-model'
+                      ? 'live-route-scope-error'
+                      : undefined
+                  }
+                  onChange={(event) => setRouteScopeSetPinnedModelInput(event.target.value)}
+                />
+              </label>
+              <label className="sb-live-field">
+                <span>Paid fallback authorized (optional)</span>
+                <select
+                  name="route-scope-set-paid-fallback"
+                  data-testid="live-route-scope-set-paid-fallback"
+                  value={routeScopeSetPaidFallback}
+                  onChange={(event) =>
+                    setRouteScopeSetPaidFallback(event.target.value as RouteScopePaidFallbackOption)
+                  }
+                >
+                  <option value="absent">Absent</option>
+                  <option value="true">true</option>
+                  <option value="false">false</option>
+                </select>
+              </label>
+              <label className="sb-live-field">
+                <span>Approval id (optional)</span>
+                <input
+                  type="text"
+                  name="route-scope-set-approval-id"
+                  data-testid="live-route-scope-set-approval-id"
+                  value={routeScopeSetApprovalInput}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={routeScopeInvalidField === 'set-approval-id' ? true : undefined}
+                  aria-describedby={
+                    routeScopeInvalidField === 'set-approval-id'
+                      ? 'live-route-scope-error'
+                      : undefined
+                  }
+                  onChange={(event) => setRouteScopeSetApprovalInput(event.target.value)}
+                />
+              </label>
+              <div className="sb-live-actions">
+                <button
+                  type="submit"
+                  className="sb-live-primary"
+                  data-testid="live-route-scope-set-review"
+                  ref={routeScopeSetTriggerRef}
+                  disabled={routeScopeBusy}
+                >
+                  Review set route scope
+                </button>
+                <button
+                  type="button"
+                  className="sb-live-button"
+                  data-testid="live-route-scope-pin-request-set"
+                  disabled={routeScopeBusy}
+                  onClick={(event) => {
+                    routeScopeTriggerRef.current = event.currentTarget;
+                    reviewPinApproval('set');
+                  }}
+                >
+                  Request pin approval
+                </button>
+              </div>
+            </form>
+            {pendingRouteScopeSet !== null ? (
+              <div
+                className="sb-live-confirm"
+                role="group"
+                aria-label="Confirm route scope set"
+                data-testid="live-route-scope-set-confirm-panel"
+              >
+                <p data-testid="live-route-scope-set-confirm-text">
+                  Set route scope in project <code>{connectedProject}</code>: scope{' '}
+                  <code>{pendingRouteScopeSet.scope}</code>, scope_ref{' '}
+                  <code>{pendingRouteScopeSet.scopeRef}</code>, route_mode{' '}
+                  <code>{pendingRouteScopeSet.routeMode}</code>, policy{' '}
+                  <code>{pendingRouteScopeSet.policy}</code>, local_only{' '}
+                  <code>{pendingRouteScopeSet.localOnly ? 'true' : 'false'}</code>,
+                  allowed_providers{' '}
+                  <code>{routeScopeProvidersText(pendingRouteScopeSet.allowedProviders)}</code>,
+                  pinned_provider{' '}
+                  <code>{routeScopeTokenText(pendingRouteScopeSet.pinnedProvider)}</code>,
+                  pinned_model <code>{routeScopeTokenText(pendingRouteScopeSet.pinnedModel)}</code>,
+                  paid_fallback_authorized{' '}
+                  <code>{routeScopeBooleanText(pendingRouteScopeSet.paidFallbackAuthorized)}</code>,
+                  approval_id <code>{pendingRouteScopeSet.approvalId ?? 'Not sent (omitted)'}</code>
+                  ? This sends one route-scope set request to the product API.
+                </p>
+                <div className="sb-live-actions">
+                  <button
+                    type="button"
+                    className="sb-live-primary"
+                    data-testid="live-route-scope-set-confirm"
+                    ref={routeScopeConfirmRef}
+                    aria-disabled={routeScopeBusy}
+                    onClick={() => {
+                      void confirmRouteScopeSet();
+                    }}
+                  >
+                    Confirm set route scope
+                  </button>
+                  <button
+                    type="button"
+                    className="sb-live-button"
+                    data-testid="live-route-scope-set-close"
+                    aria-disabled={routeScopeBusy}
+                    onClick={closeRouteScopeGate}
+                  >
+                    Close confirmation
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            <h3>Clear route scope</h3>
+            <form
+              className="sb-live-form"
+              data-testid="live-route-scope-clear-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                routeScopeTriggerRef.current = routeScopeClearTriggerRef.current;
+                reviewRouteScopeClear();
+              }}
+            >
+              <label className="sb-live-field">
+                <span>Scope</span>
+                <select
+                  name="route-scope-clear-scope"
+                  data-testid="live-route-scope-clear-scope"
+                  value={routeScopeClearScope}
+                  onChange={(event) =>
+                    setRouteScopeClearScope(event.target.value as LiveRouteScopeScope)
+                  }
+                >
+                  {LIVE_ROUTE_SCOPES.map((scope) => (
+                    <option key={scope} value={scope}>
+                      {scope}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="sb-live-field">
+                <span>Scope reference</span>
+                <input
+                  type="text"
+                  name="route-scope-clear-scope-ref"
+                  data-testid="live-route-scope-clear-scope-ref"
+                  value={routeScopeClearRefInput}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={routeScopeInvalidField === 'clear-scope-ref' ? true : undefined}
+                  aria-describedby={
+                    routeScopeInvalidField === 'clear-scope-ref'
+                      ? 'live-route-scope-error'
+                      : undefined
+                  }
+                  onChange={(event) => setRouteScopeClearRefInput(event.target.value)}
+                />
+              </label>
+              <label className="sb-live-field">
+                <span>Approval id (optional)</span>
+                <input
+                  type="text"
+                  name="route-scope-clear-approval-id"
+                  data-testid="live-route-scope-clear-approval-id"
+                  value={routeScopeClearApprovalInput}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={routeScopeInvalidField === 'clear-approval-id' ? true : undefined}
+                  aria-describedby={
+                    routeScopeInvalidField === 'clear-approval-id'
+                      ? 'live-route-scope-error'
+                      : undefined
+                  }
+                  onChange={(event) => setRouteScopeClearApprovalInput(event.target.value)}
+                />
+              </label>
+              <div className="sb-live-actions">
+                <button
+                  type="submit"
+                  className="sb-live-primary"
+                  data-testid="live-route-scope-clear-review"
+                  ref={routeScopeClearTriggerRef}
+                  disabled={routeScopeBusy}
+                >
+                  Review clear route scope
+                </button>
+                <button
+                  type="button"
+                  className="sb-live-button"
+                  data-testid="live-route-scope-pin-request-clear"
+                  disabled={routeScopeBusy}
+                  onClick={(event) => {
+                    routeScopeTriggerRef.current = event.currentTarget;
+                    reviewPinApproval('clear');
+                  }}
+                >
+                  Request pin approval
+                </button>
+              </div>
+            </form>
+            {pendingRouteScopeClear !== null ? (
+              <div
+                className="sb-live-confirm"
+                role="group"
+                aria-label="Confirm route scope clear"
+                data-testid="live-route-scope-clear-confirm-panel"
+              >
+                <p data-testid="live-route-scope-clear-confirm-text">
+                  Clear route scope in project <code>{connectedProject}</code>: scope{' '}
+                  <code>{pendingRouteScopeClear.scope}</code>, scope_ref{' '}
+                  <code>{pendingRouteScopeClear.scopeRef}</code>, approval_id{' '}
+                  <code>{pendingRouteScopeClear.approvalId ?? 'Not sent (omitted)'}</code>? This
+                  sends one route-scope clear request to the product API.
+                </p>
+                <div className="sb-live-actions">
+                  <button
+                    type="button"
+                    className="sb-live-primary"
+                    data-testid="live-route-scope-clear-confirm"
+                    ref={routeScopeConfirmRef}
+                    aria-disabled={routeScopeBusy}
+                    onClick={() => {
+                      void confirmRouteScopeClear();
+                    }}
+                  >
+                    Confirm clear route scope
+                  </button>
+                  <button
+                    type="button"
+                    className="sb-live-button"
+                    data-testid="live-route-scope-clear-close"
+                    aria-disabled={routeScopeBusy}
+                    onClick={closeRouteScopeGate}
+                  >
+                    Close confirmation
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {pendingPinApproval !== null ? (
+              <div
+                className="sb-live-confirm"
+                role="group"
+                aria-label="Confirm pin approval request"
+                data-testid="live-route-scope-pin-confirm-panel"
+              >
+                <p data-testid="live-route-scope-pin-confirm-text">
+                  Request pin approval in project <code>{connectedProject}</code>: action{' '}
+                  <code>{pendingPinApproval.action}</code>, scope{' '}
+                  <code>{pendingPinApproval.scope}</code>, scope_ref{' '}
+                  <code>{pendingPinApproval.scopeRef}</code>
+                  {pendingPinApproval.action === 'set' ? (
+                    <>
+                      , pinned_provider <code>{pendingPinApproval.pinnedProvider ?? 'null'}</code>,
+                      pinned_model <code>{pendingPinApproval.pinnedModel ?? 'null'}</code>
+                    </>
+                  ) : null}
+                  ? This sends one route-scope pin-approval request to the product API.
+                </p>
+                <div className="sb-live-actions">
+                  <button
+                    type="button"
+                    className="sb-live-primary"
+                    data-testid="live-route-scope-pin-confirm"
+                    ref={routeScopeConfirmRef}
+                    aria-disabled={routeScopeBusy}
+                    onClick={() => {
+                      void confirmPinApproval();
+                    }}
+                  >
+                    Confirm pin approval request
+                  </button>
+                  <button
+                    type="button"
+                    className="sb-live-button"
+                    data-testid="live-route-scope-pin-close"
+                    aria-disabled={routeScopeBusy}
+                    onClick={closeRouteScopeGate}
+                  >
+                    Close confirmation
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {routeScopePendingApprovalId !== null ? (
+              <p className="sb-live-hint" data-testid="live-route-scope-pin-approval-id">
+                Pending approval id <code>{routeScopePendingApprovalId}</code>
+              </p>
+            ) : null}
+            {routeScopeError !== null ? (
+              <div
+                className="sb-live-banner"
+                role="alert"
+                data-testid="live-route-scope-error"
+                id={routeScopeInvalidField !== null ? 'live-route-scope-error' : undefined}
+              >
+                <span className="ph ph-warning-circle" aria-hidden="true" />
+                <span>{routeScopeError}</span>
+              </div>
+            ) : null}
+            {routeScopeStatus !== null ? (
+              <p className="sb-live-status" role="status" data-testid="live-route-scope-status">
+                {routeScopeStatus}
               </p>
             ) : null}
           </section>
