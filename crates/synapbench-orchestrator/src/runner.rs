@@ -49,19 +49,20 @@ use synapbench_security::approvals::{
 use synapbench_security::broker::Broker;
 use synapbench_security::policy::{PolicyEngine, RiskTier};
 use synapbench_storage::{
-    AttemptMode, ContextEntryDraft, FinishOutcome, HandoverKind, JournalEntry, JournalState,
-    LeaseProof, NewEffect, StorageError, Task, TaskHandover,
+    AttemptMode, ClaimedTask, ContextEntryDraft, DelegationFence, FinishOutcome, HandoverKind,
+    JournalEntry, JournalState, LeaseProof, NewEffect, StorageError, Task, TaskHandover,
 };
 use thiserror::Error;
 
+use crate::failover::effective_route_requirements;
 use crate::{
     CheckpointDraft, FailoverHandoverBuildFields, FailoverHandoverFields, FailoverResolution,
-    FinishRequest, Orchestrator, OrchestratorError, ProviderFailureDraft, ProviderFailureInput,
-    TaskAuthorityRefs, WaitRequest, route_breaker_key,
+    FinishRequest, MAX_QUOTA_LIST, Orchestrator, OrchestratorError, ProviderFailureDraft,
+    ProviderFailureInput, TaskAuthorityRefs, WaitRequest, route_breaker_key,
 };
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 16;
+pub const RUNNER_CONTRACT_VERSION: u32 = 17;
 /// Synthetic account id used by the loopback fixture route.
 pub const RUNNER_LOOPBACK_ACCOUNT: &str = "loopback-fixture";
 /// Maximum goal length accepted by the runner and stored in a checkpoint.
@@ -160,6 +161,9 @@ pub struct RunnerFailover<'a> {
     pub decision_note: &'a str,
     pub candidates: &'a [RouteCandidate],
     pub requirements: &'a RouteRequirements,
+    /// Require explicit request opt-in and allow stored billing policy to narrow it.
+    /// Other hosts can set this to false to retain request-scope precedence.
+    pub require_paid_fallback_opt_in: bool,
     pub routes: &'a [RunnerFailoverRoute<'a>],
     pub breaker_failure_threshold: u32,
     pub breaker_open_duration_s: i64,
@@ -523,7 +527,13 @@ fn valid_failover(
         }
         valid_token("failover_config", route.account_id, MAX_TOKEN_CHARS)?;
         valid_token("failover_config", route.credential_ref, MAX_TOKEN_CHARS)?;
-        if !valid_failover_model(route.model) {
+        if !valid_failover_model(route.model)
+            || !breaker_key_is_token(&route_breaker_key(
+                route.provider,
+                route.account_id,
+                route.model,
+            ))
+        {
             return Err(bad());
         }
         valid_model_text("failover_config", route.model_version)?;
@@ -629,6 +639,20 @@ pub fn validate_production_route(
     valid_token("provider_auth", account_id, MAX_TOKEN_CHARS)?;
     valid_token("provider_auth", credential_ref, MAX_TOKEN_CHARS)?;
     Ok(())
+}
+
+/// Validates a host failover configuration for the production HTTPS broker
+/// route with the runner `failover_config` rules, without any network I/O or
+/// write, so a CLI can refuse an invalid operator route file before any store
+/// or database is opened. `validate_request` repeats the same checks (plus the
+/// goal-dependent context floor) as the inner guard.
+pub fn validate_production_failover(
+    failover: &RunnerFailover<'_>,
+    primary_account: &str,
+    primary_model: &str,
+) -> Result<(), RunnerError> {
+    valid_token("provider_auth", primary_account, MAX_TOKEN_CHARS)?;
+    valid_failover(failover, primary_account, primary_model, true)
 }
 
 /// Validates every bounded runner input without creating, claiming or writing anything.
@@ -953,16 +977,42 @@ fn active_route_for_handover(
     })
 }
 
-fn active_route(
+fn handover_billing_allowed(
     orch: &Orchestrator,
     request: &RunnerRequest<'_>,
-    task: &Task,
-) -> Result<ActiveRoute, RunnerError> {
-    if let Some(handover) = handover_attempt(orch, request, task)? {
-        active_route_for_handover(request, &handover)
-    } else {
-        Ok(primary_active_route(request))
+    handover: &TaskHandover,
+) -> Result<bool, RunnerError> {
+    let failover = request
+        .failover
+        .as_ref()
+        .ok_or(RunnerError::InvalidInput("resume_route_missing"))?;
+    let currently_billed = failover.candidates.iter().any(|candidate| {
+        candidate.provider.as_str() == handover.target_provider
+            && candidate.model == handover.target_model
+            && candidate.fallback_billed
+    });
+    if !currently_billed {
+        // A changed route file cannot relabel a previously billed target as
+        // free. Decisions identify targets only by provider/model. At the
+        // listing bound, newer decisions may also be hidden.
+        let decisions = orch.list_failover_decisions(request.project_id, request.task_id)?;
+        let recorded_billing = decisions.iter().any(|decision| {
+            decision.paid_fallback_billed
+                && decision.selected_provider.as_deref() == Some(handover.target_provider.as_str())
+                && decision.selected_model.as_deref() == Some(handover.target_model.as_str())
+        });
+        if !recorded_billing && decisions.len() < MAX_QUOTA_LIST {
+            return Ok(true);
+        }
     }
+    Ok(effective_route_requirements(
+        orch.database(),
+        request.project_id,
+        request.task_id,
+        failover.requirements,
+        failover.require_paid_fallback_opt_in,
+    )?
+    .paid_fallback_authorized)
 }
 
 fn runner_client(
@@ -1357,7 +1407,7 @@ pub fn run_next_task_with_approvals(
     let mut accumulated_checkpoints = 0u32;
     let mut accumulated_tool = false;
     loop {
-        let Some(claimed) = orch.claim_next(
+        let Some(mut claimed) = orch.claim_next(
             request.project_id,
             request.owner,
             request.lease_seconds,
@@ -1378,11 +1428,10 @@ pub fn run_next_task_with_approvals(
             return Ok(out);
         };
 
+        let fence = DelegationFence::from_claim(&claimed)?;
         if claimed.task.task_id != request.task_id {
-            orch.block(
-                request.project_id,
-                &claimed.task.task_id,
-                claimed.task.version,
+            orch.database_mut().block_delegation_parent(
+                fence,
                 "queue_head_mismatch",
                 clock.as_ref(),
                 redactor,
@@ -1396,8 +1445,6 @@ pub fn run_next_task_with_approvals(
             return Ok(out);
         }
 
-        let lease_epoch = claimed.lease.lease_epoch;
-        let attempt = claimed.attempt.attempt_number;
         let failover_scheduled = Cell::new(false);
         let result = run_claimed(
             orch,
@@ -1405,27 +1452,27 @@ pub fn run_next_task_with_approvals(
             job.take(),
             clock.clone(),
             redactor,
-            lease_epoch,
-            attempt,
+            &claimed,
             phase,
             &failover_scheduled,
             approvals,
         );
         if result.is_err()
-            && let Ok(task) = orch
-                .database()
-                .get_task(request.project_id, request.task_id)
-            && !task.status.is_terminal()
-            && task.status != TaskStatus::Reconciling
+            && let Ok(current) = current_task(orch, request.project_id, request.task_id)
+            && current.steering_version == claimed.task.steering_version
         {
-            let _ = orch.block(
-                request.project_id,
-                request.task_id,
-                task.version,
-                "runner_error",
-                clock.as_ref(),
-                redactor,
-            );
+            // Checkpoints advance the task CAS version. Refresh only that version,
+            // not the original lease or attempt. The atomic block also rejects
+            // changes (including steering) between this read and the write.
+            claimed.task.version = current.version;
+            let _ = DelegationFence::from_claim(&claimed).and_then(|fence| {
+                orch.database_mut().block_delegation_parent(
+                    fence,
+                    "runner_error",
+                    clock.as_ref(),
+                    redactor,
+                )
+            });
         }
         let mut out = result?;
         if failover_scheduled.get() {
@@ -1463,26 +1510,29 @@ fn run_claimed(
     job: Option<ToolJob>,
     clock: Arc<dyn Clock>,
     redactor: &dyn PayloadRedactor,
-    lease_epoch: u32,
-    attempt: u32,
+    claimed: &ClaimedTask,
     phase: Phase,
     failover_scheduled: &Cell<bool>,
     approvals: Option<&ApprovalStore>,
 ) -> Result<RunnerOutcome, RunnerError> {
     let proof = LeaseProof {
-        owner: request.owner,
-        lease_epoch,
+        owner: &claimed.lease.owner,
+        lease_epoch: claimed.lease.lease_epoch,
     };
-    let idem_key = read_idem_key(request, attempt);
+    let idem_key = read_idem_key(request, claimed.attempt.attempt_number);
     let mut out = RunnerOutcome::base(request);
-    out.lease_epoch = Some(lease_epoch);
+    out.lease_epoch = Some(proof.lease_epoch);
     match phase {
         Phase::Fresh => {
             let Some(job) = job else {
                 return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
             };
-            let task = current_task(orch, request.project_id, request.task_id)?;
-            let active = active_route(orch, request, &task)?;
+            // A handover may continue or finalize, but must never take the
+            // fresh provider/tool path and bypass the continuation's billing check.
+            if claimed.attempt.mode == AttemptMode::Handover {
+                return Err(RunnerError::InvalidInput("resume_binding_mismatch"));
+            }
+            let active = primary_active_route(request);
             run_fresh(
                 orch,
                 request,
@@ -1501,8 +1551,25 @@ fn run_claimed(
             reconcile_unconfirmed(orch, request, clock, redactor, &idem_key, out)
         }
         Phase::Continue { citation } => {
-            let task = current_task(orch, request.project_id, request.task_id)?;
-            let active = active_route(orch, request, &task)?;
+            let active = if let Some(handover) = handover_attempt(orch, request, &claimed.task)? {
+                let active = active_route_for_handover(request, &handover)?;
+                if !handover_billing_allowed(orch, request, &handover)? {
+                    let reason = "paid_fallback_not_authorized";
+                    let blocked = orch.database_mut().block_delegation_parent(
+                        DelegationFence::from_claim(claimed)?,
+                        reason,
+                        clock.as_ref(),
+                        redactor,
+                    )?;
+                    out.reason = Some(reason.to_string());
+                    out.status = Some(blocked.status.as_str().to_string());
+                    out.task_version = Some(blocked.version);
+                    return Ok(out);
+                }
+                active
+            } else {
+                primary_active_route(request)
+            };
             run_continue(
                 orch,
                 request,
@@ -2440,7 +2507,7 @@ fn invoke_failure_handler(
         .or_else(|| result.retry_after_s.map(|seconds| now + seconds as i64));
     let refs = TaskAuthorityRefs::default();
     let mut random = DeterministicRandom::new(u64::from(failover.wait_attempt) + 1);
-    match orch.handle_provider_failure(
+    match orch.handle_provider_failure_with_billing_policy(
         ProviderFailureDraft {
             project_id: request.project_id,
             task_id: request.task_id,
@@ -2461,6 +2528,7 @@ fn invoke_failure_handler(
             authority: None,
             authority_refs: &refs,
         },
+        failover.require_paid_fallback_opt_in,
         clock,
         &mut random,
         redactor,

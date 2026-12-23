@@ -26,8 +26,9 @@ use synapbench_security::remote::{
 use synapbench_storage::Database;
 
 use crate::provider_route::{
-    ArcClock, ProviderRouteConfig, load_provider_route, prepare_provider_auth,
-    read_passphrase_file, same_path, validate_provider_route_paths,
+    ArcClock, ProviderRouteConfig, failover_candidates_from_gate, failover_requirements,
+    failover_runner_routes, load_provider_route, prepare_provider_auth, read_passphrase_file,
+    runner_failover, same_path, validate_provider_route_paths,
 };
 use crate::run::{report_job, report_worker_binary};
 
@@ -509,6 +510,31 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
         )?,
         None => RunnerProviderAuth::LoopbackFixture,
     };
+    // A version-2 route file adds the operator failover routes, forwarded to
+    // every tick and to the revalidated wake of due `waiting_for_quota` tasks.
+    let failover_config = provider_config
+        .as_ref()
+        .and_then(|config| config.failover.as_ref());
+    let failover_routes = failover_config
+        .map(failover_runner_routes)
+        .unwrap_or_default();
+    let failover_candidates = match (failover_config, &provider_auth) {
+        (Some(config), RunnerProviderAuth::BrokerHttps { gate, .. }) => {
+            failover_candidates_from_gate(config, gate.as_ref())
+        }
+        _ => Vec::new(),
+    };
+    let route_requirements = failover_config
+        .map(failover_requirements)
+        .unwrap_or_default();
+    let failover = failover_config.map(|config| {
+        runner_failover(
+            config,
+            &failover_candidates,
+            &route_requirements,
+            &failover_routes,
+        )
+    });
     let mut request = ServeRequest {
         project_id: &args.project,
         project_root: &project_root,
@@ -524,7 +550,7 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
             max_output_tokens: Some(args.max_output_tokens),
         },
         provider_auth,
-        failover: None,
+        failover,
         approvals: None,
         seed,
         poll_interval_millis: args.poll_millis,

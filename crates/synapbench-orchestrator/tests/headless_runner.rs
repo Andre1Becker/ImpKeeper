@@ -10,11 +10,12 @@ use synapbench_core::redaction::Redactor;
 use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use synapbench_orchestrator::runner::{
     RUNNER_CONTRACT_VERSION, RunnerError, RunnerOutcome, RunnerProviderAuth, RunnerRequest,
-    RunnerRoute, run_next_task,
+    RunnerRoute, run_next_task, run_next_task_with_approvals,
 };
 use synapbench_orchestrator::{CheckpointDraft, Orchestrator};
 use synapbench_providers::fixture_server::{FixtureResponse, FixtureServer};
 use synapbench_runtime::{MAX_REPORT_BYTES, ToolContext, ToolJob};
+use synapbench_security::approvals::ApprovalStore;
 use synapbench_storage::{JournalState, NewEffect, ReplayOutcome};
 
 const PROJECT: &str = "project-a";
@@ -127,6 +128,65 @@ fn assert_no_canary_in_db(db_path: &Path, canary: &str) {
             );
         }
     }
+}
+
+#[test]
+fn post_checkpoint_approval_error_blocks_and_releases_runner_lease() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let (_fixed, clock) = fixed_clock(1_000);
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let approvals =
+        ApprovalStore::open_durable(&db_path, Box::new(FixedClock::new(1_000)), redactor.clone())
+            .expect("open durable approval store");
+    let fault = rusqlite::Connection::open(&db_path).expect("open fault injection connection");
+    fault
+        .execute_batch(
+            "CREATE TRIGGER reject_approval_insert BEFORE INSERT ON approvals
+             BEGIN SELECT RAISE(ABORT, 'fixture approval failure'); END;",
+        )
+        .expect("inject approval insert failure");
+
+    let server = FixtureServer::start(vec![FixtureResponse::sse(TOOL_TURN.to_vec())]);
+    let base_url = server.base_url();
+    let req = request(&root, TASK, &base_url, true);
+    let called = Arc::new(AtomicBool::new(false));
+    let result = run_next_task_with_approvals(
+        &mut orch,
+        &req,
+        file_job(&root, Some(called.clone())),
+        clock.clone(),
+        &redactor,
+        Some(&approvals),
+    );
+    assert!(matches!(result, Err(RunnerError::Approval)));
+    assert_eq!(server.request_count(), 0);
+    assert!(!called.load(Ordering::SeqCst));
+
+    drop(orch);
+    let reopened = open_orchestrator(&db_path, clock.as_ref());
+    let checkpoints = reopened
+        .database()
+        .list_checkpoint_history(PROJECT, TASK)
+        .expect("history");
+    assert_eq!(checkpoints.len(), 1);
+    assert_eq!(checkpoints[0].step, 1);
+    let task = reopened.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Blocked);
+    assert_eq!(task.wait_reason.as_deref(), Some("runner_error"));
+    assert!(
+        reopened
+            .database()
+            .get_lease(PROJECT, TASK)
+            .expect("lease lookup")
+            .is_none()
+    );
+    assert!(replay_events(&reopened, TASK).contains(&(
+        "task_status_changed".into(),
+        json!({"from": "running", "to": "blocked", "reason": "runner_error"}),
+    )));
 }
 
 #[test]

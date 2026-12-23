@@ -296,6 +296,7 @@ pub(crate) fn effective_route_requirements(
     project_id: &str,
     task_id: &str,
     request: &RouteRequirements,
+    require_paid_fallback_opt_in: bool,
 ) -> Result<RouteRequirements, OrchestratorError> {
     if !db.has_route_policy_schema()? {
         return Ok(request.clone());
@@ -317,7 +318,18 @@ pub(crate) fn effective_route_requirements(
             stored.push(route_entry_from_setting(&setting)?);
         }
     }
-    let request_entry = request_scope_entry(request);
+    let mut request_entry = request_scope_entry(request);
+    if require_paid_fallback_opt_in {
+        // A file opt-in is necessary, but stored policy can still deny it.
+        // Other hosts keep the adapter's existing request-scope precedence.
+        let stored_allows = stored
+            .iter()
+            .rev()
+            .find_map(|entry| entry.paid_fallback_authorized)
+            .unwrap_or(true);
+        request_entry.paid_fallback_authorized =
+            Some(request.paid_fallback_authorized && stored_allows);
+    }
     let resolved = resolve_route_policy(&stored, &request_entry, request)
         .map_err(OrchestratorError::Failover)?;
     Ok(resolved.requirements)
@@ -382,6 +394,7 @@ impl Orchestrator {
             draft.project_id,
             draft.task_id,
             draft.requirements,
+            false,
         )?;
         let prepared = overlay_candidates(&self.db, draft.project_id, draft.candidates, now)?;
         let decision = evaluate_routes(&prepared, &requirements);
@@ -447,6 +460,17 @@ impl Orchestrator {
         random: &mut dyn RandomSource,
         redactor: &dyn PayloadRedactor,
     ) -> Result<FailoverResolution, OrchestratorError> {
+        self.handle_provider_failure_with_billing_policy(draft, false, clock, random, redactor)
+    }
+
+    pub(crate) fn handle_provider_failure_with_billing_policy(
+        &mut self,
+        draft: ProviderFailureDraft<'_>,
+        require_paid_fallback_opt_in: bool,
+        clock: &dyn Clock,
+        random: &mut dyn RandomSource,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<FailoverResolution, OrchestratorError> {
         self.db.ensure_quota_failover_schema()?;
         let task = self.db.get_task(draft.project_id, draft.task_id)?;
         if task.version != draft.expected_task_version {
@@ -477,6 +501,7 @@ impl Orchestrator {
             draft.project_id,
             draft.task_id,
             draft.requirements,
+            require_paid_fallback_opt_in,
         )?;
         let now = gate_now(&self.db, clock)?;
         self.db.record_breaker_failure(
@@ -714,6 +739,16 @@ impl Orchestrator {
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<Task, OrchestratorError> {
+        self.resume_quota_wait_with_billing_policy(draft, false, clock, redactor)
+    }
+
+    pub(crate) fn resume_quota_wait_with_billing_policy(
+        &mut self,
+        draft: QuotaResumeDraft<'_>,
+        require_paid_fallback_opt_in: bool,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Task, OrchestratorError> {
         self.db.ensure_quota_failover_schema()?;
         if self.db.emergency_stop_state()?.active {
             return Err(OrchestratorError::Failover("emergency_stop_active"));
@@ -759,6 +794,7 @@ impl Orchestrator {
             draft.project_id,
             draft.task_id,
             draft.requirements,
+            require_paid_fallback_opt_in,
         )?;
         let prepared = overlay_candidates(&self.db, draft.project_id, draft.candidates, now)?;
         let decision = evaluate_routes(&prepared, &requirements);
@@ -778,5 +814,65 @@ impl Orchestrator {
             clock,
             redactor,
         )?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use synapbench_core::clock::FixedClock;
+    use synapbench_core::ids::DeterministicRandom;
+    use synapbench_core::quota::{ProjectPolicy, RouteMode};
+    use synapbench_storage::RouteScopeSettingDraft;
+
+    #[test]
+    fn legacy_hosts_keep_request_scope_billing_precedence() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let clock = FixedClock::new(1_000);
+        let mut orch = Orchestrator::open(
+            dir.path().join("billing-policy.sqlite"),
+            &clock,
+            &mut DeterministicRandom::new(1),
+        )
+        .expect("open orchestrator");
+        for stored in [true, false] {
+            orch.set_route_scope_setting(
+                RouteScopeSettingDraft {
+                    project_id: "project".into(),
+                    scope: RouteScopeKind::Project,
+                    scope_ref: "project".into(),
+                    route_mode: RouteMode::Automatic,
+                    policy: ProjectPolicy::Standard,
+                    local_only: false,
+                    allowed_providers: None,
+                    pinned_provider: None,
+                    pinned_model: None,
+                    paid_fallback_authorized: Some(stored),
+                    pin_change_approved: false,
+                },
+                None,
+                &clock,
+            )
+            .expect("store billing policy");
+            for requested in [true, false] {
+                let requirements = RouteRequirements {
+                    paid_fallback_authorized: requested,
+                    ..RouteRequirements::default()
+                };
+                for (opt_in, expected) in
+                    [(false, requested || stored), (true, requested && stored)]
+                {
+                    let resolved = effective_route_requirements(
+                        orch.database(),
+                        "project",
+                        "task",
+                        &requirements,
+                        opt_in,
+                    )
+                    .expect("resolve billing policy");
+                    assert_eq!(resolved.paid_fallback_authorized, expected);
+                }
+            }
+        }
     }
 }

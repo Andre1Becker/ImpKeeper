@@ -6,9 +6,16 @@ use std::sync::Arc;
 use serde::Deserialize;
 use synapbench_core::clock::Clock;
 use synapbench_core::redaction::Redactor;
-use synapbench_orchestrator::runner::{RunnerProviderAuth, validate_production_route};
+use synapbench_core::task::ResumePolicy;
+use synapbench_orchestrator::runner::{
+    RunnerFailover, RunnerFailoverRoute, RunnerProviderAuth, validate_production_failover,
+    validate_production_route,
+};
+use synapbench_providers::backoff::BackoffPolicy;
 use synapbench_providers::capability::{CapabilityRegistry, ProviderRuntimeGate};
+use synapbench_providers::contract::{ProviderKind, RouteClass};
 use synapbench_providers::live_transport::LiveHttpsTransport;
+use synapbench_providers::quota_failover::{QuotaState, RouteCandidate, RouteRequirements};
 use synapbench_security::approvals::ApprovalStore;
 use synapbench_security::audit::AuditLog;
 use synapbench_security::broker::{Broker, GrantStore};
@@ -17,9 +24,36 @@ use synapbench_security::vault::Vault;
 pub(crate) const MAX_PROVIDER_PATH_CHARS: usize = 1024;
 const MAX_ROUTE_FILE_BYTES: usize = 16 * 1024;
 const MAX_PASSPHRASE_BYTES: usize = 512;
-const PROVIDER_ROUTE_VERSION: u32 = 1;
+const PROVIDER_ROUTE_VERSION_V1: u32 = 1;
+const PROVIDER_ROUTE_VERSION_V2: u32 = 2;
 const PROVIDER: &str = "openai_compatible";
 const TRANSPORT_TIMEOUT_MS: u64 = 30_000;
+
+/// Maximum number of failover routes in a version-2 route file.
+pub(crate) const MAX_FAILOVER_ROUTES: usize = 4;
+/// Fixed bounded failover constants of the CLI (runner contract version 17).
+pub(crate) const FAILOVER_SOURCE_SESSION: &str = "cli-route-primary";
+pub(crate) const FAILOVER_TARGET_SESSION: &str = "cli-route-failover";
+pub(crate) const FAILOVER_ACTOR: &str = "operator-route-file";
+pub(crate) const FAILOVER_DECISION_NOTE: &str = "operator route file quota failover";
+const FAILOVER_BREAKER_FAILURE_THRESHOLD: u32 = 3;
+const FAILOVER_BREAKER_OPEN_DURATION_S: i64 = 600;
+const FAILOVER_ROTATION_TOKENS_BEFORE: u64 = 400;
+const FAILOVER_ROTATION_TOKENS_AFTER: u64 = 200;
+const FAILOVER_TARGET_CONTEXT_TOKENS: u64 = 100_000;
+const FAILOVER_CANDIDATE_CONTEXT_TOKENS: u64 = 200_000;
+const FAILOVER_CANDIDATE_QUALITY_TIER: u8 = 3;
+const FAILOVER_WAIT_JITTER_DIVISOR: u64 = 4;
+/// Defaults of the optional `failover.wait` object.
+const DEFAULT_WAIT_BASE_MS: u64 = 1_000;
+const DEFAULT_WAIT_MAX_MS: u64 = 60_000;
+const DEFAULT_WAIT_MAX_ATTEMPTS: u32 = 5;
+const DEFAULT_WAIT_LIMIT_SECONDS: i64 = 3_600;
+/// Bounds of the optional `failover.wait` object.
+const MAX_WAIT_BASE_MS: u64 = 3_600_000;
+const MAX_WAIT_MAX_MS: u64 = 86_400_000;
+const MAX_WAIT_ATTEMPTS: u32 = 100;
+const MAX_WAIT_LIMIT_SECONDS: i64 = 86_400;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ProviderRouteConfig {
@@ -34,6 +68,28 @@ pub(crate) struct ProviderRouteConfig {
     pub(crate) broker_audit_db: PathBuf,
     pub(crate) capability_db: PathBuf,
     pub(crate) ca_certificate_file: Option<PathBuf>,
+    /// Present only for a version-2 route file.
+    pub(crate) failover: Option<FailoverConfig>,
+}
+
+/// One validated operator failover route of a version-2 route file.
+#[derive(Debug, Clone)]
+pub(crate) struct FailoverRouteConfig {
+    pub(crate) base_url: String,
+    pub(crate) model: String,
+    pub(crate) model_version: String,
+    pub(crate) account_id: String,
+    pub(crate) credential_ref: String,
+    pub(crate) fallback_billed: bool,
+}
+
+/// Validated `failover` object of a version-2 route file.
+#[derive(Debug, Clone)]
+pub(crate) struct FailoverConfig {
+    pub(crate) routes: Vec<FailoverRouteConfig>,
+    pub(crate) paid_fallback_authorized: bool,
+    pub(crate) wait_policy: BackoffPolicy,
+    pub(crate) wait_limit_seconds: i64,
 }
 
 /// Clock adapter for the in-process approval store used by the broker.
@@ -62,6 +118,37 @@ struct RawProviderRoute {
     capability_db: String,
     #[serde(default)]
     ca_certificate_file: Option<String>,
+    #[serde(default)]
+    failover: Option<RawFailover>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFailover {
+    routes: Vec<RawFailoverRoute>,
+    paid_fallback_authorized: bool,
+    #[serde(default)]
+    wait: Option<RawWait>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFailoverRoute {
+    base_url: String,
+    model: String,
+    model_version: String,
+    account_id: String,
+    credential_ref: String,
+    fallback_billed: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawWait {
+    base_ms: u64,
+    max_ms: u64,
+    max_attempts: u32,
+    limit_seconds: i64,
 }
 
 pub(crate) fn provider_route_error(command: &str) -> Box<dyn std::error::Error> {
@@ -135,8 +222,35 @@ pub(crate) fn load_provider_route(
     }
     let raw = std::fs::read_to_string(path).map_err(|_| invalid())?;
     let parsed: RawProviderRoute = serde_json::from_str(&raw).map_err(|_| invalid())?;
-    if parsed.version != PROVIDER_ROUTE_VERSION || parsed.provider != PROVIDER {
+    if parsed.provider != PROVIDER {
         return Err(invalid());
+    }
+    // Keep typed deserialization (including duplicate-key refusal). Serde
+    // also accepts positional structs, so check the version-specific shapes
+    // separately without using this second parse as the source of field values.
+    let shape: serde_json::Value = serde_json::from_str(&raw).map_err(|_| invalid())?;
+    match (parsed.version, &shape) {
+        (PROVIDER_ROUTE_VERSION_V1, serde_json::Value::Object(root))
+            if !root.contains_key("failover") => {}
+        // The last legacy positional field is ca_certificate_file. Reject a
+        // 14th value even when it deserializes as a null failover.
+        (PROVIDER_ROUTE_VERSION_V1, serde_json::Value::Array(fields)) if fields.len() <= 13 => {}
+        (PROVIDER_ROUTE_VERSION_V2, serde_json::Value::Object(root)) => {
+            let failover = root
+                .get("failover")
+                .and_then(serde_json::Value::as_object)
+                .ok_or_else(invalid)?;
+            let routes = failover
+                .get("routes")
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(invalid)?;
+            if routes.iter().any(|route| !route.is_object())
+                || failover.get("wait").is_some_and(|wait| !wait.is_object())
+            {
+                return Err(invalid());
+            }
+        }
+        _ => return Err(invalid()),
     }
     validate_production_route(
         &parsed.base_url,
@@ -146,8 +260,22 @@ pub(crate) fn load_provider_route(
         &parsed.credential_ref,
     )
     .map_err(|err| -> Box<dyn std::error::Error> {
-        format!("invalid {command} input: {}", err.label()).into()
+        if parsed.version == PROVIDER_ROUTE_VERSION_V2 {
+            invalid()
+        } else {
+            format!("invalid {command} input: {}", err.label()).into()
+        }
     })?;
+    let failover = match parsed.failover {
+        Some(raw_failover) => Some(validate_failover_object(
+            raw_failover,
+            &parsed.account_id,
+            &parsed.model,
+            &parsed.model_version,
+            command,
+        )?),
+        None => None,
+    };
     let config = ProviderRouteConfig {
         base_url: parsed.base_url,
         model: parsed.model,
@@ -160,6 +288,7 @@ pub(crate) fn load_provider_route(
         broker_audit_db: path_from(parsed.broker_audit_db),
         capability_db: path_from(parsed.capability_db),
         ca_certificate_file: parsed.ca_certificate_file.map(path_from),
+        failover,
     };
     if !readable_regular_file(&config.vault_file)
         || !readable_regular_file(&config.vault_passphrase_file)
@@ -175,6 +304,204 @@ pub(crate) fn load_provider_route(
         return Err(invalid());
     }
     Ok(config)
+}
+
+fn validate_failover_object(
+    raw: RawFailover,
+    primary_account: &str,
+    primary_model: &str,
+    primary_model_version: &str,
+    command: &str,
+) -> Result<FailoverConfig, Box<dyn std::error::Error>> {
+    let invalid = || provider_route_error(command);
+    if raw.routes.is_empty() || raw.routes.len() > MAX_FAILOVER_ROUTES {
+        return Err(invalid());
+    }
+    let (wait_policy, wait_limit_seconds) = match raw.wait {
+        None => (
+            BackoffPolicy {
+                base_ms: DEFAULT_WAIT_BASE_MS,
+                max_ms: DEFAULT_WAIT_MAX_MS,
+                max_attempts: DEFAULT_WAIT_MAX_ATTEMPTS,
+                jitter_divisor: FAILOVER_WAIT_JITTER_DIVISOR,
+            },
+            DEFAULT_WAIT_LIMIT_SECONDS,
+        ),
+        Some(wait) => {
+            if wait.base_ms == 0
+                || wait.base_ms > MAX_WAIT_BASE_MS
+                || wait.max_ms < wait.base_ms
+                || wait.max_ms > MAX_WAIT_MAX_MS
+                || wait.max_attempts == 0
+                || wait.max_attempts > MAX_WAIT_ATTEMPTS
+                || wait.limit_seconds <= 0
+                || wait.limit_seconds > MAX_WAIT_LIMIT_SECONDS
+            {
+                return Err(invalid());
+            }
+            (
+                BackoffPolicy {
+                    base_ms: wait.base_ms,
+                    max_ms: wait.max_ms,
+                    max_attempts: wait.max_attempts,
+                    jitter_divisor: FAILOVER_WAIT_JITTER_DIVISOR,
+                },
+                wait.limit_seconds,
+            )
+        }
+    };
+    let mut routes: Vec<FailoverRouteConfig> = Vec::with_capacity(raw.routes.len());
+    for route in raw.routes {
+        validate_production_route(
+            &route.base_url,
+            &route.model,
+            &route.model_version,
+            &route.account_id,
+            &route.credential_ref,
+        )
+        .map_err(|_| invalid())?;
+        let same_as_primary = route.account_id == primary_account
+            && route.model == primary_model
+            && route.model_version == primary_model_version;
+        // The runner resolves a handover target by model, so two failover
+        // routes must not share a model.
+        let duplicate = routes.iter().any(|earlier| earlier.model == route.model);
+        if same_as_primary || duplicate {
+            return Err(invalid());
+        }
+        routes.push(FailoverRouteConfig {
+            base_url: route.base_url,
+            model: route.model,
+            model_version: route.model_version,
+            account_id: route.account_id,
+            credential_ref: route.credential_ref,
+            fallback_billed: route.fallback_billed,
+        });
+    }
+    let config = FailoverConfig {
+        routes,
+        paid_fallback_authorized: raw.paid_fallback_authorized,
+        wait_policy,
+        wait_limit_seconds,
+    };
+    // Run the runner's own `failover_config` rules before any store opens.
+    let runner_routes = failover_runner_routes(&config);
+    let candidates = failover_candidates(&config, |_| false);
+    let requirements = failover_requirements(&config);
+    let failover = runner_failover(&config, &candidates, &requirements, &runner_routes);
+    validate_production_failover(&failover, primary_account, primary_model)
+        .map_err(|_| invalid())?;
+    Ok(config)
+}
+
+/// Route table of the runner failover configuration, in route-file order.
+pub(crate) fn failover_runner_routes(config: &FailoverConfig) -> Vec<RunnerFailoverRoute<'_>> {
+    config
+        .routes
+        .iter()
+        .map(|route| RunnerFailoverRoute {
+            provider: ProviderKind::OpenAiCompatible,
+            account_id: &route.account_id,
+            model: &route.model,
+            model_version: &route.model_version,
+            base_url: &route.base_url,
+            credential_ref: &route.credential_ref,
+        })
+        .collect()
+}
+
+/// One `RouteCandidate` per failover route (the exhausted primary is the
+/// failure source, not a candidate). `consented` comes from the caller (the
+/// WP03 capability registry consent decision); availability, breaker,
+/// persistent-fault and quota state are left to the durable overlay. Equal
+/// ranking fields keep route-file order as the operator preference.
+pub(crate) fn failover_candidates(
+    config: &FailoverConfig,
+    consented: impl Fn(&FailoverRouteConfig) -> bool,
+) -> Vec<RouteCandidate> {
+    config
+        .routes
+        .iter()
+        .map(|route| RouteCandidate {
+            provider: ProviderKind::OpenAiCompatible,
+            account_id: route.account_id.clone(),
+            model: route.model.clone(),
+            model_version: route.model_version.clone(),
+            effort: None,
+            route_class: RouteClass::Official,
+            experimental_opted_in: false,
+            external: true,
+            consented: consented(route),
+            manual_selected: false,
+            supports_tools: true,
+            supports_structured: false,
+            context_tokens: FAILOVER_CANDIDATE_CONTEXT_TOKENS,
+            quality_tier: FAILOVER_CANDIDATE_QUALITY_TIER,
+            subscription: false,
+            available: true,
+            breaker_open: false,
+            persistent_fault: false,
+            quota: QuotaState::unknown(),
+            cost_micros: 0,
+            fallback_billed: route.fallback_billed,
+        })
+        .collect()
+}
+
+/// Consent of one failover route from the WP03 runtime gate (the capability
+/// registry): only a stored `Enabled` decision counts as consented.
+pub(crate) fn failover_candidates_from_gate(
+    config: &FailoverConfig,
+    gate: &dyn ProviderRuntimeGate,
+) -> Vec<RouteCandidate> {
+    failover_candidates(config, |route| {
+        gate.is_model_enabled(
+            ProviderKind::OpenAiCompatible,
+            &route.account_id,
+            &route.model,
+            &route.model_version,
+        )
+    })
+}
+
+/// Route requirements from the route file only: the explicit paid-fallback
+/// authorization, tools required and the default policy otherwise.
+pub(crate) fn failover_requirements(config: &FailoverConfig) -> RouteRequirements {
+    RouteRequirements {
+        requires_tools: true,
+        paid_fallback_authorized: config.paid_fallback_authorized,
+        ..RouteRequirements::default()
+    }
+}
+
+/// Builds the bounded runner failover configuration with the fixed CLI
+/// constants.
+pub(crate) fn runner_failover<'a>(
+    config: &'a FailoverConfig,
+    candidates: &'a [RouteCandidate],
+    requirements: &'a RouteRequirements,
+    routes: &'a [RunnerFailoverRoute<'a>],
+) -> RunnerFailover<'a> {
+    RunnerFailover {
+        source_provider: ProviderKind::OpenAiCompatible,
+        source_session: FAILOVER_SOURCE_SESSION,
+        target_session: FAILOVER_TARGET_SESSION,
+        actor: FAILOVER_ACTOR,
+        decision_note: FAILOVER_DECISION_NOTE,
+        candidates,
+        requirements,
+        require_paid_fallback_opt_in: true,
+        routes,
+        breaker_failure_threshold: FAILOVER_BREAKER_FAILURE_THRESHOLD,
+        breaker_open_duration_s: FAILOVER_BREAKER_OPEN_DURATION_S,
+        wait_policy: &config.wait_policy,
+        wait_attempt: 0,
+        wait_limit_seconds: config.wait_limit_seconds,
+        wait_resume_policy: ResumePolicy::Auto,
+        rotation_tokens_before: FAILOVER_ROTATION_TOKENS_BEFORE,
+        rotation_tokens_after: FAILOVER_ROTATION_TOKENS_AFTER,
+        target_context_tokens: FAILOVER_TARGET_CONTEXT_TOKENS,
+    }
 }
 
 /// Fails closed when two configured files would collide (the vault, grant

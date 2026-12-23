@@ -13,7 +13,8 @@ use synapbench_orchestrator::runner::{
 use synapbench_runtime::{ProcessSpec, ToolJob};
 
 /// Run one eligible durable task through the headless runner on an explicit
-/// loopback openai-compatible provider route.
+/// loopback openai-compatible provider route or an operator provider route
+/// file (version 2 adds bounded failover routes).
 #[derive(Debug, Args)]
 pub struct RunArgs {
     /// SQLite database path (opened and migrated).
@@ -188,6 +189,31 @@ pub fn run_command(args: &RunArgs) -> Result<RunnerOutcome, Box<dyn std::error::
         }
         None => RunnerProviderAuth::LoopbackFixture,
     };
+    // A version-2 route file adds the operator failover routes; consent of
+    // each failover route comes from the WP03 capability registry gate.
+    let failover_config = route_config
+        .as_ref()
+        .and_then(|config| config.failover.as_ref());
+    let failover_routes = failover_config
+        .map(crate::provider_route::failover_runner_routes)
+        .unwrap_or_default();
+    let failover_candidates = match (failover_config, &provider_auth) {
+        (Some(config), RunnerProviderAuth::BrokerHttps { gate, .. }) => {
+            crate::provider_route::failover_candidates_from_gate(config, gate.as_ref())
+        }
+        _ => Vec::new(),
+    };
+    let failover_requirements = failover_config
+        .map(crate::provider_route::failover_requirements)
+        .unwrap_or_default();
+    let failover = failover_config.map(|config| {
+        crate::provider_route::runner_failover(
+            config,
+            &failover_candidates,
+            &failover_requirements,
+            &failover_routes,
+        )
+    });
     let request = RunnerRequest {
         project_id: &args.project,
         task_id: &args.task,
@@ -205,7 +231,7 @@ pub fn run_command(args: &RunArgs) -> Result<RunnerOutcome, Box<dyn std::error::
             max_output_tokens: Some(args.max_output_tokens),
         },
         provider_auth,
-        failover: None,
+        failover,
     };
     // Reject invalid inputs and unbound project roots before creating or migrating the database.
     synapbench_orchestrator::runner::validate_request(&request)?;

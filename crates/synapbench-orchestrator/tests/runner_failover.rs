@@ -42,8 +42,8 @@ use synapbench_security::audit::AuditLog;
 use synapbench_security::broker::{Broker, Grant, TargetRule};
 use synapbench_security::vault::{KdfParams, UnlockMode, Vault};
 use synapbench_storage::{
-    FinishOutcome, JournalState, LeaseProof, NewEffect, QuotaSnapshotDraft, ReplayOutcome,
-    StorageError, WaitRequest,
+    DelegationFence, FinishOutcome, JournalState, LeaseProof, NewEffect, QuotaSnapshotDraft,
+    ReplayOutcome, StorageError, WaitRequest,
 };
 
 const PROJECT: &str = "project-a";
@@ -688,6 +688,7 @@ fn failover_config<'a>(
         decision_note: "quota failover",
         candidates,
         requirements,
+        require_paid_fallback_opt_in: false,
         routes,
         breaker_failure_threshold: 3,
         breaker_open_duration_s: 600,
@@ -1247,6 +1248,146 @@ fn queued_handover_attempt_resumes_on_route_b_in_a_fresh_invocation() {
         orch.database().get_journal(&second_key),
         Err(StorageError::JournalNotFound { .. })
     ));
+}
+
+#[test]
+fn expired_paid_handover_refuses_to_block_without_provider_calls() {
+    struct ExpireAfterClaim {
+        reads: AtomicU32,
+        expires_at: i64,
+    }
+
+    impl Clock for ExpireAfterClaim {
+        fn now_unix_seconds(&self) -> i64 {
+            // The seeded queued handover makes its first clock read at claim.
+            if self.reads.fetch_add(1, Ordering::SeqCst) == 0 {
+                NOW
+            } else {
+                self.expires_at
+            }
+        }
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner-expired-paid-handover.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    seed_queued_handover_attempt(&mut orch, clock.as_ref(), &redactor);
+    let observer = open_orchestrator(&db_path, clock.as_ref());
+    let queued = observer.database().get_task(PROJECT, TASK).expect("queued");
+    let server_b = FixtureServer::start(vec![FixtureResponse::sse(CITATION_TURN.to_vec())]);
+    let broker = broker_fixture(dir.path(), &fixed);
+    broker
+        .store_grant(grant("grant-b", CREDENTIAL_B, server_b.port()))
+        .expect("store grant B");
+    let registry = registry_fixture(dir.path(), &fixed);
+    let base_url_b = server_b.base_url();
+    let candidates = [candidate(ACCOUNT_B, MODEL_B, true)];
+    let requirements = RouteRequirements::default();
+    let routes = [route_entry(&base_url_b)];
+    let policy = BackoffPolicy::default();
+    let mut failover = failover_config(&candidates, &requirements, &routes, &policy);
+    failover.require_paid_fallback_opt_in = true;
+    let req = request(
+        &root,
+        "http://127.0.0.1:9/unused",
+        broker_auth(&broker, dyn_gate(&registry)),
+        Some(failover),
+    );
+    let expires_at = NOW + i64::from(req.lease_seconds);
+    let reads = Arc::new(AtomicU32::new(0));
+    let result = run_next_task(
+        &mut orch,
+        &req,
+        counting_job(&root, Arc::clone(&reads)),
+        Arc::new(ExpireAfterClaim {
+            reads: AtomicU32::new(0),
+            expires_at,
+        }),
+        &redactor,
+    );
+
+    assert_eq!(server_b.request_count(), 0);
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    assert!(
+        matches!(
+            result,
+            Err(synapbench_orchestrator::runner::RunnerError::Storage(
+                StorageError::LeaseExpired { .. }
+            ))
+        ),
+        "{result:?}"
+    );
+    let task = observer.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Running);
+    assert_eq!(task.version, queued.version + 1, "only the claim wrote");
+    let lease = observer
+        .database()
+        .get_lease(PROJECT, TASK)
+        .expect("get lease")
+        .expect("expired lease retained for recovery");
+    assert_eq!(lease.owner, req.owner);
+    assert_eq!(lease.expires_at, expires_at);
+}
+
+#[test]
+fn stale_paid_handover_block_rejects_replacement_task_version() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner-paid-handover-takeover.sqlite");
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut stale = open_orchestrator(&db_path, clock.as_ref());
+    seed_queued_handover_attempt(&mut stale, clock.as_ref(), &redactor);
+    let mut successor = open_orchestrator(&db_path, clock.as_ref());
+    let mut old_claim = stale
+        .claim_next(PROJECT, "runner-test", 60, clock.as_ref(), &redactor)
+        .expect("claim handover")
+        .expect("first claim");
+    fixed.set(old_claim.lease.expires_at);
+    successor
+        .database_mut()
+        .reclaim_stale_lease(PROJECT, TASK, clock.as_ref(), &redactor)
+        .expect("reclaim at expiry");
+    // Reuse the owner name to prove the epoch itself fences a replacement.
+    let replacement = successor
+        .claim_next(PROJECT, "runner-test", 60, clock.as_ref(), &redactor)
+        .expect("claim handover again")
+        .expect("replacement claim");
+    assert!(replacement.lease.lease_epoch > old_claim.lease.lease_epoch);
+    assert!(replacement.task.version > old_claim.task.version);
+    // Simulate the old owner's reload yielding the latest version, without
+    // giving it the replacement lease epoch.
+    old_claim.task.version = stale
+        .database()
+        .get_task(PROJECT, TASK)
+        .expect("task")
+        .version;
+    assert_eq!(old_claim.task.version, replacement.task.version);
+    let result = stale.database_mut().block_delegation_parent(
+        DelegationFence::from_claim(&old_claim).expect("old lease and latest version"),
+        "paid_fallback_not_authorized",
+        clock.as_ref(),
+        &redactor,
+    );
+    assert!(
+        matches!(result, Err(StorageError::StaleLease { .. })),
+        "{result:?}"
+    );
+
+    let task = successor.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Running);
+    assert_eq!(task.status, replacement.task.status);
+    assert_eq!(task.version, replacement.task.version);
+    assert_eq!(task.wait_reason, replacement.task.wait_reason);
+    assert_eq!(
+        successor
+            .database()
+            .get_lease(PROJECT, TASK)
+            .expect("lease"),
+        Some(replacement.lease)
+    );
 }
 
 #[test]

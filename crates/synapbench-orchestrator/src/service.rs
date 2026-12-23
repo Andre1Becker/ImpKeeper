@@ -383,7 +383,7 @@ fn wake_quota_wait(
         Err(err) => return QuotaWake::Error(OrchestratorError::Storage(err).label()),
     };
     let refs = TaskAuthorityRefs::default();
-    match orch.resume_quota_wait(
+    match orch.resume_quota_wait_with_billing_policy(
         QuotaResumeDraft {
             project_id: request.project_id,
             task_id: &task.task_id,
@@ -393,6 +393,7 @@ fn wake_quota_wait(
             candidates: failover.candidates,
             requirements: failover.requirements,
         },
+        failover.require_paid_fallback_opt_in,
         clock,
         redactor,
     ) {
