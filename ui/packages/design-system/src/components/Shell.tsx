@@ -105,6 +105,7 @@ import { AchievementToast, AchievementsPage, ProfileEntry, ProfileMenu } from '.
 import { CommandPalette, type PaletteCommand } from './CommandPalette';
 import { EtaDetailSection } from './Eta';
 import { KnowledgeView } from './KnowledgeView';
+import { ModelDisplay, ModelQuotaDetailSection } from './ModelDisplay';
 import { OfficeView, OfficeWorkerSection } from './OfficeView';
 import { AgentsTaskView, GoalsTaskView, GraphTaskView } from './OrchestratorViews';
 import { Resizer } from './Resizer';
@@ -228,6 +229,9 @@ export function Shell({ fixture, timeZone }: ShellProps) {
   const [ownerInteractions, setOwnerInteractions] = useState<OwnerInteractionRecord[]>([]);
   const [approvalDetailsOpen, setApprovalDetailsOpen] = useState(false);
   const [simState, setSimState] = useState<ScenarioSimState>(() => initialScenarioSimState());
+  const [activeModelAccountId, setActiveModelAccountId] = useState<string | null>(
+    () => fixture.modelDisplay?.activeAccountId ?? null,
+  );
   const [streamedChunkCount, setStreamedChunkCount] = useState(0);
   const [simStatus, setSimStatus] = useState('');
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -787,6 +791,7 @@ export function Shell({ fixture, timeZone }: ShellProps) {
       setAchievementsOpen(false);
       setApprovalDetailsOpen(false);
       setSimState(initialScenarioSimState());
+      setActiveModelAccountId(fixture.modelDisplay?.activeAccountId ?? null);
       selectScenario(firstScenario.id);
     }
   };
@@ -1280,6 +1285,12 @@ export function Shell({ fixture, timeZone }: ShellProps) {
                   <StatusPill status="unknown" />
                 )}
               </div>
+              <ModelDisplay
+                modelDisplay={fixture.modelDisplay ?? null}
+                activeAccountId={activeModelAccountId}
+                onSelectAccount={setActiveModelAccountId}
+                placement="header"
+              />
               <div className="sb-view-bar">
                 <TaskViewSwitcher view={taskView} onChange={switchTaskView} />
               </div>
@@ -1437,6 +1448,12 @@ export function Shell({ fixture, timeZone }: ShellProps) {
                       </section>
                     ) : null}
                     <ActivityPanel groups={groups} />
+                    <ModelDisplay
+                      modelDisplay={fixture.modelDisplay ?? null}
+                      activeAccountId={activeModelAccountId}
+                      onSelectAccount={setActiveModelAccountId}
+                      placement="composer"
+                    />
                   </>
                 ) : taskView === 'list' ? (
                   <ListTaskView
@@ -1532,6 +1549,10 @@ export function Shell({ fixture, timeZone }: ShellProps) {
               row={selectedRow}
               context={etaContext}
               resync={activityStream.failures.length > 0 || visibleResyncReason !== null}
+            />
+            <ModelQuotaDetailSection
+              modelDisplay={fixture.modelDisplay ?? null}
+              activeAccountId={activeModelAccountId}
             />
             {taskView === 'office' && scenario && officeProjectionResult ? (
               <OfficeWorkerSection

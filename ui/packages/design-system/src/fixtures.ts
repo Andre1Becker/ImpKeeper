@@ -14,12 +14,14 @@ import {
   OFFICE_SLOT_STATES,
   type OfficeSlotState,
 } from './office';
+import { parseModelDisplay, type ModelDisplayFixture } from './quota-usage';
 
 export const FIXTURE_INVALID = 'interface_fixture_invalid';
 export const FIXTURE_EVENT_INVALID = 'interface_fixture_event';
 export const FIXTURE_ETA_INVALID = 'interface_fixture_eta';
 export const FIXTURE_KNOWLEDGE_INVALID = 'interface_fixture_knowledge';
 export const FIXTURE_ACHIEVEMENTS_INVALID = 'interface_fixture_achievements';
+export const FIXTURE_MODEL_DISPLAY_INVALID = 'interface_fixture_model_display';
 
 export const SIMULATION_LABEL = 'Local simulation' as const;
 
@@ -136,6 +138,8 @@ export interface ShellFixture {
   knowledge?: KnowledgeReadModel | null;
   /** Optional profile-wide WP17 achievements read model for the Achievements page. */
   achievements?: AchievementPage | null;
+  /** Optional fixture model display with recorded plan-quota usage and price. */
+  modelDisplay?: ModelDisplayFixture | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -529,6 +533,20 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
     }
     achievements = parsedAchievements.value;
   }
+  let modelDisplay: ModelDisplayFixture | null = null;
+  if (input.modelDisplay !== null && input.modelDisplay !== undefined) {
+    const parsedModelDisplay = parseModelDisplay(input.modelDisplay);
+    if (!parsedModelDisplay.ok) {
+      return { ok: false, label: FIXTURE_MODEL_DISPLAY_INVALID };
+    }
+    if (
+      parsedModelDisplay.value.quotaUsage !== null &&
+      parsedModelDisplay.value.quotaUsage.project_id !== input.projectId
+    ) {
+      return { ok: false, label: FIXTURE_MODEL_DISPLAY_INVALID };
+    }
+    modelDisplay = parsedModelDisplay.value;
+  }
   return {
     ok: true,
     value: {
@@ -545,6 +563,7 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
       scenarios,
       knowledge,
       achievements,
+      modelDisplay,
     },
   };
 }

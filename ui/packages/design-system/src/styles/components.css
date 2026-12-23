@@ -1195,6 +1195,166 @@ pre {
   color: var(--muted);
 }
 
+/* ---------- model display and plan quota usage ---------- */
+.sb-session-model {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--line);
+  font-size: 11.5px;
+  color: var(--text);
+}
+.sb-model-identity {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 7px;
+  min-width: 0;
+  color: var(--text);
+}
+.sb-model-icon {
+  color: var(--muted);
+}
+.sb-model-provider,
+.sb-model-account,
+.sb-model-route-class {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.sb-model-name {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--code-bg);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.sb-composer-model {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.sb-composer-model-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-width: 0;
+}
+.sb-model-select {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--control);
+  border-radius: var(--r-ctl);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12.5px;
+}
+.sb-quota-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.sb-quota-chip-icon {
+  color: var(--muted);
+}
+.sb-quota-chip[data-quota-tone='prepare_alternatives'] .sb-quota-chip-icon,
+.sb-quota-chip[data-quota-tone='prepare_checkpoint'] .sb-quota-chip-icon {
+  color: var(--warning);
+}
+.sb-quota-chip[data-quota-tone='move_new_work'] .sb-quota-chip-icon,
+.sb-quota-chip[data-quota-tone='exhausted'] .sb-quota-chip-icon {
+  color: var(--danger);
+}
+.sb-model-price {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.sb-model-price .ph {
+  color: var(--muted);
+}
+.sb-quota-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+}
+.sb-quota-facts > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+}
+.sb-quota-facts dt {
+  color: var(--muted);
+}
+.sb-quota-facts dd {
+  margin: 0;
+  text-align: right;
+  color: var(--text);
+}
+.sb-quota-window-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.sb-quota-window {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+.sb-quota-window-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+.sb-quota-window-value {
+  color: var(--text);
+  font-size: 12.5px;
+}
+.sb-quota-window-status {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.sb-quota-window--stale .sb-quota-window-value,
+.sb-quota-window--expired .sb-quota-window-value,
+.sb-quota-window--unknown .sb-quota-window-value {
+  color: var(--muted);
+}
+.sb-model-price-line {
+  margin: 0;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 550;
+}
+
 /* ---------- motion and reduced motion ---------- */
 .sb-scenario-btn,
 .sb-task-btn,

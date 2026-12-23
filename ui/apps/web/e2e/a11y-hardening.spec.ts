@@ -445,6 +445,15 @@ const TEXT_CONTRAST_SELECTORS = [
   '.sb-panel h3',
   '.sb-banner',
   '.sb-error-note',
+  '.sb-model-provider',
+  '.sb-model-name',
+  '.sb-model-account',
+  '.sb-model-route-class',
+  '.sb-quota-text',
+  '.sb-quota-window-value',
+  '.sb-quota-window-status',
+  '.sb-quota-facts dt',
+  '.sb-quota-facts dd',
 ];
 
 const BOUNDARY_CONTRAST_SELECTORS = [
@@ -455,6 +464,15 @@ const BOUNDARY_CONTRAST_SELECTORS = [
   '.sb-ghost-btn',
   '.sb-primary-btn',
 ];
+
+const MODEL_QUOTA_SUBSCRIPTION_CONTRAST_SELECTORS = [
+  '.sb-composer-model .sb-field-label',
+  '.sb-quota-window--current .sb-quota-window-value',
+  '.sb-quota-window--stale .sb-quota-window-value',
+  '.sb-quota-window--expired .sb-quota-window-value',
+  '.sb-quota-window--unknown .sb-quota-window-value',
+];
+const MODEL_QUOTA_PRICE_CONTRAST_SELECTORS = ['.sb-model-price', '.sb-model-price-line'];
 
 const DEPENDENCY_CONTRAST_SELECTORS = ['.sb-dep-state'];
 
@@ -771,6 +789,38 @@ test('computed text and control-boundary contrast passes in both appearances acr
       const theme = `${family}/${appearance}`;
       await page.getByTestId('view-conversation').click();
       await page.getByTestId('scenario-coding').click();
+      await page.getByTestId(`family-${family}`).click();
+      await page.getByTestId(`appearance-${appearance}`).click();
+      await page.getByTestId('composer-model-select').selectOption('openai-work');
+      await settle(page);
+      const subscriptionModel = await auditRenderedContrast(
+        page,
+        `${theme} subscription model display`,
+        {
+          text: MODEL_QUOTA_SUBSCRIPTION_CONTRAST_SELECTORS,
+          boundary: ['.sb-model-select'],
+        },
+      );
+      failures.push(...subscriptionModel.failures);
+      for (const selector of [...MODEL_QUOTA_SUBSCRIPTION_CONTRAST_SELECTORS, '.sb-model-select']) {
+        expect(
+          subscriptionModel.sampled[selector] ?? 0,
+          `${theme} sampled ${selector}`,
+        ).toBeGreaterThan(0);
+      }
+      await page.getByTestId('composer-model-select').selectOption('anthropic-key');
+      await settle(page);
+      const apiKeyModel = await auditRenderedContrast(page, `${theme} API-key model display`, {
+        text: MODEL_QUOTA_PRICE_CONTRAST_SELECTORS,
+        boundary: [],
+      });
+      failures.push(...apiKeyModel.failures);
+      for (const selector of MODEL_QUOTA_PRICE_CONTRAST_SELECTORS) {
+        expect(apiKeyModel.sampled[selector] ?? 0, `${theme} sampled ${selector}`).toBeGreaterThan(
+          0,
+        );
+      }
+      await page.getByTestId('composer-model-select').selectOption('openai-work');
       await page.getByTestId('replay-probe-tampered').click();
       await expect(page.getByTestId('resync-banner')).toBeVisible();
       await page.getByTestId(`family-${family}`).click();

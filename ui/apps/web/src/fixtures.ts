@@ -10,6 +10,7 @@ import { EVENT_SCHEMA_VERSION, SIMULATION_LABEL } from '@synapbench/design-syste
 const PROJECT_ID = 'project-tidepool';
 const BRANCH = 'main';
 const BASE_TIME = 1_768_000_000;
+const MODEL_DISPLAY_REFERENCE = BASE_TIME + 3_600;
 export const SIMULATION_CURSOR_KEY = 'Local simulation replay cursor fixture key; not a credential';
 
 function event(
@@ -503,6 +504,120 @@ export const fixture: ShellFixture = {
   },
   knowledge,
   achievements,
+  modelDisplay: {
+    referenceUnixSeconds: MODEL_DISPLAY_REFERENCE,
+    activeAccountId: 'openai-work',
+    accounts: [
+      {
+        id: 'openai-work',
+        label: 'Work',
+        provider: 'OpenAI Codex',
+        model: 'gpt-5-codex',
+        routeClass: 'subscription',
+        priceLabel: null,
+      },
+      {
+        id: 'openai-personal',
+        label: 'Personal',
+        provider: 'OpenAI Codex',
+        model: 'gpt-5-codex',
+        routeClass: 'subscription',
+        priceLabel: null,
+      },
+      {
+        id: 'anthropic-key',
+        label: 'Console key',
+        provider: 'Anthropic API',
+        model: 'claude-sonnet-4-5',
+        routeClass: 'api_key',
+        priceLabel: '$3.00 / 1M input · $15.00 / 1M output',
+      },
+    ],
+    quotaUsage: {
+      contract_version: 10,
+      project_id: PROJECT_ID,
+      snapshots: [
+        {
+          scope: 'account',
+          scope_ref: 'openai-work',
+          window: 'session',
+          window_label: '5h',
+          label: 'reported',
+          limit_value: 10_000,
+          used_value: 300,
+          reset_at: MODEL_DISPLAY_REFERENCE + 3_600,
+          recorded_at: MODEL_DISPLAY_REFERENCE - 60,
+        },
+        {
+          scope: 'account',
+          scope_ref: 'openai-work',
+          window: 'weekly',
+          window_label: 'Weekly',
+          label: 'reported',
+          limit_value: 10_000,
+          used_value: 20,
+          reset_at: MODEL_DISPLAY_REFERENCE + 86_400,
+          recorded_at: MODEL_DISPLAY_REFERENCE - 60,
+        },
+        {
+          scope: 'account',
+          scope_ref: 'openai-work',
+          window: 'subscription',
+          window_label: 'Monthly',
+          label: 'reported',
+          limit_value: 10_000,
+          used_value: 5_000,
+          reset_at: MODEL_DISPLAY_REFERENCE + 86_400,
+          recorded_at: MODEL_DISPLAY_REFERENCE - 901,
+        },
+        {
+          scope: 'account',
+          scope_ref: 'openai-work',
+          window: 'daily',
+          window_label: 'Daily',
+          label: 'calculated',
+          limit_value: 10_000,
+          used_value: 1_000,
+          reset_at: MODEL_DISPLAY_REFERENCE,
+          recorded_at: MODEL_DISPLAY_REFERENCE - 30,
+        },
+        {
+          scope: 'account',
+          scope_ref: 'openai-work',
+          window: 'model',
+          window_label: null,
+          label: 'unknown',
+          limit_value: null,
+          used_value: null,
+          reset_at: null,
+          recorded_at: MODEL_DISPLAY_REFERENCE - 30,
+        },
+        {
+          scope: 'account',
+          scope_ref: 'openai-personal',
+          window: 'session',
+          window_label: '5h',
+          label: 'reported',
+          limit_value: 10_000,
+          used_value: 9_200,
+          reset_at: MODEL_DISPLAY_REFERENCE + 1_800,
+          recorded_at: MODEL_DISPLAY_REFERENCE - 30,
+        },
+        {
+          scope: 'account',
+          scope_ref: 'openai-personal',
+          window: 'weekly',
+          window_label: 'Weekly',
+          label: 'reported',
+          limit_value: 10_000,
+          used_value: 10_000,
+          reset_at: null,
+          recorded_at: MODEL_DISPLAY_REFERENCE - 30,
+        },
+      ],
+      truncated: false,
+    },
+  },
   scenarios: [
     {
       id: 'question',

@@ -6,6 +6,7 @@ import {
   FIXTURE_EVENT_INVALID,
   FIXTURE_INVALID,
   FIXTURE_KNOWLEDGE_INVALID,
+  FIXTURE_MODEL_DISPLAY_INVALID,
   validateShellFixture,
 } from '@synapbench/design-system';
 import { fixture } from '../src/fixtures';
@@ -25,6 +26,46 @@ describe('shared fixture validation', () => {
       expect(parsed.value.achievements?.unlocked_count).toBe(3);
       expect(parsed.value.achievements?.unseen_count).toBe(2);
       expect(parsed.value.achievements?.goals).toHaveLength(17);
+      expect(parsed.value.modelDisplay?.activeAccountId).toBe('openai-work');
+      expect(parsed.value.modelDisplay?.accounts).toHaveLength(3);
+      expect(parsed.value.modelDisplay?.quotaUsage?.snapshots).toHaveLength(7);
+    }
+  });
+
+  it('fails closed on a malformed model display and accepts an absent one', () => {
+    const badSnapshot = structuredClone(fixture) as unknown as Record<string, unknown>;
+    const display = badSnapshot.modelDisplay as {
+      quotaUsage: { snapshots: Record<string, unknown>[] };
+    };
+    display.quotaUsage.snapshots[0]!.used_value = null;
+    expect(validateShellFixture(badSnapshot)).toEqual({
+      ok: false,
+      label: FIXTURE_MODEL_DISPLAY_INVALID,
+    });
+
+    const subscriptionPrice = structuredClone(fixture) as unknown as Record<string, unknown>;
+    const accounts = (subscriptionPrice.modelDisplay as { accounts: Record<string, unknown>[] })
+      .accounts;
+    accounts[0]!.priceLabel = '$0.01';
+    expect(validateShellFixture(subscriptionPrice)).toEqual({
+      ok: false,
+      label: FIXTURE_MODEL_DISPLAY_INVALID,
+    });
+
+    const crossProject = structuredClone(fixture) as unknown as Record<string, unknown>;
+    (crossProject.modelDisplay as { quotaUsage: { project_id: string } }).quotaUsage.project_id =
+      'project-other';
+    expect(validateShellFixture(crossProject)).toEqual({
+      ok: false,
+      label: FIXTURE_MODEL_DISPLAY_INVALID,
+    });
+
+    const absent = structuredClone(fixture) as unknown as Record<string, unknown>;
+    delete absent.modelDisplay;
+    const parsed = validateShellFixture(absent);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.modelDisplay).toBeNull();
     }
   });
 

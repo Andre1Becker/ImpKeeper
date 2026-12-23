@@ -1497,6 +1497,68 @@
           textOf(byTestId('simulation-status')) === '',
       );
 
+      // --- Round 29 subscription plan quota usage display ---
+      var quotaNote = 'Plan quota usage is approximate and may be imprecise.';
+      var headerChip = byTestId('session-quota-chip');
+      var composerChip = byTestId('composer-quota-chip');
+      check(
+        'quotaUsage.compactChip',
+        textOf(headerChip) === '3% 5h used · 0.2% Weekly used' &&
+          textOf(composerChip) === '3% 5h used · 0.2% Weekly used' &&
+          headerChip.getAttribute('title') === quotaNote &&
+          (headerChip.getAttribute('aria-label') || '').indexOf('Quota usage: 3% 5h used') >= 0 &&
+          (headerChip.getAttribute('aria-label') || '').indexOf('may be imprecise') >= 0 &&
+          !!headerChip.querySelector('.ph') &&
+          headerChip.querySelector('.ph').getAttribute('aria-hidden') === 'true',
+      );
+      check(
+        'quotaUsage.noPriceOnSubscription',
+        !byTestId('session-model-price') &&
+          !byTestId('composer-model-price') &&
+          textOf(document.body).indexOf('$3.00') < 0 &&
+          textOf(document.body).indexOf('1M input') < 0,
+      );
+      var quotaDetail = byTestId('model-quota-detail');
+      check(
+        'quotaUsage.detailFields',
+        !!quotaDetail &&
+          textOf(quotaDetail).indexOf('Reported · Provider-reported plan usage') >= 0 &&
+          textOf(quotaDetail).indexOf('2026-01-10 00:05 UTC') >= 0 &&
+          textOf(quotaDetail).indexOf('Reset at 2026-01-10 01:06 UTC') >= 0 &&
+          textOf(quotaDetail).indexOf(quotaNote) >= 0,
+      );
+      var modelSelect = byTestId('composer-model-select');
+      modelSelect.value = 'openai-personal';
+      modelSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      await nextFrame();
+      check(
+        'quotaUsage.accountSwitch',
+        textOf(byTestId('session-quota-chip')) === '92% 5h used · 100% Weekly used' &&
+          byTestId('session-quota-chip').getAttribute('data-quota-tone') === 'exhausted' &&
+          textOf(byTestId('model-quota-detail')).indexOf('No reset recorded') >= 0 &&
+          !byTestId('session-model-price'),
+      );
+      modelSelect.value = 'anthropic-key';
+      modelSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      await nextFrame();
+      check(
+        'quotaUsage.apiKeyPrice',
+        textOf(byTestId('session-model-price')) === '$3.00 / 1M input · $15.00 / 1M output' &&
+          textOf(byTestId('composer-model-price')) === '$3.00 / 1M input · $15.00 / 1M output' &&
+          !byTestId('session-quota-chip') &&
+          !byTestId('composer-quota-chip') &&
+          !byTestId('quota-window-list') &&
+          textOf(byTestId('model-detail-price')) === 'Price: $3.00 / 1M input · $15.00 / 1M output',
+      );
+      modelSelect.value = 'openai-work';
+      modelSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      await nextFrame();
+      check(
+        'quotaUsage.accountRestored',
+        textOf(byTestId('session-quota-chip')) === '3% 5h used · 0.2% Weekly used' &&
+          !byTestId('session-model-price'),
+      );
+
       // --- Automated accessibility across every palette and appearance ---
       for (var familyIndex = 0; familyIndex < FAMILIES.length; familyIndex += 1) {
         for (var appearanceIndex = 0; appearanceIndex < APPEARANCES.length; appearanceIndex += 1) {
