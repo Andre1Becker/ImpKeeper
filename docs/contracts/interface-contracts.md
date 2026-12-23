@@ -6,7 +6,7 @@
 | Interface contract | `UI_CONTRACT_VERSION = 29` |
 | Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 11` |
 | Owner | [WP12 Interface](../packages/WP12-interface.md) |
-| Latest change | Version 29, 2026-12-23, [ADR 0128](../adr/0128-wp12-live-emergency-stop.md): live emergency-stop UI, recorded under the standing owner approval |
+| Latest change | Version 29, 2026-12-23, [ADR 0128](../adr/0128-wp12-live-emergency-stop.md): live emergency-stop UI, accepted under the standing owner approval |
 | History and evidence | [Version changelog](changelog/interface-contracts.md), [WP12 slice evidence](../packages/evidence/WP12-interface-slices.md), [WP13 brief](../packages/WP13-live-ui-dashboards.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
