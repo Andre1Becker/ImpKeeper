@@ -1,6 +1,6 @@
 # ADR 0126 — WP05 operator failover route in the headless CLI
 
-- Status: proposed under the standing owner approval ([proposal CI 51344542716](https://github.com/Andre1Becker/SynapBench/actions/runs/51344542716) on `6fee7c4`); implemented, independently re-reviewed and locally gated; implementation CI pending
+- Status: accepted 2026-12-23 under the standing owner approval; fixture-backed ([implementation CI 51360301959](https://github.com/Andre1Becker/SynapBench/actions/runs/51360301959) on `09a8373641a54a94b0249449f6c8a64f58e50ec2`). [WP05 evidence](../packages/evidence/WP05-orchestrator-slices.md#accepted-slice--operator-failover-route-in-the-headless-cli) records scope and open items.
 - Decision scope: provider route file version 2 and the CLI failover wiring (`crates/synapbench-cli/src/provider_route.rs`, `crates/synapbench-cli/src/run.rs`, `crates/synapbench-cli/src/serve.rs`), the runner validation helper `validate_production_failover` and [runner contract](../contracts/runner-contracts.md) version 17 (`RUNNER_CONTRACT_VERSION = 17`, `crates/synapbench-orchestrator/src/runner.rs`) and the real-process CLI tests (`crates/synapbench-cli/tests/provider_route_failover.rs`); product API contract 11, schema 34, orchestrator contract 37, quota/failover contract 7 and UI contract 27 unchanged
 
 ## Context

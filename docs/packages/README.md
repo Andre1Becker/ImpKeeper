@@ -9,7 +9,7 @@ Per-package briefs with scope, acceptance tests and the current slice. Create `W
 | [WP02 — Security and vault](WP02-security-vault.md) | Complete |
 | [WP03 — Provider adapters](WP03-provider-adapters.md) | Complete (fixture scope; live smoke runs recorded) |
 | [WP04 — Runtime and tools](WP04-runtime-tools.md) | Complete (fixture scope) |
-| [WP05 — Orchestrator](WP05-orchestrator.md) | In progress — [CLI failover implementation CI pending](WP05-orchestrator.md#current-slice--operator-failover-route-in-the-headless-cli) |
+| [WP05 — Orchestrator](WP05-orchestrator.md) | In progress — [CLI failover accepted fixture-backed](evidence/WP05-orchestrator-slices.md#accepted-slice--operator-failover-route-in-the-headless-cli) |
 | [WP06 — Quota and failover](WP06-quota-failover.md) | In progress |
 | [WP07 — Context engine](WP07-context-engine.md) | In progress |
 | [WP08 — Knowledge and memory](WP08-knowledge-memory.md) | In progress |
