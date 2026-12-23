@@ -6,7 +6,7 @@
 | Interface contract | `UI_CONTRACT_VERSION = 26` |
 | Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 11` |
 | Owner | [WP12 Interface](../packages/WP12-interface.md) |
-| Latest change | Version 26, 2026-12-23, [ADR 0124](../adr/0124-wp12-live-approval-inbox.md): live approval inbox and decision UI, implemented; acceptance pending |
+| Latest change | Version 26, 2026-12-23, [ADR 0124](../adr/0124-wp12-live-approval-inbox.md): live approval inbox and decision UI, accepted under the standing owner approval |
 | History and evidence | [Version changelog](changelog/interface-contracts.md), [WP12 slice evidence](../packages/evidence/WP12-interface-slices.md), [WP13 brief](../packages/WP13-live-ui-dashboards.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
