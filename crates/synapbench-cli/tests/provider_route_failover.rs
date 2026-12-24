@@ -644,6 +644,30 @@ impl Fixture {
             .expect("record fixture account quota");
     }
 
+    /// Seeds a Global and a Project route-scope pin with different pinned
+    /// models so route-policy resolution fails with `pin_conflict`.
+    fn seed_conflicting_pins(&self, global: &str, project: &str) {
+        self.orchestrator();
+        let conn = rusqlite::Connection::open(&self.db).expect("open db");
+        for (project_id, scope, scope_ref, pinned_model) in [
+            ("", "global", "", global),
+            (PROJECT, "project", PROJECT, project),
+        ] {
+            assert_eq!(
+                conn.execute(
+                    "INSERT INTO route_scope_settings
+                        (project_id, scope, scope_ref, route_mode, policy, local_only,
+                         allowed_providers_json, pinned_provider, pinned_model,
+                         paid_fallback_authorized, updated_at)
+                     VALUES (?1, ?2, ?3, 'automatic', 'standard', 0, NULL, NULL, ?4, NULL, 1)",
+                    [project_id, scope, scope_ref, pinned_model],
+                )
+                .expect("seed route scope setting"),
+                1
+            );
+        }
+    }
+
     fn make_quota_wait_due(&self) {
         let conn = rusqlite::Connection::open(&self.db).expect("open db");
         assert_eq!(
@@ -1397,6 +1421,49 @@ fn run_v2_injected_quota_beyond_requests_never_triggers_and_is_unlabelled() {
     assert!(out.stderr.trim().is_empty());
     assert_eq!(fixture.server_a.count(), 2);
     assert_eq!(fixture.server_b.count(), 0);
+    fixture.server_a.finish();
+    fixture.server_b.finish();
+}
+
+#[test]
+fn run_v2_injected_quota_runner_error_still_prints_note_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = prepare(
+        dir.path(),
+        vec![tool_reply()],
+        vec![citation_reply()],
+        true,
+        false,
+        false,
+    );
+    let route = fixture.write_route("route-v2-injected-runner-error.json", &fixture.base);
+    fixture.seed_conflicting_pins(MODEL_A, MODEL_B);
+    let out = cli(&fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "2"]));
+    assert!(
+        !out.success,
+        "expected a runner error: stdout={} stderr={}",
+        out.stdout, out.stderr
+    );
+    assert_eq!(out.code, Some(1));
+    assert!(
+        out.stdout.trim().is_empty(),
+        "no outcome JSON: {}",
+        out.stdout
+    );
+    assert_eq!(
+        out.stderr.trim(),
+        "note: injected quota 429 on provider request 2 of this invocation (fault injection; the injected request made no provider connection)\nerror: invalid runner input: pin_conflict"
+    );
+    // The note appears exactly once and only the tool turn reached route A.
+    assert_eq!(
+        out.stderr
+            .matches("note: injected quota 429 on provider request 2 of this invocation")
+            .count(),
+        1
+    );
+    assert_eq!(fixture.server_a.count(), 1);
+    assert_eq!(fixture.server_b.count(), 0);
+    fixture.assert_secrets_absent(&[&out]);
     fixture.server_a.finish();
     fixture.server_b.finish();
 }
