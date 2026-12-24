@@ -318,10 +318,11 @@ Canary proof (run after the export above exists; `scan-canaries` scans every reg
   ```bash
   BEFORE=$(($(date +%s)+60))
   "$BIN" telemetry-prune --db "$DEMO/service.sqlite" --project project-a --task task-demo --before "$BEFORE"
-  "$BIN" telemetry-prune --db "$DEMO/service.sqlite" --project project-a --task task-demo --before "$BEFORE" --confirm
+  sqlite3 "$DEMO/service.sqlite" ".backup $CONFIG/service-copy.sqlite"
+  "$BIN" telemetry-prune --db "$CONFIG/service-copy.sqlite" --project project-a --task task-demo --before "$BEFORE" --confirm
   ```
 
-  Observed dry-run: `mode: dry_run`, `eligible_events: 14`, `pruned_events: 0`, `eligible_cost_evidence: 0`, `cutoff_seq: 15`, `retention_floor_min_seq: unknown`. On a properly backed-up copy (`sqlite3 "$DEMO/service.sqlite" ".backup $DEMO/service-copy.sqlite"`; do not plain-`cp` a WAL database) `--confirm` reports `pruned_events: 14`, `retention_floor_min_seq: 15`; `--before 0` exits 1 with `error: telemetry_prune_refused`; more than 256 eligible events returns `error: telemetry_limit`.
+  Observed dry-run: `mode: dry_run`, `eligible_events: 14`, `pruned_events: 0`, `eligible_cost_evidence: 0`, `cutoff_seq: 15`, `retention_floor_min_seq: unknown`. The `--confirm` step runs against a properly backed-up copy under `$CONFIG` (outside `$DEMO`, so the run-directory file count stays 12 and the demo database is not mutated for the section 10 reports; do not plain-`cp` a WAL database) and reports `mode: confirmed`, `pruned_events: 14`, `retention_floor_min_seq: 15`; `--before 0` exits 1 with `error: telemetry_prune_refused`; more than 256 eligible events returns `error: telemetry_limit`.
 
 ## 11. Fixture versus live evidence and the owner live-evidence checklist
 
@@ -336,7 +337,7 @@ Everything reproduced with the loopback fixture provider in sections 1–10 is *
 | Quota error injection at the adapter boundary + provider-B handover | section 7 fixture A (injected 429, wait, no spend) and fixture B (real-process `provider_route_failover` tests) | injected response label + timestamp, provider A/B request counts, one confirmed journal row/one `effect_confirmed`, export SHA-256: `<pending>` |
 | Fallback denial and wait without spending | section 7 fixture A (zero further requests, zero cost records) and fixture B (`run_v2_file_denial_caps_stored_authorization_without_route_b_request`) | `waiting_for_quota` state, route-B request count 0, cost records 0, authorization exclusion recorded: `<pending>` |
 | Second LAN device over TLS | section 8 fixture tests (`service_product_api`, `certificate`) and the recorded 2026-12-23 run with a loopback fixture provider route | device, LAN address, certificate fingerprint/validity window, ready line, enroll result, framed replay output, revocation closure, each refusal (see [lan-tls section 8](lan-tls.md#8-record-the-evidence)) with a live route: `<pending>` |
-| Denials: anonymous, revoked, foreign project B, canary absence | section 9 (401/403 bodies, canary scans clean) | same denial set and canary byte scans on the live route/database/export: `<pending>` |
+| Denials: anonymous, revoked, foreign project B, canary absence | sections 9–10 (401/403 bodies in section 9, canary scans clean in section 10) | same denial set and canary byte scans on the live route/database/export: `<pending>` |
 | Remote browser disconnect while progress continues | not reproducible in the fixture layer (no browser); service ticks continue without a client | close the remote browser during a running task, task completes, trace shows continued ticks: `<pending>` |
 | DeepSeek model id and price snapshot | none | model id, price snapshot values, source and date: `<pending>` |
 | Independent agent review and owner manual desktop checks | not applicable | reviewer, date, desktop checks (accessibility, OS keyboard, native zoom where the UI is used): `<pending>` |
