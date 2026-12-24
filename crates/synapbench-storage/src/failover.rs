@@ -180,8 +180,9 @@ impl Database {
 
     /// Lease-fenced failover application: validates the supplied lease proof
     /// inside the same IMMEDIATE transaction as the decision and action before
-    /// any persistence, and writes no decision, action, task, attempt, lease or
-    /// event row on a lease refusal.
+    /// any decision, action, task, attempt, lease or event persistence (the
+    /// health-clock observation may precede the proof check), and writes no such
+    /// row on a lease refusal.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_failover_fenced(
         &mut self,
