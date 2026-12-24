@@ -279,7 +279,7 @@ fn pending_migrations_fail_with_migrate_remediation() {
         .expect("pending");
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0]["version"], latest);
-    assert_eq!(pending[0]["name"], "0035_telemetry_retention");
+    assert_eq!(pending[0]["name"], "0036_resource_leases");
     assert!(
         schema["remediation"]
             .as_str()

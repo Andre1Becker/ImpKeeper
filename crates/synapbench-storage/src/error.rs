@@ -101,6 +101,8 @@ pub enum StorageError {
     Trigger(&'static str),
     #[error("emergency stop rule violation: {0}")]
     Emergency(&'static str),
+    #[error("resource arbitration rule violation: {0}")]
+    Resource(&'static str),
     #[error("session handover rule violation: {0}")]
     Handover(&'static str),
     #[error("quota or failover rule violation: {0}")]

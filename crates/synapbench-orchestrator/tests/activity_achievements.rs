@@ -153,7 +153,7 @@ fn schema_30_refuses_every_new_api_and_upgrade_preserves_rows_without_backfill()
     let clock = FixedClock::new(1_000);
     let redactor = empty();
     let mut db = open(&path, &clock);
-    assert_eq!(db.schema_version().unwrap(), 35);
+    assert_eq!(db.schema_version().unwrap(), 36);
     assert!(db.has_activity_achievements_schema().unwrap());
     db.create_task("project-a", "kept", &clock, &redactor)
         .unwrap();
@@ -182,8 +182,9 @@ fn schema_30_refuses_every_new_api_and_upgrade_preserves_rows_without_backfill()
              DROP TABLE app_events;
              DROP TABLE approvals;
              DROP TABLE telemetry_retention_policies;
+             DROP TABLE resource_leases;
              ALTER TABLE quota_snapshots DROP COLUMN window_label;
-             DELETE FROM schema_migrations WHERE version IN (31, 32, 33, 34, 35);",
+             DELETE FROM schema_migrations WHERE version IN (31, 32, 33, 34, 35, 36);",
         )
         .unwrap();
     }
@@ -226,7 +227,7 @@ fn schema_30_refuses_every_new_api_and_upgrade_preserves_rows_without_backfill()
     );
 
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 5);
+    assert_eq!(applied.len(), 6);
     assert_eq!(applied[0].version, 31);
     assert_eq!(applied[0].name, "0031_activity_achievements");
     assert_eq!(applied[1].version, 32);
@@ -237,7 +238,9 @@ fn schema_30_refuses_every_new_api_and_upgrade_preserves_rows_without_backfill()
     assert_eq!(applied[3].name, "0034_plan_quota_window_label");
     assert_eq!(applied[4].version, 35);
     assert_eq!(applied[4].name, "0035_telemetry_retention");
-    assert_eq!(db.schema_version().unwrap(), 35);
+    assert_eq!(applied[5].version, 36);
+    assert_eq!(applied[5].name, "0036_resource_leases");
+    assert_eq!(db.schema_version().unwrap(), 36);
     assert!(db.has_activity_achievements_schema().unwrap());
     // Existing rows survive; no app event, unlock or notice row is backfilled.
     assert_eq!(db.get_task("project-a", "kept").unwrap().task_id, "kept");

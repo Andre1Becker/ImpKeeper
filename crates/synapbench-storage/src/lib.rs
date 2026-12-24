@@ -30,6 +30,7 @@ pub mod migrations;
 pub mod orchestrator;
 pub mod quota;
 pub mod receiver;
+pub mod resources;
 pub mod route_policy;
 pub mod task_telemetry;
 pub mod telemetry;
@@ -181,6 +182,10 @@ pub use quota::{
     QuotaReserveDraft, QuotaSnapshot, QuotaSnapshotDraft, QuotaWaitDraft,
 };
 pub use receiver::{EffectReceiver, ReadBack, ReadBackMode, ReceiverError, SqliteEffectReceiver};
+pub use resources::{
+    RESOURCE_ARBITRATION_SCHEMA_REASON, ResourceAcquireOutcome, ResourceAcquireRequest,
+    ResourceLease, ResourceReleaseRequest, ResourceRenewRequest,
+};
 pub use route_policy::{
     EffectiveRoutePolicy, EffectiveRoutePolicyInput, MAX_ROUTE_LIST, MAX_ROUTE_NOTE_CHARS,
     MAX_ROUTE_PIN_TOKEN_CHARS, MAX_ROUTE_PROVIDER_LIST, MAX_ROUTE_PROVIDER_TOKEN_CHARS,
@@ -188,6 +193,11 @@ pub use route_policy::{
     RouteExplanationEvaluation, RouteExplanationEvaluationInput, RouteScopeSetting,
     RouteScopeSettingDraft, RouteScopeStackEntry, RouteScopeStackEntryInput, RouteSettingSources,
     route_pin_change_required,
+};
+pub use synapbench_core::resource::{
+    MAX_RESOURCE_LEASE_LIST, MAX_RESOURCE_LEASE_SECONDS, MAX_RESOURCE_NAME_CHARS,
+    MAX_RESOURCE_WAIT_SECONDS, MIN_RESOURCE_LEASE_SECONDS, ResourceKind, ResourceLeaseMode,
+    ResourceLeaseState, is_valid_resource_name,
 };
 pub use synapbench_extensions::WorkerInput;
 pub use telemetry::{

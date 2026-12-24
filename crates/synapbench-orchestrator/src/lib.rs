@@ -38,6 +38,7 @@ pub mod health;
 pub mod knowledge;
 pub mod loop_detection;
 pub mod quota;
+pub mod resources;
 pub mod route_policy;
 pub mod runner;
 pub mod service;
@@ -119,13 +120,15 @@ pub use synapbench_storage::{
     MAX_LOSS_NOTE_CHARS, MAX_LOSS_NOTES, MAX_QUOTA_LIST, MAX_QUOTA_SCOPE_REF_CHARS, MissedPolicy,
     PersistentFaultRecord, PersistentFaultState, PricingSnapshotDraft, ProbeOutcome,
     QUOTA_FAILOVER_SCHEMA_REASON, QuotaLineDraft, QuotaReservationLine, QuotaReserveDraft,
-    QuotaSnapshot, QuotaSnapshotDraft, QuotaWaitDraft, SESSION_HANDOVER_SCHEMA_REASON, SteerUpdate,
-    SteeringRecord, StepKind, StepOutcome, StepOutcomeInput, StepOutcomeResult, StrategyChange,
-    StrategyChangeRequest, TaskAttempt, TaskContextSnapshot, TaskHandover, TokenLabelTotals,
-    TriggerControl, TriggerDefinition, TriggerDraft, TriggerFiring, TriggerKind, TriggerOutcome,
-    TriggerPlan, TriggerPlanOutcome, TriggerState, TriggerUpdateRequest, WriteCandidate,
-    WriteCandidateInput, WriteConflict, WriteConflictState, protected_context_floor,
-    validate_eta_model,
+    QuotaSnapshot, QuotaSnapshotDraft, QuotaWaitDraft, RESOURCE_ARBITRATION_SCHEMA_REASON,
+    ResourceAcquireOutcome, ResourceAcquireRequest, ResourceKind, ResourceLease, ResourceLeaseMode,
+    ResourceLeaseState, ResourceReleaseRequest, ResourceRenewRequest,
+    SESSION_HANDOVER_SCHEMA_REASON, SteerUpdate, SteeringRecord, StepKind, StepOutcome,
+    StepOutcomeInput, StepOutcomeResult, StrategyChange, StrategyChangeRequest, TaskAttempt,
+    TaskContextSnapshot, TaskHandover, TokenLabelTotals, TriggerControl, TriggerDefinition,
+    TriggerDraft, TriggerFiring, TriggerKind, TriggerOutcome, TriggerPlan, TriggerPlanOutcome,
+    TriggerState, TriggerUpdateRequest, WriteCandidate, WriteCandidateInput, WriteConflict,
+    WriteConflictState, protected_context_floor, validate_eta_model,
 };
 pub use synapbench_storage::{
     AggregateExportOutcome, AggregateExportRequest, AggregateLayerCount, BoundarySettingsDraft,
@@ -235,6 +238,7 @@ impl OrchestratorError {
             Self::Storage(StorageError::Drift(reason)) => reason,
             Self::Storage(StorageError::Trigger(reason)) => reason,
             Self::Storage(StorageError::Emergency(reason)) => reason,
+            Self::Storage(StorageError::Resource(reason)) => reason,
             Self::Storage(StorageError::Handover(reason)) => reason,
             Self::Storage(StorageError::Quota(reason)) => reason,
             Self::Storage(StorageError::RoutePolicy(reason)) => reason,

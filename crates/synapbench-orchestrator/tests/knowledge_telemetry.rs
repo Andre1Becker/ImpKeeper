@@ -1238,7 +1238,7 @@ fn schema_24_gate_partial_drift_and_upgrade_preserves_all_rows() {
     assert_eq!(applied[6].name, "0031_activity_achievements");
     assert_eq!(applied[7].version, 32);
     assert_eq!(applied[7].name, "0032_drift_stagnation");
-    assert_eq!(orch.database().schema_version().unwrap(), 35);
+    assert_eq!(orch.database().schema_version().unwrap(), 36);
     assert!(orch.database().has_knowledge_schema().unwrap());
     let after: Vec<Vec<String>> = {
         let raw = Connection::open(&db_path).unwrap();

@@ -2030,14 +2030,14 @@ fn schema_thirty_one_fails_closed_then_upgrades_without_backfill() {
         ["handover_actor"; 4]
     );
     let applied = db.migrate(&clock).expect("migrate");
-    assert_eq!(applied.len(), 4);
+    assert_eq!(applied.len(), 5);
     assert_eq!(
         handover_refusals(&mut db, legacy.version, &clock),
         ["handover_actor"; 4]
     );
     assert_eq!(applied[0].version, 32);
     assert_eq!(applied[0].name, "0032_drift_stagnation");
-    assert_eq!(db.schema_version().expect("schema"), 35);
+    assert_eq!(db.schema_version().expect("schema"), 36);
     assert!(
         db.list_goal_contracts(PROJECT, TASK)
             .expect("goals")
