@@ -33,7 +33,7 @@ What exists in the repository and runs in CI — fixture-backed unless stated ot
 - **Context, knowledge and extensions.** Context engine with profiles and benchmarks, project-isolated knowledge and memory lifecycle, and extension management with lockfile, workers, hooks and approvals (WP07–WP09).
 - **Interface.** The Workbench shell in React/TypeScript with a Tauri 2 desktop wrapper, task views, knowledge, orchestrator, activity-office and achievements views — all on fixture data, not yet bound to the live service (WP12, WP13, WP17).
 
-Not built yet: the remaining WP10 analytics (CLI report/export/retention commands, instrumentation across WP03–09, Model Performance Registry and analytics UI), WP11 adaptive router, WP14 self-optimization and WP15 release packages, the live UI binding, LAN TLS exposure of the service and installers. The [MVP task list](docs/mvp-task-list.md) tracks the remaining path to the first demonstration.
+Not built yet: the remaining WP10 analytics (instrumentation across WP03–09, Model Performance Registry, analytics UI and configurable retention policies), WP11 adaptive router, WP14 self-optimization and WP15 release packages, the live UI binding, LAN TLS exposure of the service and installers. The [MVP task list](docs/mvp-task-list.md) tracks the remaining path to the first demonstration.
 
 ## Build from source
 
