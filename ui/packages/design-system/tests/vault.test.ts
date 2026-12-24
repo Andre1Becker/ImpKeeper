@@ -143,7 +143,9 @@ describe('WP02/WP12 vault read-model contract binding', () => {
     expect([...VAULT_UNLOCK_MODE_ORDER]).toEqual(rustUnlockModes(vaultSource));
     expect(VAULT_UNLOCK_MODE_ORDER).toHaveLength(5);
     expect(rustConst(vaultSource, 'VAULT_FORMAT_VERSION')).toBe(String(VAULT_FILE_FORMAT_VERSION));
-    const createBody = rustFnBody(vaultSource, '    pub fn create(');
+    // The document is constructed in `Vault::build`, which `create` and the
+    // CLI creation path share.
+    const createBody = rustFnBody(vaultSource, '    fn build(');
     const createEpochs = [...createBody.matchAll(/key_epoch: (\d+),/g)].map((match) =>
       Number(match[1]),
     );
