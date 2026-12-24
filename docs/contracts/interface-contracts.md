@@ -6,7 +6,7 @@
 | Interface contract | `UI_CONTRACT_VERSION = 34` |
 | Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 12` |
 | Owner | [WP12 Interface](../packages/WP12-interface.md) |
-| Latest change | Version 34, 2026-12-24, [ADR 0147](../adr/0147-wp12-analytics-management-view.md): analytics dashboard management read-only view (fixture-backed), proposed under the standing owner approval |
+| Latest change | Version 34, 2026-12-24, [ADR 0147](../adr/0147-wp12-analytics-management-view.md): analytics dashboard management read-only view (fixture-backed), accepted under the standing owner approval |
 | History and evidence | [Version changelog](changelog/interface-contracts.md), [WP12 slice evidence](../packages/evidence/WP12-interface-slices.md), [WP13 brief](../packages/WP13-live-ui-dashboards.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
