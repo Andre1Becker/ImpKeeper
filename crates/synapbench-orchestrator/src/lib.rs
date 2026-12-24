@@ -744,6 +744,20 @@ impl Orchestrator {
         Ok(self.db.mark_waiting(request, clock, redactor)?)
     }
 
+    /// Lease-fenced waiting transition: validates the current lease owner,
+    /// epoch and expiry inside the same transaction as the waiting transition.
+    pub fn wait_fenced(
+        &mut self,
+        request: &WaitRequest<'_>,
+        proof: synapbench_storage::LeaseProof<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Task, OrchestratorError> {
+        Ok(self
+            .db
+            .mark_waiting_fenced(request, proof, clock, redactor)?)
+    }
+
     pub fn block(
         &mut self,
         project_id: &str,

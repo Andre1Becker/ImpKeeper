@@ -5,9 +5,14 @@
 //! evidence.
 
 use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
+use std::thread;
+use std::time::Duration;
 
 use rusqlite::params;
 use serde_json::json;
@@ -3032,4 +3037,239 @@ fn due_retrying_head_precedes_a_later_due_quota_wait() {
     assert_eq!(quota_task.version, parked.parked_version);
     assert_eq!(parked.server_a.request_count(), 2);
     assert_eq!(parked.reads.load(Ordering::SeqCst), 1);
+}
+
+struct SwitchClock(AtomicI64);
+
+impl SwitchClock {
+    fn set(&self, now: i64) {
+        self.0.store(now, Ordering::SeqCst);
+    }
+}
+
+impl Clock for SwitchClock {
+    fn now_unix_seconds(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+struct GateServer {
+    addr: SocketAddr,
+    shutdown: Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+    received: Receiver<usize>,
+    releases: Vec<SyncSender<()>>,
+}
+
+impl GateServer {
+    fn start(script: Vec<(u16, Vec<u8>, bool)>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind gate listener");
+        let addr = listener.local_addr().expect("gate addr");
+        let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = shutdown.clone();
+        let (received_tx, received) = channel();
+        let mut releases = Vec::new();
+        let mut receivers = Vec::new();
+        let mut gated = Vec::new();
+        for (status, body, gate) in script {
+            let (tx, rx) = sync_channel::<()>(1);
+            releases.push(tx);
+            receivers.push(rx);
+            gated.push((status, body, gate));
+        }
+        let handle = thread::spawn(move || {
+            for (index, incoming) in listener.incoming().enumerate() {
+                if flag.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(stream) = incoming else {
+                    continue;
+                };
+                let stream_for_read = stream.try_clone().expect("clone gate stream");
+                let mut reader = BufReader::new(stream_for_read);
+                let mut head = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let done = line == "\r\n" || line == "\n";
+                    head.push_str(&line);
+                    if done {
+                        break;
+                    }
+                }
+                let length = head
+                    .lines()
+                    .find_map(|line| {
+                        let lower = line.to_ascii_lowercase();
+                        lower
+                            .strip_prefix("content-length:")
+                            .and_then(|value| value.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                let mut request_body = vec![0u8; length];
+                let _ = reader.read_exact(&mut request_body);
+                let _ = received_tx.send(index + 1);
+                let Some((status, response, gate)) = gated.get(index) else {
+                    break;
+                };
+                if *gate {
+                    let _ = receivers[index].recv_timeout(Duration::from_secs(5));
+                }
+                let content_type = if *status == 200 {
+                    "text/event-stream"
+                } else {
+                    "application/json"
+                };
+                let header = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    response.len()
+                );
+                let mut stream = stream;
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(response);
+                let _ = stream.flush();
+                if gated.len() == index + 1 {
+                    break;
+                }
+            }
+        });
+        Self {
+            addr,
+            shutdown,
+            handle: Some(handle),
+            received,
+            releases,
+        }
+    }
+
+    fn port(&self) -> u16 {
+        self.addr.port()
+    }
+
+    fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.addr.port())
+    }
+
+    fn wait_request(&self, count: usize) {
+        loop {
+            let seen = self
+                .received
+                .recv_timeout(Duration::from_secs(5))
+                .expect("timed out waiting for request");
+            if seen >= count {
+                return;
+            }
+        }
+    }
+
+    fn release(&self, index: usize) {
+        self.releases[index]
+            .send(())
+            .expect("release gate response");
+    }
+}
+
+impl Drop for GateServer {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[test]
+fn finish_failover_re_fences_lease_before_provider_failure_handler() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner-failover-fence.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, _unused) = fixed_clock();
+    let switch = Arc::new(SwitchClock(AtomicI64::new(NOW)));
+    let clock: Arc<dyn Clock> = switch.clone();
+    let gate = GateServer::start(vec![
+        (200, TOOL_TURN.to_vec(), false),
+        (
+            429,
+            json!({"error": {"code": "insufficient_quota", "message": "quota exhausted"}})
+                .to_string()
+                .into_bytes(),
+            true,
+        ),
+    ]);
+    let server_b = FixtureServer::start(vec![FixtureResponse::sse(CITATION_TURN.to_vec())]);
+    let broker = broker_fixture(dir.path(), &fixed);
+    broker
+        .store_grant(grant("grant-a", CREDENTIAL_A, gate.port()))
+        .expect("store grant A");
+    broker
+        .store_grant(grant("grant-b", CREDENTIAL_B, server_b.port()))
+        .expect("store grant B");
+    let registry = registry_fixture(dir.path(), &fixed);
+    let base_url_a = gate.base_url();
+    let base_url_b = server_b.base_url();
+    let db_for_thread = db_path.clone();
+    let root_for_thread = root.clone();
+    let clock_for_thread = clock.clone();
+    let handle = thread::spawn(move || {
+        let mut orch = open_orchestrator(&db_for_thread, clock_for_thread.as_ref());
+        let redactor = Redactor::empty();
+        let candidates = [candidate(ACCOUNT_B, MODEL_B, false)];
+        let requirements = RouteRequirements::default();
+        let routes = [route_entry(&base_url_b)];
+        let policy = BackoffPolicy::default();
+        let failover = failover_config(&candidates, &requirements, &routes, &policy);
+        let req = request(
+            &root_for_thread,
+            &base_url_a,
+            broker_auth(&broker, dyn_gate(&registry)),
+            Some(failover),
+        );
+        let reads = Arc::new(AtomicU32::new(0));
+        run_next_task(
+            &mut orch,
+            &req,
+            counting_job(&root_for_thread, reads),
+            clock_for_thread,
+            &redactor,
+        )
+        .expect("run task")
+    });
+    gate.wait_request(2);
+    switch.set(NOW + 120);
+    gate.release(1);
+    let outcome = handle.join().expect("join runner");
+
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(outcome.reason.as_deref(), Some("lease_expired"));
+    assert_eq!(outcome.status.as_deref(), Some("running"));
+    assert_eq!(outcome.provider_turns, 2);
+    assert_eq!(outcome.checkpoints, 2);
+    assert_eq!(outcome.journal_state, Some("confirmed"));
+    assert_eq!(server_b.request_count(), 0, "no route B request");
+    let orch = open_orchestrator(&db_path, clock.as_ref());
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    assert_eq!(task.status, TaskStatus::Running);
+    assert_eq!(task.wait_reason, None);
+    assert_eq!(outcome.task_version, Some(task.version));
+    assert_eq!(
+        orch.list_failover_decisions(PROJECT, TASK)
+            .expect("decisions")
+            .len(),
+        0
+    );
+    assert_eq!(
+        orch.list_handovers(PROJECT, TASK).expect("handovers").len(),
+        0
+    );
+    let idem_key = format!("{PROJECT}:{TASK}:attempt1:read_test_report");
+    assert_eq!(
+        orch.database()
+            .get_journal(&idem_key)
+            .expect("journal")
+            .state,
+        JournalState::Confirmed
+    );
 }

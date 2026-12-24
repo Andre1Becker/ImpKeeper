@@ -62,7 +62,7 @@ use crate::{
 };
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 22;
+pub const RUNNER_CONTRACT_VERSION: u32 = 23;
 /// Synthetic account id used by the loopback fixture route.
 pub const RUNNER_LOOPBACK_ACCOUNT: &str = "loopback-fixture";
 /// Maximum goal length accepted by the runner and stored in a checkpoint.
@@ -1963,13 +1963,27 @@ fn run_fresh(
 
     let continuation_gate = {
         let orch_cell = &orch_cell;
+        let gate_clock = gate_clock.clone();
         move || -> Result<(), &'static str> {
-            let orch = orch_cell.borrow();
+            let mut orch = orch_cell.borrow_mut();
             match safe_point_label(&orch, request, &SAFE_POINT_CONTINUE_STEPS, None) {
-                Ok(None) => Ok(()),
-                Ok(Some(label)) => Err(label),
-                Err(_) => Err("storage_error"),
+                Ok(None) => {}
+                Ok(Some(label)) => return Err(label),
+                Err(_) => return Err("storage_error"),
             }
+            if orch
+                .heartbeat(
+                    request.project_id,
+                    request.task_id,
+                    proof,
+                    lease_seconds,
+                    gate_clock.as_ref(),
+                )
+                .is_err()
+            {
+                return Err("lease_lost");
+            }
+            Ok(())
         }
     };
 
@@ -2020,6 +2034,7 @@ fn run_fresh(
         out.outcome = "failed";
         out.reason = Some(label.to_string());
         out.status = outcome_status(orch, request.project_id, request.task_id);
+        out.task_version = Some(task_version(orch, request)?);
         out.journal_state = journal_state(orch, request.project_id, request.task_id, &idem_key);
         return Ok(out);
     }
@@ -2195,6 +2210,23 @@ fn run_continue(
             &idem_key,
             out,
         );
+    }
+    if orch
+        .heartbeat(
+            request.project_id,
+            request.task_id,
+            proof,
+            request.lease_seconds,
+            clock.as_ref(),
+        )
+        .is_err()
+    {
+        out.outcome = "failed";
+        out.reason = Some("lease_lost".to_string());
+        out.status = outcome_status(orch, request.project_id, request.task_id);
+        out.task_version = Some(task_version(orch, request)?);
+        out.journal_state = journal_state(orch, request.project_id, request.task_id, &idem_key);
+        return Ok(out);
     }
     let (client, context) = runner_client(request, active);
     let provider_failure_label: Cell<Option<&'static str>> = Cell::new(None);
@@ -2491,7 +2523,7 @@ fn finish_waiting(
     } else {
         ResumePolicy::Manual
     };
-    let waited = orch.wait(
+    let waited = match orch.wait_fenced(
         &WaitRequest {
             project_id: request.project_id,
             task_id: request.task_id,
@@ -2500,9 +2532,16 @@ fn finish_waiting(
             resume_policy,
             next_eligible_at,
         },
+        proof,
         clock.as_ref(),
         redactor,
-    )?;
+    ) {
+        Ok(waited) => waited,
+        Err(OrchestratorError::Storage(error)) if is_lease_denial(&error) => {
+            return lease_failure_outcome(orch, request, &error, out, idem_key);
+        }
+        Err(error) => return Err(RunnerError::Orchestrator(error)),
+    };
     out.outcome = "waiting";
     out.status = Some(waited.status.as_str().to_string());
     out.reason = Some(detail.to_string());
@@ -2532,6 +2571,20 @@ fn finish_failover(
         .filter(|kind| matches!(kind, ErrorKind::QuotaExhausted))
         .ok_or(RunnerError::InvalidInput("failover_config"))?;
     let label = kind.as_str();
+    if let Err(error) = orch.heartbeat(
+        request.project_id,
+        request.task_id,
+        proof,
+        request.lease_seconds,
+        clock.as_ref(),
+    ) {
+        out.outcome = "failed";
+        out.reason = Some(error.label().to_string());
+        out.status = outcome_status(orch, request.project_id, request.task_id);
+        out.task_version = Some(task_version(orch, request)?);
+        out.journal_state = journal_state(orch, request.project_id, request.task_id, idem_key);
+        return Ok(out);
+    }
     let task = current_task(orch, request.project_id, request.task_id)?;
     let checkpoint_version = orch
         .database()
@@ -2584,6 +2637,7 @@ fn finish_failover(
         active,
         failover,
         &handover_fields,
+        Some(proof),
     ) {
         Ok(resolution) => resolution,
         Err(RunnerError::Orchestrator(OrchestratorError::Storage(StorageError::Handover(
@@ -2629,6 +2683,7 @@ fn finish_failover(
                 active,
                 failover,
                 &handover_fields,
+                None,
             ) {
                 Ok(resolution) => resolution,
                 Err(RunnerError::Orchestrator(OrchestratorError::Storage(
@@ -2648,6 +2703,11 @@ fn finish_failover(
                         journal_state(orch, request.project_id, request.task_id, idem_key);
                     return Ok(failed);
                 }
+                Err(RunnerError::Orchestrator(OrchestratorError::Storage(error)))
+                    if is_lease_denial(&error) =>
+                {
+                    return lease_failure_outcome(orch, request, &error, failed, idem_key);
+                }
                 Err(error) => return Err(error),
             };
             if let FailoverResolution::Handover { outcome, .. } = &resolution {
@@ -2659,6 +2719,11 @@ fn finish_failover(
                 return Ok(failed);
             }
             resolution
+        }
+        Err(RunnerError::Orchestrator(OrchestratorError::Storage(error)))
+            if is_lease_denial(&error) =>
+        {
+            return lease_failure_outcome(orch, request, &error, out, idem_key);
         }
         Err(error) => return Err(error),
     };
@@ -2715,6 +2780,7 @@ fn invoke_failure_handler(
     active: &ActiveRoute,
     failover: &RunnerFailover<'_>,
     handover_fields: &FailoverHandoverFields<'_>,
+    proof: Option<LeaseProof<'_>>,
 ) -> Result<FailoverResolution, RunnerError> {
     let breaker_key = route_breaker_key(
         failover.source_provider,
@@ -2727,32 +2793,44 @@ fn invoke_failure_handler(
         .or_else(|| result.retry_after_s.map(|seconds| now + seconds as i64));
     let refs = TaskAuthorityRefs::default();
     let mut random = DeterministicRandom::new(u64::from(failover.wait_attempt) + 1);
-    match orch.handle_provider_failure_with_billing_policy(
-        ProviderFailureDraft {
-            project_id: request.project_id,
-            task_id: request.task_id,
-            expected_task_version,
-            failure: ProviderFailureInput::Normalized(kind),
-            breaker_key: &breaker_key,
-            breaker_failure_threshold: failover.breaker_failure_threshold,
-            breaker_open_duration_s: failover.breaker_open_duration_s,
-            quota_reset_at,
-            wait_attempt: failover.wait_attempt,
-            wait_policy: failover.wait_policy,
-            wait_limit_seconds: failover.wait_limit_seconds,
-            wait_resume_policy: failover.wait_resume_policy,
-            candidates: failover.candidates,
-            requirements: failover.requirements,
-            handover: Some(handover_fields),
-            decision_note: failover.decision_note,
-            authority: None,
-            authority_refs: &refs,
-        },
-        failover.require_paid_fallback_opt_in,
-        clock,
-        &mut random,
-        redactor,
-    ) {
+    let draft = ProviderFailureDraft {
+        project_id: request.project_id,
+        task_id: request.task_id,
+        expected_task_version,
+        failure: ProviderFailureInput::Normalized(kind),
+        breaker_key: &breaker_key,
+        breaker_failure_threshold: failover.breaker_failure_threshold,
+        breaker_open_duration_s: failover.breaker_open_duration_s,
+        quota_reset_at,
+        wait_attempt: failover.wait_attempt,
+        wait_policy: failover.wait_policy,
+        wait_limit_seconds: failover.wait_limit_seconds,
+        wait_resume_policy: failover.wait_resume_policy,
+        candidates: failover.candidates,
+        requirements: failover.requirements,
+        handover: Some(handover_fields),
+        decision_note: failover.decision_note,
+        authority: None,
+        authority_refs: &refs,
+    };
+    let handled = match proof {
+        Some(proof) => orch.handle_provider_failure_with_billing_policy_fenced(
+            draft,
+            failover.require_paid_fallback_opt_in,
+            proof,
+            clock,
+            &mut random,
+            redactor,
+        ),
+        None => orch.handle_provider_failure_with_billing_policy(
+            draft,
+            failover.require_paid_fallback_opt_in,
+            clock,
+            &mut random,
+            redactor,
+        ),
+    };
+    match handled {
         Ok(resolution) => Ok(resolution),
         Err(OrchestratorError::Failover(label)) => Err(RunnerError::InvalidInput(label)),
         Err(error) => Err(RunnerError::Orchestrator(error)),
@@ -2869,6 +2947,30 @@ fn is_lease_failure(error: &StorageError) -> bool {
         error,
         StorageError::StaleLease { .. } | StorageError::LeaseExpired { .. }
     )
+}
+
+fn is_lease_denial(error: &StorageError) -> bool {
+    matches!(
+        error,
+        StorageError::StaleLease { .. }
+            | StorageError::LeaseExpired { .. }
+            | StorageError::LeaseNotFound { .. }
+    )
+}
+
+fn lease_failure_outcome(
+    orch: &mut Orchestrator,
+    request: &RunnerRequest<'_>,
+    error: &StorageError,
+    mut out: RunnerOutcome,
+    idem_key: &str,
+) -> Result<RunnerOutcome, RunnerError> {
+    out.outcome = "failed";
+    out.reason = Some(storage_label(error).to_string());
+    out.status = outcome_status(orch, request.project_id, request.task_id);
+    out.task_version = Some(task_version(orch, request)?);
+    out.journal_state = journal_state(orch, request.project_id, request.task_id, idem_key);
+    Ok(out)
 }
 
 #[allow(clippy::too_many_arguments)]

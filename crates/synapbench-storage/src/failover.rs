@@ -26,6 +26,7 @@ use crate::handover::{
     require_handover_schema, require_handover_task_state, validate_handover_envelope,
     validate_handover_fields, validate_text, write_handover_tx,
 };
+use crate::orchestrator::LeaseProof;
 use crate::quota::{
     FailoverDecision, FailoverDecisionDraft, QuotaWaitDraft, build_decision_payload,
     next_decision_seq, require_quota_schema, validate_decision_fields, validate_wait_fields,
@@ -174,6 +175,32 @@ impl Database {
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<FailoverApplication, StorageError> {
+        self.apply_failover_inner(draft, None, clock, redactor)
+    }
+
+    /// Lease-fenced failover application: validates the supplied lease proof
+    /// inside the same IMMEDIATE transaction as the decision and action before
+    /// any persistence, and writes no decision, action, task, attempt, lease or
+    /// event row on a lease refusal.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_failover_fenced(
+        &mut self,
+        draft: FailoverApplyDraft<'_>,
+        proof: LeaseProof<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<FailoverApplication, StorageError> {
+        self.apply_failover_inner(draft, Some(proof), clock, redactor)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_failover_inner(
+        &mut self,
+        draft: FailoverApplyDraft<'_>,
+        proof: Option<LeaseProof<'_>>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<FailoverApplication, StorageError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -202,6 +229,24 @@ impl Database {
         }
         let (decision_note, exclusions) = validate_decision_fields(&draft.decision, redactor)?;
         let now = crate::health::observe_effective_now_if_schema(&tx, clock.now_unix_seconds())?;
+        if let Some(proof) = proof {
+            let lease =
+                crate::orchestrator::load_lease_tx(&tx, draft.task_id)?.ok_or_else(|| {
+                    StorageError::LeaseNotFound {
+                        task_id: draft.task_id.to_string(),
+                    }
+                })?;
+            if lease.owner != proof.owner || lease.lease_epoch != proof.lease_epoch {
+                return Err(StorageError::StaleLease {
+                    task_id: draft.task_id.to_string(),
+                });
+            }
+            if now >= lease.expires_at {
+                return Err(StorageError::LeaseExpired {
+                    task_id: draft.task_id.to_string(),
+                });
+            }
+        }
         let seq = next_decision_seq(&tx, draft.project_id, draft.task_id)?;
         let payload = build_decision_payload(
             seq,

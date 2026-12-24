@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 37`, `CHECKPOINT_SCHEMA_VERSION = 1` |
-| SQLite schema | 34 |
+| Contract | `ORCHESTRATOR_CONTRACT_VERSION = 38`, `CHECKPOINT_SCHEMA_VERSION = 1` |
+| SQLite schema | 35 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
-| Latest change | Version 37, 2026-12-21, [ADR 0089](../adr/0089-wp05-drift-stagnation-detection.md): checkpoint drift and stagnation detection |
+| Latest change | Version 38, 2026-12-24, [ADR 0141](../adr/0141-wp05-lease-fenced-continuation-and-wait-mutation.md): lease-fenced continuation dispatch and wait/failover mutation |
 | History | [Version changelog](changelog/orchestrator-contracts.md), [slice evidence](../packages/evidence/WP05-orchestrator-slices.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -15,7 +15,7 @@ This document states the current orchestrator contract only. Per-version history
 
 It extends the [foundation contracts](foundation-contracts.md) and consumes the WP01 effect journal/receiver and the WP02 approval, grant, credential and vault stores. It covers durable task lifecycle, queue and lease flow, versioned checkpoints, controls, versioned steering with targeted invalidation, restart recovery with WP02-backed authority revalidation, automatic `waiting` revalidation, explicit interrupted delegation reconciliation, task-level required/optional delegation join blocking, live WP02 authority revalidation before durable root delegation dispatch, host-metered worker token, cost and deadline enforcement, durable nested delegation slots with parent/depth persistence and child-join settlement, retained verified delegation evidence with explicit checkpoint links (ADR 0034), durable competing-write conflict records with explicit promotion/discard (ADR 0036), durable loop detection with bounded stops and explicit strategy changes (ADR 0037), durable explicit triggers and scheduling with time-zone/daylight-saving rules, missed-run policies, deduplication, bounded budgets and dry runs (ADR 0040), a persistent global emergency stop with selective owner release, halted-task/trigger snapshots, restart containment and a durable authority watermark (ADR 0041), versioned session rotation/provider-change/failover handover with provider-neutral canonical context snapshots, reference-only replacement attempts and live WP02 revalidation (ADR 0042), source-labelled ETA bounds, derived values, read models and `eta_updated` events (ADR 0043, separate [ETA contract](eta-contracts.md) version 1), and the `waiting_for_quota` wait transition with quota/budget reason, known-reset or bounded-backoff time and due-time resume guard (ADR 0044, separate [quota/failover contract](quota-failover-contracts.md) version 1), plus the WP06 pre-request gate, post-failure handler, atomic failover application and revalidated quota-wait resume over live WP02 authority (ADR 0045, separate [quota/failover contract](quota-failover-contracts.md) version 2). The live WP06 telemetry carry-forward gates (live provider smoke tests, real billing payloads and independent security review) remain carried forward.
 
-Contracts owned by other packages are not restated here. [Cross-package integration](#cross-package-integration) lists which orchestrator surface wraps them; the linked package contract is authoritative for records, APIs, labels and validation order.
+Version 38 adds the additive lease-fenced wait transition (`Database::mark_waiting_fenced`, `Orchestrator::wait_fenced`), the fenced failover application (`Database::apply_failover_fenced`, `Orchestrator::handle_provider_failure_fenced` / `handle_provider_failure_with_billing_policy_fenced`) and runner continuation lease re-fencing under the [quota/failover contract](quota-failover-contracts.md) version 8 and [runner contract](runner-contracts.md) version 23 (ADR 0141). Contracts owned by other packages are not restated here. [Cross-package integration](#cross-package-integration) lists which orchestrator surface wraps them; the linked package contract is authoritative for records, APIs, labels and validation order.
 
 ## Schema and lifecycle
 
@@ -187,7 +187,7 @@ The orchestrator exposes these package contracts through storage modules and thi
 |---|---|---|---|
 | [Session handover](session-handover-contracts.md) | `SESSION_HANDOVER_CONTRACT_VERSION = 1` | 13, 35 | `Database::handover_task`, `Database::record_context_snapshot` |
 | [ETA](eta-contracts.md) | `ETA_CONTRACT_VERSION = 1` | 14 | ETA recomputation inside the lifecycle transitions |
-| [Quota/failover](quota-failover-contracts.md) | `QUOTA_FAILOVER_CONTRACT_VERSION = 7` | 15–19, 35 | `synapbench-orchestrator::failover`, `synapbench-orchestrator::route_policy`, `synapbench-orchestrator::health`, `synapbench-orchestrator::telemetry` over `synapbench-storage::failover`, `synapbench-storage::route_policy`, `synapbench-storage::health`, `synapbench-storage::telemetry` |
+| [Quota/failover](quota-failover-contracts.md) | `QUOTA_FAILOVER_CONTRACT_VERSION = 8` | 15–19, 35, 38 | `synapbench-orchestrator::failover`, `synapbench-orchestrator::route_policy`, `synapbench-orchestrator::health`, `synapbench-orchestrator::telemetry` over `synapbench-storage::failover`, `synapbench-storage::route_policy`, `synapbench-storage::health`, `synapbench-storage::telemetry` |
 | [Context engine](context-engine-contracts.md) | `CONTEXT_ENGINE_CONTRACT_VERSION = 6` | 20–24, 35 | `synapbench-orchestrator::context` over `synapbench-storage::context_engine`, `synapbench-storage::context_handover`, `synapbench-storage::context_profiles`, `synapbench-storage::context_inspector` |
 | [Project knowledge](project-knowledge-contracts.md) | `KNOWLEDGE_CONTRACT_VERSION = 5` | 25–29 | `synapbench-orchestrator::knowledge` over `synapbench-storage::knowledge`, `synapbench-storage::knowledge_boundary`, `synapbench-storage::knowledge_telemetry` |
 | [Extensions](extension-contracts.md) | `EXTENSION_CONTRACT_VERSION = 6` | 30–34, 36 | `synapbench-orchestrator::extensions` over `synapbench-storage::extensions`, `synapbench-storage::extensions_hooks`, `synapbench-storage::extensions_workflows`, `synapbench-storage::extensions_provenance` |

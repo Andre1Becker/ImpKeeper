@@ -1443,6 +1443,29 @@ impl Database {
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<Task, StorageError> {
+        self.mark_waiting_inner(request, None, clock, redactor)
+    }
+
+    /// Lease-fenced waiting transition: validates the current lease owner,
+    /// epoch and expiry inside the same transaction as the waiting transition
+    /// and mutates nothing on a lease refusal.
+    pub fn mark_waiting_fenced(
+        &mut self,
+        request: &WaitRequest<'_>,
+        proof: LeaseProof<'_>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Task, StorageError> {
+        self.mark_waiting_inner(request, Some(proof), clock, redactor)
+    }
+
+    fn mark_waiting_inner(
+        &mut self,
+        request: &WaitRequest<'_>,
+        proof: Option<LeaseProof<'_>>,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Task, StorageError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1461,6 +1484,23 @@ impl Database {
             return Err(invalid_transition(&task, "waiting"));
         }
         let now = clock.now_unix_seconds();
+        if let Some(proof) = proof {
+            let lease = load_lease_tx(&tx, request.task_id)?.ok_or_else(|| {
+                StorageError::LeaseNotFound {
+                    task_id: request.task_id.to_string(),
+                }
+            })?;
+            if lease.owner != proof.owner || lease.lease_epoch != proof.lease_epoch {
+                return Err(StorageError::StaleLease {
+                    task_id: request.task_id.to_string(),
+                });
+            }
+            if now >= lease.expires_at {
+                return Err(StorageError::LeaseExpired {
+                    task_id: request.task_id.to_string(),
+                });
+            }
+        }
         let new_version = task.version + 1;
         tx.execute(
             "DELETE FROM task_leases WHERE task_id = ?1",

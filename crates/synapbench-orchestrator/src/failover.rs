@@ -24,8 +24,8 @@ use synapbench_providers::quota_failover::{
 use synapbench_storage::{
     BreakerState, ContextEntryDraft, Database, DecisionExclusionDraft, FailoverActionDraft,
     FailoverAppliedAction, FailoverApplyDraft, FailoverContextBuildDraft, FailoverDecision,
-    FailoverDecisionDraft, FailoverHandoverDraft, HandoverOutcome, QuotaReservationLine,
-    QuotaReserveDraft, QuotaSnapshot, StorageError, Task,
+    FailoverDecisionDraft, FailoverHandoverDraft, HandoverOutcome, LeaseProof,
+    QuotaReservationLine, QuotaReserveDraft, QuotaSnapshot, StorageError, Task,
 };
 
 use crate::route_policy::route_entry_from_setting;
@@ -335,6 +335,19 @@ pub(crate) fn effective_route_requirements(
     Ok(resolved.requirements)
 }
 
+fn apply_failover_with_proof(
+    db: &mut Database,
+    draft: FailoverApplyDraft<'_>,
+    proof: Option<LeaseProof<'_>>,
+    clock: &dyn Clock,
+    redactor: &dyn PayloadRedactor,
+) -> Result<synapbench_storage::FailoverApplication, StorageError> {
+    match proof {
+        Some(proof) => db.apply_failover_fenced(draft, proof, clock, redactor),
+        None => db.apply_failover(draft, clock, redactor),
+    }
+}
+
 impl Orchestrator {
     /// Trusted-host pre-request gate. Reads durable labelled quota snapshots
     /// and breaker state (unknown/closed when absent), evaluates routes over
@@ -463,10 +476,69 @@ impl Orchestrator {
         self.handle_provider_failure_with_billing_policy(draft, false, clock, random, redactor)
     }
 
+    /// Lease-fenced provider-failure handler: validates the supplied lease
+    /// proof inside the failover application transaction before any decision,
+    /// wait, handover, task or event row is written.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_provider_failure_fenced(
+        &mut self,
+        draft: ProviderFailureDraft<'_>,
+        proof: LeaseProof<'_>,
+        clock: &dyn Clock,
+        random: &mut dyn RandomSource,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<FailoverResolution, OrchestratorError> {
+        self.handle_provider_failure_with_billing_policy_fenced(
+            draft, false, proof, clock, random, redactor,
+        )
+    }
+
+    /// Lease-fenced provider-failure handler with the explicit paid-fallback
+    /// opt-in requirement used by the runner failover route.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_provider_failure_with_billing_policy_fenced(
+        &mut self,
+        draft: ProviderFailureDraft<'_>,
+        require_paid_fallback_opt_in: bool,
+        proof: LeaseProof<'_>,
+        clock: &dyn Clock,
+        random: &mut dyn RandomSource,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<FailoverResolution, OrchestratorError> {
+        self.handle_provider_failure_with_billing_policy_and_lease(
+            draft,
+            require_paid_fallback_opt_in,
+            Some(proof),
+            clock,
+            random,
+            redactor,
+        )
+    }
+
     pub(crate) fn handle_provider_failure_with_billing_policy(
         &mut self,
         draft: ProviderFailureDraft<'_>,
         require_paid_fallback_opt_in: bool,
+        clock: &dyn Clock,
+        random: &mut dyn RandomSource,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<FailoverResolution, OrchestratorError> {
+        self.handle_provider_failure_with_billing_policy_and_lease(
+            draft,
+            require_paid_fallback_opt_in,
+            None,
+            clock,
+            random,
+            redactor,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_provider_failure_with_billing_policy_and_lease(
+        &mut self,
+        draft: ProviderFailureDraft<'_>,
+        require_paid_fallback_opt_in: bool,
+        proof: Option<LeaseProof<'_>>,
         clock: &dyn Clock,
         random: &mut dyn RandomSource,
         redactor: &dyn PayloadRedactor,
@@ -495,6 +567,27 @@ impl Orchestrator {
             .emergency_stop_task_gate(draft.project_id, draft.task_id)?
         {
             return Err(OrchestratorError::Failover(label));
+        }
+        if let Some(proof) = proof {
+            let lease = self
+                .db
+                .get_lease(draft.project_id, draft.task_id)?
+                .ok_or_else(|| StorageError::LeaseNotFound {
+                    task_id: draft.task_id.to_string(),
+                })?;
+            let now = gate_now(&self.db, clock)?;
+            if lease.owner != proof.owner || lease.lease_epoch != proof.lease_epoch {
+                return Err(StorageError::StaleLease {
+                    task_id: draft.task_id.to_string(),
+                }
+                .into());
+            }
+            if now >= lease.expires_at {
+                return Err(StorageError::LeaseExpired {
+                    task_id: draft.task_id.to_string(),
+                }
+                .into());
+            }
         }
         let requirements = effective_route_requirements(
             &self.db,
@@ -632,7 +725,8 @@ impl Orchestrator {
                     loss_notes: build.loss_notes,
                 }),
             };
-            self.db.apply_failover(
+            apply_failover_with_proof(
+                &mut self.db,
                 FailoverApplyDraft {
                     project_id: draft.project_id,
                     task_id: draft.task_id,
@@ -640,6 +734,7 @@ impl Orchestrator {
                     decision: make_decision(),
                     action: FailoverActionDraft::Handover(handover_draft),
                 },
+                proof,
                 clock,
                 redactor,
             )?
@@ -663,7 +758,8 @@ impl Orchestrator {
                 .map_err(OrchestratorError::Failover)?;
                 if plan.attempts_exhausted {
                     wait_exhausted = true;
-                    self.db.apply_failover(
+                    apply_failover_with_proof(
+                        &mut self.db,
                         FailoverApplyDraft {
                             project_id: draft.project_id,
                             task_id: draft.task_id,
@@ -671,6 +767,7 @@ impl Orchestrator {
                             decision: make_decision(),
                             action: FailoverActionDraft::RecordOnly,
                         },
+                        proof,
                         clock,
                         redactor,
                     )?
@@ -678,7 +775,8 @@ impl Orchestrator {
                     let next_eligible_at = plan
                         .next_eligible_at
                         .ok_or(OrchestratorError::Failover("quota_wait_time"))?;
-                    self.db.apply_failover(
+                    apply_failover_with_proof(
+                        &mut self.db,
                         FailoverApplyDraft {
                             project_id: draft.project_id,
                             task_id: draft.task_id,
@@ -691,12 +789,14 @@ impl Orchestrator {
                                 wait_source: plan.source,
                             },
                         },
+                        proof,
                         clock,
                         redactor,
                     )?
                 }
             } else {
-                self.db.apply_failover(
+                apply_failover_with_proof(
+                    &mut self.db,
                     FailoverApplyDraft {
                         project_id: draft.project_id,
                         task_id: draft.task_id,
@@ -704,6 +804,7 @@ impl Orchestrator {
                         decision: make_decision(),
                         action: FailoverActionDraft::RecordOnly,
                     },
+                    proof,
                     clock,
                     redactor,
                 )?

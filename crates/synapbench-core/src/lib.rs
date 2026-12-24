@@ -23,7 +23,7 @@ pub const DB_SCHEMA_VERSION: u32 = 35;
 /// steering, delegation join, evidence, conflict, loop-detection,
 /// trigger/scheduling, emergency-stop, session-handover, ETA, quota-wait,
 /// context-engine and checkpoint drift/stagnation contract.
-pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 37;
+pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 38;
 /// Version of the WP07 context-engine contract.
 pub const CONTEXT_ENGINE_CONTRACT_VERSION: u32 = 6;
 /// Version of the WP08 project knowledge and memory contract.
@@ -37,7 +37,7 @@ pub const SESSION_HANDOVER_CONTRACT_VERSION: u32 = 1;
 /// Version of the source-labelled ETA value and display contract.
 pub const ETA_CONTRACT_VERSION: u32 = 1;
 /// Version of the WP06 quota ledger and controlled-failover contract.
-pub const QUOTA_FAILOVER_CONTRACT_VERSION: u32 = 7;
+pub const QUOTA_FAILOVER_CONTRACT_VERSION: u32 = 8;
 /// Version of the WP17 activity office projection and app-wide achievements contract.
 pub const ACTIVITY_ACHIEVEMENTS_CONTRACT_VERSION: u32 = 1;
 /// Version of the live-smoke policy, ledger and record contract.

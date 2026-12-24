@@ -19,7 +19,7 @@ fn sorted_keys(value: &serde_json::Value) -> Vec<String> {
 #[test]
 fn five_configuration_benchmark_contract_versions_fixtures_and_keysets_are_exact() {
     assert_eq!(synapbench_core::DB_SCHEMA_VERSION, 35);
-    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 37);
+    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 38);
     assert_eq!(synapbench_core::KNOWLEDGE_CONTRACT_VERSION, 5);
     assert_eq!(synapbench_core::CONTEXT_ENGINE_CONTRACT_VERSION, 6);
     assert_eq!(MIGRATIONS.len(), 35);
