@@ -19,7 +19,7 @@ Per-package briefs with scope, acceptance tests and the current slice. Create `W
 | [WP12 — Interface concepts and shared shell](WP12-interface.md) | In progress |
 | [WP13 — Live UI and dashboards](WP13-live-ui-dashboards.md) | In progress |
 | [WP14 — Self-optimization](WP14-self-optimization.md) | Planned — brief drafted |
-| [WP15 — Integration and release](WP15-integration-release.md) | In progress — [reproducible MVP demo fixture and runbook proposed](WP15-integration-release.md#current-slice--reproducible-mvp-demo-fixture-and-runbook) |
+| [WP15 — Integration and release](WP15-integration-release.md) | In progress — [reproducible MVP demo fixture and runbook delivered (review findings addressed, pending acceptance)](WP15-integration-release.md#current-slice--reproducible-mvp-demo-fixture-and-runbook) |
 | [WP16 — Mobile companion](WP16-mobile-companion.md) | Proposed |
 | [WP17 — Activity office and achievements](WP17-activity-office-achievements.md) | In progress |
 

@@ -1,0 +1,344 @@
+# Reproducible MVP demonstration fixture and runbook
+
+Procedure for the [work plan MVP acceptance scenario — recover a coding task remotely](../work-plan.md#mvp-acceptance-scenario--recover-a-coding-task-remotely) and [MVP task list](../mvp-task-list.md) item 9: task in project A shown live, one approved read-only `read_test_report` tool call with an evidence-backed answer, UI close and service restart after the checkpoint, the documented quota-error injection at the adapter boundary and resumption through provider B without repeating the completed call, denied fallback waiting without spending, the second LAN device over TLS, denial results and the redacted trace and usage report.
+
+**Evidence boundary.** This runbook has two separate layers and never mixes them:
+
+- **Fixture-reproducible layer (sections 1–10).** Runs locally today against the synthetic fixture project (`fixtures/mvp/project-a`), the recorded WP04 SSE turns served by the loopback fixture provider (`fixtures/mvp/fixture-provider.py`) and synthetic placeholder secrets. Every command in sections 1–10 was executed against this worktree on 2026-12-24 and the observed outputs are quoted; it is fixture evidence only — no provider account, credential, paid call or network egress exists, and no live result is claimed.
+- **Owner-executed live layer (section 11).** Real provider routes and credentials, spend, the real second LAN device with a live provider route, the browser-disconnect check, the DeepSeek model id/price snapshot and the authorized live smoke runs ([live-smoke.md](live-smoke.md)) stay explicitly open. The live-evidence checklist in section 11 contains only unfilled placeholders.
+
+**A localhost-only demonstration cannot pass the MVP gate.** The [work plan pass condition](../work-plan.md#mvp-acceptance-scenario--recover-a-coding-task-remotely) requires both providers to have authorized live smoke evidence; offline fixtures alone demonstrate only the control flow. Recorded fixture results for this slice are in the [WP15 slice evidence](../packages/evidence/WP15-integration-release-slices.md).
+
+## 1. Prerequisites and environment setup
+
+- Repository checkout and the pinned Rust toolchain (`rust-toolchain.toml`), `python3` (standard library only, for the loopback fixture provider), `curl` and `sqlite3` (optional inspection). No Node/UI build, no browser and no network egress are needed for the fixture layer.
+- Build the CLI binaries (`synapbench` and `synapbench-report-worker`):
+
+  ```bash
+  cargo build --locked -p synapbench-cli
+  ```
+
+- Keep all run data and secrets outside the repository:
+
+  ```bash
+  BIN=target/debug/synapbench
+  CONFIG="$HOME/.config/synapbench-demo"
+  DEMO="$HOME/.local/share/synapbench-demo"
+  mkdir -p "$CONFIG" "$DEMO/out"
+  chmod 700 "$CONFIG"
+  cp -r fixtures/mvp/project-a "$DEMO/project-a"
+  ```
+
+- Create the one-time enrollment token file and the owner re-authentication secret file (synthetic values for the fixture layer; mode 0600; never committed or pasted into logs):
+
+  ```bash
+  "$BIN" enrollment issue --token-file "$CONFIG/enroll.token"
+  printf '%s' '<owner-reauth-secret>' > "$CONFIG/owner.reauth"
+  chmod 600 "$CONFIG/owner.reauth"
+  ENROLL_TOKEN=$("$BIN" enrollment show --token-file "$CONFIG/enroll.token" | python3 -c 'import json,sys; print(json.load(sys.stdin)["enrollment_token"])')
+  ```
+
+  Observed `enrollment issue`: exit 0, `{"issued":true,"token_file":"..."}` (never the token value); the token is a 71-character `enroll-` value. `enrollment show` prints `{"token_file":"...","enrollment_token":"..."}`.
+
+- Start the loopback fixture provider (synthetic OpenAI-compatible route; refuses any non-`127.0.0.1` address):
+
+  ```bash
+  python3 fixtures/mvp/fixture-provider.py --addr 127.0.0.1:11500 --script approval-then-citation > "$DEMO/out/fixture-provider.log" 2>&1 &
+  ```
+
+  Observed first log line: `{"kind":"fixture_provider_ready","address":"127.0.0.1:11500","script":"approval-then-citation"}`. Scripts: `approval-then-citation` (tool turn, tool turn, citation turn for the explicit approval flow), `tool-then-citation` (tool turn, citation turn with `--approve-read`) and `tool-then-quota` (tool turn, then the documented quota response, section 7). Each request and response is logged as one JSON line; an exhausted script answers `500 {"error":{"code":"script_exhausted",...}}`.
+
+## 2. Fixture project and expected answer
+
+- `fixtures/mvp/project-a/` is a standalone Rust crate (its own `[workspace]` table, not a SynapBench workspace member) with `src/validation.rs` declaring the intentionally failing test `rejects_empty_name` on line 27 (`fn rejects_empty_name() {`; the assertion on line 28 fails) and the saved report `reports/test-report.json` with the exact citation `{"test":"rejects_empty_name","file":"src/validation.rs","line":27}`.
+- `fixtures/mvp/project-b/` carries the synthetic project-B canaries (`MVP_PROJECT_B_REPORT_CANARY_4417`, `MVP_PROJECT_B_SOURCE_CANARY_4417`) that must never reach a project-A request, event, export or database.
+- **Expected answer:** "`rejects_empty_name` failed at `src/validation.rs:27`." (the declaration line, not the failing assertion line 28).
+- Fixture assertions (the line is derived from the source content, the fixture crate's test really fails and the runbook answer matches the report):
+
+  ```bash
+  cargo test --locked -p synapbench-cli --test mvp_demo_fixture
+  ```
+
+- Direct observation of the failing fixture test (report cites line 27, the test fails at line 28). Run it in a throwaway copy under `$CONFIG` so Cargo's target directory and generated `Cargo.lock` stay outside `$DEMO` and the run-directory canary file count stays stable:
+
+  ```bash
+  rm -rf "$CONFIG/project-a-test" "$CONFIG/project-target"
+  cp -r "$DEMO/project-a" "$CONFIG/project-a-test"
+  (cd "$CONFIG/project-a-test" && CARGO_TARGET_DIR="$CONFIG/project-target" cargo test --offline)
+  ```
+
+  Observed exit 101 with `test validation::tests::accepts_plain_name ... ok`, `test validation::tests::rejects_empty_name ... FAILED`, `test result: FAILED. 1 passed; 1 failed` and a panic at `src/validation.rs:28:9`.
+- The fixture projects contain no real project data and no credentials; the secret scan covers the new fixture files (`gitleaks dir . --config .gitleaks.toml --no-banner --redact`).
+
+## 3. Start, stop and restart the headless service
+
+Loopback fixture route with the write/control product API (the accepted runner contract 20, [runner contract § `synapbench serve` command](../contracts/runner-contracts.md#synapbench-serve-command)):
+
+```bash
+"$BIN" serve \
+  --db "$DEMO/service.sqlite" \
+  --project project-a \
+  --project-root "$DEMO/project-a" \
+  --report reports/test-report.json \
+  --base-url http://127.0.0.1:11500 \
+  --model fixture-model --model-version 1 \
+  --owner demo-serve \
+  --poll-millis 500 \
+  --stop-file "$CONFIG/service.stop" \
+  --api-addr 127.0.0.1:18443 \
+  --api-allowed-origin http://localhost:5173 \
+  --api-audit-db "$DEMO/audit.db" \
+  --api-enrollment-token-file "$CONFIG/enroll.token" \
+  --api-owner-reauth-file "$CONFIG/owner.reauth" \
+  --api-write > "$DEMO/out/serve.log" 2> "$DEMO/out/serve.err" &
+```
+
+- Observed first stdout line (ready line): `{"contract_version":20,"kind":"product_api_ready","address":"127.0.0.1:18443"}` followed by one JSON tick line per poll (`{"contract_version":20,"tick":1,"kind":"idle",...}`).
+- `--api-write` unlocks the write/control, approval-inbox, decision, re-authentication, revocation and admin routes; without it the instance is read-only and those routes answer `403 {"error":"route_not_allowed"}`. Add `--approve-read` to auto-approve the one-time read (two fixture provider requests instead of three).
+- Stop gracefully with the stop file: `echo stop > "$CONFIG/service.stop"`. Observed final line: `{"contract_version":20,"stop_reason":"stop_requested","ticks":7,"completed":0,"waiting":1,...}`, exit 0. Remove the stop file before restarting (`rm -f "$CONFIG/service.stop"`).
+- **LAN TLS and the second device:** follow [the LAN TLS runbook](lan-tls.md) — [certificate generation](lan-tls.md#2-generate-the-certificate-service-host-outside-the-repository), [trusting the certificate](lan-tls.md#3-trust-the-certificate-on-the-second-device), [the LAN TLS `serve` invocation with `--api-tls-cert`/`--api-tls-key`](lan-tls.md#4-start-the-service-with-the-lan-tls-pair), [enrollment](lan-tls.md#5-enroll-the-second-device-one-time), [login, read and signed-cursor replay](lan-tls.md#6-log-in-read-and-subscribe) and [revocation and refusals](lan-tls.md#7-revoke-the-session-and-verify-the-refusals); use `https://<lan-ip>:8443` in the requests below. Unix-socket and reverse-proxy transports are in the [service transports runbook](service-transports.md).
+- **Operator provider route files (live layer only):** `--provider-route <FILE>` replaces the loopback trio with a production HTTPS broker route (version 1, [runner contract](../contracts/runner-contracts.md#cli-operator-provider-route-file-version-15), ADR 0112) or a version-2 file adding the `failover` routes (ADR 0126, [runner contract](../contracts/runner-contracts.md#cli-operator-failover-route-version-17)). Vault, passphrase, grant store, broker audit, capability registry and orchestrator paths must be distinct and stay outside the repository; credentials live in the WP02 vault and consent in the WP03 capability registry. The loopback fixture provider script is not a route file target (route files require `https://`).
+
+## 4. Submit the task in project A with a required goal and show progress live
+
+```bash
+BASE=http://127.0.0.1:18443
+ORIGIN=http://localhost:5173
+
+curl -sS -X POST "$BASE/api/v1/auth/enroll" \
+  -H "X-Enrollment-Token: $ENROLL_TOKEN" \
+  -H "X-Device-Name: demo-device" -H "Content-Length: 0"
+```
+
+Observed `200` with `session_id`, `cookie_value` and `csrf_token` (and the only `Set-Cookie`); keep them in shell variables:
+
+```bash
+COOKIE='synapbench_session=<cookie_value>'
+CSRF='<csrf_token>'
+SESSION_ID='<session_id>'
+
+curl -sS -X POST "$BASE/api/v1/auth/reauth" \
+  -H "Cookie: $COOKIE" -H "Origin: $ORIGIN" \
+  -H "X-CSRF-Token: $CSRF" -H "Content-Type: application/json" \
+  -d '{"password":"<owner-reauth-secret>"}'
+
+curl -sS -X POST "$BASE/api/v1/projects/project-a/tasks" \
+  -H "Cookie: $COOKIE" -H "Origin: $ORIGIN" \
+  -H "X-CSRF-Token: $CSRF" -H "Content-Type: application/json" \
+  -d '{"task_id":"task-demo","goal":"Read reports/test-report.json and cite the failing test line."}'
+```
+
+- Re-authentication observed `200 {"reauthenticated":true}`. The required `goal` (1–512 characters, non-whitespace, no control or line-separator characters) is bound atomically to the task; its text stays out of the response, events and audit.
+- Submission observed `201` with the nine-key summary: `{"contract_version":12,"task":{"attempt":1,"next_eligible_at":null,"resume_policy":"auto","status":"queued","step":0,"task_id":"task-demo","updated_at":<unix>,"version":2,"wait_reason":null}}`. A body without `goal`, with an empty/whitespace/over-long goal, a control character or an unknown key returns `400 {"error":"invalid_body"}`.
+- Live progress: `grep task-demo "$DEMO/out/serve.log"` (or `tail -f "$DEMO/out/serve.log"`) shows one tick line per poll; `GET $BASE/api/v1/projects/project-a/tasks` and `GET .../tasks/task-demo` return the task summary while it runs.
+- Event stream (replays stored events with signed cursors, then follows live events):
+
+  ```bash
+  curl -sS -N -H "Cookie: $COOKIE" -H "Origin: $ORIGIN" \
+    -H "X-CSRF-Token: $CSRF" \
+    "$BASE/api/v1/projects/project-a/tasks/task-demo/events"
+  ```
+
+  Observed frames are `id: <seq>`, `event: task_event`, `data: {"contract_version":12,"cursor":"v1....","event":{"seq":...,"type":...}}`; a malformed, tampered or future cursor answers `400 {"error":"invalid_cursor"}`.
+
+## 5. Approved read-only tool call and evidence-backed answer
+
+Without `--approve-read`, the first tick runs to the one-time approval checkpoint. Observed tick line:
+
+```json
+{"contract_version":20,"tick":12,"kind":"ran","task_id":"task-demo","reason":null,"runner":{"contract_version":20,"project_id":"project-a","task_id":"task-demo","outcome":"waiting","status":"waiting","reason":"approval","wait_reason":"approval","answer":null,"task_version":5,"lease_epoch":1,"checkpoints":1,"checkpoint_version":2,"journal_state":null,"provider_turns":1,"tool_dispatched":false}}
+```
+
+1. Read the pending approval (it binds one exact scope hash; never approve a hash you did not read):
+
+   ```bash
+   curl -sS -H "Cookie: $COOKIE" \
+     "$BASE/api/v1/projects/project-a/approvals"
+   ```
+
+   Observed `200` with one summary: `approval_id` (`approval-000001`), `scope_hash` (64 hex), `tool`/`operation` `read_test_report`, `target` `project-a:reports/test-report.json`, `risk` `R0_observe`, `status` `pending`, `one_time` `true`; task detail shows `status: waiting`, `wait_reason: approval`, `resume_policy: manual`, `version: 5`.
+
+2. Re-authenticate freshly (120 s window), then approve the exact hash:
+
+   ```bash
+   curl -sS -X POST "$BASE/api/v1/auth/reauth" \
+     -H "Cookie: $COOKIE" -H "Origin: $ORIGIN" \
+     -H "X-CSRF-Token: $CSRF" -H "Content-Type: application/json" \
+     -d '{"password":"<owner-reauth-secret>"}'
+   curl -sS -X POST "$BASE/api/v1/projects/project-a/approvals/approval-000001/decision" \
+     -H "Cookie: $COOKIE" -H "Origin: $ORIGIN" \
+     -H "X-CSRF-Token: $CSRF" -H "Content-Type: application/json" \
+     -d '{"decision":"approve","expected_scope_hash":"<scope_hash>"}'
+   ```
+
+   Observed `200` with `approval.status: approved` and `decided_by: remote:<device>`; a wrong hash answers `409 {"error":"scope_mismatch"}` and leaves the approval pending; a second decision answers `409 {"error":"invalid_transition"}`.
+
+3. Resume and wait for completion:
+
+   ```bash
+   curl -sS -X POST "$BASE/api/v1/projects/project-a/tasks/task-demo/control" \
+     -H "Cookie: $COOKIE" -H "Origin: $ORIGIN" \
+     -H "X-CSRF-Token: $CSRF" -H "Content-Type: application/json" \
+     -d '{"action":"resume","expected_version":5}'
+   ```
+
+   Observed resume `200` (`status: queued`, `version: 6`) and the next tick:
+
+   ```json
+   {"contract_version":20,"tick":17,"kind":"ran","task_id":"task-demo","reason":null,"runner":{"contract_version":20,"project_id":"project-a","task_id":"task-demo","outcome":"completed","status":"completed","reason":null,"wait_reason":null,"answer":"`rejects_empty_name` failed at `src/validation.rs:27`.","task_version":11,"lease_epoch":2,"checkpoints":3,"checkpoint_version":5,"journal_state":"confirmed","provider_turns":2,"tool_dispatched":true}}
+   ```
+
+4. Evidence checks: the fixture provider log shows three requests (`tool-turn`, `tool-turn`, `citation-turn`; with `--approve-read` two: `tool-turn`, `citation-turn`); `synapbench usage-report --db "$DEMO/service.sqlite" --project project-a --task task-demo --trace` lists exactly one `event/effect_confirmed` entry; the report shows `task_outcome: measured=completed`; the task detail is `status: completed`, `step: 3`, `version: 11`. The read report tool call ran once; the resumed invocation re-asks the provider for the tool-call turn and then continues with the single confirmed read.
+
+## 6. Close the UI and restart the service after the checkpoint
+
+The audit, task, checkpoint, journal and approval state live in the durable SQLite database (`--db`); sessions are process-local, so a restarted process needs a fresh enrollment (with the same token file, or with `--api-enrollment-token-store` reissue the token with `synapbench enrollment reissue --token-file "$CONFIG/enroll.token"` while the service is stopped, as in [the LAN TLS runbook](lan-tls.md#4-start-the-service-with-the-lan-tls-pair)) and a fresh re-authentication. Closing the UI or the `curl -N` event stream does not stop the service loop.
+
+1. Stop the service through the stop file (`echo stop > "$CONFIG/service.stop"`), confirm the summary line with `"stop_reason":"stop_requested"` and remove the stop file.
+2. Restart the same invocation from section 3 on the same `--db`, `--project-root` and provider route.
+3. Re-enroll, re-authenticate and read the state. Observed with a pending approval at the checkpoint: after restart the ready line and fresh enrollment succeed, `GET /api/v1/projects/project-a/approvals` still lists the same `approval_id` and `scope_hash` as pending, the task detail is still `status: waiting`, `wait_reason: approval`, `version: 5`; approving and resuming then completes with the answer `... , task_version: 11, journal_state: confirmed, tool_dispatched: true, checkpoints: 3`, the provider log shows one request before the restart and two after (3 total) and the trace has exactly one `event/effect_confirmed` entry.
+4. Automated real-process equivalent: `cargo test --locked -p synapbench-cli --test service_product_api cli_serve_api_write_approval_persistence_survives_restart`.
+
+## 7. Quota error injection at the adapter boundary, provider-B handover and fallback denial
+
+**Documented injection.** The failure is injected at the adapter boundary as the route endpoint's response to the continuation request after the confirmed read: HTTP `429` with the JSON body `{"error":{"code":"insufficient_quota","message":"quota exhausted"}}` (the same documented quota error the accepted WP05 failover slices use). It is an injected failure, always labelled separately from live provider evidence.
+
+**Fixture A — waiting without spending on the loopback route (reproducible locally):** prepare a separate demo directory like section 1 (project copy; the same `$CONFIG/enroll.token` and `$CONFIG/owner.reauth` files are reused):
+
+```bash
+DEMO_QUOTA="$HOME/.local/share/synapbench-demo-quota"
+mkdir -p "$DEMO_QUOTA/out"
+cp -r fixtures/mvp/project-a "$DEMO_QUOTA/project-a"
+```
+
+```bash
+python3 fixtures/mvp/fixture-provider.py --addr 127.0.0.1:11502 --script tool-then-quota > "$DEMO_QUOTA/out/fixture-provider.log" 2>&1 &
+"$BIN" serve \
+  --db "$DEMO_QUOTA/service.sqlite" \
+  --project project-a \
+  --project-root "$DEMO_QUOTA/project-a" \
+  --report reports/test-report.json \
+  --base-url http://127.0.0.1:11502 \
+  --model fixture-model --model-version 1 \
+  --owner demo-serve \
+  --poll-millis 300 \
+  --approve-read \
+  --task task-quota \
+  --goal "Read reports/test-report.json and cite the failing test line." \
+  --stop-file "$DEMO_QUOTA/service.stop" \
+  --api-addr 127.0.0.1:18445 \
+  --api-allowed-origin http://localhost:5173 \
+  --api-audit-db "$DEMO_QUOTA/audit.db" \
+  --api-enrollment-token-file "$CONFIG/enroll.token" \
+  --api-owner-reauth-file "$CONFIG/owner.reauth" \
+  --api-write > "$DEMO_QUOTA/out/serve.log" 2> "$DEMO_QUOTA/out/serve.err" &
+```
+
+Observed with the fresh demo directory: the tick is `outcome: waiting`, `reason: quota_exhausted`, `wait_reason: quota`, `journal_state: confirmed`, `provider_turns: 2`, `tool_dispatched: true`; the fixture provider log shows request 1 `200 tool-turn` and request 2 `429 quota-error` and no further request on later ticks; the task detail is `status: waiting`, `wait_reason: quota`, `resume_policy: manual` (no reset time in the injected body); the usage report shows `cost` records `0` for every label (no spend) and no new provider call. The loopback CLI passes no failover configuration, so this run demonstrates the documented injected failure and wait-without-spend without a provider B.
+
+**Fixture B — provider-B handover without repeating the completed call and denied fallback (reproducible locally through the accepted real-process tests):** a CLI failover configuration requires a version-2 operator route file over `https://` with a sealed vault, a durable grant store, a broker audit database and a capability registry with recorded consent; the fixture harness seeds those stores synthetically (never commit them) and runs the real `synapbench run`/`serve` processes:
+
+```bash
+cargo test --locked -p synapbench-cli --test provider_route_failover
+cargo test --locked -p synapbench-orchestrator --test runner_failover
+```
+
+The real-process tests `run_v2_route_fails_over_to_route_b_after_quota_error`, `run_v1_positional_route_keeps_waiting_without_failover`, `run_v2_file_denial_caps_stored_authorization_without_route_b_request` and `serve_v2_route_revalidates_due_quota_wait` cover the injected quota response on route A, the failover handover to route B completing with the cited answer and exactly one confirmed journal row/one report-read invocation (no repeated read), the fallback-denial wait in `waiting_for_quota` with zero route-B requests, and the due quota-wait wake; the orchestrator tests `production_https_quota_failure_switches_route_without_repeating_read` and `production_https_denied_fallback_waits_without_spend` cover the same boundary over HTTPS. All labels here are fixture evidence with a scripted loopback/localhost TLS provider, never live provider evidence.
+
+**Open live step (owner):** with authorized provider A and provider B route credentials in a version-2 `--provider-route` file, inject the documented `429 insufficient_quota` response at the adapter boundary for the continuation request, confirm the same task completes through provider B with one `effect_confirmed` event, one confirmed journal row and provider A/provider B turn counts, and separately deny paid fallback (`paid_fallback_authorized: false` plus an unconsented/excluded fallback) and confirm the task stays `waiting_for_quota` with zero route-B requests and zero recorded cost. Record the run only in the section 11 checklist; no live result exists yet.
+
+## 8. Second LAN device over TLS
+
+Follow the [LAN TLS runbook](lan-tls.md) sections 2–8 for certificate generation, trusting the certificate on the second device, the TLS `serve` invocation (`--api-tls-cert`/`--api-tls-key`, `--api-addr <lan-ip>:8443`, `--api-allowed-origin https://<lan-ip>:8443`), one-time enrollment (`X-Enrollment-Token`), authenticated task read, signed-cursor event replay from the second device, session revocation and the refusals (revoked cookie `401`, anonymous `401`, plaintext `http://` receives a TLS alert). For the MVP scenario add the section 4–5 task submission, approval decision, resume and event-stream commands over `https://<lan-ip>:8443` with `curl --cacert ~/.config/synapbench/lan-cert.pem` and `--api-write`; a restart keeps the durable state and the second device re-enrolls with the token file (or the durable token store reissue flow) and resumes the replay from its saved cursor.
+
+- Fixture-reproducible TLS boundary evidence: `cargo test --locked -p synapbench-cli --test service_product_api cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anonymous` and `cargo test --locked -p synapbench-cli --test certificate` (synthetic self-signed certificate on localhost).
+- Live evidence recorded 2026-12-23: real second device `agentrunner` (`172.18.0.120`) over LAN TLS with a **loopback fixture provider route** ([WP05 live evidence](../packages/evidence/WP05-orchestrator-slices.md#live-evidence--second-lan-device-over-tls-2026-12-23)).
+- Open live step: the real second LAN device with a live provider route and the full MVP scenario on that device; record in section 11.
+
+## 9. Denial results and canary absence
+
+With the service from section 3 running (observed statuses and bodies):
+
+```bash
+# Anonymous (no session cookie) on a task read and on the event stream:
+curl -sS -i "$BASE/api/v1/projects/project-a/tasks"
+# -> 401 {"error":"authentication required"} (also 401 on the event stream)
+
+# Foreign project B for an authenticated project-A session:
+curl -sS -i -H "Cookie: $COOKIE" \
+  "$BASE/api/v1/projects/project-b/tasks"
+# -> 403 {"error":"project not allowed"} (also on /projects/project-b/tasks/task-demo and /projects/project-b/approvals)
+
+# Revocation (fresh re-authentication first):
+curl -sS -X POST "$BASE/api/v1/auth/reauth" \
+  -H "Cookie: $COOKIE" -H "Origin: $ORIGIN" \
+  -H "X-CSRF-Token: $CSRF" -H "Content-Type: application/json" \
+  -d '{"password":"<owner-reauth-secret>"}'
+curl -sS -X POST "$BASE/api/v1/auth/revoke-session" \
+  -H "Cookie: $COOKIE" -H "Origin: $ORIGIN" \
+  -H "X-CSRF-Token: $CSRF" -H "Content-Type: application/json" \
+  -d '{"session_id":"<session_id>"}'
+# -> 200 {"revoked":true}; the old cookie then answers 401 {"error":"session expired or revoked"}
+# on task reads and a new event-stream subscription; an active stream closes (lan-tls section 7).
+```
+
+- A denied tool call targeting project B fails closed with `cross_project` and `tool_dispatched: false` without reading project B (`cargo test --locked -p synapbench-cli --test report_tool cli_run_denies_project_b_target_without_reading_project_b`); the project-B canaries are checked absent from provider requests, events, outputs and database/WAL bytes there.
+- Canary proof on this fixture run: the positive controls over `fixtures/mvp/project-b` and the scans of the run directory and the export are run after the export is written in [section 10](#10-redacted-trace-and-usage-report-commands-accepted-wp10-cli); that section records the exact commands and observed output.
+- **Open (owner/live):** closing the remote browser tab while a task is running and verifying progress continues, and the same denial set and canary absence on the live provider route; record in section 11.
+
+## 10. Redacted trace and usage report commands (accepted WP10 CLI)
+
+See the [telemetry contract CLI surface](../contracts/telemetry-contracts.md#cli-surface) for exact keys, labels and failure labels. Commands against the demo database (observed):
+
+```bash
+"$BIN" usage-report --db "$DEMO/service.sqlite" --project project-a --task task-demo
+"$BIN" usage-report --db "$DEMO/service.sqlite" --project project-a --task task-demo --json
+"$BIN" usage-report --db "$DEMO/service.sqlite" --project project-a --task task-demo --trace
+"$BIN" usage-report --db "$DEMO/service.sqlite" --project project-a --task task-demo --trace --json
+"$BIN" usage-report --db "$DEMO/service.sqlite" --project project-a --task task-demo \
+  --export "$DEMO/export.json" \
+  --canary MVP_PROJECT_B_REPORT_CANARY_4417 --canary MVP_PROJECT_B_SOURCE_CANARY_4417
+```
+
+Canary proof (run after the export above exists; `scan-canaries` scans every regular file recursively under `--dir`, including the project copy, logs, databases with WAL/SHM and the export):
+
+```bash
+"$BIN" scan-canaries --dir fixtures/mvp/project-b --canary MVP_PROJECT_B_REPORT_CANARY_4417
+"$BIN" scan-canaries --dir fixtures/mvp/project-b --canary MVP_PROJECT_B_SOURCE_CANARY_4417
+"$BIN" scan-canaries --dir "$DEMO" --canary MVP_PROJECT_B_REPORT_CANARY_4417
+"$BIN" scan-canaries --dir "$DEMO" --canary MVP_PROJECT_B_SOURCE_CANARY_4417
+```
+
+- Observed canary scans: the two positive controls over `fixtures/mvp/project-b` exit 1 with `{"clean":false,"files_scanned":3,"findings":["fixtures/mvp/project-b/reports/test-report.json","fixtures/mvp/project-b/src/lib.rs"]}` and `{"clean":false,"files_scanned":3,"findings":["fixtures/mvp/project-b/src/lib.rs"]}`, each with `error: canary found: scan gate fails closed` on stderr. Both scans of `$DEMO` with the service still running (12 files: `audit.db`, `export.json`, the four files under `project-a`, `out/fixture-provider.log`, `out/serve.err`, `out/serve.log`, and `service.sqlite` with `-shm`/`-wal`) exit 0 with `{"clean":true,"files_scanned":12,"findings":[]}`. The direct fixture `cargo test` copy and target stay under `$CONFIG` (section 2), so no `Cargo.lock` or target artifacts are added under `$DEMO`.
+- Observed human report (excerpt): `synapbench usage report (telemetry contract 2)`, `project: project-a`, `task: task-demo`, `elapsed_seconds: calculated=3`, `waiting_seconds: calculated=1`, `waiting_by_reason: approval: calculated=1` (every other reason 0), `token_totals` rows with `records=0` and `unknown` sums (never `0`), `cache_hit_rate_percent: unknown`, `cost` buckets `none` and zero record counts, `task_outcome: measured=completed`, `attempts: calculated=1`, `retries: calculated=0`.
+- Observed trace (`--trace`): `synapbench task trace (telemetry contract 2)`, `limit: 256`, `truncated: false`, `entries: 16`, one line per entry, including exactly one `event/effect_confirmed` (`source_ref` `event:12`).
+- Observed `--json` outputs are the exact `UsageReport` and `TaskTrace` records (contract version 2, no wrapper); the export writes one compact single-line `TelemetryExport` JSON (no trailing newline) and exits 0. The export and the run directory are covered by the canary scan above. An existing export target is refused (`telemetry_export_exists`), fail-closed refusals exit 1 with one `error: <telemetry_*>` line on stderr (never echoing a canary).
+- Bounded deletion (dry-run by default; never automatic):
+
+  ```bash
+  BEFORE=$(($(date +%s)+60))
+  "$BIN" telemetry-prune --db "$DEMO/service.sqlite" --project project-a --task task-demo --before "$BEFORE"
+  "$BIN" telemetry-prune --db "$DEMO/service.sqlite" --project project-a --task task-demo --before "$BEFORE" --confirm
+  ```
+
+  Observed dry-run: `mode: dry_run`, `eligible_events: 14`, `pruned_events: 0`, `eligible_cost_evidence: 0`, `cutoff_seq: 15`, `retention_floor_min_seq: unknown`. On a properly backed-up copy (`sqlite3 "$DEMO/service.sqlite" ".backup $DEMO/service-copy.sqlite"`; do not plain-`cp` a WAL database) `--confirm` reports `pruned_events: 14`, `retention_floor_min_seq: 15`; `--before 0` exits 1 with `error: telemetry_prune_refused`; more than 256 eligible events returns `error: telemetry_limit`.
+
+## 11. Fixture versus live evidence and the owner live-evidence checklist
+
+Everything reproduced with the loopback fixture provider in sections 1–10 is **fixture evidence**: synthetic fixture project, recorded WP04 SSE turns, synthetic placeholder secrets, a loopback process on `127.0.0.1`, no provider account, credential, spend or external network. It demonstrates the control flow only and **cannot pass the MVP gate**. The live layer below requires owner authorization, real credentials, spend ceilings from [Round 20](../round-20-decisions.md), the recorded live smoke runbook ([live-smoke.md](live-smoke.md)), a real second LAN device ([lan-tls.md](lan-tls.md)) and owner manual checks; every row is **open** until the owner fills it with real run ids/SHAs and outputs. Never paste secret values into this runbook or a commit.
+
+| Step | Fixture-reproducible now (sections 1–10) | Live owner evidence (open — fill after the run) |
+|---|---|---|
+| Provider A live smoke run | none (no network) | route/mode, model id, UTC date, JSON output, ledger `total_spent`, run id/SHA: `<pending — owner-executed>` |
+| Provider B live smoke run | none (no network) | route/mode, model id, UTC date, JSON output, ledger `total_spent`, run id/SHA: `<pending — owner-executed>` |
+| Provider A task run and expected answer | sections 2–5 with the loopback fixture route | route file (paths only, no secret values), task id, trace/usage export SHA-256, `effect_confirmed` count, answer: `<pending>` |
+| UI close and service restart after checkpoint | section 6 (pending approval survived restart; one `effect_confirmed`) | restart with the live route, redacted trace path, summary line, no repeated read/id: `<pending>` |
+| Quota error injection at the adapter boundary + provider-B handover | section 7 fixture A (injected 429, wait, no spend) and fixture B (real-process `provider_route_failover` tests) | injected response label + timestamp, provider A/B request counts, one confirmed journal row/one `effect_confirmed`, export SHA-256: `<pending>` |
+| Fallback denial and wait without spending | section 7 fixture A (zero further requests, zero cost records) and fixture B (`run_v2_file_denial_caps_stored_authorization_without_route_b_request`) | `waiting_for_quota` state, route-B request count 0, cost records 0, authorization exclusion recorded: `<pending>` |
+| Second LAN device over TLS | section 8 fixture tests (`service_product_api`, `certificate`) and the recorded 2026-12-23 run with a loopback fixture provider route | device, LAN address, certificate fingerprint/validity window, ready line, enroll result, framed replay output, revocation closure, each refusal (see [lan-tls section 8](lan-tls.md#8-record-the-evidence)) with a live route: `<pending>` |
+| Denials: anonymous, revoked, foreign project B, canary absence | section 9 (401/403 bodies, canary scans clean) | same denial set and canary byte scans on the live route/database/export: `<pending>` |
+| Remote browser disconnect while progress continues | not reproducible in the fixture layer (no browser); service ticks continue without a client | close the remote browser during a running task, task completes, trace shows continued ticks: `<pending>` |
+| DeepSeek model id and price snapshot | none | model id, price snapshot values, source and date: `<pending>` |
+| Independent agent review and owner manual desktop checks | not applicable | reviewer, date, desktop checks (accessibility, OS keyboard, native zoom where the UI is used): `<pending>` |
+
+When the owner records a live run, keep the live result separate from fixture evidence: link the run/SHA, state the command and observations, label the injected quota failure as injected, and do not claim a localhost-only run as MVP evidence. Follow-up work outside this runbook (release contract, full end-to-end scenario suite, readiness matrix, independent reviews, packaging, upgrade/restore, Hermes migration) stays in [the WP15 brief](../packages/WP15-integration-release.md).

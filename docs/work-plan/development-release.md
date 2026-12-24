@@ -4,7 +4,7 @@ Part of the [SynapBench work plan](../work-plan.md).
 
 Follow [Round 10](../round-10-decisions.md). These checks apply from WP01 onward and at WP15.
 
-Current WP15 slice: the [reproducible MVP demo fixture and runbook](../packages/WP15-integration-release.md#current-slice--reproducible-mvp-demo-fixture-and-runbook) (fixture-backed, [MVP task list](../mvp-task-list.md) item 9) is proposed 2026-12-24 under the standing owner approval; it records how the [work plan MVP acceptance scenario](../work-plan.md#mvp-acceptance-scenario--recover-a-coding-task-remotely) is reproduced locally on fixtures and keeps every owner-executed live step open.
+Current WP15 slice: the [reproducible MVP demo fixture and runbook](../packages/WP15-integration-release.md#current-slice--reproducible-mvp-demo-fixture-and-runbook) (fixture-backed, [MVP task list](../mvp-task-list.md) item 9) was proposed and implemented 2026-12-24 as an implementation candidate with independent review findings addressed, pending acceptance; it records how the [work plan MVP acceptance scenario](../work-plan.md#mvp-acceptance-scenario--recover-a-coding-task-remotely) is reproduced locally on fixtures and keeps every owner-executed live step open.
 
 - WP01: Create a package brief from the template before work starts. Verify CI blocks a failing lint, test, license or secret-scan check, rejects a live provider call in default CI and accepts a DCO-signed Conventional Commit.
 - WP01/WP04/WP06: Run fixture-provider faults (429, exhausted quota, unknown reset, timeout, partial stream, malformed response) and deterministic time/DST tests. Confirm no wall-clock sleeps drive scheduler or quota tests.
