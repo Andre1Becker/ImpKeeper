@@ -200,15 +200,15 @@ Seed both providers into **one shared set of stores** for a version-2 `run`/`ser
    synapbench vault list --vault-file "$V" --passphrase-file "$P"
    ```
 
-3. Use the actual model ids/version labels for the two providers. Reuse these exact values in the route file below. Keep the registry’s default rollback journaling; `provider-consent list` refuses WAL mode rather than creating sidecars. Mistral is provider B ([Round 30](../round-30-decisions.md) Q338).
+3. Use the actual model ids/version labels for the two providers. Reuse these exact values in the route file below. Keep the registry’s default rollback journaling; `provider-consent list` refuses WAL mode rather than creating sidecars. Mistral is provider B ([Round 30](../round-30-decisions.md) Q338). Give the base URLs without `/v1`: the route appends `/v1/chat/completions` itself.
 
    ```bash
    DEEPSEEK_MODEL='<deepseek-model-id>'
    DEEPSEEK_VERSION='<deepseek-model-version>'
    MISTRAL_MODEL='<mistral-model-id>'
    MISTRAL_VERSION='<mistral-model-version>'
-   DEEPSEEK_BASE='https://api.deepseek.com/v1'
-   MISTRAL_BASE='https://api.mistral.ai/v1'
+   DEEPSEEK_BASE='https://api.deepseek.com'
+   MISTRAL_BASE='https://api.mistral.ai'
    for action in catalog grant; do
      synapbench provider-consent "$action" --capability-db "$C" --audit-db "$A" \
        --account-id deepseek-api --model "$DEEPSEEK_MODEL" --model-version "$DEEPSEEK_VERSION" \
