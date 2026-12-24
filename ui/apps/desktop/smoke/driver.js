@@ -1238,6 +1238,141 @@
           byTestId('view-conversation').getAttribute('aria-pressed') === 'true',
       );
 
+      // --- Read-only scheduler management view ---
+      check(
+        'scheduler.switcherPresent',
+        !!byTestId('view-scheduler') &&
+          byTestId('view-scheduler').getAttribute('aria-pressed') === 'false',
+      );
+      byTestId('view-scheduler').click();
+      await nextFrame();
+      check(
+        'scheduler.viewPresent',
+        !!byTestId('scheduler-view') &&
+          !byTestId('thread') &&
+          byTestId('view-scheduler').getAttribute('aria-pressed') === 'true',
+      );
+      check(
+        'scheduler.summary',
+        contentOf(byTestId('scheduler-captured')).indexOf('Captured at') >= 0 &&
+          contentOf(byTestId('scheduler-trigger-count')) === '3 recorded triggers' &&
+          byTestId('scheduler-triggers-truncated').getAttribute('data-truncated') === 'false' &&
+          contentOf(byTestId('scheduler-triggers-truncated')) ===
+            'Not truncated: all recorded triggers are included.',
+      );
+      var schedulerTriggerIds = allBySelector('.sb-sc-trigger').map(function (node) {
+        return node.getAttribute('data-testid');
+      });
+      check(
+        'scheduler.triggerOrderAndStates',
+        schedulerTriggerIds.join('|') ===
+          'scheduler-trigger-trigger-nightly-audit|scheduler-trigger-trigger-noon-report|scheduler-trigger-trigger-weekly-digest' &&
+          contentOf(byTestId('scheduler-trigger-state-trigger-nightly-audit')) === 'Enabled' &&
+          contentOf(byTestId('scheduler-trigger-kind-trigger-nightly-audit')) === 'Recurring' &&
+          contentOf(byTestId('scheduler-trigger-state-trigger-noon-report')) === 'Disabled' &&
+          contentOf(byTestId('scheduler-trigger-kind-trigger-noon-report')) === 'One-time' &&
+          contentOf(byTestId('scheduler-trigger-state-trigger-weekly-digest')) === 'Cancelled' &&
+          contentOf(byTestId('scheduler-trigger-kind-trigger-weekly-digest')) === 'Interval',
+      );
+      check(
+        'scheduler.scheduleFactsAndPlan',
+        contentOf(byTestId('scheduler-trigger-timezone-trigger-nightly-audit')) ===
+          'Europe/Berlin' &&
+          contentOf(byTestId('scheduler-trigger-window-trigger-nightly-audit')) ===
+            '180–300 minutes' &&
+          contentOf(byTestId('scheduler-trigger-budget-total-trigger-nightly-audit')) ===
+            '20000 tokens' &&
+          contentOf(byTestId('scheduler-trigger-created-trigger-nightly-audit')) ===
+            '2026-01-08 23:06 UTC' &&
+          contentOf(byTestId('scheduler-trigger-last-slot-trigger-nightly-audit')) ===
+            '2026-01-09 22:36 UTC' &&
+          contentOf(byTestId('scheduler-plan-outcome-trigger-nightly-audit')).indexOf(
+            'Would refuse (budget)',
+          ) >= 0 &&
+          contentOf(byTestId('scheduler-plan-scheduled-slot-trigger-nightly-audit')) ===
+            'Scheduled slot: 2026-01-09 23:36 UTC' &&
+          contentOf(byTestId('scheduler-plan-due-slots-trigger-nightly-audit')) === '1 due slot' &&
+          contentOf(byTestId('scheduler-trigger-last-slot-trigger-noon-report')) ===
+            'No slot processed yet.' &&
+          contentOf(byTestId('scheduler-plan-outcome-trigger-weekly-digest')).indexOf(
+            'Cancelled',
+          ) >= 0,
+      );
+      var schedulerNightlyFirings = byTestId(
+        'scheduler-firing-list-trigger-nightly-audit',
+      ).querySelectorAll('.sb-sc-firing');
+      var schedulerLatestFiring = byTestId('scheduler-firing-trigger-nightly-audit-1767998200');
+      check(
+        'scheduler.firingsAndOutcomes',
+        schedulerNightlyFirings.length === 64 &&
+          !!schedulerLatestFiring &&
+          schedulerLatestFiring.getAttribute('data-outcome') === 'skipped_missed' &&
+          contentOf(byTestId('scheduler-firing-outcome-trigger-nightly-audit-1767998200')).indexOf(
+            'Skipped (missed)',
+          ) >= 0 &&
+          contentOf(byTestId('scheduler-firing-task-trigger-nightly-audit-1767998200')) ===
+            'Task: None' &&
+          contentOf(byTestId('scheduler-firing-debit-trigger-nightly-audit-1767998200')) ===
+            'Debit: 0 tokens' &&
+          contentOf(byTestId('scheduler-firings-truncated-trigger-nightly-audit')) ===
+            'Showing the most recent 64 firings; older firings are not included.' &&
+          byTestId('scheduler-firings-truncated-trigger-nightly-audit').getAttribute(
+            'data-truncated',
+          ) === 'true' &&
+          contentOf(byTestId('scheduler-firings-empty-trigger-noon-report')) ===
+            'No recorded firings for this trigger.' &&
+          contentOf(byTestId('scheduler-firing-task-trigger-weekly-digest-1767996400')) ===
+            'Task: trigger:16:project-tidepool:trigger-weekly-digest:1767996400',
+      );
+      check(
+        'scheduler.pillsAndStatusIcons',
+        (function () {
+          var pills = allBySelector('.sb-sc-pill');
+          var statusLines = allBySelector('.sb-sc-status');
+          return (
+            pills.length > 0 &&
+            pills.every(function (pill) {
+              var icon = pill.querySelector('.ph');
+              return (
+                !!icon &&
+                icon.getAttribute('aria-hidden') === 'true' &&
+                contentOf(pill).trim().length > 0
+              );
+            }) &&
+            statusLines.length === 4 &&
+            statusLines.every(function (line) {
+              var icon = line.querySelector('.ph');
+              return (
+                !!icon && icon.getAttribute('aria-hidden') === 'true' && contentOf(line).length > 0
+              );
+            })
+          );
+        })(),
+      );
+      check(
+        'scheduler.noAuthorityButtons',
+        allBySelector('[data-testid="scheduler-view"] button').length === 0 &&
+          countNoAuthorityButtons() === 0 &&
+          contentOf(byTestId('scheduler-readonly-note')).indexOf('Read-only scheduler view') >= 0 &&
+          contentOf(byTestId('scheduler-readonly-note')).indexOf('no model or network request') >=
+            0 &&
+          contentOf(byTestId('scheduler-readonly-note')).indexOf('carried forward') >= 0 &&
+          contentOf(byTestId('scheduler-readonly-note')).indexOf(
+            'explicit host tick and dry run',
+          ) >= 0 &&
+          contentOf(byTestId('scheduler-readonly-note')).indexOf(
+            'no create, update, activate, pause, cancel, tick, dry-run, delete or edit control exists',
+          ) >= 0 &&
+          contentOf(byTestId('scheduler-readonly-note')).indexOf('Local simulation') >= 0,
+      );
+      byTestId('view-conversation').click();
+      await nextFrame();
+      check(
+        'scheduler.backToConversation',
+        !!byTestId('thread') &&
+          byTestId('view-conversation').getAttribute('aria-pressed') === 'true',
+      );
+
       // --- Read-only activity office view (WP17) ---
       check(
         'office.switcherPresent',

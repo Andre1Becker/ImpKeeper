@@ -6,6 +6,8 @@ import type {
   KnowledgeReadModel,
   SecurityReadModel,
   AnalyticsReadModel,
+  SchedulerFiring,
+  SchedulerReadModel,
   ShellFixture,
   VaultReadModel,
 } from '@synapbench/design-system';
@@ -1322,6 +1324,123 @@ const analytics: AnalyticsReadModel = {
   ],
 };
 
+const NIGHTLY_TRIGGER_ID = 'trigger-nightly-audit';
+const NIGHTLY_LAST_SLOT = BASE_TIME - 1_800;
+const NIGHTLY_FIRING_OUTCOMES = [
+  'skipped_missed',
+  'skipped_outside_window',
+  'skipped_deadline_passed',
+  'skipped_nonexistent_time',
+  'refused_budget',
+] as const;
+
+function nightlyFirings(): SchedulerFiring[] {
+  return Array.from({ length: 64 }, (_, index) => {
+    const scheduledSlot = NIGHTLY_LAST_SLOT - (63 - index) * 1_800;
+    if (index < 8) {
+      return {
+        scheduled_slot: scheduledSlot,
+        outcome: index % 4 === 0 ? 'fired_coalesced' : 'fired',
+        task_id: `trigger:${PROJECT_ID.length}:${PROJECT_ID}:${NIGHTLY_TRIGGER_ID}:${scheduledSlot}`,
+        debit_tokens: 2_500,
+        recorded_at: scheduledSlot + 5,
+      };
+    }
+    return {
+      scheduled_slot: scheduledSlot,
+      outcome: NIGHTLY_FIRING_OUTCOMES[(index - 8) % NIGHTLY_FIRING_OUTCOMES.length]!,
+      task_id: null,
+      debit_tokens: 0,
+      recorded_at: scheduledSlot + 5,
+    };
+  });
+}
+
+const scheduler: SchedulerReadModel = {
+  schema_version: 1,
+  project_id: PROJECT_ID,
+  captured_at: BASE_TIME + 4_000,
+  triggers: [
+    {
+      trigger_id: NIGHTLY_TRIGGER_ID,
+      kind: 'recurring',
+      state: 'enabled',
+      missed_policy: 'skip',
+      timezone: 'Europe/Berlin',
+      local_date: null,
+      local_time: '03:30',
+      interval_seconds: null,
+      window: { start_minute: 180, end_minute: 300 },
+      budget: { tokens_spent: 20_000, total_tokens: 20_000, tokens_per_firing: 2_500 },
+      deadline_seconds: 900,
+      last_slot: NIGHTLY_LAST_SLOT,
+      version: 5,
+      actor: 'owner',
+      created_at: BASE_TIME - 86_400,
+      updated_at: NIGHTLY_LAST_SLOT,
+      plan: {
+        state: 'enabled',
+        outcome: 'would_refuse_budget',
+        scheduled_slot: BASE_TIME + 1_800,
+        due_slots: 1,
+      },
+      firings: nightlyFirings(),
+      firings_truncated: true,
+    },
+    {
+      trigger_id: 'trigger-noon-report',
+      kind: 'one_time',
+      state: 'disabled',
+      missed_policy: 'coalesce_one',
+      timezone: 'UTC',
+      local_date: '2026-01-12',
+      local_time: '12:00',
+      interval_seconds: null,
+      window: null,
+      budget: null,
+      deadline_seconds: null,
+      last_slot: null,
+      version: 2,
+      actor: null,
+      created_at: BASE_TIME - 172_800,
+      updated_at: BASE_TIME - 172_800,
+      plan: { state: 'disabled', outcome: 'disabled', scheduled_slot: null, due_slots: 0 },
+      firings: [],
+      firings_truncated: false,
+    },
+    {
+      trigger_id: 'trigger-weekly-digest',
+      kind: 'interval',
+      state: 'cancelled',
+      missed_policy: 'skip',
+      timezone: 'UTC',
+      local_date: null,
+      local_time: null,
+      interval_seconds: 604_800,
+      window: null,
+      budget: null,
+      deadline_seconds: null,
+      last_slot: BASE_TIME - 3_600,
+      version: 4,
+      actor: 'owner',
+      created_at: BASE_TIME - 259_200,
+      updated_at: BASE_TIME - 3_600,
+      plan: { state: 'cancelled', outcome: 'cancelled', scheduled_slot: null, due_slots: 0 },
+      firings: [
+        {
+          scheduled_slot: BASE_TIME - 3_600,
+          outcome: 'fired',
+          task_id: `trigger:${PROJECT_ID.length}:${PROJECT_ID}:trigger-weekly-digest:${BASE_TIME - 3_600}`,
+          debit_tokens: 0,
+          recorded_at: BASE_TIME - 3_595,
+        },
+      ],
+      firings_truncated: false,
+    },
+  ],
+  triggers_truncated: false,
+};
+
 const achievements: AchievementPage = {
   profile_id: 'owner-profile',
   total_count: 17,
@@ -1520,6 +1639,7 @@ export const fixture: ShellFixture = {
   extensions,
   security,
   analytics,
+  scheduler,
   achievements,
   modelDisplay: {
     referenceUnixSeconds: MODEL_DISPLAY_REFERENCE,

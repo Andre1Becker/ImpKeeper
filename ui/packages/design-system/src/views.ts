@@ -27,6 +27,7 @@ export const TASK_VIEW_IDS = [
   'extensions',
   'security',
   'analytics',
+  'scheduler',
 ] as const;
 export type TaskViewId = (typeof TASK_VIEW_IDS)[number];
 /** The conversation stays the default Workbench centre view. */
@@ -45,6 +46,7 @@ export const TASK_VIEW_LABELS: Record<TaskViewId, string> = {
   extensions: 'Extensions',
   security: 'Security',
   analytics: 'Analytics',
+  scheduler: 'Scheduler',
 };
 export const TASK_VIEW_SWITCHER_LABEL = 'Project view';
 

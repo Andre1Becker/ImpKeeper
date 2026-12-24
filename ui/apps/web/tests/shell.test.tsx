@@ -8,6 +8,7 @@ import {
   groupActivity,
   validateShellFixture,
   type AnalyticsReadModel,
+  type SchedulerReadModel,
 } from '@synapbench/design-system';
 import { fixture, hiddenReasoningMarker } from '../src/fixtures';
 
@@ -1994,5 +1995,399 @@ describe('analytics dashboard management view in jsdom', () => {
       'interface_analytics_payload',
     );
     expect(screen.queryByTestId('analytics-categories')).toBeNull();
+  });
+});
+
+describe('scheduler management view in jsdom', () => {
+  it('renders triggers, schedule facts, plans and firings read-only', () => {
+    const { container } = render(<Shell fixture={fixture} />);
+    expect(screen.getByTestId('view-scheduler').getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(screen.getByTestId('view-scheduler'));
+    expect(screen.getByTestId('view-scheduler').getAttribute('aria-pressed')).toBe('true');
+    const view = screen.getByTestId('scheduler-view');
+    expect(within(view).queryAllByRole('button')).toHaveLength(0);
+    expect(view.textContent).toContain('Scheduler (3)');
+    expect(view.textContent).toContain('Local simulation');
+    expect(view.textContent).toContain('Read-only fixture');
+    expect(screen.getByTestId('scheduler-captured').textContent).toBe('Captured at 00:13 UTC');
+    expect(screen.getByTestId('scheduler-trigger-count').textContent).toBe('3 recorded triggers');
+    const summaryTruncated = screen.getByTestId('scheduler-triggers-truncated');
+    expect(summaryTruncated.getAttribute('data-truncated')).toBe('false');
+    expect(summaryTruncated.textContent).toBe('Not truncated: all recorded triggers are included.');
+    expect(summaryTruncated.querySelector('.ph')?.getAttribute('aria-hidden')).toBe('true');
+
+    const triggerIds = [...container.querySelectorAll('.sb-sc-trigger')].map((node) =>
+      node.getAttribute('data-testid'),
+    );
+    expect(triggerIds).toEqual([
+      'scheduler-trigger-trigger-nightly-audit',
+      'scheduler-trigger-trigger-noon-report',
+      'scheduler-trigger-trigger-weekly-digest',
+    ]);
+
+    const nightlyState = screen.getByTestId('scheduler-trigger-state-trigger-nightly-audit');
+    expect(nightlyState.getAttribute('data-state')).toBe('enabled');
+    expect(nightlyState.textContent).toBe('Enabled');
+    expect(nightlyState.querySelector('.ph')?.getAttribute('aria-hidden')).toBe('true');
+    const nightlyKind = screen.getByTestId('scheduler-trigger-kind-trigger-nightly-audit');
+    expect(nightlyKind.getAttribute('data-kind')).toBe('recurring');
+    expect(nightlyKind.textContent).toBe('Recurring');
+    expect(nightlyKind.querySelector('.ph')?.getAttribute('aria-hidden')).toBe('true');
+    expect(screen.getByTestId('scheduler-trigger-state-trigger-noon-report').textContent).toBe(
+      'Disabled',
+    );
+    expect(screen.getByTestId('scheduler-trigger-kind-trigger-noon-report').textContent).toBe(
+      'One-time',
+    );
+    expect(screen.getByTestId('scheduler-trigger-state-trigger-weekly-digest').textContent).toBe(
+      'Cancelled',
+    );
+    expect(screen.getByTestId('scheduler-trigger-kind-trigger-weekly-digest').textContent).toBe(
+      'Interval',
+    );
+
+    expect(
+      screen.getByTestId('scheduler-trigger-missed-policy-trigger-nightly-audit').textContent,
+    ).toBe('Skip');
+    expect(screen.getByTestId('scheduler-trigger-timezone-trigger-nightly-audit').textContent).toBe(
+      'Europe/Berlin',
+    );
+    expect(
+      screen.getByTestId('scheduler-trigger-local-date-trigger-nightly-audit').textContent,
+    ).toBe('Not recorded.');
+    expect(
+      screen.getByTestId('scheduler-trigger-local-time-trigger-nightly-audit').textContent,
+    ).toBe('03:30');
+    expect(screen.getByTestId('scheduler-trigger-interval-trigger-nightly-audit').textContent).toBe(
+      'Not recorded.',
+    );
+    expect(screen.getByTestId('scheduler-trigger-window-trigger-nightly-audit').textContent).toBe(
+      '180–300 minutes',
+    );
+    expect(screen.getByTestId('scheduler-trigger-deadline-trigger-nightly-audit').textContent).toBe(
+      '900 seconds',
+    );
+    expect(
+      screen.getByTestId('scheduler-trigger-budget-total-trigger-nightly-audit').textContent,
+    ).toBe('20000 tokens');
+    expect(
+      screen.getByTestId('scheduler-trigger-budget-per-firing-trigger-nightly-audit').textContent,
+    ).toBe('2500 tokens');
+    expect(
+      screen.getByTestId('scheduler-trigger-budget-spent-trigger-nightly-audit').textContent,
+    ).toBe('20000 tokens');
+    expect(screen.getByTestId('scheduler-trigger-version-trigger-nightly-audit').textContent).toBe(
+      '5',
+    );
+    expect(screen.getByTestId('scheduler-trigger-actor-trigger-nightly-audit').textContent).toBe(
+      'owner',
+    );
+    expect(screen.getByTestId('scheduler-trigger-created-trigger-nightly-audit').textContent).toBe(
+      '2026-01-08 23:06 UTC',
+    );
+    expect(screen.getByTestId('scheduler-trigger-updated-trigger-nightly-audit').textContent).toBe(
+      '2026-01-09 22:36 UTC',
+    );
+    expect(
+      screen.getByTestId('scheduler-trigger-last-slot-trigger-nightly-audit').textContent,
+    ).toBe('2026-01-09 22:36 UTC');
+
+    const planOutcome = screen.getByTestId('scheduler-plan-outcome-trigger-nightly-audit');
+    expect(planOutcome.getAttribute('data-outcome')).toBe('would_refuse_budget');
+    expect(planOutcome.textContent).toBe('Would refuse (budget)');
+    expect(planOutcome.querySelector('.ph')?.getAttribute('aria-hidden')).toBe('true');
+    expect(
+      screen.getByTestId('scheduler-plan-scheduled-slot-trigger-nightly-audit').textContent,
+    ).toBe('Scheduled slot: 2026-01-09 23:36 UTC');
+    expect(screen.getByTestId('scheduler-plan-due-slots-trigger-nightly-audit').textContent).toBe(
+      '1 due slot',
+    );
+    expect(screen.getByTestId('scheduler-trigger-actor-trigger-noon-report').textContent).toBe(
+      'None',
+    );
+    expect(screen.getByTestId('scheduler-trigger-last-slot-trigger-noon-report').textContent).toBe(
+      'No slot processed yet.',
+    );
+    expect(screen.getByTestId('scheduler-trigger-local-date-trigger-noon-report').textContent).toBe(
+      '2026-01-12',
+    );
+    expect(screen.getByTestId('scheduler-trigger-local-time-trigger-noon-report').textContent).toBe(
+      '12:00',
+    );
+    expect(screen.getByTestId('scheduler-trigger-window-trigger-noon-report').textContent).toBe(
+      'Not recorded.',
+    );
+    expect(
+      screen.getByTestId('scheduler-trigger-budget-total-trigger-noon-report').textContent,
+    ).toBe('Not recorded.');
+    expect(screen.getByTestId('scheduler-plan-outcome-trigger-noon-report').textContent).toBe(
+      'Disabled',
+    );
+    expect(
+      screen.getByTestId('scheduler-plan-scheduled-slot-trigger-noon-report').textContent,
+    ).toBe('Scheduled slot: None');
+    expect(screen.getByTestId('scheduler-plan-due-slots-trigger-noon-report').textContent).toBe(
+      'No due slots.',
+    );
+    expect(screen.getByTestId('scheduler-plan-outcome-trigger-weekly-digest').textContent).toBe(
+      'Cancelled',
+    );
+    expect(screen.getByTestId('scheduler-trigger-interval-trigger-weekly-digest').textContent).toBe(
+      '604800 seconds',
+    );
+    expect(screen.getByTestId('scheduler-firings-empty-trigger-noon-report').textContent).toBe(
+      'No recorded firings for this trigger.',
+    );
+
+    const nightlyFirings = screen.getByTestId('scheduler-firing-list-trigger-nightly-audit');
+    expect(nightlyFirings.querySelectorAll('.sb-sc-firing')).toHaveLength(64);
+    const firstFiring = screen.getByTestId('scheduler-firing-trigger-nightly-audit-1767884800');
+    expect(firstFiring.getAttribute('data-outcome')).toBe('fired_coalesced');
+    expect(
+      screen.getByTestId('scheduler-firing-outcome-trigger-nightly-audit-1767884800').textContent,
+    ).toBe('Fired (coalesced)');
+    expect(
+      screen.getByTestId('scheduler-firing-slot-trigger-nightly-audit-1767884800').textContent,
+    ).toBe('2026-01-08 15:06 UTC');
+    expect(
+      screen.getByTestId('scheduler-firing-task-trigger-nightly-audit-1767884800').textContent,
+    ).toBe('Task: trigger:16:project-tidepool:trigger-nightly-audit:1767884800');
+    expect(
+      screen.getByTestId('scheduler-firing-debit-trigger-nightly-audit-1767884800').textContent,
+    ).toBe('Debit: 2500 tokens');
+    expect(
+      screen.getByTestId('scheduler-firing-recorded-trigger-nightly-audit-1767884800').textContent,
+    ).toBe('Recorded at 2026-01-08 15:06 UTC');
+    const lastFiring = screen.getByTestId('scheduler-firing-trigger-nightly-audit-1767998200');
+    expect(lastFiring.getAttribute('data-outcome')).toBe('skipped_missed');
+    expect(
+      screen.getByTestId('scheduler-firing-outcome-trigger-nightly-audit-1767998200').textContent,
+    ).toBe('Skipped (missed)');
+    expect(
+      screen.getByTestId('scheduler-firing-task-trigger-nightly-audit-1767998200').textContent,
+    ).toBe('Task: None');
+    expect(
+      screen.getByTestId('scheduler-firing-debit-trigger-nightly-audit-1767998200').textContent,
+    ).toBe('Debit: 0 tokens');
+    const weeklyFiring = screen.getByTestId('scheduler-firing-trigger-weekly-digest-1767996400');
+    expect(weeklyFiring.getAttribute('data-outcome')).toBe('fired');
+    expect(
+      screen.getByTestId('scheduler-firing-slot-trigger-weekly-digest-1767996400').textContent,
+    ).toBe('2026-01-09 22:06 UTC');
+    expect(
+      screen.getByTestId('scheduler-firing-task-trigger-weekly-digest-1767996400').textContent,
+    ).toBe('Task: trigger:16:project-tidepool:trigger-weekly-digest:1767996400');
+
+    const nightlyTruncated = screen.getByTestId(
+      'scheduler-firings-truncated-trigger-nightly-audit',
+    );
+    expect(nightlyTruncated.getAttribute('data-truncated')).toBe('true');
+    expect(nightlyTruncated.textContent).toBe(
+      'Showing the most recent 64 firings; older firings are not included.',
+    );
+    expect(nightlyTruncated.querySelector('.ph')?.getAttribute('aria-hidden')).toBe('true');
+    const weeklyTruncated = screen.getByTestId('scheduler-firings-truncated-trigger-weekly-digest');
+    expect(weeklyTruncated.getAttribute('data-truncated')).toBe('false');
+    expect(weeklyTruncated.textContent).toBe('Not truncated: all recorded firings are included.');
+    expect(container.querySelectorAll('.sb-sc-status')).toHaveLength(4);
+    for (const statusLine of container.querySelectorAll('.sb-sc-status')) {
+      expect(statusLine.querySelector('.ph')?.getAttribute('aria-hidden')).toBe('true');
+      expect((statusLine.textContent ?? '').length).toBeGreaterThan(0);
+    }
+    const pills = [...container.querySelectorAll('.sb-sc-pill')];
+    expect(pills.length).toBeGreaterThan(0);
+    for (const pill of pills) {
+      expect(pill.querySelector('.ph')?.getAttribute('aria-hidden')).toBe('true');
+      expect((pill.textContent ?? '').length).toBeGreaterThan(0);
+    }
+
+    const readonlyNote = screen.getByTestId('scheduler-readonly-note').textContent;
+    expect(readonlyNote).toContain('Read-only scheduler view');
+    expect(readonlyNote).toContain('no model or network request');
+    expect(readonlyNote).toContain('carried forward');
+    expect(readonlyNote).toContain('explicit host tick and dry run');
+    expect(readonlyNote).toContain(
+      'no create, update, activate, pause, cancel, tick, dry-run, delete or edit control exists',
+    );
+    expect(readonlyNote).toContain('Local simulation');
+    expect(container.textContent).not.toContain(hiddenReasoningMarker);
+  });
+
+  it('renders explicit empty, truncated and absent states', () => {
+    const emptyScheduler: SchedulerReadModel = {
+      schema_version: 1,
+      project_id: 'project-tidepool',
+      captured_at: 1_768_004_000,
+      triggers: [],
+      triggers_truncated: false,
+    };
+    const emptyProject = structuredClone(fixture);
+    emptyProject.scheduler = emptyScheduler;
+    expect(validateShellFixture(emptyProject).ok).toBe(true);
+    render(<Shell fixture={emptyProject} />);
+    fireEvent.click(screen.getByTestId('view-scheduler'));
+    expect(screen.getByTestId('scheduler-trigger-count').textContent).toBe('0 recorded triggers');
+    expect(screen.getByTestId('scheduler-triggers-empty').textContent).toBe(
+      'No recorded triggers in this project.',
+    );
+    expect(screen.getByTestId('scheduler-triggers-truncated').textContent).toBe(
+      'Not truncated: all recorded triggers are included.',
+    );
+    cleanup();
+
+    const truncatedProject = structuredClone(fixture);
+    const templateTrigger = structuredClone(fixture.scheduler!.triggers[1]!);
+    truncatedProject.scheduler = {
+      schema_version: 1,
+      project_id: 'project-tidepool',
+      captured_at: 1_768_004_000,
+      triggers: Array.from({ length: 16 }, (_, index) => ({
+        ...structuredClone(templateTrigger),
+        trigger_id: `trigger-${String(index).padStart(2, '0')}`,
+      })),
+      triggers_truncated: true,
+    };
+    expect(validateShellFixture(truncatedProject).ok).toBe(true);
+    render(<Shell fixture={truncatedProject} />);
+    fireEvent.click(screen.getByTestId('view-scheduler'));
+    const triggersTruncated = screen.getByTestId('scheduler-triggers-truncated');
+    expect(triggersTruncated.getAttribute('data-truncated')).toBe('true');
+    expect(triggersTruncated.textContent).toBe(
+      'Showing the first 16 triggers; further triggers are not included.',
+    );
+    expect(screen.getByTestId('scheduler-trigger-count').textContent).toBe('16 recorded triggers');
+    expect(screen.getAllByTestId(/^scheduler-trigger-trigger-/)).toHaveLength(16);
+    cleanup();
+
+    render(<Shell fixture={{ ...fixture, scheduler: null }} />);
+    fireEvent.click(screen.getByTestId('view-scheduler'));
+    expect(screen.getByTestId('scheduler-absent').textContent).toBe(
+      'No scheduler read model in this fixture.',
+    );
+    expect(screen.queryByTestId('scheduler-triggers')).toBeNull();
+  });
+
+  it('makes no network or model request when switching to the scheduler view', () => {
+    const fetchSpy = vi.fn();
+    const xhrSpy = vi.fn();
+    class FakeXmlHttpRequest {
+      open(...args: unknown[]) {
+        xhrSpy(...args);
+      }
+      send(...args: unknown[]) {
+        xhrSpy(...args);
+      }
+    }
+    vi.stubGlobal('fetch', fetchSpy);
+    vi.stubGlobal('XMLHttpRequest', FakeXmlHttpRequest);
+    try {
+      render(<Shell fixture={fixture} />);
+      fireEvent.click(screen.getByTestId('view-scheduler'));
+      expect(screen.getByTestId('scheduler-view')).toBeTruthy();
+      expect(screen.getByTestId('scheduler-trigger-list')).toBeTruthy();
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(xhrSpy).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByTestId('view-conversation'));
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(xhrSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('fails closed on a canary-bearing payload without echoing it and renders the malformed unavailable state', () => {
+    const canary = 'canary-scheduler-template-must-not-render';
+    const malicious = {
+      ...fixture,
+      scheduler: {
+        ...(fixture.scheduler as unknown as Record<string, unknown>),
+        triggers: (fixture.scheduler?.triggers ?? []).map((trigger, index) =>
+          index === 0
+            ? {
+                ...trigger,
+                template: canary,
+                prompt: canary,
+                goal: canary,
+                instructions: canary,
+                content: canary,
+                secret: canary,
+              }
+            : trigger,
+        ),
+      },
+    } as unknown as typeof fixture;
+    const validation = validateShellFixture(malicious);
+    expect(validation).toEqual({ ok: false, label: 'interface_fixture_scheduler' });
+    expect(JSON.stringify(validation)).not.toContain(canary);
+
+    const { container } = render(<Shell fixture={malicious} />);
+    fireEvent.click(screen.getByTestId('view-scheduler'));
+    const unavailable = screen.getByTestId('scheduler-unavailable');
+    expect(unavailable).not.toBeNull();
+    expect(unavailable.getAttribute('role')).toBe('alert');
+    expect(screen.getByRole('alert')).toBe(unavailable);
+    expect(unavailable.textContent).toContain('interface_scheduler_payload');
+    expect(unavailable.getAttribute('data-scheduler-reason')).toBe('interface_scheduler_payload');
+    const scanTarget = screen.getByTestId('scheduler-view');
+    expect(scanTarget).not.toBeNull();
+    expect(screen.queryByTestId('scheduler-trigger-list')).toBeNull();
+    expect(screen.queryByTestId('scheduler-summary')).toBeNull();
+    for (const serialized of [
+      scanTarget.innerHTML,
+      scanTarget.textContent ?? '',
+      scanTarget.outerHTML,
+      container.innerHTML,
+      container.textContent ?? '',
+      document.documentElement.outerHTML,
+    ]) {
+      expect(serialized).not.toContain(canary);
+    }
+    for (const element of [scanTarget, ...scanTarget.querySelectorAll('*')]) {
+      for (const attribute of element.attributes) {
+        expect(attribute.value).not.toContain(canary);
+      }
+    }
+    cleanup();
+
+    const brokenSchema = {
+      ...fixture,
+      scheduler: {
+        ...(fixture.scheduler as unknown as Record<string, unknown>),
+        schema_version: 2,
+      },
+    } as unknown as typeof fixture;
+    render(<Shell fixture={brokenSchema} />);
+    fireEvent.click(screen.getByTestId('view-scheduler'));
+    expect(screen.getByTestId('scheduler-unavailable').getAttribute('data-scheduler-reason')).toBe(
+      'interface_scheduler_payload',
+    );
+    expect(screen.getByTestId('scheduler-unavailable').getAttribute('role')).toBe('alert');
+    expect(screen.getByRole('alert').textContent).toContain('interface_scheduler_payload');
+    expect(screen.queryByTestId('scheduler-triggers')).toBeNull();
+  });
+
+  it('keeps the scheduler switcher keyboard-focusable and preserves the view across presets, scenarios and reset', () => {
+    render(<Shell fixture={fixture} />);
+    const switcher = screen.getByTestId('view-scheduler');
+    expect(switcher.tagName).toBe('BUTTON');
+    expect(switcher.getAttribute('type')).toBe('button');
+    expect((switcher as HTMLButtonElement).disabled).toBe(false);
+    expect(switcher.getAttribute('aria-pressed')).toBe('false');
+    switcher.focus();
+    expect(document.activeElement).toBe(switcher);
+    fireEvent.click(switcher);
+    expect(switcher.getAttribute('aria-pressed')).toBe('true');
+    for (const preset of ['focus', 'control-center', 'workbench'] as const) {
+      fireEvent.click(screen.getByTestId(`layout-preset-${preset}`));
+      expect(screen.getByTestId('view-scheduler').getAttribute('aria-pressed')).toBe('true');
+      expect(screen.getByTestId('scheduler-view')).toBeTruthy();
+    }
+    fireEvent.click(screen.getByTestId('scenario-coding'));
+    expect(screen.getByTestId('view-scheduler').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('scheduler-view')).toBeTruthy();
+    expect(screen.getByTestId('pending-approval').textContent).toContain('Pending approval');
+    fireEvent.click(screen.getByText('Reset scenario'));
+    expect(screen.getByTestId('view-conversation').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('thread')).toBeTruthy();
   });
 });

@@ -16,6 +16,7 @@ export * from './vault';
 export * from './extensions';
 export * from './security-view';
 export * from './analytics-view';
+export * from './scheduler-view';
 export * from './achievements';
 export * from './office';
 export * from './quota-usage';
@@ -44,6 +45,7 @@ export { VaultView } from './components/VaultView';
 export { ExtensionView } from './components/ExtensionView';
 export { SecurityView } from './components/SecurityView';
 export { AnalyticsView } from './components/AnalyticsView';
+export { SchedulerView } from './components/SchedulerView';
 export {
   OfficeView,
   OfficeWorkerSection,

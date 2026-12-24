@@ -146,6 +146,7 @@ test('keyboard-only walkthrough reaches every shell action with visible focus', 
     'view-extensions',
     'view-security',
     'view-analytics',
+    'view-scheduler',
     'layout-preset-focus',
     'layout-preset-control-center',
     'family-relay',
@@ -282,6 +283,13 @@ test('keyboard-only walkthrough reaches every shell action with visible focus', 
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('view-analytics')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('analytics-view')).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByTestId('shell-root')).toBeVisible();
+  expect(await tabToTestId(page, 'view-scheduler')).toBe(true);
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('view-scheduler')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('scheduler-view')).toBeVisible();
 });
 
 test('screen-reader announcements are grouped per change and never per event or token', async ({
@@ -481,6 +489,23 @@ test('200 percent zoom keeps the shell usable without horizontal overflow', asyn
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze();
   expect(analyticsAxe.violations, 'analytics view axe at 200 percent zoom').toEqual([]);
+  await page.getByTestId('view-scheduler').click();
+  await expect(page.getByTestId('scheduler-view')).toBeVisible();
+  const schedulerMetrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    verticalOverflow: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+  }));
+  expect(
+    schedulerMetrics.horizontalOverflow,
+    'scheduler view horizontal overflow',
+  ).toBeLessThanOrEqual(1);
+  expect(schedulerMetrics.verticalOverflow, 'scheduler view vertical overflow').toBeLessThanOrEqual(
+    1,
+  );
+  const schedulerAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(schedulerAxe.violations, 'scheduler view axe at 200 percent zoom').toEqual([]);
   await page.getByTestId('scenario-eta').click();
   for (const view of ['list', 'board', 'timeline'] as const) {
     await page.getByTestId(`view-${view}`).click();
@@ -620,6 +645,15 @@ const ANALYTICS_CONTRAST_SELECTORS = [
   '.sb-an-pill',
   '.sb-an-metric .sb-task-title',
   '.sb-an-section h4',
+] as const;
+
+const SCHEDULER_CONTRAST_SELECTORS = [
+  '.sb-sc-status',
+  '.sb-sc-status[data-truncated="true"]',
+  '.sb-sc-status[data-truncated="false"]',
+  '.sb-sc-pill',
+  '.sb-sc-trigger .sb-task-title',
+  '.sb-sc-section h4',
 ] as const;
 
 const ORCHESTRATOR_CONTRAST_SELECTORS = {
@@ -1117,6 +1151,19 @@ test('computed text and control-boundary contrast passes in both appearances acr
           `${theme} analytics sampled ${selector}`,
         ).toBeGreaterThan(0);
       }
+      await page.getByTestId('view-scheduler').click();
+      await settle(page);
+      const schedulerAudit = await auditRenderedContrast(page, `${theme} scheduler view`, {
+        text: [...SCHEDULER_CONTRAST_SELECTORS],
+        boundary: [],
+      });
+      failures.push(...schedulerAudit.failures);
+      for (const selector of SCHEDULER_CONTRAST_SELECTORS) {
+        expect(
+          schedulerAudit.sampled[selector] ?? 0,
+          `${theme} scheduler sampled ${selector}`,
+        ).toBeGreaterThan(0);
+      }
       await page.getByTestId('scenario-eta').click();
       await page.getByTestId('view-office').click();
       await page.getByTestId('office-worker-lead:task-eta-deadline').click();
@@ -1332,6 +1379,25 @@ test('status is never conveyed by colour alone in every scenario', async ({ page
   expect(analyticsPillCount, 'analytics view evidence pills').toBeGreaterThan(0);
   for (let index = 0; index < analyticsPillCount; index += 1) {
     const pill = analyticsPills.nth(index);
+    await expect(pill.locator('.ph')).toHaveCount(1);
+    await expect(pill.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
+    await expect(pill).not.toBeEmpty();
+  }
+  await page.getByTestId('view-scheduler').click();
+  const schedulerStatusLines = page.getByTestId('scheduler-view').locator('.sb-sc-status');
+  const schedulerStatusCount = await schedulerStatusLines.count();
+  expect(schedulerStatusCount, 'scheduler truncation states').toBe(4);
+  for (let index = 0; index < schedulerStatusCount; index += 1) {
+    const line = schedulerStatusLines.nth(index);
+    await expect(line.locator('.ph')).toHaveCount(1);
+    await expect(line.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
+    await expect(line).not.toBeEmpty();
+  }
+  const schedulerPills = page.getByTestId('scheduler-view').locator('.sb-sc-pill');
+  const schedulerPillCount = await schedulerPills.count();
+  expect(schedulerPillCount, 'scheduler view state pills').toBeGreaterThan(0);
+  for (let index = 0; index < schedulerPillCount; index += 1) {
+    const pill = schedulerPills.nth(index);
     await expect(pill.locator('.ph')).toHaveCount(1);
     await expect(pill.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
     await expect(pill).not.toBeEmpty();

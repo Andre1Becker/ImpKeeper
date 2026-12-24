@@ -9,6 +9,7 @@ import {
   FIXTURE_ANALYTICS_INVALID,
   FIXTURE_KNOWLEDGE_INVALID,
   FIXTURE_MODEL_DISPLAY_INVALID,
+  FIXTURE_SCHEDULER_INVALID,
   FIXTURE_SECURITY_INVALID,
   FIXTURE_VAULT_INVALID,
   validateShellFixture,
@@ -40,6 +41,32 @@ describe('shared fixture validation', () => {
       expect(parsed.value.analytics?.filters).toHaveLength(4);
       expect(parsed.value.analytics?.categories[0]?.metrics.length).toBeGreaterThan(0);
       expect(parsed.value.analytics?.categories[10]?.truncated).toBe(true);
+      expect(parsed.value.scheduler).not.toBeNull();
+      expect(parsed.value.scheduler?.triggers).toHaveLength(3);
+      expect(parsed.value.scheduler?.triggers.map((trigger) => trigger.kind)).toEqual([
+        'recurring',
+        'one_time',
+        'interval',
+      ]);
+      expect(parsed.value.scheduler?.triggers.map((trigger) => trigger.state)).toEqual([
+        'enabled',
+        'disabled',
+        'cancelled',
+      ]);
+      expect(parsed.value.scheduler?.triggers[0]?.firings).toHaveLength(64);
+      expect(parsed.value.scheduler?.triggers[0]?.firings_truncated).toBe(true);
+      expect(
+        parsed.value.scheduler?.triggers[0]?.firings.some(
+          (firing) => firing.outcome === 'skipped_nonexistent_time',
+        ),
+      ).toBe(true);
+      expect(parsed.value.scheduler?.triggers[0]?.window).toEqual({
+        start_minute: 180,
+        end_minute: 300,
+      });
+      expect(parsed.value.scheduler?.triggers[0]?.budget?.total_tokens).toBe(20_000);
+      expect(parsed.value.scheduler?.triggers[2]?.plan.outcome).toBe('cancelled');
+      expect(parsed.value.scheduler?.triggers_truncated).toBe(false);
       expect(parsed.value.achievements?.profile_id).toBe('owner-profile');
       expect(parsed.value.achievements?.unlocked_count).toBe(3);
       expect(parsed.value.achievements?.unseen_count).toBe(2);
@@ -348,6 +375,62 @@ describe('shared fixture validation', () => {
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
       expect(parsed.value.analytics).toBeNull();
+    }
+  });
+
+  it('fails closed on a malformed scheduler read model and accepts an absent one', () => {
+    const schedulerCanary = 'canary-fixture-scheduler-template-9b2c';
+    const badSchema = structuredClone(fixture) as unknown as Record<string, unknown>;
+    (badSchema.scheduler as Record<string, unknown>).schema_version = 2;
+    expect(validateShellFixture(badSchema)).toEqual({
+      ok: false,
+      label: FIXTURE_SCHEDULER_INVALID,
+    });
+
+    const crossProject = structuredClone(fixture) as unknown as Record<string, unknown>;
+    (crossProject.scheduler as Record<string, unknown>).project_id = 'project-other';
+    expect(validateShellFixture(crossProject)).toEqual({
+      ok: false,
+      label: FIXTURE_SCHEDULER_INVALID,
+    });
+
+    const unordered = structuredClone(fixture) as unknown as Record<string, unknown>;
+    const triggers = (unordered.scheduler as Record<string, unknown>).triggers as unknown[];
+    (unordered.scheduler as Record<string, unknown>).triggers = [
+      triggers[1],
+      triggers[0],
+      ...triggers.slice(2),
+    ];
+    expect(validateShellFixture(unordered)).toEqual({
+      ok: false,
+      label: FIXTURE_SCHEDULER_INVALID,
+    });
+
+    const contentBearing = structuredClone(fixture) as unknown as Record<string, unknown>;
+    const contentTrigger = (
+      (contentBearing.scheduler as Record<string, unknown>).triggers as Record<string, unknown>[]
+    )[0]!;
+    contentTrigger.template = schedulerCanary;
+    const contentResult = validateShellFixture(contentBearing);
+    expect(contentResult).toEqual({ ok: false, label: FIXTURE_SCHEDULER_INVALID });
+    expect(JSON.stringify(contentResult)).not.toContain(schedulerCanary);
+
+    const inconsistentSlot = structuredClone(fixture) as unknown as Record<string, unknown>;
+    const slotTrigger = (
+      (inconsistentSlot.scheduler as Record<string, unknown>).triggers as Record<string, unknown>[]
+    )[0]!;
+    (slotTrigger.plan as Record<string, unknown>).scheduled_slot = null;
+    expect(validateShellFixture(inconsistentSlot)).toEqual({
+      ok: false,
+      label: FIXTURE_SCHEDULER_INVALID,
+    });
+
+    const absent = structuredClone(fixture) as unknown as Record<string, unknown>;
+    delete absent.scheduler;
+    const parsed = validateShellFixture(absent);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.scheduler).toBeNull();
     }
   });
 

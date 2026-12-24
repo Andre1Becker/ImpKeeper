@@ -10,6 +10,7 @@ import { parseEventEnvelope, type EventEnvelope, type ParseResult } from './even
 import { parseExtensionReadModel, type ExtensionReadModel } from './extensions';
 import { parseSecurityReadModel, type SecurityReadModel } from './security-view';
 import { parseAnalyticsReadModel, type AnalyticsReadModel } from './analytics-view';
+import { parseSchedulerReadModel, type SchedulerReadModel } from './scheduler-view';
 import { parseKnowledgeReadModel, type KnowledgeReadModel } from './knowledge';
 import { parseVaultReadModel, type VaultReadModel } from './vault';
 import {
@@ -28,6 +29,7 @@ export const FIXTURE_VAULT_INVALID = 'interface_fixture_vault';
 export const FIXTURE_EXTENSION_INVALID = 'interface_fixture_extension';
 export const FIXTURE_SECURITY_INVALID = 'interface_fixture_security';
 export const FIXTURE_ANALYTICS_INVALID = 'interface_fixture_analytics';
+export const FIXTURE_SCHEDULER_INVALID = 'interface_fixture_scheduler';
 export const FIXTURE_ACHIEVEMENTS_INVALID = 'interface_fixture_achievements';
 export const FIXTURE_MODEL_DISPLAY_INVALID = 'interface_fixture_model_display';
 
@@ -152,6 +154,8 @@ export interface ShellFixture {
   security?: SecurityReadModel | null;
   /** Optional WP10/WP12 analytics dashboard read model for the Analytics view. */
   analytics?: AnalyticsReadModel | null;
+  /** Optional WP05/WP12 scheduler read model for the Scheduler view. */
+  scheduler?: SchedulerReadModel | null;
   /** Optional profile-wide WP17 achievements read model for the Achievements page. */
   achievements?: AchievementPage | null;
   /** Optional fixture model display with recorded plan-quota usage and price. */
@@ -585,6 +589,17 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
     }
     analytics = parsedAnalytics.value;
   }
+  let scheduler: SchedulerReadModel | null = null;
+  if (input.scheduler !== null && input.scheduler !== undefined) {
+    const parsedScheduler = parseSchedulerReadModel(input.scheduler);
+    if (!parsedScheduler.ok) {
+      return { ok: false, label: FIXTURE_SCHEDULER_INVALID };
+    }
+    if (parsedScheduler.value.project_id !== input.projectId) {
+      return { ok: false, label: FIXTURE_SCHEDULER_INVALID };
+    }
+    scheduler = parsedScheduler.value;
+  }
   let achievements: AchievementPage | null = null;
   if (input.achievements !== null && input.achievements !== undefined) {
     const parsedAchievements = parseAchievementPage(input.achievements);
@@ -626,6 +641,7 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
       extensions,
       security,
       analytics,
+      scheduler,
       achievements,
       modelDisplay,
     },

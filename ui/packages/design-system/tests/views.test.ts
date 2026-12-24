@@ -103,6 +103,7 @@ describe('shared task view model', () => {
       'extensions',
       'security',
       'analytics',
+      'scheduler',
     ]);
     expect(DEFAULT_TASK_VIEW).toBe('conversation');
     expect(TASK_VIEW_LABELS.list).toBe('List');
@@ -117,6 +118,7 @@ describe('shared task view model', () => {
     expect(TASK_VIEW_LABELS.extensions).toBe('Extensions');
     expect(TASK_VIEW_LABELS.security).toBe('Security');
     expect(TASK_VIEW_LABELS.analytics).toBe('Analytics');
+    expect(TASK_VIEW_LABELS.scheduler).toBe('Scheduler');
     expect([...GOAL_STATE_IDS]).toEqual(['failed', 'blocked', 'completed', 'in_progress']);
     expect(GOAL_STATE_LABELS).toEqual({
       failed: 'Failed',
