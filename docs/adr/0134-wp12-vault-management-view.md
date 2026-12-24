@@ -1,6 +1,6 @@
 # ADR 0134 — WP12 vault and credential metadata management view
 
-- Status: proposed 2026-12-24 under the standing owner approval; implementation follows directly
+- Status: accepted 2026-12-24 under the standing owner approval; implementation CI run [51473764617](https://github.com/Andre1Becker/SynapBench/actions/runs/51473764617) on `5579b88` passed (commit-policy, ui, desktop and checks); the record commit adds the acceptance-commit CI
 - Decision scope: WP12 vault and credential metadata management read-only view slice, interface contract version 31 (`UI_CONTRACT_VERSION = 31`) and the new self-contained [vault view contract](../contracts/vault-view-contracts.md) 1 (`VAULT_VIEW_CONTRACT_VERSION = 1`); fixture-backed read model only, with the vault lock state and credential metadata rendered read-only, no Rust product API, schema, migration, event-type, crate or dependency change
 - Related: [interface contracts](../contracts/interface-contracts.md), [vault view contracts](../contracts/vault-view-contracts.md), [security contracts](../contracts/security-contracts.md), [WP02 security and vault brief](../packages/WP02-security-vault.md), [WP12 brief](../packages/WP12-interface.md), [MVP task list](../mvp-task-list.md), [ADR 0014](0014-wp02-vault-and-audit.md), [ADR 0071](0071-wp12-knowledge-management-view.md)
 
