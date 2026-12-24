@@ -6,7 +6,7 @@ Per-package briefs with scope, acceptance tests and the current slice. Create `W
 |---|---|
 | [WP00 — Discovery](WP00-discovery.md) | Complete |
 | [WP01 — Foundation](WP01-foundation.md) | Complete |
-| [WP02 — Security and vault](WP02-security-vault.md) | Complete (post-closure [operator vault and provider-consent seeding commands slice](evidence/WP02-security-vault-slices.md#accepted-slice--operator-vault-and-provider-consent-seeding-commands-fixture-backed) accepted 2026-12-24 under the standing owner approval; implementation CI run [51551701887](https://github.com/Andre1Becker/SynapBench/actions/runs/51551701887) on `2426112` passed; acceptance-commit CI run recorded in the record commit) |
+| [WP02 — Security and vault](WP02-security-vault.md) | Complete (post-closure [operator vault and provider-consent seeding commands slice](evidence/WP02-security-vault-slices.md#accepted-slice--operator-vault-and-provider-consent-seeding-commands-fixture-backed) accepted 2026-12-24 under the standing owner approval; implementation CI run [51551701887](https://github.com/Andre1Becker/SynapBench/actions/runs/51551701887) on `2426112` passed; acceptance-commit CI run [51553802592](https://github.com/Andre1Becker/SynapBench/actions/runs/51553802592) on `5fdcbf5` passed (commit-policy, ui, desktop and checks jobs all succeeded)) |
 | [WP03 — Provider adapters](WP03-provider-adapters.md) | Complete (fixture scope; live smoke runs recorded) |
 | [WP04 — Runtime and tools](WP04-runtime-tools.md) | Complete (fixture scope) |
 | [WP05 — Orchestrator](WP05-orchestrator.md) | In progress — [enrollment-token command accepted fixture-backed](evidence/WP05-orchestrator-slices.md#accepted-slice--synapbench-owned-enrollment-token-issuance-retrieval-and-reissue) |
