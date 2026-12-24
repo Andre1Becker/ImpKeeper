@@ -45,6 +45,7 @@ Proposed cap: up to 12 agent-hours for the first durable-lifecycle/recovery slic
 
 ## Slice history
 
+- [Next slice — provider-compatible runner tool loop](evidence/WP05-orchestrator-slices.md#next-slice--provider-compatible-runner-tool-loop)
 - [Accepted slice — lease-fenced continuation dispatch and wait mutation](evidence/WP05-orchestrator-slices.md#accepted-slice--lease-fenced-continuation-dispatch-and-wait-mutation-fixture-backed)
 - [Accepted slice — runner dispatch authority safe points](evidence/WP05-orchestrator-slices.md#accepted-slice--runner-dispatch-authority-safe-points-steering-invalidation-and-emergency-stop)
 - [Live evidence — second LAN device over TLS (2026-12-23)](evidence/WP05-orchestrator-slices.md#live-evidence--second-lan-device-over-tls-2026-12-23)
