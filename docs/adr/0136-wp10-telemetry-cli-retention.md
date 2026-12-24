@@ -1,6 +1,6 @@
 # ADR 0136 — Expose the WP10 trace and usage report over the CLI with redacted export and bounded retention deletion
 
-- Status: accepted 2026-12-24 under the standing owner approval; implementation CI run [51499393790](https://github.com/Andre1Becker/SynapBench/actions/runs/51499393790) on `a39177b` passed (commit-policy, ui, desktop and checks); the record commit adds the acceptance-commit CI
+- Status: accepted 2026-12-24 under the standing owner approval; implementation CI run [51499393790](https://github.com/Andre1Becker/SynapBench/actions/runs/51499393790) on `a39177b` passed (commit-policy, ui, desktop and checks); acceptance-commit CI run [51502080576](https://github.com/Andre1Becker/SynapBench/actions/runs/51502080576) on `a9d143d` passed (commit-policy, ui, desktop and checks jobs all succeeded)
 - Decision scope: WP10 scope item 1 (second slice), telemetry contract 2 (`TELEMETRY_CONTRACT_VERSION = 2`), SQLite schema 34 unchanged (no migration, no new table, no new event type)
 - Related: [telemetry contracts](../contracts/telemetry-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [WP10 brief](../packages/WP10-telemetry-analytics.md), [WP10 slice evidence](../packages/evidence/WP10-telemetry-analytics-slices.md), [ADR 0135](0135-wp10-task-trace-usage.md), [Round 10 decisions](../round-10-decisions.md)
 
