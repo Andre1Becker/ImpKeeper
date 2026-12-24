@@ -188,6 +188,7 @@ jobs:
           cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario route-scope-policy
           cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario health-clock-gates
           cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario cost-evidence
+          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario trace-usage
           cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario context-engine
           cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario context-continuation
           cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario context-profiles-compression

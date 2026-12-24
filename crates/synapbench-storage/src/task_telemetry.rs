@@ -1,0 +1,1566 @@
+//! WP10 slice 1: derived linked task trace, labelled usage report and redacted
+//! export over the existing event ledger and boundary telemetry rows. Every API
+//! is read-only: it writes no row, event, audit entry, schema or authority and
+//! makes no provider, model, worker, network or live call.
+
+use std::collections::BTreeMap;
+use std::str::FromStr;
+
+use rusqlite::Connection;
+use rusqlite::params;
+use serde_json::Value;
+use synapbench_core::TELEMETRY_CONTRACT_VERSION;
+use synapbench_core::event::EventType;
+use synapbench_core::quota::{MAX_QUOTA_TOKEN_CHARS, TelemetryLabel, TelemetryTokens};
+use synapbench_core::redaction::PayloadRedactor;
+use synapbench_core::task::{TaskStatus, WaitReason};
+use synapbench_core::telemetry::{
+    CacheUsageByLabel, CostUsageBucket, CostUsageReport, LabelRecordCount, LabelledCount,
+    LabelledText, MAX_TELEMETRY_CORRELATION_CHARS, MAX_TELEMETRY_COST_BUCKETS,
+    MAX_TELEMETRY_DELEGATION_SLOT_CHARS, MAX_TELEMETRY_TRACE_LIMIT, TELEMETRY_CACHE_LABELS,
+    TELEMETRY_LABEL_ORDER, TELEMETRY_STEP_KINDS, TELEMETRY_WAITING_REASONS, TaskTrace,
+    TaskTraceEntry, TelemetryExport, TelemetryExportFormat, TokenUsageByLabel, TraceCorrelation,
+    TracePhase, TraceSource, UsageReport, WaitingReasonTotal, trace_phase_for_status,
+    validate_task_trace, validate_telemetry_export, validate_usage_report,
+};
+use synapbench_core::telemetry::{is_waiting_status, valid_telemetry_token};
+
+use crate::db::{Database, load_task};
+use crate::error::StorageError;
+use crate::orchestrator::{column_exists, table_exists};
+use crate::quota::validate_token;
+use crate::telemetry::{CostEvidencePayload, parse_payload};
+
+const REQUIRED_SCHEMA: &[(&str, &[&str])] = &[
+    (
+        "tasks",
+        &[
+            "task_id",
+            "project_id",
+            "status",
+            "step",
+            "version",
+            "wait_reason",
+            "updated_at",
+            "resume_policy",
+            "next_eligible_at",
+            "attempt",
+            "lease_epoch",
+            "steering_version",
+        ],
+    ),
+    (
+        "events",
+        &[
+            "seq",
+            "project_id",
+            "task_id",
+            "type",
+            "payload_json",
+            "state_version",
+            "created_at",
+        ],
+    ),
+    (
+        "task_attempts",
+        &[
+            "project_id",
+            "task_id",
+            "attempt_number",
+            "mode",
+            "created_at",
+            "ended_at",
+        ],
+    ),
+    (
+        "task_delegations",
+        &[
+            "project_id",
+            "task_id",
+            "slot",
+            "attempt",
+            "state",
+            "started_at",
+            "finished_at",
+        ],
+    ),
+    (
+        "task_handovers",
+        &[
+            "project_id",
+            "task_id",
+            "handover_seq",
+            "target_session",
+            "recorded_at",
+        ],
+    ),
+    (
+        "step_outcomes",
+        &[
+            "project_id",
+            "task_id",
+            "attempt",
+            "seq",
+            "kind",
+            "fingerprint",
+            "recorded_at",
+        ],
+    ),
+    (
+        "context_cache_observations",
+        &[
+            "project_id",
+            "task_id",
+            "observation_seq",
+            "label",
+            "cache_read_tokens",
+            "cache_write_tokens",
+            "uncached_input_tokens",
+            "estimated_input_tokens",
+            "created_at",
+        ],
+    ),
+    (
+        "route_selection_explanations",
+        &[
+            "project_id",
+            "task_id",
+            "seq",
+            "selected_effort",
+            "recorded_at",
+        ],
+    ),
+    (
+        "failover_decisions",
+        &[
+            "project_id",
+            "task_id",
+            "seq",
+            "selected_effort",
+            "recorded_at",
+        ],
+    ),
+    (
+        "extension_worker_runs",
+        &["project_id", "scope_kind", "scope_id", "outcome"],
+    ),
+];
+
+fn payload_error<T>() -> Result<T, StorageError> {
+    Err(StorageError::Quota("telemetry_payload"))
+}
+
+fn overflow<T>() -> Result<T, StorageError> {
+    Err(StorageError::Quota("telemetry_overflow"))
+}
+
+fn checked_add(target: &mut u64, value: u64) -> Result<(), StorageError> {
+    *target = target
+        .checked_add(value)
+        .ok_or(StorageError::Quota("telemetry_overflow"))?;
+    Ok(())
+}
+
+fn add_option(target: &mut Option<u64>, value: Option<u64>) -> Result<(), StorageError> {
+    if let Some(value) = value {
+        *target = Some(match *target {
+            Some(current) => current
+                .checked_add(value)
+                .ok_or(StorageError::Quota("telemetry_overflow"))?,
+            None => value,
+        });
+    }
+    Ok(())
+}
+
+fn non_negative(value: Option<i64>) -> Result<Option<u64>, StorageError> {
+    match value {
+        None => Ok(None),
+        Some(value) if value >= 0 => Ok(Some(value as u64)),
+        Some(_) => payload_error(),
+    }
+}
+
+fn require_telemetry_schema(conn: &Connection) -> Result<(), StorageError> {
+    for (table, columns) in REQUIRED_SCHEMA {
+        if !table_exists(conn, table)? {
+            return Err(StorageError::Quota("telemetry_schema"));
+        }
+        for column in *columns {
+            if !column_exists(conn, table, column)? {
+                return Err(StorageError::Quota("telemetry_schema"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_identity(project_id: &str, task_id: &str) -> Result<(), StorageError> {
+    validate_token("telemetry_identity", project_id, MAX_QUOTA_TOKEN_CHARS)?;
+    validate_token("telemetry_identity", task_id, MAX_QUOTA_TOKEN_CHARS)?;
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+struct RawEvent {
+    seq: i64,
+    event_type: EventType,
+    payload_json: String,
+    state_version: u32,
+    created_at: i64,
+}
+
+#[derive(Debug, Clone)]
+struct RawAttempt {
+    attempt_number: u32,
+    mode: String,
+    created_at: i64,
+    ended_at: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+struct RawDelegation {
+    slot: String,
+    attempt: u32,
+    state: String,
+    started_at: i64,
+    finished_at: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+struct RawHandover {
+    handover_seq: u32,
+    target_session: String,
+    recorded_at: i64,
+}
+
+#[derive(Debug, Clone)]
+struct RawCacheObservation {
+    observation_seq: u32,
+    label: TelemetryLabel,
+    cache_read_tokens: Option<u64>,
+    cache_write_tokens: Option<u64>,
+    uncached_input_tokens: Option<u64>,
+    estimated_input_tokens: Option<u64>,
+    created_at: i64,
+}
+
+#[derive(Debug, Clone)]
+struct RawStepOutcome {
+    attempt: u32,
+    seq: i64,
+    kind: String,
+    fingerprint: String,
+    recorded_at: i64,
+}
+
+#[derive(Debug, Clone)]
+struct RawEffortRow {
+    recorded_at: i64,
+    source_rank: usize,
+    seq: i64,
+    selected_effort: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Transition {
+    seq: i64,
+    at: i64,
+    status: TaskStatus,
+    reason_index: Option<usize>,
+}
+
+/// Status timeline. `complete` is true only when the retained timeline starts
+/// at the task's `task_created` event; waiting time is `unknown` without a
+/// complete timeline because pruned status transitions are not reconstructed.
+struct Timeline {
+    transitions: Vec<Transition>,
+    complete: bool,
+}
+
+struct RawData {
+    events: Vec<RawEvent>,
+    attempts: Vec<RawAttempt>,
+    delegations: Vec<RawDelegation>,
+    handovers: Vec<RawHandover>,
+    cache_observations: Vec<RawCacheObservation>,
+    step_outcomes: Vec<RawStepOutcome>,
+    efforts: Vec<RawEffortRow>,
+    timeout_runs: u64,
+}
+
+fn load_events(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+) -> Result<Vec<RawEvent>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT seq, type, payload_json, state_version, created_at
+         FROM events
+         WHERE project_id = ?1 AND task_id = ?2
+         ORDER BY seq ASC",
+    )?;
+    let rows = stmt.query_map(params![project_id, task_id], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, i64>(4)?,
+        ))
+    })?;
+    let mut events = Vec::new();
+    let mut previous_at: Option<i64> = None;
+    for row in rows {
+        let (seq, type_text, payload_json, state_version, created_at) = row?;
+        if seq <= 0 || created_at < 0 || previous_at.is_some_and(|at| created_at < at) {
+            return payload_error();
+        }
+        previous_at = Some(created_at);
+        let event_type = EventType::from_str(&type_text)
+            .map_err(|_| StorageError::Quota("telemetry_payload"))?;
+        let state_version =
+            u32::try_from(state_version).map_err(|_| StorageError::Quota("telemetry_payload"))?;
+        events.push(RawEvent {
+            seq,
+            event_type,
+            payload_json,
+            state_version,
+            created_at,
+        });
+    }
+    Ok(events)
+}
+
+fn load_attempts(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+) -> Result<Vec<RawAttempt>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT attempt_number, mode, created_at, ended_at
+         FROM task_attempts
+         WHERE project_id = ?1 AND task_id = ?2
+         ORDER BY attempt_number ASC",
+    )?;
+    let rows = stmt.query_map(params![project_id, task_id], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, Option<i64>>(3)?,
+        ))
+    })?;
+    let mut attempts = Vec::new();
+    for row in rows {
+        let (number, mode, created_at, ended_at) = row?;
+        let attempt_number =
+            u32::try_from(number).map_err(|_| StorageError::Quota("telemetry_payload"))?;
+        if attempt_number == 0
+            || !matches!(mode.as_str(), "initial" | "retry" | "restart" | "handover")
+        {
+            return payload_error();
+        }
+        if created_at < 0 || ended_at.is_some_and(|ended| ended < created_at) {
+            return payload_error();
+        }
+        attempts.push(RawAttempt {
+            attempt_number,
+            mode,
+            created_at,
+            ended_at,
+        });
+    }
+    Ok(attempts)
+}
+
+fn load_delegations(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+) -> Result<Vec<RawDelegation>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT slot, attempt, state, started_at, finished_at
+         FROM task_delegations
+         WHERE project_id = ?1 AND task_id = ?2
+         ORDER BY started_at ASC, slot ASC",
+    )?;
+    let rows = stmt.query_map(params![project_id, task_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, Option<i64>>(4)?,
+        ))
+    })?;
+    let mut delegations = Vec::new();
+    for row in rows {
+        let (slot, attempt, state, started_at, finished_at) = row?;
+        let attempt =
+            u32::try_from(attempt).map_err(|_| StorageError::Quota("telemetry_payload"))?;
+        if attempt == 0
+            || !valid_telemetry_token(&slot, MAX_TELEMETRY_DELEGATION_SLOT_CHARS)
+            || !matches!(
+                state.as_str(),
+                "started" | "verified" | "required_failed" | "optional_failed"
+            )
+        {
+            return payload_error();
+        }
+        let started = state == "started";
+        if started != finished_at.is_none() {
+            return payload_error();
+        }
+        if started_at < 0 || finished_at.is_some_and(|finished| finished < started_at) {
+            return payload_error();
+        }
+        delegations.push(RawDelegation {
+            slot,
+            attempt,
+            state,
+            started_at,
+            finished_at,
+        });
+    }
+    Ok(delegations)
+}
+
+fn load_handovers(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+) -> Result<Vec<RawHandover>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT handover_seq, target_session, recorded_at
+         FROM task_handovers
+         WHERE project_id = ?1 AND task_id = ?2
+         ORDER BY handover_seq ASC",
+    )?;
+    let rows = stmt.query_map(params![project_id, task_id], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+    let mut handovers = Vec::new();
+    for row in rows {
+        let (seq, target_session, recorded_at) = row?;
+        let handover_seq =
+            u32::try_from(seq).map_err(|_| StorageError::Quota("telemetry_payload"))?;
+        if handover_seq == 0
+            || recorded_at < 0
+            || !valid_telemetry_token(&target_session, MAX_TELEMETRY_CORRELATION_CHARS)
+        {
+            return payload_error();
+        }
+        handovers.push(RawHandover {
+            handover_seq,
+            target_session,
+            recorded_at,
+        });
+    }
+    Ok(handovers)
+}
+
+fn load_cache_observations(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+) -> Result<Vec<RawCacheObservation>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT observation_seq, label, cache_read_tokens, cache_write_tokens,
+                uncached_input_tokens, estimated_input_tokens, created_at
+         FROM context_cache_observations
+         WHERE project_id = ?1 AND task_id = ?2
+         ORDER BY observation_seq ASC",
+    )?;
+    let rows = stmt.query_map(params![project_id, task_id], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<i64>>(2)?,
+            row.get::<_, Option<i64>>(3)?,
+            row.get::<_, Option<i64>>(4)?,
+            row.get::<_, Option<i64>>(5)?,
+            row.get::<_, i64>(6)?,
+        ))
+    })?;
+    let mut observations = Vec::new();
+    for row in rows {
+        let (seq, label, cache_read, cache_write, uncached, estimated, created_at) = row?;
+        let observation_seq =
+            u32::try_from(seq).map_err(|_| StorageError::Quota("telemetry_payload"))?;
+        let label = match label.as_str() {
+            "provider_reported" => TelemetryLabel::ProviderReported,
+            "estimated" => TelemetryLabel::Estimated,
+            _ => return payload_error(),
+        };
+        let observations_row = RawCacheObservation {
+            observation_seq,
+            label,
+            cache_read_tokens: non_negative(cache_read)?,
+            cache_write_tokens: non_negative(cache_write)?,
+            uncached_input_tokens: non_negative(uncached)?,
+            estimated_input_tokens: non_negative(estimated)?,
+            created_at,
+        };
+        let consistent = match label {
+            TelemetryLabel::ProviderReported => {
+                observations_row.cache_read_tokens.is_some()
+                    && observations_row.cache_write_tokens.is_some()
+                    && observations_row.uncached_input_tokens.is_some()
+                    && observations_row.estimated_input_tokens.is_none()
+            }
+            TelemetryLabel::Estimated => {
+                observations_row.cache_read_tokens.is_none()
+                    && observations_row.cache_write_tokens.is_none()
+                    && observations_row.uncached_input_tokens.is_none()
+                    && observations_row
+                        .estimated_input_tokens
+                        .is_some_and(|value| value > 0)
+            }
+            _ => false,
+        };
+        if observation_seq == 0 || created_at < 0 || !consistent {
+            return payload_error();
+        }
+        observations.push(observations_row);
+    }
+    Ok(observations)
+}
+
+fn load_step_outcomes(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+) -> Result<Vec<RawStepOutcome>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT attempt, seq, kind, fingerprint, recorded_at
+         FROM step_outcomes
+         WHERE project_id = ?1 AND task_id = ?2
+         ORDER BY seq ASC",
+    )?;
+    let rows = stmt.query_map(params![project_id, task_id], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, i64>(4)?,
+        ))
+    })?;
+    let mut outcomes = Vec::new();
+    for row in rows {
+        let (attempt, seq, kind, fingerprint, recorded_at) = row?;
+        let attempt =
+            u32::try_from(attempt).map_err(|_| StorageError::Quota("telemetry_payload"))?;
+        if attempt == 0
+            || seq <= 0
+            || recorded_at < 0
+            || !TELEMETRY_STEP_KINDS.contains(&kind.as_str())
+            || !valid_telemetry_token(&fingerprint, MAX_TELEMETRY_CORRELATION_CHARS)
+        {
+            return payload_error();
+        }
+        outcomes.push(RawStepOutcome {
+            attempt,
+            seq,
+            kind,
+            fingerprint,
+            recorded_at,
+        });
+    }
+    Ok(outcomes)
+}
+
+fn load_efforts(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+) -> Result<Vec<RawEffortRow>, StorageError> {
+    let mut efforts = Vec::new();
+    let mut stmt = conn.prepare(
+        "SELECT seq, selected_effort, recorded_at
+         FROM route_selection_explanations
+         WHERE project_id = ?1 AND task_id = ?2
+         ORDER BY seq ASC",
+    )?;
+    let rows = stmt.query_map(params![project_id, task_id], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (seq, selected_effort, recorded_at) = row?;
+        validate_effort_row(seq, selected_effort.as_deref(), recorded_at)?;
+        efforts.push(RawEffortRow {
+            recorded_at,
+            source_rank: 0,
+            seq,
+            selected_effort,
+        });
+    }
+    let mut stmt = conn.prepare(
+        "SELECT seq, selected_effort, recorded_at
+         FROM failover_decisions
+         WHERE project_id = ?1 AND task_id = ?2
+         ORDER BY seq ASC",
+    )?;
+    let rows = stmt.query_map(params![project_id, task_id], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (seq, selected_effort, recorded_at) = row?;
+        validate_effort_row(seq, selected_effort.as_deref(), recorded_at)?;
+        efforts.push(RawEffortRow {
+            recorded_at,
+            source_rank: 1,
+            seq,
+            selected_effort,
+        });
+    }
+    Ok(efforts)
+}
+
+fn validate_effort_row(
+    seq: i64,
+    selected_effort: Option<&str>,
+    recorded_at: i64,
+) -> Result<(), StorageError> {
+    if seq <= 0 || recorded_at < 0 {
+        return payload_error();
+    }
+    if let Some(effort) = selected_effort
+        && !valid_telemetry_token(effort, MAX_TELEMETRY_CORRELATION_CHARS)
+    {
+        return payload_error();
+    }
+    Ok(())
+}
+
+fn load_timeout_runs(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+) -> Result<u64, StorageError> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM extension_worker_runs
+         WHERE project_id = ?1 AND scope_kind = 'task' AND scope_id = ?2
+           AND outcome = 'timeout'",
+        params![project_id, task_id],
+        |row| row.get(0),
+    )?;
+    u64::try_from(count).map_err(|_| StorageError::Quota("telemetry_payload"))
+}
+
+fn load_raw_data(
+    conn: &Connection,
+    project_id: &str,
+    task_id: &str,
+) -> Result<RawData, StorageError> {
+    Ok(RawData {
+        events: load_events(conn, project_id, task_id)?,
+        attempts: load_attempts(conn, project_id, task_id)?,
+        delegations: load_delegations(conn, project_id, task_id)?,
+        handovers: load_handovers(conn, project_id, task_id)?,
+        cache_observations: load_cache_observations(conn, project_id, task_id)?,
+        step_outcomes: load_step_outcomes(conn, project_id, task_id)?,
+        efforts: load_efforts(conn, project_id, task_id)?,
+        timeout_runs: load_timeout_runs(conn, project_id, task_id)?,
+    })
+}
+
+fn parse_status_payload(payload_json: &str) -> Result<(TaskStatus, Option<String>), StorageError> {
+    let value: Value =
+        serde_json::from_str(payload_json).map_err(|_| StorageError::Quota("telemetry_payload"))?;
+    let object = value
+        .as_object()
+        .ok_or(StorageError::Quota("telemetry_payload"))?;
+    let to = object
+        .get("to")
+        .and_then(Value::as_str)
+        .ok_or(StorageError::Quota("telemetry_payload"))?;
+    let status = TaskStatus::from_str(to).map_err(|_| StorageError::Quota("telemetry_payload"))?;
+    let reason = match object.get("reason") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => {
+            if !valid_telemetry_token(text, MAX_QUOTA_TOKEN_CHARS) {
+                return payload_error();
+            }
+            Some(text.clone())
+        }
+        Some(_) => return payload_error(),
+    };
+    Ok((status, reason))
+}
+
+fn wait_reason_index(
+    status: TaskStatus,
+    payload_reason: Option<&str>,
+) -> Result<Option<usize>, StorageError> {
+    let reason = match status {
+        TaskStatus::Waiting => {
+            let Some(text) = payload_reason else {
+                return payload_error();
+            };
+            match WaitReason::from_str(text) {
+                Ok(reason) => reason.as_str(),
+                Err(_) => return payload_error(),
+            }
+        }
+        TaskStatus::WaitingForApproval => "approval",
+        TaskStatus::WaitingForQuota => "quota",
+        TaskStatus::Paused => "paused",
+        TaskStatus::Blocked => "blocked",
+        TaskStatus::Retrying => "retry",
+        _ => return Ok(None),
+    };
+    TELEMETRY_WAITING_REASONS
+        .iter()
+        .position(|candidate| *candidate == reason)
+        .map(Some)
+        .ok_or(StorageError::Quota("telemetry_payload"))
+}
+
+fn build_transitions(data: &RawData) -> Result<Timeline, StorageError> {
+    let mut transitions: Vec<Transition> = Vec::new();
+    let mut created = false;
+    for event in &data.events {
+        if event.created_at < 0 {
+            return payload_error();
+        }
+        match event.event_type {
+            EventType::TaskCreated => {
+                if created || !transitions.is_empty() {
+                    return payload_error();
+                }
+                created = true;
+                transitions.push(Transition {
+                    seq: event.seq,
+                    at: event.created_at,
+                    status: TaskStatus::Queued,
+                    reason_index: None,
+                });
+            }
+            EventType::TaskStatusChanged => {
+                let (status, reason) = parse_status_payload(&event.payload_json)?;
+                let reason_index = wait_reason_index(status, reason.as_deref())?;
+                if let Some(last) = transitions.last()
+                    && event.created_at < last.at
+                {
+                    return payload_error();
+                }
+                transitions.push(Transition {
+                    seq: event.seq,
+                    at: event.created_at,
+                    status,
+                    reason_index,
+                });
+            }
+            _ => {}
+        }
+    }
+    Ok(Timeline {
+        complete: created,
+        transitions,
+    })
+}
+
+fn phase_for_event(timeline: &Timeline, event: &RawEvent) -> TracePhase {
+    if event.event_type == EventType::TaskStatusChanged {
+        if let Some(transition) = timeline
+            .transitions
+            .iter()
+            .find(|transition| transition.seq == event.seq)
+        {
+            return trace_phase_for_status(transition.status);
+        }
+        if let Ok((status, _)) = parse_status_payload(&event.payload_json) {
+            return trace_phase_for_status(status);
+        }
+    }
+    if event.event_type == EventType::TaskCreated {
+        return TracePhase::Queue;
+    }
+    timeline
+        .transitions
+        .iter()
+        .rev()
+        .find(|transition| transition.seq <= event.seq)
+        .map(|transition| trace_phase_for_status(transition.status))
+        .unwrap_or(TracePhase::Queue)
+}
+
+fn phase_for_time(timeline: &Timeline, at: i64) -> TracePhase {
+    timeline
+        .transitions
+        .iter()
+        .rev()
+        .find(|transition| transition.at <= at)
+        .map(|transition| trace_phase_for_status(transition.status))
+        .unwrap_or(TracePhase::Queue)
+}
+
+fn attempt_for_time(attempts: &[RawAttempt], at: i64) -> Option<u32> {
+    attempts
+        .iter()
+        .filter(|attempt| attempt.created_at <= at)
+        .map(|attempt| attempt.attempt_number)
+        .max()
+}
+
+fn session_for_time(handovers: &[RawHandover], at: i64) -> Option<String> {
+    handovers
+        .iter()
+        .filter(|handover| handover.recorded_at <= at)
+        .max_by_key(|handover| (handover.recorded_at, handover.handover_seq))
+        .map(|handover| handover.target_session.clone())
+}
+
+fn correlation(
+    project_id: &str,
+    task_id: &str,
+    attempt: Option<u32>,
+    session: Option<String>,
+    phase: TracePhase,
+    tool: Option<String>,
+    subagent: Option<String>,
+) -> TraceCorrelation {
+    TraceCorrelation {
+        project_id: project_id.to_string(),
+        task_id: task_id.to_string(),
+        attempt,
+        session,
+        phase,
+        request: None,
+        tool,
+        subagent,
+        workflow: None,
+    }
+}
+
+struct DraftEntry {
+    recorded_at: i64,
+    rank: usize,
+    tie: i64,
+    tie_text: String,
+    source: TraceSource,
+    source_ref: String,
+    kind: String,
+    label: TelemetryLabel,
+    state_version: Option<u32>,
+    correlation: TraceCorrelation,
+}
+
+fn build_draft_entries(
+    project_id: &str,
+    task_id: &str,
+    data: &RawData,
+    timeline: &Timeline,
+) -> Vec<DraftEntry> {
+    let mut drafts = Vec::new();
+    for event in &data.events {
+        drafts.push(DraftEntry {
+            recorded_at: event.created_at,
+            rank: TraceSource::Event.rank(),
+            tie: event.seq,
+            tie_text: String::new(),
+            source: TraceSource::Event,
+            source_ref: format!("event:{}", event.seq),
+            kind: event.event_type.as_str().to_string(),
+            label: TelemetryLabel::Measured,
+            state_version: Some(event.state_version),
+            correlation: correlation(
+                project_id,
+                task_id,
+                attempt_for_time(&data.attempts, event.created_at),
+                session_for_time(&data.handovers, event.created_at),
+                phase_for_event(timeline, event),
+                None,
+                None,
+            ),
+        });
+    }
+    for attempt in &data.attempts {
+        drafts.push(DraftEntry {
+            recorded_at: attempt.created_at,
+            rank: TraceSource::Attempt.rank(),
+            tie: i64::from(attempt.attempt_number) * 2 - 1,
+            tie_text: String::new(),
+            source: TraceSource::Attempt,
+            source_ref: format!("attempt:{}:opened", attempt.attempt_number),
+            kind: "attempt_opened".to_string(),
+            label: TelemetryLabel::Measured,
+            state_version: None,
+            correlation: correlation(
+                project_id,
+                task_id,
+                Some(attempt.attempt_number),
+                session_for_time(&data.handovers, attempt.created_at),
+                phase_for_time(timeline, attempt.created_at),
+                None,
+                None,
+            ),
+        });
+        if let Some(ended_at) = attempt.ended_at {
+            drafts.push(DraftEntry {
+                recorded_at: ended_at,
+                rank: TraceSource::Attempt.rank(),
+                tie: i64::from(attempt.attempt_number) * 2,
+                tie_text: String::new(),
+                source: TraceSource::Attempt,
+                source_ref: format!("attempt:{}:closed", attempt.attempt_number),
+                kind: "attempt_closed".to_string(),
+                label: TelemetryLabel::Measured,
+                state_version: None,
+                correlation: correlation(
+                    project_id,
+                    task_id,
+                    Some(attempt.attempt_number),
+                    session_for_time(&data.handovers, ended_at),
+                    phase_for_time(timeline, ended_at),
+                    None,
+                    None,
+                ),
+            });
+        }
+    }
+    for delegation in &data.delegations {
+        drafts.push(DraftEntry {
+            recorded_at: delegation.started_at,
+            rank: TraceSource::Delegation.rank(),
+            tie: 0,
+            tie_text: delegation.slot.clone(),
+            source: TraceSource::Delegation,
+            source_ref: format!("subagent:{}:started", delegation.slot),
+            kind: "subagent_started".to_string(),
+            label: TelemetryLabel::Measured,
+            state_version: None,
+            correlation: correlation(
+                project_id,
+                task_id,
+                Some(delegation.attempt),
+                session_for_time(&data.handovers, delegation.started_at),
+                phase_for_time(timeline, delegation.started_at),
+                None,
+                Some(delegation.slot.clone()),
+            ),
+        });
+        if let Some(finished_at) = delegation.finished_at {
+            drafts.push(DraftEntry {
+                recorded_at: finished_at,
+                rank: TraceSource::Delegation.rank(),
+                tie: 1,
+                tie_text: delegation.slot.clone(),
+                source: TraceSource::Delegation,
+                source_ref: format!("subagent:{}:finished", delegation.slot),
+                kind: "subagent_finished".to_string(),
+                label: TelemetryLabel::Measured,
+                state_version: None,
+                correlation: correlation(
+                    project_id,
+                    task_id,
+                    Some(delegation.attempt),
+                    session_for_time(&data.handovers, finished_at),
+                    phase_for_time(timeline, finished_at),
+                    None,
+                    Some(delegation.slot.clone()),
+                ),
+            });
+        }
+    }
+    for observation in &data.cache_observations {
+        drafts.push(DraftEntry {
+            recorded_at: observation.created_at,
+            rank: TraceSource::CacheObservation.rank(),
+            tie: i64::from(observation.observation_seq),
+            tie_text: String::new(),
+            source: TraceSource::CacheObservation,
+            source_ref: format!("cache:{}", observation.observation_seq),
+            kind: "cache_observation".to_string(),
+            label: observation.label,
+            state_version: None,
+            correlation: correlation(
+                project_id,
+                task_id,
+                attempt_for_time(&data.attempts, observation.created_at),
+                session_for_time(&data.handovers, observation.created_at),
+                phase_for_time(timeline, observation.created_at),
+                None,
+                None,
+            ),
+        });
+    }
+    for outcome in &data.step_outcomes {
+        drafts.push(DraftEntry {
+            recorded_at: outcome.recorded_at,
+            rank: TraceSource::StepOutcome.rank(),
+            tie: outcome.seq,
+            tie_text: String::new(),
+            source: TraceSource::StepOutcome,
+            source_ref: format!("step:{}:{}", outcome.attempt, outcome.seq),
+            kind: outcome.kind.clone(),
+            label: TelemetryLabel::Measured,
+            state_version: None,
+            correlation: correlation(
+                project_id,
+                task_id,
+                Some(outcome.attempt),
+                session_for_time(&data.handovers, outcome.recorded_at),
+                phase_for_time(timeline, outcome.recorded_at),
+                (outcome.kind == "tool_call").then(|| outcome.fingerprint.clone()),
+                None,
+            ),
+        });
+    }
+    drafts.sort_by(|left, right| {
+        (
+            left.recorded_at,
+            left.rank,
+            left.tie,
+            left.tie_text.as_str(),
+        )
+            .cmp(&(
+                right.recorded_at,
+                right.rank,
+                right.tie,
+                right.tie_text.as_str(),
+            ))
+    });
+    drafts
+}
+
+fn latest_timestamp(data: &RawData) -> Result<Option<i64>, StorageError> {
+    let mut latest: Option<i64> = None;
+    let mut consider = |at: i64| -> Result<(), StorageError> {
+        if at < 0 {
+            return payload_error();
+        }
+        latest = Some(latest.map_or(at, |current| current.max(at)));
+        Ok(())
+    };
+    for event in &data.events {
+        consider(event.created_at)?;
+    }
+    for attempt in &data.attempts {
+        consider(attempt.created_at)?;
+        if let Some(ended_at) = attempt.ended_at {
+            consider(ended_at)?;
+        }
+    }
+    for delegation in &data.delegations {
+        consider(delegation.started_at)?;
+        if let Some(finished_at) = delegation.finished_at {
+            consider(finished_at)?;
+        }
+    }
+    for observation in &data.cache_observations {
+        consider(observation.created_at)?;
+    }
+    for outcome in &data.step_outcomes {
+        consider(outcome.recorded_at)?;
+    }
+    for handover in &data.handovers {
+        consider(handover.recorded_at)?;
+    }
+    Ok(latest)
+}
+
+fn timestamps_for_elapsed(data: &RawData) -> Result<Vec<i64>, StorageError> {
+    let mut times = Vec::new();
+    let mut push = |at: i64| -> Result<(), StorageError> {
+        if at < 0 {
+            return payload_error();
+        }
+        times.push(at);
+        Ok(())
+    };
+    for event in &data.events {
+        push(event.created_at)?;
+    }
+    for attempt in &data.attempts {
+        push(attempt.created_at)?;
+        if let Some(ended_at) = attempt.ended_at {
+            push(ended_at)?;
+        }
+    }
+    for delegation in &data.delegations {
+        push(delegation.started_at)?;
+        if let Some(finished_at) = delegation.finished_at {
+            push(finished_at)?;
+        }
+    }
+    for observation in &data.cache_observations {
+        push(observation.created_at)?;
+    }
+    for outcome in &data.step_outcomes {
+        push(outcome.recorded_at)?;
+    }
+    for handover in &data.handovers {
+        push(handover.recorded_at)?;
+    }
+    Ok(times)
+}
+
+fn label_index(label: TelemetryLabel) -> usize {
+    TELEMETRY_LABEL_ORDER
+        .iter()
+        .position(|candidate| *candidate == label)
+        .unwrap_or(TELEMETRY_LABEL_ORDER.len() - 1)
+}
+
+fn build_report(
+    project_id: &str,
+    task_id: &str,
+    data: &RawData,
+    timeline: &Timeline,
+) -> Result<UsageReport, StorageError> {
+    // Validate every stored cost evidence payload before any accumulation so a
+    // malformed row always reports `telemetry_payload` ahead of `telemetry_overflow`.
+    let mut cost_payloads: Vec<CostEvidencePayload> = Vec::new();
+    for event in &data.events {
+        if event.event_type == EventType::CostEvidenceRecorded {
+            cost_payloads.push(parse_payload(&event.payload_json)?);
+        }
+    }
+
+    // Elapsed span over every retained timestamp.
+    let times = timestamps_for_elapsed(data)?;
+    let elapsed_seconds = match (times.iter().min(), times.iter().max()) {
+        (Some(earliest), Some(latest)) if *latest >= *earliest => {
+            LabelledCount::calculated((*latest - *earliest) as u64)
+        }
+        (Some(_), Some(_)) => return payload_error(),
+        _ => LabelledCount::unknown(),
+    };
+    let last_at = latest_timestamp(data)?;
+
+    // Waiting intervals and reasons from the status timeline.
+    let mut waiting_by_reason = vec![
+        WaitingReasonTotal {
+            reason: String::new(),
+            seconds: LabelledCount::unknown(),
+        };
+        TELEMETRY_WAITING_REASONS.len()
+    ];
+    let waiting_seconds;
+    if !timeline.complete {
+        waiting_seconds = LabelledCount::unknown();
+        for (index, reason) in TELEMETRY_WAITING_REASONS.iter().enumerate() {
+            waiting_by_reason[index].reason = (*reason).to_string();
+        }
+    } else {
+        let transitions = &timeline.transitions;
+        let end = last_at.ok_or(StorageError::Quota("telemetry_payload"))?;
+        let mut totals = [0u64; 10];
+        for (index, transition) in transitions.iter().enumerate() {
+            let next_at = transitions.get(index + 1).map_or(end, |next| next.at);
+            if next_at < transition.at {
+                return payload_error();
+            }
+            if is_waiting_status(transition.status) {
+                let reason_index = transition
+                    .reason_index
+                    .ok_or(StorageError::Quota("telemetry_payload"))?;
+                let duration = (next_at - transition.at) as u64;
+                checked_add(&mut totals[reason_index], duration)?;
+            }
+        }
+        let mut total = 0u64;
+        for (index, reason) in TELEMETRY_WAITING_REASONS.iter().enumerate() {
+            checked_add(&mut total, totals[index])?;
+            waiting_by_reason[index] = WaitingReasonTotal {
+                reason: (*reason).to_string(),
+                seconds: LabelledCount::calculated(totals[index]),
+            };
+        }
+        waiting_seconds = LabelledCount::calculated(total);
+    }
+
+    // Token and cost evidence: strict 16-key payloads were all validated above.
+    let mut token_totals = [TelemetryTokens::default(); 5];
+    let mut token_records = [0u64; 5];
+    let mut cost_records = [0u64; 5];
+    let mut cost_buckets: BTreeMap<(String, String, usize), (u64, u64)> = BTreeMap::new();
+    for payload in &cost_payloads {
+        let token_index = label_index(payload.token_label);
+        checked_add(&mut token_records[token_index], 1)?;
+        add_option(
+            &mut token_totals[token_index].input_tokens,
+            payload.input_tokens,
+        )?;
+        add_option(
+            &mut token_totals[token_index].output_tokens,
+            payload.output_tokens,
+        )?;
+        add_option(
+            &mut token_totals[token_index].reasoning_tokens,
+            payload.reasoning_tokens,
+        )?;
+        add_option(
+            &mut token_totals[token_index].cache_read_tokens,
+            payload.cache_read_tokens,
+        )?;
+        add_option(
+            &mut token_totals[token_index].cache_write_tokens,
+            payload.cache_write_tokens,
+        )?;
+        add_option(
+            &mut token_totals[token_index].uncached_tokens,
+            payload.uncached_tokens,
+        )?;
+        let cost_index = label_index(payload.cost_label);
+        checked_add(&mut cost_records[cost_index], 1)?;
+        if payload.cost_label == TelemetryLabel::Unknown {
+            continue;
+        }
+        let currency = payload
+            .pricing_currency
+            .clone()
+            .ok_or(StorageError::Quota("telemetry_payload"))?;
+        let version = payload
+            .pricing_snapshot_version
+            .clone()
+            .ok_or(StorageError::Quota("telemetry_payload"))?;
+        let cost = payload
+            .cost_micros
+            .ok_or(StorageError::Quota("telemetry_payload"))?;
+        let entry = cost_buckets
+            .entry((currency, version, cost_index))
+            .or_insert((0, 0));
+        checked_add(&mut entry.0, 1)?;
+        checked_add(&mut entry.1, cost)?;
+    }
+    if cost_buckets.len() > MAX_TELEMETRY_COST_BUCKETS {
+        return overflow();
+    }
+    let buckets = cost_buckets
+        .into_iter()
+        .map(
+            |((currency, pricing_snapshot_version, rank), (records, cost_micros))| {
+                CostUsageBucket {
+                    currency,
+                    pricing_snapshot_version,
+                    label: TELEMETRY_LABEL_ORDER[rank],
+                    records,
+                    cost_micros,
+                }
+            },
+        )
+        .collect();
+    let records_by_label = TELEMETRY_LABEL_ORDER
+        .iter()
+        .enumerate()
+        .map(|(index, label)| LabelRecordCount {
+            label: *label,
+            records: cost_records[index],
+        })
+        .collect();
+
+    // Context cache observations of the task, per label.
+    let mut cache_rows = TELEMETRY_CACHE_LABELS
+        .iter()
+        .map(|label| CacheUsageByLabel {
+            label: *label,
+            records: 0,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            uncached_input_tokens: None,
+            estimated_input_tokens: None,
+        })
+        .collect::<Vec<_>>();
+    for observation in &data.cache_observations {
+        let index = if observation.label == TelemetryLabel::ProviderReported {
+            0
+        } else {
+            1
+        };
+        let row = &mut cache_rows[index];
+        checked_add(&mut row.records, 1)?;
+        add_option(&mut row.cache_read_tokens, observation.cache_read_tokens)?;
+        add_option(&mut row.cache_write_tokens, observation.cache_write_tokens)?;
+        add_option(
+            &mut row.uncached_input_tokens,
+            observation.uncached_input_tokens,
+        )?;
+        add_option(
+            &mut row.estimated_input_tokens,
+            observation.estimated_input_tokens,
+        )?;
+    }
+    let cache_hit_rate_percent = if cache_rows[0].records == 0 {
+        LabelledCount::unknown()
+    } else {
+        let cache_read = cache_rows[0]
+            .cache_read_tokens
+            .ok_or(StorageError::Quota("telemetry_payload"))?;
+        let uncached = cache_rows[0]
+            .uncached_input_tokens
+            .ok_or(StorageError::Quota("telemetry_payload"))?;
+        let denominator = cache_read
+            .checked_add(uncached)
+            .ok_or(StorageError::Quota("telemetry_overflow"))?;
+        if denominator == 0 {
+            LabelledCount::unknown()
+        } else {
+            let rate = (u128::from(cache_read) * 100) / u128::from(denominator);
+            let rate =
+                u64::try_from(rate).map_err(|_| StorageError::Quota("telemetry_overflow"))?;
+            LabelledCount::calculated(rate)
+        }
+    };
+
+    // Effective effort: latest recorded non-null selected effort.
+    let mut effort_rows = data.efforts.clone();
+    effort_rows.sort_by_key(|row| (row.recorded_at, row.source_rank, row.seq));
+    let mut effective_effort = LabelledText::unknown();
+    for row in &effort_rows {
+        if let Some(effort) = &row.selected_effort {
+            if !valid_telemetry_token(effort, MAX_TELEMETRY_CORRELATION_CHARS) {
+                return payload_error();
+            }
+            effective_effort = LabelledText::measured(effort.clone());
+        }
+    }
+
+    // Event-derived counts.
+    let mut checkpoints = 0u64;
+    let mut rotations = 0u64;
+    let mut failovers = 0u64;
+    let mut confirmed_effects = 0u64;
+    let mut rejected_effects = 0u64;
+    let mut uncertain_effects = 0u64;
+    for event in &data.events {
+        match event.event_type {
+            EventType::CheckpointSaved => checked_add(&mut checkpoints, 1)?,
+            EventType::ContextRotated => checked_add(&mut rotations, 1)?,
+            EventType::FailoverDecisionRecorded => checked_add(&mut failovers, 1)?,
+            EventType::EffectConfirmed => checked_add(&mut confirmed_effects, 1)?,
+            EventType::EffectRejected => checked_add(&mut rejected_effects, 1)?,
+            EventType::EffectUncertain => checked_add(&mut uncertain_effects, 1)?,
+            _ => {}
+        }
+    }
+
+    // Attempt counts.
+    let mut attempts = 0u64;
+    let mut retries = 0u64;
+    let mut restarts = 0u64;
+    for attempt in &data.attempts {
+        checked_add(&mut attempts, 1)?;
+        match attempt.mode.as_str() {
+            "retry" => checked_add(&mut retries, 1)?,
+            "restart" => checked_add(&mut restarts, 1)?,
+            _ => {}
+        }
+    }
+
+    // Step outcome counts (kinds were validated on load).
+    let mut tool_calls = 0u64;
+    let mut errors = 0u64;
+    let mut compressions = 0u64;
+    for outcome in &data.step_outcomes {
+        match outcome.kind.as_str() {
+            "tool_call" => checked_add(&mut tool_calls, 1)?,
+            "failure" => checked_add(&mut errors, 1)?,
+            "compression" => checked_add(&mut compressions, 1)?,
+            _ => {}
+        }
+    }
+
+    // Subagent spans and aggregate/parallel seconds.
+    let mut subagent_spans = 0u64;
+    let mut subagent_open = 0u64;
+    let mut intervals: Vec<(i64, i64)> = Vec::new();
+    for delegation in &data.delegations {
+        checked_add(&mut subagent_spans, 1)?;
+        if delegation.state == "started" {
+            checked_add(&mut subagent_open, 1)?;
+        }
+        if let Some(finished_at) = delegation.finished_at {
+            intervals.push((delegation.started_at, finished_at));
+        }
+    }
+    let (subagent_aggregate_seconds, subagent_parallel_seconds) = if intervals.is_empty() {
+        (LabelledCount::unknown(), LabelledCount::unknown())
+    } else {
+        let mut aggregate = 0u64;
+        for (start, end) in &intervals {
+            checked_add(&mut aggregate, (*end - *start) as u64)?;
+        }
+        intervals.sort_unstable();
+        let mut parallel = 0u64;
+        let mut current_start = intervals[0].0;
+        let mut current_end = intervals[0].1;
+        for (start, end) in intervals.iter().skip(1) {
+            if *start > current_end {
+                checked_add(&mut parallel, (current_end - current_start) as u64)?;
+                current_start = *start;
+                current_end = *end;
+            } else {
+                current_end = current_end.max(*end);
+            }
+        }
+        checked_add(&mut parallel, (current_end - current_start) as u64)?;
+        (
+            LabelledCount::calculated(aggregate),
+            LabelledCount::calculated(parallel),
+        )
+    };
+
+    let task_outcome = match timeline.transitions.last() {
+        Some(transition) if transition.status.is_terminal() => {
+            LabelledText::measured(transition.status.as_str())
+        }
+        _ => LabelledText::unknown(),
+    };
+
+    let token_rows = TELEMETRY_LABEL_ORDER
+        .iter()
+        .enumerate()
+        .map(|(index, label)| {
+            TokenUsageByLabel::from_totals(*label, token_records[index], &token_totals[index])
+        })
+        .collect();
+
+    let report = UsageReport {
+        contract_version: TELEMETRY_CONTRACT_VERSION,
+        project_id: project_id.to_string(),
+        task_id: task_id.to_string(),
+        elapsed_seconds,
+        waiting_seconds,
+        waiting_by_reason,
+        token_totals: token_rows,
+        cache_observations: cache_rows,
+        cache_hit_rate_percent,
+        requested_effort: LabelledText::unknown(),
+        effective_effort,
+        cost: CostUsageReport {
+            buckets,
+            records_by_label,
+        },
+        task_outcome,
+        attempts: LabelledCount::calculated(attempts),
+        retries: LabelledCount::calculated(retries),
+        restarts: LabelledCount::calculated(restarts),
+        tool_calls: LabelledCount::calculated(tool_calls),
+        errors: LabelledCount::calculated(errors),
+        timeouts: LabelledCount::calculated(data.timeout_runs),
+        compressions: LabelledCount::calculated(compressions),
+        checkpoints: LabelledCount::calculated(checkpoints),
+        rotations: LabelledCount::calculated(rotations),
+        failovers: LabelledCount::calculated(failovers),
+        confirmed_effects: LabelledCount::calculated(confirmed_effects),
+        rejected_effects: LabelledCount::calculated(rejected_effects),
+        uncertain_effects: LabelledCount::calculated(uncertain_effects),
+        subagent_spans: LabelledCount::calculated(subagent_spans),
+        subagent_open: LabelledCount::calculated(subagent_open),
+        subagent_aggregate_seconds,
+        subagent_parallel_seconds,
+    };
+    validate_usage_report(&report).map_err(|_| StorageError::Quota("telemetry_payload"))?;
+    Ok(report)
+}
+
+impl Database {
+    /// Deterministic bounded task trace over the retained events, attempts,
+    /// subagent slots, handovers, cache observations and step outcomes of one
+    /// project task. Read-only; writes nothing and invokes no provider.
+    pub fn task_trace(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        limit: u32,
+    ) -> Result<TaskTrace, StorageError> {
+        validate_identity(project_id, task_id)?;
+        if limit == 0 || limit > MAX_TELEMETRY_TRACE_LIMIT {
+            return Err(StorageError::Quota("telemetry_limit"));
+        }
+        require_telemetry_schema(&self.conn)?;
+        let _task = load_task(&self.conn, project_id, task_id)?;
+        let data = load_raw_data(&self.conn, project_id, task_id)?;
+        let timeline = build_transitions(&data)?;
+        let mut drafts = build_draft_entries(project_id, task_id, &data, &timeline);
+        let truncated = drafts.len() > limit as usize;
+        drafts.truncate(limit as usize);
+        let entries = drafts
+            .into_iter()
+            .enumerate()
+            .map(|(index, draft)| TaskTraceEntry {
+                ordinal: index as u64 + 1,
+                source: draft.source,
+                source_ref: draft.source_ref,
+                kind: draft.kind,
+                label: draft.label,
+                recorded_at: draft.recorded_at,
+                state_version: draft.state_version,
+                correlation: draft.correlation,
+            })
+            .collect();
+        let trace = TaskTrace {
+            contract_version: TELEMETRY_CONTRACT_VERSION,
+            project_id: project_id.to_string(),
+            task_id: task_id.to_string(),
+            limit,
+            truncated,
+            entries,
+        };
+        validate_task_trace(&trace).map_err(|_| StorageError::Quota("telemetry_payload"))?;
+        Ok(trace)
+    }
+
+    /// All-history labelled usage report of one project task over the retained
+    /// rows. Not affected by the trace listing limit. Read-only; writes
+    /// nothing and invokes no provider.
+    pub fn task_usage_report(
+        &self,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<UsageReport, StorageError> {
+        validate_identity(project_id, task_id)?;
+        require_telemetry_schema(&self.conn)?;
+        let _task = load_task(&self.conn, project_id, task_id)?;
+        let data = load_raw_data(&self.conn, project_id, task_id)?;
+        let timeline = build_transitions(&data)?;
+        build_report(project_id, task_id, &data, &timeline)
+    }
+
+    /// Single-line JSON export of the bounded task trace and its labelled usage
+    /// report after a fail-closed redaction check over the complete export
+    /// value. Read-only; writes nothing and invokes no provider.
+    pub fn export_task_telemetry(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        limit: u32,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<TelemetryExport, StorageError> {
+        let trace = self.task_trace(project_id, task_id, limit)?;
+        let usage_report = self.task_usage_report(project_id, task_id)?;
+        let export = TelemetryExport {
+            contract_version: TELEMETRY_CONTRACT_VERSION,
+            export_format: TelemetryExportFormat::Json,
+            project_id: project_id.to_string(),
+            task_id: task_id.to_string(),
+            trace,
+            usage_report,
+        };
+        validate_telemetry_export(&export).map_err(|_| StorageError::Quota("telemetry_payload"))?;
+        let value = serde_json::to_value(&export)?;
+        let redacted = redactor
+            .redact(&value)
+            .map_err(|_| StorageError::Quota("telemetry_redaction"))?;
+        if redacted != value {
+            return Err(StorageError::Quota("telemetry_redaction"));
+        }
+        Ok(export)
+    }
+}

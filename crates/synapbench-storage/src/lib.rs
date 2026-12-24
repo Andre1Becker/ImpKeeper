@@ -31,6 +31,7 @@ pub mod orchestrator;
 pub mod quota;
 pub mod receiver;
 pub mod route_policy;
+pub mod task_telemetry;
 pub mod telemetry;
 pub mod triggers;
 

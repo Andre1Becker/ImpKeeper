@@ -76,23 +76,23 @@ pub struct CostEvidenceRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CostEvidencePayload {
-    token_label: TelemetryLabel,
-    input_tokens: Option<u64>,
-    output_tokens: Option<u64>,
-    reasoning_tokens: Option<u64>,
-    cache_read_tokens: Option<u64>,
-    cache_write_tokens: Option<u64>,
-    uncached_tokens: Option<u64>,
-    cost_label: TelemetryLabel,
-    cost_micros: Option<u64>,
-    pricing_snapshot_version: Option<String>,
-    pricing_currency: Option<String>,
-    pricing_input_micros_per_million: Option<u64>,
-    pricing_output_micros_per_million: Option<u64>,
-    pricing_cache_read_micros_per_million: Option<u64>,
-    pricing_cache_write_micros_per_million: Option<u64>,
-    note: Option<String>,
+pub(crate) struct CostEvidencePayload {
+    pub(crate) token_label: TelemetryLabel,
+    pub(crate) input_tokens: Option<u64>,
+    pub(crate) output_tokens: Option<u64>,
+    pub(crate) reasoning_tokens: Option<u64>,
+    pub(crate) cache_read_tokens: Option<u64>,
+    pub(crate) cache_write_tokens: Option<u64>,
+    pub(crate) uncached_tokens: Option<u64>,
+    pub(crate) cost_label: TelemetryLabel,
+    pub(crate) cost_micros: Option<u64>,
+    pub(crate) pricing_snapshot_version: Option<String>,
+    pub(crate) pricing_currency: Option<String>,
+    pub(crate) pricing_input_micros_per_million: Option<u64>,
+    pub(crate) pricing_output_micros_per_million: Option<u64>,
+    pub(crate) pricing_cache_read_micros_per_million: Option<u64>,
+    pub(crate) pricing_cache_write_micros_per_million: Option<u64>,
+    pub(crate) note: Option<String>,
 }
 
 impl CostEvidencePayload {
@@ -245,7 +245,7 @@ const PAYLOAD_KEYS: [&str; 16] = [
     "note",
 ];
 
-fn parse_payload(payload_json: &str) -> Result<CostEvidencePayload, StorageError> {
+pub(crate) fn parse_payload(payload_json: &str) -> Result<CostEvidencePayload, StorageError> {
     let value: serde_json::Value =
         serde_json::from_str(payload_json).map_err(|_| StorageError::Quota("telemetry_payload"))?;
     let object = value

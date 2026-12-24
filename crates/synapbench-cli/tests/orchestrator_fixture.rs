@@ -1728,6 +1728,40 @@ fn cost_evidence_fixture_proves_labelled_evidence_and_aggregate() {
 }
 
 #[test]
+fn trace_usage_fixture_proves_linked_trace_usage_report_and_redaction() {
+    let output = synapbench()
+        .args(["orchestrator-fixture", "--scenario", "trace-usage"])
+        .output()
+        .expect("run trace-usage fixture");
+    let canary = b"fixture-trace-usage-canary-wp10";
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!stream.windows(canary.len()).any(|window| window == canary));
+    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
+    assert_eq!(out["telemetry_contract_version"], 1);
+    assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
+    assert_eq!(out["trace_entries"], 30);
+    for key in [
+        "trace_ok",
+        "report_ok",
+        "bounded_ok",
+        "canary_absent",
+        "no_bodies_ok",
+        "redaction_ok",
+        "refusals_ok",
+        "read_only_ok",
+        "retention_ok",
+    ] {
+        assert_eq!(out[key], true, "{key}");
+    }
+}
+
+#[test]
 fn context_engine_fixture_proves_filters_artifacts_rotation_and_local_only() {
     let output = synapbench()
         .args(["orchestrator-fixture", "--scenario", "context-engine"])
