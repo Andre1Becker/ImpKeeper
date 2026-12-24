@@ -14,7 +14,7 @@ Per-package briefs with scope, acceptance tests and the current slice. Create `W
 | [WP07 — Context engine](WP07-context-engine.md) | In progress |
 | [WP08 — Knowledge and memory](WP08-knowledge-memory.md) | In progress |
 | [WP09 — Extension manager](WP09-extension-manager.md) | In progress |
-| [WP10 — Telemetry and analytics](WP10-telemetry-analytics.md) | Planned — brief drafted |
+| [WP10 — Telemetry and analytics](WP10-telemetry-analytics.md) | In progress — [minimal task trace and usage report proposed](evidence/WP10-telemetry-analytics-slices.md#status-history) (fixture-backed, first slice; telemetry contract 1, ADR 0135) |
 | [WP11 — Adaptive router](WP11-adaptive-router.md) | Planned — brief drafted |
 | [WP12 — Interface concepts and shared shell](WP12-interface.md) | In progress |
 | [WP13 — Live UI and dashboards](WP13-live-ui-dashboards.md) | In progress |

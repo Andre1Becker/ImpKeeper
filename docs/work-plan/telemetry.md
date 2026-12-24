@@ -2,7 +2,7 @@
 
 Part of the [SynapBench work plan](../work-plan.md).
 
-Follow [Round 10 Q190](../round-10-decisions.md). These are planned measurements, not collected results.
+Follow [Round 10 Q190](../round-10-decisions.md). These are planned measurements, not collected results. The fixture-backed [telemetry contract](../contracts/telemetry-contracts.md) version 1 records the record shapes, correlation ids, labels, cost and redaction rules and the derived minimal task trace and usage report over recorded fixtures; instrumentation across WP03–09 and collection beyond fixtures are not implemented yet.
 
 - Record input, output, reasoning, cache-read, cache-write and uncached tokens, cache hits, hit rate, time to first token, stream and total latency, output tokens/s and reasoning tokens/s where separable.
 - Record runtime for every task, attempt, phase, tool call, subagent, workflow step, compression, retrieval and classification call, plus waiting time by reason and queue time.
