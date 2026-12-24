@@ -70,7 +70,7 @@ synapbench serve \
   --api-write
 ```
 
-`--api-write` reaches the accepted write/control routes, the approval inbox and decision routes, the fresh owner re-authentication route, session revocation and device-enrollment issuance used in sections 6 and 7; without it the instance is read-only over the same TLS boundary and those routes answer `403 {"error":"route_not_allowed"}`. Drop the stop-file flag only if you stop the service another way. The first stdout line is the ready line: `{"contract_version":23,"kind":"product_api_ready","address":"192.168.1.20:8443"}`; because the TLS pair is set, reach it with `https://`.
+`--api-write` reaches the accepted write/control routes, the approval inbox and decision routes, the fresh owner re-authentication route, session revocation and device-enrollment issuance used in sections 6 and 7; without it the instance is read-only over the same TLS boundary and those routes answer `403 {"error":"route_not_allowed"}`. Drop the stop-file flag only if you stop the service another way. The first stdout line is the ready line: `{"contract_version":24,"kind":"product_api_ready","address":"192.168.1.20:8443"}`; because the TLS pair is set, reach it with `https://`.
 
 `--base-url` (or `--provider-route`) must stay reachable while the task runs. The 2026-12-23 second-device run used a loopback fixture provider on `127.0.0.1:11500` that answered the WP04 tool-call turn for both the initial and the post-approval provider turn, then the citation turn (3 requests); a citation-only second response fails closed with runner outcome `failed`, reason `missing_evidence` and `tool_dispatched: false`.
 
@@ -145,4 +145,4 @@ Expected results:
 
 ## 8. Record the evidence
 
-Record the second-device demonstration separately from fixtures: device, LAN address, certificate fingerprint and validity window, service invocation (without secret values), ready line, enrollment result, framed replay output, revocation closure and each refusal. Stop the service through the stop file (`touch ~/.config/synapbench/service.stop`, the `--stop-file` path of the invocation above) and record the summary line (`contract_version` `23`). Do not commit the certificate, private key or secret files.
+Record the second-device demonstration separately from fixtures: device, LAN address, certificate fingerprint and validity window, service invocation (without secret values), ready line, enrollment result, framed replay output, revocation closure and each refusal. Stop the service through the stop file (`touch ~/.config/synapbench/service.stop`, the `--stop-file` path of the invocation above) and record the summary line (`contract_version` `24`). Do not commit the certificate, private key or secret files.

@@ -72,7 +72,7 @@ Procedure for the [work plan MVP acceptance scenario — recover a coding task r
 
 ## 3. Start, stop and restart the headless service
 
-Loopback fixture route with the write/control product API (current runner contract 23, [runner contract § `synapbench serve` command](../contracts/runner-contracts.md#synapbench-serve-command)):
+Loopback fixture route with the write/control product API (current runner contract 24, [runner contract § `synapbench serve` command](../contracts/runner-contracts.md#synapbench-serve-command)):
 
 ```bash
 "$BIN" serve \
