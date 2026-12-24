@@ -5,6 +5,7 @@ Accepted slice proposals, per-slice results and status history from the [WP05 br
 ## Status history
 
 - 2026-12-24: [documented live quota injection at the adapter boundary](#accepted-slice--documented-live-quota-injection-at-the-adapter-boundary-fixture-backed) accepted fixture-backed under the standing owner approval; implementation CI [51607206700](https://github.com/Andre1Becker/SynapBench/actions/runs/51607206700) on `824a227` passed all four jobs; independent review approved (round 1 6 minor — 5 applied, 1 no action) and focused re-review approved (0 blocking, 0 important, 2 minor fixed in the acceptance commit); acceptance-commit CI [51612118937](https://github.com/Andre1Becker/SynapBench/actions/runs/51612118937) on `10466ec` passed all four jobs (checks, commit-policy, ui, desktop).
+- 2026-12-24: [first live provider A task run](#live-evidence--first-provider-a-task-run-2026-12-24) completed (owner-executed, DeepSeek); the tool-loop fix is live-verified for this route.
 
 - 2026-12-24: [provider-compatible runner tool loop](#accepted-slice--provider-compatible-runner-tool-loop-fixture-backed) accepted fixture-backed under the standing owner approval; implementation CI [51589168728](https://github.com/Andre1Becker/SynapBench/actions/runs/51589168728) on `4993306` passed all four jobs; independent review approved; live verification open.
 
@@ -66,6 +67,16 @@ Accepted slice proposals, per-slice results and status history from the [WP05 br
 - **Budget/usage:** €0 external spend, no live provider call; token usage unavailable.
 - **Not established:** the owner-executed live run against real DeepSeek route A / Mistral route B and any live provider quota or failover evidence; the runbook section 11 entry. The mechanism is fixture-backed fault injection and is never live provider evidence.
 
+## Live evidence — first provider A task run, 2026-12-24
+
+Owner-executed `bash ~/.local/share/synapbench/first-live-run.sh` (`synapbench run --provider-route … --approve-read`, `deepseek-api`/`deepseek-flash`, run directory `20261224T152038Z-UBdW`, started 15:20:38 UTC; code of `4993306`, later commits change documentation only). Billed live provider call; `outcome.json` SHA-256 `29709efc8439e888c6a5adec0d46272e488a34efcf613ef727f22c6412fe688d`, kept outside the repository.
+
+- **Outcome:** `completed`, `journal_state` `confirmed`, two provider turns, `tool_dispatched` true, three checkpoints, answer ``` `rejects_empty_name` failed at `src/validation.rs:27`. ```, matching the fixture report.
+- **Cross-checked read-only:** the run database holds nine events with one `effect_prepared`/`effect_dispatched`/`effect_confirmed` for `read_test_report` and ends `completed`; the operator audit records two allowed `credential_use` entries for `api.deepseek.com` at 15:20:40 UTC and none for Mistral in this run.
+- **Not measured:** token usage and cost of the run (the runner records neither here).
+- **Scope:** one successful CLI run on provider A with a synthetic fixture project. It does not show `serve`, the live UI, restart recovery, quota handover to Mistral, denials, canary absence or repeatability.
+
+
 ## Accepted slice — provider-compatible runner tool loop (fixture-backed)
 
 **Status: accepted 2026-12-24 under the standing owner approval; fixture-backed only, no live provider call (independent review approved; implementation CI [51589168728](https://github.com/Andre1Becker/SynapBench/actions/runs/51589168728) on `4993306` passed all four jobs).** It addresses the [MVP task list](../../mvp-task-list.md) item 12 bullet "Runner tool loop does not work against a real provider".
@@ -88,7 +99,7 @@ Accepted slice proposals, per-slice results and status history from the [WP05 br
 - **Gates on `4993306`:** fmt, strict clippy, workspace tests 1388 passed / 0 failed in 110 suites, release build, `cargo deny check`, docs links, gitleaks and commit policy passed locally; CI [51589168728](https://github.com/Andre1Becker/SynapBench/actions/runs/51589168728) passed `checks`, `commit-policy`, `ui` and `desktop`.
 - **Observed once:** during an earlier loaded run `cli_serve_api_write_pause_route_pauses_goal_less_task_at_safe_point_checkpoint` failed with HTTP status 0; six isolated repeats, the final full run and CI passed. Cause not investigated.
 - **Budget/usage:** €0 external spend, no live provider call; token usage unavailable.
-- **Not established:** that the real DeepSeek or Mistral API accepts these requests or that the models follow the instructions. MVP item 12 stays open for that owner run.
+- **Not established by the fixtures:** real provider behaviour. DeepSeek was later verified by the [first live run](#live-evidence--first-provider-a-task-run-2026-12-24); Mistral tool turns remain unverified.
 
 ## Accepted slice — lease-fenced continuation dispatch and wait mutation (fixture-backed)
 
