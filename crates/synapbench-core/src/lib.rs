@@ -44,9 +44,9 @@ pub const ACTIVITY_ACHIEVEMENTS_CONTRACT_VERSION: u32 = 1;
 pub const LIVE_SMOKE_CONTRACT_VERSION: u32 = 7;
 /// Version of the read-only installation doctor report contract (Round 23).
 pub const DOCTOR_CONTRACT_VERSION: u32 = 1;
-/// Version of the WP10 derived task trace, labelled usage report and redacted
-/// export contract (Round 10 Q190).
-pub const TELEMETRY_CONTRACT_VERSION: u32 = 1;
+/// Version of the WP10 derived task trace, labelled usage report, redacted
+/// export and CLI/retention contract (Round 10 Q190).
+pub const TELEMETRY_CONTRACT_VERSION: u32 = 2;
 
 /// Maximum number of criterion positions in a verified delegation receipt set.
 pub const MAX_DELEGATION_RECEIPTS: usize = 16;

@@ -7,8 +7,10 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use rusqlite::Connection;
+use rusqlite::OptionalExtension;
 use rusqlite::params;
 use serde_json::Value;
+use synapbench_core::DB_SCHEMA_VERSION;
 use synapbench_core::TELEMETRY_CONTRACT_VERSION;
 use synapbench_core::event::EventType;
 use synapbench_core::quota::{MAX_QUOTA_TOKEN_CHARS, TelemetryLabel, TelemetryTokens};
@@ -17,11 +19,12 @@ use synapbench_core::task::{TaskStatus, WaitReason};
 use synapbench_core::telemetry::{
     CacheUsageByLabel, CostUsageBucket, CostUsageReport, LabelRecordCount, LabelledCount,
     LabelledText, MAX_TELEMETRY_CORRELATION_CHARS, MAX_TELEMETRY_COST_BUCKETS,
-    MAX_TELEMETRY_DELEGATION_SLOT_CHARS, MAX_TELEMETRY_TRACE_LIMIT, TELEMETRY_CACHE_LABELS,
-    TELEMETRY_LABEL_ORDER, TELEMETRY_STEP_KINDS, TELEMETRY_WAITING_REASONS, TaskTrace,
-    TaskTraceEntry, TelemetryExport, TelemetryExportFormat, TokenUsageByLabel, TraceCorrelation,
-    TracePhase, TraceSource, UsageReport, WaitingReasonTotal, trace_phase_for_status,
-    validate_task_trace, validate_telemetry_export, validate_usage_report,
+    MAX_TELEMETRY_DELEGATION_SLOT_CHARS, MAX_TELEMETRY_PRUNE_ROWS, MAX_TELEMETRY_TRACE_LIMIT,
+    TELEMETRY_CACHE_LABELS, TELEMETRY_LABEL_ORDER, TELEMETRY_STEP_KINDS, TELEMETRY_WAITING_REASONS,
+    TaskTrace, TaskTraceEntry, TelemetryExport, TelemetryExportFormat, TelemetryPruneReport,
+    TokenUsageByLabel, TraceCorrelation, TracePhase, TraceSource, UsageReport, WaitingReasonTotal,
+    trace_phase_for_status, validate_task_trace, validate_telemetry_export,
+    validate_telemetry_prune_report, validate_usage_report,
 };
 use synapbench_core::telemetry::{is_waiting_status, valid_telemetry_token};
 
@@ -182,6 +185,16 @@ fn non_negative(value: Option<i64>) -> Result<Option<u64>, StorageError> {
 }
 
 fn require_telemetry_schema(conn: &Connection) -> Result<(), StorageError> {
+    if !table_exists(conn, "schema_migrations")? {
+        return Err(StorageError::Quota("telemetry_schema"));
+    }
+    let version: Option<i64> =
+        conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+            row.get(0)
+        })?;
+    if version != Some(i64::from(DB_SCHEMA_VERSION)) {
+        return Err(StorageError::Quota("telemetry_schema"));
+    }
     for (table, columns) in REQUIRED_SCHEMA {
         if !table_exists(conn, table)? {
             return Err(StorageError::Quota("telemetry_schema"));
@@ -1471,6 +1484,14 @@ fn build_report(
 }
 
 impl Database {
+    /// Shared fail-closed telemetry schema guard for the CLI precheck and the
+    /// telemetry read/prune paths: a missing `schema_migrations` table, a
+    /// schema-version mismatch or any missing required table or column fails
+    /// with the fixed label `telemetry_schema`.
+    pub fn require_telemetry_schema(&self) -> Result<(), StorageError> {
+        require_telemetry_schema(&self.conn)
+    }
+
     /// Deterministic bounded task trace over the retained events, attempts,
     /// subagent slots, handovers, cache observations and step outcomes of one
     /// project task. Read-only; writes nothing and invokes no provider.
@@ -1562,5 +1583,136 @@ impl Database {
             return Err(StorageError::Quota("telemetry_redaction"));
         }
         Ok(export)
+    }
+
+    /// Bounded, explicit retention/deletion over the named task's retained
+    /// events older than `before_unix_seconds`. Dry-run unless `confirmed`;
+    /// removes at most `max_rows` (bounded by `MAX_TELEMETRY_PRUNE_ROWS`)
+    /// events with their FTS rows and records the task-scoped retention floor
+    /// in one transaction. Rows of other projects or tasks stay untouched.
+    pub fn prune_task_telemetry_events(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        before_unix_seconds: i64,
+        max_rows: u32,
+        confirmed: bool,
+    ) -> Result<TelemetryPruneReport, StorageError> {
+        validate_identity(project_id, task_id)?;
+        if before_unix_seconds <= 0 || max_rows == 0 {
+            return Err(StorageError::Quota("telemetry_prune_refused"));
+        }
+        if max_rows > MAX_TELEMETRY_PRUNE_ROWS {
+            return Err(StorageError::Quota("telemetry_limit"));
+        }
+        require_telemetry_schema(&self.conn)?;
+        let _task = load_task(&self.conn, project_id, task_id)?;
+        let tx = self.conn.unchecked_transaction()?;
+        let mut stmt = tx.prepare(
+            "SELECT seq, type FROM events
+             WHERE project_id = ?1 AND task_id = ?2 AND created_at < ?3
+             ORDER BY seq
+             LIMIT ?4",
+        )?;
+        let fetched = stmt.query_map(
+            params![
+                project_id,
+                task_id,
+                before_unix_seconds,
+                i64::from(max_rows) + 1
+            ],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        )?;
+        let mut eligible = Vec::new();
+        for row in fetched {
+            eligible.push(row?);
+        }
+        drop(stmt);
+        if eligible.len() > max_rows as usize {
+            return Err(StorageError::Quota("telemetry_limit"));
+        }
+        let eligible_events = eligible.len() as u64;
+        let eligible_cost_evidence = eligible
+            .iter()
+            .filter(|(_, event_type)| event_type == "cost_evidence_recorded")
+            .count() as u64;
+        let last_seq = eligible.last().map(|(seq, _)| *seq);
+        if let Some(last_seq) = last_seq {
+            let non_prefix: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM events
+                 WHERE project_id = ?1 AND task_id = ?2
+                   AND seq < ?3 AND created_at >= ?4",
+                params![
+                    project_id,
+                    task_id,
+                    last_seq.saturating_add(1),
+                    before_unix_seconds
+                ],
+                |row| row.get(0),
+            )?;
+            if non_prefix > 0 {
+                return Err(StorageError::Quota("telemetry_prune_refused"));
+            }
+        }
+        let cutoff_seq = last_seq.and_then(|seq| u64::try_from(seq.saturating_add(1)).ok());
+        let current_floor: Option<i64> = tx
+            .query_row(
+                "SELECT min_seq FROM retention_floor
+                 WHERE project_id = ?1 AND task_id = ?2",
+                params![project_id, task_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut pruned_events = 0u64;
+        let mut floor_after = current_floor;
+        if confirmed && let Some(last_seq) = last_seq {
+            let cutoff = last_seq.saturating_add(1);
+            tx.execute(
+                "DELETE FROM events_fts WHERE rowid IN (
+                    SELECT seq FROM events
+                    WHERE project_id = ?1 AND task_id = ?2 AND seq < ?3
+                 )",
+                params![project_id, task_id, cutoff],
+            )?;
+            let deleted = tx.execute(
+                "DELETE FROM events
+                 WHERE project_id = ?1 AND task_id = ?2 AND seq < ?3",
+                params![project_id, task_id, cutoff],
+            )?;
+            if deleted as u64 != eligible_events {
+                return Err(StorageError::Quota("telemetry_payload"));
+            }
+            tx.execute(
+                "INSERT INTO retention_floor (project_id, task_id, min_seq)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(project_id, task_id) DO UPDATE SET
+                    min_seq = MAX(min_seq, excluded.min_seq)",
+                params![project_id, task_id, cutoff],
+            )?;
+            pruned_events = deleted as u64;
+            floor_after = tx.query_row(
+                "SELECT min_seq FROM retention_floor
+                 WHERE project_id = ?1 AND task_id = ?2",
+                params![project_id, task_id],
+                |row| row.get(0),
+            )?;
+        }
+        let report = TelemetryPruneReport {
+            contract_version: TELEMETRY_CONTRACT_VERSION,
+            project_id: project_id.to_string(),
+            task_id: task_id.to_string(),
+            before_unix_seconds,
+            max_rows,
+            dry_run: !confirmed,
+            eligible_events,
+            pruned_events,
+            eligible_cost_evidence,
+            cutoff_seq,
+            retention_floor_min_seq: floor_after.and_then(|value| u64::try_from(value).ok()),
+        };
+        validate_telemetry_prune_report(&report)
+            .map_err(|_| StorageError::Quota("telemetry_payload"))?;
+        tx.commit()?;
+        Ok(report)
     }
 }

@@ -31,6 +31,8 @@ mod serve;
 mod shell_fixture;
 mod subscription_auth;
 mod subscription_fixture;
+mod telemetry_prune;
+mod telemetry_report;
 
 #[derive(Debug, Parser)]
 #[command(name = "synapbench", version, about = "SynapBench foundation CLI")]
@@ -160,6 +162,10 @@ enum Command {
         #[arg(long)]
         receiver_db: Option<PathBuf>,
     },
+    /// Print the labelled WP10 task usage report or linked trace (human text or `--json`) and optionally write a redacted export.
+    UsageReport(telemetry_report::UsageReportArgs),
+    /// Dry-run or confirm a bounded WP10 task-event retention deletion over the existing retention floor.
+    TelemetryPrune(telemetry_prune::TelemetryPruneArgs),
     /// Fail when any canary value appears under a directory.
     ScanCanaries {
         #[arg(long)]
@@ -320,6 +326,12 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         } => {
             let result = orchestrator_fixture::run(scenario, db, receiver_db)?;
             println!("{}", serde_json::to_string(&result)?);
+        }
+        Command::UsageReport(args) => {
+            return Ok(telemetry_report::usage_report_command(&args));
+        }
+        Command::TelemetryPrune(args) => {
+            return Ok(telemetry_prune::telemetry_prune_command(&args));
         }
         Command::ScanCanaries { dir, canary } => {
             let scanner = SecretScanner::new([canary])?;

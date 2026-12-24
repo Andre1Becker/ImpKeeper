@@ -89,7 +89,7 @@ fn orchestrator_telemetry_wrappers_are_read_only_and_labelled() {
 
     let before_task = orch.database().get_task(PROJECT, TASK).expect("task");
     let trace = orch.task_trace(PROJECT, TASK, 256).expect("trace");
-    assert_eq!(trace.contract_version, 1);
+    assert_eq!(trace.contract_version, 2);
     assert!(!trace.entries.is_empty());
     assert!(
         trace

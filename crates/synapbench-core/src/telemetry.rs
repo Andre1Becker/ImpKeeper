@@ -1,7 +1,8 @@
-//! WP10 telemetry contract 1: derived linked task trace, labelled usage report
-//! and redacted export records over the existing event ledger and boundary
-//! telemetry (Round 10 Q190). Pure value types and fail-closed validation only:
-//! no storage, network, clock, randomness or authority.
+//! WP10 telemetry contract 2: derived linked task trace, labelled usage report,
+//! redacted export and bounded retention/deletion records over the existing
+//! event ledger and boundary telemetry (Round 10 Q190). Pure value types and
+//! fail-closed validation only: no storage, network, clock, randomness or
+//! authority.
 
 use std::fmt;
 use std::str::FromStr;
@@ -27,6 +28,13 @@ pub const MAX_TELEMETRY_SOURCE_REF_CHARS: usize =
     "subagent:".len() + MAX_TELEMETRY_DELEGATION_SLOT_CHARS + ":finished".len();
 /// Upper bound for the number of distinct cost buckets in one usage report.
 pub const MAX_TELEMETRY_COST_BUCKETS: usize = 1024;
+/// Upper bound for the number of task events one bounded retention/deletion
+/// call may remove.
+pub const MAX_TELEMETRY_PRUNE_ROWS: u32 = 256;
+/// Upper bound for the number of CLI canary values registered for one export.
+pub const MAX_TELEMETRY_CANARIES: usize = 16;
+/// Upper bound for the characters of one CLI canary value.
+pub const MAX_TELEMETRY_CANARY_CHARS: usize = 256;
 
 /// Fixed label order used by every per-label row of the usage report.
 pub const TELEMETRY_LABEL_ORDER: [TelemetryLabel; 5] = [
@@ -940,6 +948,72 @@ pub struct TelemetryExport {
     pub usage_report: UsageReport,
 }
 
+/// Result of one bounded, explicit task-event retention/deletion call. The
+/// report carries counts only; a dry-run never mutates the database.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelemetryPruneReport {
+    pub contract_version: u32,
+    pub project_id: String,
+    pub task_id: String,
+    pub before_unix_seconds: i64,
+    pub max_rows: u32,
+    pub dry_run: bool,
+    pub eligible_events: u64,
+    pub pruned_events: u64,
+    pub eligible_cost_evidence: u64,
+    pub cutoff_seq: Option<u64>,
+    pub retention_floor_min_seq: Option<u64>,
+}
+
+impl TelemetryPruneReport {
+    /// Fail-closed validation of every prune report invariant. Returns the
+    /// fixed label `telemetry_prune` for any violation.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.contract_version != TELEMETRY_CONTRACT_VERSION
+            || !valid_telemetry_token(&self.project_id, MAX_TELEMETRY_CORRELATION_CHARS)
+            || !valid_telemetry_token(&self.task_id, MAX_TELEMETRY_CORRELATION_CHARS)
+            || self.before_unix_seconds <= 0
+            || self.max_rows != MAX_TELEMETRY_PRUNE_ROWS
+            || self.eligible_events > u64::from(MAX_TELEMETRY_PRUNE_ROWS)
+            || self.eligible_cost_evidence > self.eligible_events
+        {
+            return Err("telemetry_prune");
+        }
+        if self.dry_run {
+            if self.pruned_events != 0 {
+                return Err("telemetry_prune");
+            }
+        } else if self.pruned_events != self.eligible_events {
+            return Err("telemetry_prune");
+        }
+        let has_cutoff = self.cutoff_seq.is_some();
+        if has_cutoff != (self.eligible_events > 0) {
+            return Err("telemetry_prune");
+        }
+        if self.cutoff_seq == Some(0) {
+            return Err("telemetry_prune");
+        }
+        if self.pruned_events > 0 {
+            let Some(floor) = self.retention_floor_min_seq else {
+                return Err("telemetry_prune");
+            };
+            let Some(cutoff) = self.cutoff_seq else {
+                return Err("telemetry_prune");
+            };
+            if floor < cutoff {
+                return Err("telemetry_prune");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Fail-closed validation of a bounded retention/deletion report.
+pub fn validate_telemetry_prune_report(report: &TelemetryPruneReport) -> Result<(), &'static str> {
+    report.validate()
+}
+
 /// Within-source ordering key for entries with equal recorded timestamps:
 /// event seq; attempt number with opened before closed; delegation started
 /// before finished, then slot; observation seq; step outcome seq.
@@ -1345,7 +1419,7 @@ mod tests {
         assert_eq!(validate_task_trace(&trace), Err("telemetry_trace"));
 
         let mut trace = minimal_trace();
-        trace.contract_version = 2;
+        trace.contract_version = 3;
         assert_eq!(validate_task_trace(&trace), Err("telemetry_trace"));
     }
 
@@ -1876,5 +1950,72 @@ mod tests {
         }];
         report.cost.records_by_label[1].records = 2;
         assert_eq!(validate_usage_report(&report), Ok(()));
+    }
+
+    #[test]
+    fn prune_report_validation_enforces_counts_bounds_and_floor() {
+        let report = TelemetryPruneReport {
+            contract_version: TELEMETRY_CONTRACT_VERSION,
+            project_id: "project-a".to_string(),
+            task_id: "task-1".to_string(),
+            before_unix_seconds: 100,
+            max_rows: MAX_TELEMETRY_PRUNE_ROWS,
+            dry_run: true,
+            eligible_events: 2,
+            pruned_events: 0,
+            eligible_cost_evidence: 1,
+            cutoff_seq: Some(8),
+            retention_floor_min_seq: None,
+        };
+        assert_eq!(validate_telemetry_prune_report(&report), Ok(()));
+        let mut confirmed = report.clone();
+        confirmed.dry_run = false;
+        confirmed.pruned_events = 2;
+        confirmed.retention_floor_min_seq = Some(8);
+        assert_eq!(validate_telemetry_prune_report(&confirmed), Ok(()));
+        // A dry-run after a confirmed prune may report a persisted floor below
+        // a newer cutoff because it prunes nothing.
+        let mut dry_after_prune = report.clone();
+        dry_after_prune.cutoff_seq = Some(12);
+        dry_after_prune.retention_floor_min_seq = Some(8);
+        assert_eq!(validate_telemetry_prune_report(&dry_after_prune), Ok(()));
+        let mut bad = confirmed.clone();
+        bad.pruned_events = 1;
+        assert_eq!(
+            validate_telemetry_prune_report(&bad),
+            Err("telemetry_prune")
+        );
+        let mut bad = report.clone();
+        bad.eligible_events = u64::from(MAX_TELEMETRY_PRUNE_ROWS) + 1;
+        assert_eq!(
+            validate_telemetry_prune_report(&bad),
+            Err("telemetry_prune")
+        );
+        let mut bad = report.clone();
+        bad.before_unix_seconds = 0;
+        assert_eq!(
+            validate_telemetry_prune_report(&bad),
+            Err("telemetry_prune")
+        );
+        let mut bad = confirmed;
+        bad.retention_floor_min_seq = Some(7);
+        assert_eq!(
+            validate_telemetry_prune_report(&bad),
+            Err("telemetry_prune")
+        );
+        let empty = TelemetryPruneReport {
+            contract_version: TELEMETRY_CONTRACT_VERSION,
+            project_id: "project-a".to_string(),
+            task_id: "task-1".to_string(),
+            before_unix_seconds: 100,
+            max_rows: MAX_TELEMETRY_PRUNE_ROWS,
+            dry_run: true,
+            eligible_events: 0,
+            pruned_events: 0,
+            eligible_cost_evidence: 0,
+            cutoff_seq: None,
+            retention_floor_min_seq: None,
+        };
+        assert_eq!(validate_telemetry_prune_report(&empty), Ok(()));
     }
 }

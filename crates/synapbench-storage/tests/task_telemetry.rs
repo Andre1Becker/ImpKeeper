@@ -13,8 +13,8 @@ use synapbench_core::quota::{
 use synapbench_core::redaction::{PayloadRedactor, RedactionError, Redactor};
 use synapbench_core::task::{ResumePolicy, WaitReason};
 use synapbench_core::telemetry::{
-    MAX_TELEMETRY_DELEGATION_SLOT_CHARS, MAX_TELEMETRY_SOURCE_REF_CHARS, MAX_TELEMETRY_TRACE_LIMIT,
-    TELEMETRY_WAITING_REASONS, TracePhase, TraceSource,
+    MAX_TELEMETRY_DELEGATION_SLOT_CHARS, MAX_TELEMETRY_PRUNE_ROWS, MAX_TELEMETRY_SOURCE_REF_CHARS,
+    MAX_TELEMETRY_TRACE_LIMIT, TELEMETRY_WAITING_REASONS, TracePhase, TraceSource,
 };
 use synapbench_storage::{
     CacheObservationDraft, ContextEntryDraft, ContextSnapshotDraft, CostEvidenceDraft, Database,
@@ -481,7 +481,7 @@ fn fixture_trace_links_phases_and_subagents_with_stable_correlations() {
     let (_db_path, db, _clock) = build_fixture(&dir);
 
     let trace = db.task_trace(PROJECT, TASK, 256).expect("trace");
-    assert_eq!(trace.contract_version, 1);
+    assert_eq!(trace.contract_version, 2);
     assert_eq!(trace.project_id, PROJECT);
     assert_eq!(trace.task_id, TASK);
     assert_eq!(trace.limit, 256);
@@ -1074,7 +1074,7 @@ fn fixture_report_matches_hand_computed_totals_and_never_collapses_labels() {
     let (_db_path, db, _clock) = build_fixture(&dir);
     let report = db.task_usage_report(PROJECT, TASK).expect("report");
 
-    assert_eq!(report.contract_version, 1);
+    assert_eq!(report.contract_version, 2);
     assert_eq!(report.project_id, PROJECT);
     assert_eq!(report.task_id, TASK);
 
@@ -1351,7 +1351,7 @@ fn export_is_redacted_single_line_json_without_bodies_or_secrets() {
     let export = db
         .export_task_telemetry(PROJECT, TASK, 256, &canary_redactor)
         .expect("export");
-    assert_eq!(export.contract_version, 1);
+    assert_eq!(export.contract_version, 2);
     assert_eq!(export.export_format.as_str(), "json");
     let serialized = serde_json::to_string(&export).expect("serialize");
     assert!(!serialized.contains('\n'));
@@ -1696,6 +1696,106 @@ fn pruning_removes_events_and_evidence_without_reconstructing_totals() {
             .count(),
         1
     );
+}
+
+#[test]
+fn prune_task_telemetry_events_is_bounded_dry_run_default_and_dry_run_after_confirm() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("prune-cli.sqlite");
+    let clock = StepClock::new(T);
+    let mut db = open_db(&db_path, &clock);
+    let empty = Redactor::empty();
+    db.create_task(PROJECT, TASK, &clock, &empty)
+        .expect("create");
+    clock.at(T + 10);
+    db.claim_next_task(PROJECT, "worker-1", 3600, &clock, &empty)
+        .expect("claim")
+        .expect("claimed");
+    clock.at(T + 20);
+    for (cost_micros, label) in [
+        (500, TelemetryLabel::ProviderReported),
+        (9, TelemetryLabel::Estimated),
+    ] {
+        db.record_cost_evidence(
+            CostEvidenceDraft {
+                project_id: PROJECT,
+                task_id: TASK,
+                token_label: label,
+                tokens: TelemetryTokens {
+                    input_tokens: Some(100),
+                    output_tokens: Some(10),
+                    cache_read_tokens: Some(0),
+                    cache_write_tokens: Some(0),
+                    ..Default::default()
+                },
+                cost_label: label,
+                cost_micros: Some(cost_micros),
+                pricing: Some(eur_pricing()),
+                note: None,
+            },
+            &clock,
+            &empty,
+        )
+        .expect("cost evidence");
+        clock.at(T + 30);
+    }
+    db.create_task(OTHER, "other-task", &clock, &empty)
+        .expect("create other");
+
+    let dry = db
+        .prune_task_telemetry_events(PROJECT, TASK, T + 25, MAX_TELEMETRY_PRUNE_ROWS, false)
+        .expect("dry run");
+    assert!(dry.dry_run);
+    assert!(dry.eligible_events > 0);
+    assert_eq!(dry.pruned_events, 0);
+    assert!(dry.retention_floor_min_seq.is_none());
+    let floor_free = db
+        .task_usage_report(PROJECT, TASK)
+        .expect("report after dry");
+    assert_eq!(floor_free.cost.buckets.len(), 2);
+
+    let confirmed = db
+        .prune_task_telemetry_events(PROJECT, TASK, T + 25, MAX_TELEMETRY_PRUNE_ROWS, true)
+        .expect("confirmed prune");
+    assert!(!confirmed.dry_run);
+    assert_eq!(confirmed.pruned_events, confirmed.eligible_events);
+    assert_eq!(confirmed.retention_floor_min_seq, confirmed.cutoff_seq);
+    let floor = confirmed.retention_floor_min_seq.expect("floor");
+
+    // A later dry-run with remaining eligible events reports the persisted
+    // floor even though it is below the new cutoff, and deletes nothing.
+    let later = db
+        .prune_task_telemetry_events(PROJECT, TASK, T + 100, MAX_TELEMETRY_PRUNE_ROWS, false)
+        .expect("dry run after confirmed prune");
+    assert!(later.dry_run);
+    assert!(later.eligible_events > 0);
+    assert_eq!(later.pruned_events, 0);
+    assert_eq!(later.retention_floor_min_seq, Some(floor));
+    assert!(later.cutoff_seq.expect("cutoff") > floor);
+
+    assert_eq!(
+        storage_label(db.prune_task_telemetry_events(PROJECT, TASK, T + 100, 0, false)),
+        "telemetry_prune_refused"
+    );
+    assert_eq!(
+        storage_label(db.prune_task_telemetry_events(
+            PROJECT,
+            TASK,
+            T + 100,
+            MAX_TELEMETRY_PRUNE_ROWS + 1,
+            false
+        )),
+        "telemetry_limit"
+    );
+    let other_events: i64 = rusqlite::Connection::open(&db_path)
+        .expect("probe")
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE project_id = ?1 AND task_id = 'other-task'",
+            rusqlite::params![OTHER],
+            |row| row.get(0),
+        )
+        .expect("count other events");
+    assert_eq!(other_events, 1);
 }
 
 #[test]
