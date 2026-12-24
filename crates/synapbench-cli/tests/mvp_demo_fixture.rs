@@ -149,6 +149,8 @@ fn fixture_crate_really_contains_one_failing_test() {
         .args(["test", "--offline"])
         .current_dir(&root)
         .env("CARGO_TARGET_DIR", &target_dir)
+        .env("CARGO_TERM_COLOR", "never")
+        .env("NO_COLOR", "1")
         .output()
         .expect("launch fixture cargo test");
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
