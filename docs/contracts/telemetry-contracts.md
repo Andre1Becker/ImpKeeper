@@ -2,22 +2,22 @@
 
 | Field | Value |
 |---|---|
-| Telemetry contract | `TELEMETRY_CONTRACT_VERSION = 1` |
+| Telemetry contract | `TELEMETRY_CONTRACT_VERSION = 2` |
 | Event schema | `EVENT_SCHEMA_VERSION = 1` |
 | SQLite schema | `DB_SCHEMA_VERSION = 34` (unchanged; no migration) |
 | Owner | [WP10 Telemetry and analytics](../packages/WP10-telemetry-analytics.md) |
-| Latest change | Version 1, 2026-12-24, [ADR 0135](../adr/0135-wp10-task-trace-usage.md): fixture-backed minimal task trace, labelled usage report and redacted export over the existing event ledger and boundary telemetry |
+| Latest change | Version 2, 2026-12-24, [ADR 0136](../adr/0136-wp10-telemetry-cli-retention.md): fixture-backed `usage-report`/`--trace`/`--export` CLI and bounded `telemetry-prune` retention/deletion path over the derived trace and usage report |
 | History and evidence | [Version changelog](changelog/telemetry-contracts.md), [WP10 slice evidence](../packages/evidence/WP10-telemetry-analytics-slices.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
 ## Scope
 
-This contract defines the derived, fixture-backed read models over the existing event ledger and boundary telemetry of WP10 scope item 1: one linked task trace, one usage report and one redacted export. It adds no SQLite schema, migration, event type, backend write path, UI or live read-model server; all data is derived from rows recorded by the existing WP05, WP06, WP07 and WP09 slices and every scenario is fixture-only.
+This contract defines the derived, fixture-backed read models over the existing event ledger and boundary telemetry of WP10 scope item 1: one linked task trace, one usage report, one redacted export and their CLI read/export/retention surface. It adds no SQLite schema, migration, event type, backend write path, UI or live read-model server; all data is derived from rows recorded by the existing WP05, WP06, WP07 and WP09 slices and every scenario is fixture-only.
 
-- The contract covers the record shapes, correlation IDs, the five-label vocabulary and its per-value rules, pricing snapshot and cost rules, aggregation and comparison definitions, export format, retention and deletion semantics, redaction rules and the fixture scenario (WP10 scope item 1, [Round 10](../round-10-decisions.md) Q190, [work plan](../work-plan/telemetry.md)).
-- The read path is a pure projection: `synapbench-storage::task_telemetry` reads the retained rows of one project and task and writes nothing — no event, row, audit entry, schema change, lease, approval, grant, budget or authority change. `synapbench-orchestrator::telemetry` exposes read-only wrappers with the same guarantees. No call invokes a provider, model, worker, network, credential or paid route.
-- Version constants unchanged: `DB_SCHEMA_VERSION = 34`, `EVENT_SCHEMA_VERSION = 1`, `PRODUCT_API_CONTRACT_VERSION = 12`, `API_SCHEMA_VERSION = 1`, `CURSOR_VERSION = 1`, `PROVIDER_CONTRACT_VERSION = 4`, `QUOTA_FAILOVER_CONTRACT_VERSION = 7`, `ORCHESTRATOR_CONTRACT_VERSION = 37`, `RUNNER_CONTRACT_VERSION = 20`, `UI_CONTRACT_VERSION = 31`.
-- Out of scope in v1: the CLI `usage-report`/`trace` read and export command group, bounded retention/deletion commands, instrumentation across WP03–09, Model Performance Registry, analytics aggregation/filters/comparison, analytics UI (WP13), price tables and live provider evidence.
+- The contract covers the record shapes, correlation IDs, the five-label vocabulary and its per-value rules, pricing snapshot and cost rules, aggregation and comparison definitions, export format, retention and deletion semantics, redaction rules, the fixture scenario and the CLI `usage-report`/`telemetry-prune` surface (WP10 scope item 1, [Round 10](../round-10-decisions.md) Q190, [work plan](../work-plan/telemetry.md)).
+- The read path is a pure projection: `synapbench-storage::task_telemetry` reads the retained rows of one project and task and writes nothing — no event, row, audit entry, schema change, lease, approval, grant, budget or authority change. `synapbench-orchestrator::telemetry` exposes read-only wrappers with the same guarantees. The CLI opens an existing database read-only for report, trace, export and dry-run prune (never creating or migrating it) and only a confirmed `telemetry-prune --confirm` deletes bounded task events. No call invokes a provider, model, worker, network, credential or paid route.
+- Version constants: `TELEMETRY_CONTRACT_VERSION = 2`; unchanged: `DB_SCHEMA_VERSION = 34`, `EVENT_SCHEMA_VERSION = 1`, `PRODUCT_API_CONTRACT_VERSION = 12`, `API_SCHEMA_VERSION = 1`, `CURSOR_VERSION = 1`, `PROVIDER_CONTRACT_VERSION = 4`, `QUOTA_FAILOVER_CONTRACT_VERSION = 7`, `ORCHESTRATOR_CONTRACT_VERSION = 37`, `RUNNER_CONTRACT_VERSION = 20`, `UI_CONTRACT_VERSION = 31`.
+- Out of scope in v2: configurable retention policies, schedules or background deletion, deletion audit rows and deletion of non-event telemetry tables; instrumentation across WP03–09, Model Performance Registry, analytics aggregation/filters/comparison, analytics UI (WP13), price tables and live provider evidence.
 
 ## Labels and value rules
 
@@ -40,7 +40,7 @@ Every value carries one of the five `TelemetryLabel` values from `synapbench-cor
 
 ### Task trace
 
-`TaskTrace` exact keys: `contract_version` (`1`), `project_id`, `task_id`, `limit` (`1..=256`), `truncated` (boolean) and `entries`.
+`TaskTrace` exact keys: `contract_version` (`2`), `project_id`, `task_id`, `limit` (`1..=256`), `truncated` (boolean) and `entries`.
 
 `TaskTraceEntry` exact keys:
 
@@ -76,7 +76,7 @@ Trace sources and ordering:
 
 ### Usage report
 
-`UsageReport` exact keys: `contract_version` (`1`), `project_id`, `task_id`, `elapsed_seconds`, `waiting_seconds`, `waiting_by_reason`, `token_totals`, `cache_observations`, `cache_hit_rate_percent`, `requested_effort`, `effective_effort`, `cost`, `task_outcome`, `attempts`, `retries`, `restarts`, `tool_calls`, `errors`, `timeouts`, `compressions`, `checkpoints`, `rotations`, `failovers`, `confirmed_effects`, `rejected_effects`, `uncertain_effects`, `subagent_spans`, `subagent_open`, `subagent_aggregate_seconds`, `subagent_parallel_seconds`.
+`UsageReport` exact keys: `contract_version` (`2`), `project_id`, `task_id`, `elapsed_seconds`, `waiting_seconds`, `waiting_by_reason`, `token_totals`, `cache_observations`, `cache_hit_rate_percent`, `requested_effort`, `effective_effort`, `cost`, `task_outcome`, `attempts`, `retries`, `restarts`, `tool_calls`, `errors`, `timeouts`, `compressions`, `checkpoints`, `rotations`, `failovers`, `confirmed_effects`, `rejected_effects`, `uncertain_effects`, `subagent_spans`, `subagent_open`, `subagent_aggregate_seconds`, `subagent_parallel_seconds`.
 
 | Field | Shape and derivation |
 |---|---|
@@ -108,10 +108,56 @@ Trace sources and ordering:
 
 ### Export
 
-`TelemetryExport` exact keys: `contract_version` (`1`), `export_format` (`json`), `project_id`, `task_id`, `trace`, `usage_report`.
+`TelemetryExport` exact keys: `contract_version` (`2`), `export_format` (`json`), `project_id`, `task_id`, `trace`, `usage_report`.
 
 - Format: one compact single-line UTF-8 JSON object in declaration key order (`serde_json::to_string`, no trailing newline), containing only the keys above. `trace`, `usage_report` and every nested record carry exactly their documented keys; the ids and the trace's `project_id`/`task_id` must equal the export ids and every trace correlation id must match. Any extra, missing or inconsistent key fails `telemetry_export` (storage: `telemetry_payload`).
 - No prompt, raw output, event payload body, message text, reasoning content, reasoning summary, tool argument or raw tool output exists anywhere in the export; the export carries metadata, counts, labels, bounded tokens, currency and pricing snapshot version only.
+
+### Prune report
+
+`TelemetryPruneReport` exact keys: `contract_version` (`2`), `project_id`, `task_id`, `before_unix_seconds` (positive Unix seconds), `max_rows` (`MAX_TELEMETRY_PRUNE_ROWS = 256`), `dry_run` (boolean), `eligible_events`, `pruned_events`, `eligible_cost_evidence` (all `u64`), `cutoff_seq` (`u64` or `null`) and `retention_floor_min_seq` (`u64` or `null`).
+
+- `eligible_events` counts the named task's retained events with `created_at < before_unix_seconds`; `eligible_cost_evidence` counts the eligible events of type `cost_evidence_recorded`; `pruned_events` is `0` when `dry_run` is true and equals `eligible_events` after a confirmed call (both `0` when none is eligible).
+- `cutoff_seq` is one above the highest eligible event sequence (`null` when no event is eligible); `retention_floor_min_seq` is the persisted retention floor after the call (`null` when no floor is recorded). Core validation enforces `before_unix_seconds > 0`, `max_rows = 256`, `eligible_events ≤ max_rows`, the `pruned_events` rules, `cutoff_seq` presence exactly when `eligible_events > 0` and a floor at least `cutoff_seq` once rows are pruned; failure returns `telemetry_prune` (storage: `telemetry_payload`).
+
+## CLI surface
+
+Two subcommands in `crates/synapbench-cli` (`synapbench` binary) expose the read models over a real database. Both never create or migrate a database, never make a network or provider call and never write outside a confirmed prune or the explicit export target.
+
+### `synapbench usage-report`
+
+Flags: `--db <PATH>` (required, existing SQLite database), `--project <ID>` (required), `--task <ID>` (optional in the flag list but required by this contract version: omitting it fails closed with `telemetry_identity`), `--json` (compact single-line JSON instead of human text), `--trace` (emit the `TaskTrace` record instead of the `UsageReport`; default is the report), `--limit <N>` (trace/export limit, default `256`, valid `1..=256`), `--export <PATH>` (write the `TelemetryExport` file in addition to the stdout view) and repeatable `--canary <VALUE>` (at most `MAX_TELEMETRY_CANARIES = 16` non-empty values of 1..=`MAX_TELEMETRY_CANARY_CHARS = 256` characters, registered with the `Redactor` and `SecretScanner`, never echoed to stdout or stderr).
+
+- JSON output: `UsageReport` (default) or `TaskTrace` (`--trace`) with exactly the record keys above and no wrapper object; `contract_version = 2`.
+- Human output: deterministic lines carrying `project`, `task`, the contract version and every field with its label (`label=value` for `LabelledCount`/`LabelledText`, `label=unknown` and never `label=0` for unknown values), fixed-order waiting reasons, per-label token rows with `unknown` for `null` sums, cache rows, `cache_hit_rate_percent`, effort lines, cost record counts and `currency pricing_snapshot_version label records=N cost_micros=M` bucket lines, outcome and count lines with their labels. Trace human output prints `limit`, `truncated`, `entries` and one line per entry with ordinal, `source_ref`, `kind`, `recorded_at`, `state_version`, `label`, phase, attempt, session, subagent, tool, request and workflow (`unknown` when `null`).
+- Read order: identity (`telemetry_identity`), limit (`telemetry_limit`), schema (`telemetry_schema`), task load (`task_not_found`/`project_mismatch`), payload (`telemetry_payload`), overflow (`telemetry_overflow`), redaction (`telemetry_redaction`).
+- Export: checks the target path does not exist (`telemetry_export_exists`) before writing; computes the export through `export_task_telemetry` with the `--canary` redactor and then runs `synapbench_security::scanner::guarded_export` over the complete export value with the same scanner; requires the serialized bytes to equal the contract single-line `TelemetryExport` JSON (compact, no trailing newline) and contain no registered canary; creates the target with exclusive create only after every check passes and removes the file if writing fails (no partial or leaky file). Any redactor change, scanner match or canary validation failure returns `telemetry_redaction` and writes nothing.
+
+### `synapbench telemetry-prune`
+
+Flags: `--db <PATH>` (required, existing SQLite database), `--project <ID>` (required), `--task <ID>` (required by this contract version: omitting it fails closed with `telemetry_identity`), `--before <UNIX_SECONDS>` (required explicit positive Unix second bound), `--confirm` (perform deletion; without it the command is a read-only dry-run) and `--json`.
+
+- Output: `TelemetryPruneReport` exact keys as JSON or deterministic human lines with `project`, `task`, `before_unix_seconds`, `max_rows`, `mode` (`dry_run` or `confirmed`), `eligible_events`, `pruned_events`, `eligible_cost_evidence`, `cutoff_seq` (`unknown` when `null`) and `retention_floor_min_seq` (`unknown` when `null`).
+- Refusals: `--before <= 0` and ambiguous non-prefix timestamp boundaries return `telemetry_prune_refused`; more than `256` eligible events return `telemetry_limit`; missing database/unreadable file returns `telemetry_database`; schema mismatch returns `telemetry_schema`; task load and payload failures keep their fixed labels. No argument combination deletes without `--confirm`; no row outside the named `(project_id, task_id)` and `created_at < before_unix_seconds` bound is ever deleted.
+
+### Exit codes and failure labels
+
+Exit code `0` on success, `1` on any fail-closed refusal with a single `error: <label>` line on stderr (never echoing a canary value), and `2` for clap usage errors (unknown subcommand/flag, missing required flag, non-numeric value).
+
+| Label | Condition |
+|---|---|
+| `telemetry_identity` | Invalid or missing `--project`/`--task` identity token, or `--task` omitted. |
+| `telemetry_limit` | `--limit` outside `1..=256`, more than 16 `--canary` values, or more than `MAX_TELEMETRY_PRUNE_ROWS` eligible prune rows. |
+| `telemetry_database` | Database path missing, unreadable or not a SQLite database; the CLI never creates one. |
+| `telemetry_schema` | Schema version differs from `DB_SCHEMA_VERSION = 34` or a required table or column is missing. |
+| `task_not_found` | Task absent or not visible in the database. |
+| `project_mismatch` | Task exists under another project. |
+| `telemetry_payload` | Malformed, missing or inconsistent stored row or payload, or an invalid produced record. |
+| `telemetry_overflow` | Checked sum or cost bucket bound exceeded. |
+| `telemetry_redaction` | Redactor failure or change, scanner match, or invalid/empty/oversized canary value. |
+| `telemetry_export_exists` | Export target path already exists; the existing file is left unchanged. |
+| `telemetry_io` | Export file write failure; any partial file is removed. |
+| `telemetry_prune_refused` | Non-positive `--before` or non-prefix timestamp boundary where a lower sequence is not older than the bound. |
 
 ## Validation order, bounds and fixed labels
 
@@ -135,19 +181,21 @@ Required tables: `tasks`, `events`, `task_attempts`, `task_delegations`, `task_h
 - Event retention follows the existing task-scoped event retention floor: `prune_events_before(project, task, min_seq)` removes the task's older events and their FTS rows (including any `cost_evidence_recorded` event among them) and records the floor. Pruned events and pruned cost evidence disappear from the trace and report and are not reconstructed; the report aggregates only retained rows, the trace `truncated` flag refers to retained entries only, and a pruned `task_created` event leaves the status timeline incomplete so waiting time becomes `unknown` rather than being reconstructed. The replay floor and `ResyncRequired` semantics are unchanged.
 - `task_attempts`, `task_delegations`, `task_handovers`, `step_outcomes`, `context_cache_observations`, `route_selection_explanations`, `failover_decisions` and `extension_worker_runs` are not event-pruned; they stay visible in the trace and report until their own existing deletion semantics apply.
 - Project isolation: every query filters on `project_id` and `task_id`; a task in another project fails `task_not_found` or `project_mismatch` through the existing task load, and another project's rows never contribute to a trace, report or export.
-- Configurable retention, bounded deletion commands, deletion audit rows and the CLI report/export/retention command group are the next slice and are carried forward.
+- Bounded deletion command: `synapbench telemetry-prune` deletes only the named task's events with `created_at < before_unix_seconds` through the existing task-scoped retention floor (events, their FTS rows and the floor in one transaction), at most `MAX_TELEMETRY_PRUNE_ROWS = 256` eligible rows per call. It is a read-only dry-run unless `--confirm` is passed, refuses `telemetry_limit` above the row bound and `telemetry_prune_refused` for a non-prefix timestamp boundary (a task event with a sequence below the cutoff that is not older than the bound), never deletes rows of another project or task and is never automatic, scheduled or run in the background. `eligible_cost_evidence` counts eligible `cost_evidence_recorded` events; pruned cost evidence disappears from the trace and report as above.
+- Configurable retention policies, scheduled retention, deletion audit rows and deletion of the non-event telemetry tables are carried forward.
 
 ## Redaction and privacy rules
 
 - Default collection keeps metadata, counts, labels, bounded correlation tokens, currency and pricing snapshot version only; it never stores or emits prompts, raw outputs, message bodies, reasoning content, reasoning summaries, tool arguments or raw tool outputs.
 - No hidden chain-of-thought content is stored, read or emitted: the only reasoning-related value is the numeric `reasoning_tokens` count in token totals, and no field name, key or record carries reasoning text.
 - `export_task_telemetry` applies the caller's `PayloadRedactor` to the complete export JSON value and compares it with the original: a failing redactor or any change (a registered secret appearing anywhere in the export) fails closed with `telemetry_redaction` and returns no export. Identity tokens are validated before any read.
+- The CLI `--export` path additionally runs `synapbench_security::scanner::guarded_export` with the `--canary` scanner over the complete export value and refuses to create the target file when the redactor fails or any registered canary (raw or encoded) would survive; every check happens before the exclusive file creation and a failed write removes the partial file, so a refusal leaves no file and an existing target is never overwritten.
 - A canary value placed in fixture writes (as an identity, pricing version, note or actor) is refused by the existing write validators, and a byte scan of the serialized export, the SQLite database and its WAL file proves the canary never appears.
 
 ## Fixture scenario and verification
 
 - `trace-usage` orchestrator fixture scenario (`synapbench orchestrator-fixture --scenario trace-usage`, registered in CI): one synthetic project and task across `queue`, `execution`, `waiting` (approval), `paused` and `provider_change` handover phases with two subagent slots (one nested, overlapping), step outcomes (`tool_call`, `failure`, `compression`), a checkpoint, a failover decision, provider-reported and estimated cache observations, and `measured`, `provider_reported`, `calculated`, `estimated` and `unknown` cost evidence. The scenario asserts the complete ordered 30-entry trace (every `source_ref`, kind, timestamp, phase, attempt, session, tool, subagent, state version and label against the hand-computed sequence), the hand-computed report totals per label and reason, cost buckets separated by currency, pricing snapshot version and label, the `unknown` requested effort and token sums, the bounded trace limit and truncation, a refusal matrix for identity, bounds, missing and foreign-project tasks, the read-only guarantee (task row, replayed events, cost evidence summary and event and audit-log row counts unchanged), retention pruning removing pruned evidence from the report, and canary absence in the export and database/WAL bytes. It prints one JSON object with the contract and schema versions, boolean check results and `canary_absent`.
-- Integration tests in `synapbench-storage` and `synapbench-orchestrator` cover the validation matrix, label separation, cost currency and snapshot separation, cost bucket sums above the per-record bound, long delegation slot source refs and export, project isolation, retention pruning, no-state-change reads, stored-row tampering (cost payload, attempt mode, step kind, cache observation, timestamps, event seq, effort) and partial schema fail-closed parsing; unit tests in `synapbench-core` cover labelled-value invariants, phase mapping and the trace/report/export validation shapes including the source_ref grammar, correlation presence, within-source ordering, cache hit rate, uncached sum and subagent label rules. No test makes a live provider, network, credential or paid call.
+- Integration tests in `synapbench-storage` and `synapbench-orchestrator` cover the validation matrix, label separation, cost currency and snapshot separation, cost bucket sums above the per-record bound, long delegation slot source refs and export, project isolation, retention pruning, no-state-change reads, stored-row tampering (cost payload, attempt mode, step kind, cache observation, timestamps, event seq, effort) and partial schema fail-closed parsing; unit tests in `synapbench-core` cover labelled-value invariants, phase mapping and the trace/report/export validation shapes including the source_ref grammar, correlation presence, within-source ordering, cache hit rate, uncached sum and subagent label rules. Real-process CLI integration tests in `crates/synapbench-cli/tests/telemetry_cli.rs` run `synapbench usage-report` and `synapbench telemetry-prune` in a subprocess over a migrated synthetic SQLite fixture: report human and JSON output with exact keys, label separation, cost currency and pricing snapshot version and `unknown` values, trace output and bounded truncation, export contract single-line format and canary absence in the export and database/WAL bytes, fail-closed redaction and existing-target refusal with no file, prune dry-run versus confirmed counts, row-bound and prefix-boundary refusals, project/task isolation, invalid arguments, missing database and schema mismatch exit codes. No test makes a live provider, network, credential or paid call.
 
 ## Cross-package integration
 
@@ -167,4 +215,4 @@ This contract integrates the recorded boundary telemetry of WP05–WP09. The pac
 
 ## Carried forward
 
-Requested-effort recording; request-, tool-name- and workflow-level correlation ids; per-request latency, time-to-first-token, stream and total latency, throughput, finish reason and HTTP status; tool latency, CPU time, peak memory and non-extension timeouts; provider price tables and price refresh; configurable retention, bounded deletion commands, deletion audit and the CLI read/export/retention command group; WP10 instrumentation across WP03–09; Model Performance Registry and calibration; analytics aggregation, filters, comparison and UI (WP13); independent data-integrity and privacy review; WP15 review; Gates D and E.
+Requested-effort recording; request-, tool-name- and workflow-level correlation ids; per-request latency, time-to-first-token, stream and total latency, throughput, finish reason and HTTP status; tool latency, CPU time, peak memory and non-extension timeouts; provider price tables and price refresh; configurable retention policies, scheduled retention, deletion audit rows and deletion of non-event telemetry tables; WP10 instrumentation across WP03–09; Model Performance Registry and calibration; analytics aggregation, filters, comparison and UI (WP13); independent data-integrity and privacy review; WP15 review; Gates D and E.
