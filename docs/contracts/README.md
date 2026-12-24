@@ -12,6 +12,5 @@ Contracts already in this format:
 - [Orchestrator](orchestrator-contracts.md) ([changelog](changelog/orchestrator-contracts.md)).
 - [Interface](interface-contracts.md) ([changelog](changelog/interface-contracts.md)).
 - [Telemetry](telemetry-contracts.md) ([changelog](changelog/telemetry-contracts.md)).
-- [Security view](security-view-contracts.md).
 
 The other contracts still use the earlier append-only format and move over in separate slices.
