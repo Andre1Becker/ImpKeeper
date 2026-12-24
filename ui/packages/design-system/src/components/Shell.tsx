@@ -106,6 +106,7 @@ import { CommandPalette, type PaletteCommand } from './CommandPalette';
 import { EtaDetailSection } from './Eta';
 import { KnowledgeView } from './KnowledgeView';
 import { VaultView } from './VaultView';
+import { ExtensionView } from './ExtensionView';
 import { ModelDisplay, ModelQuotaDetailSection } from './ModelDisplay';
 import { OfficeView, OfficeWorkerSection } from './OfficeView';
 import { AgentsTaskView, GoalsTaskView, GraphTaskView } from './OrchestratorViews';
@@ -1481,6 +1482,8 @@ export function Shell({ fixture, timeZone }: ShellProps) {
                   <KnowledgeView model={fixture.knowledge} />
                 ) : taskView === 'vault' ? (
                   <VaultView model={fixture.vault} />
+                ) : taskView === 'extensions' ? (
+                  <ExtensionView model={fixture.extensions} />
                 ) : taskView === 'office' ? (
                   scenario && officeProjectionResult ? (
                     <OfficeView

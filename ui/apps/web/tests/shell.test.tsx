@@ -1232,3 +1232,314 @@ describe('vault management view in jsdom', () => {
     expect(screen.queryByTestId('vault-credentials')).toBeNull();
   });
 });
+
+describe('extension management view in jsdom', () => {
+  it('renders installed extension metadata, activation, permissions, provenance and advisories read-only', () => {
+    const { container } = render(<Shell fixture={fixture} />);
+    expect(screen.getByTestId('view-extensions').getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(screen.getByTestId('view-extensions'));
+    expect(screen.getByTestId('view-extensions').getAttribute('aria-pressed')).toBe('true');
+    const view = screen.getByTestId('extension-view');
+    expect(within(view).queryAllByRole('button')).toHaveLength(0);
+
+    const rowIds = [...container.querySelectorAll('[data-testid^="extension-row-"]')].map((node) =>
+      node.getAttribute('data-testid'),
+    );
+    expect(rowIds).toEqual([
+      'extension-row-plugin-cache-warmer-0.3.0',
+      'extension-row-skill-diff-reviewer-1.2.0',
+      'extension-row-tool-lint-fix-0.9.3',
+    ]);
+
+    const skillRow = screen.getByTestId('extension-row-skill-diff-reviewer-1.2.0');
+    expect(skillRow.textContent).toContain('Diff Reviewer');
+    expect(skillRow.textContent).toContain('Id: skill-diff-reviewer');
+    expect(skillRow.textContent).toContain('Version: 1.2.0');
+    expect(skillRow.textContent).toContain('Type: Skill');
+    expect(skillRow.textContent).toContain('Origin: Local directory · Install scope: Project');
+    expect(skillRow.textContent).toContain('Reviews recorded diffs against project conventions.');
+    const installPill = screen.getByTestId('extension-install-state-skill-diff-reviewer-1.2.0');
+    expect(installPill.textContent).toBe('Installed (disabled)');
+    expect(installPill.getAttribute('data-install-state')).toBe('installed_disabled');
+    expect(installPill.querySelector('.ph')?.getAttribute('aria-hidden')).toBe('true');
+
+    const activation = screen.getByTestId('extension-activation-skill-diff-reviewer-1.2.0');
+    expect(activation.getAttribute('data-activation-summary')).toBe('active');
+    expect(activation.textContent).toContain('Activation: Active');
+    expect(activation.querySelector('.ph')?.getAttribute('aria-hidden')).toBe('true');
+    const scope = screen.getByTestId(
+      'extension-scope-skill-diff-reviewer-1.2.0-project-project-tidepool',
+    );
+    expect(scope.textContent).toContain('Project · project-tidepool');
+    expect(scope.querySelector('.sb-ext-pill')?.getAttribute('data-state')).toBe('active');
+    expect(scope.querySelector('.sb-ext-pill .ph')?.getAttribute('aria-hidden')).toBe('true');
+
+    const review = screen.getByTestId('extension-review-skill-diff-reviewer-1.2.0');
+    expect(review.textContent).toContain('Reviewed');
+    expect(review.querySelector('.sb-ext-pill .ph')?.getAttribute('aria-hidden')).toBe('true');
+    expect(
+      screen.getByTestId('extension-permission-summary-skill-diff-reviewer-1.2.0').textContent,
+    ).toBe('Permissions (2): File read × 1, Network × 1');
+    const permissions = screen.getByTestId('extension-permissions-skill-diff-reviewer-1.2.0');
+    expect(permissions.textContent).toContain('File read: src/**');
+    expect(permissions.textContent).toContain('Network: registry.local');
+
+    const skillProvenance = screen.getByTestId('extension-provenance-skill-diff-reviewer-1.2.0');
+    expect(skillProvenance.textContent).toContain('Trust class:');
+    expect(skillProvenance.textContent).toContain('Verified');
+    expect(skillProvenance.textContent).toContain(
+      'Source: Registry · Publisher: tidepool-publisher',
+    );
+    expect(skillProvenance.textContent).toContain('Signers: tidepool-signer');
+    expect(skillProvenance.textContent).toContain(
+      'License: Apache-2.0 · Integrity digest: Recorded · Local edited: No',
+    );
+    const skillEffective = screen.getByTestId(
+      'extension-effective-trust-skill-diff-reviewer-1.2.0',
+    );
+    expect(skillEffective.getAttribute('data-effective-trust')).toBe('verified');
+    expect(skillEffective.getAttribute('data-trust-forced')).toBe('false');
+
+    const skillCompatibility = screen.getByTestId(
+      'extension-compatibility-skill-diff-reviewer-1.2.0',
+    );
+    expect(skillCompatibility.textContent).toContain('Fully compatible');
+    expect(skillCompatibility.textContent).toContain('Adapted');
+    expect(skillCompatibility.querySelectorAll('.ph[aria-hidden="true"]').length).toBe(2);
+    expect(
+      screen.getByTestId('extension-advisory-match-skill-diff-reviewer-1.2.0-advisory-001')
+        .textContent,
+    ).toContain('Advisory');
+    expect(
+      screen.getByTestId('extension-advisory-match-skill-diff-reviewer-1.2.0-advisory-001')
+        .textContent,
+    ).toContain('Medium');
+
+    const quarantinedRow = screen.getByTestId('extension-row-plugin-cache-warmer-0.3.0');
+    expect(quarantinedRow.textContent).toContain('Type: Plugin');
+    expect(quarantinedRow.textContent).toContain('Origin: Archive');
+    const quarantinedActivation = screen.getByTestId(
+      'extension-activation-plugin-cache-warmer-0.3.0',
+    );
+    expect(quarantinedActivation.getAttribute('data-activation-summary')).toBe('revoked');
+    expect(quarantinedActivation.textContent).toContain('Activation: Revoked');
+    const quarantinedEffective = screen.getByTestId(
+      'extension-effective-trust-plugin-cache-warmer-0.3.0',
+    );
+    expect(quarantinedEffective.getAttribute('data-effective-trust')).toBe('quarantined');
+    expect(quarantinedEffective.getAttribute('data-trust-forced')).toBe('true');
+    expect(quarantinedEffective.textContent).toContain('Quarantined');
+    expect(quarantinedEffective.textContent).toContain('forced by revocation');
+    expect(
+      screen.getByTestId('extension-advisory-match-plugin-cache-warmer-0.3.0-revocation-001')
+        .textContent,
+    ).toContain('Revocation');
+    expect(
+      screen.getByTestId('extension-advisory-match-plugin-cache-warmer-0.3.0-revocation-001')
+        .textContent,
+    ).toContain('Critical');
+
+    const modifiedRow = screen.getByTestId('extension-row-tool-lint-fix-0.9.3');
+    expect(modifiedRow.textContent).toContain('Type: Tool');
+    expect(modifiedRow.textContent).toContain('Permission review:');
+    expect(screen.getByTestId('extension-review-tool-lint-fix-0.9.3').textContent).toContain(
+      'Unreviewed',
+    );
+    expect(screen.getByTestId('extension-permission-summary-tool-lint-fix-0.9.3').textContent).toBe(
+      'Permissions (1): File write × 1',
+    );
+    expect(screen.getByTestId('extension-provenance-tool-lint-fix-0.9.3').textContent).toContain(
+      'Modified',
+    );
+    expect(screen.getByTestId('extension-provenance-tool-lint-fix-0.9.3').textContent).toContain(
+      'License: MIT · Integrity digest: Not recorded · Local edited: Yes',
+    );
+    expect(screen.getByTestId('extension-compatibility-tool-lint-fix-0.9.3').textContent).toContain(
+      'Requires configuration',
+    );
+    expect(screen.getByTestId('extension-advisories-empty-tool-lint-fix-0.9.3').textContent).toBe(
+      'No matching advisories.',
+    );
+
+    expect(screen.getByTestId('extension-advisory-section').textContent).toContain(
+      'Advisories and revocations (2)',
+    );
+    expect(screen.getByTestId('extension-advisory-advisory-001').textContent).toContain(
+      'skill-diff-reviewer@1.2.0',
+    );
+    expect(screen.getByTestId('extension-advisory-advisory-001').textContent).toContain(
+      'Reason: deprecated-api · Issuer: tidepool-registry',
+    );
+    expect(screen.getByTestId('extension-advisory-revocation-001').textContent).toContain(
+      'plugin-cache-warmer@0.3.0',
+    );
+    expect(screen.getByTestId('extension-advisory-revocation-001').textContent).toContain(
+      'Reason: malicious-behavior · Issuer: tidepool-security',
+    );
+
+    const readonlyNote = screen.getByTestId('extension-readonly-note').textContent;
+    expect(readonlyNote).toContain('Read-only extension view');
+    expect(readonlyNote).toContain(
+      'no install, activate, deactivate, revoke, edit, delete or load control',
+    );
+    expect(readonlyNote).toContain('carried forward');
+    expect(readonlyNote).toContain('Local simulation');
+    expect(container.textContent).not.toContain(hiddenReasoningMarker);
+  });
+
+  it('renders the explicit empty states and a forced quarantine without provenance', () => {
+    const emptyProject = structuredClone(fixture);
+    emptyProject.extensions = {
+      schema_version: 1,
+      project_id: 'project-tidepool',
+      extensions: [],
+      advisories: [],
+    };
+    expect(validateShellFixture(emptyProject).ok).toBe(true);
+    render(<Shell fixture={emptyProject} />);
+    fireEvent.click(screen.getByTestId('view-extensions'));
+    expect(screen.getByTestId('extensions-empty').textContent).toBe(
+      'No extensions installed in this project.',
+    );
+    expect(screen.getByTestId('extension-advisories-empty').textContent).toBe(
+      'No recorded advisories.',
+    );
+    expect(screen.queryByTestId('extension-list')).toBeNull();
+    cleanup();
+
+    const sparse = structuredClone(fixture);
+    sparse.extensions = {
+      schema_version: 1,
+      project_id: 'project-tidepool',
+      extensions: [
+        {
+          extension_id: 'theme-contrast',
+          version: '2.0.0',
+          extension_type: 'theme',
+          name: 'Contrast Theme',
+          description: 'Recorded contrast theme metadata.',
+          origin_kind: 'manual',
+          install_state: 'installed_disabled',
+          install_scope: 'global',
+          activations: [],
+          permission_review: 'unreviewed',
+          permissions: [],
+          provenance: null,
+          compatibility_labels: [],
+        },
+      ],
+      advisories: [],
+    };
+    expect(validateShellFixture(sparse).ok).toBe(true);
+    render(<Shell fixture={sparse} />);
+    fireEvent.click(screen.getByTestId('view-extensions'));
+    const sparseView = screen.getByTestId('extension-view');
+    expect(
+      within(sparseView).getByTestId('extension-activations-empty-theme-contrast-2.0.0')
+        .textContent,
+    ).toBe('No recorded activation scopes.');
+    expect(
+      within(sparseView)
+        .getByTestId('extension-activation-theme-contrast-2.0.0')
+        .getAttribute('data-activation-summary'),
+    ).toBe('none');
+    expect(
+      within(sparseView).getByTestId('extension-permission-summary-theme-contrast-2.0.0')
+        .textContent,
+    ).toBe('No permission requests recorded.');
+    expect(
+      within(sparseView).getByTestId('extension-provenance-empty-theme-contrast-2.0.0').textContent,
+    ).toBe('No recorded provenance.');
+    expect(
+      within(sparseView).getByTestId('extension-compatibility-empty-theme-contrast-2.0.0')
+        .textContent,
+    ).toBe('No recorded compatibility labels.');
+    expect(
+      within(sparseView).getByTestId('extension-advisories-empty-theme-contrast-2.0.0').textContent,
+    ).toBe('No matching advisories.');
+    expect(within(sparseView).getByTestId('extension-advisories-empty').textContent).toBe(
+      'No recorded advisories.',
+    );
+    expect(
+      within(sparseView).queryByTestId('extension-effective-trust-theme-contrast-2.0.0'),
+    ).toBeNull();
+    cleanup();
+
+    const forced = structuredClone(sparse);
+    forced.extensions = {
+      ...sparse.extensions!,
+      advisories: [
+        {
+          advisory_id: 'revocation-002',
+          extension_id: 'theme-contrast',
+          version: '2.0.0',
+          kind: 'revocation',
+          severity: 'high',
+          reason: 'test-reason',
+          issuer: 'test-issuer',
+        },
+      ],
+    };
+    expect(validateShellFixture(forced).ok).toBe(true);
+    render(<Shell fixture={forced} />);
+    fireEvent.click(screen.getByTestId('view-extensions'));
+    expect(screen.getByTestId('extension-provenance-empty-theme-contrast-2.0.0').textContent).toBe(
+      'No recorded provenance.',
+    );
+    const forcedEffective = screen.getByTestId('extension-effective-trust-theme-contrast-2.0.0');
+    expect(forcedEffective.getAttribute('data-effective-trust')).toBe('quarantined');
+    expect(forcedEffective.getAttribute('data-trust-forced')).toBe('true');
+    expect(forcedEffective.textContent).toContain('forced by revocation');
+  });
+
+  it('fails closed on a canary-bearing payload without echoing the canary and renders the absent state', () => {
+    const canary = 'canary-extension-body-must-not-render';
+    const malicious = {
+      ...fixture,
+      extensions: {
+        ...(fixture.extensions as unknown as Record<string, unknown>),
+        extensions: (fixture.extensions?.extensions ?? []).map((row, index) =>
+          index === 0 ? { ...row, instruction_body: canary } : row,
+        ),
+      },
+    } as unknown as typeof fixture;
+    const validation = validateShellFixture(malicious);
+    expect(validation).toEqual({ ok: false, label: 'interface_fixture_extension' });
+    expect(JSON.stringify(validation)).not.toContain(canary);
+
+    const { container } = render(<Shell fixture={malicious} />);
+    fireEvent.click(screen.getByTestId('view-extensions'));
+    expect(screen.getByTestId('extension-unavailable').getAttribute('data-extension-reason')).toBe(
+      'interface_extension_payload',
+    );
+    expect(screen.queryByTestId('extension-list-section')).toBeNull();
+    expect(screen.queryByTestId('extension-provenance')).toBeNull();
+    expect(screen.queryByTestId('extension-advisory-section')).toBeNull();
+    expect(container.innerHTML).not.toContain(canary);
+    expect(container.textContent).not.toContain(canary);
+    expect(document.documentElement.outerHTML).not.toContain(canary);
+    cleanup();
+
+    const brokenSchema = {
+      ...fixture,
+      extensions: {
+        ...(fixture.extensions as unknown as Record<string, unknown>),
+        schema_version: 2,
+      },
+    } as unknown as typeof fixture;
+    render(<Shell fixture={brokenSchema} />);
+    fireEvent.click(screen.getByTestId('view-extensions'));
+    expect(screen.getByTestId('extension-unavailable').getAttribute('data-extension-reason')).toBe(
+      'interface_extension_payload',
+    );
+    expect(screen.queryByTestId('extension-list-section')).toBeNull();
+    cleanup();
+
+    render(<Shell fixture={{ ...fixture, extensions: null }} />);
+    fireEvent.click(screen.getByTestId('view-extensions'));
+    expect(screen.getByTestId('extension-empty').textContent).toBe(
+      'No extension read model in this fixture.',
+    );
+    expect(screen.queryByTestId('extension-list-section')).toBeNull();
+  });
+});

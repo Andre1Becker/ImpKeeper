@@ -4,6 +4,7 @@ import {
   FIXTURE_DIFF_LINE_MAX,
   FIXTURE_ETA_INVALID,
   FIXTURE_EVENT_INVALID,
+  FIXTURE_EXTENSION_INVALID,
   FIXTURE_INVALID,
   FIXTURE_KNOWLEDGE_INVALID,
   FIXTURE_MODEL_DISPLAY_INVALID,
@@ -26,6 +27,9 @@ describe('shared fixture validation', () => {
       expect(parsed.value.vault).not.toBeNull();
       expect(parsed.value.vault?.vault.state).toBe('locked');
       expect(parsed.value.vault?.credentials).toHaveLength(4);
+      expect(parsed.value.extensions).not.toBeNull();
+      expect(parsed.value.extensions?.extensions).toHaveLength(3);
+      expect(parsed.value.extensions?.advisories).toHaveLength(2);
       expect(parsed.value.achievements?.profile_id).toBe('owner-profile');
       expect(parsed.value.achievements?.unlocked_count).toBe(3);
       expect(parsed.value.achievements?.unseen_count).toBe(2);
@@ -188,6 +192,48 @@ describe('shared fixture validation', () => {
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
       expect(parsed.value.vault).toBeNull();
+    }
+  });
+
+  it('fails closed on a malformed extension read model and accepts an absent one', () => {
+    const extensionCanary = 'canary-fixture-extension-body-7c3d';
+    const badSchema = structuredClone(fixture) as unknown as Record<string, unknown>;
+    (badSchema.extensions as Record<string, unknown>).schema_version = 2;
+    expect(validateShellFixture(badSchema)).toEqual({
+      ok: false,
+      label: FIXTURE_EXTENSION_INVALID,
+    });
+
+    const crossProject = structuredClone(fixture) as unknown as Record<string, unknown>;
+    (crossProject.extensions as Record<string, unknown>).project_id = 'project-other';
+    expect(validateShellFixture(crossProject)).toEqual({
+      ok: false,
+      label: FIXTURE_EXTENSION_INVALID,
+    });
+
+    const unsorted = structuredClone(fixture) as unknown as Record<string, unknown>;
+    const rows = (unsorted.extensions as Record<string, unknown>).extensions as unknown[];
+    (unsorted.extensions as Record<string, unknown>).extensions = [rows[1], rows[0], rows[2]];
+    expect(validateShellFixture(unsorted)).toEqual({
+      ok: false,
+      label: FIXTURE_EXTENSION_INVALID,
+    });
+
+    const bodyBearing = structuredClone(fixture) as unknown as Record<string, unknown>;
+    const bodyRow = (
+      (bodyBearing.extensions as Record<string, unknown>).extensions as Record<string, unknown>[]
+    )[0]!;
+    bodyRow.instruction_body = extensionCanary;
+    const bodyResult = validateShellFixture(bodyBearing);
+    expect(bodyResult).toEqual({ ok: false, label: FIXTURE_EXTENSION_INVALID });
+    expect(JSON.stringify(bodyResult)).not.toContain(extensionCanary);
+
+    const absent = structuredClone(fixture) as unknown as Record<string, unknown>;
+    delete absent.extensions;
+    const parsed = validateShellFixture(absent);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.extensions).toBeNull();
     }
   });
 

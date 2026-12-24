@@ -1630,6 +1630,156 @@ pre {
   background: color-mix(in srgb, var(--danger) 10%, var(--panel));
 }
 
+/* ---------- extension registry and provenance management view ---------- */
+.sb-ext {
+  gap: 12px;
+}
+.sb-ext-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  background: var(--panel);
+  box-shadow: var(--inset);
+}
+.sb-ext-section h4 {
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  font-weight: 650;
+}
+.sb-ext-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.sb-ext-status[data-activation-summary='active'] {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 35%, transparent);
+  background: color-mix(in srgb, var(--success) 10%, var(--panel));
+}
+.sb-ext-status[data-activation-summary='deactivated'] {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 35%, transparent);
+  background: color-mix(in srgb, var(--warning) 10%, var(--panel));
+}
+.sb-ext-status[data-activation-summary='revoked'] {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+  background: color-mix(in srgb, var(--danger) 10%, var(--panel));
+}
+.sb-extension-list,
+.sb-ext-advisory-list,
+.sb-ext-activations,
+.sb-ext-permissions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+.sb-extension,
+.sb-ext-advisory {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: var(--panel-2);
+}
+.sb-extension-head,
+.sb-ext-advisory-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+.sb-ext-meta {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.sb-ext-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.sb-ext-pill[data-state='active'],
+.sb-ext-pill[data-review='reviewed'],
+.sb-ext-pill[data-trust-class='verified'],
+.sb-ext-pill[data-trust-class='built_in'] {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 35%, transparent);
+  background: color-mix(in srgb, var(--success) 10%, var(--panel));
+}
+.sb-ext-pill[data-state='deactivated'],
+.sb-ext-pill[data-review='unreviewed'],
+.sb-ext-pill[data-trust-class='modified'],
+.sb-ext-pill[data-trust-class='local'],
+.sb-ext-pill[data-severity='medium'] {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 35%, transparent);
+  background: color-mix(in srgb, var(--warning) 10%, var(--panel));
+}
+.sb-ext-pill[data-state='revoked'],
+.sb-ext-pill[data-trust-class='quarantined'],
+.sb-ext-pill[data-advisory-kind='revocation'],
+.sb-ext-pill[data-severity='high'],
+.sb-ext-pill[data-severity='critical'] {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+  background: color-mix(in srgb, var(--danger) 10%, var(--panel));
+}
+.sb-ext-activation,
+.sb-ext-review,
+.sb-ext-provenance-line,
+.sb-ext-compatibility-row,
+.sb-ext-compatibility,
+.sb-ext-advisory-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.sb-ext-scope {
+  overflow-wrap: anywhere;
+}
+.sb-ext-provenance {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.sb-ext-matching-advisories {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 /* ---------- orchestrator views: graph, agents, goals ---------- */
 .sb-graph-layers {
   display: flex;

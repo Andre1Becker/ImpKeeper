@@ -143,6 +143,7 @@ test('keyboard-only walkthrough reaches every shell action with visible focus', 
     'view-goals',
     'view-knowledge',
     'view-vault',
+    'view-extensions',
     'layout-preset-focus',
     'layout-preset-control-center',
     'family-relay',
@@ -258,6 +259,13 @@ test('keyboard-only walkthrough reaches every shell action with visible focus', 
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('view-vault')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('vault-view')).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByTestId('shell-root')).toBeVisible();
+  expect(await tabToTestId(page, 'view-extensions')).toBe(true);
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('view-extensions')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('extension-view')).toBeVisible();
 });
 
 test('screen-reader announcements are grouped per change and never per event or token', async ({
@@ -406,6 +414,23 @@ test('200 percent zoom keeps the shell usable without horizontal overflow', asyn
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze();
   expect(vaultAxe.violations, 'vault view axe at 200 percent zoom').toEqual([]);
+  await page.getByTestId('view-extensions').click();
+  await expect(page.getByTestId('extension-view')).toBeVisible();
+  const extensionMetrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    verticalOverflow: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+  }));
+  expect(
+    extensionMetrics.horizontalOverflow,
+    'extension view horizontal overflow',
+  ).toBeLessThanOrEqual(1);
+  expect(extensionMetrics.verticalOverflow, 'extension view vertical overflow').toBeLessThanOrEqual(
+    1,
+  );
+  const extensionAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(extensionAxe.violations, 'extension view axe at 200 percent zoom').toEqual([]);
   await page.getByTestId('scenario-eta').click();
   for (const view of ['list', 'board', 'timeline'] as const) {
     await page.getByTestId(`view-${view}`).click();
@@ -524,6 +549,13 @@ const VAULT_CONTRAST_SELECTORS = [
   '.sb-vault-pill',
   '.sb-vault-credential .sb-task-title',
   '.sb-vault-section h4',
+] as const;
+
+const EXTENSION_CONTRAST_SELECTORS = [
+  '.sb-ext-status',
+  '.sb-ext-pill',
+  '.sb-extension .sb-task-title',
+  '.sb-ext-section h4',
 ] as const;
 
 const ORCHESTRATOR_CONTRAST_SELECTORS = {
@@ -982,6 +1014,19 @@ test('computed text and control-boundary contrast passes in both appearances acr
           `${theme} vault sampled ${selector}`,
         ).toBeGreaterThan(0);
       }
+      await page.getByTestId('view-extensions').click();
+      await settle(page);
+      const extensionAudit = await auditRenderedContrast(page, `${theme} extension view`, {
+        text: [...EXTENSION_CONTRAST_SELECTORS],
+        boundary: [],
+      });
+      failures.push(...extensionAudit.failures);
+      for (const selector of EXTENSION_CONTRAST_SELECTORS) {
+        expect(
+          extensionAudit.sampled[selector] ?? 0,
+          `${theme} extension sampled ${selector}`,
+        ).toBeGreaterThan(0);
+      }
       await page.getByTestId('scenario-eta').click();
       await page.getByTestId('view-office').click();
       await page.getByTestId('office-worker-lead:task-eta-deadline').click();
@@ -1150,6 +1195,20 @@ test('status is never conveyed by colour alone in every scenario', async ({ page
   expect(vaultPillCount, 'vault view status pills').toBeGreaterThan(0);
   for (let index = 0; index < vaultPillCount; index += 1) {
     const pill = vaultPills.nth(index);
+    await expect(pill.locator('.ph')).toHaveCount(1);
+    await expect(pill.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
+    await expect(pill).not.toBeEmpty();
+  }
+  await page.getByTestId('view-extensions').click();
+  const extensionActivation = page.getByTestId('extension-activation-skill-diff-reviewer-1.2.0');
+  await expect(extensionActivation.locator('.ph')).toHaveCount(1);
+  await expect(extensionActivation.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
+  await expect(extensionActivation).not.toBeEmpty();
+  const extensionPills = page.getByTestId('extension-view').locator('.sb-ext-pill');
+  const extensionPillCount = await extensionPills.count();
+  expect(extensionPillCount, 'extension view state pills').toBeGreaterThan(0);
+  for (let index = 0; index < extensionPillCount; index += 1) {
+    const pill = extensionPills.nth(index);
     await expect(pill.locator('.ph')).toHaveCount(1);
     await expect(pill.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
     await expect(pill).not.toBeEmpty();

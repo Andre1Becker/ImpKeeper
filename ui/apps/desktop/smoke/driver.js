@@ -875,6 +875,135 @@
           byTestId('view-conversation').getAttribute('aria-pressed') === 'true',
       );
 
+      // --- Read-only extension registry and provenance management view ---
+      check(
+        'extension.switcherPresent',
+        !!byTestId('view-extensions') &&
+          byTestId('view-extensions').getAttribute('aria-pressed') === 'false',
+      );
+      byTestId('view-extensions').click();
+      await nextFrame();
+      check(
+        'extension.viewPresent',
+        !!byTestId('extension-view') &&
+          !byTestId('thread') &&
+          byTestId('view-extensions').getAttribute('aria-pressed') === 'true',
+      );
+      var extensionRowIds = allBySelector('[data-testid^="extension-row-"]').map(function (node) {
+        return node.getAttribute('data-testid');
+      });
+      check(
+        'extension.installedMetadata',
+        extensionRowIds.join('|') ===
+          'extension-row-plugin-cache-warmer-0.3.0|extension-row-skill-diff-reviewer-1.2.0|extension-row-tool-lint-fix-0.9.3' &&
+          contentOf(byTestId('extension-row-skill-diff-reviewer-1.2.0')).indexOf('Diff Reviewer') >=
+            0 &&
+          contentOf(byTestId('extension-row-skill-diff-reviewer-1.2.0')).indexOf('Type: Skill') >=
+            0 &&
+          contentOf(byTestId('extension-install-state-skill-diff-reviewer-1.2.0')).indexOf(
+            'Installed (disabled)',
+          ) >= 0 &&
+          byTestId('extension-install-state-skill-diff-reviewer-1.2.0').getAttribute(
+            'data-install-state',
+          ) === 'installed_disabled',
+      );
+      check(
+        'extension.activationAndReview',
+        byTestId('extension-activation-skill-diff-reviewer-1.2.0').getAttribute(
+          'data-activation-summary',
+        ) === 'active' &&
+          contentOf(byTestId('extension-activation-skill-diff-reviewer-1.2.0')).indexOf(
+            'Activation: Active',
+          ) >= 0 &&
+          byTestId('extension-scope-skill-diff-reviewer-1.2.0-project-project-tidepool')
+            .querySelector('.sb-ext-pill')
+            .getAttribute('data-state') === 'active' &&
+          contentOf(byTestId('extension-review-skill-diff-reviewer-1.2.0')).indexOf('Reviewed') >=
+            0 &&
+          contentOf(byTestId('extension-permission-summary-skill-diff-reviewer-1.2.0')) ===
+            'Permissions (2): File read × 1, Network × 1',
+      );
+      check(
+        'extension.provenanceAndTrust',
+        contentOf(byTestId('extension-provenance-skill-diff-reviewer-1.2.0')).indexOf(
+          'tidepool-publisher',
+        ) >= 0 &&
+          contentOf(byTestId('extension-provenance-skill-diff-reviewer-1.2.0')).indexOf(
+            'Signers: tidepool-signer',
+          ) >= 0 &&
+          byTestId('extension-effective-trust-skill-diff-reviewer-1.2.0').getAttribute(
+            'data-effective-trust',
+          ) === 'verified' &&
+          byTestId('extension-effective-trust-skill-diff-reviewer-1.2.0').getAttribute(
+            'data-trust-forced',
+          ) === 'false' &&
+          byTestId('extension-effective-trust-plugin-cache-warmer-0.3.0').getAttribute(
+            'data-effective-trust',
+          ) === 'quarantined' &&
+          byTestId('extension-effective-trust-plugin-cache-warmer-0.3.0').getAttribute(
+            'data-trust-forced',
+          ) === 'true' &&
+          contentOf(byTestId('extension-effective-trust-plugin-cache-warmer-0.3.0')).indexOf(
+            'forced by revocation',
+          ) >= 0,
+      );
+      check(
+        'extension.compatibilityAndAdvisories',
+        contentOf(byTestId('extension-compatibility-skill-diff-reviewer-1.2.0')).indexOf(
+          'Fully compatible',
+        ) >= 0 &&
+          contentOf(byTestId('extension-advisory-section')).indexOf(
+            'Advisories and revocations (2)',
+          ) >= 0 &&
+          contentOf(byTestId('extension-advisory-advisory-001')).indexOf(
+            'skill-diff-reviewer@1.2.0',
+          ) >= 0 &&
+          contentOf(byTestId('extension-advisory-revocation-001')).indexOf(
+            'plugin-cache-warmer@0.3.0',
+          ) >= 0 &&
+          contentOf(
+            byTestId('extension-advisory-match-plugin-cache-warmer-0.3.0-revocation-001'),
+          ).indexOf('Critical') >= 0,
+      );
+      check(
+        'extension.statusLabels',
+        (function () {
+          var pills = allBySelector('.sb-ext-pill');
+          var labelsOk =
+            pills.length > 0 &&
+            pills.every(function (pill) {
+              var icon = pill.querySelector('.ph');
+              return (
+                !!icon &&
+                icon.getAttribute('aria-hidden') === 'true' &&
+                contentOf(pill).trim().length > 0
+              );
+            });
+          var activation = byTestId('extension-activation-skill-diff-reviewer-1.2.0');
+          var activationIcon = activation && activation.querySelector('.ph');
+          return (
+            labelsOk &&
+            !!activationIcon &&
+            activationIcon.getAttribute('aria-hidden') === 'true' &&
+            contentOf(activation).length > 0
+          );
+        })(),
+      );
+      check(
+        'extension.noAuthorityButtons',
+        allBySelector('[data-testid="extension-view"] button').length === 0 &&
+          countNoAuthorityButtons() === 0 &&
+          contentOf(byTestId('extension-readonly-note')).indexOf('carried forward') >= 0 &&
+          contentOf(byTestId('extension-readonly-note')).indexOf('Local simulation') >= 0,
+      );
+      byTestId('view-conversation').click();
+      await nextFrame();
+      check(
+        'extension.backToConversation',
+        !!byTestId('thread') &&
+          byTestId('view-conversation').getAttribute('aria-pressed') === 'true',
+      );
+
       // --- Read-only activity office view (WP17) ---
       check(
         'office.switcherPresent',

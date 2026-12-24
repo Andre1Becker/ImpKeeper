@@ -68,7 +68,12 @@
     "vault view supports keyboard switching, zoom and status not colour alone",
     "vault view passes automated accessibility in every palette and appearance",
     "vault view stays read-only and preserved across layout presets and scenario changes",
-    "vault view honours reduced motion with no active animations"
+    "vault view honours reduced motion with no active animations",
+    "extension view renders installed metadata, provenance and advisories read-only",
+    "extension view supports keyboard switching, zoom and status not colour alone",
+    "extension view passes automated accessibility in every palette and appearance",
+    "extension view stays read-only and preserved across layout presets and scenario changes",
+    "extension view honours reduced motion with no active animations"
   ],
   "quarantined": []
 }
