@@ -145,6 +145,7 @@ test('keyboard-only walkthrough reaches every shell action with visible focus', 
     'view-vault',
     'view-extensions',
     'view-security',
+    'view-analytics',
     'layout-preset-focus',
     'layout-preset-control-center',
     'family-relay',
@@ -274,6 +275,13 @@ test('keyboard-only walkthrough reaches every shell action with visible focus', 
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('view-security')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('security-view')).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByTestId('shell-root')).toBeVisible();
+  expect(await tabToTestId(page, 'view-analytics')).toBe(true);
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('view-analytics')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('analytics-view')).toBeVisible();
 });
 
 test('screen-reader announcements are grouped per change and never per event or token', async ({
@@ -456,6 +464,23 @@ test('200 percent zoom keeps the shell usable without horizontal overflow', asyn
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze();
   expect(securityAxe.violations, 'security view axe at 200 percent zoom').toEqual([]);
+  await page.getByTestId('view-analytics').click();
+  await expect(page.getByTestId('analytics-view')).toBeVisible();
+  const analyticsMetrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    verticalOverflow: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+  }));
+  expect(
+    analyticsMetrics.horizontalOverflow,
+    'analytics view horizontal overflow',
+  ).toBeLessThanOrEqual(1);
+  expect(analyticsMetrics.verticalOverflow, 'analytics view vertical overflow').toBeLessThanOrEqual(
+    1,
+  );
+  const analyticsAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(analyticsAxe.violations, 'analytics view axe at 200 percent zoom').toEqual([]);
   await page.getByTestId('scenario-eta').click();
   for (const view of ['list', 'board', 'timeline'] as const) {
     await page.getByTestId(`view-${view}`).click();
@@ -588,6 +613,13 @@ const SECURITY_CONTRAST_SELECTORS = [
   '.sb-sec-pill',
   '.sb-sec-entry .sb-task-title',
   '.sb-sec-section h4',
+] as const;
+
+const ANALYTICS_CONTRAST_SELECTORS = [
+  '.sb-an-status',
+  '.sb-an-pill',
+  '.sb-an-metric .sb-task-title',
+  '.sb-an-section h4',
 ] as const;
 
 const ORCHESTRATOR_CONTRAST_SELECTORS = {
@@ -1072,6 +1104,19 @@ test('computed text and control-boundary contrast passes in both appearances acr
           `${theme} security sampled ${selector}`,
         ).toBeGreaterThan(0);
       }
+      await page.getByTestId('view-analytics').click();
+      await settle(page);
+      const analyticsAudit = await auditRenderedContrast(page, `${theme} analytics view`, {
+        text: [...ANALYTICS_CONTRAST_SELECTORS],
+        boundary: [],
+      });
+      failures.push(...analyticsAudit.failures);
+      for (const selector of ANALYTICS_CONTRAST_SELECTORS) {
+        expect(
+          analyticsAudit.sampled[selector] ?? 0,
+          `${theme} analytics sampled ${selector}`,
+        ).toBeGreaterThan(0);
+      }
       await page.getByTestId('scenario-eta').click();
       await page.getByTestId('view-office').click();
       await page.getByTestId('office-worker-lead:task-eta-deadline').click();
@@ -1268,6 +1313,25 @@ test('status is never conveyed by colour alone in every scenario', async ({ page
   expect(securityPillCount, 'security view outcome pills').toBeGreaterThan(0);
   for (let index = 0; index < securityPillCount; index += 1) {
     const pill = securityPills.nth(index);
+    await expect(pill.locator('.ph')).toHaveCount(1);
+    await expect(pill.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
+    await expect(pill).not.toBeEmpty();
+  }
+  await page.getByTestId('view-analytics').click();
+  const analyticsStatusLines = page.getByTestId('analytics-view').locator('.sb-an-status');
+  const analyticsStatusCount = await analyticsStatusLines.count();
+  expect(analyticsStatusCount, 'analytics category truncation states').toBe(11);
+  for (let index = 0; index < analyticsStatusCount; index += 1) {
+    const line = analyticsStatusLines.nth(index);
+    await expect(line.locator('.ph')).toHaveCount(1);
+    await expect(line.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
+    await expect(line).not.toBeEmpty();
+  }
+  const analyticsPills = page.getByTestId('analytics-view').locator('.sb-an-pill');
+  const analyticsPillCount = await analyticsPills.count();
+  expect(analyticsPillCount, 'analytics view evidence pills').toBeGreaterThan(0);
+  for (let index = 0; index < analyticsPillCount; index += 1) {
+    const pill = analyticsPills.nth(index);
     await expect(pill.locator('.ph')).toHaveCount(1);
     await expect(pill.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
     await expect(pill).not.toBeEmpty();

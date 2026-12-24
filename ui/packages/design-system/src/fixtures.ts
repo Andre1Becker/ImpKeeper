@@ -9,6 +9,7 @@ import { ETA_MAX_DISPLAY_SECONDS, parseEtaEvent } from './eta';
 import { parseEventEnvelope, type EventEnvelope, type ParseResult } from './events';
 import { parseExtensionReadModel, type ExtensionReadModel } from './extensions';
 import { parseSecurityReadModel, type SecurityReadModel } from './security-view';
+import { parseAnalyticsReadModel, type AnalyticsReadModel } from './analytics-view';
 import { parseKnowledgeReadModel, type KnowledgeReadModel } from './knowledge';
 import { parseVaultReadModel, type VaultReadModel } from './vault';
 import {
@@ -26,6 +27,7 @@ export const FIXTURE_KNOWLEDGE_INVALID = 'interface_fixture_knowledge';
 export const FIXTURE_VAULT_INVALID = 'interface_fixture_vault';
 export const FIXTURE_EXTENSION_INVALID = 'interface_fixture_extension';
 export const FIXTURE_SECURITY_INVALID = 'interface_fixture_security';
+export const FIXTURE_ANALYTICS_INVALID = 'interface_fixture_analytics';
 export const FIXTURE_ACHIEVEMENTS_INVALID = 'interface_fixture_achievements';
 export const FIXTURE_MODEL_DISPLAY_INVALID = 'interface_fixture_model_display';
 
@@ -148,6 +150,8 @@ export interface ShellFixture {
   extensions?: ExtensionReadModel | null;
   /** Optional WP02/WP12 security dashboard read model for the Security view. */
   security?: SecurityReadModel | null;
+  /** Optional WP10/WP12 analytics dashboard read model for the Analytics view. */
+  analytics?: AnalyticsReadModel | null;
   /** Optional profile-wide WP17 achievements read model for the Achievements page. */
   achievements?: AchievementPage | null;
   /** Optional fixture model display with recorded plan-quota usage and price. */
@@ -570,6 +574,17 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
     }
     security = parsedSecurity.value;
   }
+  let analytics: AnalyticsReadModel | null = null;
+  if (input.analytics !== null && input.analytics !== undefined) {
+    const parsedAnalytics = parseAnalyticsReadModel(input.analytics);
+    if (!parsedAnalytics.ok) {
+      return { ok: false, label: FIXTURE_ANALYTICS_INVALID };
+    }
+    if (parsedAnalytics.value.project_id !== input.projectId) {
+      return { ok: false, label: FIXTURE_ANALYTICS_INVALID };
+    }
+    analytics = parsedAnalytics.value;
+  }
   let achievements: AchievementPage | null = null;
   if (input.achievements !== null && input.achievements !== undefined) {
     const parsedAchievements = parseAchievementPage(input.achievements);
@@ -610,6 +625,7 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
       vault,
       extensions,
       security,
+      analytics,
       achievements,
       modelDisplay,
     },

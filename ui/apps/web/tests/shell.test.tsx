@@ -7,6 +7,7 @@ import {
   defaultLayoutState,
   groupActivity,
   validateShellFixture,
+  type AnalyticsReadModel,
 } from '@synapbench/design-system';
 import { fixture, hiddenReasoningMarker } from '../src/fixtures';
 
@@ -1736,5 +1737,262 @@ describe('security dashboard management view in jsdom', () => {
       'No security read model in this fixture.',
     );
     expect(screen.queryByTestId('security-categories')).toBeNull();
+  });
+});
+
+describe('analytics dashboard management view in jsdom', () => {
+  it('renders categories, metric and breakdown rows read-only without unknown as zero', () => {
+    const { container } = render(<Shell fixture={fixture} />);
+    expect(screen.getByTestId('view-analytics').getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(screen.getByTestId('view-analytics'));
+    expect(screen.getByTestId('view-analytics').getAttribute('aria-pressed')).toBe('true');
+    const view = screen.getByTestId('analytics-view');
+    expect(within(view).queryAllByRole('button')).toHaveLength(0);
+    expect(screen.getByTestId('analytics-captured').textContent).toMatch(
+      /^Captured at \d\d:\d\d UTC$/,
+    );
+    expect(screen.getByTestId('analytics-window').textContent).toBe(
+      'Window: 2026-01-09 22:06–2026-01-10 00:06 UTC',
+    );
+    expect(screen.getByTestId('analytics-window').textContent).toMatch(
+      /^Window: \d{4}-\d\d-\d\d \d\d:\d\d–\d{4}-\d\d-\d\d \d\d:\d\d UTC$/,
+    );
+    expect(screen.getByTestId('analytics-comparison').textContent).toBe(
+      'Comparison: 2026-01-09 20:06–2026-01-09 22:06 UTC',
+    );
+    expect(screen.getByTestId('analytics-comparison').textContent).not.toContain('2026-01-10');
+    expect(screen.getByTestId('analytics-comparison').textContent).toMatch(
+      /^Comparison: \d{4}-\d\d-\d\d \d\d:\d\d–\d{4}-\d\d-\d\d \d\d:\d\d UTC$/,
+    );
+    expect(screen.getByTestId('analytics-filters').textContent).toContain('provider=deepseek-api');
+    expect(screen.getByTestId('analytics-filters').textContent).toContain('task_status=completed');
+    expect(screen.getByTestId('analytics-evidence-legend').textContent).toBe(
+      'Values are labelled Measured / Provider reported / Calculated / Estimated / Unknown; Unknown is never rendered as 0.',
+    );
+
+    const categoryIds = [...container.querySelectorAll('.sb-an-category')].map((node) =>
+      node.getAttribute('data-testid'),
+    );
+    expect(categoryIds).toEqual([
+      'analytics-category-overview',
+      'analytics-category-tasks',
+      'analytics-category-models',
+      'analytics-category-providers',
+      'analytics-category-agents',
+      'analytics-category-context',
+      'analytics-category-skills',
+      'analytics-category-tools',
+      'analytics-category-financial',
+      'analytics-category-optimization',
+      'analytics-category-system_resources',
+    ]);
+    expect(screen.getByTestId('analytics-category-list').textContent).toContain(
+      'System resource use',
+    );
+    const records = screen.getByTestId('analytics-metric-overview-records');
+    expect(records.textContent).toContain('Records');
+    expect(records.textContent).toContain('Measured');
+    expect(records.querySelector('.sb-an-pill .ph')?.getAttribute('aria-hidden')).toBe('true');
+    expect(screen.getByTestId('analytics-metric-value-overview-records').textContent).toBe(
+      '1280 count',
+    );
+    expect(screen.getByTestId('analytics-metric-comparison-overview-records').textContent).toBe(
+      'Comparison: 1100 count',
+    );
+    expect(screen.getByTestId('analytics-metric-value-overview-input_tokens').textContent).toBe(
+      '145000 tokens',
+    );
+    expect(
+      screen.getByTestId('analytics-metric-comparison-overview-input_tokens').textContent,
+    ).toBe('Comparison: 132000 tokens');
+
+    const unknownMetric = screen.getByTestId('analytics-metric-system_resources-records');
+    expect(unknownMetric.getAttribute('data-label')).toBe('unknown');
+    const unknownMetricValue = screen.getByTestId(
+      'analytics-metric-value-system_resources-records',
+    );
+    expect(unknownMetricValue.textContent).toBe('Unknown');
+    expect(unknownMetricValue.textContent).not.toBe('0');
+    expect(screen.queryByTestId('analytics-metric-comparison-system_resources-records')).toBeNull();
+    const unknownBreakdown = screen.getByTestId(
+      'analytics-breakdown-system_resources-resource:worker-16',
+    );
+    expect(unknownBreakdown.getAttribute('data-label')).toBe('unknown');
+    expect(unknownBreakdown.querySelector('.sb-an-value')?.textContent).toBe('Unknown');
+    expect(unknownBreakdown.querySelector('.sb-an-value')?.textContent).not.toBe('0');
+    const unknownValues = [...container.querySelectorAll('[data-label="unknown"] .sb-an-value')];
+    expect(unknownValues.length).toBeGreaterThan(0);
+    expect(unknownValues.every((node) => node.textContent === 'Unknown')).toBe(true);
+
+    const systemTruncated = screen.getByTestId('analytics-category-truncated-system_resources');
+    expect(systemTruncated.getAttribute('data-truncated')).toBe('true');
+    expect(systemTruncated.textContent).toBe(
+      'Showing the first 16 breakdown rows; further rows are not included.',
+    );
+    expect(systemTruncated.querySelector('.ph')?.getAttribute('aria-hidden')).toBe('true');
+    const overviewTruncated = screen.getByTestId('analytics-category-truncated-overview');
+    expect(overviewTruncated.getAttribute('data-truncated')).toBe('false');
+    expect(overviewTruncated.textContent).toBe(
+      'Not truncated: all recorded breakdown rows are included.',
+    );
+
+    const readonlyNote = screen.getByTestId('analytics-readonly-note').textContent;
+    expect(readonlyNote).toContain('Read-only analytics view');
+    expect(readonlyNote).toContain('no model or network request');
+    expect(readonlyNote).toContain('carried forward');
+    expect(readonlyNote).toContain('no interactive filter, export, edit or delete control exists');
+    expect(readonlyNote).toContain('Local simulation');
+    expect(container.textContent).not.toContain(hiddenReasoningMarker);
+  });
+
+  it('renders explicit empty, truncated and absent states', () => {
+    const emptyAnalytics: AnalyticsReadModel = {
+      schema_version: 1,
+      project_id: 'project-tidepool',
+      captured_at: 1_768_004_000,
+      window: { start_at: 1_767_996_400, end_at: 1_768_003_600 },
+      comparison: null,
+      filters: [],
+      categories: [
+        'overview',
+        'tasks',
+        'models',
+        'providers',
+        'agents',
+        'context',
+        'skills',
+        'tools',
+        'financial',
+        'optimization',
+        'system_resources',
+      ].map((id) => ({
+        id: id as AnalyticsReadModel['categories'][number]['id'],
+        metrics: [],
+        breakdown: [],
+        truncated: false,
+      })),
+    };
+    const emptyProject = structuredClone(fixture);
+    emptyProject.analytics = emptyAnalytics;
+    expect(validateShellFixture(emptyProject).ok).toBe(true);
+    render(<Shell fixture={emptyProject} />);
+    fireEvent.click(screen.getByTestId('view-analytics'));
+    expect(screen.getByTestId('analytics-filters-empty').textContent).toBe('No filters recorded.');
+    expect(screen.getByTestId('analytics-comparison').textContent).toBe(
+      'No comparison period recorded.',
+    );
+    expect(screen.getByTestId('analytics-category-metrics-empty-overview').textContent).toBe(
+      'No recorded metrics in this category.',
+    );
+    expect(screen.getByTestId('analytics-category-breakdown-empty-overview').textContent).toBe(
+      'No recorded breakdown rows in this category.',
+    );
+    expect(screen.getByTestId('analytics-category-truncated-overview').textContent).toBe(
+      'Not truncated: all recorded breakdown rows are included.',
+    );
+    cleanup();
+
+    const truncatedProject = structuredClone(fixture);
+    expect(validateShellFixture(truncatedProject).ok).toBe(true);
+    render(<Shell fixture={truncatedProject} />);
+    fireEvent.click(screen.getByTestId('view-analytics'));
+    expect(screen.getByTestId('analytics-category-truncated-system_resources').textContent).toBe(
+      'Showing the first 16 breakdown rows; further rows are not included.',
+    );
+    const breakdownRows = [
+      ...screen
+        .getByTestId('analytics-category-breakdown-system_resources')
+        .querySelectorAll('.sb-an-breakdown'),
+    ];
+    expect(breakdownRows).toHaveLength(16);
+    cleanup();
+
+    render(<Shell fixture={{ ...fixture, analytics: null }} />);
+    fireEvent.click(screen.getByTestId('view-analytics'));
+    expect(screen.getByTestId('analytics-absent').textContent).toBe(
+      'No analytics read model in this fixture.',
+    );
+    expect(screen.queryByTestId('analytics-categories')).toBeNull();
+  });
+
+  it('makes no network or model request when switching to the analytics view', () => {
+    const fetchSpy = vi.fn();
+    const xhrSpy = vi.fn();
+    class FakeXmlHttpRequest {
+      open(...args: unknown[]) {
+        xhrSpy(...args);
+      }
+      send(...args: unknown[]) {
+        xhrSpy(...args);
+      }
+    }
+    vi.stubGlobal('fetch', fetchSpy);
+    vi.stubGlobal('XMLHttpRequest', FakeXmlHttpRequest);
+    try {
+      render(<Shell fixture={fixture} />);
+      fireEvent.click(screen.getByTestId('view-analytics'));
+      expect(screen.getByTestId('analytics-view')).toBeTruthy();
+      expect(screen.getByTestId('analytics-category-list')).toBeTruthy();
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(xhrSpy).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByTestId('view-conversation'));
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(xhrSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('fails closed on a canary-bearing payload without echoing it and renders the absent state', () => {
+    const canary = 'canary-analytics-content-must-not-render';
+    const malicious = {
+      ...fixture,
+      analytics: {
+        ...(fixture.analytics as unknown as Record<string, unknown>),
+        categories: (fixture.analytics?.categories ?? []).map((category, index) =>
+          index === 0
+            ? { ...category, prompt: canary, goal: canary, output: canary, reasoning: canary }
+            : category,
+        ),
+      },
+    } as unknown as typeof fixture;
+    const validation = validateShellFixture(malicious);
+    expect(validation).toEqual({ ok: false, label: 'interface_fixture_analytics' });
+    expect(JSON.stringify(validation)).not.toContain(canary);
+
+    const { container } = render(<Shell fixture={malicious} />);
+    fireEvent.click(screen.getByTestId('view-analytics'));
+    const unavailable = screen.getByTestId('analytics-unavailable');
+    expect(unavailable).not.toBeNull();
+    expect(unavailable.getAttribute('data-analytics-reason')).toBe('interface_analytics_payload');
+    const scanTarget = screen.getByTestId('analytics-view');
+    expect(scanTarget).not.toBeNull();
+    expect(screen.queryByTestId('analytics-category-list')).toBeNull();
+    expect(screen.queryByTestId('analytics-summary')).toBeNull();
+    for (const serialized of [
+      scanTarget.innerHTML,
+      scanTarget.textContent ?? '',
+      scanTarget.outerHTML,
+      container.innerHTML,
+      container.textContent ?? '',
+      document.documentElement.outerHTML,
+    ]) {
+      expect(serialized).not.toContain(canary);
+    }
+    cleanup();
+
+    const brokenSchema = {
+      ...fixture,
+      analytics: {
+        ...(fixture.analytics as unknown as Record<string, unknown>),
+        schema_version: 2,
+      },
+    } as unknown as typeof fixture;
+    render(<Shell fixture={brokenSchema} />);
+    fireEvent.click(screen.getByTestId('view-analytics'));
+    expect(screen.getByTestId('analytics-unavailable').getAttribute('data-analytics-reason')).toBe(
+      'interface_analytics_payload',
+    );
+    expect(screen.queryByTestId('analytics-categories')).toBeNull();
   });
 });

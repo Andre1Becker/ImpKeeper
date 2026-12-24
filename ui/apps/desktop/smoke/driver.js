@@ -1108,6 +1108,136 @@
           byTestId('view-conversation').getAttribute('aria-pressed') === 'true',
       );
 
+      // --- Read-only analytics dashboard management view ---
+      check(
+        'analytics.switcherPresent',
+        !!byTestId('view-analytics') &&
+          byTestId('view-analytics').getAttribute('aria-pressed') === 'false',
+      );
+      byTestId('view-analytics').click();
+      await nextFrame();
+      check(
+        'analytics.viewPresent',
+        !!byTestId('analytics-view') &&
+          !byTestId('thread') &&
+          byTestId('view-analytics').getAttribute('aria-pressed') === 'true',
+      );
+      check(
+        'analytics.summary',
+        contentOf(byTestId('analytics-captured')).indexOf('Captured at') >= 0 &&
+          contentOf(byTestId('analytics-window')).indexOf('Window:') >= 0 &&
+          contentOf(byTestId('analytics-comparison')).indexOf('Comparison:') >= 0 &&
+          contentOf(byTestId('analytics-filters')).indexOf('provider=deepseek-api') >= 0 &&
+          contentOf(byTestId('analytics-filters')).indexOf('task_status=completed') >= 0 &&
+          contentOf(byTestId('analytics-evidence-legend')).indexOf(
+            'Unknown is never rendered as 0.',
+          ) >= 0,
+      );
+      var analyticsCategoryIds = allBySelector('.sb-an-category').map(function (node) {
+        return node.getAttribute('data-testid');
+      });
+      check(
+        'analytics.categoryOrderAndLabels',
+        analyticsCategoryIds.join('|') ===
+          'analytics-category-overview|analytics-category-tasks|analytics-category-models|analytics-category-providers|analytics-category-agents|analytics-category-context|analytics-category-skills|analytics-category-tools|analytics-category-financial|analytics-category-optimization|analytics-category-system_resources' &&
+          contentOf(byTestId('analytics-category-overview')).indexOf('Overview') >= 0 &&
+          contentOf(byTestId('analytics-category-system_resources')).indexOf(
+            'System resource use',
+          ) >= 0,
+      );
+      check(
+        'analytics.metricsAndEvidence',
+        contentOf(byTestId('analytics-metric-overview-records')).indexOf('Records') >= 0 &&
+          contentOf(byTestId('analytics-metric-overview-records')).indexOf('Measured') >= 0 &&
+          contentOf(byTestId('analytics-metric-value-overview-records')) === '1280 count' &&
+          contentOf(byTestId('analytics-metric-comparison-overview-records')) ===
+            'Comparison: 1100 count' &&
+          contentOf(byTestId('analytics-metric-value-overview-input_tokens')) === '145000 tokens' &&
+          contentOf(byTestId('analytics-metric-comparison-overview-input_tokens')) ===
+            'Comparison: 132000 tokens' &&
+          byTestId('analytics-metric-system_resources-records').getAttribute('data-label') ===
+            'unknown' &&
+          contentOf(byTestId('analytics-metric-value-system_resources-records')) === 'Unknown' &&
+          (function () {
+            var pills = allBySelector('.sb-an-pill');
+            return (
+              pills.length > 0 &&
+              pills.every(function (pill) {
+                var icon = pill.querySelector('.ph');
+                return (
+                  !!icon &&
+                  icon.getAttribute('aria-hidden') === 'true' &&
+                  contentOf(pill).trim().length > 0
+                );
+              })
+            );
+          })(),
+      );
+      var analyticsBreakdownRows = byTestId(
+        'analytics-category-breakdown-system_resources',
+      ).querySelectorAll('.sb-an-breakdown');
+      var analyticsUnknownBreakdown = byTestId(
+        'analytics-breakdown-system_resources-resource:worker-16',
+      );
+      check(
+        'analytics.breakdownRows',
+        analyticsBreakdownRows.length === 16 &&
+          !!analyticsUnknownBreakdown &&
+          analyticsUnknownBreakdown.getAttribute('data-label') === 'unknown' &&
+          contentOf(analyticsUnknownBreakdown).indexOf('resource:worker-16') >= 0 &&
+          (function () {
+            var value = analyticsUnknownBreakdown.querySelector('.sb-an-value');
+            return !!value && contentOf(value) === 'Unknown';
+          })(),
+      );
+      check(
+        'analytics.truncatedStates',
+        byTestId('analytics-category-truncated-system_resources').getAttribute('data-truncated') ===
+          'true' &&
+          contentOf(byTestId('analytics-category-truncated-system_resources')).indexOf(
+            'Showing the first 16 breakdown rows; further rows are not included.',
+          ) >= 0 &&
+          byTestId('analytics-category-truncated-overview').getAttribute('data-truncated') ===
+            'false' &&
+          contentOf(byTestId('analytics-category-truncated-overview')).indexOf(
+            'Not truncated: all recorded breakdown rows are included.',
+          ) >= 0 &&
+          (function () {
+            var lines = allBySelector('.sb-an-status');
+            return (
+              lines.length === 11 &&
+              lines.every(function (line) {
+                var icon = line.querySelector('.ph');
+                return (
+                  !!icon &&
+                  icon.getAttribute('aria-hidden') === 'true' &&
+                  contentOf(line).length > 0
+                );
+              })
+            );
+          })(),
+      );
+      check(
+        'analytics.noAuthorityButtons',
+        allBySelector('[data-testid="analytics-view"] button').length === 0 &&
+          countNoAuthorityButtons() === 0 &&
+          contentOf(byTestId('analytics-readonly-note')).indexOf('Read-only analytics view') >= 0 &&
+          contentOf(byTestId('analytics-readonly-note')).indexOf('no model or network request') >=
+            0 &&
+          contentOf(byTestId('analytics-readonly-note')).indexOf('carried forward') >= 0 &&
+          contentOf(byTestId('analytics-readonly-note')).indexOf(
+            'no interactive filter, export, edit or delete control exists',
+          ) >= 0 &&
+          contentOf(byTestId('analytics-readonly-note')).indexOf('Local simulation') >= 0,
+      );
+      byTestId('view-conversation').click();
+      await nextFrame();
+      check(
+        'analytics.backToConversation',
+        !!byTestId('thread') &&
+          byTestId('view-conversation').getAttribute('aria-pressed') === 'true',
+      );
+
       // --- Read-only activity office view (WP17) ---
       check(
         'office.switcherPresent',

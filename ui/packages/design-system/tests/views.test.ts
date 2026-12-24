@@ -19,6 +19,7 @@ import {
   buildTaskRows,
   buildTimelineRows,
   formatRecordedUtc,
+  formatRecordedUtcDateTime,
   recordedSpanText,
   waitReasonText,
   type EventEnvelope,
@@ -101,6 +102,7 @@ describe('shared task view model', () => {
       'vault',
       'extensions',
       'security',
+      'analytics',
     ]);
     expect(DEFAULT_TASK_VIEW).toBe('conversation');
     expect(TASK_VIEW_LABELS.list).toBe('List');
@@ -114,6 +116,7 @@ describe('shared task view model', () => {
     expect(TASK_VIEW_LABELS.vault).toBe('Vault');
     expect(TASK_VIEW_LABELS.extensions).toBe('Extensions');
     expect(TASK_VIEW_LABELS.security).toBe('Security');
+    expect(TASK_VIEW_LABELS.analytics).toBe('Analytics');
     expect([...GOAL_STATE_IDS]).toEqual(['failed', 'blocked', 'completed', 'in_progress']);
     expect(GOAL_STATE_LABELS).toEqual({
       failed: 'Failed',
@@ -296,6 +299,17 @@ describe('shared task view model', () => {
       'task-a',
       'task-b',
     ]);
+  });
+
+  it('formats recorded UTC date-times across a day/year boundary and extended years', () => {
+    expect(formatRecordedUtcDateTime(0)).toBe('1970-01-01 00:00');
+    expect(formatRecordedUtcDateTime(1_767_225_540)).toBe('2025-12-31 23:59');
+    expect(formatRecordedUtcDateTime(1_767_225_600)).toBe('2026-01-01 00:00');
+    expect(formatRecordedUtcDateTime(8_640_000_000_000)).toBe('275760-09-13 00:00');
+    expect(formatRecordedUtcDateTime(null)).toBe('--:--');
+    expect(formatRecordedUtcDateTime(Number.NaN)).toBe('--:--');
+    expect(formatRecordedUtcDateTime(Number.POSITIVE_INFINITY)).toBe('--:--');
+    expect(formatRecordedUtcDateTime(1e20)).toBe('--:--');
   });
 
   it('derives task dependencies from the shared scenario graph for the inspector', () => {

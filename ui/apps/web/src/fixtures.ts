@@ -5,6 +5,7 @@ import type {
   ExtensionReadModel,
   KnowledgeReadModel,
   SecurityReadModel,
+  AnalyticsReadModel,
   ShellFixture,
   VaultReadModel,
 } from '@synapbench/design-system';
@@ -602,6 +603,725 @@ const security: SecurityReadModel = {
   ],
 };
 
+const analytics: AnalyticsReadModel = {
+  schema_version: 1,
+  project_id: PROJECT_ID,
+  captured_at: BASE_TIME + 4_000,
+  window: {
+    start_at: BASE_TIME - 3_600,
+    end_at: BASE_TIME + 3_600,
+  },
+  comparison: {
+    start_at: BASE_TIME - 10_800,
+    end_at: BASE_TIME - 3_600,
+  },
+  filters: [
+    {
+      dimension: 'provider',
+      value: 'deepseek-api',
+    },
+    {
+      dimension: 'model',
+      value: 'deepseek-flash',
+    },
+    {
+      dimension: 'agent',
+      value: 'agent-builder',
+    },
+    {
+      dimension: 'task_status',
+      value: 'completed',
+    },
+  ],
+  categories: [
+    {
+      id: 'overview',
+      metrics: [
+        {
+          id: 'records',
+          label: 'measured',
+          value: 1280,
+          comparison_value: 1100,
+          unit: 'count',
+        },
+        {
+          id: 'elapsed_seconds',
+          label: 'calculated',
+          value: 7200,
+          comparison_value: 6900,
+          unit: 'seconds',
+        },
+        {
+          id: 'input_tokens',
+          label: 'provider_reported',
+          value: 145000,
+          comparison_value: 132000,
+          unit: 'tokens',
+        },
+        {
+          id: 'output_tokens',
+          label: 'estimated',
+          value: 42000,
+          comparison_value: 39000,
+          unit: 'tokens',
+        },
+      ],
+      breakdown: [
+        {
+          key: 'agent:lead',
+          label: 'measured',
+          value: 31,
+        },
+        {
+          key: 'provider:deepseek-api',
+          label: 'provider_reported',
+          value: 780,
+        },
+        {
+          key: 'provider:openai-codex',
+          label: 'estimated',
+          value: 500,
+        },
+      ],
+      truncated: false,
+    },
+    {
+      id: 'tasks',
+      metrics: [
+        {
+          id: 'records',
+          label: 'measured',
+          value: 48,
+          comparison_value: 40,
+          unit: 'count',
+        },
+        {
+          id: 'tasks_completed',
+          label: 'measured',
+          value: 42,
+          comparison_value: 36,
+          unit: 'count',
+        },
+        {
+          id: 'tasks_failed',
+          label: 'measured',
+          value: 3,
+          comparison_value: 2,
+          unit: 'count',
+        },
+        {
+          id: 'attempts',
+          label: 'calculated',
+          value: 58,
+          comparison_value: 49,
+          unit: 'count',
+        },
+        {
+          id: 'retries',
+          label: 'calculated',
+          value: 12,
+          comparison_value: 9,
+          unit: 'count',
+        },
+        {
+          id: 'elapsed_seconds',
+          label: 'calculated',
+          value: 6100,
+          comparison_value: 5800,
+          unit: 'seconds',
+        },
+        {
+          id: 'waiting_seconds',
+          label: 'calculated',
+          value: 300,
+          comparison_value: 260,
+          unit: 'seconds',
+        },
+      ],
+      breakdown: [
+        {
+          key: 'status:cancelled',
+          label: 'measured',
+          value: 2,
+        },
+        {
+          key: 'status:completed',
+          label: 'measured',
+          value: 42,
+        },
+        {
+          key: 'status:failed',
+          label: 'measured',
+          value: 3,
+        },
+        {
+          key: 'task:batch-alpha',
+          label: 'calculated',
+          value: 14,
+        },
+      ],
+      truncated: false,
+    },
+    {
+      id: 'models',
+      metrics: [
+        {
+          id: 'records',
+          label: 'measured',
+          value: 96,
+          comparison_value: 84,
+          unit: 'count',
+        },
+        {
+          id: 'input_tokens',
+          label: 'provider_reported',
+          value: 145000,
+          comparison_value: 132000,
+          unit: 'tokens',
+        },
+        {
+          id: 'output_tokens',
+          label: 'provider_reported',
+          value: 51000,
+          comparison_value: 44000,
+          unit: 'tokens',
+        },
+        {
+          id: 'cache_read_tokens',
+          label: 'estimated',
+          value: 18000,
+          comparison_value: 15000,
+          unit: 'tokens',
+        },
+        {
+          id: 'cost_micros',
+          label: 'provider_reported',
+          value: 1234567,
+          comparison_value: 1100000,
+          unit: 'micros',
+        },
+        {
+          id: 'cache_hit_rate_percent',
+          label: 'calculated',
+          value: 78,
+          comparison_value: 74,
+          unit: 'percent',
+        },
+      ],
+      breakdown: [
+        {
+          key: 'model:deepseek-flash',
+          label: 'provider_reported',
+          value: 66,
+        },
+        {
+          key: 'model:gpt-5-codex',
+          label: 'estimated',
+          value: 30,
+        },
+      ],
+      truncated: false,
+    },
+    {
+      id: 'providers',
+      metrics: [
+        {
+          id: 'records',
+          label: 'measured',
+          value: 3,
+          comparison_value: 3,
+          unit: 'count',
+        },
+        {
+          id: 'input_tokens',
+          label: 'provider_reported',
+          value: 145000,
+          comparison_value: 132000,
+          unit: 'tokens',
+        },
+        {
+          id: 'output_tokens',
+          label: 'estimated',
+          value: 42000,
+          comparison_value: 39000,
+          unit: 'tokens',
+        },
+        {
+          id: 'cost_micros',
+          label: 'provider_reported',
+          value: 1234567,
+          comparison_value: 1100000,
+          unit: 'micros',
+        },
+      ],
+      breakdown: [
+        {
+          key: 'provider:deepseek-api',
+          label: 'provider_reported',
+          value: 2,
+        },
+        {
+          key: 'provider:openai-codex',
+          label: 'estimated',
+          value: 1,
+        },
+      ],
+      truncated: false,
+    },
+    {
+      id: 'agents',
+      metrics: [
+        {
+          id: 'records',
+          label: 'measured',
+          value: 64,
+          comparison_value: 58,
+          unit: 'count',
+        },
+        {
+          id: 'tasks_completed',
+          label: 'calculated',
+          value: 42,
+          comparison_value: 36,
+          unit: 'count',
+        },
+        {
+          id: 'elapsed_seconds',
+          label: 'calculated',
+          value: 9300,
+          comparison_value: 8800,
+          unit: 'seconds',
+        },
+        {
+          id: 'tool_calls',
+          label: 'calculated',
+          value: 312,
+          comparison_value: 280,
+          unit: 'count',
+        },
+        {
+          id: 'errors',
+          label: 'calculated',
+          value: 4,
+          comparison_value: 6,
+          unit: 'count',
+        },
+      ],
+      breakdown: [
+        {
+          key: 'agent:builder',
+          label: 'calculated',
+          value: 36,
+        },
+        {
+          key: 'agent:lead',
+          label: 'measured',
+          value: 20,
+        },
+        {
+          key: 'agent:verifier',
+          label: 'calculated',
+          value: 8,
+        },
+      ],
+      truncated: false,
+    },
+    {
+      id: 'context',
+      metrics: [
+        {
+          id: 'records',
+          label: 'measured',
+          value: 120,
+          comparison_value: 104,
+          unit: 'count',
+        },
+        {
+          id: 'input_tokens',
+          label: 'provider_reported',
+          value: 145000,
+          comparison_value: 132000,
+          unit: 'tokens',
+        },
+        {
+          id: 'cache_read_tokens',
+          label: 'provider_reported',
+          value: 113000,
+          comparison_value: 98000,
+          unit: 'tokens',
+        },
+        {
+          id: 'cache_hit_rate_percent',
+          label: 'calculated',
+          value: 78,
+          comparison_value: 74,
+          unit: 'percent',
+        },
+        {
+          id: 'context_rotations',
+          label: 'measured',
+          value: 4,
+          comparison_value: 3,
+          unit: 'count',
+        },
+      ],
+      breakdown: [
+        {
+          key: 'context:cache',
+          label: 'calculated',
+          value: 113000,
+        },
+        {
+          key: 'context:window',
+          label: 'measured',
+          value: 145000,
+        },
+      ],
+      truncated: false,
+    },
+    {
+      id: 'skills',
+      metrics: [
+        {
+          id: 'records',
+          label: 'measured',
+          value: 18,
+          comparison_value: 15,
+          unit: 'count',
+        },
+        {
+          id: 'elapsed_seconds',
+          label: 'calculated',
+          value: 840,
+          comparison_value: 760,
+          unit: 'seconds',
+        },
+        {
+          id: 'tool_calls',
+          label: 'calculated',
+          value: 74,
+          comparison_value: 66,
+          unit: 'count',
+        },
+        {
+          id: 'errors',
+          label: 'calculated',
+          value: 1,
+          comparison_value: 1,
+          unit: 'count',
+        },
+        {
+          id: 'worker_runs',
+          label: 'measured',
+          value: 12,
+          comparison_value: 10,
+          unit: 'count',
+        },
+      ],
+      breakdown: [
+        {
+          key: 'skill:code-review',
+          label: 'measured',
+          value: 9,
+        },
+        {
+          key: 'skill:test-runner',
+          label: 'estimated',
+          value: 9,
+        },
+      ],
+      truncated: false,
+    },
+    {
+      id: 'tools',
+      metrics: [
+        {
+          id: 'records',
+          label: 'measured',
+          value: 240,
+          comparison_value: 210,
+          unit: 'count',
+        },
+        {
+          id: 'elapsed_seconds',
+          label: 'calculated',
+          value: 1200,
+          comparison_value: 1100,
+          unit: 'seconds',
+        },
+        {
+          id: 'tool_calls',
+          label: 'measured',
+          value: 312,
+          comparison_value: 280,
+          unit: 'count',
+        },
+        {
+          id: 'errors',
+          label: 'calculated',
+          value: 6,
+          comparison_value: 8,
+          unit: 'count',
+        },
+      ],
+      breakdown: [
+        {
+          key: 'tool:read',
+          label: 'measured',
+          value: 130,
+        },
+        {
+          key: 'tool:shell',
+          label: 'measured',
+          value: 96,
+        },
+        {
+          key: 'tool:write',
+          label: 'estimated',
+          value: 86,
+        },
+      ],
+      truncated: false,
+    },
+    {
+      id: 'financial',
+      metrics: [
+        {
+          id: 'records',
+          label: 'measured',
+          value: 6,
+          comparison_value: 5,
+          unit: 'count',
+        },
+        {
+          id: 'input_tokens',
+          label: 'provider_reported',
+          value: 145000,
+          comparison_value: 132000,
+          unit: 'tokens',
+        },
+        {
+          id: 'output_tokens',
+          label: 'estimated',
+          value: 42000,
+          comparison_value: 39000,
+          unit: 'tokens',
+        },
+        {
+          id: 'cost_micros',
+          label: 'provider_reported',
+          value: 1234567,
+          comparison_value: 1100000,
+          unit: 'micros',
+        },
+      ],
+      breakdown: [
+        {
+          key: 'currency:usd',
+          label: 'provider_reported',
+          value: 1234567,
+        },
+        {
+          key: 'provider:openai-codex',
+          label: 'estimated',
+          value: 210000,
+        },
+      ],
+      truncated: false,
+    },
+    {
+      id: 'optimization',
+      metrics: [
+        {
+          id: 'records',
+          label: 'measured',
+          value: 8,
+          comparison_value: 6,
+          unit: 'count',
+        },
+        {
+          id: 'retries',
+          label: 'calculated',
+          value: 12,
+          comparison_value: 9,
+          unit: 'count',
+        },
+        {
+          id: 'elapsed_seconds',
+          label: 'calculated',
+          value: 1800,
+          comparison_value: 1500,
+          unit: 'seconds',
+        },
+        {
+          id: 'cost_micros',
+          label: 'estimated',
+          value: 85000,
+          comparison_value: 60000,
+          unit: 'micros',
+        },
+        {
+          id: 'worker_runs',
+          label: 'measured',
+          value: 6,
+          comparison_value: 4,
+          unit: 'count',
+        },
+        {
+          id: 'optimization_proposals',
+          label: 'measured',
+          value: 2,
+          comparison_value: 1,
+          unit: 'count',
+        },
+      ],
+      breakdown: [
+        {
+          key: 'proposal:cache-warm',
+          label: 'measured',
+          value: 1,
+        },
+        {
+          key: 'proposal:route-order',
+          label: 'estimated',
+          value: 1,
+        },
+      ],
+      truncated: false,
+    },
+    {
+      id: 'system_resources',
+      metrics: [
+        {
+          id: 'records',
+          label: 'unknown',
+          value: null,
+          comparison_value: null,
+          unit: 'count',
+        },
+        {
+          id: 'elapsed_seconds',
+          label: 'calculated',
+          value: 5400,
+          comparison_value: 5100,
+          unit: 'seconds',
+        },
+        {
+          id: 'tool_calls',
+          label: 'calculated',
+          value: 312,
+          comparison_value: 280,
+          unit: 'count',
+        },
+        {
+          id: 'errors',
+          label: 'calculated',
+          value: 4,
+          comparison_value: 6,
+          unit: 'count',
+        },
+        {
+          id: 'worker_runs',
+          label: 'measured',
+          value: 18,
+          comparison_value: 16,
+          unit: 'count',
+        },
+        {
+          id: 'resource_seconds',
+          label: 'measured',
+          value: 5400,
+          comparison_value: 5100,
+          unit: 'seconds',
+        },
+      ],
+      breakdown: [
+        {
+          key: 'resource:worker-01',
+          label: 'measured',
+          value: 320,
+        },
+        {
+          key: 'resource:worker-02',
+          label: 'measured',
+          value: 310,
+        },
+        {
+          key: 'resource:worker-03',
+          label: 'provider_reported',
+          value: 300,
+        },
+        {
+          key: 'resource:worker-04',
+          label: 'provider_reported',
+          value: 290,
+        },
+        {
+          key: 'resource:worker-05',
+          label: 'calculated',
+          value: 280,
+        },
+        {
+          key: 'resource:worker-06',
+          label: 'calculated',
+          value: 270,
+        },
+        {
+          key: 'resource:worker-07',
+          label: 'estimated',
+          value: 260,
+        },
+        {
+          key: 'resource:worker-08',
+          label: 'estimated',
+          value: 250,
+        },
+        {
+          key: 'resource:worker-09',
+          label: 'measured',
+          value: 240,
+        },
+        {
+          key: 'resource:worker-10',
+          label: 'measured',
+          value: 230,
+        },
+        {
+          key: 'resource:worker-11',
+          label: 'calculated',
+          value: 220,
+        },
+        {
+          key: 'resource:worker-12',
+          label: 'calculated',
+          value: 210,
+        },
+        {
+          key: 'resource:worker-13',
+          label: 'estimated',
+          value: 200,
+        },
+        {
+          key: 'resource:worker-14',
+          label: 'estimated',
+          value: 190,
+        },
+        {
+          key: 'resource:worker-15',
+          label: 'measured',
+          value: 180,
+        },
+        {
+          key: 'resource:worker-16',
+          label: 'unknown',
+          value: null,
+        },
+      ],
+      truncated: true,
+    },
+  ],
+};
+
 const achievements: AchievementPage = {
   profile_id: 'owner-profile',
   total_count: 17,
@@ -799,6 +1519,7 @@ export const fixture: ShellFixture = {
   vault,
   extensions,
   security,
+  analytics,
   achievements,
   modelDisplay: {
     referenceUnixSeconds: MODEL_DISPLAY_REFERENCE,

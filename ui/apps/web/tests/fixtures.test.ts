@@ -6,6 +6,7 @@ import {
   FIXTURE_EVENT_INVALID,
   FIXTURE_EXTENSION_INVALID,
   FIXTURE_INVALID,
+  FIXTURE_ANALYTICS_INVALID,
   FIXTURE_KNOWLEDGE_INVALID,
   FIXTURE_MODEL_DISPLAY_INVALID,
   FIXTURE_SECURITY_INVALID,
@@ -34,6 +35,11 @@ describe('shared fixture validation', () => {
       expect(parsed.value.security).not.toBeNull();
       expect(parsed.value.security?.entries).toHaveLength(14);
       expect(parsed.value.security?.truncated).toBe(false);
+      expect(parsed.value.analytics).not.toBeNull();
+      expect(parsed.value.analytics?.categories).toHaveLength(11);
+      expect(parsed.value.analytics?.filters).toHaveLength(4);
+      expect(parsed.value.analytics?.categories[0]?.metrics.length).toBeGreaterThan(0);
+      expect(parsed.value.analytics?.categories[10]?.truncated).toBe(true);
       expect(parsed.value.achievements?.profile_id).toBe('owner-profile');
       expect(parsed.value.achievements?.unlocked_count).toBe(3);
       expect(parsed.value.achievements?.unseen_count).toBe(2);
@@ -284,6 +290,64 @@ describe('shared fixture validation', () => {
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
       expect(parsed.value.security).toBeNull();
+    }
+  });
+
+  it('fails closed on a malformed analytics read model and accepts an absent one', () => {
+    const analyticsCanary = 'canary-fixture-analytics-prompt-4d7a';
+    const badSchema = structuredClone(fixture) as unknown as Record<string, unknown>;
+    (badSchema.analytics as Record<string, unknown>).schema_version = 2;
+    expect(validateShellFixture(badSchema)).toEqual({
+      ok: false,
+      label: FIXTURE_ANALYTICS_INVALID,
+    });
+
+    const crossProject = structuredClone(fixture) as unknown as Record<string, unknown>;
+    (crossProject.analytics as Record<string, unknown>).project_id = 'project-other';
+    expect(validateShellFixture(crossProject)).toEqual({
+      ok: false,
+      label: FIXTURE_ANALYTICS_INVALID,
+    });
+
+    const unordered = structuredClone(fixture) as unknown as Record<string, unknown>;
+    const categories = (unordered.analytics as Record<string, unknown>).categories as unknown[];
+    (unordered.analytics as Record<string, unknown>).categories = [
+      categories[1],
+      categories[0],
+      ...categories.slice(2),
+    ];
+    expect(validateShellFixture(unordered)).toEqual({
+      ok: false,
+      label: FIXTURE_ANALYTICS_INVALID,
+    });
+
+    const contentBearing = structuredClone(fixture) as unknown as Record<string, unknown>;
+    const contentCategory = (
+      (contentBearing.analytics as Record<string, unknown>).categories as Record<string, unknown>[]
+    )[0]!;
+    contentCategory.prompt = analyticsCanary;
+    const contentResult = validateShellFixture(contentBearing);
+    expect(contentResult).toEqual({ ok: false, label: FIXTURE_ANALYTICS_INVALID });
+    expect(JSON.stringify(contentResult)).not.toContain(analyticsCanary);
+
+    const unknownNumeric = structuredClone(fixture) as unknown as Record<string, unknown>;
+    const unknownCategory = (
+      (unknownNumeric.analytics as Record<string, unknown>).categories as Record<string, unknown>[]
+    )[10]!;
+    const unknownMetric = (unknownCategory.metrics as Record<string, unknown>[])[0]!;
+    expect(unknownMetric.label).toBe('unknown');
+    unknownMetric.value = 0;
+    expect(validateShellFixture(unknownNumeric)).toEqual({
+      ok: false,
+      label: FIXTURE_ANALYTICS_INVALID,
+    });
+
+    const absent = structuredClone(fixture) as unknown as Record<string, unknown>;
+    delete absent.analytics;
+    const parsed = validateShellFixture(absent);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.analytics).toBeNull();
     }
   });
 

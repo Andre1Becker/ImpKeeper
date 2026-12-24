@@ -26,6 +26,7 @@ export const TASK_VIEW_IDS = [
   'vault',
   'extensions',
   'security',
+  'analytics',
 ] as const;
 export type TaskViewId = (typeof TASK_VIEW_IDS)[number];
 /** The conversation stays the default Workbench centre view. */
@@ -43,6 +44,7 @@ export const TASK_VIEW_LABELS: Record<TaskViewId, string> = {
   vault: 'Vault',
   extensions: 'Extensions',
   security: 'Security',
+  analytics: 'Analytics',
 };
 export const TASK_VIEW_SWITCHER_LABEL = 'Project view';
 
@@ -143,6 +145,27 @@ export function formatRecordedUtc(unixSeconds: number | null): string {
   const hours = String(date.getUTCHours()).padStart(2, '0');
   const minutes = String(date.getUTCMinutes()).padStart(2, '0');
   return `${hours}:${minutes}`;
+}
+
+/**
+ * Recorded range timestamps render as UTC `YYYY-MM-DD HH:MM` so a multi-day
+ * window or comparison period keeps its date. Extended years are padded to at
+ * least four digits; invalid or null values keep the `--:--` fallback.
+ */
+export function formatRecordedUtcDateTime(unixSeconds: number | null): string {
+  if (unixSeconds === null || !Number.isFinite(unixSeconds)) {
+    return '--:--';
+  }
+  const date = new Date(unixSeconds * 1000);
+  if (Number.isNaN(date.getTime())) {
+    return '--:--';
+  }
+  const year = String(date.getUTCFullYear()).padStart(4, '0');
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(date.getUTCDate()).padStart(2, '0');
+  const hours = String(date.getUTCHours()).padStart(2, '0');
+  const minutes = String(date.getUTCMinutes()).padStart(2, '0');
+  return `${year}-${month}-${day} ${hours}:${minutes}`;
 }
 
 export function recordedSpanText(row: TaskRow): string {

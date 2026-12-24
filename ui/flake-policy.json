@@ -78,7 +78,12 @@
     "security view supports keyboard switching, zoom and status not colour alone",
     "security view passes automated accessibility in every palette and appearance",
     "security view stays read-only and preserved across layout presets and scenario changes",
-    "security view honours reduced motion with no active animations"
+    "security view honours reduced motion with no active animations",
+    "analytics view renders categories and metrics read-only",
+    "analytics view supports keyboard switching, zoom and status not colour alone",
+    "analytics view passes automated accessibility in every palette and appearance",
+    "analytics view stays read-only and preserved across layout presets and scenario changes",
+    "analytics view honours reduced motion with no active animations"
   ],
   "quarantined": []
 }

@@ -247,6 +247,7 @@ describe('shared-element view morphing in jsdom', () => {
       'vault',
       'extensions',
       'security',
+      'analytics',
     ] as const;
 
     expect(document.querySelectorAll('[data-view-morph-anchor]').length).toBe(0);
@@ -279,6 +280,7 @@ describe('shared-element view morphing in jsdom', () => {
       vault: 'vault-view',
       extensions: 'extension-view',
       security: 'security-view',
+      analytics: 'analytics-view',
     };
     for (const view of unanchoredViews) {
       fireEvent.click(screen.getByTestId(`view-${view}`));
