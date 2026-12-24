@@ -46,7 +46,10 @@ use synapbench_core::event::{EventType, NewEvent};
 use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::redaction::Redactor;
 use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
-use synapbench_core::telemetry::{MAX_TELEMETRY_TRACE_LIMIT, TracePhase};
+use synapbench_core::telemetry::{
+    MAX_TELEMETRY_PRUNE_ROWS, MAX_TELEMETRY_RETENTION_AGE_SECONDS, MAX_TELEMETRY_TRACE_LIMIT,
+    TracePhase, telemetry_retention_cutoff, validate_telemetry_retention_policy,
+};
 use synapbench_knowledge::{
     FixtureSemanticScorer, IndexTelemetryAction, IndexTelemetryDraft, InvalidationReason,
     KnowledgeFlag, KnowledgeLayer, KnowledgeOrigin, KnowledgeSource, MemoryKind, MetadataFilter,
@@ -107,7 +110,7 @@ use synapbench_orchestrator::{ExtensionAuthority, extension_approval_scope};
 use synapbench_security::approvals::{
     ApprovalScope, ApprovalStatus, ApprovalStore, ReauthProof, reject_model_authority,
 };
-use synapbench_security::audit::AuditLog;
+use synapbench_security::audit::{AuditAction, AuditInput, AuditLog};
 use synapbench_security::broker::{Broker, CredentialState, Grant, TargetRule};
 use synapbench_security::policy::RiskTier;
 use synapbench_security::vault::{KdfParams, UnlockMode, Vault};
@@ -4973,7 +4976,7 @@ fn drift_stagnation() -> Result<Value, Box<dyn std::error::Error>> {
     });
     let expected = json!({
         "contract_version": 37,
-        "schema_version": 34,
+        "schema_version": 35,
         "drift": {
             "in_scope_unchanged": true,
             "outcome": "drift_detected",
@@ -20154,6 +20157,153 @@ fn trace_usage() -> Result<Value, Box<dyn std::error::Error>> {
             .iter()
             .any(|entry| entry.kind == "task_created");
 
+    fn storage_label<T>(result: Result<T, synapbench_storage::StorageError>) -> &'static str {
+        match result {
+            Ok(_) => "ok",
+            Err(synapbench_storage::StorageError::Quota(label)) => label,
+            Err(_) => "other",
+        }
+    }
+    let audit_count = |path: &PathBuf| -> Result<i64, Box<dyn std::error::Error>> {
+        Ok(rusqlite::Connection::open(path)?.query_row(
+            "SELECT COUNT(*) FROM audit_log",
+            [],
+            |row| row.get(0),
+        )?)
+    };
+    let event_count = |path: &PathBuf| -> Result<i64, Box<dyn std::error::Error>> {
+        Ok(rusqlite::Connection::open(path)?.query_row(
+            "SELECT COUNT(*) FROM events",
+            [],
+            |row| row.get(0),
+        )?)
+    };
+
+    // Retention policy record: set, version increment on re-set, show, clear,
+    // clear-when-absent and fail-closed refusals. A policy never deletes events
+    // and never writes an audit row by itself.
+    let audit_before_policy = audit_count(&db_path)?;
+    let policy_first =
+        orch.database_mut()
+            .set_telemetry_retention_policy(PROJECT, 100, NOW + 300)?;
+    let policy_second = orch.database_mut().set_telemetry_retention_policy(
+        PROJECT,
+        MAX_TELEMETRY_RETENTION_AGE_SECONDS,
+        NOW + 301,
+    )?;
+    let policy_shown = orch.database().telemetry_retention_policy(PROJECT)?;
+    let cleared = orch
+        .database_mut()
+        .clear_telemetry_retention_policy(PROJECT)?;
+    let cleared_again = orch
+        .database_mut()
+        .clear_telemetry_retention_policy(PROJECT)?;
+    let policy_missing = orch.database().telemetry_retention_policy(PROJECT)?;
+    let retention_policy_ok = policy_first.policy_version == 1
+        && policy_first.max_event_age_seconds == 100
+        && policy_first.updated_at == NOW + 300
+        && validate_telemetry_retention_policy(&policy_first).is_ok()
+        && policy_second.policy_version == 2
+        && policy_second.max_event_age_seconds == MAX_TELEMETRY_RETENTION_AGE_SECONDS
+        && policy_second.updated_at == NOW + 301
+        && validate_telemetry_retention_policy(&policy_second).is_ok()
+        && policy_shown.as_ref() == Some(&policy_second)
+        && cleared
+        && !cleared_again
+        && policy_missing.is_none()
+        && storage_label(
+            orch.database_mut()
+                .set_telemetry_retention_policy(PROJECT, 0, NOW + 302),
+        ) == "telemetry_limit"
+        && storage_label(orch.database().telemetry_retention_policy("bad project!"))
+            == "telemetry_identity"
+        && storage_label(
+            orch.database_mut()
+                .set_telemetry_retention_policy(PROJECT, 100, -1),
+        ) == "telemetry_policy"
+        && audit_count(&db_path)? == audit_before_policy;
+
+    // Deletion audit rows: a dry-run writes no audit row and deletes nothing;
+    // the confirmed bounded prune writes exactly one metadata-only
+    // `telemetry_prune` audit row through the same helper as the CLI before
+    // deleting, and the chain verifies.
+    orch.database_mut()
+        .set_telemetry_retention_policy(PROJECT, 100, NOW + 950)?;
+    let policy = orch
+        .database()
+        .telemetry_retention_policy(PROJECT)?
+        .ok_or("missing policy")?;
+    let bound = telemetry_retention_cutoff(NOW + 1000, policy.max_event_age_seconds)
+        .ok_or("missing retention cutoff")?;
+    let events_before_audit = event_count(&db_path)?;
+    let audit_before_delete = audit_count(&db_path)?;
+    let dry_bound = orch.database_mut().prune_task_telemetry_events(
+        PROJECT,
+        TASK,
+        bound,
+        MAX_TELEMETRY_PRUNE_ROWS,
+        false,
+    )?;
+    let dry_audit_unchanged = audit_count(&db_path)? == audit_before_delete
+        && event_count(&db_path)? == events_before_audit
+        && dry_bound.dry_run
+        && dry_bound.eligible_events > 0
+        && dry_bound.pruned_events == 0;
+    let audit_input = AuditInput {
+        project_id: Some(PROJECT.to_string()),
+        actor: "operator".to_string(),
+        action: AuditAction::TelemetryPrune,
+        target: TASK.to_string(),
+        outcome: "confirmed".to_string(),
+        detail: json!({
+            "before_unix_seconds": bound,
+            "eligible_events": dry_bound.eligible_events,
+            "eligible_cost_evidence": dry_bound.eligible_cost_evidence,
+            "cutoff_seq": dry_bound.cutoff_seq,
+        }),
+    };
+    crate::telemetry_policy::append_audit_row(&db_path, audit_input)
+        .map_err(|_| "fixture telemetry audit failed")?;
+    let confirmed_bound = orch.database_mut().prune_task_telemetry_events(
+        PROJECT,
+        TASK,
+        bound,
+        MAX_TELEMETRY_PRUNE_ROWS,
+        true,
+    )?;
+    let audit = AuditLog::open_existing(&db_path, Arc::new(TelemetryClock::new(NOW + 1000)))?;
+    let entries = audit.verify_chain()?;
+    let last = entries.last().ok_or("missing audit entry")?;
+    let mut detail_keys: Vec<String> = last
+        .detail
+        .as_object()
+        .map(|object| object.keys().cloned().collect())
+        .unwrap_or_default();
+    detail_keys.sort();
+    let deletion_audit_ok = dry_audit_unchanged
+        && dry_bound.eligible_events == confirmed_bound.eligible_events
+        && confirmed_bound.pruned_events == confirmed_bound.eligible_events
+        && confirmed_bound.pruned_events > 0
+        && confirmed_bound.retention_floor_min_seq == confirmed_bound.cutoff_seq
+        && entries.len() as i64 == audit_before_delete + 1
+        && last.project_id.as_deref() == Some(PROJECT)
+        && last.actor == "operator"
+        && last.action == "telemetry_prune"
+        && last.target == TASK
+        && last.outcome == "confirmed"
+        && detail_keys
+            == vec![
+                "before_unix_seconds",
+                "cutoff_seq",
+                "eligible_cost_evidence",
+                "eligible_events",
+            ]
+        && last.detail["before_unix_seconds"] == json!(bound)
+        && last.detail["eligible_events"] == json!(confirmed_bound.eligible_events)
+        && last.detail["eligible_cost_evidence"] == json!(confirmed_bound.eligible_cost_evidence)
+        && last.detail["cutoff_seq"] == json!(confirmed_bound.cutoff_seq)
+        && !serde_json::to_string(&last.detail)?.contains(CANARY);
+
     let mut out = serde_json::Map::new();
     out.insert(
         "telemetry_contract_version".into(),
@@ -20173,5 +20323,7 @@ fn trace_usage() -> Result<Value, Box<dyn std::error::Error>> {
     out.insert("refusals_ok".into(), json!(refusals_ok));
     out.insert("read_only_ok".into(), json!(read_only_ok));
     out.insert("retention_ok".into(), json!(retention_ok));
+    out.insert("retention_policy_ok".into(), json!(retention_policy_ok));
+    out.insert("deletion_audit_ok".into(), json!(deletion_audit_ok));
     Ok(Value::Object(out))
 }

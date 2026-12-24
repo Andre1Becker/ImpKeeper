@@ -18,7 +18,7 @@ pub mod telemetry;
 /// Version of the stored event envelope and payload contract.
 pub const EVENT_SCHEMA_VERSION: u32 = 1;
 /// Version of the SQLite schema owned by the storage crate.
-pub const DB_SCHEMA_VERSION: u32 = 34;
+pub const DB_SCHEMA_VERSION: u32 = 35;
 /// Version of the WP05 orchestrator lifecycle, queue, lease, checkpoint,
 /// steering, delegation join, evidence, conflict, loop-detection,
 /// trigger/scheduling, emergency-stop, session-handover, ETA, quota-wait,
@@ -45,8 +45,9 @@ pub const LIVE_SMOKE_CONTRACT_VERSION: u32 = 7;
 /// Version of the read-only installation doctor report contract (Round 23).
 pub const DOCTOR_CONTRACT_VERSION: u32 = 1;
 /// Version of the WP10 derived task trace, labelled usage report, redacted
-/// export and CLI/retention contract (Round 10 Q190).
-pub const TELEMETRY_CONTRACT_VERSION: u32 = 2;
+/// export, CLI/retention and configurable retention policy contract (Round 10
+/// Q190).
+pub const TELEMETRY_CONTRACT_VERSION: u32 = 3;
 
 /// Maximum number of criterion positions in a verified delegation receipt set.
 pub const MAX_DELEGATION_RECEIPTS: usize = 16;

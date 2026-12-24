@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 use serde_json::{Value, json};
 use synapbench_context::{CacheMeasurementInput, ProviderCacheReport};
+use synapbench_core::TELEMETRY_CONTRACT_VERSION;
 use synapbench_core::clock::Clock;
 use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::quota::{
@@ -13,8 +14,10 @@ use synapbench_core::quota::{
 use synapbench_core::redaction::{PayloadRedactor, RedactionError, Redactor};
 use synapbench_core::task::{ResumePolicy, WaitReason};
 use synapbench_core::telemetry::{
-    MAX_TELEMETRY_DELEGATION_SLOT_CHARS, MAX_TELEMETRY_PRUNE_ROWS, MAX_TELEMETRY_SOURCE_REF_CHARS,
-    MAX_TELEMETRY_TRACE_LIMIT, TELEMETRY_WAITING_REASONS, TracePhase, TraceSource,
+    MAX_TELEMETRY_DELEGATION_SLOT_CHARS, MAX_TELEMETRY_PRUNE_ROWS,
+    MAX_TELEMETRY_RETENTION_AGE_SECONDS, MAX_TELEMETRY_SOURCE_REF_CHARS, MAX_TELEMETRY_TRACE_LIMIT,
+    TELEMETRY_WAITING_REASONS, TelemetryRetentionPolicy, TracePhase, TraceSource,
+    validate_telemetry_retention_policy,
 };
 use synapbench_storage::{
     CacheObservationDraft, ContextEntryDraft, ContextSnapshotDraft, CostEvidenceDraft, Database,
@@ -481,7 +484,7 @@ fn fixture_trace_links_phases_and_subagents_with_stable_correlations() {
     let (_db_path, db, _clock) = build_fixture(&dir);
 
     let trace = db.task_trace(PROJECT, TASK, 256).expect("trace");
-    assert_eq!(trace.contract_version, 2);
+    assert_eq!(trace.contract_version, 3);
     assert_eq!(trace.project_id, PROJECT);
     assert_eq!(trace.task_id, TASK);
     assert_eq!(trace.limit, 256);
@@ -1074,7 +1077,7 @@ fn fixture_report_matches_hand_computed_totals_and_never_collapses_labels() {
     let (_db_path, db, _clock) = build_fixture(&dir);
     let report = db.task_usage_report(PROJECT, TASK).expect("report");
 
-    assert_eq!(report.contract_version, 2);
+    assert_eq!(report.contract_version, 3);
     assert_eq!(report.project_id, PROJECT);
     assert_eq!(report.task_id, TASK);
 
@@ -1351,7 +1354,7 @@ fn export_is_redacted_single_line_json_without_bodies_or_secrets() {
     let export = db
         .export_task_telemetry(PROJECT, TASK, 256, &canary_redactor)
         .expect("export");
-    assert_eq!(export.contract_version, 2);
+    assert_eq!(export.contract_version, 3);
     assert_eq!(export.export_format.as_str(), "json");
     let serialized = serde_json::to_string(&export).expect("serialize");
     assert!(!serialized.contains('\n'));
@@ -1781,6 +1784,16 @@ fn prune_task_telemetry_events_is_bounded_dry_run_default_and_dry_run_after_conf
         storage_label(db.prune_task_telemetry_events(
             PROJECT,
             TASK,
+            0,
+            MAX_TELEMETRY_PRUNE_ROWS,
+            false
+        )),
+        "telemetry_prune_refused"
+    );
+    assert_eq!(
+        storage_label(db.prune_task_telemetry_events(
+            PROJECT,
+            TASK,
             T + 100,
             MAX_TELEMETRY_PRUNE_ROWS + 1,
             false
@@ -2079,4 +2092,372 @@ fn partial_task_schema_fails_closed_with_telemetry_schema() {
         storage_label(db.task_usage_report(PROJECT, TASK)),
         "telemetry_schema"
     );
+}
+
+fn table_count(path: &Path, table: &str) -> i64 {
+    rusqlite::Connection::open(path)
+        .expect("probe connection")
+        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })
+        .expect("count rows")
+}
+
+#[test]
+fn retention_policy_round_trip_increments_version_and_read_never_writes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("policy.sqlite");
+    let clock = StepClock::new(T);
+    let mut db = open_db(&db_path, &clock);
+    assert_eq!(db.telemetry_retention_policy(PROJECT).expect("read"), None);
+
+    let first = db
+        .set_telemetry_retention_policy(PROJECT, 3600, T)
+        .expect("set");
+    assert_eq!(
+        first,
+        TelemetryRetentionPolicy {
+            contract_version: TELEMETRY_CONTRACT_VERSION,
+            project_id: PROJECT.to_string(),
+            max_event_age_seconds: 3600,
+            policy_version: 1,
+            updated_at: T,
+        }
+    );
+    assert_eq!(validate_telemetry_retention_policy(&first), Ok(()));
+
+    let second = db
+        .set_telemetry_retention_policy(PROJECT, MAX_TELEMETRY_RETENTION_AGE_SECONDS, T + 5)
+        .expect("re-set");
+    assert_eq!(second.policy_version, 2);
+    assert_eq!(
+        second.max_event_age_seconds,
+        MAX_TELEMETRY_RETENTION_AGE_SECONDS
+    );
+    assert_eq!(second.updated_at, T + 5);
+    assert_eq!(table_count(&db_path, "telemetry_retention_policies"), 1);
+
+    let events_before = table_count(&db_path, "events");
+    let audit_before = table_count(&db_path, "audit_log");
+    assert_eq!(
+        db.telemetry_retention_policy(PROJECT).expect("read"),
+        Some(second.clone())
+    );
+    assert_eq!(table_count(&db_path, "events"), events_before);
+    assert_eq!(table_count(&db_path, "audit_log"), audit_before);
+
+    // Project isolation and clear semantics.
+    assert_eq!(db.telemetry_retention_policy(OTHER).expect("other"), None);
+    assert!(db.clear_telemetry_retention_policy(PROJECT).expect("clear"));
+    assert_eq!(db.telemetry_retention_policy(PROJECT).expect("read"), None);
+    assert!(
+        !db.clear_telemetry_retention_policy(PROJECT)
+            .expect("re-clear")
+    );
+    assert_eq!(table_count(&db_path, "telemetry_retention_policies"), 0);
+}
+
+#[test]
+fn retention_policy_upsert_rolls_back_atomically_on_failure() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("policy-rollback.sqlite");
+    let clock = StepClock::new(T);
+    let mut db = open_db(&db_path, &clock);
+    let initial = db
+        .set_telemetry_retention_policy(PROJECT, 3600, T)
+        .expect("set");
+    assert_eq!(initial.policy_version, 1);
+
+    // A failing update rolls back the whole immediate transaction, leaving the
+    // existing row and version intact.
+    let conn = rusqlite::Connection::open(&db_path).expect("trigger connection");
+    conn.execute_batch(
+        "CREATE TRIGGER fail_policy_upsert BEFORE UPDATE ON telemetry_retention_policies
+         BEGIN SELECT RAISE(ABORT, 'forced policy upsert failure'); END;",
+    )
+    .expect("create update trigger");
+    assert!(
+        db.set_telemetry_retention_policy(PROJECT, 7200, T + 10)
+            .is_err()
+    );
+    assert_eq!(
+        db.telemetry_retention_policy(PROJECT).expect("read"),
+        Some(initial.clone())
+    );
+    assert_eq!(table_count(&db_path, "telemetry_retention_policies"), 1);
+    conn.execute_batch("DROP TRIGGER fail_policy_upsert;")
+        .expect("drop update trigger");
+
+    // A failing first insert leaves no row behind.
+    conn.execute_batch(
+        "CREATE TRIGGER fail_policy_insert BEFORE INSERT ON telemetry_retention_policies
+         BEGIN SELECT RAISE(ABORT, 'forced policy insert failure'); END;",
+    )
+    .expect("create insert trigger");
+    assert!(
+        db.set_telemetry_retention_policy(OTHER, 7200, T + 20)
+            .is_err()
+    );
+    assert_eq!(db.telemetry_retention_policy(OTHER).expect("read"), None);
+    assert_eq!(table_count(&db_path, "telemetry_retention_policies"), 1);
+    conn.execute_batch("DROP TRIGGER fail_policy_insert;")
+        .expect("drop insert trigger");
+
+    let next = db
+        .set_telemetry_retention_policy(PROJECT, 7200, T + 30)
+        .expect("set after rollback");
+    assert_eq!(next.policy_version, 2);
+    assert_eq!(next.max_event_age_seconds, 7200);
+    assert_eq!(
+        db.telemetry_retention_policy(PROJECT).expect("final"),
+        Some(next)
+    );
+}
+
+#[test]
+fn retention_policy_refuses_invalid_identity_bounds_and_tampered_rows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("policy-refusals.sqlite");
+    let clock = StepClock::new(T);
+    let mut db = open_db(&db_path, &clock);
+
+    assert_eq!(
+        storage_label(db.telemetry_retention_policy("bad project!")),
+        "telemetry_identity"
+    );
+    assert_eq!(
+        storage_label(db.set_telemetry_retention_policy("bad project!", 3600, T)),
+        "telemetry_identity"
+    );
+    assert_eq!(
+        storage_label(db.clear_telemetry_retention_policy("bad project!")),
+        "telemetry_identity"
+    );
+    assert_eq!(
+        storage_label(db.set_telemetry_retention_policy(PROJECT, 0, T)),
+        "telemetry_limit"
+    );
+    assert_eq!(
+        storage_label(db.set_telemetry_retention_policy(
+            PROJECT,
+            MAX_TELEMETRY_RETENTION_AGE_SECONDS + 1,
+            T
+        )),
+        "telemetry_limit"
+    );
+    assert_eq!(
+        storage_label(db.set_telemetry_retention_policy(PROJECT, 3600, -1)),
+        "telemetry_policy"
+    );
+    assert_eq!(db.telemetry_retention_policy(PROJECT).expect("none"), None);
+
+    db.set_telemetry_retention_policy(PROJECT, 3600, T)
+        .expect("set");
+    // Out-of-band tampering past the table CHECK constraints fails closed.
+    {
+        let raw = rusqlite::Connection::open(&db_path).expect("raw");
+        raw.execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .expect("ignore checks");
+        raw.execute(
+            "UPDATE telemetry_retention_policies SET schema_version = 2 WHERE project_id = ?1",
+            rusqlite::params![PROJECT],
+        )
+        .expect("tamper schema_version");
+    }
+    assert_eq!(
+        storage_label(db.telemetry_retention_policy(PROJECT)),
+        "telemetry_policy"
+    );
+    assert_eq!(
+        storage_label(db.clear_telemetry_retention_policy(PROJECT)),
+        "telemetry_policy"
+    );
+    assert_eq!(
+        storage_label(db.set_telemetry_retention_policy(PROJECT, 3600, T)),
+        "telemetry_policy"
+    );
+    {
+        let raw = rusqlite::Connection::open(&db_path).expect("raw");
+        raw.execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .expect("ignore checks");
+        raw.execute(
+            "UPDATE telemetry_retention_policies
+             SET schema_version = 1, max_event_age_seconds = 0
+             WHERE project_id = ?1",
+            rusqlite::params![PROJECT],
+        )
+        .expect("tamper max_event_age_seconds");
+    }
+    assert_eq!(
+        storage_label(db.telemetry_retention_policy(PROJECT)),
+        "telemetry_policy"
+    );
+    {
+        let raw = rusqlite::Connection::open(&db_path).expect("raw");
+        raw.execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .expect("ignore checks");
+        raw.execute(
+            "UPDATE telemetry_retention_policies
+             SET max_event_age_seconds = 3600, policy_version = 0
+             WHERE project_id = ?1",
+            rusqlite::params![PROJECT],
+        )
+        .expect("tamper policy_version");
+    }
+    assert_eq!(
+        storage_label(db.telemetry_retention_policy(PROJECT)),
+        "telemetry_policy"
+    );
+    {
+        let raw = rusqlite::Connection::open(&db_path).expect("raw");
+        raw.execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .expect("ignore checks");
+        raw.execute(
+            "UPDATE telemetry_retention_policies
+             SET policy_version = 1, updated_at = -1
+             WHERE project_id = ?1",
+            rusqlite::params![PROJECT],
+        )
+        .expect("tamper updated_at");
+    }
+    assert_eq!(
+        storage_label(db.telemetry_retention_policy(PROJECT)),
+        "telemetry_policy"
+    );
+    let raw = rusqlite::Connection::open(&db_path).expect("raw");
+    raw.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .expect("restore checks");
+}
+
+#[test]
+fn missing_policy_table_or_audit_log_fails_closed_with_telemetry_schema() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (db_path, mut db, _clock) = build_fixture(&dir);
+    let connection = rusqlite::Connection::open(&db_path).expect("second connection");
+    connection
+        .execute("DROP TABLE telemetry_retention_policies", [])
+        .expect("drop policy table");
+    drop(connection);
+    assert_eq!(
+        storage_label(db.telemetry_retention_policy(PROJECT)),
+        "telemetry_schema"
+    );
+    assert_eq!(
+        storage_label(db.set_telemetry_retention_policy(PROJECT, 10, T)),
+        "telemetry_schema"
+    );
+    assert_eq!(
+        storage_label(db.clear_telemetry_retention_policy(PROJECT)),
+        "telemetry_schema"
+    );
+    assert_eq!(
+        storage_label(db.task_trace(PROJECT, TASK, 10)),
+        "telemetry_schema"
+    );
+
+    let dir2 = tempfile::tempdir().expect("tempdir");
+    let (db_path2, mut db2, _clock2) = build_fixture(&dir2);
+    let connection = rusqlite::Connection::open(&db_path2).expect("second connection");
+    connection
+        .execute_batch("DROP TABLE audit_log;")
+        .expect("drop audit log");
+    drop(connection);
+    assert_eq!(
+        storage_label(db2.telemetry_retention_policy(PROJECT)),
+        "telemetry_schema"
+    );
+    assert_eq!(
+        storage_label(db2.set_telemetry_retention_policy(PROJECT, 10, T)),
+        "telemetry_schema"
+    );
+    assert_eq!(
+        storage_label(db2.task_usage_report(PROJECT, TASK)),
+        "telemetry_schema"
+    );
+}
+
+#[test]
+fn schema_34_upgrade_adds_empty_policy_table_and_preserves_rows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("upgrade-34.sqlite");
+    let clock = StepClock::new(T);
+    let mut db = {
+        let conn = rusqlite::Connection::open(&db_path).expect("open schema 34");
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at INTEGER NOT NULL
+            );",
+        )
+        .expect("schema_migrations");
+        for migration in synapbench_storage::MIGRATIONS
+            .iter()
+            .take_while(|entry| entry.version <= 34)
+        {
+            conn.execute_batch(migration.sql).expect("apply migration");
+            conn.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+                rusqlite::params![migration.version, migration.name, T],
+            )
+            .expect("record migration");
+        }
+        drop(conn);
+        let db = Database::open(&db_path).expect("open schema 34 write");
+        assert_eq!(db.schema_version().expect("schema"), 34);
+        db
+    };
+    let empty = Redactor::empty();
+    db.create_task(PROJECT, TASK, &clock, &empty)
+        .expect("create task on schema 34");
+    db.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            token_label: TelemetryLabel::ProviderReported,
+            tokens: TelemetryTokens {
+                input_tokens: Some(100),
+                output_tokens: Some(10),
+                cache_read_tokens: Some(0),
+                cache_write_tokens: Some(0),
+                ..Default::default()
+            },
+            cost_label: TelemetryLabel::ProviderReported,
+            cost_micros: Some(5),
+            pricing: Some(eur_pricing()),
+            note: None,
+        },
+        &clock,
+        &empty,
+    )
+    .expect("cost evidence on schema 34");
+    // Before migration 35 the policy API fails closed.
+    assert_eq!(
+        storage_label(db.set_telemetry_retention_policy(PROJECT, 3600, T)),
+        "telemetry_schema"
+    );
+    assert_eq!(
+        storage_label(db.telemetry_retention_policy(PROJECT)),
+        "telemetry_schema"
+    );
+    drop(db);
+
+    let mut random = DeterministicRandom::new(9);
+    let mut upgraded =
+        Database::open_migrated(&db_path, &clock, &mut random).expect("upgrade to schema 35");
+    assert_eq!(upgraded.schema_version().expect("schema"), 35);
+    assert_eq!(
+        upgraded.get_task(PROJECT, TASK).expect("task").task_id,
+        TASK
+    );
+    assert_eq!(table_count(&db_path, "events"), 2);
+    // No policy row is backfilled by the upgrade.
+    assert_eq!(
+        upgraded.telemetry_retention_policy(PROJECT).expect("read"),
+        None
+    );
+    let policy = upgraded
+        .set_telemetry_retention_policy(PROJECT, 3600, T + 1)
+        .expect("set after upgrade");
+    assert_eq!(policy.policy_version, 1);
 }

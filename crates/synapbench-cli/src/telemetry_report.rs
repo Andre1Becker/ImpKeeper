@@ -1,5 +1,5 @@
 //! WP10 fixture-backed telemetry CLI read and redacted export command
-//! (`synapbench usage-report`, telemetry contract 2). Every mode opens an
+//! (`synapbench usage-report`, telemetry contract 3). Every mode opens an
 //! existing SQLite database read-only, never creates or migrates one, writes
 //! nothing to the database and makes no network or provider call. The only
 //! write is the explicit `--export` file after all validation and redaction
@@ -31,7 +31,7 @@ pub struct UsageReportArgs {
     /// Project that owns the task.
     #[arg(long)]
     pub project: String,
-    /// Task id to report on (required by telemetry contract 2).
+    /// Task id to report on (required by telemetry contract 3).
     #[arg(long)]
     pub task: Option<String>,
     /// Print the compact versioned JSON record instead of human text.

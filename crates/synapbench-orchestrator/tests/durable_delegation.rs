@@ -630,7 +630,7 @@ fn upgrades_schema_five_without_rewriting_current_attempt_or_lease() {
     );
     assert_eq!(db.schema_version().unwrap(), 5);
     let applied = db.migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 29);
+    assert_eq!(applied.len(), 30);
     assert_eq!(applied[0].name, "0006_delegation");
     assert_eq!(applied[1].name, "0007_nested_delegation");
     assert_eq!(applied[2].name, "0008_delegation_evidence");

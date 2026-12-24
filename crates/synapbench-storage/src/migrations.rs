@@ -183,6 +183,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0034_plan_quota_window_label",
         sql: include_str!("../../../migrations/0034_plan_quota_window_label.sql"),
     },
+    Migration {
+        version: 35,
+        name: "0035_telemetry_retention",
+        sql: include_str!("../../../migrations/0035_telemetry_retention.sql"),
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

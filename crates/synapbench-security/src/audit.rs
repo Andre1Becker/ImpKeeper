@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -22,6 +23,8 @@ pub enum AuditError {
     ChainBroken(i64),
     #[error("audit log is append-only")]
     AppendOnly,
+    #[error("audit log table is missing")]
+    MissingAuditTable,
     #[error("audit entry serialization failed")]
     Serialization,
 }
@@ -45,6 +48,7 @@ pub enum AuditAction {
     BrowserSession,
     RemoteSession,
     PolicyChange,
+    TelemetryPrune,
     VaultUnlocked,
     VaultLocked,
     VaultRotated,
@@ -69,6 +73,7 @@ impl AuditAction {
             Self::BrowserSession => "browser_session",
             Self::RemoteSession => "remote_session",
             Self::PolicyChange => "policy_change",
+            Self::TelemetryPrune => "telemetry_prune",
             Self::VaultUnlocked => "vault_unlocked",
             Self::VaultLocked => "vault_locked",
             Self::VaultRotated => "vault_rotated",
@@ -172,6 +177,31 @@ impl AuditLog {
         if !secret.is_empty() {
             self.forbidden_values.insert(secret);
         }
+    }
+
+    /// Opens an existing audit database read-write without creating or
+    /// migrating it. Used by CLI commands that append metadata-only audit rows
+    /// to an existing database after their own fail-closed schema guard passed;
+    /// a missing `audit_log` table fails closed with `MissingAuditTable`.
+    pub fn open_existing(path: &Path, clock: Arc<dyn Clock>) -> Result<Self, AuditError> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        let audit_tables: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'audit_log'",
+            [],
+            |row| row.get(0),
+        )?;
+        if audit_tables != 1 {
+            return Err(AuditError::MissingAuditTable);
+        }
+        Ok(Self {
+            conn: Mutex::new(conn),
+            clock,
+            forbidden_values: BTreeSet::new(),
+        })
     }
 
     pub fn append(&self, input: AuditInput) -> Result<AuditEntry, AuditError> {
@@ -530,5 +560,66 @@ mod tests {
                 .iter()
                 .all(|e| e.detail.get("credential_ref").is_some())
         );
+    }
+
+    #[test]
+    fn telemetry_prune_action_and_existing_database_open_behave() {
+        assert_eq!(AuditAction::TelemetryPrune.as_str(), "telemetry_prune");
+        let dir = tempfile::tempdir().unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock::new(1000));
+
+        // An existing SQLite file without the audit table is refused fail-closed
+        // and is not migrated; a missing file is never created.
+        let unrelated = dir.path().join("unrelated.db");
+        {
+            let conn = Connection::open(&unrelated).unwrap();
+            conn.execute("CREATE TABLE unrelated (id INTEGER)", [])
+                .unwrap();
+        }
+        assert!(matches!(
+            AuditLog::open_existing(&unrelated, clock.clone()),
+            Err(AuditError::MissingAuditTable)
+        ));
+        let conn = Connection::open(&unrelated).unwrap();
+        let tables: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 1);
+        drop(conn);
+        let missing = dir.path().join("missing.db");
+        assert!(AuditLog::open_existing(&missing, clock.clone()).is_err());
+        assert!(!missing.exists());
+
+        // On a migrated database the existing-database open appends and the
+        // chain verifies.
+        let migrated = dir.path().join("migrated.db");
+        {
+            let audit = AuditLog::open(&migrated, clock.clone()).unwrap();
+            audit.append(input(AuditAction::AuthSuccess)).unwrap();
+        }
+        let audit = AuditLog::open_existing(&migrated, clock).unwrap();
+        audit
+            .append(AuditInput {
+                project_id: Some("project-a".into()),
+                actor: "operator".into(),
+                action: AuditAction::TelemetryPrune,
+                target: "task-1".into(),
+                outcome: "confirmed".into(),
+                detail: json!({
+                    "before_unix_seconds": 50,
+                    "eligible_events": 2,
+                    "eligible_cost_evidence": 1,
+                    "cutoff_seq": 7
+                }),
+            })
+            .unwrap();
+        let entries = audit.verify_chain().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].action, "telemetry_prune");
+        assert_eq!(entries[1].prev_hash, entries[0].hash);
     }
 }

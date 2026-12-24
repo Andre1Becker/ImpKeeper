@@ -1,13 +1,16 @@
-//! WP10 slice 1: derived linked task trace, labelled usage report and redacted
-//! export over the existing event ledger and boundary telemetry rows. Every API
-//! is read-only: it writes no row, event, audit entry, schema or authority and
-//! makes no provider, model, worker, network or live call.
+//! WP10 telemetry storage: derived linked task trace, labelled usage report,
+//! redacted export, bounded task-event deletion and per-project retention
+//! policy records over the existing event ledger and boundary telemetry rows.
+//! The read APIs and the policy read path write nothing and make no provider,
+//! model, worker, network or live call; the explicit policy writes and the
+//! bounded confirmed prune are the only write paths.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use rusqlite::Connection;
 use rusqlite::OptionalExtension;
+use rusqlite::TransactionBehavior;
 use rusqlite::params;
 use serde_json::Value;
 use synapbench_core::DB_SCHEMA_VERSION;
@@ -19,12 +22,14 @@ use synapbench_core::task::{TaskStatus, WaitReason};
 use synapbench_core::telemetry::{
     CacheUsageByLabel, CostUsageBucket, CostUsageReport, LabelRecordCount, LabelledCount,
     LabelledText, MAX_TELEMETRY_CORRELATION_CHARS, MAX_TELEMETRY_COST_BUCKETS,
-    MAX_TELEMETRY_DELEGATION_SLOT_CHARS, MAX_TELEMETRY_PRUNE_ROWS, MAX_TELEMETRY_TRACE_LIMIT,
-    TELEMETRY_CACHE_LABELS, TELEMETRY_LABEL_ORDER, TELEMETRY_STEP_KINDS, TELEMETRY_WAITING_REASONS,
-    TaskTrace, TaskTraceEntry, TelemetryExport, TelemetryExportFormat, TelemetryPruneReport,
-    TokenUsageByLabel, TraceCorrelation, TracePhase, TraceSource, UsageReport, WaitingReasonTotal,
-    trace_phase_for_status, validate_task_trace, validate_telemetry_export,
-    validate_telemetry_prune_report, validate_usage_report,
+    MAX_TELEMETRY_DELEGATION_SLOT_CHARS, MAX_TELEMETRY_PRUNE_ROWS,
+    MAX_TELEMETRY_RETENTION_AGE_SECONDS, MAX_TELEMETRY_TRACE_LIMIT, TELEMETRY_CACHE_LABELS,
+    TELEMETRY_LABEL_ORDER, TELEMETRY_STEP_KINDS, TELEMETRY_WAITING_REASONS, TaskTrace,
+    TaskTraceEntry, TelemetryExport, TelemetryExportFormat, TelemetryPruneReport,
+    TelemetryRetentionPolicy, TokenUsageByLabel, TraceCorrelation, TracePhase, TraceSource,
+    UsageReport, WaitingReasonTotal, trace_phase_for_status, validate_task_trace,
+    validate_telemetry_export, validate_telemetry_prune_report,
+    validate_telemetry_retention_policy, validate_usage_report,
 };
 use synapbench_core::telemetry::{is_waiting_status, valid_telemetry_token};
 
@@ -147,6 +152,32 @@ const REQUIRED_SCHEMA: &[(&str, &[&str])] = &[
         "extension_worker_runs",
         &["project_id", "scope_kind", "scope_id", "outcome"],
     ),
+    (
+        "telemetry_retention_policies",
+        &[
+            "project_id",
+            "max_event_age_seconds",
+            "policy_version",
+            "updated_at",
+            "schema_version",
+        ],
+    ),
+    (
+        "audit_log",
+        &[
+            "seq",
+            "project_id",
+            "actor",
+            "action",
+            "target",
+            "outcome",
+            "detail_json",
+            "created_at",
+            "prev_hash",
+            "hash",
+            "schema_version",
+        ],
+    ),
 ];
 
 fn payload_error<T>() -> Result<T, StorageError> {
@@ -212,6 +243,52 @@ fn validate_identity(project_id: &str, task_id: &str) -> Result<(), StorageError
     validate_token("telemetry_identity", project_id, MAX_QUOTA_TOKEN_CHARS)?;
     validate_token("telemetry_identity", task_id, MAX_QUOTA_TOKEN_CHARS)?;
     Ok(())
+}
+
+fn policy_error<T>() -> Result<T, StorageError> {
+    Err(StorageError::Quota("telemetry_policy"))
+}
+
+/// Reads and fail-closed validates the stored retention policy row of one
+/// project. Returns `None` when no row is stored and `telemetry_policy` for a
+/// malformed or inconsistent row (including a non-`1` stored `schema_version`).
+fn read_telemetry_retention_policy(
+    conn: &Connection,
+    project_id: &str,
+) -> Result<Option<TelemetryRetentionPolicy>, StorageError> {
+    let row = conn
+        .query_row(
+            "SELECT max_event_age_seconds, policy_version, updated_at, schema_version
+             FROM telemetry_retention_policies WHERE project_id = ?1",
+            params![project_id],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((max_event_age_seconds, policy_version, updated_at, schema_version)) = row else {
+        return Ok(None);
+    };
+    if schema_version != 1 {
+        return policy_error();
+    }
+    let max_event_age_seconds = u64::try_from(max_event_age_seconds).or_else(|_| policy_error())?;
+    let policy_version = u64::try_from(policy_version).or_else(|_| policy_error())?;
+    let policy = TelemetryRetentionPolicy {
+        contract_version: TELEMETRY_CONTRACT_VERSION,
+        project_id: project_id.to_string(),
+        max_event_age_seconds,
+        policy_version,
+        updated_at,
+    };
+    validate_telemetry_retention_policy(&policy)
+        .map_err(|_| StorageError::Quota("telemetry_policy"))?;
+    Ok(Some(policy))
 }
 
 #[derive(Debug, Clone)]
@@ -1714,5 +1791,113 @@ impl Database {
             .map_err(|_| StorageError::Quota("telemetry_payload"))?;
         tx.commit()?;
         Ok(report)
+    }
+
+    /// Per-project telemetry retention policy (schema 35). Read-only: writes
+    /// nothing, never deletes events and validates the stored row fail-closed
+    /// with `telemetry_policy`.
+    pub fn telemetry_retention_policy(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<TelemetryRetentionPolicy>, StorageError> {
+        validate_token(
+            "telemetry_identity",
+            project_id,
+            MAX_TELEMETRY_CORRELATION_CHARS,
+        )?;
+        require_telemetry_schema(&self.conn)?;
+        read_telemetry_retention_policy(&self.conn, project_id)
+    }
+
+    /// Sets the per-project telemetry retention policy in one immediate
+    /// transaction: `policy_version` `1` for a new row and `policy_version + 1`
+    /// for an existing row with `updated_at = now_unix_seconds`. Never deletes
+    /// events and never runs on a schedule or in the background.
+    pub fn set_telemetry_retention_policy(
+        &mut self,
+        project_id: &str,
+        max_event_age_seconds: u64,
+        now_unix_seconds: i64,
+    ) -> Result<TelemetryRetentionPolicy, StorageError> {
+        validate_token(
+            "telemetry_identity",
+            project_id,
+            MAX_TELEMETRY_CORRELATION_CHARS,
+        )?;
+        if max_event_age_seconds == 0 || max_event_age_seconds > MAX_TELEMETRY_RETENTION_AGE_SECONDS
+        {
+            return Err(StorageError::Quota("telemetry_limit"));
+        }
+        require_telemetry_schema(&self.conn)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing = read_telemetry_retention_policy(&tx, project_id)?;
+        let policy_version = match existing {
+            Some(existing) => existing
+                .policy_version
+                .checked_add(1)
+                .ok_or(StorageError::Quota("telemetry_policy"))?,
+            None => 1,
+        };
+        let policy = TelemetryRetentionPolicy {
+            contract_version: TELEMETRY_CONTRACT_VERSION,
+            project_id: project_id.to_string(),
+            max_event_age_seconds,
+            policy_version,
+            updated_at: now_unix_seconds,
+        };
+        validate_telemetry_retention_policy(&policy)
+            .map_err(|_| StorageError::Quota("telemetry_policy"))?;
+        let max_event_age_seconds = i64::try_from(max_event_age_seconds)
+            .map_err(|_| StorageError::Quota("telemetry_limit"))?;
+        let policy_version =
+            i64::try_from(policy_version).map_err(|_| StorageError::Quota("telemetry_policy"))?;
+        tx.execute(
+            "INSERT INTO telemetry_retention_policies
+             (project_id, max_event_age_seconds, policy_version, updated_at, schema_version)
+             VALUES (?1, ?2, ?3, ?4, 1)
+             ON CONFLICT(project_id) DO UPDATE SET
+                max_event_age_seconds = excluded.max_event_age_seconds,
+                policy_version = excluded.policy_version,
+                updated_at = excluded.updated_at",
+            params![
+                project_id,
+                max_event_age_seconds,
+                policy_version,
+                now_unix_seconds
+            ],
+        )?;
+        tx.commit()?;
+        Ok(policy)
+    }
+
+    /// Clears the per-project telemetry retention policy in one immediate
+    /// transaction and returns whether a row existed. An invalid identity
+    /// fails `telemetry_identity`; an invalid stored row fails
+    /// `telemetry_policy` without deleting it.
+    pub fn clear_telemetry_retention_policy(
+        &mut self,
+        project_id: &str,
+    ) -> Result<bool, StorageError> {
+        validate_token(
+            "telemetry_identity",
+            project_id,
+            MAX_TELEMETRY_CORRELATION_CHARS,
+        )?;
+        require_telemetry_schema(&self.conn)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing = read_telemetry_retention_policy(&tx, project_id)?;
+        if existing.is_none() {
+            return Ok(false);
+        }
+        tx.execute(
+            "DELETE FROM telemetry_retention_policies WHERE project_id = ?1",
+            params![project_id],
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 }

@@ -1743,7 +1743,7 @@ fn trace_usage_fixture_proves_linked_trace_usage_report_and_redaction() {
         String::from_utf8_lossy(&output.stderr)
     );
     let out: Value = serde_json::from_slice(&output.stdout).expect("fixture JSON");
-    assert_eq!(out["telemetry_contract_version"], 2);
+    assert_eq!(out["telemetry_contract_version"], 3);
     assert_eq!(out["schema_version"], synapbench_core::DB_SCHEMA_VERSION);
     assert_eq!(out["trace_entries"], 30);
     for key in [
@@ -1756,6 +1756,8 @@ fn trace_usage_fixture_proves_linked_trace_usage_report_and_redaction() {
         "refusals_ok",
         "read_only_ok",
         "retention_ok",
+        "retention_policy_ok",
+        "deletion_audit_ok",
     ] {
         assert_eq!(out[key], true, "{key}");
     }

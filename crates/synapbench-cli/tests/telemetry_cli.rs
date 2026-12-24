@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use synapbench_context::{CacheMeasurementInput, ProviderCacheReport};
-use synapbench_core::clock::Clock;
+use synapbench_core::clock::{Clock, SystemClock};
 use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::quota::{
     FailureClass, ProjectPolicy, RouteMode, TelemetryLabel, TelemetryPricingRates, TelemetryTokens,
@@ -14,6 +14,7 @@ use synapbench_core::quota::{
 };
 use synapbench_core::redaction::Redactor;
 use synapbench_core::task::{ResumePolicy, WaitReason};
+use synapbench_security::audit::AuditLog;
 use synapbench_storage::{
     CacheObservationDraft, ContextEntryDraft, ContextSnapshotDraft, CostEvidenceDraft, Database,
     DelegationFence, DelegationState, FailoverDecisionDraft, FinishOutcome, HandoverDraft,
@@ -578,7 +579,7 @@ fn usage_report_json_and_human_render_labels_costs_and_unknowns_read_only() {
     ]);
     let report = json_stdout(&output);
     assert_eq!(sorted_keys(&report), expected_keys(&USAGE_REPORT_KEYS));
-    assert_eq!(report["contract_version"], 2);
+    assert_eq!(report["contract_version"], 3);
     assert_eq!(report["project_id"], PROJECT);
     assert_eq!(report["task_id"], TASK);
     assert_eq!(
@@ -700,7 +701,7 @@ fn usage_report_json_and_human_render_labels_costs_and_unknowns_read_only() {
     ]);
     assert_eq!(human.status.code(), Some(0));
     let text = stdout_text(&human);
-    assert!(text.contains("synapbench usage report (telemetry contract 2)"));
+    assert!(text.contains("synapbench usage report (telemetry contract 3)"));
     assert!(text.contains("elapsed_seconds: calculated=200"));
     assert!(text.contains("requested_effort: unknown"));
     assert!(!text.contains("requested_effort: 0"));
@@ -820,7 +821,7 @@ fn trace_json_and_human_are_ordered_and_bounded_by_limit() {
         "--trace",
         "--json",
     ]));
-    assert_eq!(trace["contract_version"], 2);
+    assert_eq!(trace["contract_version"], 3);
     assert_eq!(trace["limit"], 256);
     assert_eq!(trace["truncated"], false);
     let entries = trace["entries"].as_array().expect("entries");
@@ -888,7 +889,7 @@ fn trace_json_and_human_are_ordered_and_bounded_by_limit() {
     ]);
     assert_eq!(human.status.code(), Some(0));
     let text = stdout_text(&human);
-    assert!(text.contains("synapbench task trace (telemetry contract 2)"));
+    assert!(text.contains("synapbench task trace (telemetry contract 3)"));
     assert!(text.contains("entries: 30"));
     assert!(text.contains("truncated: false"));
     assert!(text.contains("phase=waiting"));
@@ -967,7 +968,7 @@ fn export_writes_contract_single_line_json_and_fails_closed_without_leaks() {
     ]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
     let report = json_stdout(&output);
-    assert_eq!(report["contract_version"], 2);
+    assert_eq!(report["contract_version"], 3);
 
     let bytes = std::fs::read(&export_path).expect("export file");
     assert!(!bytes.is_empty());
@@ -985,7 +986,7 @@ fn export_writes_contract_single_line_json_and_fails_closed_without_leaks() {
             "usage_report"
         ])
     );
-    assert_eq!(export["contract_version"], 2);
+    assert_eq!(export["contract_version"], 3);
     assert_eq!(export["export_format"], "json");
     assert_eq!(export["project_id"], PROJECT);
     assert_eq!(export["task_id"], TASK);
@@ -1272,7 +1273,7 @@ fn invalid_arguments_missing_database_schema_and_task_refusals_are_fail_closed()
     let mismatch_db = build_sparse_fixture(&mismatch_dir);
     Connection::open(&mismatch_db)
         .expect("open")
-        .execute("DELETE FROM schema_migrations WHERE version = 34", [])
+        .execute("DELETE FROM schema_migrations WHERE version = 35", [])
         .expect("downgrade schema marker");
     let out = run(&[
         "usage-report",
@@ -1429,7 +1430,7 @@ fn telemetry_prune_is_dry_run_default_bounded_isolated_and_confirmable() {
             "retention_floor_min_seq"
         ])
     );
-    assert_eq!(dry_report["contract_version"], 2);
+    assert_eq!(dry_report["contract_version"], 3);
     assert_eq!(dry_report["max_rows"], 256);
     assert_eq!(dry_report["dry_run"], true);
     assert_eq!(dry_report["eligible_events"], 9);
@@ -1628,6 +1629,20 @@ fn telemetry_prune_refuses_invalid_arguments_bounds_and_ambiguous_boundaries() {
             "--db",
             db_arg,
             "--project",
+            PROJECT,
+            "--task",
+            TASK,
+            "--before",
+            "-1",
+        ]),
+        "telemetry_prune_refused",
+    );
+    assert_failure(
+        &run(&[
+            "telemetry-prune",
+            "--db",
+            db_arg,
+            "--project",
             "project-b",
             "--task",
             TASK,
@@ -1650,6 +1665,31 @@ fn telemetry_prune_refuses_invalid_arguments_bounds_and_ambiguous_boundaries() {
         ]),
         "task_not_found",
     );
+    // Confirmed-execution refusals write no audit row and leave the retention
+    // floor unchanged.
+    for (project, task, label) in [
+        ("project-b", TASK, "project_mismatch"),
+        (PROJECT, "missing-task", "task_not_found"),
+    ] {
+        assert_failure(
+            &run(&[
+                "telemetry-prune",
+                "--db",
+                db_arg,
+                "--project",
+                project,
+                "--task",
+                task,
+                "--before",
+                &bound,
+                "--confirm",
+                "--json",
+            ]),
+            label,
+        );
+    }
+    assert_eq!(db_audit_rows(&db_path).len(), 0);
+    assert_eq!(db_row_count(&db_path, "retention_floor"), 0);
     assert_eq!(
         run(&[
             "telemetry-prune",
@@ -1733,6 +1773,8 @@ fn telemetry_prune_refuses_invalid_arguments_bounds_and_ambiguous_boundaries() {
         .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
         .expect("count");
     assert_eq!(before_count, after_count);
+    assert_eq!(db_audit_rows(&bound_path).len(), 0);
+    assert_eq!(db_row_count(&bound_path, "retention_floor"), 0);
 
     // A lower sequence that is not older than the bound makes the cutoff ambiguous.
     let prefix_dir = tempfile::tempdir().expect("tempdir");
@@ -1773,4 +1815,1125 @@ fn telemetry_prune_refuses_invalid_arguments_bounds_and_ambiguous_boundaries() {
         )
         .expect("count");
     assert_eq!(count, 3);
+    assert_eq!(db_audit_rows(&prefix_path).len(), 0);
+    assert_eq!(db_row_count(&prefix_path, "retention_floor"), 0);
+}
+
+fn db_file_state(path: &Path) -> (Vec<u8>, bool, bool) {
+    let bytes = std::fs::read(path).expect("read database bytes");
+    let wal = PathBuf::from(format!("{}-wal", path.display())).exists();
+    let shm = PathBuf::from(format!("{}-shm", path.display())).exists();
+    (bytes, wal, shm)
+}
+
+fn db_journal_mode(path: &Path) -> String {
+    Connection::open(path)
+        .expect("probe")
+        .query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))
+        .expect("journal mode")
+        .to_ascii_lowercase()
+}
+
+fn db_event_count(path: &Path) -> i64 {
+    Connection::open(path)
+        .expect("probe")
+        .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
+        .expect("count events")
+}
+
+fn db_row_count(path: &Path, table: &str) -> i64 {
+    Connection::open(path)
+        .expect("probe")
+        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })
+        .expect("count rows")
+}
+
+fn db_audit_rows(path: &Path) -> Vec<(String, String, String, String, String)> {
+    let conn = Connection::open(path).expect("probe");
+    let mut stmt = conn
+        .prepare(
+            "SELECT actor, action, target, outcome, detail_json
+             FROM audit_log ORDER BY seq ASC",
+        )
+        .expect("audit statement");
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })
+        .expect("audit rows");
+    rows.collect::<Result<Vec<_>, _>>()
+        .expect("collect audit rows")
+}
+
+fn verify_audit_chain(path: &Path) {
+    let audit = AuditLog::open_existing(path, std::sync::Arc::new(SystemClock))
+        .expect("open existing audit database");
+    audit.verify_chain().expect("audit chain verifies");
+}
+
+fn insert_tampered_audit_row(path: &Path, created_at: i64) {
+    Connection::open(path)
+        .expect("probe")
+        .execute(
+            "INSERT INTO audit_log
+             (project_id, actor, action, target, outcome, detail_json, created_at, prev_hash, hash, schema_version)
+             VALUES ('project-a', 'tamper', 'blocked_action', 'tampered-target', 'tampered', '{}', ?1, ?2, ?3, 1)",
+            rusqlite::params![created_at, "0".repeat(64), "1".repeat(64)],
+        )
+        .expect("insert tampered audit row");
+}
+
+#[test]
+fn retention_policy_cli_sets_shows_and_clears_with_audit_rows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = build_fixture(&dir);
+    let db_arg = db_path.to_str().expect("path");
+    let events_before = db_event_count(&db_path);
+    assert_eq!(db_row_count(&db_path, "telemetry_retention_policies"), 0);
+    assert_eq!(db_audit_rows(&db_path).len(), 0);
+
+    // --show on an empty policy is read-only and prints null.
+    let show = json_stdout(&run(&[
+        "retention-policy",
+        "--db",
+        db_arg,
+        "--project",
+        PROJECT,
+        "--show",
+        "--json",
+    ]));
+    assert_eq!(
+        sorted_keys(&show),
+        expected_keys(&["contract_version", "project_id", "policy"])
+    );
+    assert_eq!(show["contract_version"], 3);
+    assert_eq!(show["project_id"], PROJECT);
+    assert!(show["policy"].is_null());
+    let human = run(&[
+        "retention-policy",
+        "--db",
+        db_arg,
+        "--project",
+        PROJECT,
+        "--show",
+    ]);
+    assert_eq!(human.status.code(), Some(0));
+    let text = stdout_text(&human);
+    assert!(text.contains("synapbench retention policy (telemetry contract 3)"));
+    assert!(text.contains("project: project-a"));
+    assert!(text.contains("policy: none"));
+    assert!(!text.contains("max_event_age_seconds"));
+    assert_eq!(db_row_count(&db_path, "telemetry_retention_policies"), 0);
+    assert_eq!(db_audit_rows(&db_path).len(), 0);
+
+    // --set creates version 1 and appends one metadata-only policy_change row.
+    let set = json_stdout(&run(&[
+        "retention-policy",
+        "--db",
+        db_arg,
+        "--project",
+        PROJECT,
+        "--set",
+        "3600",
+        "--json",
+    ]));
+    assert_eq!(
+        sorted_keys(&set),
+        expected_keys(&["contract_version", "project_id", "policy"])
+    );
+    assert_eq!(set["contract_version"], 3);
+    assert_eq!(
+        sorted_keys(&set["policy"]),
+        expected_keys(&["max_event_age_seconds", "policy_version", "updated_at"])
+    );
+    assert_eq!(set["policy"]["max_event_age_seconds"], 3600);
+    assert_eq!(set["policy"]["policy_version"], 1);
+    let updated_at = set["policy"]["updated_at"].as_i64().expect("updated_at");
+    assert!(updated_at > 0);
+    let rows = db_audit_rows(&db_path);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "operator");
+    assert_eq!(rows[0].1, "policy_change");
+    assert_eq!(rows[0].2, "telemetry_retention_policy");
+    assert_eq!(rows[0].3, "set");
+    assert_eq!(
+        serde_json::from_str::<Value>(&rows[0].4).expect("detail"),
+        json!({"max_event_age_seconds": 3600, "policy_version": 1})
+    );
+    verify_audit_chain(&db_path);
+
+    // Human --show prints the stored policy lines.
+    let human = run(&[
+        "retention-policy",
+        "--db",
+        db_arg,
+        "--project",
+        PROJECT,
+        "--show",
+    ]);
+    assert_eq!(human.status.code(), Some(0));
+    let text = stdout_text(&human);
+    assert!(text.contains("max_event_age_seconds: 3600"));
+    assert!(text.contains("policy_version: 1"));
+    assert!(text.contains(&format!("updated_at: {updated_at}")));
+    assert!(!text.contains("policy: none"));
+
+    // Re-setting increments policy_version and appends the next audit row.
+    let re_set = json_stdout(&run(&[
+        "retention-policy",
+        "--db",
+        db_arg,
+        "--project",
+        PROJECT,
+        "--set",
+        "7200",
+        "--json",
+    ]));
+    assert_eq!(re_set["policy"]["max_event_age_seconds"], 7200);
+    assert_eq!(re_set["policy"]["policy_version"], 2);
+    assert!(re_set["policy"]["updated_at"].as_i64().expect("updated_at") >= updated_at);
+    let rows = db_audit_rows(&db_path);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].3, "set");
+    assert_eq!(
+        serde_json::from_str::<Value>(&rows[1].4).expect("detail"),
+        json!({"max_event_age_seconds": 7200, "policy_version": 2})
+    );
+    verify_audit_chain(&db_path);
+
+    // --clear appends the cleared row with the cleared version, then deletes.
+    let cleared = json_stdout(&run(&[
+        "retention-policy",
+        "--db",
+        db_arg,
+        "--project",
+        PROJECT,
+        "--clear",
+        "--json",
+    ]));
+    assert_eq!(
+        sorted_keys(&cleared),
+        expected_keys(&["contract_version", "project_id", "policy"])
+    );
+    assert!(cleared["policy"].is_null());
+    assert_eq!(db_row_count(&db_path, "telemetry_retention_policies"), 0);
+    let rows = db_audit_rows(&db_path);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2].1, "policy_change");
+    assert_eq!(rows[2].2, "telemetry_retention_policy");
+    assert_eq!(rows[2].3, "cleared");
+    assert_eq!(
+        serde_json::from_str::<Value>(&rows[2].4).expect("detail"),
+        json!({"policy_version": 2})
+    );
+    verify_audit_chain(&db_path);
+
+    // Clearing when no policy exists writes no audit row and makes no change.
+    let cleared_again = json_stdout(&run(&[
+        "retention-policy",
+        "--db",
+        db_arg,
+        "--project",
+        PROJECT,
+        "--clear",
+        "--json",
+    ]));
+    assert!(cleared_again["policy"].is_null());
+    assert_eq!(db_audit_rows(&db_path).len(), 3);
+    let show = json_stdout(&run(&[
+        "retention-policy",
+        "--db",
+        db_arg,
+        "--project",
+        PROJECT,
+        "--show",
+        "--json",
+    ]));
+    assert!(show["policy"].is_null());
+    assert_eq!(db_event_count(&db_path), events_before);
+    assert_eq!(db_row_count(&db_path, "retention_floor"), 0);
+}
+
+#[test]
+fn retention_policy_cli_refuses_invalid_inputs_and_missing_schema() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = build_fixture(&dir);
+    let db_arg = db_path.to_str().expect("path");
+
+    // Read order: identity, --set bounds, database, schema.
+    assert_failure(
+        &run(&[
+            "retention-policy",
+            "--db",
+            db_arg,
+            "--project",
+            "bad project!",
+            "--set",
+            "0",
+            "--json",
+        ]),
+        "telemetry_identity",
+    );
+    assert_failure(
+        &run(&[
+            "retention-policy",
+            "--db",
+            db_arg,
+            "--project",
+            PROJECT,
+            "--set",
+            "0",
+            "--json",
+        ]),
+        "telemetry_limit",
+    );
+    assert_failure(
+        &run(&[
+            "retention-policy",
+            "--db",
+            db_arg,
+            "--project",
+            PROJECT,
+            "--set",
+            "-1",
+            "--json",
+        ]),
+        "telemetry_limit",
+    );
+    assert_failure(
+        &run(&[
+            "retention-policy",
+            "--db",
+            db_arg,
+            "--project",
+            PROJECT,
+            "--set",
+            "315360001",
+            "--json",
+        ]),
+        "telemetry_limit",
+    );
+    let missing = dir.path().join("missing.sqlite");
+    let missing_arg = missing.to_str().expect("path");
+    // Bounds fail before the database check.
+    assert_failure(
+        &run(&[
+            "retention-policy",
+            "--db",
+            missing_arg,
+            "--project",
+            PROJECT,
+            "--set",
+            "0",
+            "--json",
+        ]),
+        "telemetry_limit",
+    );
+    assert_failure(
+        &run(&[
+            "retention-policy",
+            "--db",
+            missing_arg,
+            "--project",
+            PROJECT,
+            "--show",
+            "--json",
+        ]),
+        "telemetry_database",
+    );
+    assert_failure(
+        &run(&[
+            "retention-policy",
+            "--db",
+            missing_arg,
+            "--project",
+            PROJECT,
+            "--set",
+            "3600",
+            "--json",
+        ]),
+        "telemetry_database",
+    );
+    assert!(!missing.exists());
+
+    // Clap usage errors: none or more than one action, non-numeric value.
+    for args in [
+        vec!["retention-policy", "--db", db_arg, "--project", PROJECT],
+        vec![
+            "retention-policy",
+            "--db",
+            db_arg,
+            "--project",
+            PROJECT,
+            "--set",
+            "3600",
+            "--clear",
+        ],
+        vec![
+            "retention-policy",
+            "--db",
+            db_arg,
+            "--project",
+            PROJECT,
+            "--show",
+            "--clear",
+        ],
+        vec![
+            "retention-policy",
+            "--db",
+            db_arg,
+            "--project",
+            PROJECT,
+            "--set",
+            "abc",
+        ],
+    ] {
+        assert_eq!(run(&args).status.code(), Some(2), "{args:?}");
+    }
+    assert_eq!(db_row_count(&db_path, "telemetry_retention_policies"), 0);
+    assert_eq!(db_audit_rows(&db_path).len(), 0);
+
+    // A valid SQLite file without schema_migrations, a downgraded schema
+    // marker and missing tables all fail closed with telemetry_schema.
+    let no_schema_dir = tempfile::tempdir().expect("tempdir");
+    let no_schema_path = no_schema_dir.path().join("no-schema.sqlite");
+    Connection::open(&no_schema_path)
+        .expect("open")
+        .execute("CREATE TABLE unrelated (id INTEGER)", [])
+        .expect("create unrelated table");
+    let no_schema_arg = no_schema_path.to_str().expect("path");
+    for action in [&["--show"][..], &["--set", "3600"][..], &["--clear"][..]] {
+        let mut args = vec![
+            "retention-policy",
+            "--db",
+            no_schema_arg,
+            "--project",
+            PROJECT,
+        ];
+        args.extend_from_slice(action);
+        args.push("--json");
+        assert_failure(&run(&args), "telemetry_schema");
+    }
+
+    let mismatch_dir = tempfile::tempdir().expect("tempdir");
+    let mismatch_path = build_sparse_fixture(&mismatch_dir);
+    Connection::open(&mismatch_path)
+        .expect("open")
+        .execute("DELETE FROM schema_migrations WHERE version = 35", [])
+        .expect("downgrade schema marker");
+    let mismatch_arg = mismatch_path.to_str().expect("path");
+    for action in [&["--show"][..], &["--set", "3600"][..], &["--clear"][..]] {
+        let mut args = vec![
+            "retention-policy",
+            "--db",
+            mismatch_arg,
+            "--project",
+            PROJECT,
+        ];
+        args.extend_from_slice(action);
+        args.push("--json");
+        assert_failure(&run(&args), "telemetry_schema");
+    }
+    assert_failure(
+        &run(&[
+            "telemetry-prune",
+            "--db",
+            mismatch_arg,
+            "--project",
+            PROJECT,
+            "--task",
+            "only-task",
+            "--policy",
+            "--json",
+        ]),
+        "telemetry_schema",
+    );
+
+    let table_dir = tempfile::tempdir().expect("tempdir");
+    let table_path = build_fixture(&table_dir);
+    Connection::open(&table_path)
+        .expect("open")
+        .execute("DROP TABLE telemetry_retention_policies", [])
+        .expect("drop policy table");
+    let table_arg = table_path.to_str().expect("path");
+    assert_failure(
+        &run(&[
+            "retention-policy",
+            "--db",
+            table_arg,
+            "--project",
+            PROJECT,
+            "--show",
+            "--json",
+        ]),
+        "telemetry_schema",
+    );
+    assert_failure(
+        &run(&[
+            "retention-policy",
+            "--db",
+            table_arg,
+            "--project",
+            PROJECT,
+            "--set",
+            "3600",
+            "--json",
+        ]),
+        "telemetry_schema",
+    );
+    assert_failure(
+        &run(&[
+            "telemetry-prune",
+            "--db",
+            table_arg,
+            "--project",
+            PROJECT,
+            "--task",
+            TASK,
+            "--policy",
+            "--json",
+        ]),
+        "telemetry_schema",
+    );
+
+    let audit_dir = tempfile::tempdir().expect("tempdir");
+    let audit_path = build_fixture(&audit_dir);
+    Connection::open(&audit_path)
+        .expect("open")
+        .execute("DROP TABLE audit_log", [])
+        .expect("drop audit log");
+    let audit_arg = audit_path.to_str().expect("path");
+    assert_failure(
+        &run(&[
+            "retention-policy",
+            "--db",
+            audit_arg,
+            "--project",
+            PROJECT,
+            "--show",
+            "--json",
+        ]),
+        "telemetry_schema",
+    );
+    assert_failure(
+        &run(&[
+            "retention-policy",
+            "--db",
+            audit_arg,
+            "--project",
+            PROJECT,
+            "--set",
+            "3600",
+            "--json",
+        ]),
+        "telemetry_schema",
+    );
+}
+
+#[test]
+fn retention_policy_refusals_and_absent_clear_leave_database_untouched() {
+    // Schema-mismatch refusal: --set/--clear never open the database
+    // read-write before the schema guard, so the journal mode and file bytes
+    // stay unchanged.
+    let mismatch_dir = tempfile::tempdir().expect("tempdir");
+    let mismatch_path = build_sparse_fixture(&mismatch_dir);
+    Connection::open(&mismatch_path)
+        .expect("open")
+        .execute("DELETE FROM schema_migrations WHERE version = 35", [])
+        .expect("downgrade schema marker");
+    {
+        let conn = Connection::open(&mismatch_path).expect("probe");
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0))
+            .expect("switch to delete journal");
+        assert_eq!(mode.to_ascii_lowercase(), "delete");
+    }
+    let mismatch_arg = mismatch_path.to_str().expect("path");
+    let before = db_file_state(&mismatch_path);
+    for action in [&["--set", "3600"][..], &["--clear"][..]] {
+        let mut args = vec![
+            "retention-policy",
+            "--db",
+            mismatch_arg,
+            "--project",
+            PROJECT,
+        ];
+        args.extend_from_slice(action);
+        args.push("--json");
+        assert_failure(&run(&args), "telemetry_schema");
+        assert_eq!(db_file_state(&mismatch_path), before, "{action:?}");
+        assert_eq!(db_journal_mode(&mismatch_path), "delete", "{action:?}");
+    }
+
+    // Tampered stored policy refusal: --clear leaves the row, journal mode and
+    // file bytes unchanged.
+    let tamper_dir = tempfile::tempdir().expect("tempdir");
+    let tamper_path = build_fixture(&tamper_dir);
+    let tamper_arg = tamper_path.to_str().expect("path");
+    let set = json_stdout(&run(&[
+        "retention-policy",
+        "--db",
+        tamper_arg,
+        "--project",
+        PROJECT,
+        "--set",
+        "3600",
+        "--json",
+    ]));
+    assert_eq!(set["policy"]["policy_version"], 1);
+    {
+        let conn = Connection::open(&tamper_path).expect("probe");
+        conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .expect("ignore check constraints");
+        conn.execute(
+            "UPDATE telemetry_retention_policies SET max_event_age_seconds = 0 WHERE project_id = ?1",
+            rusqlite::params![PROJECT],
+        )
+        .expect("tamper stored policy");
+        conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+            .expect("restore checks");
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0))
+            .expect("switch to delete journal");
+        assert_eq!(mode.to_ascii_lowercase(), "delete");
+    }
+    let before = db_file_state(&tamper_path);
+    assert_failure(
+        &run(&[
+            "retention-policy",
+            "--db",
+            tamper_arg,
+            "--project",
+            PROJECT,
+            "--clear",
+            "--json",
+        ]),
+        "telemetry_policy",
+    );
+    assert_eq!(db_file_state(&tamper_path), before);
+    assert_eq!(db_journal_mode(&tamper_path), "delete");
+    let policy_rows: i64 = Connection::open(&tamper_path)
+        .expect("probe")
+        .query_row(
+            "SELECT COUNT(*) FROM telemetry_retention_policies WHERE project_id = ?1",
+            rusqlite::params![PROJECT],
+            |row| row.get(0),
+        )
+        .expect("count policy rows");
+    assert_eq!(policy_rows, 1);
+
+    // Clearing when no policy exists succeeds without opening the database
+    // read-write.
+    let absent_dir = tempfile::tempdir().expect("tempdir");
+    let absent_path = build_fixture(&absent_dir);
+    {
+        let conn = Connection::open(&absent_path).expect("probe");
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0))
+            .expect("switch to delete journal");
+        assert_eq!(mode.to_ascii_lowercase(), "delete");
+    }
+    let absent_arg = absent_path.to_str().expect("path");
+    let before = db_file_state(&absent_path);
+    let cleared = json_stdout(&run(&[
+        "retention-policy",
+        "--db",
+        absent_arg,
+        "--project",
+        PROJECT,
+        "--clear",
+        "--json",
+    ]));
+    assert!(cleared["policy"].is_null());
+    assert_eq!(db_file_state(&absent_path), before);
+    assert_eq!(db_journal_mode(&absent_path), "delete");
+}
+
+#[test]
+fn telemetry_prune_policy_mode_resolves_bound_and_audits_confirmed_deletion() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = build_fixture(&dir);
+    let db_arg = db_path.to_str().expect("path");
+    let events_before = db_event_count(&db_path);
+    let audits_before = db_audit_rows(&db_path).len();
+
+    // No stored policy: --policy fails closed, leaves events untouched and
+    // writes no audit row.
+    assert_failure(
+        &run(&[
+            "telemetry-prune",
+            "--db",
+            db_arg,
+            "--project",
+            PROJECT,
+            "--task",
+            TASK,
+            "--policy",
+            "--json",
+        ]),
+        "telemetry_policy_missing",
+    );
+    assert_eq!(db_event_count(&db_path), events_before);
+    assert_eq!(db_audit_rows(&db_path).len(), audits_before);
+
+    // --before and --policy are mutually exclusive and one is required.
+    assert_eq!(
+        run(&[
+            "telemetry-prune",
+            "--db",
+            db_arg,
+            "--project",
+            PROJECT,
+            "--task",
+            TASK,
+            "--policy",
+            "--before",
+            "100",
+        ])
+        .status
+        .code(),
+        Some(2)
+    );
+    assert_eq!(
+        run(&[
+            "telemetry-prune",
+            "--db",
+            db_arg,
+            "--project",
+            PROJECT,
+            "--task",
+            TASK,
+        ])
+        .status
+        .code(),
+        Some(2)
+    );
+
+    // A ten-year policy resolves its bound from the system clock before the
+    // fixture events, so nothing is eligible and no audit row is written.
+    let set_old = json_stdout(&run(&[
+        "retention-policy",
+        "--db",
+        db_arg,
+        "--project",
+        PROJECT,
+        "--set",
+        "315360000",
+        "--json",
+    ]));
+    assert_eq!(set_old["policy"]["policy_version"], 1);
+    let audits_after_set = db_audit_rows(&db_path).len();
+    let now_before = SystemClock.now_unix_seconds();
+    let old_bound = json_stdout(&run(&[
+        "telemetry-prune",
+        "--db",
+        db_arg,
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--policy",
+        "--json",
+    ]));
+    let now_after = SystemClock.now_unix_seconds();
+    assert_eq!(
+        sorted_keys(&old_bound),
+        expected_keys(&[
+            "contract_version",
+            "project_id",
+            "task_id",
+            "before_unix_seconds",
+            "max_rows",
+            "dry_run",
+            "eligible_events",
+            "pruned_events",
+            "eligible_cost_evidence",
+            "cutoff_seq",
+            "retention_floor_min_seq",
+        ])
+    );
+    assert_eq!(old_bound["contract_version"], 3);
+    assert_eq!(old_bound["dry_run"], true);
+    let resolved = old_bound["before_unix_seconds"]
+        .as_i64()
+        .expect("resolved bound");
+    assert!(
+        resolved >= now_before - 315_360_000 - 5 && resolved <= now_after - 315_360_000 + 5,
+        "resolved bound {resolved} outside system clock window"
+    );
+    assert!(resolved < T);
+    assert_eq!(old_bound["eligible_events"], 0);
+    assert_eq!(old_bound["pruned_events"], 0);
+    assert!(old_bound["cutoff_seq"].is_null());
+    assert!(old_bound["retention_floor_min_seq"].is_null());
+    assert_eq!(db_audit_rows(&db_path).len(), audits_after_set);
+    assert_eq!(db_event_count(&db_path), events_before);
+
+    // A one-second policy makes every fixture event eligible; the dry-run stays
+    // read-only with no audit row and no deletion.
+    let set_fresh = json_stdout(&run(&[
+        "retention-policy",
+        "--db",
+        db_arg,
+        "--project",
+        PROJECT,
+        "--set",
+        "1",
+        "--json",
+    ]));
+    assert_eq!(set_fresh["policy"]["policy_version"], 2);
+    let audits_after_set = db_audit_rows(&db_path).len();
+    let dry = json_stdout(&run(&[
+        "telemetry-prune",
+        "--db",
+        db_arg,
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--policy",
+        "--json",
+    ]));
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["eligible_events"], events_before);
+    assert_eq!(dry["pruned_events"], 0);
+    assert!(dry["before_unix_seconds"].as_i64().expect("bound") > T + 200);
+    assert!(
+        dry["cutoff_seq"].as_u64().expect("cutoff")
+            >= dry["eligible_events"].as_u64().expect("eligible")
+    );
+    assert!(dry["retention_floor_min_seq"].is_null());
+    assert_eq!(db_audit_rows(&db_path).len(), audits_after_set);
+    assert_eq!(db_event_count(&db_path), events_before);
+    assert_eq!(db_row_count(&db_path, "retention_floor"), 0);
+
+    // Confirming appends exactly one metadata-only telemetry_prune audit row
+    // before the bounded deletion; the chain verifies afterwards.
+    let confirmed = json_stdout(&run(&[
+        "telemetry-prune",
+        "--db",
+        db_arg,
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--policy",
+        "--confirm",
+        "--json",
+    ]));
+    assert_eq!(confirmed["dry_run"], false);
+    assert_eq!(confirmed["eligible_events"], events_before);
+    assert_eq!(confirmed["pruned_events"], events_before);
+    assert_eq!(confirmed["cutoff_seq"], dry["cutoff_seq"]);
+    assert_eq!(
+        confirmed["retention_floor_min_seq"],
+        confirmed["cutoff_seq"]
+    );
+    let dry_bound = dry["before_unix_seconds"].as_i64().expect("dry bound");
+    let confirmed_bound = confirmed["before_unix_seconds"]
+        .as_i64()
+        .expect("confirmed bound");
+    assert!(dry_bound > T + 200);
+    assert!(confirmed_bound > T + 200);
+    assert!(
+        (confirmed_bound - dry_bound).abs() <= 5,
+        "system-clock bounds drifted: dry={dry_bound} confirmed={confirmed_bound}"
+    );
+    assert!(confirmed["eligible_cost_evidence"].as_u64().expect("cost") > 0);
+    assert_eq!(db_event_count(&db_path), 0);
+    let rows = db_audit_rows(&db_path);
+    assert_eq!(rows.len(), audits_after_set + 1);
+    let last = rows.last().expect("telemetry_prune audit row");
+    assert_eq!(last.0, "operator");
+    assert_eq!(last.1, "telemetry_prune");
+    assert_eq!(last.2, TASK);
+    assert_eq!(last.3, "confirmed");
+    let detail: Value = serde_json::from_str(&last.4).expect("audit detail");
+    assert_eq!(
+        sorted_keys(&detail),
+        expected_keys(&[
+            "before_unix_seconds",
+            "eligible_events",
+            "eligible_cost_evidence",
+            "cutoff_seq",
+        ])
+    );
+    assert_eq!(
+        detail["before_unix_seconds"],
+        confirmed["before_unix_seconds"]
+    );
+    assert_eq!(detail["eligible_events"], confirmed["eligible_events"]);
+    assert_eq!(
+        detail["eligible_cost_evidence"],
+        confirmed["eligible_cost_evidence"]
+    );
+    assert_eq!(detail["cutoff_seq"], confirmed["cutoff_seq"]);
+    assert!(!last.4.contains("prompt"));
+    assert!(!last.4.contains("note"));
+    verify_audit_chain(&db_path);
+}
+
+#[test]
+fn telemetry_policy_and_audit_rows_fail_closed_and_keep_canaries_out() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = build_fixture(&dir);
+    let db_arg = db_path.to_str().expect("path");
+
+    // A canary in an invalid identity fails before any database write.
+    let canary_identity = format!("bad {CANARY}");
+    assert_failure(
+        &run(&[
+            "retention-policy",
+            "--db",
+            db_arg,
+            "--project",
+            &canary_identity,
+            "--set",
+            "100",
+            "--json",
+        ]),
+        "telemetry_identity",
+    );
+    assert_failure(
+        &run(&[
+            "telemetry-prune",
+            "--db",
+            db_arg,
+            "--project",
+            &canary_identity,
+            "--task",
+            TASK,
+            "--policy",
+            "--json",
+        ]),
+        "telemetry_identity",
+    );
+    assert_eq!(db_row_count(&db_path, "telemetry_retention_policies"), 0);
+    assert_eq!(db_audit_rows(&db_path).len(), 0);
+
+    // A broken audit chain aborts the policy set with telemetry_audit and
+    // leaves no policy row; --show still reads without touching the chain.
+    let broken_dir = tempfile::tempdir().expect("tempdir");
+    let broken_path = build_fixture(&broken_dir);
+    let broken_arg = broken_path.to_str().expect("path");
+    insert_tampered_audit_row(&broken_path, 1);
+    assert_failure(
+        &run(&[
+            "retention-policy",
+            "--db",
+            broken_arg,
+            "--project",
+            PROJECT,
+            "--set",
+            "3600",
+            "--json",
+        ]),
+        "telemetry_audit",
+    );
+    assert_eq!(
+        db_row_count(&broken_path, "telemetry_retention_policies"),
+        0
+    );
+    let show = json_stdout(&run(&[
+        "retention-policy",
+        "--db",
+        broken_arg,
+        "--project",
+        PROJECT,
+        "--show",
+        "--json",
+    ]));
+    assert!(show["policy"].is_null());
+
+    // A broken audit chain aborts --clear with telemetry_audit and leaves the
+    // stored policy row unchanged.
+    let clear_dir = tempfile::tempdir().expect("tempdir");
+    let clear_path = build_fixture(&clear_dir);
+    let clear_arg = clear_path.to_str().expect("path");
+    let stored = json_stdout(&run(&[
+        "retention-policy",
+        "--db",
+        clear_arg,
+        "--project",
+        PROJECT,
+        "--set",
+        "3600",
+        "--json",
+    ]));
+    assert_eq!(stored["policy"]["policy_version"], 1);
+    insert_tampered_audit_row(&clear_path, 2);
+    assert_failure(
+        &run(&[
+            "retention-policy",
+            "--db",
+            clear_arg,
+            "--project",
+            PROJECT,
+            "--clear",
+            "--json",
+        ]),
+        "telemetry_audit",
+    );
+    assert_eq!(db_row_count(&clear_path, "telemetry_retention_policies"), 1);
+    let unchanged = json_stdout(&run(&[
+        "retention-policy",
+        "--db",
+        clear_arg,
+        "--project",
+        PROJECT,
+        "--show",
+        "--json",
+    ]));
+    assert_eq!(unchanged["policy"], stored["policy"]);
+
+    // A broken chain on a confirmed prune aborts with telemetry_audit after
+    // the audit-first append and leaves the events and floor untouched.
+    let prune_dir = tempfile::tempdir().expect("tempdir");
+    let prune_path = build_fixture(&prune_dir);
+    let prune_arg = prune_path.to_str().expect("path");
+    let set = json_stdout(&run(&[
+        "retention-policy",
+        "--db",
+        prune_arg,
+        "--project",
+        PROJECT,
+        "--set",
+        "1",
+        "--json",
+    ]));
+    assert_eq!(set["policy"]["policy_version"], 1);
+    let events_before = db_event_count(&prune_path);
+    let audits_before = db_audit_rows(&prune_path).len();
+    insert_tampered_audit_row(&prune_path, 2);
+    assert_failure(
+        &run(&[
+            "telemetry-prune",
+            "--db",
+            prune_arg,
+            "--project",
+            PROJECT,
+            "--task",
+            TASK,
+            "--policy",
+            "--confirm",
+            "--json",
+        ]),
+        "telemetry_audit",
+    );
+    assert_eq!(db_event_count(&prune_path), events_before);
+    assert_eq!(db_row_count(&prune_path, "retention_floor"), 0);
+    assert_eq!(db_audit_rows(&prune_path).len(), audits_before + 2);
+
+    // A tampered stored policy row fails closed with telemetry_policy.
+    let tamper_dir = tempfile::tempdir().expect("tempdir");
+    let tamper_path = build_fixture(&tamper_dir);
+    let tamper_arg = tamper_path.to_str().expect("path");
+    let set = json_stdout(&run(&[
+        "retention-policy",
+        "--db",
+        tamper_arg,
+        "--project",
+        PROJECT,
+        "--set",
+        "100",
+        "--json",
+    ]));
+    assert_eq!(set["policy"]["policy_version"], 1);
+    {
+        let conn = Connection::open(&tamper_path).expect("probe");
+        conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .expect("ignore check constraints");
+        conn.execute(
+            "UPDATE telemetry_retention_policies SET max_event_age_seconds = 0 WHERE project_id = ?1",
+            rusqlite::params![PROJECT],
+        )
+        .expect("tamper stored policy");
+    }
+    for action in [&["--show"][..], &["--set", "3600"][..], &["--clear"][..]] {
+        let mut args = vec!["retention-policy", "--db", tamper_arg, "--project", PROJECT];
+        args.extend_from_slice(action);
+        args.push("--json");
+        assert_failure(&run(&args), "telemetry_policy");
+    }
+    assert_failure(
+        &run(&[
+            "telemetry-prune",
+            "--db",
+            tamper_arg,
+            "--project",
+            PROJECT,
+            "--task",
+            TASK,
+            "--policy",
+            "--json",
+        ]),
+        "telemetry_policy",
+    );
+
+    // Canary absence across policy, audit and database/WAL bytes.
+    let scan_dir = tempfile::tempdir().expect("tempdir");
+    let scan_path = build_fixture(&scan_dir);
+    let scan_arg = scan_path.to_str().expect("path");
+    let set = json_stdout(&run(&[
+        "retention-policy",
+        "--db",
+        scan_arg,
+        "--project",
+        PROJECT,
+        "--set",
+        "1",
+        "--json",
+    ]));
+    assert_eq!(set["policy"]["policy_version"], 1);
+    let confirmed = json_stdout(&run(&[
+        "telemetry-prune",
+        "--db",
+        scan_arg,
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+        "--policy",
+        "--confirm",
+        "--json",
+    ]));
+    assert!(confirmed["pruned_events"].as_u64().expect("pruned") > 0);
+    // Keep one writable connection open with a write so the WAL file exists.
+    let mut holder = Database::open(&scan_path).expect("wal holder");
+    let scan_clock = StepClock::new(T);
+    holder
+        .create_task(PROJECT, "wal-task", &scan_clock, &Redactor::empty())
+        .expect("wal write");
+    let wal_path = PathBuf::from(format!("{}-wal", scan_path.display()));
+    assert!(wal_path.is_file(), "expected WAL file for byte scan");
+    assert!(!contains_bytes(&scan_path, CANARY));
+    assert!(!contains_bytes(&wal_path, CANARY));
+    for row in db_audit_rows(&scan_path) {
+        assert!(!row.0.contains(CANARY));
+        assert!(!row.2.contains(CANARY));
+        assert!(!row.4.contains(CANARY));
+    }
+    for row in db_retention_policy_dump(&scan_path) {
+        assert!(!row.contains(CANARY));
+    }
+    drop(holder);
+}
+
+fn db_retention_policy_dump(path: &Path) -> Vec<String> {
+    let conn = Connection::open(path).expect("probe");
+    let mut stmt = conn
+        .prepare("SELECT project_id FROM telemetry_retention_policies ORDER BY project_id")
+        .expect("policy statement");
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .expect("policy rows");
+    rows.collect::<Result<Vec<_>, _>>().expect("collect policy")
 }

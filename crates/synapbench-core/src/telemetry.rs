@@ -1,8 +1,8 @@
-//! WP10 telemetry contract 2: derived linked task trace, labelled usage report,
-//! redacted export and bounded retention/deletion records over the existing
-//! event ledger and boundary telemetry (Round 10 Q190). Pure value types and
-//! fail-closed validation only: no storage, network, clock, randomness or
-//! authority.
+//! WP10 telemetry contract 3: derived linked task trace, labelled usage report,
+//! redacted export, bounded retention/deletion records and configurable
+//! per-project retention policy records over the existing event ledger and
+//! boundary telemetry (Round 10 Q190). Pure value types and fail-closed
+//! validation only: no storage, network, clock, randomness or authority.
 
 use std::fmt;
 use std::str::FromStr;
@@ -35,6 +35,9 @@ pub const MAX_TELEMETRY_PRUNE_ROWS: u32 = 256;
 pub const MAX_TELEMETRY_CANARIES: usize = 16;
 /// Upper bound for the characters of one CLI canary value.
 pub const MAX_TELEMETRY_CANARY_CHARS: usize = 256;
+/// Upper bound for a per-project telemetry retention `max_event_age_seconds`
+/// policy bound (10 years).
+pub const MAX_TELEMETRY_RETENTION_AGE_SECONDS: u64 = 315_360_000;
 
 /// Fixed label order used by every per-label row of the usage report.
 pub const TELEMETRY_LABEL_ORDER: [TelemetryLabel; 5] = [
@@ -1014,6 +1017,55 @@ pub fn validate_telemetry_prune_report(report: &TelemetryPruneReport) -> Result<
     report.validate()
 }
 
+/// Per-project telemetry retention policy: one explicit maximum event age
+/// bound with a monotonically increasing version. Stored in one row per
+/// project; it never applies itself on a schedule and never deletes events.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelemetryRetentionPolicy {
+    pub contract_version: u32,
+    pub project_id: String,
+    pub max_event_age_seconds: u64,
+    pub policy_version: u64,
+    pub updated_at: i64,
+}
+
+impl TelemetryRetentionPolicy {
+    /// Fail-closed validation of every retention policy invariant. Returns the
+    /// fixed label `telemetry_policy` for any violation.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.contract_version != TELEMETRY_CONTRACT_VERSION
+            || !valid_telemetry_token(&self.project_id, MAX_TELEMETRY_CORRELATION_CHARS)
+            || self.max_event_age_seconds == 0
+            || self.max_event_age_seconds > MAX_TELEMETRY_RETENTION_AGE_SECONDS
+            || self.policy_version == 0
+            || self.updated_at < 0
+        {
+            return Err("telemetry_policy");
+        }
+        Ok(())
+    }
+}
+
+/// Fail-closed validation of a per-project telemetry retention policy record.
+pub fn validate_telemetry_retention_policy(
+    policy: &TelemetryRetentionPolicy,
+) -> Result<(), &'static str> {
+    policy.validate()
+}
+
+/// Resolves the retention cutoff bound `now_unix_seconds -
+/// max_event_age_seconds`. Returns `None` when the resolved bound is not
+/// positive; callers validate the policy record first.
+pub fn telemetry_retention_cutoff(
+    now_unix_seconds: i64,
+    max_event_age_seconds: u64,
+) -> Option<i64> {
+    let age = i64::try_from(max_event_age_seconds).ok()?;
+    let bound = now_unix_seconds.checked_sub(age)?;
+    (bound > 0).then_some(bound)
+}
+
 /// Within-source ordering key for entries with equal recorded timestamps:
 /// event seq; attempt number with opened before closed; delegation started
 /// before finished, then slot; observation seq; step outcome seq.
@@ -1419,7 +1471,7 @@ mod tests {
         assert_eq!(validate_task_trace(&trace), Err("telemetry_trace"));
 
         let mut trace = minimal_trace();
-        trace.contract_version = 3;
+        trace.contract_version = TELEMETRY_CONTRACT_VERSION + 1;
         assert_eq!(validate_task_trace(&trace), Err("telemetry_trace"));
     }
 
@@ -2017,5 +2069,111 @@ mod tests {
             retention_floor_min_seq: None,
         };
         assert_eq!(validate_telemetry_prune_report(&empty), Ok(()));
+    }
+
+    #[test]
+    fn retention_policy_validation_and_cutoff_are_fail_closed() {
+        let policy = TelemetryRetentionPolicy {
+            contract_version: TELEMETRY_CONTRACT_VERSION,
+            project_id: "project-a".to_string(),
+            max_event_age_seconds: MAX_TELEMETRY_RETENTION_AGE_SECONDS,
+            policy_version: 1,
+            updated_at: 0,
+        };
+        assert_eq!(validate_telemetry_retention_policy(&policy), Ok(()));
+        let mut bad = policy.clone();
+        bad.contract_version = TELEMETRY_CONTRACT_VERSION - 1;
+        assert_eq!(
+            validate_telemetry_retention_policy(&bad),
+            Err("telemetry_policy")
+        );
+        let mut bad = policy.clone();
+        bad.project_id = "bad project!".to_string();
+        assert_eq!(
+            validate_telemetry_retention_policy(&bad),
+            Err("telemetry_policy")
+        );
+        let mut bad = policy.clone();
+        bad.project_id = String::new();
+        assert_eq!(
+            validate_telemetry_retention_policy(&bad),
+            Err("telemetry_policy")
+        );
+        let mut bad = policy.clone();
+        bad.max_event_age_seconds = 0;
+        assert_eq!(
+            validate_telemetry_retention_policy(&bad),
+            Err("telemetry_policy")
+        );
+        let mut bad = policy.clone();
+        bad.max_event_age_seconds = MAX_TELEMETRY_RETENTION_AGE_SECONDS + 1;
+        assert_eq!(
+            validate_telemetry_retention_policy(&bad),
+            Err("telemetry_policy")
+        );
+        let mut bad = policy.clone();
+        bad.policy_version = 0;
+        assert_eq!(
+            validate_telemetry_retention_policy(&bad),
+            Err("telemetry_policy")
+        );
+        let mut bad = policy.clone();
+        bad.updated_at = -1;
+        assert_eq!(
+            validate_telemetry_retention_policy(&bad),
+            Err("telemetry_policy")
+        );
+        assert_eq!(MAX_TELEMETRY_RETENTION_AGE_SECONDS, 315_360_000);
+        assert_eq!(telemetry_retention_cutoff(1_000, 100), Some(900));
+        assert_eq!(telemetry_retention_cutoff(100, 100), None);
+        assert_eq!(telemetry_retention_cutoff(99, 100), None);
+        assert_eq!(telemetry_retention_cutoff(i64::MAX, 1), Some(i64::MAX - 1));
+        assert_eq!(telemetry_retention_cutoff(i64::MIN, 1), None);
+        assert_eq!(telemetry_retention_cutoff(100, u64::MAX), None);
+    }
+
+    #[test]
+    fn retention_policy_record_serializes_exact_keys_and_rejects_unknown_fields() {
+        let policy = TelemetryRetentionPolicy {
+            contract_version: TELEMETRY_CONTRACT_VERSION,
+            project_id: "project-a".to_string(),
+            max_event_age_seconds: 60,
+            policy_version: 2,
+            updated_at: 10,
+        };
+        let value = serde_json::to_value(&policy).expect("policy json");
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .expect("policy object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec![
+                "contract_version",
+                "max_event_age_seconds",
+                "policy_version",
+                "project_id",
+                "updated_at",
+            ]
+        );
+        let extra = serde_json::json!({
+            "contract_version": TELEMETRY_CONTRACT_VERSION,
+            "project_id": "project-a",
+            "max_event_age_seconds": 60,
+            "policy_version": 2,
+            "updated_at": 10,
+            "extra": true,
+        });
+        assert!(serde_json::from_value::<TelemetryRetentionPolicy>(extra).is_err());
+        let missing = serde_json::json!({
+            "contract_version": TELEMETRY_CONTRACT_VERSION,
+            "project_id": "project-a",
+            "max_event_age_seconds": 60,
+            "policy_version": 2,
+        });
+        assert!(serde_json::from_value::<TelemetryRetentionPolicy>(missing).is_err());
     }
 }
