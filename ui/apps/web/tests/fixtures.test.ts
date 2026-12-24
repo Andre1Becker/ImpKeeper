@@ -8,6 +8,7 @@ import {
   FIXTURE_INVALID,
   FIXTURE_KNOWLEDGE_INVALID,
   FIXTURE_MODEL_DISPLAY_INVALID,
+  FIXTURE_SECURITY_INVALID,
   FIXTURE_VAULT_INVALID,
   validateShellFixture,
 } from '@synapbench/design-system';
@@ -30,6 +31,9 @@ describe('shared fixture validation', () => {
       expect(parsed.value.extensions).not.toBeNull();
       expect(parsed.value.extensions?.extensions).toHaveLength(3);
       expect(parsed.value.extensions?.advisories).toHaveLength(2);
+      expect(parsed.value.security).not.toBeNull();
+      expect(parsed.value.security?.entries).toHaveLength(14);
+      expect(parsed.value.security?.truncated).toBe(false);
       expect(parsed.value.achievements?.profile_id).toBe('owner-profile');
       expect(parsed.value.achievements?.unlocked_count).toBe(3);
       expect(parsed.value.achievements?.unseen_count).toBe(2);
@@ -234,6 +238,52 @@ describe('shared fixture validation', () => {
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
       expect(parsed.value.extensions).toBeNull();
+    }
+  });
+
+  it('fails closed on a malformed security read model and accepts an absent one', () => {
+    const securityCanary = 'canary-fixture-security-detail-8b4e';
+    const badSchema = structuredClone(fixture) as unknown as Record<string, unknown>;
+    (badSchema.security as Record<string, unknown>).schema_version = 2;
+    expect(validateShellFixture(badSchema)).toEqual({
+      ok: false,
+      label: FIXTURE_SECURITY_INVALID,
+    });
+
+    const crossProject = structuredClone(fixture) as unknown as Record<string, unknown>;
+    (crossProject.security as Record<string, unknown>).project_id = 'project-other';
+    expect(validateShellFixture(crossProject)).toEqual({
+      ok: false,
+      label: FIXTURE_SECURITY_INVALID,
+    });
+
+    const unsorted = structuredClone(fixture) as unknown as Record<string, unknown>;
+    const entries = (unsorted.security as Record<string, unknown>).entries as unknown[];
+    (unsorted.security as Record<string, unknown>).entries = [
+      entries[1],
+      entries[0],
+      ...entries.slice(2),
+    ];
+    expect(validateShellFixture(unsorted)).toEqual({
+      ok: false,
+      label: FIXTURE_SECURITY_INVALID,
+    });
+
+    const detailBearing = structuredClone(fixture) as unknown as Record<string, unknown>;
+    const detailRow = (
+      (detailBearing.security as Record<string, unknown>).entries as Record<string, unknown>[]
+    )[0]!;
+    detailRow.detail = securityCanary;
+    const detailResult = validateShellFixture(detailBearing);
+    expect(detailResult).toEqual({ ok: false, label: FIXTURE_SECURITY_INVALID });
+    expect(JSON.stringify(detailResult)).not.toContain(securityCanary);
+
+    const absent = structuredClone(fixture) as unknown as Record<string, unknown>;
+    delete absent.security;
+    const parsed = validateShellFixture(absent);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.security).toBeNull();
     }
   });
 

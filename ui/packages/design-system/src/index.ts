@@ -14,6 +14,7 @@ export * from './eta';
 export * from './knowledge';
 export * from './vault';
 export * from './extensions';
+export * from './security-view';
 export * from './achievements';
 export * from './office';
 export * from './quota-usage';
@@ -40,6 +41,7 @@ export { EtaCountdown, EtaDetailSection, EtaLine } from './components/Eta';
 export { KnowledgeView } from './components/KnowledgeView';
 export { VaultView } from './components/VaultView';
 export { ExtensionView } from './components/ExtensionView';
+export { SecurityView } from './components/SecurityView';
 export {
   OfficeView,
   OfficeWorkerSection,

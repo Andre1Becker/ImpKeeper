@@ -240,7 +240,14 @@ describe('shared-element view morphing in jsdom', () => {
     render(<Shell fixture={fixture} />);
     const root = screen.getByTestId('shell-root');
     const anchoredViews = ['list', 'board', 'timeline', 'graph', 'agents', 'goals'] as const;
-    const unanchoredViews = ['conversation', 'knowledge', 'office', 'vault', 'extensions'] as const;
+    const unanchoredViews = [
+      'conversation',
+      'knowledge',
+      'office',
+      'vault',
+      'extensions',
+      'security',
+    ] as const;
 
     expect(document.querySelectorAll('[data-view-morph-anchor]').length).toBe(0);
     // The goal scenario records agent assignments, so the Agents view renders task rows.
@@ -271,6 +278,7 @@ describe('shared-element view morphing in jsdom', () => {
       office: 'task-view-office',
       vault: 'vault-view',
       extensions: 'extension-view',
+      security: 'security-view',
     };
     for (const view of unanchoredViews) {
       fireEvent.click(screen.getByTestId(`view-${view}`));

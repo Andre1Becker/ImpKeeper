@@ -1543,3 +1543,198 @@ describe('extension management view in jsdom', () => {
     expect(screen.queryByTestId('extension-list-section')).toBeNull();
   });
 });
+
+describe('security dashboard management view in jsdom', () => {
+  it('renders categories and recent audit entries read-only without secrets', () => {
+    const { container } = render(<Shell fixture={fixture} />);
+    expect(screen.getByTestId('view-security').getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(screen.getByTestId('view-security'));
+    expect(screen.getByTestId('view-security').getAttribute('aria-pressed')).toBe('true');
+    const view = screen.getByTestId('security-view');
+    expect(within(view).queryAllByRole('button')).toHaveLength(0);
+    expect(screen.getByTestId('security-captured').textContent).toMatch(
+      /^Captured at \d\d:\d\d UTC$/,
+    );
+    expect(screen.getByTestId('security-entry-count').textContent).toBe('Recorded entries: 14');
+    const truncated = screen.getByTestId('security-truncated-state');
+    expect(truncated.getAttribute('data-truncated')).toBe('false');
+    expect(truncated.textContent).toBe('Not truncated: all recorded entries are included.');
+    expect(truncated.querySelector('.ph')?.getAttribute('aria-hidden')).toBe('true');
+    expect(screen.getByTestId('security-redaction-note').textContent).toBe(
+      'Audit detail payloads are not included in this read model.',
+    );
+
+    const categoryIds = [...container.querySelectorAll('.sb-sec-category')].map((node) =>
+      node.getAttribute('data-testid'),
+    );
+    expect(categoryIds).toEqual([
+      'security-category-grants',
+      'security-category-approvals',
+      'security-category-credential_use',
+      'security-category-targets',
+      'security-category-authentication',
+      'security-category-blocked_actions',
+      'security-category-sandbox_violations',
+      'security-category-browser_remote_sessions',
+      'security-category-plugins_extensions',
+      'security-category-transfers',
+      'security-category-policy_changes',
+    ]);
+    const categoryList = screen.getByTestId('security-category-list');
+    expect(categoryList.textContent).toContain('Grants (2)');
+    expect(categoryList.textContent).toContain('Approvals (2)');
+    expect(categoryList.textContent).toContain('Credential use (2)');
+    expect(categoryList.textContent).toContain('Targets (1)');
+    expect(categoryList.textContent).toContain('Authentication (2)');
+    expect(categoryList.textContent).toContain('Blocked actions (1)');
+    expect(categoryList.textContent).toContain('Sandbox violations (1)');
+    expect(categoryList.textContent).toContain('Browser and remote sessions (2)');
+    expect(categoryList.textContent).toContain('Plugins and extensions (0)');
+    expect(categoryList.textContent).toContain('Transfers (0)');
+    expect(categoryList.textContent).toContain('Policy changes (1)');
+
+    const grantsEntries = [
+      ...container.querySelectorAll(
+        '[data-testid="security-category-entries-grants"] [data-testid^="security-entry-"]',
+      ),
+    ].map((node) => node.getAttribute('data-testid'));
+    expect(grantsEntries).toEqual(['security-entry-4', 'security-entry-3']);
+    const grantRow = screen.getByTestId('security-entry-4');
+    expect(grantRow.textContent).toContain('#4 · Grant revoked');
+    expect(grantRow.textContent).toContain('Revoked');
+    expect(grantRow.textContent).toContain('Actor: owner · Target: grant-provider-tidepool');
+    expect(grantRow.textContent).toMatch(/Recorded \d\d:\d\d UTC/);
+    expect(grantRow.querySelector('.sb-sec-pill')?.getAttribute('data-outcome')).toBe('revoked');
+    expect(grantRow.querySelector('.sb-sec-pill .ph')?.getAttribute('aria-hidden')).toBe('true');
+    expect(screen.getByTestId('security-category-empty-plugins_extensions').textContent).toBe(
+      'No recorded entries in this category.',
+    );
+    expect(screen.getByTestId('security-category-empty-transfers').textContent).toBe(
+      'No recorded entries in this category.',
+    );
+
+    const readonlyNote = screen.getByTestId('security-readonly-note').textContent;
+    expect(readonlyNote).toContain('Read-only security view');
+    expect(readonlyNote).toContain('no revoke, unlock, lock, export, edit or delete control');
+    expect(readonlyNote).toContain('carried forward');
+    expect(readonlyNote).toContain('Local simulation');
+    expect(container.textContent).not.toContain(hiddenReasoningMarker);
+  });
+
+  it('renders explicit empty, truncated and per-category bounded states', () => {
+    const emptyProject = structuredClone(fixture);
+    emptyProject.security = {
+      schema_version: 1,
+      project_id: 'project-tidepool',
+      captured_at: 1_768_000_900,
+      truncated: false,
+      entries: [],
+    };
+    expect(validateShellFixture(emptyProject).ok).toBe(true);
+    render(<Shell fixture={emptyProject} />);
+    fireEvent.click(screen.getByTestId('view-security'));
+    expect(screen.getByTestId('security-empty').textContent).toBe(
+      'No recorded security audit entries.',
+    );
+    expect(screen.getByTestId('security-category-empty-grants').textContent).toBe(
+      'No recorded entries in this category.',
+    );
+    expect(screen.getByTestId('security-entry-count').textContent).toBe('Recorded entries: 0');
+    cleanup();
+
+    const truncatedProject = structuredClone(fixture);
+    truncatedProject.security = {
+      schema_version: 1,
+      project_id: 'project-tidepool',
+      captured_at: 1_768_002_000,
+      truncated: true,
+      entries: Array.from({ length: 128 }, (_, index) => ({
+        seq: index + 1,
+        action: 'grant_created' as const,
+        outcome: 'created' as const,
+        actor: 'runtime',
+        target: `grant-${index + 1}`,
+        created_at: 1_768_000_000 + index,
+      })),
+    };
+    expect(validateShellFixture(truncatedProject).ok).toBe(true);
+    const { container } = render(<Shell fixture={truncatedProject} />);
+    fireEvent.click(screen.getByTestId('view-security'));
+    expect(screen.getByTestId('security-entry-count').textContent).toBe('Recorded entries: 128');
+    const truncatedState = screen.getByTestId('security-truncated-state');
+    expect(truncatedState.getAttribute('data-truncated')).toBe('true');
+    expect(truncatedState.textContent).toBe(
+      'Truncated: showing the most recent 128 entries; older entries are not included.',
+    );
+    expect(screen.getByTestId('security-category-truncated-grants').textContent).toBe(
+      'Showing the 8 most recent of 128 entries.',
+    );
+    const recentSeqs = [
+      ...container.querySelectorAll(
+        '[data-testid="security-category-entries-grants"] [data-testid^="security-entry-"]',
+      ),
+    ].map((node) => node.getAttribute('data-testid'));
+    expect(recentSeqs).toEqual([
+      'security-entry-128',
+      'security-entry-127',
+      'security-entry-126',
+      'security-entry-125',
+      'security-entry-124',
+      'security-entry-123',
+      'security-entry-122',
+      'security-entry-121',
+    ]);
+    expect(screen.queryByTestId('security-empty')).toBeNull();
+  });
+
+  it('fails closed on a canary-bearing payload without echoing it and renders the absent state', () => {
+    const canary = 'canary-security-detail-must-not-render';
+    const malicious = {
+      ...fixture,
+      security: {
+        ...(fixture.security as unknown as Record<string, unknown>),
+        entries: (fixture.security?.entries ?? []).map((row, index) =>
+          index === 0 ? { ...row, detail: canary, secret_value: canary } : row,
+        ),
+      },
+    } as unknown as typeof fixture;
+    const validation = validateShellFixture(malicious);
+    expect(validation).toEqual({ ok: false, label: 'interface_fixture_security' });
+    expect(JSON.stringify(validation)).not.toContain(canary);
+
+    const { container } = render(<Shell fixture={malicious} />);
+    fireEvent.click(screen.getByTestId('view-security'));
+    const unavailable = screen.getByTestId('security-unavailable');
+    expect(unavailable).not.toBeNull();
+    expect(unavailable.getAttribute('data-security-reason')).toBe('interface_security_payload');
+    expect(screen.getByTestId('security-view')).not.toBeNull();
+    expect(screen.queryByTestId('security-category-list')).toBeNull();
+    expect(screen.queryByTestId('security-summary')).toBeNull();
+    expect(container.innerHTML).not.toContain(canary);
+    expect(container.textContent).not.toContain(canary);
+    expect(document.documentElement.outerHTML).not.toContain(canary);
+    cleanup();
+
+    const brokenSchema = {
+      ...fixture,
+      security: {
+        ...(fixture.security as unknown as Record<string, unknown>),
+        schema_version: 2,
+      },
+    } as unknown as typeof fixture;
+    render(<Shell fixture={brokenSchema} />);
+    fireEvent.click(screen.getByTestId('view-security'));
+    expect(screen.getByTestId('security-unavailable').getAttribute('data-security-reason')).toBe(
+      'interface_security_payload',
+    );
+    expect(screen.queryByTestId('security-categories')).toBeNull();
+    cleanup();
+
+    render(<Shell fixture={{ ...fixture, security: null }} />);
+    fireEvent.click(screen.getByTestId('view-security'));
+    expect(screen.getByTestId('security-absent').textContent).toBe(
+      'No security read model in this fixture.',
+    );
+    expect(screen.queryByTestId('security-categories')).toBeNull();
+  });
+});

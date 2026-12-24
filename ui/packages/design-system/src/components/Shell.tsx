@@ -107,6 +107,7 @@ import { EtaDetailSection } from './Eta';
 import { KnowledgeView } from './KnowledgeView';
 import { VaultView } from './VaultView';
 import { ExtensionView } from './ExtensionView';
+import { SecurityView } from './SecurityView';
 import { ModelDisplay, ModelQuotaDetailSection } from './ModelDisplay';
 import { OfficeView, OfficeWorkerSection } from './OfficeView';
 import { AgentsTaskView, GoalsTaskView, GraphTaskView } from './OrchestratorViews';
@@ -1484,6 +1485,8 @@ export function Shell({ fixture, timeZone }: ShellProps) {
                   <VaultView model={fixture.vault} />
                 ) : taskView === 'extensions' ? (
                   <ExtensionView model={fixture.extensions} />
+                ) : taskView === 'security' ? (
+                  <SecurityView model={fixture.security} />
                 ) : taskView === 'office' ? (
                   scenario && officeProjectionResult ? (
                     <OfficeView

@@ -1004,6 +1004,110 @@
           byTestId('view-conversation').getAttribute('aria-pressed') === 'true',
       );
 
+      // --- Read-only security dashboard management view ---
+      check(
+        'security.switcherPresent',
+        !!byTestId('view-security') &&
+          byTestId('view-security').getAttribute('aria-pressed') === 'false',
+      );
+      byTestId('view-security').click();
+      await nextFrame();
+      check(
+        'security.viewPresent',
+        !!byTestId('security-view') &&
+          !byTestId('thread') &&
+          byTestId('view-security').getAttribute('aria-pressed') === 'true',
+      );
+      check(
+        'security.summary',
+        contentOf(byTestId('security-captured')).indexOf('Captured at') >= 0 &&
+          contentOf(byTestId('security-entry-count')) === 'Recorded entries: 14' &&
+          byTestId('security-truncated-state').getAttribute('data-truncated') === 'false' &&
+          contentOf(byTestId('security-truncated-state')).indexOf(
+            'Not truncated: all recorded entries are included.',
+          ) >= 0 &&
+          contentOf(byTestId('security-redaction-note')) ===
+            'Audit detail payloads are not included in this read model.',
+      );
+      var securityCategoryIds = allBySelector('.sb-sec-category').map(function (node) {
+        return node.getAttribute('data-testid');
+      });
+      check(
+        'security.categoryOrderAndCounts',
+        securityCategoryIds.join('|') ===
+          'security-category-grants|security-category-approvals|security-category-credential_use|security-category-targets|security-category-authentication|security-category-blocked_actions|security-category-sandbox_violations|security-category-browser_remote_sessions|security-category-plugins_extensions|security-category-transfers|security-category-policy_changes' &&
+          contentOf(byTestId('security-category-grants')).indexOf('Grants (2)') >= 0 &&
+          contentOf(byTestId('security-category-approvals')).indexOf('Approvals (2)') >= 0 &&
+          contentOf(byTestId('security-category-browser_remote_sessions')).indexOf(
+            'Browser and remote sessions (2)',
+          ) >= 0 &&
+          contentOf(byTestId('security-category-policy_changes')).indexOf('Policy changes (1)') >=
+            0,
+      );
+      var grantEntries = byTestId('security-category-grants').querySelectorAll(
+        '[data-testid^="security-entry-"]',
+      );
+      check(
+        'security.entriesAndOutcomes',
+        grantEntries.length === 2 &&
+          grantEntries[0].getAttribute('data-testid') === 'security-entry-4' &&
+          grantEntries[1].getAttribute('data-testid') === 'security-entry-3' &&
+          contentOf(byTestId('security-entry-4')).indexOf('#4 · Grant revoked') >= 0 &&
+          contentOf(byTestId('security-entry-4')).indexOf(
+            'Actor: owner · Target: grant-provider-tidepool',
+          ) >= 0 &&
+          byTestId('security-entry-4')
+            .querySelector('.sb-sec-pill')
+            .getAttribute('data-outcome') === 'revoked' &&
+          contentOf(byTestId('security-entry-8')).indexOf('Denied') >= 0 &&
+          contentOf(byTestId('security-entry-14')).indexOf('Intent') >= 0,
+      );
+      check(
+        'security.emptyCategories',
+        contentOf(byTestId('security-category-empty-plugins_extensions')) ===
+          'No recorded entries in this category.' &&
+          contentOf(byTestId('security-category-empty-transfers')) ===
+            'No recorded entries in this category.',
+      );
+      check(
+        'security.statusLabels',
+        (function () {
+          var pills = allBySelector('.sb-sec-pill');
+          var labelsOk =
+            pills.length > 0 &&
+            pills.every(function (pill) {
+              var icon = pill.querySelector('.ph');
+              return (
+                !!icon &&
+                icon.getAttribute('aria-hidden') === 'true' &&
+                contentOf(pill).trim().length > 0
+              );
+            });
+          var state = byTestId('security-truncated-state');
+          var stateIcon = state && state.querySelector('.ph');
+          return (
+            labelsOk &&
+            !!stateIcon &&
+            stateIcon.getAttribute('aria-hidden') === 'true' &&
+            contentOf(state).length > 0
+          );
+        })(),
+      );
+      check(
+        'security.noAuthorityButtons',
+        allBySelector('[data-testid="security-view"] button').length === 0 &&
+          countNoAuthorityButtons() === 0 &&
+          contentOf(byTestId('security-readonly-note')).indexOf('carried forward') >= 0 &&
+          contentOf(byTestId('security-readonly-note')).indexOf('Local simulation') >= 0,
+      );
+      byTestId('view-conversation').click();
+      await nextFrame();
+      check(
+        'security.backToConversation',
+        !!byTestId('thread') &&
+          byTestId('view-conversation').getAttribute('aria-pressed') === 'true',
+      );
+
       // --- Read-only activity office view (WP17) ---
       check(
         'office.switcherPresent',
