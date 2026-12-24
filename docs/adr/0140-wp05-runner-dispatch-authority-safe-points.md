@@ -1,6 +1,6 @@
 # ADR 0140 — WP05 runner dispatch-authority safe points between phases
 
-- Status: implemented 2026-12-24 under the standing owner approval; local gate evidence and independent review recorded in the [WP05 brief](../packages/WP05-orchestrator.md#next-slice--runner-dispatch-authority-safe-points-steering-invalidation-and-emergency-stop); remote CI pending
+- Status: accepted 2026-12-24 under the standing owner approval; fixture-backed (implementation CI [51561089786](https://github.com/Andre1Becker/SynapBench/actions/runs/51561089786) on `aca1ea8`; independent review round 1 findings fixed and focused re-review approved; acceptance-commit CI recorded in the record commit)
 - Decision scope: runner safe-point checks in `crates/synapbench-orchestrator/src/runner.rs`, the optional `DispatchControls::continuation_gate` hook in `crates/synapbench-runtime/src/lib.rs`, runner contract 22 and focused fixtures; no new event type, route, migration, schema, crate or dependency
 
 ## Context
@@ -25,7 +25,5 @@ The orchestrator contract records that steering invalidates only the listed step
 
 - Treating the invalidation record as consumable after one safe-point refusal: the append-only steering contract has no invalidation-resolution API, so silently clearing or skipping a recorded invalidation would erase the operator's steering intent.
 - Blocking completion under an active emergency stop: the accepted stop contract keeps finish/fail settlement available to record observed state, so completion only consults steering invalidations.
-
-- Blocking completion under an active emergency stop: the accepted stop contract keeps finish/fail settlement available to record observed state, so finalization only consults steering invalidations.
 - Checking only the approval store's withdrawal state: single-task invocations without a shared store do not withdraw approvals from the durable steering record, so the runner must consult the stored invalidation list directly.
 - Reusing the report-read hook to deny continuation after confirmation: its documented failure path writes nothing further and cannot record a confirmed receipt, so a separate pre-continuation gate hook keeps both documented behaviours exact.
