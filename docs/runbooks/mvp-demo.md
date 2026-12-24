@@ -72,7 +72,7 @@ Procedure for the [work plan MVP acceptance scenario — recover a coding task r
 
 ## 3. Start, stop and restart the headless service
 
-Loopback fixture route with the write/control product API (current runner contract 24, [runner contract § `synapbench serve` command](../contracts/runner-contracts.md#synapbench-serve-command)):
+Loopback fixture route with the write/control product API (current runner contract 25, [runner contract § `synapbench serve` command](../contracts/runner-contracts.md#synapbench-serve-command)):
 
 ```bash
 "$BIN" serve \
@@ -93,9 +93,9 @@ Loopback fixture route with the write/control product API (current runner contra
   --api-write > "$DEMO/out/serve.log" 2> "$DEMO/out/serve.err" &
 ```
 
-- Observed first stdout line (ready line, recorded under runner contract 20; current binaries report `24`): `{"contract_version":20,"kind":"product_api_ready","address":"127.0.0.1:18443"}` followed by one JSON tick line per poll (`{"contract_version":20,"tick":1,"kind":"idle",...}`).
+- Observed first stdout line (ready line, recorded under runner contract 20; current binaries report `25`): `{"contract_version":20,"kind":"product_api_ready","address":"127.0.0.1:18443"}` followed by one JSON tick line per poll (`{"contract_version":20,"tick":1,"kind":"idle",...}`).
 - `--api-write` unlocks the write/control, approval-inbox, decision, re-authentication, revocation and admin routes; without it the instance is read-only and those routes answer `403 {"error":"route_not_allowed"}`. Add `--approve-read` to auto-approve the one-time read (two fixture provider requests instead of three).
-- Stop gracefully with the stop file: `echo stop > "$CONFIG/service.stop"`. Observed final line (recorded under runner contract 20; current binaries report `24`): `{"contract_version":20,"stop_reason":"stop_requested","ticks":7,"completed":0,"waiting":1,...}`, exit 0. Remove the stop file before restarting (`rm -f "$CONFIG/service.stop"`).
+- Stop gracefully with the stop file: `echo stop > "$CONFIG/service.stop"`. Observed final line (recorded under runner contract 20; current binaries report `25`): `{"contract_version":20,"stop_reason":"stop_requested","ticks":7,"completed":0,"waiting":1,...}`, exit 0. Remove the stop file before restarting (`rm -f "$CONFIG/service.stop"`).
 - **LAN TLS and the second device:** follow [the LAN TLS runbook](lan-tls.md) — [certificate generation](lan-tls.md#2-generate-the-certificate-service-host-outside-the-repository), [trusting the certificate](lan-tls.md#3-trust-the-certificate-on-the-second-device), [the LAN TLS `serve` invocation with `--api-tls-cert`/`--api-tls-key`](lan-tls.md#4-start-the-service-with-the-lan-tls-pair), [enrollment](lan-tls.md#5-enroll-the-second-device-one-time), [login, read and signed-cursor replay](lan-tls.md#6-log-in-read-and-subscribe) and [revocation and refusals](lan-tls.md#7-revoke-the-session-and-verify-the-refusals); use `https://<lan-ip>:8443` in the requests below. Unix-socket and reverse-proxy transports are in the [service transports runbook](service-transports.md).
 - **Operator provider route files (live layer only):** `--provider-route <FILE>` replaces the loopback trio with a production HTTPS broker route (version 1, [runner contract](../contracts/runner-contracts.md#cli-operator-provider-route-file-version-15), ADR 0112) or a version-2 file adding the `failover` routes (ADR 0126, [runner contract](../contracts/runner-contracts.md#cli-operator-failover-route-version-17)). Vault, passphrase, grant store, broker audit, capability registry and orchestrator paths must be distinct and stay outside the repository; credentials live in the WP02 vault and consent in the WP03 capability registry. The loopback fixture provider script is not a route file target (route files require `https://`).
 - **Seed both routes (live layer only):** follow the [shared-store seeding sequence](live-smoke.md#seed-a-live-provider-route-for-run-and-serve). It initializes one vault, stages each key from an approved secret manager in an owner-only file inside a private temporary directory, checks the producer's exit status and only then redirects that file into `vault put` (never a direct pipe; direct terminal input is refused), catalogs and grants consent for each account/model/version, adds both host-scoped broker grants, and writes the matching version-2 file. Provider A is DeepSeek; provider B is Mistral at `https://api.mistral.ai/v1` ([Round 30](../round-30-decisions.md) Q338). Seeding makes no provider call and does not authorize paid fallback.
@@ -146,7 +146,7 @@ curl -sS -X POST "$BASE/api/v1/projects/project-a/tasks" \
 
 Without `--approve-read`, the first tick runs to the one-time approval checkpoint. Observed tick line:
 
-Sample recorded under runner contract 20; current binaries report `24`.
+Sample recorded under runner contract 20; current binaries report `25`.
 
 ```json
 {"contract_version":20,"tick":12,"kind":"ran","task_id":"task-demo","reason":null,"runner":{"contract_version":20,"project_id":"project-a","task_id":"task-demo","outcome":"waiting","status":"waiting","reason":"approval","wait_reason":"approval","answer":null,"task_version":5,"lease_epoch":1,"checkpoints":1,"checkpoint_version":2,"journal_state":null,"provider_turns":1,"tool_dispatched":false}}
@@ -187,7 +187,7 @@ Sample recorded under runner contract 20; current binaries report `24`.
 
    Observed resume `200` (`status: queued`, `version: 6`) and the next tick:
 
-   Sample recorded under runner contract 20; current binaries report `24`.
+   Sample recorded under runner contract 20; current binaries report `25`.
 
    ```json
    {"contract_version":20,"tick":17,"kind":"ran","task_id":"task-demo","reason":null,"runner":{"contract_version":20,"project_id":"project-a","task_id":"task-demo","outcome":"completed","status":"completed","reason":null,"wait_reason":null,"answer":"`rejects_empty_name` failed at `src/validation.rs:27`.","task_version":11,"lease_epoch":2,"checkpoints":3,"checkpoint_version":5,"journal_state":"confirmed","provider_turns":2,"tool_dispatched":true}}
@@ -206,7 +206,7 @@ The audit, task, checkpoint, journal and approval state live in the durable SQLi
 
 ## 7. Quota error injection at the adapter boundary, provider-B handover and fallback denial
 
-**Documented injection.** The failure is injected at the adapter boundary as the route endpoint's response to the continuation request after the confirmed read: HTTP `429` with the JSON body `{"error":{"code":"insufficient_quota","message":"quota exhausted"}}` (the same documented quota error the accepted WP05 failover slices use). It is an injected failure, always labelled separately from live provider evidence.
+**Documented injection.** The failure is injected at the adapter boundary as the route endpoint's response to the continuation request after the confirmed read: HTTP `429` with the JSON body `{"error":{"code":"insufficient_quota","message":"quota exhausted"}}` (the same documented quota error the accepted WP05 failover slices use). It is an injected failure, always labelled separately from live provider evidence. With runner contract 25 the live HTTPS transport accepts `--inject-quota-at-request <N>` on `synapbench run --provider-route` and `synapbench serve --provider-route`: `N` in `1..=64` counts the live provider HTTP requests of one runner invocation (for `serve` each tick's task execution restarts at 1; fresh, continuation and failover-handover turns count in order); on the Nth request the transport returns that exact response before resolving the host, opening a socket or starting TLS, and every other request goes to the provider unchanged. The option is refused without `--provider-route` (including with the loopback trio) and for values outside `1..=64`. When it fires, the outcome (`runner` in a tick line) adds `"injected_quota":true` and `"injected_quota_request":<N>`, and stderr prints `note: injected quota 429 on provider request <N> of this invocation (fault injection; no provider request was made)`. An injected run is never live provider evidence; the provider request log proves the injected request never reached a provider endpoint.
 
 **Fixture A — waiting without spending on the loopback route (reproducible locally):** prepare a separate demo directory like section 1 (project copy; the same `$CONFIG/enroll.token` and `$CONFIG/owner.reauth` files are reused):
 
@@ -250,7 +250,26 @@ cargo test --locked -p synapbench-orchestrator --test runner_failover
 
 The real-process tests `run_v2_route_fails_over_to_route_b_after_quota_error`, `run_v1_positional_route_keeps_waiting_without_failover`, `run_v2_file_denial_caps_stored_authorization_without_route_b_request` and `serve_v2_route_revalidates_due_quota_wait` cover the injected quota response on route A, the failover handover to route B completing with the cited answer and exactly one confirmed journal row/one report-read invocation (no repeated read), the fallback-denial wait in `waiting_for_quota` with zero route-B requests, and the due quota-wait wake; the orchestrator tests `production_https_quota_failure_switches_route_without_repeating_read` and `production_https_denied_fallback_waits_without_spend` cover the same boundary over HTTPS. All labels here are fixture evidence with a scripted loopback/localhost TLS provider, never live provider evidence.
 
-**Open live step (owner):** with authorized provider A and provider B route credentials in a version-2 `--provider-route` file, inject the documented `429 insufficient_quota` response at the adapter boundary for the continuation request, confirm the same task completes through provider B with one `effect_confirmed` event, one confirmed journal row and provider A/provider B turn counts, and separately deny paid fallback (`paid_fallback_authorized: false` plus an unconsented/excluded fallback) and confirm the task stays `waiting_for_quota` with zero route-B requests and zero recorded cost. Record the run only in the section 11 checklist; no live result exists yet.
+**Owner live step (owner-executed; agent sessions never call a provider):** seed the route stores with the [shared-store seeding sequence](live-smoke.md#seed-a-live-provider-route-for-run-and-serve) (authorized DeepSeek route A and Mistral route B credentials in the sealed vault, grant store, broker audit and capability registry; `paid_fallback_authorized: false`), then run the same task with the documented quota error injected on the continuation request. The injected request makes no provider connection; the other turns are real owner-authorized live calls:
+
+```bash
+ROUTE="$HOME/.local/share/synapbench/live-route"
+LIVE_DEMO="$HOME/.local/share/synapbench-demo-live"
+mkdir -p "$LIVE_DEMO/out"
+cp -r fixtures/mvp/project-a "$LIVE_DEMO/project-a"
+"$BIN" run \
+  --db "$LIVE_DEMO/live-quota.sqlite" \
+  --project project-a \
+  --task task-live-quota \
+  --goal "Read reports/test-report.json and return a JSON citation (test, file, line)." \
+  --project-root "$LIVE_DEMO/project-a" \
+  --report reports/test-report.json \
+  --provider-route "$ROUTE/route-v2.json" \
+  --approve-read \
+  --inject-quota-at-request 2
+```
+
+Confirm the task completes through route B with the cited answer `` `rejects_empty_name` failed at `src/validation.rs:27`. ``, `"outcome":"completed"`, `"provider_turns":3`, `"journal_state":"confirmed"`, one `event/effect_confirmed` event and one confirmed journal row (no repeated read), and the outcome JSON carries `"injected_quota":true,"injected_quota_request":2` with the stderr fault-injection line above; this is an injected-failure run, not a live provider quota failure. Separately deny paid fallback (keep `paid_fallback_authorized: false` with an unconsented or excluded route B, or set the stored project/task billing denial), repeat with `--inject-quota-at-request 2`, and confirm the task stays `waiting_for_quota` with `"reason":"quota_exhausted"`, zero route-B requests and zero recorded cost. `synapbench serve --provider-route "$ROUTE/route-v2.json" --inject-quota-at-request 2` applies the same injection per tick's task execution. Record the run only in the section 11 checklist; no live result exists yet.
 
 ## 8. Second LAN device over TLS
 
