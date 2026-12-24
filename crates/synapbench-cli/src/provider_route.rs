@@ -8,7 +8,8 @@ use synapbench_core::clock::Clock;
 use synapbench_core::redaction::Redactor;
 use synapbench_core::task::ResumePolicy;
 use synapbench_orchestrator::runner::{
-    RunnerFailover, RunnerFailoverRoute, RunnerProviderAuth, validate_production_failover,
+    FAILOVER_CANDIDATE_CONTEXT_TOKENS, FAILOVER_CANDIDATE_QUALITY_TIER, RunnerFailover,
+    RunnerFailoverRoute, RunnerProviderAuth, validate_production_failover,
     validate_production_route,
 };
 use synapbench_providers::backoff::BackoffPolicy;
@@ -41,8 +42,6 @@ const FAILOVER_BREAKER_OPEN_DURATION_S: i64 = 600;
 const FAILOVER_ROTATION_TOKENS_BEFORE: u64 = 400;
 const FAILOVER_ROTATION_TOKENS_AFTER: u64 = 200;
 const FAILOVER_TARGET_CONTEXT_TOKENS: u64 = 100_000;
-const FAILOVER_CANDIDATE_CONTEXT_TOKENS: u64 = 200_000;
-const FAILOVER_CANDIDATE_QUALITY_TIER: u8 = 3;
 const FAILOVER_WAIT_JITTER_DIVISOR: u64 = 4;
 /// Defaults of the optional `failover.wait` object.
 const DEFAULT_WAIT_BASE_MS: u64 = 1_000;

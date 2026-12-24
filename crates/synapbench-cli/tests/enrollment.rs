@@ -75,12 +75,12 @@ impl ServeProcess {
         self.lines.push(ready_line.clone());
         assert!(
             ready_line.starts_with(
-                "{\"contract_version\":25,\"kind\":\"product_api_ready\",\"address\":\""
+                "{\"contract_version\":26,\"kind\":\"product_api_ready\",\"address\":\""
             ),
             "ready line shape and key order: {ready_line}"
         );
         let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
-        assert_eq!(ready["contract_version"], 25);
+        assert_eq!(ready["contract_version"], 26);
         assert_eq!(ready["kind"], "product_api_ready");
         ready["address"]
             .as_str()

@@ -62,9 +62,13 @@ use crate::{
 };
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 25;
+pub const RUNNER_CONTRACT_VERSION: u32 = 26;
 /// Synthetic account id used by the loopback fixture route.
 pub const RUNNER_LOOPBACK_ACCOUNT: &str = "loopback-fixture";
+/// Static candidate fields shared by the CLI failover candidates and the
+/// service primary-route retry candidate.
+pub const FAILOVER_CANDIDATE_CONTEXT_TOKENS: u64 = 200_000;
+pub const FAILOVER_CANDIDATE_QUALITY_TIER: u8 = 3;
 /// Maximum goal length accepted by the runner and stored in a checkpoint.
 pub const MAX_GOAL_CHARS: usize = 512;
 const LOOPBACK_CREDENTIAL_REF: &str = "loopback-fixture-key";

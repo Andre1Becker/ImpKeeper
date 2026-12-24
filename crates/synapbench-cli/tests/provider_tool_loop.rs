@@ -733,3 +733,106 @@ fn fixture_refuses_the_shapes_the_providers_document_as_invalid() {
         "response_format": {"type": "json_object"}});
     assert!(check_rules(Profile::DeepSeek, &json_mode).is_err());
 }
+
+/// The owner restart script (`live-restart-run.sh`), run unchanged against the
+/// rule-enforcing fixture: injected quota on request 2 with denied paid
+/// fallback parks the task after the confirmed read; a fresh service process
+/// without injection wakes it and completes the continuation on route A with
+/// zero route-B requests. The script is outside the repository; set
+/// `SYNAPBENCH_LIVE_RESTART_SCRIPT` or place it in the default owner path.
+#[test]
+fn live_restart_script_runs_unchanged_against_the_loopback_fixture() {
+    let script = std::env::var_os("SYNAPBENCH_LIVE_RESTART_SCRIPT")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let home = std::env::var_os("HOME")?;
+            let candidate = PathBuf::from(home).join(".local/share/synapbench/live-restart-run.sh");
+            candidate.is_file().then_some(candidate)
+        });
+    let Some(script) = script else {
+        eprintln!(
+            "skipped: live-restart-run.sh not found (set SYNAPBENCH_LIVE_RESTART_SCRIPT \
+             or place it under ~/.local/share/synapbench/)"
+        );
+        return;
+    };
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("repository root");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tls = tls();
+    let primary = start(&tls, Profile::DeepSeek, false);
+    let fallback = start(&tls, Profile::Mistral, false);
+    let route = route_file(
+        dir.path(),
+        &tls,
+        &[
+            (Profile::DeepSeek, primary.port),
+            (Profile::Mistral, fallback.port),
+        ],
+    );
+    // Denied paid fallback: the seeded route's authorization value.
+    let mut route_json: Value =
+        serde_json::from_slice(&fs::read(&route).expect("route file")).expect("route json");
+    route_json["failover"]["paid_fallback_authorized"] = json!(false);
+    fs::write(&route, serde_json::to_vec(&route_json).expect("route json")).expect("write route");
+    let run_root = dir.path().join("live-run");
+    let route_before = fs::read(&route).expect("route bytes before");
+    let output = Command::new("bash")
+        .arg(&script)
+        .env("REPO", repo)
+        .env("BIN", env!("CARGO_BIN_EXE_synapbench"))
+        .env("ROUTE_FILE", &route)
+        .env("RUN_ROOT", &run_root)
+        .env("WAIT_TIMEOUT", "90")
+        .env("POLL_MILLIS", "200")
+        .output()
+        .expect("launch live-restart script");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "script failed (exit {:?}):\nstdout={}\nstderr={}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        stderr
+    );
+    let ok_lines = stderr
+        .lines()
+        .filter(|line| line.starts_with("ok  "))
+        .count();
+    assert_eq!(ok_lines, 5, "expected five ok checks:\n{stderr}");
+    assert!(!stderr.contains("FAIL"), "script reported FAIL:\n{stderr}");
+
+    let seen_primary = primary.finish();
+    let seen_fallback = fallback.finish();
+    assert_eq!(refusals(&seen_primary), Vec::<&str>::new());
+    assert_eq!(refusals(&seen_fallback), Vec::<&str>::new());
+    assert_eq!(seen_primary.len(), 2, "tool turn and resumed continuation");
+    assert_eq!(
+        seen_fallback.len(),
+        0,
+        "denied paid fallback is never called"
+    );
+    // The script works on run-local copies: the source route and its store
+    // locations receive no runtime writes.
+    assert_eq!(
+        fs::read(&route).expect("route bytes after"),
+        route_before,
+        "source route file changed"
+    );
+    assert!(
+        !dir.path().join("broker-audit.sqlite").exists(),
+        "script wrote to the shared broker audit store"
+    );
+    assert_eq!(seen_primary[0].body["model"], Profile::DeepSeek.model());
+    assert_eq!(seen_primary[1].body["model"], Profile::DeepSeek.model());
+    let roles_second = roles(&seen_primary[1]);
+    assert_eq!(roles_second, ["system", "user", "assistant", "tool"]);
+    assert!(
+        seen_primary[1]
+            .body
+            .to_string()
+            .contains("rejects_empty_name")
+    );
+}

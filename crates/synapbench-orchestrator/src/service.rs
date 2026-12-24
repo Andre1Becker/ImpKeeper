@@ -20,12 +20,15 @@ use serde::Serialize;
 use synapbench_core::clock::Clock;
 use synapbench_core::redaction::PayloadRedactor;
 use synapbench_core::task::{ResumePolicy, TaskStatus};
+use synapbench_providers::contract::{ProviderKind, RouteClass};
+use synapbench_providers::quota_failover::{QuotaState, RouteCandidate};
 use synapbench_runtime::ToolJob;
 use synapbench_security::approvals::ApprovalStore;
 use synapbench_storage::{StorageError, Task};
 
 use crate::runner::{
-    RUNNER_CONTRACT_VERSION, RunnerError, RunnerFailover, RunnerOutcome, RunnerProviderAuth,
+    FAILOVER_CANDIDATE_CONTEXT_TOKENS, FAILOVER_CANDIDATE_QUALITY_TIER, RUNNER_CONTRACT_VERSION,
+    RUNNER_LOOPBACK_ACCOUNT, RunnerError, RunnerFailover, RunnerOutcome, RunnerProviderAuth,
     RunnerRequest, RunnerRoute, run_next_task_with_approvals, validate_request,
 };
 use crate::{
@@ -353,6 +356,60 @@ enum QuotaWake {
     Error(&'static str),
 }
 
+/// Primary route candidate used only for the read-only wake evaluation of a
+/// due `waiting_for_quota` task: the runner retries the saved continuation on
+/// the primary route, so its durable quota/breaker/fault overlay and consent
+/// must be able to requeue the task even when no paid fallback is authorized.
+/// Values mirror the CLI failover candidate shape; durable state is overlaid
+/// inside the resume gate, never trusted from here.
+fn primary_retry_candidate(request: &ServeRequest<'_>) -> Option<RouteCandidate> {
+    let failover = request.failover.as_ref()?;
+    let (account_id, consented) = match &request.provider_auth {
+        RunnerProviderAuth::LoopbackFixture => (RUNNER_LOOPBACK_ACCOUNT.to_string(), true),
+        RunnerProviderAuth::Broker {
+            gate, account_id, ..
+        }
+        | RunnerProviderAuth::BrokerHttps {
+            gate, account_id, ..
+        } => (
+            account_id.clone(),
+            gate.is_model_enabled(
+                ProviderKind::OpenAiCompatible,
+                account_id,
+                request.route.model_id,
+                request.route.model_version,
+            ),
+        ),
+        RunnerProviderAuth::BrokerLoopbackTls { .. } => return None,
+    };
+    Some(RouteCandidate {
+        provider: failover.source_provider,
+        account_id,
+        model: request.route.model_id.to_string(),
+        model_version: request.route.model_version.to_string(),
+        effort: None,
+        route_class: RouteClass::Official,
+        experimental_opted_in: false,
+        external: matches!(
+            request.provider_auth,
+            RunnerProviderAuth::BrokerHttps { .. }
+        ),
+        consented,
+        manual_selected: false,
+        supports_tools: true,
+        supports_structured: false,
+        context_tokens: FAILOVER_CANDIDATE_CONTEXT_TOKENS,
+        quality_tier: FAILOVER_CANDIDATE_QUALITY_TIER,
+        subscription: false,
+        available: true,
+        breaker_open: false,
+        persistent_fault: false,
+        quota: QuotaState::unknown(),
+        cost_micros: 0,
+        fallback_billed: false,
+    })
+}
+
 /// Revalidated wake of a due `waiting_for_quota` task through the accepted
 /// WP06 quota-wait resume with the request's host-supplied failover route
 /// candidates and requirements. Checks the per-task emergency-stop halt gate
@@ -378,6 +435,20 @@ fn wake_quota_wait(
     let Some(failover) = request.failover.as_ref() else {
         return QuotaWake::Refused("quota_revalidation_missing");
     };
+    // Evaluate the primary retry candidate together with the failover
+    // candidates, without duplicating a host that already lists it.
+    let mut candidates: Vec<RouteCandidate> = Vec::with_capacity(failover.candidates.len() + 1);
+    if let Some(primary) = primary_retry_candidate(request)
+        && !failover.candidates.iter().any(|candidate| {
+            candidate.provider == primary.provider
+                && candidate.account_id == primary.account_id
+                && candidate.model == primary.model
+                && candidate.model_version == primary.model_version
+        })
+    {
+        candidates.push(primary);
+    }
+    candidates.extend_from_slice(failover.candidates);
     let current = match orch.database().get_task(request.project_id, &task.task_id) {
         Ok(current) => current,
         Err(err) => return QuotaWake::Error(OrchestratorError::Storage(err).label()),
@@ -390,7 +461,7 @@ fn wake_quota_wait(
             expected_task_version: current.version,
             authority: None,
             authority_refs: &refs,
-            candidates: failover.candidates,
+            candidates: &candidates,
             requirements: failover.requirements,
         },
         failover.require_paid_fallback_opt_in,

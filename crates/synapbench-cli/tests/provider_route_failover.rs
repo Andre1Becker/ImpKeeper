@@ -765,7 +765,7 @@ fn run_v2_route_fails_over_to_route_b_after_quota_error() {
         out.stdout, out.stderr
     );
     let value = out.json();
-    assert_eq!(value["contract_version"], 25);
+    assert_eq!(value["contract_version"], 26);
     assert_eq!(value["outcome"], "completed");
     assert_eq!(value["status"], "completed");
     assert_eq!(value["answer"], ANSWER);
@@ -840,7 +840,7 @@ fn run_v2_file_denial_caps_stored_authorization_without_route_b_request() {
         out.stdout, out.stderr
     );
     let value = out.json();
-    assert_eq!(value["contract_version"], 25);
+    assert_eq!(value["contract_version"], 26);
     assert_eq!(value["outcome"], "waiting");
     assert_eq!(value["status"], "waiting_for_quota");
     assert_eq!(value["reason"], "quota_exhausted");
@@ -1026,7 +1026,7 @@ fn run_v1_positional_route_keeps_waiting_without_failover() {
     let out = cli(&fixture.run_args(&route));
     assert!(out.success, "run failed: stderr={}", out.stderr);
     let value = out.json();
-    assert_eq!(value["contract_version"], 25);
+    assert_eq!(value["contract_version"], 26);
     assert_eq!(value["outcome"], "waiting");
     assert_eq!(value["wait_reason"], "quota");
     assert_eq!(fixture.server_a.count(), 2);
@@ -1064,9 +1064,9 @@ fn serve_v2_route_completes_seeded_task_through_failover_in_one_tick() {
     let lines = out.lines();
     assert_eq!(lines.len(), 2, "one tick and one summary: {lines:?}");
     let tick = &lines[0];
-    assert_eq!(tick["contract_version"], 25);
+    assert_eq!(tick["contract_version"], 26);
     assert_eq!(tick["kind"], "ran");
-    assert_eq!(tick["runner"]["contract_version"], 25);
+    assert_eq!(tick["runner"]["contract_version"], 26);
     assert_eq!(tick["runner"]["outcome"], "completed");
     assert_eq!(tick["runner"]["answer"], ANSWER);
     assert_eq!(tick["runner"]["provider_turns"], 3);
@@ -1091,11 +1091,12 @@ fn serve_v2_route_completes_seeded_task_through_failover_in_one_tick() {
 #[test]
 fn serve_v2_route_revalidates_due_quota_wait() {
     let dir = tempfile::tempdir().expect("tempdir");
-    // Route A: tool turn and quota error while parking, then a second quota
-    // error on the resumed continuation; route B: one citation turn.
+    // Route A: tool turn and quota error while parking, then quota errors on
+    // the denied-primary retry and on the authorized continuation; route B:
+    // one citation turn.
     let fixture = prepare(
         dir.path(),
-        vec![tool_reply(), quota_reply(), quota_reply()],
+        vec![tool_reply(), quota_reply(), quota_reply(), quota_reply()],
         vec![citation_reply()],
         true,
         true,
@@ -1114,20 +1115,37 @@ fn serve_v2_route_revalidates_due_quota_wait() {
     // of sleeping until the backoff elapses.
     fixture.make_quota_wait_due();
 
-    // Paid fallback still unauthorized: the wake is revalidated and refused
-    // with the fixed `quota_still_exhausted` label (not
-    // `quota_revalidation_missing`) without any provider request.
-    let refused = cli(&fixture.serve_args(&denied_route, false));
-    assert!(!refused.success, "head_skipped exits non-zero");
-    let lines = refused.lines();
+    // Paid fallback still unauthorized: the wake retries the primary
+    // continuation on route A, hits the quota error again and parks the task
+    // again without any route-B request.
+    let retried = cli(&fixture.serve_args(&denied_route, false));
+    assert!(
+        retried.success,
+        "serve failed: stdout={} stderr={}",
+        retried.stdout, retried.stderr
+    );
+    let lines = retried.lines();
     assert_eq!(lines.len(), 2, "one tick and one summary: {lines:?}");
-    assert_eq!(lines[0]["kind"], "skipped");
+    assert_eq!(lines[0]["kind"], "ran");
     assert_eq!(lines[0]["task_id"], TASK);
-    assert_eq!(lines[0]["reason"], "quota_still_exhausted");
-    assert_eq!(lines[1]["stop_reason"], "head_skipped");
-    assert_eq!(lines[1]["contract_version"], 25);
-    assert_eq!(fixture.server_a.count(), 2);
+    assert_eq!(lines[0]["reason"], "quota_wait_due");
+    let runner = &lines[0]["runner"];
+    assert_eq!(runner["contract_version"], 26);
+    assert_eq!(runner["outcome"], "waiting");
+    assert_eq!(runner["status"], "waiting_for_quota");
+    assert_eq!(runner["reason"], "quota_exhausted");
+    assert_eq!(runner["wait_reason"], "quota");
+    assert_eq!(runner["tool_dispatched"], false);
+    assert_eq!(runner["provider_turns"], 1);
+    assert_eq!(runner["journal_state"], "confirmed");
+    assert_eq!(lines[1]["stop_reason"], "tick_limit");
+    assert_eq!(lines[1]["waiting"], 1);
+    assert_eq!(lines[1]["completed"], 0);
+    assert_eq!(fixture.server_a.count(), 3);
     assert_eq!(fixture.server_b.count(), 0);
+    assert_eq!(fixture.journal_rows().len(), 1, "no second report read");
+    assert_eq!(fixture.event_count(TASK, "effect_confirmed"), 1);
+    fixture.make_quota_wait_due();
 
     // The operator authorizes the paid fallback: the wake requeues the task,
     // the continuation on route A hits the quota error again and fails over
@@ -1146,15 +1164,15 @@ fn serve_v2_route_revalidates_due_quota_wait() {
     assert_eq!(lines[0]["kind"], "ran");
     assert_eq!(lines[0]["reason"], "quota_wait_due");
     let runner = &lines[0]["runner"];
-    assert_eq!(runner["contract_version"], 25);
+    assert_eq!(runner["contract_version"], 26);
     assert_eq!(runner["outcome"], "completed");
     assert_eq!(runner["answer"], ANSWER);
     assert_eq!(runner["tool_dispatched"], false);
     assert_eq!(runner["provider_turns"], 2);
     assert_eq!(lines[1]["completed"], 1);
-    assert_eq!(fixture.server_a.count(), 3);
+    assert_eq!(fixture.server_a.count(), 4);
     assert_eq!(fixture.server_b.count(), 1);
-    assert_routed(&fixture.server_a.requests()[2], MODEL_A, SECRET_A, SECRET_B);
+    assert_routed(&fixture.server_a.requests()[3], MODEL_A, SECRET_A, SECRET_B);
     let requests_b = fixture.server_b.requests();
     assert_routed(&requests_b[0], MODEL_B, SECRET_B, SECRET_A);
     assert_eq!(fixture.journal_rows().len(), 1, "no second report read");
@@ -1162,18 +1180,160 @@ fn serve_v2_route_revalidates_due_quota_wait() {
     let decisions = orch
         .list_failover_decisions(PROJECT, TASK)
         .expect("decisions");
-    assert_eq!(decisions.len(), 2);
-    assert_eq!(decisions[1].selected_model.as_deref(), Some(MODEL_B));
-    assert!(decisions[1].paid_fallback_authorized);
-    assert!(decisions[1].paid_fallback_billed);
+    assert_eq!(decisions.len(), 3);
+    assert_eq!(decisions[2].selected_model.as_deref(), Some(MODEL_B));
+    assert!(decisions[2].paid_fallback_authorized);
+    assert!(decisions[2].paid_fallback_billed);
     drop(orch);
-    fixture.assert_secrets_absent(&[&parked, &refused, &woke]);
+    fixture.assert_secrets_absent(&[&parked, &retried, &woke]);
     fixture.server_a.finish();
     fixture.server_b.finish();
 }
 
 #[test]
-fn serve_v2_quota_wake_needs_an_eligible_fallback_but_retries_primary() {
+fn serve_v2_quota_wake_refuses_when_primary_consent_is_disabled_and_fallback_denied() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = prepare(
+        dir.path(),
+        vec![tool_reply(), quota_reply(), citation_reply()],
+        vec![],
+        true,
+        true,
+        false,
+    );
+    let route = fixture.write_route("route-v2-consent.json", &fixture.base);
+    let parked = cli(&fixture.run_args(&route));
+    assert_eq!(parked.json()["status"], "waiting_for_quota");
+    assert_eq!(fixture.server_a.count(), 2);
+    assert_eq!(fixture.server_b.count(), 0);
+    CapabilityRegistry::open(&fixture.capability_db, fixed_clock())
+        .expect("registry")
+        .decide_consent(
+            ProviderKind::OpenAiCompatible,
+            ACCOUNT_A,
+            MODEL_A,
+            MODEL_VERSION,
+            ConsentDecision::Declined,
+        )
+        .expect("revoke route A consent");
+    fixture.make_quota_wait_due();
+    let waiting = fixture
+        .orchestrator()
+        .database()
+        .get_task(PROJECT, TASK)
+        .expect("task");
+
+    let refused = cli(&fixture.serve_args(&route, false));
+    assert!(!refused.success, "head_skipped exits non-zero");
+    let lines = refused.lines();
+    assert_eq!(lines[0]["kind"], "skipped");
+    assert_eq!(lines[0]["reason"], "quota_still_exhausted");
+    assert_eq!(fixture.server_a.count(), 2);
+    assert_eq!(fixture.server_b.count(), 0);
+    assert_eq!(
+        fixture
+            .orchestrator()
+            .database()
+            .get_task(PROJECT, TASK)
+            .expect("task"),
+        waiting
+    );
+    fixture.assert_secrets_absent(&[&parked, &refused]);
+    fixture.server_a.finish();
+    fixture.server_b.finish();
+}
+
+#[test]
+fn serve_v2_denied_fallback_quota_wait_wakes_after_restart_and_completes_on_primary() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = prepare(
+        dir.path(),
+        vec![tool_reply(), citation_reply()],
+        vec![],
+        true,
+        true,
+        false,
+    );
+    let route = fixture.write_route("route-v2-restart.json", &fixture.base);
+
+    // First service process: the injected continuation quota with denied paid
+    // fallback parks the task after the confirmed report read.
+    let first =
+        cli(&fixture.serve_args_with(Some(&route), true, 1, &["--inject-quota-at-request", "2"]));
+    assert!(
+        first.success,
+        "serve failed: stdout={} stderr={}",
+        first.stdout, first.stderr
+    );
+    let lines = first.lines();
+    assert_eq!(lines.len(), 2, "one tick and one summary: {lines:?}");
+    assert_eq!(lines[0]["kind"], "ran");
+    assert_eq!(lines[0]["task_id"], TASK);
+    let parked = &lines[0]["runner"];
+    assert_eq!(parked["outcome"], "waiting");
+    assert_eq!(parked["status"], "waiting_for_quota");
+    assert_eq!(parked["reason"], "quota_exhausted");
+    assert_eq!(parked["wait_reason"], "quota");
+    assert_eq!(parked["tool_dispatched"], true);
+    assert_eq!(parked["provider_turns"], 2);
+    assert_eq!(parked["journal_state"], "confirmed");
+    assert_eq!(parked["injected_quota"], true);
+    assert_eq!(parked["injected_quota_request"], 2);
+    assert_eq!(lines[1]["waiting"], 1);
+    assert_eq!(
+        fixture.server_a.count(),
+        1,
+        "only the tool turn reached route A"
+    );
+    assert_eq!(fixture.server_b.count(), 0);
+    assert_eq!(fixture.event_count(TASK, "effect_confirmed"), 1);
+    assert_eq!(fixture.journal_rows().len(), 1);
+
+    // The service process is gone; the wait becomes due and a fresh service
+    // process starts without injection on the same database and denied route.
+    fixture.make_quota_wait_due();
+    let second = cli(&fixture.serve_args(&route, false));
+    assert!(
+        second.success,
+        "serve failed: stdout={} stderr={}",
+        second.stdout, second.stderr
+    );
+    let lines = second.lines();
+    assert_eq!(lines.len(), 2, "one tick and one summary: {lines:?}");
+    assert_eq!(lines[0]["kind"], "ran");
+    assert_eq!(lines[0]["task_id"], TASK);
+    assert_eq!(lines[0]["reason"], "quota_wait_due");
+    let resumed = &lines[0]["runner"];
+    assert_eq!(resumed["contract_version"], 26);
+    assert_eq!(resumed["outcome"], "completed");
+    assert_eq!(resumed["status"], "completed");
+    assert_eq!(resumed["answer"], ANSWER);
+    assert_eq!(resumed["provider_turns"], 1);
+    assert_eq!(resumed["tool_dispatched"], false);
+    assert_eq!(resumed["journal_state"], "confirmed");
+    assert!(resumed.get("injected_quota").is_none());
+    assert_eq!(lines[1]["stop_reason"], "tick_limit");
+    assert_eq!(lines[1]["completed"], 1);
+    assert_eq!(fixture.server_a.count(), 2);
+    assert_eq!(fixture.server_b.count(), 0, "no Mistral/route-B access");
+    assert_eq!(fixture.journal_rows().len(), 1, "no second report read");
+    assert_eq!(fixture.event_count(TASK, "effect_confirmed"), 1);
+    let continuation = &fixture.server_a.requests()[1];
+    assert_routed(continuation, MODEL_A, SECRET_A, SECRET_B);
+    assert!(continuation.body.to_string().contains("rejects_empty_name"));
+    let task = fixture
+        .orchestrator()
+        .database()
+        .get_task(PROJECT, TASK)
+        .expect("task");
+    assert_eq!(task.status.as_str(), "completed");
+    fixture.assert_secrets_absent(&[&first, &second]);
+    fixture.server_a.finish();
+    fixture.server_b.finish();
+}
+
+#[test]
+fn serve_v2_quota_wake_refuses_when_primary_quota_still_exhausted_and_fallback_denied() {
     let dir = tempfile::tempdir().expect("tempdir");
     let fixture = prepare(
         dir.path(),
@@ -1195,12 +1355,9 @@ fn serve_v2_quota_wake_needs_an_eligible_fallback_but_retries_primary() {
         .get_task(PROJECT, TASK)
         .expect("task");
 
-    fixture.record_account_quota(ACCOUNT_A, 0);
-    let only_a_recovered = cli(&fixture.serve_args(&route, false));
-    assert_eq!(
-        only_a_recovered.lines()[0]["reason"],
-        "quota_still_exhausted"
-    );
+    let both_exhausted = cli(&fixture.serve_args(&route, false));
+    assert!(!both_exhausted.success, "head_skipped exits non-zero");
+    assert_eq!(both_exhausted.lines()[0]["reason"], "quota_still_exhausted");
     assert_eq!(
         fixture
             .orchestrator()
@@ -1212,7 +1369,9 @@ fn serve_v2_quota_wake_needs_an_eligible_fallback_but_retries_primary() {
     assert_eq!(fixture.server_a.count(), 2);
     assert_eq!(fixture.server_b.count(), 0);
 
-    fixture.record_account_quota(ACCOUNT_B, 0);
+    // Only the primary route recovers: the fallback stays quarantined by its
+    // durable quota snapshot and the denied paid fallback never blocks retry.
+    fixture.record_account_quota(ACCOUNT_A, 0);
     let woke = cli(&fixture.serve_args(&route, false));
     assert!(woke.success, "{}", woke.stderr);
     let lines = woke.lines();
@@ -1224,7 +1383,7 @@ fn serve_v2_quota_wake_needs_an_eligible_fallback_but_retries_primary() {
     assert_eq!(fixture.server_b.count(), 0);
     assert_routed(&fixture.server_a.requests()[2], MODEL_A, SECRET_A, SECRET_B);
     assert_eq!(fixture.journal_rows().len(), 1);
-    fixture.assert_secrets_absent(&[&parked, &only_a_recovered, &woke]);
+    fixture.assert_secrets_absent(&[&parked, &both_exhausted, &woke]);
     fixture.server_a.finish();
     fixture.server_b.finish();
 }
@@ -1248,7 +1407,7 @@ fn run_v2_injected_continuation_quota_fails_over_without_contacting_provider_a()
         out.stdout, out.stderr
     );
     let value = out.json();
-    assert_eq!(value["contract_version"], 25);
+    assert_eq!(value["contract_version"], 26);
     assert_eq!(value["outcome"], "completed");
     assert_eq!(value["status"], "completed");
     assert_eq!(value["answer"], ANSWER);
@@ -1321,7 +1480,7 @@ fn run_v2_injected_quota_denied_fallback_waits_without_provider_b_or_cost() {
         out.stdout, out.stderr
     );
     let value = out.json();
-    assert_eq!(value["contract_version"], 25);
+    assert_eq!(value["contract_version"], 26);
     assert_eq!(value["outcome"], "waiting");
     assert_eq!(value["status"], "waiting_for_quota");
     assert_eq!(value["reason"], "quota_exhausted");
@@ -1375,7 +1534,7 @@ fn run_v1_route_injected_quota_waits_without_failover_or_spend() {
     let out = cli(&fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "2"]));
     assert!(out.success, "run failed: stderr={}", out.stderr);
     let value = out.json();
-    assert_eq!(value["contract_version"], 25);
+    assert_eq!(value["contract_version"], 26);
     assert_eq!(value["outcome"], "waiting");
     assert_eq!(value["status"], "waiting");
     assert_eq!(value["reason"], "quota_exhausted");
@@ -1412,7 +1571,7 @@ fn run_v2_injected_quota_beyond_requests_never_triggers_and_is_unlabelled() {
     let out = cli(&fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "3"]));
     assert!(out.success, "run failed: stderr={}", out.stderr);
     let value = out.json();
-    assert_eq!(value["contract_version"], 25);
+    assert_eq!(value["contract_version"], 26);
     assert_eq!(value["outcome"], "completed");
     assert_eq!(value["answer"], ANSWER);
     assert_eq!(value["provider_turns"], 2);
@@ -1483,7 +1642,7 @@ fn run_v2_injects_failover_handover_turn_at_third_request() {
     let out = cli(&fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "3"]));
     assert!(out.success, "run failed: stderr={}", out.stderr);
     let value = out.json();
-    assert_eq!(value["contract_version"], 25);
+    assert_eq!(value["contract_version"], 26);
     assert_eq!(value["outcome"], "waiting");
     assert_eq!(value["status"], "waiting");
     assert_eq!(value["reason"], "quota_exhausted");
@@ -1537,9 +1696,9 @@ fn serve_v2_injected_quota_fails_over_in_one_tick() {
     let lines = out.lines();
     assert_eq!(lines.len(), 2, "one tick and one summary: {lines:?}");
     let tick = &lines[0];
-    assert_eq!(tick["contract_version"], 25);
+    assert_eq!(tick["contract_version"], 26);
     assert_eq!(tick["kind"], "ran");
-    assert_eq!(tick["runner"]["contract_version"], 25);
+    assert_eq!(tick["runner"]["contract_version"], 26);
     assert_eq!(tick["runner"]["outcome"], "completed");
     assert_eq!(tick["runner"]["answer"], ANSWER);
     assert_eq!(tick["runner"]["injected_quota"], true);
