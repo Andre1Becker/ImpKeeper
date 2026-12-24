@@ -300,12 +300,10 @@ pub fn run(scenario: Scenario) -> Result<Value, Box<dyn std::error::Error>> {
         task_id: "report-citation".into(),
         model_id: "wp04-fixture".into(),
         model_version: "1".into(),
-        messages: vec![Message {
-            role: Role::User,
-            content:
-                "Read the current project's report and return a JSON citation (test, file, line)."
-                    .into(),
-        }],
+        messages: vec![Message::new(
+            Role::User,
+            "Read the current project's report and return a JSON citation (test, file, line).",
+        )],
         tools: vec![],
         response_format: Default::default(),
         modalities: vec![],

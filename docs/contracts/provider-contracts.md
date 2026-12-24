@@ -1,13 +1,13 @@
 # SynapBench provider contracts (WP03)
 
-**Status:** version 4 contracts for the provider adapter layer, created 2026-12-16, extended 2026-12-20 with non-streaming request/response parsing ([ADR 0084](../adr/0084-wp03-non-streaming-parsing.md)), 2026-12-21 with incremental streaming delivery and mid-stream abort ([ADR 0085](../adr/0085-wp03-midstream-abort.md)) and 2026-12-23 with the strict subscription plan-quota usage observation parser ([ADR 0119](../adr/0119-wp13-subscription-plan-quota-usage.md)). They extend the [foundation contracts](foundation-contracts.md) and [security contracts](security-contracts.md) for WP04+ integration. Changes require a recorded version bump or an ADR.
+**Status:** version 5 contracts for the provider adapter layer, created 2026-12-16, extended 2026-12-20 with non-streaming request/response parsing ([ADR 0084](../adr/0084-wp03-non-streaming-parsing.md)), 2026-12-21 with incremental streaming delivery and mid-stream abort ([ADR 0085](../adr/0085-wp03-midstream-abort.md)) and 2026-12-23 with the strict subscription plan-quota usage observation parser ([ADR 0119](../adr/0119-wp13-subscription-plan-quota-usage.md)). They extend the [foundation contracts](foundation-contracts.md) and [security contracts](security-contracts.md) for WP04+ integration. Changes require a recorded version bump or an ADR.
 
 ## Contract and format versions
 
 | Contract | Constant | Current | Notes |
 |---|---|---|---|
 | SQLite schema | `DB_SCHEMA_VERSION` | 35 | `0003_provider_catalog.sql` added catalog snapshots, model consent, notifications, experimental account routes and project provider constraints; `0035_telemetry_retention.sql` adds the STRICT per-project `telemetry_retention_policies` table (ADR 0137) and `0034_plan_quota_window_label.sql` adds the nullable bounded provider-declared plan-quota window label to quota snapshots (ADR 0119). Forward-only; see the [foundation contracts](foundation-contracts.md) for the full migration history and upgrade rules. |
-| Provider adapter/event contract | `PROVIDER_CONTRACT_VERSION` | 4 | Normalized request, stream events, error kinds, usage labels and fixture framing; version 2 adds non-streaming (`stream = false`) request shapes and whole-body response parsing per wire family (ADR 0084); version 3 adds incremental streaming delivery and mid-stream abort (ADR 0085); version 4 adds the strict fixture parser for experimental subscription plan-quota usage payloads (ADR 0119). |
+| Provider adapter/event contract | `PROVIDER_CONTRACT_VERSION` | 5 | Normalized request, stream events, error kinds, usage labels and fixture framing; version 2 adds non-streaming (`stream = false`) request shapes and whole-body response parsing per wire family (ADR 0084); version 3 adds incremental streaming delivery and mid-stream abort (ADR 0085); version 4 adds the strict fixture parser for experimental subscription plan-quota usage payloads (ADR 0119); version 5 adds replayed tool history (`tool_calls`, `tool_call_id`) and the DeepSeek thinking switch for tool conversations (ADR 0143). |
 | Catalog capability snapshot format | versioned in `capabilities_json` (`ModelCapabilities`) | 1 | Provenance-labelled capability record; additive fields within version 1. |
 | Event/API/cursor versions | unchanged | 1 | See foundation contracts. |
 
@@ -16,7 +16,7 @@
 `ProviderRequest` fields:
 
 ```
-project_id, task_id, model_id, model_version, messages[role, content],
+project_id, task_id, model_id, model_version, messages[role, content, tool_calls, tool_call_id],
 tools[name, description, schema]?, response_format?, modalities?, max_output_tokens?,
 stream, effort?, metadata?
 ```
@@ -60,6 +60,7 @@ Request-shape details (all fixture-verified in `provider-contracts` tests):
 
 - OpenAI Responses: `input`, `reasoning.effort`, `text.format` (`json_object`/`json_schema`), flat function tools.
 - OpenAI Chat family (Mistral/Kimi/DeepSeek/compatible): `messages`, `stream_options.include_usage`, `reasoning_effort`, `response_format`, nested function tools.
+- Replayed tool history (version 5): the OpenAI Chat family serializes assistant `tool_calls` (`id`, `type: function`, `function.name`, `function.arguments` as a JSON string) and the answering `tool_call_id`; every other wire family refuses such a request before any credential or network access (`UnsupportedToolHistory`). A tool conversation (tools declared or replayed) with the DeepSeek adapter or a `deepseek-` model id and no explicit effort sends `"thinking": {"type": "disabled"}`.
 - Anthropic: system messages lifted to `system`, `max_tokens`, `tools.input_schema`, `output_config.effort` and `output_config.format`.
 - Gemini: `contents`, `generationConfig` (`maxOutputTokens`, `responseMimeType`/`responseSchema`, `thinkingConfig.thinkingLevel`), `tools.functionDeclarations`. Gemini Cloud Code envelope (experimental Gemini / Antigravity route): `project`, `model`, `request` (the Gemini shape), `requestType: "agent"`, `userAgent: "antigravity"`, `requestId`; wrapped SSE chunks carry the Gemini chunk under `response`.
 - Ollama: `messages`, `options.num_predict`, `think`, `tools`, `format` (JSON schema or `json`).

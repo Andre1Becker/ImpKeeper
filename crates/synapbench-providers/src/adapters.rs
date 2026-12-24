@@ -50,6 +50,8 @@ pub enum AdapterError {
     MissingCredential,
     #[error("invalid cloud code project id")]
     InvalidProject,
+    #[error("tool history is not supported by this wire family")]
+    UnsupportedToolHistory,
 }
 
 #[derive(Debug, Clone)]
@@ -398,11 +400,22 @@ impl ProviderAdapter {
         })
     }
 
+    /// Replayed tool exchanges are only serialized on the OpenAI-compatible
+    /// chat wire family; every other family fails closed instead of dropping
+    /// the tool-call pairing.
+    pub fn supports_history(&self, request: &ProviderRequest) -> bool {
+        self.family == WireFamily::OpenAiChat
+            || !request.messages.iter().any(Message::has_tool_history)
+    }
+
     pub fn build_http_request(
         &self,
         request: &ProviderRequest,
         secret: Option<&str>,
     ) -> Result<HttpRequest, AdapterError> {
+        if !self.supports_history(request) {
+            return Err(AdapterError::UnsupportedToolHistory);
+        }
         let endpoint = self.endpoint_for(&request.model_id, request.stream)?;
         let body = serde_json::to_vec(&self.build_body(request))
             .map_err(|_| AdapterError::InvalidBaseUrl)?;
@@ -523,11 +536,21 @@ impl ProviderAdapter {
                 let mut body = json!({
                     "model": request.model_id,
                     "stream": request.stream,
-                    "messages": request.messages.iter().map(|m| json!({
-                        "role": role_name(m.role),
-                        "content": m.content,
-                    })).collect::<Vec<_>>(),
+                    "messages": request.messages.iter().map(chat_message).collect::<Vec<_>>(),
                 });
+                // DeepSeek enables thinking by default. In a tool conversation
+                // that spends the output budget on reasoning and obliges the
+                // client to replay it, which SynapBench never stores, so it is
+                // switched off explicitly (ADR 0143).
+                let tool_conversation = !request.tools.is_empty()
+                    || request.messages.iter().any(Message::has_tool_history);
+                if tool_conversation
+                    && effort.is_none()
+                    && (self.kind == ProviderKind::DeepSeek
+                        || request.model_id.starts_with("deepseek-"))
+                {
+                    body["thinking"] = json!({"type": "disabled"});
+                }
                 if request.stream {
                     body["stream_options"] = json!({"include_usage": true});
                 }
@@ -905,6 +928,34 @@ fn cloudcode_request_id(request: &ProviderRequest) -> String {
         out.push_str("agent-synapbench");
     }
     out
+}
+
+/// One OpenAI-compatible chat message, including a replayed tool exchange.
+fn chat_message(message: &Message) -> Value {
+    let mut value = json!({
+        "role": role_name(message.role),
+        "content": message.content,
+    });
+    if !message.tool_calls.is_empty() {
+        value["tool_calls"] = message
+            .tool_calls
+            .iter()
+            .map(|call| {
+                json!({
+                    "id": call.id,
+                    "type": "function",
+                    "function": {
+                        "name": call.name,
+                        "arguments": call.arguments.to_string(),
+                    },
+                })
+            })
+            .collect();
+    }
+    if let Some(id) = &message.tool_call_id {
+        value["tool_call_id"] = json!(id);
+    }
+    value
 }
 
 fn role_name(role: Role) -> &'static str {
@@ -2622,10 +2673,7 @@ pub fn sample_request(model_id: &str, model_version: &str) -> ProviderRequest {
         task_id: "task-fixture".into(),
         model_id: model_id.into(),
         model_version: model_version.into(),
-        messages: vec![Message {
-            role: Role::User,
-            content: "Fixture prompt".into(),
-        }],
+        messages: vec![Message::new(Role::User, "Fixture prompt")],
         tools: Vec::new(),
         response_format: ResponseFormat::Text,
         modalities: vec![Modality::Text],

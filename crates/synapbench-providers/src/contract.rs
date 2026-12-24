@@ -114,6 +114,35 @@ pub enum Role {
 pub struct Message {
     pub role: Role,
     pub content: String,
+    /// Tool calls of an assistant turn that is replayed to the provider.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<MessageToolCall>,
+    /// Id of the replayed tool call that a `tool` message answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+}
+
+impl Message {
+    pub fn new(role: Role, content: impl Into<String>) -> Self {
+        Self {
+            role,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        }
+    }
+
+    /// Whether this message is part of a replayed tool exchange.
+    pub fn has_tool_history(&self) -> bool {
+        !self.tool_calls.is_empty() || self.tool_call_id.is_some()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -355,7 +384,20 @@ impl ProviderRequest {
             return Err(RequestValidationError::NoMessages);
         }
         for message in &self.messages {
-            if message.content.len() > MAX_TEXT_BYTES {
+            if message.content.len() > MAX_TEXT_BYTES
+                || message.tool_calls.len() > MAX_TOOLS
+                || message.tool_calls.iter().any(|call| {
+                    call.id.len() > 128
+                        || call.name.len() > 128
+                        || serde_json::to_vec(&call.arguments)
+                            .map(|bytes| bytes.len() > MAX_TOOL_ARGUMENTS_BYTES)
+                            .unwrap_or(true)
+                })
+                || message
+                    .tool_call_id
+                    .as_ref()
+                    .is_some_and(|id| id.len() > 128)
+            {
                 return Err(RequestValidationError::MessageTooLarge);
             }
         }
@@ -422,10 +464,7 @@ mod tests {
         );
 
         let mut non_streaming = ProviderRequest {
-            messages: vec![Message {
-                role: Role::User,
-                content: "hi".into(),
-            }],
+            messages: vec![Message::new(Role::User, "hi")],
             ..request
         };
         non_streaming.stream = false;

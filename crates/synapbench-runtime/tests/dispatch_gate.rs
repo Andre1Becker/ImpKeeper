@@ -16,10 +16,7 @@ fn request() -> ProviderRequest {
         task_id: "task-1".into(),
         model_id: "fixture-model".into(),
         model_version: "1".into(),
-        messages: vec![Message {
-            role: Role::User,
-            content: "Read the report".into(),
-        }],
+        messages: vec![Message::new(Role::User, "Read the report")],
         tools: vec![ToolSpec {
             name: "unused".into(),
             description: "unused".into(),
@@ -261,10 +258,6 @@ fn run_report_continuation_completes_from_retained_citation_without_tool() {
     let citation = citation();
     let mut continuation = request();
     continuation.tools.clear();
-    continuation.messages.push(Message {
-        role: Role::Tool,
-        content: serde_json::to_string(&citation).expect("citation json"),
-    });
     let seen_tools = Arc::new(std::sync::Mutex::new(None));
     let seen = seen_tools.clone();
     let turns = Arc::new(AtomicU32::new(0));
@@ -294,10 +287,6 @@ fn run_report_continuation_rejects_mismatched_citation() {
     let citation = citation();
     let mut continuation = request();
     continuation.tools.clear();
-    continuation.messages.push(Message {
-        role: Role::Tool,
-        content: serde_json::to_string(&citation).expect("citation json"),
-    });
     let result = run_report_continuation(
         continuation,
         &citation,

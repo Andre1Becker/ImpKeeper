@@ -1,0 +1,21 @@
+# ADR 0143 — WP05 provider-compatible runner tool loop
+
+- Status: accepted 2026-12-24 under the standing owner approval; fixture-backed.
+- Context: the first owner-executed `synapbench run` against `deepseek-api`/`deepseek-flash` ended `invalid_stream` after one provider turn. The loop had only been exercised against scripted SSE files that accept any request. Sources read 2026-12-24: DeepSeek [thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/), [tool calls](https://api-docs.deepseek.com/guides/tool_calls/) and [chat completions](https://api-docs.deepseek.com/api/create-chat-completion/); Mistral [function calling](https://docs.mistral.ai/capabilities/function_calling), [chat endpoint](https://docs.mistral.ai/api/endpoint/chat) and the [mandatory `tool_call_id` note](https://docs.mistral.ai/resources/release-notes/2024-05-23-mandatory-tool-call-id-in-function-calling). The nine-character Mistral id format comes from a [third-party note](https://raw.githubusercontent.com/simonw/research-llm-apis/main/notes-mistral.md), not from a Mistral page read here; the fixed id satisfies it either way.
+- Decision:
+  - Replay the assistant tool call and its `tool_call_id` on the OpenAI-compatible chat family; refuse replayed history on other wire families.
+  - Switch DeepSeek thinking off for tool conversations instead of replaying `reasoning_content`. Reasoning is never persisted, so a resumed task could not replay it, and reasoning tokens count against `max_tokens`. The switch keys on the model id prefix `deepseek-` because the runner uses the generic `openai_compatible` adapter.
+  - Bound a turn by structural events and fragment bytes, not by fragment count.
+  - Accept text beside a tool call and replay it as the assistant content.
+  - Name the tool argument and the citation format in a runtime-owned system message and request JSON output mode on the continuation; keep the strict citation comparison.
+  - Bump the runner contract to 24 and the provider contract to 5.
+- Consequences:
+  - The project id is now disclosed to the provider as the tool argument value.
+  - The operator route file and the owner command are unchanged.
+  - A provider that needs reasoning replay on a continuation without tools, or returns several tool calls in one turn, still fails closed.
+  - All evidence is a loopback fixture that encodes the documented rules. Real provider behaviour beyond those documents is unverified until the owner runs it.
+- Alternatives rejected:
+  - Replaying `reasoning_content`: not available after a restart or a provider handover.
+  - A route-file thinking field: requires the owner to edit a seeded route before the next run.
+  - Parsing fenced or prose answers leniently: weakens the citation evidence.
+  - Raising the 64-event limit: the fragment count stays provider-controlled.

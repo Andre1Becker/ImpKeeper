@@ -25,7 +25,7 @@ use synapbench_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use synapbench_providers::adapters::ProviderAdapter;
 use synapbench_providers::backoff::BackoffPolicy;
 use synapbench_providers::capability::{
-    ModelCapabilities, ProjectConstraints, ProviderRuntimeGate,
+    ModelCapabilities, ProjectConstraints, ProviderRuntimeGate, StructuredOutputSupport,
 };
 use synapbench_providers::client::{
     BrokerCredentialSource, CallContext, CredentialSource, CredentialState, ProviderClient,
@@ -62,7 +62,7 @@ use crate::{
 };
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 23;
+pub const RUNNER_CONTRACT_VERSION: u32 = 24;
 /// Synthetic account id used by the loopback fixture route.
 pub const RUNNER_LOOPBACK_ACCOUNT: &str = "loopback-fixture";
 /// Maximum goal length accepted by the runner and stored in a checkpoint.
@@ -126,6 +126,7 @@ fn runner_capabilities() -> ModelCapabilities {
         streaming: true,
         tools: true,
         modalities: vec![Modality::Text],
+        structured_outputs: StructuredOutputSupport::JsonObject,
         ..ModelCapabilities::default()
     }
 }
@@ -2005,10 +2006,7 @@ fn run_fresh(
     let initial_request = provider_request(
         request,
         active,
-        vec![Message {
-            role: Role::User,
-            content: request.goal.to_string(),
-        }],
+        vec![Message::new(Role::User, request.goal)],
     );
     let result = run_report(initial_request, &policy, controls, provider, job, || false);
 
@@ -2240,21 +2238,10 @@ fn run_continue(
             &provider_failure_label,
         )
     };
-    let tool_message = serde_json::to_string(&citation)
-        .map_err(|_| RunnerError::InvalidInput("resume_binding_mismatch"))?;
     let request_message = provider_request(
         request,
         active,
-        vec![
-            Message {
-                role: Role::User,
-                content: request.goal.to_string(),
-            },
-            Message {
-                role: Role::Tool,
-                content: tool_message,
-            },
-        ],
+        vec![Message::new(Role::User, request.goal)],
     );
     let result = run_report_continuation(request_message, &citation, provider, || false);
     out.provider_turns = provider_turns.get();

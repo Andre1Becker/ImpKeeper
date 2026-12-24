@@ -22,7 +22,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use synapbench_core::clock::Clock;
 use synapbench_providers::contract::{
-    ErrorKind, Message, NormalizedEvent, ProviderRequest, Role, ToolSpec,
+    ErrorKind, MAX_TEXT_BYTES, Message, MessageToolCall, NormalizedEvent, ProviderRequest,
+    ResponseFormat, Role, ToolSpec,
 };
 use synapbench_security::approvals::{
     ApprovalError, ApprovalOutcome, ApprovalScope, ApprovalStore,
@@ -34,7 +35,14 @@ pub const MAX_REPORT_BYTES: usize = 4096;
 /// Upper bound on the cited source file the sandboxed report worker reads to
 /// verify a citation (runner contract 6).
 pub const MAX_SOURCE_BYTES: usize = 262_144;
+/// Bound on the structural events of one turn (tool calls, usage, terminal).
+/// Text and reasoning fragments are bounded by their bytes instead, because a
+/// provider decides how finely it splits its stream.
 const MAX_EVENTS_PER_TURN: usize = 64;
+/// Tool-call id of a continuation that replays a retained report without the
+/// original provider call. Nine ASCII alphanumerics, the strictest id format
+/// of the supported providers.
+const RESUMED_TOOL_CALL_ID: &str = "synread01";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -617,12 +625,17 @@ struct Target {
 
 #[derive(Debug)]
 enum Turn {
-    Tool(TargetProject),
+    Tool(ToolTurn),
     Text(String),
 }
 
+/// The accepted tool call of one turn and the text the model sent with it.
 #[derive(Debug)]
-struct TargetProject(String);
+struct ToolTurn {
+    target_project: String,
+    call: MessageToolCall,
+    text: String,
+}
 
 #[derive(Debug)]
 enum Failure {
@@ -669,11 +682,23 @@ fn receive(
     let mut text = String::new();
     let mut tool = None;
     let mut terminal = None;
-    for (index, event) in stream.into_iter().enumerate() {
+    let mut fragment_bytes = 0usize;
+    let mut structural_events = 0usize;
+    for event in stream {
         if cancelled() {
             return Err(Outcome::Cancelled.into());
         }
-        if index >= MAX_EVENTS_PER_TURN || terminal.is_some() {
+        if terminal.is_some() {
+            return Err(Outcome::InvalidStream.into());
+        }
+        match &event {
+            NormalizedEvent::TextDelta { text } | NormalizedEvent::ReasoningDelta { text } => {
+                // An empty fragment still costs one byte, so no stream is unbounded.
+                fragment_bytes = fragment_bytes.saturating_add(text.len().max(1));
+            }
+            _ => structural_events += 1,
+        }
+        if fragment_bytes > MAX_TEXT_BYTES || structural_events > MAX_EVENTS_PER_TURN {
             return Err(Outcome::InvalidStream.into());
         }
         match event {
@@ -691,8 +716,8 @@ fn receive(
                 if id.is_empty() || id.len() > 128 || tool.is_some() || name != TOOL {
                     return Err(Outcome::InvalidStream.into());
                 }
-                let Target { project } =
-                    serde_json::from_value(arguments_json).map_err(|_| Outcome::InvalidStream)?;
+                let Target { project } = serde_json::from_value(arguments_json.clone())
+                    .map_err(|_| Outcome::InvalidStream)?;
                 if project.is_empty()
                     || project.len() > 128
                     || !project
@@ -701,7 +726,14 @@ fn receive(
                 {
                     return Err(Outcome::InvalidStream.into());
                 }
-                tool = Some(TargetProject(project));
+                tool = Some((
+                    project,
+                    MessageToolCall {
+                        id,
+                        name,
+                        arguments: arguments_json,
+                    },
+                ));
             }
             NormalizedEvent::Done { stop_reason, .. } => terminal = Some(Ok(stop_reason)),
             NormalizedEvent::Error {
@@ -724,10 +756,49 @@ fn receive(
     }
     let reason = terminal.ok_or(Outcome::InvalidStream)??;
     match (reason.as_str(), tool, text.is_empty()) {
-        ("tool_use", Some(target), true) => Ok(Turn::Tool(target)),
+        ("tool_use", Some((target_project, call)), _) => Ok(Turn::Tool(ToolTurn {
+            target_project,
+            call,
+            text,
+        })),
         ("stop", None, false) => Ok(Turn::Text(text)),
         _ => Err(Outcome::InvalidStream.into()),
     }
+}
+
+/// The instructions of the report loop. The model cannot guess the tool
+/// argument or the citation format, so both are named here.
+fn report_instructions(project_id: &str) -> Message {
+    Message::new(
+        Role::System,
+        format!(
+            "You answer one question about a saved test report. First call the {TOOL} tool \
+             exactly once with the argument \"project\" set to \"{project_id}\". After the tool \
+             result arrives, answer with only one JSON object with exactly the keys \"test\", \
+             \"file\" and \"line\", copying the values of the tool result unchanged. Add no \
+             other text and no code fence."
+        ),
+    )
+}
+
+/// The assistant tool call and its `tool` result, in the order providers require.
+fn push_report_exchange(
+    request: &mut ProviderRequest,
+    call: MessageToolCall,
+    text: String,
+    report: &Citation,
+) -> Result<(), Failure> {
+    let content = serde_json::to_string(report).map_err(|_| Outcome::ReportUnavailable)?;
+    let id = call.id.clone();
+    request.messages.push(Message {
+        tool_calls: vec![call],
+        ..Message::new(Role::Assistant, text)
+    });
+    request.messages.push(Message {
+        tool_call_id: Some(id),
+        ..Message::new(Role::Tool, content)
+    });
+    Ok(())
 }
 
 /// The trusted caller owns the route and binds the single report reader to an
@@ -750,17 +821,31 @@ pub fn run_report<I: IntoIterator<Item = NormalizedEvent>>(
         }
         request.tools = vec![ToolSpec {
             name: TOOL.into(),
-            description: "Read the bound test report for the current project.".into(),
+            description: format!(
+                "Read the saved test report of the current project. Set \"project\" to \"{}\".",
+                request.project_id
+            ),
             schema: json!({
-                "type": "object", "properties": {"project": {"type": "string"}},
+                "type": "object",
+                "properties": {"project": {
+                    "type": "string",
+                    "description": format!("The current project id: {}", request.project_id)
+                }},
                 "required": ["project"], "additionalProperties": false
             }),
         }];
         request
+            .messages
+            .insert(0, report_instructions(&request.project_id));
+        request
             .validate_bounds()
             .map_err(|_| Outcome::InvalidStream)?;
         events.push("provider_started");
-        let Turn::Tool(TargetProject(target_project)) = receive(provider(&request), &cancelled)?
+        let Turn::Tool(ToolTurn {
+            target_project,
+            call,
+            text,
+        }) = receive(provider(&request), &cancelled)?
         else {
             return Err(Outcome::MissingEvidence.into());
         };
@@ -859,22 +944,19 @@ pub fn run_report<I: IntoIterator<Item = NormalizedEvent>>(
             }
         }
         request.tools.clear();
-        request.messages.push(Message {
-            role: Role::Tool,
-            content: serde_json::to_string(&report).map_err(|_| Outcome::ReportUnavailable)?,
-        });
-        continue_after_report(&request, &report, &mut provider, &cancelled, &mut events)
+        push_report_exchange(&mut request, call, text, &report)?;
+        continue_after_report(request, &report, &mut provider, &cancelled, &mut events)
     })();
     finish_result(work, events, process_lifecycle)
 }
 
 /// Continuation provider turn of the read-only report loop. It resumes from a
 /// retained, already verified report citation without dispatching any tool:
-/// the caller supplies the provider request whose messages already end with
-/// the retained citation as the tool message and `report` is the same
-/// citation. The answer must cite that exact report citation.
+/// the caller supplies the provider request with the goal only; the runtime
+/// adds the instructions and a tool exchange carrying the retained citation
+/// under a fixed tool-call id. The answer must cite that exact citation.
 pub fn run_report_continuation<I: IntoIterator<Item = NormalizedEvent>>(
-    request: ProviderRequest,
+    mut request: ProviderRequest,
     report: &Citation,
     mut provider: impl FnMut(&ProviderRequest) -> I,
     cancelled: impl Fn() -> bool,
@@ -884,23 +966,35 @@ pub fn run_report_continuation<I: IntoIterator<Item = NormalizedEvent>>(
         if cancelled() {
             return Err(Outcome::Cancelled.into());
         }
+        request.tools.clear();
+        request
+            .messages
+            .insert(0, report_instructions(&request.project_id));
+        let call = MessageToolCall {
+            id: RESUMED_TOOL_CALL_ID.into(),
+            name: TOOL.into(),
+            arguments: json!({"project": request.project_id}),
+        };
+        push_report_exchange(&mut request, call, String::new(), report)?;
         request
             .validate_bounds()
             .map_err(|_| Outcome::InvalidStream)?;
-        continue_after_report(&request, report, &mut provider, &cancelled, &mut events)
+        continue_after_report(request, report, &mut provider, &cancelled, &mut events)
     })();
     finish_result(work, events, None)
 }
 
 fn continue_after_report<I: IntoIterator<Item = NormalizedEvent>>(
-    request: &ProviderRequest,
+    mut request: ProviderRequest,
     report: &Citation,
     provider: &mut impl FnMut(&ProviderRequest) -> I,
     cancelled: &impl Fn() -> bool,
     events: &mut Vec<&'static str>,
 ) -> Result<String, Failure> {
     events.push("provider_started");
-    let Turn::Text(text) = receive(provider(request), cancelled)? else {
+    // JSON output mode keeps the answer free of code fences and prose.
+    request.response_format = ResponseFormat::JsonObject;
+    let Turn::Text(text) = receive(provider(&request), cancelled)? else {
         return Err(Outcome::InvalidStream.into());
     };
     if Citation::parse(text.as_bytes()).as_ref() != Some(report) {
@@ -1041,5 +1135,63 @@ mod citation_source_tests {
             "",
             &citation("rejects_empty_name", 1)
         ));
+    }
+}
+
+#[cfg(test)]
+mod turn_bound_tests {
+    use super::*;
+
+    fn done(stop_reason: &str) -> NormalizedEvent {
+        NormalizedEvent::Done {
+            stop_reason: stop_reason.into(),
+            provider_request_id: None,
+        }
+    }
+
+    fn outcome(events: Vec<NormalizedEvent>) -> Option<Outcome> {
+        match receive(events, &|| false) {
+            Ok(_) => None,
+            Err(Failure::Runtime { outcome, .. }) => Some(outcome),
+            Err(Failure::Provider { .. }) => Some(Outcome::ProviderFailed),
+        }
+    }
+
+    fn reasoning(count: usize, text: &str) -> Vec<NormalizedEvent> {
+        let mut events = vec![NormalizedEvent::ReasoningDelta { text: text.into() }; count];
+        events.push(NormalizedEvent::TextDelta { text: "ok".into() });
+        events.push(done("stop"));
+        events
+    }
+
+    #[test]
+    fn fragments_are_bounded_by_bytes_not_by_count() {
+        assert_eq!(outcome(reasoning(10_000, "x")), None);
+        assert_eq!(
+            outcome(reasoning(2, &"x".repeat(MAX_TEXT_BYTES / 2 + 1))),
+            Some(Outcome::InvalidStream)
+        );
+        assert_eq!(
+            outcome(reasoning(MAX_TEXT_BYTES + 1, "")),
+            Some(Outcome::InvalidStream)
+        );
+    }
+
+    #[test]
+    fn structural_events_stay_bounded_by_count() {
+        let usage = NormalizedEvent::Usage {
+            input_tokens: None,
+            output_tokens: None,
+            total_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            reasoning_tokens: None,
+            source: synapbench_providers::contract::UsageSource::Unknown,
+            cost: None,
+        };
+        let mut events = vec![usage; MAX_EVENTS_PER_TURN];
+        events.insert(0, NormalizedEvent::TextDelta { text: "ok".into() });
+        events.push(done("stop"));
+        assert_eq!(outcome(events), Some(Outcome::InvalidStream));
     }
 }

@@ -2150,10 +2150,7 @@ fn request_bodies_reflect_provider_specific_shapes() {
     // Every provider role round-trips through request validation helpers.
     assert_eq!(
         synapbench_providers::adapters::message_role_name(
-            &synapbench_providers::contract::Message {
-                role: Role::System,
-                content: "s".into()
-            }
+            &synapbench_providers::contract::Message::new(Role::System, "s")
         ),
         "system"
     );
@@ -2167,10 +2164,10 @@ fn normalized_event_metadata_fields_are_stable() {
         task_id: "t".into(),
         model_id: "m".into(),
         model_version: "1".into(),
-        messages: vec![synapbench_providers::contract::Message {
-            role: Role::User,
-            content: "hi".into(),
-        }],
+        messages: vec![synapbench_providers::contract::Message::new(
+            Role::User,
+            "hi",
+        )],
         tools: vec![],
         response_format: ResponseFormat::Text,
         modalities: vec![Modality::Text],
@@ -2180,7 +2177,7 @@ fn normalized_event_metadata_fields_are_stable() {
         metadata: BTreeMap::from([("trace".into(), "value".into())]),
     };
     assert!(request.metadata.contains_key("trace"));
-    assert_eq!(synapbench_providers::PROVIDER_CONTRACT_VERSION, 4);
+    assert_eq!(synapbench_providers::PROVIDER_CONTRACT_VERSION, 5);
 }
 
 fn b64url_no_pad(bytes: &[u8]) -> String {
@@ -3679,4 +3676,50 @@ fn non_streaming_review_regressions_fail_closed_and_keep_streaming_semantics() {
             "status {status}"
         );
     }
+}
+
+#[test]
+fn replayed_tool_history_is_refused_outside_the_chat_wire_family() {
+    use synapbench_providers::adapters::{AdapterError, ProviderAdapter};
+    use synapbench_providers::contract::{Message, MessageToolCall, ProviderRequest, Role};
+
+    let request = ProviderRequest {
+        project_id: "project-a".into(),
+        task_id: "task-1".into(),
+        model_id: "fixture-model".into(),
+        model_version: "1".into(),
+        messages: vec![Message {
+            tool_calls: vec![MessageToolCall {
+                id: "synread01".into(),
+                name: "read_test_report".into(),
+                arguments: serde_json::json!({"project": "project-a"}),
+            }],
+            ..Message::new(Role::Assistant, "")
+        }],
+        tools: Vec::new(),
+        response_format: Default::default(),
+        modalities: Vec::new(),
+        max_output_tokens: None,
+        stream: true,
+        effort: None,
+        metadata: Default::default(),
+    };
+    for adapter in [
+        ProviderAdapter::openai(),
+        ProviderAdapter::anthropic(),
+        ProviderAdapter::gemini(),
+        ProviderAdapter::ollama_local(),
+    ] {
+        assert_eq!(
+            adapter
+                .build_http_request(&request, Some("synthetic"))
+                .err(),
+            Some(AdapterError::UnsupportedToolHistory)
+        );
+    }
+    assert!(
+        ProviderAdapter::mistral()
+            .build_http_request(&request, Some("synthetic"))
+            .is_ok()
+    );
 }

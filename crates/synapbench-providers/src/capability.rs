@@ -1407,10 +1407,10 @@ mod tests {
             task_id: "t".into(),
             model_id: "deepseek-chat".into(),
             model_version: "1".into(),
-            messages: vec![crate::contract::Message {
-                role: crate::contract::Role::User,
-                content: "hi".into(),
-            }],
+            messages: vec![crate::contract::Message::new(
+                crate::contract::Role::User,
+                "hi",
+            )],
             tools: vec![],
             response_format: ResponseFormat::JsonSchema {
                 name: "schema".into(),

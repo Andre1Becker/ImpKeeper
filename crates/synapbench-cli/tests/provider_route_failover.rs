@@ -664,7 +664,7 @@ fn run_v2_route_fails_over_to_route_b_after_quota_error() {
         out.stdout, out.stderr
     );
     let value = out.json();
-    assert_eq!(value["contract_version"], 23);
+    assert_eq!(value["contract_version"], 24);
     assert_eq!(value["outcome"], "completed");
     assert_eq!(value["status"], "completed");
     assert_eq!(value["answer"], ANSWER);
@@ -737,7 +737,7 @@ fn run_v2_file_denial_caps_stored_authorization_without_route_b_request() {
         out.stdout, out.stderr
     );
     let value = out.json();
-    assert_eq!(value["contract_version"], 23);
+    assert_eq!(value["contract_version"], 24);
     assert_eq!(value["outcome"], "waiting");
     assert_eq!(value["status"], "waiting_for_quota");
     assert_eq!(value["reason"], "quota_exhausted");
@@ -923,7 +923,7 @@ fn run_v1_positional_route_keeps_waiting_without_failover() {
     let out = cli(&fixture.run_args(&route));
     assert!(out.success, "run failed: stderr={}", out.stderr);
     let value = out.json();
-    assert_eq!(value["contract_version"], 23);
+    assert_eq!(value["contract_version"], 24);
     assert_eq!(value["outcome"], "waiting");
     assert_eq!(value["wait_reason"], "quota");
     assert_eq!(fixture.server_a.count(), 2);
@@ -961,9 +961,9 @@ fn serve_v2_route_completes_seeded_task_through_failover_in_one_tick() {
     let lines = out.lines();
     assert_eq!(lines.len(), 2, "one tick and one summary: {lines:?}");
     let tick = &lines[0];
-    assert_eq!(tick["contract_version"], 23);
+    assert_eq!(tick["contract_version"], 24);
     assert_eq!(tick["kind"], "ran");
-    assert_eq!(tick["runner"]["contract_version"], 23);
+    assert_eq!(tick["runner"]["contract_version"], 24);
     assert_eq!(tick["runner"]["outcome"], "completed");
     assert_eq!(tick["runner"]["answer"], ANSWER);
     assert_eq!(tick["runner"]["provider_turns"], 3);
@@ -1020,7 +1020,7 @@ fn serve_v2_route_revalidates_due_quota_wait() {
     assert_eq!(lines[0]["task_id"], TASK);
     assert_eq!(lines[0]["reason"], "quota_still_exhausted");
     assert_eq!(lines[1]["stop_reason"], "head_skipped");
-    assert_eq!(lines[1]["contract_version"], 23);
+    assert_eq!(lines[1]["contract_version"], 24);
     assert_eq!(fixture.server_a.count(), 2);
     assert_eq!(fixture.server_b.count(), 0);
 
@@ -1041,7 +1041,7 @@ fn serve_v2_route_revalidates_due_quota_wait() {
     assert_eq!(lines[0]["kind"], "ran");
     assert_eq!(lines[0]["reason"], "quota_wait_due");
     let runner = &lines[0]["runner"];
-    assert_eq!(runner["contract_version"], 23);
+    assert_eq!(runner["contract_version"], 24);
     assert_eq!(runner["outcome"], "completed");
     assert_eq!(runner["answer"], ANSWER);
     assert_eq!(runner["tool_dispatched"], false);

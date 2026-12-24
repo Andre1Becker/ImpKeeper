@@ -366,10 +366,7 @@ fn live_request(model_id: &str, model_version: &str, max_output_tokens: u32) -> 
         task_id: "live-smoke".into(),
         model_id: model_id.into(),
         model_version: model_version.into(),
-        messages: vec![Message {
-            role: Role::User,
-            content: LIVE_SMOKE_PROMPT.into(),
-        }],
+        messages: vec![Message::new(Role::User, LIVE_SMOKE_PROMPT)],
         tools: Vec::new(),
         response_format: ResponseFormat::Text,
         modalities: vec![Modality::Text],

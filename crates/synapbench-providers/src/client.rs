@@ -348,6 +348,9 @@ impl ProviderClient {
         self.capabilities
             .validate_request(request)
             .map_err(map_validation_error)?;
+        if !self.adapter.supports_history(request) {
+            return Err(ProviderError::UnsupportedFeature("tool_history".into()));
+        }
 
         if self.adapter.route_class() == RouteClass::Experimental
             && !(self.adapter.experimental_opt_in()

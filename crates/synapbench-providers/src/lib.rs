@@ -22,4 +22,4 @@ pub mod subscription;
 pub mod transport;
 
 /// Version of the provider adapter and stream event contract.
-pub const PROVIDER_CONTRACT_VERSION: u32 = 4;
+pub const PROVIDER_CONTRACT_VERSION: u32 = 5;
