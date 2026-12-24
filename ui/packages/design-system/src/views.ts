@@ -23,6 +23,7 @@ export const TASK_VIEW_IDS = [
   'goals',
   'knowledge',
   'office',
+  'vault',
 ] as const;
 export type TaskViewId = (typeof TASK_VIEW_IDS)[number];
 /** The conversation stays the default Workbench centre view. */
@@ -37,6 +38,7 @@ export const TASK_VIEW_LABELS: Record<TaskViewId, string> = {
   goals: 'Goals',
   knowledge: 'Knowledge',
   office: 'Office',
+  vault: 'Vault',
 };
 export const TASK_VIEW_SWITCHER_LABEL = 'Project view';
 
@@ -132,7 +134,11 @@ export function formatRecordedUtc(unixSeconds: number | null): string {
   if (Number.isNaN(date.getTime())) {
     return '--:--';
   }
-  return date.toISOString().slice(11, 16);
+  // Derive hours and minutes directly so extended-year dates do not shift the
+  // `HH:MM` slice of `toISOString()`.
+  const hours = String(date.getUTCHours()).padStart(2, '0');
+  const minutes = String(date.getUTCMinutes()).padStart(2, '0');
+  return `${hours}:${minutes}`;
 }
 
 export function recordedSpanText(row: TaskRow): string {

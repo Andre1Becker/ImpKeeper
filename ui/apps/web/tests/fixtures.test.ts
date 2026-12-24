@@ -7,6 +7,7 @@ import {
   FIXTURE_INVALID,
   FIXTURE_KNOWLEDGE_INVALID,
   FIXTURE_MODEL_DISPLAY_INVALID,
+  FIXTURE_VAULT_INVALID,
   validateShellFixture,
 } from '@synapbench/design-system';
 import { fixture } from '../src/fixtures';
@@ -22,6 +23,9 @@ describe('shared fixture validation', () => {
       expect(parsed.value.knowledge?.entries).toHaveLength(8);
       expect(parsed.value.knowledge?.preferences).toHaveLength(3);
       expect(parsed.value.knowledge?.exclusions).toHaveLength(4);
+      expect(parsed.value.vault).not.toBeNull();
+      expect(parsed.value.vault?.vault.state).toBe('locked');
+      expect(parsed.value.vault?.credentials).toHaveLength(4);
       expect(parsed.value.achievements?.profile_id).toBe('owner-profile');
       expect(parsed.value.achievements?.unlocked_count).toBe(3);
       expect(parsed.value.achievements?.unseen_count).toBe(2);
@@ -137,6 +141,53 @@ describe('shared fixture validation', () => {
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
       expect(parsed.value.knowledge).toBeNull();
+    }
+  });
+
+  it('fails closed on a malformed vault read model and accepts an absent one', () => {
+    const vaultCanary = 'canary-fixture-vault-secret-9a2e';
+    const badSchema = structuredClone(fixture) as unknown as Record<string, unknown>;
+    (badSchema.vault as Record<string, unknown>).schema_version = 2;
+    expect(validateShellFixture(badSchema)).toEqual({
+      ok: false,
+      label: FIXTURE_VAULT_INVALID,
+    });
+
+    const crossProject = structuredClone(fixture) as unknown as Record<string, unknown>;
+    (crossProject.vault as Record<string, unknown>).project_id = 'project-other';
+    expect(validateShellFixture(crossProject)).toEqual({
+      ok: false,
+      label: FIXTURE_VAULT_INVALID,
+    });
+
+    const unsorted = structuredClone(fixture) as unknown as Record<string, unknown>;
+    const credentials = (unsorted.vault as Record<string, unknown>).credentials as unknown[];
+    (unsorted.vault as Record<string, unknown>).credentials = [
+      credentials[1],
+      credentials[0],
+      credentials[2],
+      credentials[3],
+    ];
+    expect(validateShellFixture(unsorted)).toEqual({
+      ok: false,
+      label: FIXTURE_VAULT_INVALID,
+    });
+
+    const secretBearing = structuredClone(fixture) as unknown as Record<string, unknown>;
+    const secretRow = (
+      (secretBearing.vault as Record<string, unknown>).credentials as Record<string, unknown>[]
+    )[0]!;
+    secretRow.secret_value = vaultCanary;
+    const secretResult = validateShellFixture(secretBearing);
+    expect(secretResult).toEqual({ ok: false, label: FIXTURE_VAULT_INVALID });
+    expect(JSON.stringify(secretResult)).not.toContain(vaultCanary);
+
+    const absent = structuredClone(fixture) as unknown as Record<string, unknown>;
+    delete absent.vault;
+    const parsed = validateShellFixture(absent);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.vault).toBeNull();
     }
   });
 

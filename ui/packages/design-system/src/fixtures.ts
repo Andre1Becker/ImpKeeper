@@ -8,6 +8,7 @@ import { parseAchievementPage, type AchievementPage } from './achievements';
 import { ETA_MAX_DISPLAY_SECONDS, parseEtaEvent } from './eta';
 import { parseEventEnvelope, type EventEnvelope, type ParseResult } from './events';
 import { parseKnowledgeReadModel, type KnowledgeReadModel } from './knowledge';
+import { parseVaultReadModel, type VaultReadModel } from './vault';
 import {
   isOfficeToken,
   OFFICE_MAX_RECEIPTS,
@@ -20,6 +21,7 @@ export const FIXTURE_INVALID = 'interface_fixture_invalid';
 export const FIXTURE_EVENT_INVALID = 'interface_fixture_event';
 export const FIXTURE_ETA_INVALID = 'interface_fixture_eta';
 export const FIXTURE_KNOWLEDGE_INVALID = 'interface_fixture_knowledge';
+export const FIXTURE_VAULT_INVALID = 'interface_fixture_vault';
 export const FIXTURE_ACHIEVEMENTS_INVALID = 'interface_fixture_achievements';
 export const FIXTURE_MODEL_DISPLAY_INVALID = 'interface_fixture_model_display';
 
@@ -136,6 +138,8 @@ export interface ShellFixture {
   scenarios: FixtureScenario[];
   /** Optional WP08/WP12 knowledge read model for the Knowledge view. */
   knowledge?: KnowledgeReadModel | null;
+  /** Optional WP02/WP12 vault read model for the Vault view. */
+  vault?: VaultReadModel | null;
   /** Optional profile-wide WP17 achievements read model for the Achievements page. */
   achievements?: AchievementPage | null;
   /** Optional fixture model display with recorded plan-quota usage and price. */
@@ -525,6 +529,17 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
     }
     knowledge = parsedKnowledge.value;
   }
+  let vault: VaultReadModel | null = null;
+  if (input.vault !== null && input.vault !== undefined) {
+    const parsedVault = parseVaultReadModel(input.vault);
+    if (!parsedVault.ok) {
+      return { ok: false, label: FIXTURE_VAULT_INVALID };
+    }
+    if (parsedVault.value.project_id !== input.projectId) {
+      return { ok: false, label: FIXTURE_VAULT_INVALID };
+    }
+    vault = parsedVault.value;
+  }
   let achievements: AchievementPage | null = null;
   if (input.achievements !== null && input.achievements !== undefined) {
     const parsedAchievements = parseAchievementPage(input.achievements);
@@ -562,6 +577,7 @@ export function validateShellFixture(input: unknown): ParseResult<ShellFixture> 
       },
       scenarios,
       knowledge,
+      vault,
       achievements,
       modelDisplay,
     },

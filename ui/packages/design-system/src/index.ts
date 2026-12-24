@@ -12,6 +12,7 @@ export * from './scenario';
 export * from './views';
 export * from './eta';
 export * from './knowledge';
+export * from './vault';
 export * from './achievements';
 export * from './office';
 export * from './quota-usage';
@@ -36,6 +37,7 @@ export {
 } from './components/ModelDisplay';
 export { EtaCountdown, EtaDetailSection, EtaLine } from './components/Eta';
 export { KnowledgeView } from './components/KnowledgeView';
+export { VaultView } from './components/VaultView';
 export {
   OfficeView,
   OfficeWorkerSection,

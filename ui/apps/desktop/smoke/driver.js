@@ -808,6 +808,73 @@
           byTestId('view-conversation').getAttribute('aria-pressed') === 'true',
       );
 
+      // --- Read-only vault and credential metadata management view ---
+      check(
+        'vault.switcherPresent',
+        !!byTestId('view-vault') && byTestId('view-vault').getAttribute('aria-pressed') === 'false',
+      );
+      byTestId('view-vault').click();
+      await nextFrame();
+      check(
+        'vault.viewPresent',
+        !!byTestId('vault-view') &&
+          !byTestId('thread') &&
+          byTestId('view-vault').getAttribute('aria-pressed') === 'true',
+      );
+      check(
+        'vault.stateAndMode',
+        textOf(byTestId('vault-state-label')).indexOf('Locked') >= 0 &&
+          byTestId('vault-state-label').getAttribute('data-vault-state') === 'locked' &&
+          textOf(byTestId('vault-unlock-mode')) === 'Unlock mode: Manual' &&
+          textOf(byTestId('vault-format')) === 'Format version: 1 · Key epoch: 1',
+      );
+      var vaultRowIds = allBySelector('[data-testid^="vault-credential-cred-"]').map(
+        function (node) {
+          return node.getAttribute('data-testid');
+        },
+      );
+      check(
+        'vault.credentialsOrdered',
+        vaultRowIds.join('|') ===
+          'vault-credential-cred-anthropic-console|vault-credential-cred-deepseek-api|vault-credential-cred-openai-oauth|vault-credential-cred-openai-work',
+      );
+      var vaultPills = allBySelector('.sb-vault-pill');
+      check(
+        'vault.statusLabels',
+        vaultPills.length === 4 &&
+          vaultPills.every(function (pill) {
+            var icon = pill.querySelector('.ph');
+            return (
+              !!icon &&
+              icon.getAttribute('aria-hidden') === 'true' &&
+              (pill.textContent || '').trim().length > 0
+            );
+          }) &&
+          textOf(byTestId('vault-credential-cred-anthropic-console')).indexOf('Expired') >= 0 &&
+          textOf(byTestId('vault-credential-cred-openai-work')).indexOf('Missing') >= 0,
+      );
+      check(
+        'vault.labelsAndExpiry',
+        textOf(byTestId('vault-credential-cred-openai-oauth')).indexOf('Kind: OAuth token') >= 0 &&
+          textOf(byTestId('vault-credential-cred-openai-oauth')).indexOf('Consent granted') >= 0 &&
+          textOf(byTestId('vault-expiry-cred-deepseek-api')) === 'No recorded expiry' &&
+          textOf(byTestId('vault-checked')).indexOf('Checked at') >= 0,
+      );
+      check(
+        'vault.noAuthorityButtons',
+        allBySelector('[data-testid="vault-view"] button').length === 0 &&
+          countNoAuthorityButtons() === 0 &&
+          textOf(byTestId('vault-readonly-note')).indexOf('carried forward') >= 0 &&
+          textOf(byTestId('vault-readonly-note')).indexOf('Local simulation') >= 0,
+      );
+      byTestId('view-conversation').click();
+      await nextFrame();
+      check(
+        'vault.backToConversation',
+        !!byTestId('thread') &&
+          byTestId('view-conversation').getAttribute('aria-pressed') === 'true',
+      );
+
       // --- Read-only activity office view (WP17) ---
       check(
         'office.switcherPresent',

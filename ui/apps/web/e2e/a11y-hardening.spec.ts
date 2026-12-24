@@ -142,6 +142,7 @@ test('keyboard-only walkthrough reaches every shell action with visible focus', 
     'view-agents',
     'view-goals',
     'view-knowledge',
+    'view-vault',
     'layout-preset-focus',
     'layout-preset-control-center',
     'family-relay',
@@ -250,6 +251,13 @@ test('keyboard-only walkthrough reaches every shell action with visible focus', 
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('view-knowledge')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('knowledge-view')).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByTestId('shell-root')).toBeVisible();
+  expect(await tabToTestId(page, 'view-vault')).toBe(true);
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('view-vault')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('vault-view')).toBeVisible();
 });
 
 test('screen-reader announcements are grouped per change and never per event or token', async ({
@@ -386,6 +394,18 @@ test('200 percent zoom keeps the shell usable without horizontal overflow', asyn
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze();
   expect(knowledgeAxe.violations, 'knowledge view axe at 200 percent zoom').toEqual([]);
+  await page.getByTestId('view-vault').click();
+  await expect(page.getByTestId('vault-view')).toBeVisible();
+  const vaultMetrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    verticalOverflow: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+  }));
+  expect(vaultMetrics.horizontalOverflow, 'vault view horizontal overflow').toBeLessThanOrEqual(1);
+  expect(vaultMetrics.verticalOverflow, 'vault view vertical overflow').toBeLessThanOrEqual(1);
+  const vaultAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(vaultAxe.violations, 'vault view axe at 200 percent zoom').toEqual([]);
   await page.getByTestId('scenario-eta').click();
   for (const view of ['list', 'board', 'timeline'] as const) {
     await page.getByTestId(`view-${view}`).click();
@@ -497,6 +517,13 @@ const KNOWLEDGE_CONTRAST_SELECTORS = [
   '.sb-kn-pill',
   '.sb-kn-entry .sb-task-title',
   '.sb-kn-layer h4',
+] as const;
+
+const VAULT_CONTRAST_SELECTORS = [
+  '.sb-vault-status',
+  '.sb-vault-pill',
+  '.sb-vault-credential .sb-task-title',
+  '.sb-vault-section h4',
 ] as const;
 
 const ORCHESTRATOR_CONTRAST_SELECTORS = {
@@ -942,6 +969,19 @@ test('computed text and control-boundary contrast passes in both appearances acr
           `${theme} knowledge sampled ${selector}`,
         ).toBeGreaterThan(0);
       }
+      await page.getByTestId('view-vault').click();
+      await settle(page);
+      const vaultAudit = await auditRenderedContrast(page, `${theme} vault view`, {
+        text: [...VAULT_CONTRAST_SELECTORS],
+        boundary: [],
+      });
+      failures.push(...vaultAudit.failures);
+      for (const selector of VAULT_CONTRAST_SELECTORS) {
+        expect(
+          vaultAudit.sampled[selector] ?? 0,
+          `${theme} vault sampled ${selector}`,
+        ).toBeGreaterThan(0);
+      }
       await page.getByTestId('scenario-eta').click();
       await page.getByTestId('view-office').click();
       await page.getByTestId('office-worker-lead:task-eta-deadline').click();
@@ -1096,6 +1136,20 @@ test('status is never conveyed by colour alone in every scenario', async ({ page
   expect(knowledgePillCount, 'knowledge view flag pills').toBeGreaterThan(0);
   for (let index = 0; index < knowledgePillCount; index += 1) {
     const pill = knowledgePills.nth(index);
+    await expect(pill.locator('.ph')).toHaveCount(1);
+    await expect(pill.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
+    await expect(pill).not.toBeEmpty();
+  }
+  await page.getByTestId('view-vault').click();
+  const vaultState = page.getByTestId('vault-state-label');
+  await expect(vaultState.locator('.ph')).toHaveCount(1);
+  await expect(vaultState.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
+  await expect(vaultState).not.toBeEmpty();
+  const vaultPills = page.getByTestId('vault-view').locator('.sb-vault-pill');
+  const vaultPillCount = await vaultPills.count();
+  expect(vaultPillCount, 'vault view status pills').toBeGreaterThan(0);
+  for (let index = 0; index < vaultPillCount; index += 1) {
+    const pill = vaultPills.nth(index);
     await expect(pill.locator('.ph')).toHaveCount(1);
     await expect(pill.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
     await expect(pill).not.toBeEmpty();

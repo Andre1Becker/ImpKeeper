@@ -1039,3 +1039,196 @@ describe('knowledge management view in jsdom', () => {
     expect(screen.queryByTestId('knowledge-layers')).toBeNull();
   });
 });
+
+describe('vault management view in jsdom', () => {
+  it('renders the vault lock state and credential metadata read-only', () => {
+    const { container } = render(<Shell fixture={fixture} />);
+    expect(screen.getByTestId('view-vault').getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(screen.getByTestId('view-vault'));
+    expect(screen.getByTestId('view-vault').getAttribute('aria-pressed')).toBe('true');
+    const view = screen.getByTestId('vault-view');
+    expect(within(view).queryAllByRole('button')).toHaveLength(0);
+
+    const stateLabel = within(view).getByTestId('vault-state-label');
+    expect(stateLabel.textContent).toContain('Locked');
+    expect(stateLabel.getAttribute('data-vault-state')).toBe('locked');
+    expect(stateLabel.querySelector('.ph')?.getAttribute('aria-hidden')).toBe('true');
+    expect(within(view).getByTestId('vault-checked').textContent).toMatch(
+      /^Checked at \d{2}:\d{2} UTC$/,
+    );
+    expect(within(view).getByTestId('vault-unlock-mode').textContent).toBe('Unlock mode: Manual');
+    expect(within(view).getByTestId('vault-format').textContent).toBe(
+      'Format version: 1 · Key epoch: 1',
+    );
+
+    expect(within(view).getByTestId('vault-credentials').textContent).toContain(
+      'Credential metadata (4)',
+    );
+    const rowIds = [...container.querySelectorAll('[data-testid^="vault-credential-cred-"]')].map(
+      (node) => node.getAttribute('data-testid'),
+    );
+    expect(rowIds).toEqual([
+      'vault-credential-cred-anthropic-console',
+      'vault-credential-cred-deepseek-api',
+      'vault-credential-cred-openai-oauth',
+      'vault-credential-cred-openai-work',
+    ]);
+
+    const expiredRow = screen.getByTestId('vault-credential-cred-anthropic-console');
+    expect(expiredRow.textContent).toContain(
+      'Provider: anthropic · Route: anthropic-console · Kind: API key',
+    );
+    expect(expiredRow.textContent).toContain('Vault slot: project-tidepool/anthropic-console');
+    expect(expiredRow.textContent).toContain('Expired');
+    expect(expiredRow.textContent).toContain('Policy: Allowed · Consent not required');
+    expect(expiredRow.querySelector('.sb-vault-pill .ph')?.getAttribute('aria-hidden')).toBe(
+      'true',
+    );
+    expect(screen.getByTestId('vault-expiry-cred-anthropic-console').textContent).toMatch(
+      /^Expires at \d{2}:\d{2} UTC$/,
+    );
+
+    const presentRow = screen.getByTestId('vault-credential-cred-openai-oauth');
+    expect(presentRow.textContent).toContain(
+      'Provider: openai · Route: openai-codex · Kind: OAuth token',
+    );
+    expect(presentRow.textContent).toContain('Present');
+    expect(presentRow.textContent).toContain('Policy: Approval required · Consent granted');
+    expect(screen.getByTestId('vault-expiry-cred-openai-oauth').textContent).toMatch(
+      /^Expires at \d{2}:\d{2} UTC$/,
+    );
+
+    const missingRow = screen.getByTestId('vault-credential-cred-openai-work');
+    expect(missingRow.textContent).toContain(
+      'Provider: openai · Route: openai-work · Kind: Provider key',
+    );
+    expect(missingRow.textContent).toContain('Missing');
+    expect(missingRow.textContent).toContain('Policy: Denied · Consent pending');
+    expect(screen.getByTestId('vault-expiry-cred-openai-work').textContent).toBe(
+      'No recorded expiry',
+    );
+    expect(screen.getByTestId('vault-expiry-cred-deepseek-api').textContent).toBe(
+      'No recorded expiry',
+    );
+
+    const readonlyNote = screen.getByTestId('vault-readonly-note').textContent;
+    expect(readonlyNote).toContain('Read-only vault view');
+    expect(readonlyNote).toContain('no unlock, lock, rotate, revoke, delete or edit control');
+    expect(readonlyNote).toContain('carried forward');
+    expect(readonlyNote).toContain('Local simulation');
+    expect(container.textContent).not.toContain(hiddenReasoningMarker);
+  });
+
+  it('renders the explicit uninitialized note and the empty credential metadata state', () => {
+    const uninitialized = structuredClone(fixture);
+    uninitialized.vault = {
+      schema_version: 1,
+      project_id: 'project-tidepool',
+      vault: {
+        state: 'uninitialized',
+        unlock_mode: null,
+        format_version: null,
+        key_epoch: 0,
+        checked_at: 1_768_000_660,
+      },
+      credentials: [],
+    };
+    expect(validateShellFixture(uninitialized).ok).toBe(true);
+    render(<Shell fixture={uninitialized} />);
+    fireEvent.click(screen.getByTestId('view-vault'));
+    const view = screen.getByTestId('vault-view');
+    const stateLabel = within(view).getByTestId('vault-state-label');
+    expect(stateLabel.getAttribute('data-vault-state')).toBe('uninitialized');
+    expect(stateLabel.textContent).toContain('Uninitialized');
+    expect(within(view).getByTestId('vault-uninitialized-note').textContent).toBe(
+      'Vault is not initialized. No credential metadata is recorded.',
+    );
+    expect(within(view).queryByTestId('vault-unlock-mode')).toBeNull();
+    expect(within(view).queryByTestId('vault-format')).toBeNull();
+    expect(within(view).getByTestId('vault-credentials-empty').textContent).toBe(
+      'No credential metadata recorded.',
+    );
+    expect(within(view).queryByTestId('vault-credential-list')).toBeNull();
+    cleanup();
+
+    const emptyCredentials = structuredClone(fixture);
+    emptyCredentials.vault = {
+      schema_version: 1,
+      project_id: 'project-tidepool',
+      vault: {
+        state: 'locked',
+        unlock_mode: 'manual',
+        format_version: 1,
+        key_epoch: 2,
+        checked_at: 8_640_000_000_000,
+      },
+      credentials: [],
+    };
+    expect(validateShellFixture(emptyCredentials).ok).toBe(true);
+    render(<Shell fixture={emptyCredentials} />);
+    fireEvent.click(screen.getByTestId('view-vault'));
+    const emptyView = screen.getByTestId('vault-view');
+    expect(within(emptyView).getByTestId('vault-credentials-empty').textContent).toBe(
+      'No credential metadata recorded.',
+    );
+    expect(within(emptyView).queryByTestId('vault-uninitialized-note')).toBeNull();
+    expect(within(emptyView).getByTestId('vault-unlock-mode').textContent).toBe(
+      'Unlock mode: Manual',
+    );
+    expect(within(emptyView).getByTestId('vault-format').textContent).toBe(
+      'Format version: 1 · Key epoch: 2',
+    );
+    expect(within(emptyView).getByTestId('vault-checked').textContent).toBe('Checked at 00:00 UTC');
+    expect(within(emptyView).getByTestId('vault-credentials').textContent).toContain(
+      'Credential metadata (0)',
+    );
+  });
+
+  it('fails closed on a secret-bearing payload without echoing the canary and renders the absent state', () => {
+    const canary = 'canary-vault-secret-value-must-not-render';
+    const malicious = {
+      ...fixture,
+      vault: {
+        ...(fixture.vault as unknown as Record<string, unknown>),
+        credentials: (fixture.vault?.credentials ?? []).map(
+          (row: Record<string, unknown>, index: number) =>
+            index === 0 ? { ...row, secret_value: canary } : row,
+        ),
+      },
+    } as unknown as typeof fixture;
+    const validation = validateShellFixture(malicious);
+    expect(validation).toEqual({ ok: false, label: 'interface_fixture_vault' });
+    expect(JSON.stringify(validation)).not.toContain(canary);
+
+    const { container } = render(<Shell fixture={malicious} />);
+    fireEvent.click(screen.getByTestId('view-vault'));
+    expect(screen.getByTestId('vault-unavailable').getAttribute('data-vault-reason')).toBe(
+      'interface_vault_payload',
+    );
+    expect(screen.queryByTestId('vault-state')).toBeNull();
+    expect(screen.queryByTestId('vault-credentials')).toBeNull();
+    expect(container.innerHTML).not.toContain(canary);
+    expect(container.textContent).not.toContain(canary);
+    expect(document.documentElement.outerHTML).not.toContain(canary);
+    cleanup();
+
+    const brokenSchema = {
+      ...fixture,
+      vault: { ...(fixture.vault as unknown as Record<string, unknown>), schema_version: 2 },
+    } as unknown as typeof fixture;
+    render(<Shell fixture={brokenSchema} />);
+    fireEvent.click(screen.getByTestId('view-vault'));
+    expect(screen.getByTestId('vault-unavailable').getAttribute('data-vault-reason')).toBe(
+      'interface_vault_payload',
+    );
+    expect(screen.queryByTestId('vault-state')).toBeNull();
+    cleanup();
+
+    render(<Shell fixture={{ ...fixture, vault: null }} />);
+    fireEvent.click(screen.getByTestId('view-vault'));
+    expect(screen.getByTestId('vault-empty').textContent).toBe(
+      'No vault read model in this fixture.',
+    );
+    expect(screen.queryByTestId('vault-credentials')).toBeNull();
+  });
+});

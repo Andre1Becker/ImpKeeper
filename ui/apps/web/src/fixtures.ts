@@ -4,6 +4,7 @@ import type {
   EventType,
   KnowledgeReadModel,
   ShellFixture,
+  VaultReadModel,
 } from '@synapbench/design-system';
 import { EVENT_SCHEMA_VERSION, SIMULATION_LABEL } from '@synapbench/design-system';
 
@@ -309,6 +310,76 @@ const knowledge: KnowledgeReadModel = {
   ],
 };
 
+const vault: VaultReadModel = {
+  schema_version: 1,
+  project_id: PROJECT_ID,
+  vault: {
+    state: 'locked',
+    unlock_mode: 'manual',
+    format_version: 1,
+    key_epoch: 1,
+    checked_at: BASE_TIME + 660,
+  },
+  credentials: [
+    {
+      credential_id: 'cred-anthropic-console',
+      provider: 'anthropic',
+      route_id: 'anthropic-console',
+      credential_kind: 'api_key',
+      vault_slot: 'project-tidepool/anthropic-console',
+      status: 'expired',
+      expires_at: BASE_TIME + 300,
+      created_at: BASE_TIME + 10,
+      updated_at: BASE_TIME + 120,
+      policy_state: 'allowed',
+      consent_required: false,
+      consent_state: 'not_required',
+    },
+    {
+      credential_id: 'cred-deepseek-api',
+      provider: 'deepseek',
+      route_id: 'deepseek-api',
+      credential_kind: 'api_key',
+      vault_slot: 'project-tidepool/deepseek-api',
+      status: 'present',
+      expires_at: null,
+      created_at: BASE_TIME + 20,
+      updated_at: BASE_TIME + 140,
+      policy_state: 'allowed',
+      consent_required: false,
+      consent_state: 'not_required',
+    },
+    {
+      credential_id: 'cred-openai-oauth',
+      provider: 'openai',
+      route_id: 'openai-codex',
+      credential_kind: 'oauth_token',
+      vault_slot: 'project-tidepool/openai-codex',
+      status: 'present',
+      expires_at: BASE_TIME + 5400,
+      created_at: BASE_TIME + 30,
+      updated_at: BASE_TIME + 200,
+      policy_state: 'approval_required',
+      consent_required: true,
+      consent_state: 'granted',
+    },
+    {
+      credential_id: 'cred-openai-work',
+      provider: 'openai',
+      route_id: 'openai-work',
+      credential_kind: 'provider_key',
+      vault_slot: 'project-tidepool/openai-work',
+      status: 'missing',
+      expires_at: null,
+      created_at: BASE_TIME + 40,
+      updated_at: BASE_TIME + 60,
+      policy_state: 'denied',
+      consent_required: true,
+      consent_state: 'pending',
+    },
+  ],
+};
+
 const achievements: AchievementPage = {
   profile_id: 'owner-profile',
   total_count: 17,
@@ -503,6 +574,7 @@ export const fixture: ShellFixture = {
     ],
   },
   knowledge,
+  vault,
   achievements,
   modelDisplay: {
     referenceUnixSeconds: MODEL_DISPLAY_REFERENCE,
