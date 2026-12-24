@@ -1,6 +1,6 @@
 # ADR 0135 — Derive a minimal linked task trace and labelled usage report from the existing ledger
 
-- Status: proposed 2026-12-24 under the standing owner approval; implementation follows directly
+- Status: accepted 2026-12-24 under the standing owner approval; implementation CI run [51488020315](https://github.com/Andre1Becker/SynapBench/actions/runs/51488020315) on `8060410` passed (commit-policy, ui, desktop and checks); the record commit adds the acceptance-commit CI
 - Decision scope: WP10 scope item 1 (first slice), telemetry contract 1 (`TELEMETRY_CONTRACT_VERSION = 1`), orchestrator contract 37 unchanged, SQLite schema 34 unchanged (no migration, no new table, no new event type)
 - Related: [telemetry contracts](../contracts/telemetry-contracts.md), [foundation contracts](../contracts/foundation-contracts.md), [quota/failover contracts](../contracts/quota-failover-contracts.md), [orchestrator contracts](../contracts/orchestrator-contracts.md), [WP10 brief](../packages/WP10-telemetry-analytics.md), [ADR 0048](0048-wp06-telemetry-boundary.md), [ADR 0052](0052-wp07-cache-inspector.md), [ADR 0058](0058-wp08-telemetry-boundary.md), [ADR 0069](0069-wp09-provenance-registry-telemetry.md), [Round 10 decisions](../round-10-decisions.md)
 
