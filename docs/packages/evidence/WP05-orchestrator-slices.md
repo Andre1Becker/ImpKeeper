@@ -4,6 +4,8 @@ Accepted slice proposals, per-slice results and status history from the [WP05 br
 
 ## Status history
 
+- 2026-12-24: [injected quota denial and provider B handover](#live-evidence--injected-quota-denial-and-provider-b-handover-2026-12-24) passed live (owner-executed); the quota error was injected.
+
 - 2026-12-24: [documented live quota injection at the adapter boundary](#accepted-slice--documented-live-quota-injection-at-the-adapter-boundary-fixture-backed) accepted fixture-backed under the standing owner approval; implementation CI [51607206700](https://github.com/Andre1Becker/SynapBench/actions/runs/51607206700) on `824a227` passed all four jobs; independent review approved (round 1 6 minor — 5 applied, 1 no action) and focused re-review approved (0 blocking, 0 important, 2 minor fixed in the acceptance commit); acceptance-commit CI [51612118937](https://github.com/Andre1Becker/SynapBench/actions/runs/51612118937) on `10466ec` passed all four jobs (checks, commit-policy, ui, desktop).
 - 2026-12-24: [first live provider A task run](#live-evidence--first-provider-a-task-run-2026-12-24) completed (owner-executed, DeepSeek); the tool-loop fix is live-verified for this route.
 
@@ -67,6 +69,25 @@ Accepted slice proposals, per-slice results and status history from the [WP05 br
 - **Budget/usage:** €0 external spend, no live provider call; token usage unavailable.
 - **Not established:** the owner-executed live run against real DeepSeek route A / Mistral route B and any live provider quota or failover evidence; the runbook section 11 entry. The mechanism is fixture-backed fault injection and is never live provider evidence.
 
+## Live evidence — injected quota denial and provider B handover, 2026-12-24
+
+Owner-executed `live-quota-run.sh deny` and `live-quota-run.sh handover` (outside the repository): `synapbench run --provider-route <copy of the seeded route> --approve-read --inject-quota-at-request 2`, runner contract 25, DeepSeek `deepseek-flash` primary and Mistral `mistral-small-2603` fallback. **The quota error was injected at the adapter boundary (the injected request made no provider connection); no real provider quota failure occurred.** The other provider requests were live and billed. The seeded route file keeps `paid_fallback_authorized: false`; the owner authorized the paid fallback for the handover run only, through the run-local copy.
+
+| | Denial | Handover |
+|---|---|---|
+| Run directory (UTC) | `20261224T155733Z-quota-deny-bhqj` | `20261224T155744Z-quota-handover-Opzy` |
+| `paid_fallback_authorized` | false | true |
+| Outcome | `waiting`, `waiting_for_quota`, `quota_exhausted` | `completed`, cited answer `` `rejects_empty_name` failed at `src/validation.rs:27`. `` |
+| Provider turns (including the injected one) | 2 | 3 |
+| Audited `mistral-key` uses | 0 | 1 (`api.mistral.ai`) |
+| `effect_confirmed` events / journal rows | 1 / 1 | 1 / 1 |
+| Failover record | route B excluded, `paid_fallback_not_authorized` | handover recorded, attempt 2, `paid_fallback_billed: true`, checkpoint 2 reused |
+| `outcome.json` SHA-256 | `b93ccbc640e134b12d034b4d79f8fdd93cd4f3205f6eb52825ef1eb5fba2e7fb` | `86f68114de6afab829df2efe843cf90c53a4c71a7d4549b5e2663464519455c6` |
+
+- **Cross-checked read-only:** run databases and operator audit (two audited `deepseek-key` uses per run, one of them for the injected request).
+- **Established:** wait without a fallback request when paid fallback is denied; provider B handover that completes without a second report read; a live Mistral continuation turn with a replayed tool exchange.
+- **Not established:** a real provider quota error, later wake of the waiting task, restart recovery, `serve`, the live UI, token usage or cost (not recorded by these runs), a Mistral first (tool-call) turn, repeatability.
+
 ## Live evidence — first provider A task run, 2026-12-24
 
 Owner-executed `bash ~/.local/share/synapbench/first-live-run.sh` (`synapbench run --provider-route … --approve-read`, `deepseek-api`/`deepseek-flash`, run directory `20261224T152038Z-UBdW`, started 15:20:38 UTC; code of `4993306`, later commits change documentation only). Billed live provider call; `outcome.json` SHA-256 `29709efc8439e888c6a5adec0d46272e488a34efcf613ef727f22c6412fe688d`, kept outside the repository.
@@ -99,7 +120,7 @@ Owner-executed `bash ~/.local/share/synapbench/first-live-run.sh` (`synapbench r
 - **Gates on `4993306`:** fmt, strict clippy, workspace tests 1388 passed / 0 failed in 110 suites, release build, `cargo deny check`, docs links, gitleaks and commit policy passed locally; CI [51589168728](https://github.com/Andre1Becker/SynapBench/actions/runs/51589168728) passed `checks`, `commit-policy`, `ui` and `desktop`.
 - **Observed once:** during an earlier loaded run `cli_serve_api_write_pause_route_pauses_goal_less_task_at_safe_point_checkpoint` failed with HTTP status 0; six isolated repeats, the final full run and CI passed. Cause not investigated.
 - **Budget/usage:** €0 external spend, no live provider call; token usage unavailable.
-- **Not established by the fixtures:** real provider behaviour. DeepSeek was later verified by the [first live run](#live-evidence--first-provider-a-task-run-2026-12-24); Mistral tool turns remain unverified.
+- **Not established by the fixtures:** real provider behaviour. DeepSeek was later verified by the [first live run](#live-evidence--first-provider-a-task-run-2026-12-24); the Mistral continuation turn was later verified by the [live handover](#live-evidence--injected-quota-denial-and-provider-b-handover-2026-12-24).
 
 ## Accepted slice — lease-fenced continuation dispatch and wait mutation (fixture-backed)
 
