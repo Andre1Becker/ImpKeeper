@@ -60,6 +60,7 @@ The original gates describe **full package completion**. The proposed MVP uses o
 
 ## Decisions to resolve
 
+- MVP provider B is the Mistral API-key route ([Round 30](round-30-decisions.md) Q338, 2026-12-24, Round 20 ceilings); its planned check is in the round record.
 - Live-test accounts and ceilings are recorded in [Round 20](round-20-decisions.md) (2026-12-20): mixed, currency-neutral API-key/subscription ceilings, OpenAI/Anthropic subscription routes under ADR 0009 and a DeepSeek API key. The authorized live smoke runs are executed and recorded in the [WP03 brief](packages/WP03-provider-adapters.md); the MVP demonstration and its live route evidence remain open. Before optimization: agree on benchmark tasks, quality thresholds and baseline measurements.
 
 For each package, record scope, dependencies, permitted tools and files, budget, acceptance checks, actual results, unresolved risks and reviewer. Compare quality, duration, tokens and cost per successful task against the baseline. Do not claim savings from fewer calls alone.

@@ -1,0 +1,11 @@
+# Round 30 — Provider B for the MVP live scenario
+
+On 2026-12-24 the MVP live-path check recorded in the [MVP task list](mvp-task-list.md) item 12 found that the MVP scenario needs an authorized provider B on an officially supported route, but the [Round 20](round-20-decisions.md) Q264 routes offer only one official API-key route (DeepSeek); the OpenAI and Anthropic subscription routes are experimental (ADR 0009) and the operator provider route file accepts only `openai_compatible` API-key routes ([runner contract](contracts/runner-contracts.md#cli-operator-provider-route-file-version-15)). The owner was offered (a) authorize a second official API-key route with the Round 20 ceilings (no code change) or (b) add the subscription routes to the runner (2+ slices, still experimental), and answered "a"; asked for the provider, the owner selected "Mistral API".
+
+| Question | Source | Decision |
+|---|---|---|
+| Q338 | Owner decision (chat Q338, owner answered "a" and then selected "Mistral API") | The Mistral API with an official API key is the authorized MVP provider B route, used through its OpenAI Chat Completions-compatible endpoint (`https://api.mistral.ai/v1`, [provider contract](contracts/provider-contracts.md)) in a version-2 operator provider route file; DeepSeek (API key) stays provider A. The Round 20 API-key ceilings apply to the Mistral route as a separate route: 10 billing-currency units total, 2 per run, abort at 80 % (Q262–Q263, currency-neutral per Q269). No paid fallback is authorized by default; every live run stays owner-executed with explicit opt-in, the key is entered by the owner at a silent prompt and never stored in the repository. The subscription routes stay experimental smoke routes and are not runner routes for the MVP. Adds to Q264; no other Round 20 decision changes. |
+
+## Planned acceptance checks (not results)
+
+- WP03/WP05 (Round 30 Q338, planned): an authorized live smoke run on the Mistral API-key route is recorded in the live-smoke ledger within the Q262–Q263 ceilings before the MVP run; the MVP failover run uses DeepSeek as provider A and Mistral as provider B in one version-2 route file, and fallback denial leaves the Mistral route with zero requests and zero recorded cost.
