@@ -76,7 +76,7 @@ Remove `--plan-only` from the same command and run it once. It prints one JSON l
 
 - `ok: true` and `outcome: "completed"` for a completed smoke call;
 - token counts, `cost: {amount, currency}` from measured tokens × the supplied price snapshot, `aborted_at_threshold` (true when the cost reached the per-run or total 80 % threshold), `total_spent` for the route, `paid_fallback_authorized: false` and `failure_kind` (`null` on a completed run, else the fixed failure label of the failed call, e.g. `auth_expired`, `auth_revoked`, `invalid_request`, `server_error`, `malformed`);
-- exit status 0 when a run record was written (completed or failed); a provider failure is recorded as `outcome: "failed"` (no spend for an API-key run without measured cost; the `cost_unknown` latch then denies further runs until the ledger is reviewed).
+- exit status 0 when a run record was written (completed or failed); a provider failure is recorded as `outcome: "failed"` (no spend for an API-key run without measured cost; the `cost_unknown` latch then denies further runs until the ledger is reviewed). A refusal the provider returns with an HTTP 4xx status (`rate_limited`, `quota_exhausted`, `auth_expired`, `auth_revoked`, `invalid_request` with no usage) is recorded as `failed` but does not latch. After checking the provider's usage records, clear a latch with `synapbench live-smoke-review --ledger "$LEDGER" --provider <id> --account-id <id> --confirm-no-charge`; never edit the ledger by hand.
 
 ## Experimental subscription routes (OpenAI Codex / Anthropic Claude Code / Gemini Antigravity)
 
@@ -258,7 +258,7 @@ Use `--provider-route "$ROUTE/route-v2.json"` only for a separately authorized o
 
 ## Stop and abort rules
 
-- Stop immediately at the 80 % thresholds (8 total, 1.6 per run) or when the command reports `live_total_abort_threshold`, `live_ceiling_reached`, `live_cost_unknown` or `over_limit`. Do not raise or edit ceilings, do not delete the ledger to continue, and do not pursue paid fallback.
+- Stop immediately at the 80 % thresholds (8 total, 1.6 per run) or when the command reports `live_total_abort_threshold`, `live_ceiling_reached`, `live_cost_unknown` or `over_limit`. Do not raise or edit ceilings, do not delete the ledger to continue, clear `live_cost_unknown` only with `live-smoke-review` after checking the provider usage and never while a `live-smoke` run is in progress, and do not pursue paid fallback.
 - At most 10 runs per UTC day per subscription route (Round 21 Q270); never run in default CI, tests or an automated agent turn.
 - If a credential or token was exposed (terminal scrollback, log, chat), rotate it at the provider first and re-run `subscription-auth`.
 

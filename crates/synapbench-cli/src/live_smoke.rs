@@ -97,6 +97,63 @@ struct PricingSnapshot {
     currency: String,
 }
 
+/// Owner review of a latched `cost_unknown` flag on one API-key route. It
+/// clears only that flag after the owner confirmed at the provider that the
+/// failed run was not billed; spend, the `over_limit` latch and all run
+/// records stay unchanged.
+#[derive(Debug, Args)]
+pub struct LiveSmokeReviewArgs {
+    /// Ledger JSON file written by `live-smoke`.
+    #[arg(long)]
+    pub ledger: PathBuf,
+    /// Provider adapter id of the route.
+    #[arg(long)]
+    pub provider: String,
+    /// Account id of the route.
+    #[arg(long)]
+    pub account_id: String,
+    /// Required: the owner checked the provider's usage and billing records and
+    /// confirms that the run which latched `cost_unknown` was not charged.
+    #[arg(long)]
+    pub confirm_no_charge: bool,
+}
+
+/// Clear the `cost_unknown` latch of one route after an explicit owner
+/// confirmation. Refusals write nothing: an unconfirmed call, a route without
+/// the latch and an invalid ledger all fail closed with a fixed label.
+pub fn run_live_smoke_review_command(
+    args: &LiveSmokeReviewArgs,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    if !valid_route_id(&args.provider) || !valid_route_id(&args.account_id) {
+        return Err(fixed_error("live_route_invalid"));
+    }
+    if !args.confirm_no_charge {
+        return Err(fixed_error("live_review_confirmation_required"));
+    }
+    let mut ledger =
+        LiveSmokeLedger::load(&args.ledger).map_err(|error| fixed_error(error.label()))?;
+    let key = LiveRouteKey::new(&args.provider, &args.account_id).ledger_key();
+    let Some(state) = ledger.routes.get_mut(&key) else {
+        return Err(fixed_error("live_review_not_needed"));
+    };
+    if !state.cost_unknown {
+        return Err(fixed_error("live_review_not_needed"));
+    }
+    state.cost_unknown = false;
+    let (total_spent, over_limit) = (state.total_spent, state.over_limit);
+    ledger
+        .save(&args.ledger)
+        .map_err(|error| fixed_error(error.label()))?;
+    Ok(json!({
+        "ok": true,
+        "provider": args.provider,
+        "account_id": args.account_id,
+        "cost_unknown_cleared": true,
+        "total_spent": total_spent,
+        "over_limit": over_limit,
+    }))
+}
+
 fn fixed_error(label: &'static str) -> Box<dyn std::error::Error> {
     label.into()
 }
@@ -1058,6 +1115,188 @@ mod tests {
         assert_eq!(ledger["records"].as_array().expect("records").len(), 1);
         assert_eq!(ledger["records"][0]["outcome"], "failed");
         assert_eq!(ledger["records"][0]["failure_kind"], "server_error");
+    }
+
+    fn too_many_requests_response_bytes() -> Vec<u8> {
+        let body = br#"{"error":{"code":"insufficient_quota","message":"fixture quota"}}"#.to_vec();
+        let mut out = format!(
+            "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        out.extend_from_slice(&body);
+        out
+    }
+
+    fn review_args(ledger: &Path, confirm: bool) -> LiveSmokeReviewArgs {
+        LiveSmokeReviewArgs {
+            ledger: ledger.to_path_buf(),
+            provider: "deepseek".into(),
+            account_id: "deepseek-api".into(),
+            confirm_no_charge: confirm,
+        }
+    }
+
+    fn latched_ledger_json() -> &'static str {
+        r#"{"version":1,"routes":{"deepseek/deepseek-api":{"currency":"USD","total_spent":0.25,"cost_unknown":true,"over_limit":true,"subscription_run_dates":[]}},"records":[{"provider":"deepseek","account_id":"deepseek-api","route_mode":"api_key","model_id":"deepseek-chat","run_date":"2026-01-01","outcome":"failed","failure_kind":"server_error","input_tokens":null,"output_tokens":null,"total_tokens":null,"cost":null,"plan_quota_used":false,"aborted_at_threshold":false}]}"#
+    }
+
+    #[test]
+    fn provider_quota_refusal_before_output_does_not_latch_cost_unknown() {
+        let (cert_chain, key) = cert_material();
+        let (addr, handle, _captured) =
+            spawn_tls_server(cert_chain.clone(), key, too_many_requests_response_bytes());
+        let port = addr.port();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ledger_path = dir.path().join("ledger.json");
+        let args = args_for(&ledger_path, false);
+        let policy = api_key_policy();
+        let value = run_live_smoke_with(
+            &args,
+            &policy,
+            |provider| {
+                adapter_for(provider)
+                    .map(|adapter| adapter.with_base_url(format!("https://localhost:{port}")))
+            },
+            |name| (name == "SYNAPBENCH_TEST_KEY").then(|| CANARY.to_string()),
+            || {
+                LiveHttpsTransport::with_root_certificates(cert_chain.clone(), 5_000, 1_048_576)
+                    .map(|transport| Arc::new(transport) as Arc<dyn Transport>)
+                    .map_err(|_| fixed_error("live_transport_unavailable"))
+            },
+        )
+        .expect("refusal is a recorded outcome");
+        handle.join().expect("server joined");
+        assert_eq!(value["outcome"], "failed");
+        assert_eq!(value["failure_kind"], "quota_exhausted");
+        assert_eq!(value["cost"], Value::Null);
+        let ledger: Value =
+            serde_json::from_str(&std::fs::read_to_string(&ledger_path).expect("ledger"))
+                .expect("json");
+        let route = &ledger["routes"]["deepseek/deepseek-api"];
+        assert_eq!(route["cost_unknown"], false);
+        assert_eq!(route["total_spent"], 0.0);
+        assert_eq!(ledger["records"][0]["failure_kind"], "quota_exhausted");
+
+        // The refusal did not block the route: the next preflight is allowed.
+        let plan = run_live_smoke_with(
+            &args_for(&ledger_path, true),
+            &policy,
+            adapter_for,
+            |name| (name == "SYNAPBENCH_TEST_KEY").then(|| CANARY.to_string()),
+            || Err(fixed_error("live_transport_unavailable")),
+        )
+        .expect("plan-only after refusal");
+        assert_eq!(plan["ok"], true);
+    }
+
+    #[test]
+    fn refusal_kind_inside_a_successful_stream_still_latches_cost_unknown() {
+        let (cert_chain, key) = cert_material();
+        let body =
+            "data: {\"error\":{\"code\":\"insufficient_quota\",\"message\":\"mid stream\"}}\n\n";
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes();
+        let (addr, handle, _captured) = spawn_tls_server(cert_chain.clone(), key, reply);
+        let port = addr.port();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ledger_path = dir.path().join("ledger.json");
+        let value = run_live_smoke_with(
+            &args_for(&ledger_path, false),
+            &api_key_policy(),
+            |provider| {
+                adapter_for(provider)
+                    .map(|adapter| adapter.with_base_url(format!("https://localhost:{port}")))
+            },
+            |name| (name == "SYNAPBENCH_TEST_KEY").then(|| CANARY.to_string()),
+            || {
+                LiveHttpsTransport::with_root_certificates(cert_chain.clone(), 5_000, 1_048_576)
+                    .map(|transport| Arc::new(transport) as Arc<dyn Transport>)
+                    .map_err(|_| fixed_error("live_transport_unavailable"))
+            },
+        )
+        .expect("failed stream is a recorded outcome");
+        handle.join().expect("server joined");
+        assert_eq!(value["failure_kind"], "quota_exhausted");
+        let ledger: Value =
+            serde_json::from_str(&std::fs::read_to_string(&ledger_path).expect("ledger"))
+                .expect("json");
+        assert_eq!(
+            ledger["routes"]["deepseek/deepseek-api"]["cost_unknown"],
+            true
+        );
+    }
+
+    #[test]
+    fn review_clears_only_the_cost_unknown_latch_after_confirmation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("ledger.json");
+        std::fs::write(&path, latched_ledger_json()).expect("write");
+        let before: Value = serde_json::from_str(latched_ledger_json()).expect("json");
+
+        let unconfirmed = run_live_smoke_review_command(&review_args(&path, false))
+            .expect_err("unconfirmed review refuses");
+        assert_eq!(unconfirmed.to_string(), "live_review_confirmation_required");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read"),
+            latched_ledger_json()
+        );
+
+        let value = run_live_smoke_review_command(&review_args(&path, true)).expect("review");
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["cost_unknown_cleared"], true);
+        assert_eq!(value["total_spent"], 0.25);
+        assert_eq!(value["over_limit"], true);
+        let after: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("json");
+        let route = "deepseek/deepseek-api";
+        assert_eq!(after["routes"][route]["cost_unknown"], false);
+        assert_eq!(after["routes"][route]["over_limit"], true);
+        assert_eq!(after["routes"][route]["total_spent"], 0.25);
+        assert_eq!(after["records"], before["records"]);
+
+        let again = run_live_smoke_review_command(&review_args(&path, true))
+            .expect_err("second review has nothing to clear");
+        assert_eq!(again.to_string(), "live_review_not_needed");
+    }
+
+    #[test]
+    fn review_fails_closed_without_writing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        let missing = dir.path().join("missing.json");
+        let error = run_live_smoke_review_command(&review_args(&missing, true))
+            .expect_err("missing ledger has no latch");
+        assert_eq!(error.to_string(), "live_review_not_needed");
+        assert!(!missing.exists());
+
+        let invalid = dir.path().join("invalid.json");
+        std::fs::write(&invalid, "{\"version\":1,\"routes\":{},\"unknown\":1}").expect("write");
+        let error = run_live_smoke_review_command(&review_args(&invalid, true))
+            .expect_err("invalid ledger fails closed");
+        assert_eq!(error.to_string(), "live_ledger_invalid");
+        assert_eq!(
+            std::fs::read_to_string(&invalid).expect("read"),
+            "{\"version\":1,\"routes\":{},\"unknown\":1}"
+        );
+
+        let path = dir.path().join("other-route.json");
+        std::fs::write(&path, latched_ledger_json()).expect("write");
+        let mut other = review_args(&path, true);
+        other.account_id = "other-api".into();
+        let error = run_live_smoke_review_command(&other).expect_err("other route is not latched");
+        assert_eq!(error.to_string(), "live_review_not_needed");
+        let mut bad = review_args(&path, true);
+        bad.provider = "Bad/Provider".into();
+        let error = run_live_smoke_review_command(&bad).expect_err("invalid route id");
+        assert_eq!(error.to_string(), "live_route_invalid");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read"),
+            latched_ledger_json()
+        );
     }
 
     #[test]

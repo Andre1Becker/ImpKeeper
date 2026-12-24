@@ -95,6 +95,8 @@ enum Command {
     },
     /// Run one explicit live provider smoke through the HTTPS transport.
     LiveSmoke(live_smoke::LiveSmokeArgs),
+    /// Clear a latched `cost_unknown` flag of one live-smoke route after the owner confirmed no charge at the provider (`--confirm-no-charge`); spend, `over_limit` and run records stay unchanged.
+    LiveSmokeReview(live_smoke::LiveSmokeReviewArgs),
     /// Log in to an experimental subscription OAuth route (OpenAI device flow, Anthropic setup-token import, Gemini/Antigravity loopback PKCE) into the local token store.
     SubscriptionAuth(subscription_auth::SubscriptionAuthArgs),
     /// Show the resolved public OAuth client configuration (env override → local app source → built-in default) of a subscription route.
@@ -274,6 +276,10 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Command::LiveSmoke(args) => {
             let result = live_smoke::run_live_smoke_command(&args)?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
+        Command::LiveSmokeReview(args) => {
+            let result = live_smoke::run_live_smoke_review_command(&args)?;
             println!("{}", serde_json::to_string(&result)?);
         }
         Command::SubscriptionAuth(args) => {

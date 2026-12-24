@@ -65,6 +65,40 @@ pub fn provider_error_failure_kind(error: &ProviderError) -> &'static str {
     }
 }
 
+/// Failure kinds a provider returns when it refuses a request. A run with an
+/// HTTP 4xx response status whose events are only such errors was refused
+/// before any generation, so it does not latch `cost_unknown`. The same kinds
+/// inside a 2xx response (for example a mid-stream error frame) still latch.
+pub const PRE_BILLING_REJECTION_KINDS: [&str; 5] = [
+    "rate_limited",
+    "quota_exhausted",
+    "auth_expired",
+    "auth_revoked",
+    "invalid_request",
+];
+
+fn is_pre_billing_rejection(
+    events: &Result<Vec<NormalizedEvent>, ProviderError>,
+    http_status: Option<u16>,
+) -> bool {
+    if !http_status.is_some_and(|status| (400..500).contains(&status)) {
+        return false;
+    }
+    match events {
+        Ok(events) => {
+            !events.is_empty()
+                && events.iter().all(|event| {
+                    matches!(
+                        event,
+                        NormalizedEvent::Error { kind, .. }
+                            if PRE_BILLING_REJECTION_KINDS.contains(&kind.as_str())
+                    )
+                })
+        }
+        Err(_) => false,
+    }
+}
+
 /// Version of the persisted live-smoke ledger file.
 pub const LIVE_SMOKE_LEDGER_VERSION: u32 = 1;
 /// Maximum records kept in one ledger; a full ledger fails closed.
@@ -527,7 +561,7 @@ pub fn run_live_smoke(
             .insert(insert_at, plan.run_date.clone());
     }
 
-    let events = client.call(context, request);
+    let (events, http_status) = client.call_reporting_status(context, request);
     let (call_failed, failure_kind, usage) = match &events {
         Ok(events) => {
             let kind = events.iter().find_map(|event| match event {
@@ -551,6 +585,9 @@ pub fn run_live_smoke(
             None,
         ),
     };
+
+    let pre_billing_rejection =
+        call_failed && usage.is_none() && is_pre_billing_rejection(&events, http_status);
 
     let mut record = LiveSmokeRecord {
         provider: plan.route.provider.clone(),
@@ -627,7 +664,9 @@ pub fn run_live_smoke(
                     record.total_tokens = total;
                 }
                 record.outcome = "failed".to_string();
-                ledger.routes.entry(key.clone()).or_default().cost_unknown = true;
+                if !pre_billing_rejection {
+                    ledger.routes.entry(key.clone()).or_default().cost_unknown = true;
+                }
             }
         }
         RouteBillingMode::Subscription => {
@@ -742,6 +781,55 @@ mod tests {
             LiveSmokeLedger::load(&path),
             Err(LiveSmokeError::LedgerInvalid)
         );
+    }
+
+    #[test]
+    fn only_error_only_event_lists_of_refusal_kinds_are_pre_billing_rejections() {
+        use crate::contract::ErrorKind;
+        let error = |kind| NormalizedEvent::error(kind, None, None);
+        for kind in [
+            ErrorKind::RateLimited,
+            ErrorKind::QuotaExhausted,
+            ErrorKind::AuthExpired,
+            ErrorKind::AuthRevoked,
+            ErrorKind::InvalidRequest,
+        ] {
+            assert!(is_pre_billing_rejection(&Ok(vec![error(kind)]), Some(429)));
+        }
+        let refusal = Ok(vec![error(ErrorKind::QuotaExhausted)]);
+        for status in [None, Some(200), Some(500)] {
+            assert!(!is_pre_billing_rejection(&refusal, status));
+        }
+        assert!(!is_pre_billing_rejection(&Ok(Vec::new()), Some(429)));
+        assert!(!is_pre_billing_rejection(
+            &Ok(vec![error(ErrorKind::ServerError)]),
+            Some(429)
+        ));
+        assert!(!is_pre_billing_rejection(
+            &Ok(vec![error(ErrorKind::Disconnected)]),
+            Some(429)
+        ));
+        assert!(!is_pre_billing_rejection(
+            &Ok(vec![
+                NormalizedEvent::TextDelta { text: "x".into() },
+                error(ErrorKind::QuotaExhausted),
+            ]),
+            Some(429)
+        ));
+        assert!(!is_pre_billing_rejection(
+            &Ok(vec![
+                error(ErrorKind::QuotaExhausted),
+                error(ErrorKind::ServerError),
+            ]),
+            Some(429)
+        ));
+        assert!(!is_pre_billing_rejection(
+            &Err(ProviderError::CredentialUnavailable),
+            Some(429)
+        ));
+        for kind in PRE_BILLING_REJECTION_KINDS {
+            assert!(FAILURE_KINDS.contains(&kind), "label: {kind}");
+        }
     }
 
     #[test]

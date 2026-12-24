@@ -322,6 +322,28 @@ impl ProviderClient {
         request: &ProviderRequest,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Vec<NormalizedEvent>, ProviderError> {
+        self.call_inner(context, request, cancel, &mut None)
+    }
+
+    /// Like [`Self::call`], additionally reporting the HTTP status of the
+    /// provider response. The status stays `None` when no response arrived.
+    pub(crate) fn call_reporting_status(
+        &self,
+        context: &CallContext,
+        request: &ProviderRequest,
+    ) -> (Result<Vec<NormalizedEvent>, ProviderError>, Option<u16>) {
+        let mut status = None;
+        let events = self.call_inner(context, request, &|| false, &mut status);
+        (events, status)
+    }
+
+    fn call_inner(
+        &self,
+        context: &CallContext,
+        request: &ProviderRequest,
+        cancel: &dyn Fn() -> bool,
+        http_status: &mut Option<u16>,
+    ) -> Result<Vec<NormalizedEvent>, ProviderError> {
         request.validate_bounds().map_err(map_validation_error)?;
         self.capabilities
             .validate_request(request)
@@ -450,6 +472,7 @@ impl ProviderClient {
             }
         };
 
+        *http_status = Some(response.status);
         Ok(self.adapter.parse_response_for_request_streamed(
             request,
             &response,
