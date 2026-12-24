@@ -6,7 +6,7 @@
 | Interface contract | `UI_CONTRACT_VERSION = 35` |
 | Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 12` |
 | Owner | [WP12 Interface](../packages/WP12-interface.md) |
-| Latest change | Version 35, 2026-12-24, [ADR 0148](../adr/0148-wp12-scheduler-management-view.md): scheduler/trigger management read-only view (fixture-backed), accepted under the standing owner approval with passing implementation CI run [51673919588](https://github.com/Andre1Becker/SynapBench/actions/runs/51673919588) on `f2c9ffb`; the record commit adds the acceptance-commit CI run; Version 34 recorded 2026-12-24 under ADR 0147 |
+| Latest change | Version 35, 2026-12-24, [ADR 0148](../adr/0148-wp12-scheduler-management-view.md): scheduler/trigger management read-only view (fixture-backed), accepted under the standing owner approval with passing implementation CI run [51673919588](https://github.com/Andre1Becker/SynapBench/actions/runs/51673919588) on `f2c9ffb`; acceptance-commit CI run [51677942334](https://github.com/Andre1Becker/SynapBench/actions/runs/51677942334) on `d6ecd43` passed (commit-policy, ui, desktop and checks jobs all succeeded); Version 34 recorded 2026-12-24 under ADR 0147 |
 | History and evidence | [Version changelog](changelog/interface-contracts.md), [WP12 slice evidence](../packages/evidence/WP12-interface-slices.md), [WP13 brief](../packages/WP13-live-ui-dashboards.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
