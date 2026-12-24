@@ -47,6 +47,9 @@ pub struct RunArgs {
     /// Operator provider route file selecting the production HTTPS broker route.
     #[arg(long)]
     pub provider_route: Option<PathBuf>,
+    /// Inject the documented quota 429 on the Nth live provider request of this invocation (1..=64; requires --provider-route).
+    #[arg(long)]
+    pub inject_quota_at_request: Option<u32>,
     /// Lease owner name.
     #[arg(long, default_value = "headless-runner")]
     pub owner: String,
@@ -129,6 +132,11 @@ pub fn run_command(args: &RunArgs) -> Result<RunnerOutcome, Box<dyn std::error::
         (None, Some(_), Some(_), Some(_)) => None,
         _ => return Err("invalid run input: provider_route".into()),
     };
+    crate::provider_route::validate_inject_quota_request(
+        args.inject_quota_at_request,
+        route_config.is_some(),
+        "run",
+    )?;
     let route_fields = match &route_config {
         Some(config) => (
             config.base_url.clone(),
@@ -180,15 +188,18 @@ pub fn run_command(args: &RunArgs) -> Result<RunnerOutcome, Box<dyn std::error::
                 })?;
             crate::provider_route::prepare_provider_auth(
                 config,
+                "run",
                 &passphrase,
                 &[],
                 clock.clone(),
                 redactor.clone(),
                 None,
+                args.inject_quota_at_request,
             )?
         }
         None => RunnerProviderAuth::LoopbackFixture,
     };
+    let quota_injection = crate::provider_route::quota_injection(&provider_auth);
     // A version-2 route file adds the operator failover routes; consent of
     // each failover route comes from the WP03 capability registry gate.
     let failover_config = route_config
@@ -238,6 +249,14 @@ pub fn run_command(args: &RunArgs) -> Result<RunnerOutcome, Box<dyn std::error::
     let job = report_job(&worker, &project_root, &args.report);
     let mut random = SystemRandom;
     let mut orch = Orchestrator::open(&args.db, clock.as_ref(), &mut random)?;
-    let outcome = run_next_task(&mut orch, &request, job, clock, &redactor)?;
-    Ok(outcome)
+    let outcome = run_next_task(&mut orch, &request, job, clock, &redactor);
+    if let Some(injection) = quota_injection.as_ref()
+        && injection.take_note()
+    {
+        eprintln!(
+            "{}",
+            crate::provider_route::injected_quota_note(injection.request())
+        );
+    }
+    Ok(outcome?)
 }

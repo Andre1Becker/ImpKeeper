@@ -14,7 +14,7 @@ use synapbench_orchestrator::runner::{
 use synapbench_providers::backoff::BackoffPolicy;
 use synapbench_providers::capability::{CapabilityRegistry, ProviderRuntimeGate};
 use synapbench_providers::contract::{ProviderKind, RouteClass};
-use synapbench_providers::live_transport::LiveHttpsTransport;
+use synapbench_providers::live_transport::{LiveHttpsTransport, QuotaInjection};
 use synapbench_providers::quota_failover::{QuotaState, RouteCandidate, RouteRequirements};
 use synapbench_security::approvals::ApprovalStore;
 use synapbench_security::audit::AuditLog;
@@ -153,6 +153,41 @@ struct RawWait {
 
 pub(crate) fn provider_route_error(command: &str) -> Box<dyn std::error::Error> {
     format!("invalid {command} input: provider_route").into()
+}
+
+/// Validates the documented adapter-boundary quota injection flag before any
+/// store, vault or database is opened: it requires `--provider-route` and the
+/// bounded 1-based request index `1..=64`.
+pub(crate) fn validate_inject_quota_request(
+    value: Option<u32>,
+    provider_route_present: bool,
+    command: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(request) = value else {
+        return Ok(());
+    };
+    if !provider_route_present || QuotaInjection::new(request).is_none() {
+        return Err(format!("invalid {command} input: inject_quota_at_request").into());
+    }
+    Ok(())
+}
+
+/// Fixed human stderr line that marks an injected quota failure as operator
+/// fault injection and states that the injected request made no connection.
+pub(crate) fn injected_quota_note(request: u32) -> String {
+    format!(
+        "note: injected quota 429 on provider request {request} of this invocation (fault injection; the injected request made no provider connection)"
+    )
+}
+
+/// Returns the armed live quota injection of a provider auth, if any, so the
+/// CLI prints the fault-injection note from the invocation's fired state.
+pub(crate) fn quota_injection(auth: &RunnerProviderAuth) -> Option<QuotaInjection> {
+    match auth {
+        RunnerProviderAuth::BrokerLoopbackTls { transport, .. }
+        | RunnerProviderAuth::BrokerHttps { transport, .. } => transport.quota_injection(),
+        _ => None,
+    }
 }
 
 pub(crate) fn valid_cli_path(path: &Path) -> bool {
@@ -564,13 +599,16 @@ pub(crate) fn read_passphrase_file(
 /// registry and HTTPS transport, unlocks the vault and returns the accepted
 /// production broker provider auth. Every failure is fail-closed and does not
 /// echo the passphrase or vault secret.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_provider_auth(
     config: &ProviderRouteConfig,
+    command: &str,
     passphrase: &str,
     extra_audit_secrets: &[String],
     clock: Arc<dyn Clock>,
     redactor: Redactor,
     approvals: Option<Arc<ApprovalStore>>,
+    injected_quota_request: Option<u32>,
 ) -> Result<RunnerProviderAuth, Box<dyn std::error::Error>> {
     let vault = Vault::open(&config.vault_file, clock.clone())
         .map_err(|_| -> Box<dyn std::error::Error> { "vault open failed".into() })?;
@@ -611,6 +649,16 @@ pub(crate) fn prepare_provider_auth(
         None => LiveHttpsTransport::from_native_roots(TRANSPORT_TIMEOUT_MS),
     }
     .map_err(|_| -> Box<dyn std::error::Error> { "provider trust roots failed".into() })?;
+    let transport = match injected_quota_request {
+        Some(request) => {
+            let injection =
+                QuotaInjection::new(request).ok_or_else(|| -> Box<dyn std::error::Error> {
+                    format!("invalid {command} input: inject_quota_at_request").into()
+                })?;
+            transport.with_quota_injection(injection)
+        }
+        None => transport,
+    };
     Ok(RunnerProviderAuth::BrokerHttps {
         broker,
         gate,

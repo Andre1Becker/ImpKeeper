@@ -62,7 +62,7 @@ use crate::{
 };
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 24;
+pub const RUNNER_CONTRACT_VERSION: u32 = 25;
 /// Synthetic account id used by the loopback fixture route.
 pub const RUNNER_LOOPBACK_ACCOUNT: &str = "loopback-fixture";
 /// Maximum goal length accepted by the runner and stored in a checkpoint.
@@ -282,6 +282,14 @@ pub struct RunnerOutcome {
     pub journal_state: Option<&'static str>,
     pub provider_turns: u32,
     pub tool_dispatched: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub injected_quota: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub injected_quota_request: Option<u32>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl RunnerOutcome {
@@ -302,6 +310,8 @@ impl RunnerOutcome {
             journal_state: None,
             provider_turns: 0,
             tool_dispatched: false,
+            injected_quota: false,
+            injected_quota_request: None,
         }
     }
 }
@@ -1397,6 +1407,35 @@ pub fn run_next_task(
 /// invocation.
 #[allow(clippy::too_many_arguments)]
 pub fn run_next_task_with_approvals(
+    orch: &mut Orchestrator,
+    request: &RunnerRequest<'_>,
+    job: ToolJob,
+    clock: Arc<dyn Clock>,
+    redactor: &dyn PayloadRedactor,
+    approvals: Option<&ApprovalStore>,
+) -> Result<RunnerOutcome, RunnerError> {
+    let injection = match &request.provider_auth {
+        RunnerProviderAuth::BrokerLoopbackTls { transport, .. }
+        | RunnerProviderAuth::BrokerHttps { transport, .. } => transport.quota_injection(),
+        _ => None,
+    };
+    if let Some(injection) = &injection {
+        injection.reset();
+    }
+    let mut outcome = run_invocation(orch, request, job, clock, redactor, approvals)?;
+    if let Some(injection) = &injection
+        && injection.fired()
+    {
+        outcome.injected_quota = true;
+        outcome.injected_quota_request = Some(injection.request());
+    }
+    Ok(outcome)
+}
+
+/// Runs one validated runner invocation body; the public wrapper above resets
+/// and reads the per-invocation live quota injection state.
+#[allow(clippy::too_many_arguments)]
+fn run_invocation(
     orch: &mut Orchestrator,
     request: &RunnerRequest<'_>,
     job: ToolJob,

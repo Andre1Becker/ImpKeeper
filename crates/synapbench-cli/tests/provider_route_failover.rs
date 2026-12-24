@@ -20,7 +20,7 @@ use synapbench_core::ids::DeterministicRandom;
 use synapbench_core::quota::{
     LimitScope, ProjectPolicy, QuotaLabel, QuotaWindow, RouteMode, RouteScopeKind,
 };
-use synapbench_orchestrator::{HandoverKind, Orchestrator};
+use synapbench_orchestrator::{CheckpointDraft, HandoverKind, Orchestrator};
 use synapbench_providers::capability::{
     CapabilityRegistry, ConsentDecision, ModelCapabilities, ModelDescriptor,
 };
@@ -60,6 +60,7 @@ impl Clock for TestClock {
 
 struct RunOutput {
     success: bool,
+    code: Option<i32>,
     stdout: String,
     stderr: String,
 }
@@ -85,6 +86,7 @@ fn cli(args: &[String]) -> RunOutput {
         .expect("launch synapbench");
     RunOutput {
         success: output.status.success(),
+        code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).to_string(),
         stderr: String::from_utf8_lossy(&output.stderr).to_string(),
     }
@@ -476,7 +478,11 @@ impl Fixture {
     }
 
     fn run_args(&self, route: &Path) -> Vec<String> {
-        vec![
+        self.run_args_with(Some(route), &[])
+    }
+
+    fn run_args_with(&self, route: Option<&Path>, extra: &[&str]) -> Vec<String> {
+        let mut args: Vec<String> = vec![
             "run".into(),
             "--db".into(),
             self.db.display().to_string(),
@@ -490,15 +496,43 @@ impl Fixture {
             self.root.display().to_string(),
             "--report".into(),
             REPORT.into(),
-            "--provider-route".into(),
-            route.display().to_string(),
-            "--owner".into(),
-            "cli-runner".into(),
-            "--approve-read".into(),
-        ]
+        ];
+        match route {
+            Some(route) => {
+                args.push("--provider-route".into());
+                args.push(route.display().to_string());
+            }
+            None => {
+                args.extend([
+                    "--base-url".to_string(),
+                    "http://127.0.0.1:1".to_string(),
+                    "--model".to_string(),
+                    MODEL_A.to_string(),
+                    "--model-version".to_string(),
+                    MODEL_VERSION.to_string(),
+                ]);
+            }
+        }
+        args.extend([
+            "--owner".to_string(),
+            "cli-runner".to_string(),
+            "--approve-read".to_string(),
+        ]);
+        args.extend(extra.iter().map(|value| value.to_string()));
+        args
     }
 
     fn serve_args(&self, route: &Path, seed: bool) -> Vec<String> {
+        self.serve_args_with(Some(route), seed, 1, &[])
+    }
+
+    fn serve_args_with(
+        &self,
+        route: Option<&Path>,
+        seed: bool,
+        max_ticks: u32,
+        extra: &[&str],
+    ) -> Vec<String> {
         let mut args: Vec<String> = vec![
             "serve".into(),
             "--db".into(),
@@ -509,16 +543,32 @@ impl Fixture {
             self.root.display().to_string(),
             "--report".into(),
             REPORT.into(),
-            "--provider-route".into(),
-            route.display().to_string(),
-            "--max-ticks".into(),
-            "1".into(),
+        ];
+        match route {
+            Some(route) => {
+                args.push("--provider-route".into());
+                args.push(route.display().to_string());
+            }
+            None => {
+                args.extend([
+                    "--base-url".to_string(),
+                    "http://127.0.0.1:1".to_string(),
+                    "--model".to_string(),
+                    MODEL_A.to_string(),
+                    "--model-version".to_string(),
+                    MODEL_VERSION.to_string(),
+                ]);
+            }
+        }
+        args.extend([
+            "--max-ticks".to_string(),
+            max_ticks.to_string(),
             "--poll-millis".into(),
             "0".into(),
             "--approve-read".into(),
             "--owner".into(),
             "cli-serve".into(),
-        ];
+        ]);
         if seed {
             args.extend([
                 "--task".to_string(),
@@ -527,7 +577,24 @@ impl Fixture {
                 GOAL.to_string(),
             ]);
         }
+        args.extend(extra.iter().map(|value| value.to_string()));
         args
+    }
+
+    fn seed_goal_task(&self, task: &str) {
+        let clock = SystemClock;
+        let redactor = synapbench_core::redaction::Redactor::empty();
+        let mut orch = self.orchestrator();
+        orch.database_mut()
+            .create_task(PROJECT, task, &clock, &redactor)
+            .expect("create seeded task");
+        let draft = CheckpointDraft::minimal(
+            1,
+            GOAL,
+            "read the bound test report and verify the citation",
+        );
+        orch.checkpoint(PROJECT, task, &draft, &clock, &redactor)
+            .expect("seed goal checkpoint");
     }
 
     fn orchestrator(&self) -> Orchestrator {
@@ -602,6 +669,16 @@ impl Fixture {
             .expect("journal values")
     }
 
+    fn event_count(&self, task: &str, event_type: &str) -> usize {
+        let conn = rusqlite::Connection::open(&self.db).expect("open db");
+        conn.query_row(
+            "SELECT COUNT(*) FROM events WHERE project_id = ?1 AND task_id = ?2 AND type = ?3",
+            rusqlite::params![PROJECT, task, event_type],
+            |row| row.get::<_, i64>(0),
+        )
+        .expect("event count") as usize
+    }
+
     /// Secret scan over every process and store surface.
     fn assert_secrets_absent(&self, outputs: &[&RunOutput]) {
         for out in outputs {
@@ -664,7 +741,7 @@ fn run_v2_route_fails_over_to_route_b_after_quota_error() {
         out.stdout, out.stderr
     );
     let value = out.json();
-    assert_eq!(value["contract_version"], 24);
+    assert_eq!(value["contract_version"], 25);
     assert_eq!(value["outcome"], "completed");
     assert_eq!(value["status"], "completed");
     assert_eq!(value["answer"], ANSWER);
@@ -673,6 +750,8 @@ fn run_v2_route_fails_over_to_route_b_after_quota_error() {
     assert_eq!(value["tool_dispatched"], true);
     assert_eq!(value["journal_state"], "confirmed");
     assert_eq!(value["lease_epoch"], 2);
+    assert!(value.get("injected_quota").is_none());
+    assert!(value.get("injected_quota_request").is_none());
 
     let requests_a = fixture.server_a.requests();
     let requests_b = fixture.server_b.requests();
@@ -737,7 +816,7 @@ fn run_v2_file_denial_caps_stored_authorization_without_route_b_request() {
         out.stdout, out.stderr
     );
     let value = out.json();
-    assert_eq!(value["contract_version"], 24);
+    assert_eq!(value["contract_version"], 25);
     assert_eq!(value["outcome"], "waiting");
     assert_eq!(value["status"], "waiting_for_quota");
     assert_eq!(value["reason"], "quota_exhausted");
@@ -923,7 +1002,7 @@ fn run_v1_positional_route_keeps_waiting_without_failover() {
     let out = cli(&fixture.run_args(&route));
     assert!(out.success, "run failed: stderr={}", out.stderr);
     let value = out.json();
-    assert_eq!(value["contract_version"], 24);
+    assert_eq!(value["contract_version"], 25);
     assert_eq!(value["outcome"], "waiting");
     assert_eq!(value["wait_reason"], "quota");
     assert_eq!(fixture.server_a.count(), 2);
@@ -961,12 +1040,14 @@ fn serve_v2_route_completes_seeded_task_through_failover_in_one_tick() {
     let lines = out.lines();
     assert_eq!(lines.len(), 2, "one tick and one summary: {lines:?}");
     let tick = &lines[0];
-    assert_eq!(tick["contract_version"], 24);
+    assert_eq!(tick["contract_version"], 25);
     assert_eq!(tick["kind"], "ran");
-    assert_eq!(tick["runner"]["contract_version"], 24);
+    assert_eq!(tick["runner"]["contract_version"], 25);
     assert_eq!(tick["runner"]["outcome"], "completed");
     assert_eq!(tick["runner"]["answer"], ANSWER);
     assert_eq!(tick["runner"]["provider_turns"], 3);
+    assert!(tick["runner"].get("injected_quota").is_none());
+    assert!(tick["runner"].get("injected_quota_request").is_none());
     assert_eq!(lines[1]["stop_reason"], "tick_limit");
     assert_eq!(lines[1]["completed"], 1);
     assert_eq!(fixture.server_a.count(), 2);
@@ -1020,7 +1101,7 @@ fn serve_v2_route_revalidates_due_quota_wait() {
     assert_eq!(lines[0]["task_id"], TASK);
     assert_eq!(lines[0]["reason"], "quota_still_exhausted");
     assert_eq!(lines[1]["stop_reason"], "head_skipped");
-    assert_eq!(lines[1]["contract_version"], 24);
+    assert_eq!(lines[1]["contract_version"], 25);
     assert_eq!(fixture.server_a.count(), 2);
     assert_eq!(fixture.server_b.count(), 0);
 
@@ -1041,7 +1122,7 @@ fn serve_v2_route_revalidates_due_quota_wait() {
     assert_eq!(lines[0]["kind"], "ran");
     assert_eq!(lines[0]["reason"], "quota_wait_due");
     let runner = &lines[0]["runner"];
-    assert_eq!(runner["contract_version"], 24);
+    assert_eq!(runner["contract_version"], 25);
     assert_eq!(runner["outcome"], "completed");
     assert_eq!(runner["answer"], ANSWER);
     assert_eq!(runner["tool_dispatched"], false);
@@ -1122,6 +1203,429 @@ fn serve_v2_quota_wake_needs_an_eligible_fallback_but_retries_primary() {
     fixture.assert_secrets_absent(&[&parked, &only_a_recovered, &woke]);
     fixture.server_a.finish();
     fixture.server_b.finish();
+}
+
+#[test]
+fn run_v2_injected_continuation_quota_fails_over_without_contacting_provider_a() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = prepare(
+        dir.path(),
+        vec![tool_reply()],
+        vec![citation_reply()],
+        true,
+        false,
+        false,
+    );
+    let route = fixture.write_route("route-v2-injected.json", &fixture.base);
+    let out = cli(&fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "2"]));
+    assert!(
+        out.success,
+        "run failed: stdout={} stderr={}",
+        out.stdout, out.stderr
+    );
+    let value = out.json();
+    assert_eq!(value["contract_version"], 25);
+    assert_eq!(value["outcome"], "completed");
+    assert_eq!(value["status"], "completed");
+    assert_eq!(value["answer"], ANSWER);
+    assert_eq!(value["provider_turns"], 3);
+    assert_eq!(value["checkpoints"], 3);
+    assert_eq!(value["tool_dispatched"], true);
+    assert_eq!(value["journal_state"], "confirmed");
+    assert_eq!(value["injected_quota"], true);
+    assert_eq!(value["injected_quota_request"], 2);
+    assert!(
+        out.stdout.trim().ends_with(
+            "\"tool_dispatched\":true,\"injected_quota\":true,\"injected_quota_request\":2}"
+        ),
+        "additive keys follow tool_dispatched: {}",
+        out.stdout
+    );
+    assert_eq!(
+        out.stderr.trim(),
+        "note: injected quota 429 on provider request 2 of this invocation (fault injection; the injected request made no provider connection)"
+    );
+
+    // The injected continuation never reached route A: only the tool turn did.
+    assert_eq!(fixture.server_a.count(), 1);
+    assert_eq!(fixture.server_b.count(), 1);
+    assert_routed(&fixture.server_a.requests()[0], MODEL_A, SECRET_A, SECRET_B);
+    assert_routed(&fixture.server_b.requests()[0], MODEL_B, SECRET_B, SECRET_A);
+    assert!(
+        fixture.server_b.requests()[0]
+            .body
+            .to_string()
+            .contains("rejects_empty_name")
+    );
+    assert_eq!(
+        fixture.journal_rows(),
+        vec![(
+            format!("{PROJECT}:{TASK}:attempt1:read_test_report"),
+            "confirmed".to_string()
+        )]
+    );
+    assert_eq!(fixture.event_count(TASK, "effect_confirmed"), 1);
+    let orch = fixture.orchestrator();
+    let decisions = orch
+        .list_failover_decisions(PROJECT, TASK)
+        .expect("decisions");
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].selected_model.as_deref(), Some(MODEL_B));
+    assert!(!decisions[0].paid_fallback_billed);
+    drop(orch);
+    fixture.assert_secrets_absent(&[&out]);
+    fixture.server_a.finish();
+    fixture.server_b.finish();
+}
+
+#[test]
+fn run_v2_injected_quota_denied_fallback_waits_without_provider_b_or_cost() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = prepare(
+        dir.path(),
+        vec![tool_reply()],
+        vec![citation_reply()],
+        true,
+        true,
+        false,
+    );
+    let route = fixture.write_route("route-v2-injected-denied.json", &fixture.base);
+    let out = cli(&fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "2"]));
+    assert!(
+        out.success,
+        "run failed: stdout={} stderr={}",
+        out.stdout, out.stderr
+    );
+    let value = out.json();
+    assert_eq!(value["contract_version"], 25);
+    assert_eq!(value["outcome"], "waiting");
+    assert_eq!(value["status"], "waiting_for_quota");
+    assert_eq!(value["reason"], "quota_exhausted");
+    assert_eq!(value["wait_reason"], "quota");
+    assert_eq!(value["journal_state"], "confirmed");
+    assert_eq!(value["provider_turns"], 2);
+    assert_eq!(value["injected_quota"], true);
+    assert_eq!(value["injected_quota_request"], 2);
+    assert_eq!(fixture.server_a.count(), 1);
+    assert_eq!(fixture.server_b.count(), 0);
+    assert_eq!(fixture.journal_rows().len(), 1);
+    assert_eq!(fixture.event_count(TASK, "effect_confirmed"), 1);
+    assert_eq!(fixture.event_count(TASK, "cost_evidence_recorded"), 0);
+    let orch = fixture.orchestrator();
+    let decisions = orch
+        .list_failover_decisions(PROJECT, TASK)
+        .expect("decisions");
+    assert_eq!(decisions.len(), 1);
+    assert!(decisions[0].selected_provider.is_none());
+    assert!(!decisions[0].paid_fallback_authorized);
+    assert!(!decisions[0].paid_fallback_billed);
+    assert!(decisions[0].exclusions.iter().any(|exclusion| {
+        exclusion.reason == "paid_fallback_not_authorized" && exclusion.model == MODEL_B
+    }));
+    assert!(
+        orch.list_handovers(PROJECT, TASK)
+            .expect("handovers")
+            .is_empty()
+    );
+    drop(orch);
+    fixture.assert_secrets_absent(&[&out]);
+    fixture.server_a.finish();
+    fixture.server_b.finish();
+}
+
+#[test]
+fn run_v1_route_injected_quota_waits_without_failover_or_spend() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = prepare(
+        dir.path(),
+        vec![tool_reply()],
+        vec![citation_reply()],
+        true,
+        false,
+        true,
+    );
+    let mut v1 = fixture.base.clone();
+    v1["version"] = json!(1);
+    v1.as_object_mut().expect("object").remove("failover");
+    let route = fixture.write_route("route-v1-injected.json", &positional_route(&v1));
+    let out = cli(&fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "2"]));
+    assert!(out.success, "run failed: stderr={}", out.stderr);
+    let value = out.json();
+    assert_eq!(value["contract_version"], 25);
+    assert_eq!(value["outcome"], "waiting");
+    assert_eq!(value["status"], "waiting");
+    assert_eq!(value["reason"], "quota_exhausted");
+    assert_eq!(value["wait_reason"], "quota");
+    assert_eq!(value["injected_quota"], true);
+    assert_eq!(value["injected_quota_request"], 2);
+    assert_eq!(fixture.server_a.count(), 1);
+    assert_eq!(fixture.server_b.count(), 0);
+    assert_eq!(fixture.event_count(TASK, "cost_evidence_recorded"), 0);
+    let orch = fixture.orchestrator();
+    assert!(
+        orch.list_failover_decisions(PROJECT, TASK)
+            .expect("decisions")
+            .is_empty()
+    );
+    drop(orch);
+    fixture.assert_secrets_absent(&[&out]);
+    fixture.server_a.finish();
+    fixture.server_b.finish();
+}
+
+#[test]
+fn run_v2_injected_quota_beyond_requests_never_triggers_and_is_unlabelled() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = prepare(
+        dir.path(),
+        vec![tool_reply(), citation_reply()],
+        vec![],
+        true,
+        false,
+        false,
+    );
+    let route = fixture.write_route("route-v2-beyond.json", &fixture.base);
+    let out = cli(&fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "3"]));
+    assert!(out.success, "run failed: stderr={}", out.stderr);
+    let value = out.json();
+    assert_eq!(value["contract_version"], 25);
+    assert_eq!(value["outcome"], "completed");
+    assert_eq!(value["answer"], ANSWER);
+    assert_eq!(value["provider_turns"], 2);
+    assert!(value.get("injected_quota").is_none());
+    assert!(value.get("injected_quota_request").is_none());
+    assert!(out.stderr.trim().is_empty());
+    assert_eq!(fixture.server_a.count(), 2);
+    assert_eq!(fixture.server_b.count(), 0);
+    fixture.server_a.finish();
+    fixture.server_b.finish();
+}
+
+#[test]
+fn run_v2_injects_failover_handover_turn_at_third_request() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = prepare(
+        dir.path(),
+        vec![tool_reply(), quota_reply()],
+        vec![citation_reply()],
+        true,
+        false,
+        false,
+    );
+    let route = fixture.write_route("route-v2-handover-count.json", &fixture.base);
+    let out = cli(&fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "3"]));
+    assert!(out.success, "run failed: stderr={}", out.stderr);
+    let value = out.json();
+    assert_eq!(value["contract_version"], 25);
+    assert_eq!(value["outcome"], "waiting");
+    assert_eq!(value["status"], "waiting");
+    assert_eq!(value["reason"], "quota_exhausted");
+    assert_eq!(value["journal_state"], "confirmed");
+    assert_eq!(value["provider_turns"], 3);
+    assert_eq!(value["injected_quota"], true);
+    assert_eq!(value["injected_quota_request"], 3);
+    assert_eq!(
+        out.stderr.trim(),
+        "note: injected quota 429 on provider request 3 of this invocation (fault injection; the injected request made no provider connection)"
+    );
+    // Route A saw only the real tool turn and quota error; the injected third
+    // request was the failover handover continuation and never reached route B.
+    assert_eq!(fixture.server_a.count(), 2);
+    assert_eq!(fixture.server_b.count(), 0);
+    let orch = fixture.orchestrator();
+    assert_eq!(
+        orch.list_handovers(PROJECT, TASK).expect("handovers").len(),
+        1
+    );
+    let decisions = orch
+        .list_failover_decisions(PROJECT, TASK)
+        .expect("decisions");
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].selected_model.as_deref(), Some(MODEL_B));
+    drop(orch);
+    fixture.assert_secrets_absent(&[&out]);
+    fixture.server_a.finish();
+    fixture.server_b.finish();
+}
+
+#[test]
+fn serve_v2_injected_quota_fails_over_in_one_tick() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = prepare(
+        dir.path(),
+        vec![tool_reply()],
+        vec![citation_reply()],
+        true,
+        false,
+        false,
+    );
+    let route = fixture.write_route("route-v2-serve-injected.json", &fixture.base);
+    let out =
+        cli(&fixture.serve_args_with(Some(&route), true, 1, &["--inject-quota-at-request", "2"]));
+    assert!(
+        out.success,
+        "serve failed: stdout={} stderr={}",
+        out.stdout, out.stderr
+    );
+    let lines = out.lines();
+    assert_eq!(lines.len(), 2, "one tick and one summary: {lines:?}");
+    let tick = &lines[0];
+    assert_eq!(tick["contract_version"], 25);
+    assert_eq!(tick["kind"], "ran");
+    assert_eq!(tick["runner"]["contract_version"], 25);
+    assert_eq!(tick["runner"]["outcome"], "completed");
+    assert_eq!(tick["runner"]["answer"], ANSWER);
+    assert_eq!(tick["runner"]["injected_quota"], true);
+    assert_eq!(tick["runner"]["injected_quota_request"], 2);
+    assert_eq!(lines[1]["completed"], 1);
+    assert_eq!(
+        out.stderr.trim(),
+        "note: injected quota 429 on provider request 2 of this invocation (fault injection; the injected request made no provider connection)"
+    );
+    assert_eq!(fixture.server_a.count(), 1);
+    assert_eq!(fixture.server_b.count(), 1);
+    assert_eq!(fixture.journal_rows().len(), 1);
+    fixture.assert_secrets_absent(&[&out]);
+    fixture.server_a.finish();
+    fixture.server_b.finish();
+}
+
+#[test]
+fn serve_v2_injected_quota_counts_requests_per_tick_runner_invocation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = prepare(
+        dir.path(),
+        vec![tool_reply(), tool_reply()],
+        vec![citation_reply(), citation_reply()],
+        true,
+        false,
+        false,
+    );
+    let route = fixture.write_route("route-v2-serve-reset.json", &fixture.base);
+    fixture.seed_goal_task("task-1");
+    fixture.seed_goal_task("task-2");
+    let store = GrantStore::open(&fixture.grant_store_file).expect("grant store");
+    for (id, credential_ref, port) in [
+        ("grant-a-task-2", CREDENTIAL_A, fixture.server_a.port),
+        ("grant-b-task-2", CREDENTIAL_B, fixture.server_b.port),
+    ] {
+        let mut entry = grant(id, credential_ref, port);
+        entry.task_id = Some("task-2".to_string());
+        store.insert(&entry).expect("insert task-2 grant");
+    }
+    let out =
+        cli(&fixture.serve_args_with(Some(&route), false, 2, &["--inject-quota-at-request", "2"]));
+    assert!(
+        out.success,
+        "serve failed: stdout={} stderr={}",
+        out.stdout, out.stderr
+    );
+    let lines = out.lines();
+    assert_eq!(lines.len(), 3, "two ticks and one summary: {lines:?}");
+    for (tick, task) in lines[..2].iter().zip(["task-1", "task-2"]) {
+        assert_eq!(tick["kind"], "ran");
+        assert_eq!(tick["task_id"], task);
+        assert_eq!(
+            tick["runner"]["outcome"], "completed",
+            "lines={lines:?} stderr={}",
+            out.stderr
+        );
+        assert_eq!(tick["runner"]["answer"], ANSWER);
+        assert_eq!(tick["runner"]["injected_quota"], true);
+        assert_eq!(tick["runner"]["injected_quota_request"], 2);
+    }
+    assert_eq!(lines[2]["stop_reason"], "tick_limit");
+    assert_eq!(lines[2]["completed"], 2);
+    // Each tick restarted at request 1: route A saw one tool turn per task and
+    // route B one citation turn per task; both continuations were injected.
+    assert_eq!(fixture.server_a.count(), 2);
+    assert_eq!(fixture.server_b.count(), 2);
+    assert_eq!(fixture.journal_rows().len(), 2);
+    assert_eq!(
+        out.stderr
+            .lines()
+            .filter(|line| line.contains("injected quota 429 on provider request 2"))
+            .count(),
+        2
+    );
+    fixture.assert_secrets_absent(&[&out]);
+    fixture.server_a.finish();
+    fixture.server_b.finish();
+}
+
+fn without_route_flag(mut args: Vec<String>) -> Vec<String> {
+    let position = args
+        .iter()
+        .position(|value| value == "--provider-route")
+        .expect("provider route flag");
+    args.drain(position..position + 2);
+    args
+}
+
+#[test]
+fn run_and_serve_refuse_invalid_quota_injection_before_store_open() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = prepare(dir.path(), vec![], vec![], true, false, false);
+    let route = fixture.write_route("route-v2-refusal.json", &fixture.base);
+    let mut bare_run = without_route_flag(fixture.run_args(&route));
+    bare_run.extend(["--inject-quota-at-request".into(), "2".into()]);
+    let mut bare_serve = without_route_flag(fixture.serve_args(&route, true));
+    bare_serve.extend(["--inject-quota-at-request".into(), "2".into()]);
+    let cases: Vec<(Vec<String>, &str)> = vec![
+        (
+            fixture.run_args_with(None, &["--inject-quota-at-request", "2"]),
+            "error: invalid run input: inject_quota_at_request",
+        ),
+        (
+            fixture.serve_args_with(None, true, 1, &["--inject-quota-at-request", "2"]),
+            "error: invalid service input: inject_quota_at_request",
+        ),
+        (
+            fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "0"]),
+            "error: invalid run input: inject_quota_at_request",
+        ),
+        (
+            fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "65"]),
+            "error: invalid run input: inject_quota_at_request",
+        ),
+        (
+            fixture.serve_args_with(Some(&route), true, 1, &["--inject-quota-at-request", "0"]),
+            "error: invalid service input: inject_quota_at_request",
+        ),
+        (
+            fixture.serve_args_with(Some(&route), true, 1, &["--inject-quota-at-request", "65"]),
+            "error: invalid service input: inject_quota_at_request",
+        ),
+        (bare_run, "error: invalid run input: provider_route"),
+        (bare_serve, "error: invalid service input: provider_route"),
+        (
+            fixture.run_args_with(
+                Some(&route),
+                &[
+                    "--base-url",
+                    "http://127.0.0.1:1",
+                    "--inject-quota-at-request",
+                    "2",
+                ],
+            ),
+            "error: invalid run input: provider_route",
+        ),
+    ];
+    for (args, expected) in cases {
+        let out = cli(&args);
+        assert!(!out.success, "expected refusal: {args:?}");
+        assert!(out.stdout.is_empty(), "no stdout: {args:?}");
+        assert_eq!(out.stderr.trim(), expected, "args: {args:?}");
+        assert!(!fixture.db.exists(), "database not created: {args:?}");
+    }
+    let malformed =
+        cli(&fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "not-a-number"]));
+    assert!(!malformed.success);
+    assert_eq!(malformed.code, Some(2));
+    assert!(malformed.stderr.contains("invalid value"));
+    assert!(!fixture.db.exists());
+    assert!(fixture.server_a.finish().is_empty());
+    assert!(fixture.server_b.finish().is_empty());
 }
 
 fn positional_route(value: &Value) -> Value {

@@ -31,8 +31,9 @@ use synapbench_storage::Database;
 
 use crate::provider_route::{
     ArcClock, ProviderRouteConfig, failover_candidates_from_gate, failover_requirements,
-    failover_runner_routes, load_provider_route, prepare_provider_auth, read_passphrase_file,
-    runner_failover, same_path, validate_provider_route_paths,
+    failover_runner_routes, injected_quota_note, load_provider_route, prepare_provider_auth,
+    quota_injection, read_passphrase_file, runner_failover, same_path,
+    validate_inject_quota_request, validate_provider_route_paths,
 };
 use crate::run::{report_job, report_worker_binary};
 
@@ -75,6 +76,9 @@ pub struct ServeArgs {
     /// Operator provider route file selecting the production HTTPS broker route.
     #[arg(long)]
     pub provider_route: Option<PathBuf>,
+    /// Inject the documented quota 429 on the Nth live provider request of each tick's runner invocation (1..=64; requires --provider-route).
+    #[arg(long)]
+    pub inject_quota_at_request: Option<u32>,
     /// Lease owner name.
     #[arg(long, default_value = "headless-serve")]
     pub owner: String,
@@ -587,6 +591,11 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
         (None, Some(_), Some(_), Some(_)) => None,
         _ => return Err("invalid service input: provider_route".into()),
     };
+    validate_inject_quota_request(
+        args.inject_quota_at_request,
+        provider_config.is_some(),
+        "service",
+    )?;
     let route_fields = match &provider_config {
         Some(config) => (
             config.base_url.clone(),
@@ -692,14 +701,17 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
     let provider_auth = match &provider_config {
         Some(config) => prepare_provider_auth(
             config,
+            "service",
             route_passphrase.as_deref().unwrap_or_default(),
             &api_secret_values,
             clock.clone(),
             redactor.clone(),
             approvals.clone(),
+            args.inject_quota_at_request,
         )?,
         None => RunnerProviderAuth::LoopbackFixture,
     };
+    let armed_quota_injection = quota_injection(&provider_auth);
     // A version-2 route file adds the operator failover routes, forwarded to
     // every tick and to the revalidated wake of due `waiting_for_quota` tasks.
     let failover_config = provider_config
@@ -869,9 +881,16 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
     };
     let mut job_factory = || report_job(&worker, &project_root, &args.report);
     let sink_failed = std::cell::Cell::new(false);
-    let mut on_tick = |current: &ServeTick| match serde_json::to_string(current) {
-        Ok(line) => println!("{line}"),
-        Err(_) => sink_failed.set(true),
+    let mut on_tick = |current: &ServeTick| {
+        if let Some(injection) = armed_quota_injection.as_ref()
+            && injection.take_note()
+        {
+            eprintln!("{}", injected_quota_note(injection.request()));
+        }
+        match serde_json::to_string(current) {
+            Ok(line) => println!("{line}"),
+            Err(_) => sink_failed.set(true),
+        }
     };
     let loop_result = serve_loop(
         &mut orch,

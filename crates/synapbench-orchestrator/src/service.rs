@@ -635,6 +635,8 @@ mod tests {
             journal_state: None,
             provider_turns: 0,
             tool_dispatched: false,
+            injected_quota: false,
+            injected_quota_request: None,
         }
     }
 

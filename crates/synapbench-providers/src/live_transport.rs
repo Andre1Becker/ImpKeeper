@@ -1,6 +1,7 @@
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -12,6 +13,77 @@ use crate::transport::{
     exchange_http_streaming, validate_request_target,
 };
 
+/// Upper bound of the 1-based provider request index accepted by the
+/// documented `--inject-quota-at-request` fault injection.
+pub const MAX_INJECTED_QUOTA_REQUEST: u32 = 64;
+
+/// Exact synthetic HTTP 429 body returned by the documented live quota
+/// injection (the accepted WP05 failover slices' documented quota error).
+pub const INJECTED_QUOTA_BODY: &[u8] =
+    br#"{"error":{"code":"insufficient_quota","message":"quota exhausted"}}"#;
+
+/// Bounded, deterministic adapter-boundary quota injection state shared by
+/// clones of one live transport. The transport counts provider HTTP requests
+/// and replaces exactly the configured 1-based request with the documented
+/// quota response without opening any network connection.
+#[derive(Clone)]
+pub struct QuotaInjection {
+    request: u32,
+    next: Arc<AtomicU32>,
+    fired: Arc<AtomicBool>,
+    noted: Arc<AtomicBool>,
+}
+
+impl QuotaInjection {
+    /// Creates the injection for a 1-based provider request index in
+    /// `1..=MAX_INJECTED_QUOTA_REQUEST`; out-of-range values yield `None`.
+    pub fn new(request: u32) -> Option<Self> {
+        (1..=MAX_INJECTED_QUOTA_REQUEST)
+            .contains(&request)
+            .then(|| Self {
+                request,
+                next: Arc::new(AtomicU32::new(0)),
+                fired: Arc::new(AtomicBool::new(false)),
+                noted: Arc::new(AtomicBool::new(false)),
+            })
+    }
+
+    /// The configured 1-based provider request index of this invocation.
+    pub fn request(&self) -> u32 {
+        self.request
+    }
+
+    /// Resets the per-invocation counter, fired flag and one-shot note state.
+    pub fn reset(&self) {
+        self.next.store(0, Ordering::SeqCst);
+        self.fired.store(false, Ordering::SeqCst);
+        self.noted.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether the configured request already received the injected response
+    /// since the last reset.
+    pub fn fired(&self) -> bool {
+        self.fired.load(Ordering::SeqCst)
+    }
+
+    /// Returns `true` exactly once per firing since the last reset, so a caller
+    /// prints one fault-injection note per invocation even when the invocation
+    /// ends in an error after the injected response.
+    pub fn take_note(&self) -> bool {
+        self.fired.load(Ordering::SeqCst) && !self.noted.swap(true, Ordering::SeqCst)
+    }
+
+    fn matches_next_request(&self) -> bool {
+        let index = self.next.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+        if index == self.request {
+            self.fired.store(true, Ordering::SeqCst);
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// HTTPS transport used by explicit live smoke and brokered loopback TLS. Accepts only
 /// `https` requests, refuses malformed request targets before any socket is
 /// opened, verifies the peer certificate and hostname with rustls against the
@@ -21,6 +93,7 @@ pub struct LiveHttpsTransport {
     config: Arc<ClientConfig>,
     default_timeout_ms: u64,
     max_response_bytes: usize,
+    quota_injection: Option<QuotaInjection>,
 }
 
 impl LiveHttpsTransport {
@@ -68,12 +141,28 @@ impl LiveHttpsTransport {
             config: Arc::new(config),
             default_timeout_ms,
             max_response_bytes,
+            quota_injection: None,
         })
+    }
+
+    /// Arms the bounded documented quota fault injection on this transport.
+    pub fn with_quota_injection(mut self, injection: QuotaInjection) -> Self {
+        self.quota_injection = Some(injection);
+        self
+    }
+
+    /// The armed quota injection state (shared across clones), if any.
+    pub fn quota_injection(&self) -> Option<QuotaInjection> {
+        self.quota_injection.clone()
     }
 }
 
 impl Transport for LiveHttpsTransport {
     fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
+        validate_request(request)?;
+        if let Some(response) = self.injected_response(request) {
+            return Ok(response);
+        }
         let (tls, max_bytes) = self.connect(request)?;
         exchange_http(tls, request, max_bytes)
     }
@@ -83,20 +172,44 @@ impl Transport for LiveHttpsTransport {
         request: &HttpRequest,
         on_chunk: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Result<StreamedResponse, TransportError> {
+        validate_request(request)?;
+        if let Some(response) = self.injected_response(request) {
+            let accepted = response.body.is_empty() || on_chunk(&response.body);
+            return Ok(if accepted {
+                StreamedResponse {
+                    response,
+                    aborted: false,
+                }
+            } else {
+                StreamedResponse {
+                    response: HttpResponse {
+                        body: Vec::new(),
+                        ..response
+                    },
+                    aborted: true,
+                }
+            });
+        }
         let (tls, max_bytes) = self.connect(request)?;
         exchange_http_streaming(tls, request, max_bytes, on_chunk)
     }
 }
 
 impl LiveHttpsTransport {
+    fn injected_response(&self, _request: &HttpRequest) -> Option<HttpResponse> {
+        let injection = self.quota_injection.as_ref()?;
+        injection.matches_next_request().then(|| HttpResponse {
+            status: 429,
+            headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+            body: INJECTED_QUOTA_BODY.to_vec(),
+            truncated: false,
+        })
+    }
+
     fn connect(
         &self,
         request: &HttpRequest,
     ) -> Result<(StreamOwned<ClientConnection, TcpStream>, usize), TransportError> {
-        validate_request_target(request)?;
-        if request.scheme != "https" {
-            return Err(TransportError::InvalidBaseUrl);
-        }
         let server_name_text = request
             .host
             .strip_prefix('[')
@@ -162,6 +275,14 @@ impl LiveHttpsTransport {
         let max_bytes = request.max_response_bytes.min(self.max_response_bytes);
         Ok((tls, max_bytes))
     }
+}
+
+fn validate_request(request: &HttpRequest) -> Result<(), TransportError> {
+    validate_request_target(request)?;
+    if request.scheme != "https" {
+        return Err(TransportError::InvalidBaseUrl);
+    }
+    Ok(())
 }
 
 fn map_handshake_error(err: std::io::Error) -> TransportError {
@@ -484,5 +605,96 @@ mod tests {
             LiveHttpsTransport::with_root_certificates(vec![invalid], 1_000, 128),
             Err(TransportError::Tls(_))
         ));
+    }
+
+    #[test]
+    fn quota_injection_bounds_and_reset() {
+        assert!(QuotaInjection::new(0).is_none());
+        assert!(QuotaInjection::new(65).is_none());
+        assert_eq!(QuotaInjection::new(1).expect("min").request(), 1);
+        assert_eq!(QuotaInjection::new(64).expect("max").request(), 64);
+        let cert = self_signed(&["localhost"]);
+        let injection = QuotaInjection::new(1).expect("injection");
+        let transport = https_transport(&cert, 200).with_quota_injection(injection.clone());
+        let request = https_request("127.0.0.1:1".parse().unwrap(), "/", b"{}");
+        assert!(transport.quota_injection().is_some());
+        assert_eq!(transport.send(&request).expect("injected").status, 429);
+        assert!(injection.fired());
+        injection.reset();
+        assert!(!injection.fired());
+        assert_eq!(transport.send(&request).expect("injected").status, 429);
+        assert!(injection.fired());
+    }
+
+    #[test]
+    fn injected_quota_returns_documented_response_without_network() {
+        let cert = self_signed(&["localhost"]);
+        let injection = QuotaInjection::new(1).expect("injection");
+        let transport = https_transport(&cert, 200).with_quota_injection(injection.clone());
+        // Port 1 on loopback refuses connections: a response proves no socket
+        // or TLS handshake was attempted for the injected request.
+        let request = https_request(
+            "127.0.0.1:1".parse::<SocketAddr>().unwrap(),
+            "/v1/chat/completions",
+            b"{}",
+        );
+        let response = transport.send(&request).expect("injected response");
+        assert_eq!(response.status, 429);
+        assert_eq!(response.header("content-type"), Some("application/json"));
+        assert_eq!(response.body, INJECTED_QUOTA_BODY.to_vec());
+        assert_eq!(
+            response.body,
+            br#"{"error":{"code":"insufficient_quota","message":"quota exhausted"}}"#.to_vec()
+        );
+        assert!(injection.fired());
+
+        injection.reset();
+        let mut chunks = Vec::new();
+        let streamed = transport
+            .send_streaming(&request, &mut |chunk| {
+                chunks.push(chunk.to_vec());
+                true
+            })
+            .expect("injected streaming response");
+        assert!(!streamed.aborted);
+        assert_eq!(streamed.response.status, 429);
+        assert_eq!(streamed.response.body, INJECTED_QUOTA_BODY.to_vec());
+        assert_eq!(chunks, vec![INJECTED_QUOTA_BODY.to_vec()]);
+        assert!(injection.fired());
+    }
+
+    #[test]
+    fn injected_quota_replaces_only_the_configured_request() {
+        let cert = self_signed(&["localhost"]);
+        let (addr, handle) = spawn_tls_server(&cert, Reply::Fixed(OK_RESPONSE.to_vec()));
+        let injection = QuotaInjection::new(2).expect("injection");
+        let transport = https_transport(&cert, 2_000).with_quota_injection(injection.clone());
+        let request = https_request(addr, "/v1/chat/completions", b"{}");
+        let first = transport
+            .send_streaming(&request, &mut |_| true)
+            .expect("first request reaches provider");
+        assert_eq!(first.response.status, 200);
+        assert!(!injection.fired());
+        let second = transport
+            .send_streaming(&request, &mut |_| true)
+            .expect("second request is injected");
+        assert_eq!(second.response.status, 429);
+        assert_eq!(second.response.body, INJECTED_QUOTA_BODY.to_vec());
+        assert!(injection.fired());
+        handle.join().expect("server joined");
+    }
+
+    #[test]
+    fn injected_quota_note_is_emitted_once_per_firing_and_rearmed_by_reset() {
+        let injection = QuotaInjection::new(1).expect("injection");
+        assert!(!injection.take_note());
+        assert!(injection.matches_next_request());
+        assert!(injection.take_note());
+        assert!(!injection.take_note());
+        injection.reset();
+        assert!(!injection.take_note());
+        assert!(injection.matches_next_request());
+        assert!(injection.take_note());
+        assert!(!injection.take_note());
     }
 }

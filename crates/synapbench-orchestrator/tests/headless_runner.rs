@@ -230,6 +230,8 @@ fn completes_claimed_task_with_confirmed_journal_checkpoints_and_evidence() {
             journal_state: Some("confirmed"),
             provider_turns: 2,
             tool_dispatched: true,
+            injected_quota: false,
+            injected_quota_request: None,
         }
     );
 
