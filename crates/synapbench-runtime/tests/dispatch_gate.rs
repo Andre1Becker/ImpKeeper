@@ -79,6 +79,7 @@ fn dispatch_gate_error_denies_with_fixed_label_and_no_tool_io() {
         credential: None,
         dispatch_gate: Some(Box::new(|| Err("journal_conflict"))),
         report_read: None,
+        continuation_gate: None,
         deadline: None,
         clock: None,
     };
@@ -115,6 +116,7 @@ fn dispatch_gate_success_allows_single_dispatch_and_continuation() {
             Ok(())
         })),
         report_read: None,
+        continuation_gate: None,
         deadline: None,
         clock: None,
     };
@@ -186,6 +188,7 @@ fn report_read_hook_runs_once_between_read_and_continuation() {
             }
             Ok(())
         })),
+        continuation_gate: None,
         deadline: None,
         clock: None,
     };
@@ -228,6 +231,7 @@ fn report_read_hook_error_fails_closed_without_continuation_turn() {
         credential: None,
         dispatch_gate: None,
         report_read: Some(Box::new(|_| Err("checkpoint_failed"))),
+        continuation_gate: None,
         deadline: None,
         clock: None,
     };
@@ -314,4 +318,107 @@ fn run_report_continuation_rejects_mismatched_citation() {
     assert_eq!(result.outcome, Outcome::CitationMismatch);
     assert!(result.answer.is_none());
     assert_eq!(result.events, vec!["provider_started", "failed"]);
+}
+
+#[test]
+fn continuation_gate_denial_ends_run_with_hook_failed_without_continuation_turn() {
+    let turns = Arc::new(AtomicU32::new(0));
+    let gate_calls = Arc::new(AtomicU32::new(0));
+    let turn_counter = turns.clone();
+    let turn_state = turns.clone();
+    let gate_counter = gate_calls.clone();
+    let policy = PolicyEngine::new();
+    let controls = DispatchControls {
+        isolation_required: false,
+        isolation_satisfied: true,
+        approval: None,
+        credential: None,
+        dispatch_gate: None,
+        report_read: None,
+        continuation_gate: Some(Box::new(move || {
+            gate_counter.fetch_add(1, Ordering::SeqCst);
+            Err("emergency_stop_active")
+        })),
+        deadline: None,
+        clock: None,
+    };
+    let called = Arc::new(AtomicBool::new(false));
+    let result = run_report(
+        request(),
+        &policy,
+        controls,
+        move |_| {
+            turn_counter.fetch_add(1, Ordering::SeqCst);
+            if turn_state.load(Ordering::SeqCst) == 1 {
+                tool_turn()
+            } else {
+                citation_turn()
+            }
+        },
+        read_job(called.clone()),
+        || false,
+    );
+    assert_eq!(result.outcome, Outcome::HookFailed);
+    assert_eq!(result.denial_reason, Some("emergency_stop_active"));
+    assert_eq!(gate_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(turns.load(Ordering::SeqCst), 1);
+    assert!(result.answer.is_none());
+    assert_eq!(
+        result.events,
+        vec!["provider_started", "report_read", "failed"]
+    );
+    assert!(called.load(Ordering::SeqCst));
+}
+
+#[test]
+fn continuation_gate_allows_continuation_with_fixed_event() {
+    let gate_calls = Arc::new(AtomicU32::new(0));
+    let gate_counter = gate_calls.clone();
+    let policy = PolicyEngine::new();
+    let controls = DispatchControls {
+        isolation_required: false,
+        isolation_satisfied: true,
+        approval: None,
+        credential: None,
+        dispatch_gate: None,
+        report_read: None,
+        continuation_gate: Some(Box::new(move || {
+            gate_counter.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })),
+        deadline: None,
+        clock: None,
+    };
+    let turns = Arc::new(AtomicU32::new(0));
+    let turn_counter = turns.clone();
+    let turn_state = turns.clone();
+    let result = run_report(
+        request(),
+        &policy,
+        controls,
+        move |_| {
+            turn_counter.fetch_add(1, Ordering::SeqCst);
+            if turn_state.load(Ordering::SeqCst) == 1 {
+                tool_turn()
+            } else {
+                citation_turn()
+            }
+        },
+        read_job(Arc::new(AtomicBool::new(false))),
+        || false,
+    );
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(gate_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(turns.load(Ordering::SeqCst), 2);
+    assert!(result.answer.is_some());
+    assert_eq!(
+        result.events,
+        vec![
+            "provider_started",
+            "report_read",
+            "continuation_gate_allowed",
+            "provider_started",
+            "completed"
+        ]
+    );
 }

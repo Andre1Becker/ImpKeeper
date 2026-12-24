@@ -62,7 +62,7 @@ use crate::{
 };
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 21;
+pub const RUNNER_CONTRACT_VERSION: u32 = 22;
 /// Synthetic account id used by the loopback fixture route.
 pub const RUNNER_LOOPBACK_ACCOUNT: &str = "loopback-fixture";
 /// Maximum goal length accepted by the runner and stored in a checkpoint.
@@ -79,6 +79,9 @@ const TOOL_NAME: &str = "read_test_report";
 /// Fixed reason used when an unconfirmed dispatched read has no authoritative
 /// read-back source on restart.
 const READ_BACK_UNAVAILABLE: &str = "read_back_unavailable";
+const SAFE_POINT_FRESH_STEPS: [i64; 2] = [1, 2];
+const SAFE_POINT_CONTINUE_STEPS: [i64; 2] = [2, 3];
+const EMERGENCY_STOP_LABELS: [&str; 2] = ["emergency_stop_active", "emergency_stop_not_released"];
 
 struct ArcClock(Arc<dyn Clock>);
 
@@ -339,8 +342,107 @@ fn storage_label(error: &StorageError) -> &'static str {
         StorageError::JournalConflict { .. } => "journal_conflict",
         StorageError::Redaction(_) => "redaction_failed",
         StorageError::InvalidTaskTransition { .. } => "invalid_transition",
+        StorageError::Emergency(label) => label,
         _ => "storage_error",
     }
+}
+
+fn is_safe_point_refusal(label: &str) -> bool {
+    EMERGENCY_STOP_LABELS.contains(&label)
+        || matches!(label, "steering_invalidated" | "approval_invalidated")
+}
+
+fn steering_step_label(
+    orch: &Orchestrator,
+    request: &RunnerRequest<'_>,
+    steps: &[i64],
+) -> Result<Option<&'static str>, RunnerError> {
+    let records = orch
+        .database()
+        .list_steering(request.project_id, request.task_id)?;
+    if records.iter().any(|record| {
+        record
+            .invalidated_steps
+            .iter()
+            .any(|step| steps.contains(step))
+    }) {
+        return Ok(Some("steering_invalidated"));
+    }
+    Ok(None)
+}
+
+fn safe_point_label(
+    orch: &Orchestrator,
+    request: &RunnerRequest<'_>,
+    steps: &[i64],
+    approval_id: Option<&str>,
+) -> Result<Option<&'static str>, RunnerError> {
+    if let Some(label) = orch
+        .database()
+        .emergency_start_block(request.project_id, request.task_id)?
+    {
+        return Ok(Some(label));
+    }
+    let records = orch
+        .database()
+        .list_steering(request.project_id, request.task_id)?;
+    if let Some(approval_id) = approval_id
+        && records.iter().any(|record| {
+            record
+                .invalidated_approvals
+                .iter()
+                .any(|id| id == approval_id)
+        })
+    {
+        return Ok(Some("approval_invalidated"));
+    }
+    if records.iter().any(|record| {
+        record
+            .invalidated_steps
+            .iter()
+            .any(|step| steps.contains(step))
+    }) {
+        return Ok(Some("steering_invalidated"));
+    }
+    Ok(None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn block_at_safe_point(
+    orch: &mut Orchestrator,
+    request: &RunnerRequest<'_>,
+    reason: &'static str,
+    claimed: Option<&ClaimedTask>,
+    clock: Arc<dyn Clock>,
+    redactor: &dyn PayloadRedactor,
+    idem_key: &str,
+    mut out: RunnerOutcome,
+) -> Result<RunnerOutcome, RunnerError> {
+    let blocked = if EMERGENCY_STOP_LABELS.contains(&reason) {
+        let version = task_version(orch, request)?;
+        orch.block(
+            request.project_id,
+            request.task_id,
+            version,
+            reason,
+            clock.as_ref(),
+            redactor,
+        )?
+    } else {
+        let source = claimed.ok_or(RunnerError::InvalidInput("steering_invalidated"))?;
+        let current = current_task(orch, request.project_id, request.task_id)?;
+        let mut refreshed = source.clone();
+        refreshed.task.version = current.version;
+        let fence = DelegationFence::from_claim(&refreshed)?;
+        orch.database_mut()
+            .block_delegation_parent(fence, reason, clock.as_ref(), redactor)?
+    };
+    out.outcome = "failed";
+    out.reason = Some(reason.to_string());
+    out.status = Some(blocked.status.as_str().to_string());
+    out.task_version = Some(blocked.version);
+    out.journal_state = journal_state(orch, request.project_id, request.task_id, idem_key);
+    Ok(out)
 }
 
 fn valid_token(label: &'static str, value: &str, max: usize) -> Result<(), RunnerError> {
@@ -1545,6 +1647,7 @@ fn run_claimed(
                 &active,
                 failover_scheduled,
                 approvals,
+                claimed,
             )
         }
         Phase::ReconcileUnconfirmed { idem_key } => {
@@ -1581,6 +1684,7 @@ fn run_claimed(
                 out,
                 &active,
                 failover_scheduled,
+                claimed,
             )
         }
         Phase::Finalize {
@@ -1596,6 +1700,7 @@ fn run_claimed(
             citation,
             checkpoint_version,
             out,
+            claimed,
         ),
     }
 }
@@ -1613,9 +1718,21 @@ fn run_fresh(
     active: &ActiveRoute,
     failover_scheduled: &Cell<bool>,
     shared_approvals: Option<&ApprovalStore>,
+    claimed: &ClaimedTask,
 ) -> Result<RunnerOutcome, RunnerError> {
     let effect_id = idem_key.clone();
-
+    if let Some(label) = safe_point_label(orch, request, &SAFE_POINT_FRESH_STEPS, None)? {
+        return block_at_safe_point(
+            orch,
+            request,
+            label,
+            Some(claimed),
+            clock,
+            redactor,
+            &idem_key,
+            out,
+        );
+    }
     let (client, context) = runner_client(request, active);
     let initial = CheckpointDraft::minimal(
         1,
@@ -1666,6 +1783,25 @@ fn run_fresh(
             Err(_) => return Err(RunnerError::Approval),
         }
     }
+    if let Some(label) = safe_point_label(
+        orch,
+        request,
+        &SAFE_POINT_FRESH_STEPS,
+        Some(approval_id.as_str()),
+    )? {
+        out.checkpoints = saved_checkpoints.get();
+        out.checkpoint_version = saved_checkpoint_version.get();
+        return block_at_safe_point(
+            orch,
+            request,
+            label,
+            Some(claimed),
+            clock,
+            redactor,
+            &idem_key,
+            out,
+        );
+    }
     let policy = PolicyEngine::new();
 
     let dispatched = Cell::new(false);
@@ -1696,6 +1832,7 @@ fn run_fresh(
     let idem_key_ref = idem_key.as_str();
     let effect_id_ref = effect_id.as_str();
     let payload_ref = &payload;
+    let approval_id_ref = approval_id.as_str();
     let gate_clock = clock.clone();
     let orch_cell = RefCell::new(&mut *orch);
     let dispatched_ref = &dispatched;
@@ -1708,6 +1845,22 @@ fn run_fresh(
         let gate_clock = gate_clock.clone();
         move || -> Result<(), &'static str> {
             let mut orch = orch_cell.borrow_mut();
+            match safe_point_label(
+                &orch,
+                request,
+                &SAFE_POINT_FRESH_STEPS,
+                Some(approval_id_ref),
+            ) {
+                Ok(None) => {}
+                Ok(Some(label)) => {
+                    gate_failure_ref.set(Some(label));
+                    return Err(label);
+                }
+                Err(_) => {
+                    gate_failure_ref.set(Some("storage_error"));
+                    return Err("storage_error");
+                }
+            }
             if orch
                 .heartbeat(
                     project_id,
@@ -1808,6 +1961,18 @@ fn run_fresh(
         }
     };
 
+    let continuation_gate = {
+        let orch_cell = &orch_cell;
+        move || -> Result<(), &'static str> {
+            let orch = orch_cell.borrow();
+            match safe_point_label(&orch, request, &SAFE_POINT_CONTINUE_STEPS, None) {
+                Ok(None) => Ok(()),
+                Ok(Some(label)) => Err(label),
+                Err(_) => Err("storage_error"),
+            }
+        }
+    };
+
     let controls = DispatchControls {
         isolation_required: false,
         isolation_satisfied: true,
@@ -1819,6 +1984,7 @@ fn run_fresh(
         credential: None,
         dispatch_gate: Some(Box::new(dispatch_gate)),
         report_read: Some(Box::new(report_read)),
+        continuation_gate: Some(Box::new(continuation_gate)),
         deadline,
         clock: clock_ref,
     };
@@ -1839,6 +2005,18 @@ fn run_fresh(
 
     if result.outcome == Outcome::HookFailed {
         let label = result.denial_reason.unwrap_or("hook_failed");
+        if confirmed.get() && is_safe_point_refusal(label) {
+            return block_at_safe_point(
+                orch,
+                request,
+                label,
+                Some(claimed),
+                clock,
+                redactor,
+                &idem_key,
+                out,
+            );
+        }
         out.outcome = "failed";
         out.reason = Some(label.to_string());
         out.status = outcome_status(orch, request.project_id, request.task_id);
@@ -1872,7 +2050,7 @@ fn run_fresh(
             );
         }
         return finish_completed(
-            orch, request, answer, &idem_key, proof, out, clock, redactor,
+            orch, request, answer, &idem_key, proof, out, clock, redactor, claimed,
         );
     }
 
@@ -1904,6 +2082,18 @@ fn run_fresh(
             .get()
             .or(result.denial_reason)
             .unwrap_or("tool_denied");
+        if is_safe_point_refusal(label) && !dispatched.get() {
+            return block_at_safe_point(
+                orch,
+                request,
+                label,
+                Some(claimed),
+                clock,
+                redactor,
+                &idem_key,
+                out,
+            );
+        }
         if label == "journal_conflict"
             && let Ok(entry) = orch.database().get_journal(&idem_key)
             && entry.project_id == request.project_id
@@ -1992,7 +2182,20 @@ fn run_continue(
     mut out: RunnerOutcome,
     active: &ActiveRoute,
     failover_scheduled: &Cell<bool>,
+    claimed: &ClaimedTask,
 ) -> Result<RunnerOutcome, RunnerError> {
+    if let Some(label) = safe_point_label(orch, request, &SAFE_POINT_CONTINUE_STEPS, None)? {
+        return block_at_safe_point(
+            orch,
+            request,
+            label,
+            Some(claimed),
+            clock,
+            redactor,
+            &idem_key,
+            out,
+        );
+    }
     let (client, context) = runner_client(request, active);
     let provider_failure_label: Cell<Option<&'static str>> = Cell::new(None);
     let provider_turns = Cell::new(0u32);
@@ -2036,6 +2239,7 @@ fn run_continue(
         out,
         active,
         failover_scheduled,
+        claimed,
     )
 }
 
@@ -2050,7 +2254,20 @@ fn finalize_from_checkpoint(
     citation: Citation,
     checkpoint_version: u32,
     mut out: RunnerOutcome,
+    claimed: &ClaimedTask,
 ) -> Result<RunnerOutcome, RunnerError> {
+    if let Some(label) = steering_step_label(orch, request, &SAFE_POINT_CONTINUE_STEPS)? {
+        return block_at_safe_point(
+            orch,
+            request,
+            label,
+            Some(claimed),
+            clock,
+            redactor,
+            &idem_key,
+            out,
+        );
+    }
     let answer = format!(
         "`{}` failed at `{}:{}`.",
         citation.test, citation.file, citation.line
@@ -2143,6 +2360,7 @@ fn finish_continuation(
     out: RunnerOutcome,
     active: &ActiveRoute,
     failover_scheduled: &Cell<bool>,
+    claimed: &ClaimedTask,
 ) -> Result<RunnerOutcome, RunnerError> {
     if result.outcome == Outcome::Completed {
         let Some(answer) = result.answer.clone().filter(|value| !value.is_empty()) else {
@@ -2169,7 +2387,9 @@ fn finish_continuation(
                 idem_key,
             );
         }
-        return finish_completed(orch, request, answer, idem_key, proof, out, clock, redactor);
+        return finish_completed(
+            orch, request, answer, idem_key, proof, out, clock, redactor, claimed,
+        );
     }
     if result.outcome == Outcome::Waiting {
         return finish_waiting(
@@ -2574,7 +2794,20 @@ fn finish_completed(
     mut out: RunnerOutcome,
     clock: Arc<dyn Clock>,
     redactor: &dyn PayloadRedactor,
+    claimed: &ClaimedTask,
 ) -> Result<RunnerOutcome, RunnerError> {
+    if let Some(label) = steering_step_label(orch, request, &SAFE_POINT_CONTINUE_STEPS)? {
+        return block_at_safe_point(
+            orch,
+            request,
+            label,
+            Some(claimed),
+            clock,
+            redactor,
+            idem_key,
+            out,
+        );
+    }
     if let Err(error) = orch.heartbeat(
         request.project_id,
         request.task_id,

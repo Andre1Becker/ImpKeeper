@@ -49,7 +49,8 @@ pub enum Outcome {
     Waiting,
     ProviderFailed,
     ToolTimeout,
-    /// The report was read but the optional post-read hook failed closed.
+    /// The report was read but the optional post-read hook or pre-continuation
+    /// gate failed closed.
     HookFailed,
 }
 
@@ -119,6 +120,10 @@ pub enum CredentialGate {
 /// as a citation and before the continuation provider turn.
 pub type ReportReadHook<'a> = Box<dyn FnMut(&Citation) -> Result<(), &'static str> + 'a>;
 
+/// Optional fail-closed gate invoked once after the report-read hook and
+/// before the continuation provider turn.
+pub type ContinuationGate<'a> = Box<dyn FnMut() -> Result<(), &'static str> + 'a>;
+
 /// Dispatch-time controls. Isolation flags are fixture capabilities here; this
 /// slice proves fail-closed policy wiring, not a filesystem sandbox.
 #[derive(Default)]
@@ -136,6 +141,11 @@ pub struct DispatchControls<'a> {
     /// `Err(label)` fails closed with that fixed label, runs no continuation
     /// turn and writes nothing further.
     pub report_read: Option<ReportReadHook<'a>>,
+    /// Optional fail-closed gate invoked once after the report-read hook and
+    /// before the continuation provider turn. Returning `Err(label)` ends the
+    /// run as `HookFailed` with that fixed label and runs no continuation
+    /// provider turn.
+    pub continuation_gate: Option<ContinuationGate<'a>>,
     /// Absolute unix-second deadline for the single tool dispatch.
     pub deadline: Option<i64>,
     pub clock: Option<&'a dyn Clock>,
@@ -829,6 +839,17 @@ pub fn run_report<I: IntoIterator<Item = NormalizedEvent>>(
         if let Some(hook) = controls.report_read.as_mut() {
             match hook(&report) {
                 Ok(()) => events.push("report_recorded"),
+                Err(label) => {
+                    return Err(Failure::Runtime {
+                        outcome: Outcome::HookFailed,
+                        reason: Some(label),
+                    });
+                }
+            }
+        }
+        if let Some(gate) = controls.continuation_gate.as_mut() {
+            match gate() {
+                Ok(()) => events.push("continuation_gate_allowed"),
                 Err(label) => {
                     return Err(Failure::Runtime {
                         outcome: Outcome::HookFailed,

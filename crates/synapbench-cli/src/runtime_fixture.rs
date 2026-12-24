@@ -468,6 +468,7 @@ pub fn run(scenario: Scenario) -> Result<Value, Box<dyn std::error::Error>> {
         credential: credential_check,
         dispatch_gate: None,
         report_read: None,
+        continuation_gate: None,
         deadline,
         clock: clock_ref,
     };
