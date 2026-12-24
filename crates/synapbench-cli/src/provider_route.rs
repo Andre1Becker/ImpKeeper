@@ -19,11 +19,11 @@ use synapbench_providers::quota_failover::{QuotaState, RouteCandidate, RouteRequ
 use synapbench_security::approvals::ApprovalStore;
 use synapbench_security::audit::AuditLog;
 use synapbench_security::broker::{Broker, GrantStore};
+use synapbench_security::secret_input::{MAX_PASSPHRASE_BYTES, validate_passphrase_text};
 use synapbench_security::vault::Vault;
 
 pub(crate) const MAX_PROVIDER_PATH_CHARS: usize = 1024;
 const MAX_ROUTE_FILE_BYTES: usize = 16 * 1024;
-const MAX_PASSPHRASE_BYTES: usize = 512;
 const PROVIDER_ROUTE_VERSION_V1: u32 = 1;
 const PROVIDER_ROUTE_VERSION_V2: u32 = 2;
 const PROVIDER: &str = "openai_compatible";
@@ -195,6 +195,12 @@ pub(crate) fn normalized_path(path: &Path) -> Option<PathBuf> {
 }
 
 pub(crate) fn same_path(left: &Path, right: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    if let (Ok(left), Ok(right)) = (std::fs::metadata(left), std::fs::metadata(right))
+        && (left.dev(), left.ino()) == (right.dev(), right.ino())
+    {
+        return true;
+    }
     match (normalized_path(left), normalized_path(right)) {
         (Some(left), Some(right)) => left == right,
         _ => left == right,
@@ -548,17 +554,10 @@ pub(crate) fn read_passphrase_file(
         return Err(provider_route_error(command));
     }
     let content = std::fs::read_to_string(path).map_err(|_| provider_route_error(command))?;
-    let trimmed = content
-        .strip_suffix("\r\n")
-        .or_else(|| content.strip_suffix('\n'))
-        .unwrap_or(&content);
-    if trimmed.is_empty()
-        || trimmed.len() > MAX_PASSPHRASE_BYTES
-        || trimmed.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
-    {
-        return Err(provider_route_error(command));
-    }
-    Ok(trimmed.to_string())
+    // Shared content rule with `synapbench vault` (runner contract 21, ADR 0139).
+    let passphrase =
+        validate_passphrase_text(&content).ok_or_else(|| provider_route_error(command))?;
+    Ok(passphrase.to_string())
 }
 
 /// Opens the vault, broker audit log, durable grant store, WP03 capability
@@ -619,4 +618,133 @@ pub(crate) fn prepare_provider_auth(
         credential_ref: config.credential_ref.clone(),
         transport,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    const DOC: &str = include_str!("../../../docs/runbooks/live-smoke.md");
+
+    fn documented_seed_bash_blocks() -> Vec<String> {
+        let heading = "## Seed a live provider route for `run` and `serve`";
+        let start = DOC.find(heading).expect("seed runbook heading");
+        let rest = &DOC[start..];
+        let end = rest[heading.len()..]
+            .find("\n## ")
+            .map(|offset| heading.len() + offset)
+            .unwrap_or(rest.len());
+        let section = &rest[..end];
+        let mut blocks = Vec::new();
+        let mut current: Option<Vec<String>> = None;
+        for line in section.lines() {
+            let trimmed = line.trim_start();
+            if current.is_none() {
+                if trimmed == "```bash" {
+                    current = Some(Vec::new());
+                }
+            } else if trimmed == "```" {
+                blocks.push(current.take().expect("open block").join("\n"));
+            } else {
+                current
+                    .as_mut()
+                    .expect("open block")
+                    .push(trimmed.to_string());
+            }
+        }
+        assert!(current.is_none(), "unterminated bash block in seed runbook");
+        blocks
+    }
+
+    #[test]
+    fn documented_v2_route_json_passes_route_file_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let route_dir = dir.path().join("live-route");
+        fs::create_dir(&route_dir).unwrap();
+        fs::set_permissions(&route_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let shims = dir.path().join("shims");
+        fs::create_dir(&shims).unwrap();
+        let shim = shims.join("synapbench");
+        fs::write(&shim, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let vault = dir.path().join("provider.vault");
+        let passphrase = dir.path().join("vault.passphrase");
+        let capability = dir.path().join("capability.sqlite");
+        for path in [&vault, &passphrase, &capability] {
+            fs::write(path, b"placeholder\n").unwrap();
+        }
+        let audit = dir.path().join("operator-audit.sqlite");
+        let grants = dir.path().join("grants.sqlite");
+        let block = documented_seed_bash_blocks()
+            .into_iter()
+            .find(|block| block.contains("route-v2.json") && block.contains("version:2"))
+            .expect("documented version-2 route block");
+        let script = format!("set -euo pipefail\numask 077\n{block}");
+        let out = Command::new("bash")
+            .arg("-c")
+            .arg(&script)
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", shims.display()))
+            .env("ROUTE", &route_dir)
+            .env("V", &vault)
+            .env("P", &passphrase)
+            .env("A", &audit)
+            .env("C", &capability)
+            .env("G", &grants)
+            .env("DEEPSEEK_BASE", "https://api.deepseek.com/v1")
+            .env("MISTRAL_BASE", "https://api.mistral.ai/v1")
+            .env("DEEPSEEK_MODEL", "deepseek-chat")
+            .env("DEEPSEEK_VERSION", "v1")
+            .env("MISTRAL_MODEL", "mistral-small")
+            .env("MISTRAL_VERSION", "v1")
+            .output()
+            .expect("bash");
+        assert!(
+            out.status.success(),
+            "block 5 failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let route_path = route_dir.join("route-v2.json");
+        let config = load_provider_route(&route_path, "run").expect("documented route validates");
+        assert_eq!(config.base_url, "https://api.deepseek.com/v1");
+        assert_eq!(config.model, "deepseek-chat");
+        assert_eq!(config.model_version, "v1");
+        assert_eq!(config.account_id, "deepseek-api");
+        assert_eq!(config.credential_ref, "deepseek-key");
+        assert_eq!(config.vault_file, vault);
+        assert_eq!(config.vault_passphrase_file, passphrase);
+        assert_eq!(config.grant_store_file, grants);
+        assert_eq!(config.broker_audit_db, audit);
+        assert_eq!(config.capability_db, capability);
+        assert_eq!(config.ca_certificate_file, None);
+        let failover = config
+            .failover
+            .as_ref()
+            .expect("documented failover object");
+        assert!(!failover.paid_fallback_authorized);
+        assert_eq!(failover.routes.len(), 1);
+        let route = &failover.routes[0];
+        assert_eq!(route.base_url, "https://api.mistral.ai/v1");
+        assert_eq!(route.model, "mistral-small");
+        assert_eq!(route.model_version, "v1");
+        assert_eq!(route.account_id, "mistral-api");
+        assert_eq!(route.credential_ref, "mistral-key");
+        assert!(route.fallback_billed);
+
+        // Exercise the runner failover validation directly on the built config.
+        let runner_routes = failover_runner_routes(failover);
+        let candidates = failover_candidates(failover, |_| false);
+        let requirements = failover_requirements(failover);
+        let runner = runner_failover(failover, &candidates, &requirements, &runner_routes);
+        validate_production_failover(&runner, &config.account_id, &config.model)
+            .expect("runner failover validation");
+        validate_provider_route_paths(&config, &dir.path().join("orchestrator.sqlite"), "run")
+            .expect("route store paths are distinct");
+    }
 }

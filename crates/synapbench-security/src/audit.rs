@@ -161,7 +161,11 @@ pub struct AuditLog {
 
 impl AuditLog {
     pub fn open(path: &Path, clock: Arc<dyn Clock>) -> Result<Self, AuditError> {
-        let mut conn = Connection::open(path)?;
+        let mut conn = Connection::open_with_flags(
+            path,
+            OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        conn.busy_timeout(Duration::from_secs(5))?;
         synapbench_storage::migrations::apply(&mut conn, clock.as_ref())
             .map_err(|_| AuditError::AppendOnly)?;
         Ok(Self {
@@ -186,7 +190,9 @@ impl AuditLog {
     pub fn open_existing(path: &Path, clock: Arc<dyn Clock>) -> Result<Self, AuditError> {
         let conn = Connection::open_with_flags(
             path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         conn.busy_timeout(Duration::from_secs(5))?;
         let audit_tables: i64 = conn.query_row(
@@ -205,30 +211,115 @@ impl AuditLog {
     }
 
     pub fn append(&self, input: AuditInput) -> Result<AuditEntry, AuditError> {
-        if contains_forbidden_key(&input.detail) {
+        self.append_excluding(input, &[])
+    }
+
+    /// Adds per-append redaction checks without retaining copies of secrets.
+    pub fn append_excluding(
+        &self,
+        input: AuditInput,
+        excluded: &[&str],
+    ) -> Result<AuditEntry, AuditError> {
+        self.append_checked(input, excluded, false, false)
+    }
+
+    /// Like [`Self::append_excluding`], but verifies the whole hash chain inside
+    /// the same immediate transaction that reads the head and appends. A broken
+    /// chain returns `ChainBroken` and writes nothing. This is the admission
+    /// check for operator commands whose destination mutation follows the
+    /// append; it detects accidental or partial corruption, not an attacker who
+    /// can rewrite the whole database. It costs one full-chain scan per call,
+    /// so general appenders keep the head-only path.
+    ///
+    /// Per-append `excluded` values are checked against caller-supplied fields
+    /// (`project_id`, `actor` and `detail`), not against the fixed `action`,
+    /// `outcome` or `target` literals. Values registered with
+    /// [`Self::deny_secret_value`] remain checked against every field.
+    pub fn append_verified_excluding(
+        &self,
+        input: AuditInput,
+        excluded: &[&str],
+    ) -> Result<AuditEntry, AuditError> {
+        self.append_checked(input, excluded, true, false)
+    }
+
+    /// Like [`Self::append_verified_excluding`], but also checks the `target`
+    /// field against `excluded` for callers whose target is caller-supplied
+    /// rather than a fixed label.
+    pub fn append_verified_excluding_with_caller_target(
+        &self,
+        input: AuditInput,
+        excluded: &[&str],
+    ) -> Result<AuditEntry, AuditError> {
+        self.append_checked(input, excluded, true, true)
+    }
+
+    fn append_checked(
+        &self,
+        input: AuditInput,
+        excluded: &[&str],
+        verify_chain: bool,
+        caller_target: bool,
+    ) -> Result<AuditEntry, AuditError> {
+        fn contains(value: &serde_json::Value, secret: &str) -> bool {
+            match value {
+                serde_json::Value::String(text) => text.contains(secret),
+                serde_json::Value::Array(items) => items.iter().any(|item| contains(item, secret)),
+                serde_json::Value::Object(fields) => fields
+                    .iter()
+                    .any(|(key, item)| key.contains(secret) || contains(item, secret)),
+                _ => false,
+            }
+        }
+        let action = input.action.as_str();
+        let project_id = input.project_id.as_deref().unwrap_or_default();
+        let forbidden_hit = self
+            .forbidden_values
+            .iter()
+            .filter(|secret| !secret.is_empty())
+            .any(|secret| {
+                [
+                    project_id,
+                    input.actor.as_str(),
+                    input.target.as_str(),
+                    input.outcome.as_str(),
+                    action,
+                ]
+                .iter()
+                .any(|field| field.contains(secret.as_str()))
+                    || contains(&input.detail, secret.as_str())
+            });
+        let excluded_hit = excluded
+            .iter()
+            .copied()
+            .filter(|secret| !secret.is_empty())
+            .any(|secret| {
+                (caller_target && input.target.contains(secret))
+                    || project_id.contains(secret)
+                    || input.actor.contains(secret)
+                    || contains(&input.detail, secret)
+            });
+        if contains_forbidden_key(&input.detail) || forbidden_hit || excluded_hit {
             return Err(AuditError::SecretInEntry);
         }
         let detail_json =
             serde_json::to_string(&input.detail).map_err(|_| AuditError::Serialization)?;
-        let action = input.action.as_str();
-        let scan_text = format!(
-            "{} {} {} {} {}",
-            input.project_id.as_deref().unwrap_or_default(),
-            input.actor,
-            input.target,
-            input.outcome,
-            detail_json
-        );
-        if self
+        let mut detail_secrets = self
             .forbidden_values
             .iter()
-            .any(|secret| scan_text.contains(secret.as_str()))
-        {
+            .map(String::as_str)
+            .chain(excluded.iter().copied())
+            .filter(|secret| !secret.is_empty());
+        if detail_secrets.any(|secret| detail_json.contains(secret)) {
             return Err(AuditError::SecretInEntry);
         }
-        let conn = self.conn.lock().expect("audit connection lock");
+        let mut conn = self.conn.lock().expect("audit connection lock");
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if verify_chain {
+            verify_entries_in(&tx)?;
+        }
         let prev_hash: String = {
-            let mut stmt = conn.prepare("SELECT hash FROM audit_log ORDER BY seq DESC LIMIT 1")?;
+            let mut stmt = tx.prepare("SELECT hash FROM audit_log ORDER BY seq DESC LIMIT 1")?;
             let mut rows = stmt.query([])?;
             match rows.next()? {
                 Some(row) => row.get::<_, String>(0)?,
@@ -237,7 +328,7 @@ impl AuditLog {
         };
         let created_at = self.clock.now_unix_seconds();
         let hash = chain_hash(&prev_hash, &input, action, &detail_json, created_at)?;
-        conn.execute(
+        tx.execute(
             "INSERT INTO audit_log
              (project_id, actor, action, target, outcome, detail_json, created_at, prev_hash, hash, schema_version)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
@@ -254,7 +345,8 @@ impl AuditLog {
                 AUDIT_SCHEMA_VERSION,
             ],
         )?;
-        let seq = conn.last_insert_rowid();
+        let seq = tx.last_insert_rowid();
+        tx.commit()?;
         Ok(AuditEntry {
             seq,
             project_id: input.project_id,
@@ -463,6 +555,71 @@ mod tests {
     }
 
     #[test]
+    fn excluded_values_skip_fixed_audit_literals_and_check_caller_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.db");
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock::new(1000));
+        let audit = AuditLog::open(&path, clock).unwrap();
+        let input = AuditInput {
+            project_id: Some("project-a".into()),
+            actor: "owner".into(),
+            action: AuditAction::PolicyChange,
+            target: "vault".into(),
+            outcome: "intent".into(),
+            detail: json!({"change": "requested"}),
+        };
+        let excluded = ["intent", "vault", "policy_change"];
+        let entry = audit
+            .append_verified_excluding(input.clone(), &excluded)
+            .unwrap();
+        assert_eq!(entry.outcome, "intent");
+        for (label, attempt) in [
+            (
+                "project_id",
+                AuditInput {
+                    project_id: Some("project-intent".into()),
+                    ..input.clone()
+                },
+            ),
+            (
+                "actor",
+                AuditInput {
+                    actor: "owner-vault".into(),
+                    ..input.clone()
+                },
+            ),
+            (
+                "detail",
+                AuditInput {
+                    detail: json!({"note": "the intent value"}),
+                    ..input.clone()
+                },
+            ),
+        ] {
+            assert!(
+                matches!(
+                    audit.append_verified_excluding(attempt, &excluded),
+                    Err(AuditError::SecretInEntry)
+                ),
+                "{label} must be refused"
+            );
+        }
+        let caller_target = AuditInput {
+            target: "intent-target".into(),
+            ..input
+        };
+        // Fixed-literal mode ignores the target; the caller-target variant checks it.
+        audit
+            .append_verified_excluding(caller_target.clone(), &excluded)
+            .unwrap();
+        assert!(matches!(
+            audit.append_verified_excluding_with_caller_target(caller_target, &excluded),
+            Err(AuditError::SecretInEntry)
+        ));
+        assert_eq!(audit.entries().unwrap().len(), 2);
+    }
+
+    #[test]
     fn update_and_delete_are_denied_by_triggers_and_mutation_api_is_absent() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("audit.db");
@@ -483,6 +640,39 @@ mod tests {
             Err(AuditError::AppendOnly)
         ));
         assert_eq!(audit.entries().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn verified_append_refuses_a_broken_chain_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.db");
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock::new(1000));
+        let audit = AuditLog::open(&path, clock).unwrap();
+        audit
+            .append_verified_excluding(input(AuditAction::AuthSuccess), &[])
+            .unwrap();
+        audit
+            .append_verified_excluding(input(AuditAction::PolicyChange), &[])
+            .unwrap();
+        {
+            let conn = audit.raw_connection();
+            conn.execute("DROP TRIGGER audit_log_no_update", [])
+                .unwrap();
+            conn.execute(
+                "UPDATE audit_log SET outcome = 'tampered' WHERE seq = 1",
+                [],
+            )
+            .unwrap();
+        }
+        // The plain append trusts the head and still succeeds; the verified
+        // path refuses and leaves the row count unchanged.
+        assert!(matches!(
+            audit.append_verified_excluding(input(AuditAction::PolicyChange), &[]),
+            Err(AuditError::ChainBroken(1))
+        ));
+        assert_eq!(audit.entries().unwrap().len(), 2);
+        audit.append(input(AuditAction::PolicyChange)).unwrap();
+        assert_eq!(audit.entries().unwrap().len(), 3);
     }
 
     #[test]
@@ -621,5 +811,60 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[1].action, "telemetry_prune");
         assert_eq!(entries[1].prev_hash, entries[0].hash);
+    }
+    #[test]
+    fn concurrent_connections_serialize_audit_head_read_and_insert() {
+        use std::sync::Barrier;
+        struct PausedClock {
+            arrived: Arc<Barrier>,
+            resume: Arc<Barrier>,
+        }
+        impl Clock for PausedClock {
+            fn now_unix_seconds(&self) -> i64 {
+                self.arrived.wait();
+                self.resume.wait();
+                1
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.sqlite");
+        let clock = Arc::new(FixedClock::new(1));
+        drop(AuditLog::open(&path, clock.clone()).unwrap());
+        let arrived = Arc::new(Barrier::new(2));
+        let resume = Arc::new(Barrier::new(2));
+        let first = AuditLog::open_existing(
+            &path,
+            Arc::new(PausedClock {
+                arrived: arrived.clone(),
+                resume: resume.clone(),
+            }),
+        )
+        .unwrap();
+        let second = AuditLog::open_existing(&path, clock).unwrap();
+        let mut probe = Connection::open(&path).unwrap();
+        probe.busy_timeout(Duration::ZERO).unwrap();
+        let input = |actor: &str| AuditInput {
+            project_id: None,
+            actor: actor.into(),
+            action: AuditAction::PolicyChange,
+            target: "fixture".into(),
+            outcome: "intent".into(),
+            detail: serde_json::json!({}),
+        };
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| first.append(input("first")));
+            arrived.wait();
+            let lock_probe =
+                probe.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate);
+            let locked = matches!(lock_probe, Err(rusqlite::Error::SqliteFailure(error, _)) if error.code == rusqlite::ErrorCode::DatabaseBusy);
+            drop(lock_probe);
+            let next = scope.spawn(|| second.append(input("second")));
+            resume.wait();
+            let first = first.join().unwrap().unwrap();
+            let next = next.join().unwrap().unwrap();
+            assert!(locked, "head read must be under a SQLite write reservation");
+            assert_eq!(next.prev_hash, first.hash);
+            assert_eq!(second.verify_chain().unwrap(), vec![first, next]);
+        });
     }
 }

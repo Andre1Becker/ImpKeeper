@@ -22,6 +22,7 @@ mod live_smoke_fixture;
 mod mcp_fixture;
 mod orchestrator_fixture;
 mod pool_fixture;
+mod provider_consent;
 mod provider_fixture;
 mod provider_route;
 mod run;
@@ -34,6 +35,7 @@ mod subscription_fixture;
 mod telemetry_policy;
 mod telemetry_prune;
 mod telemetry_report;
+mod vault_command;
 
 #[derive(Debug, Parser)]
 #[command(name = "synapbench", version, about = "SynapBench foundation CLI")]
@@ -120,6 +122,10 @@ enum Command {
     Serve(Box<serve::ServeArgs>),
     /// Add, revoke or list durable WP02 broker grants.
     BrokerGrant(broker_grant::BrokerGrantArgs),
+    /// Create a sealed operator vault, store one credential from standard input or list credential metadata.
+    Vault(vault_command::VaultArgs),
+    /// Catalog an `openai_compatible` route model and grant, revoke or list its WP03 consent.
+    ProviderConsent(provider_consent::ProviderConsentArgs),
     /// Issue, show or reissue the one-time device enrollment token file for `synapbench serve`.
     Enrollment(enrollment::EnrollmentArgs),
     /// Generate a self-signed LAN TLS certificate/key pair for `synapbench serve`.
@@ -294,6 +300,14 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Command::BrokerGrant(args) => {
             let result = broker_grant::run(&args)?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
+        Command::Vault(args) => {
+            let result = vault_command::run(&args)?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
+        Command::ProviderConsent(args) => {
+            let result = provider_consent::run(&args)?;
             println!("{}", serde_json::to_string(&result)?);
         }
         Command::Enrollment(args) => {

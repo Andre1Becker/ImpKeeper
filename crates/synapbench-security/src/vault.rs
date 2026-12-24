@@ -1,6 +1,11 @@
 use std::collections::BTreeSet;
+use std::ffi::{CStr, CString};
 use std::fmt;
 use std::fs;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -18,6 +23,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 pub const VAULT_MAGIC: &str = "SYNAPBENCH-VAULT";
 pub const VAULT_FORMAT_VERSION: u32 = 1;
+pub const MAX_VAULT_FILE_BYTES: u64 = 4 * 1024 * 1024;
 pub const BACKUP_MAGIC: &str = "SYNAPBENCH-VAULT-BACKUP";
 pub const BACKUP_FORMAT_VERSION: u32 = 1;
 
@@ -25,6 +31,10 @@ pub const BACKUP_FORMAT_VERSION: u32 = 1;
 pub enum VaultError {
     #[error("vault I/O error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("vault published, but durability is uncertain: {0}")]
+    DurabilityUncertain(io::Error),
+    #[error("vault file is unsafe or exceeds its size limit")]
+    UnsafeFile,
     #[error("vault format is malformed: {0}")]
     Malformed(String),
     #[error("unsupported vault format version")]
@@ -262,8 +272,193 @@ struct SessionKeys {
     unlocked_until: Option<i64>,
 }
 
+/// Credential metadata without any secret material.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SecretRecord {
+    pub project_id: String,
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub version: u32,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Open a store's immediate parent and validate the opened directory. Store
+/// paths must also be chosen under operator-controlled ancestors.
+pub fn open_trusted_parent(path: &Path) -> Result<fs::File, VaultError> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let dir = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(parent)?;
+    let metadata = dir.metadata()?;
+    // SAFETY: geteuid has no preconditions.
+    if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o022 != 0 {
+        return Err(VaultError::UnsafeFile);
+    }
+    Ok(dir)
+}
+
+/// A vault name bound to an already-open, owner-controlled directory.
+/// Relative file opens and publication never resolve the parent a second time.
+pub struct VaultPath {
+    path: PathBuf,
+    dir: fs::File,
+    name: CString,
+}
+
+impl VaultPath {
+    pub fn bind(path: &Path) -> Result<Arc<Self>, VaultError> {
+        let name = path
+            .as_os_str()
+            .as_bytes()
+            .rsplit(|byte| *byte == b'/')
+            .next()
+            .unwrap_or_default();
+        if matches!(name, b"" | b"." | b"..") {
+            return Err(VaultError::UnsafeFile);
+        }
+        let name = CString::new(name).map_err(|_| VaultError::UnsafeFile)?;
+        let dir = open_trusted_parent(path)?;
+        Ok(Arc::new(Self {
+            path: path.into(),
+            dir,
+            name,
+        }))
+    }
+
+    /// Lock the stable directory inode, not the replaceable vault inode.
+    /// A writer must acquire this before opening its snapshot, and retain the
+    /// bound handle until publication is finished. This serializes cooperating
+    /// operator writers in the directory without a lock-file alias or cleanup.
+    pub fn lock_exclusive(&self) -> Result<(), VaultError> {
+        loop {
+            // SAFETY: dir is an open directory descriptor owned by self.
+            if unsafe { libc::flock(self.dir.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error.into());
+            }
+        }
+    }
+
+    fn open_at(&self, name: &CStr, flags: i32) -> io::Result<fs::File> {
+        // SAFETY: dir and the NUL-terminated name are live for the call.
+        let fd = unsafe {
+            libc::openat(
+                self.dir.as_raw_fd(),
+                name.as_ptr(),
+                flags | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+                0o600,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: openat returned a fresh descriptor.
+        Ok(unsafe { fs::File::from_raw_fd(fd) })
+    }
+
+    pub fn open(self: &Arc<Self>, clock: Arc<dyn Clock>) -> Result<Vault, VaultError> {
+        let file = self.open_at(&self.name, libc::O_RDONLY)?;
+        let metadata = file.metadata()?;
+        // A replaced snapshot can lose its final link after open. Reject
+        // multiple names, but allow such an already-open read-only snapshot.
+        if !metadata.is_file()
+            || metadata.mode() & 0o077 != 0
+            || metadata.uid() != unsafe { libc::geteuid() }
+            || metadata.nlink() > 1
+            || metadata.len() > MAX_VAULT_FILE_BYTES
+        {
+            return Err(VaultError::UnsafeFile);
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_VAULT_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_VAULT_FILE_BYTES {
+            return Err(VaultError::UnsafeFile);
+        }
+        Ok(Vault {
+            target: Some(self.clone()),
+            doc: parse_vault_document(&bytes)?,
+            session: None,
+            clock,
+        })
+    }
+
+    pub fn create_new(
+        self: &Arc<Self>,
+        passphrase: &[u8],
+        random: &mut dyn RandomSource,
+        clock: Arc<dyn Clock>,
+        kdf: KdfParams,
+        unlock_mode: UnlockMode,
+    ) -> Result<Vault, VaultError> {
+        let vault = Vault::build(self.clone(), passphrase, random, clock, kdf, unlock_mode)?;
+        self.publish(&vault.document_bytes()?, false)?;
+        Ok(vault)
+    }
+
+    fn publish(&self, bytes: &[u8], replace: bool) -> Result<(), VaultError> {
+        self.publish_with(bytes, replace, |dir| dir.sync_all())
+    }
+
+    fn publish_with(
+        &self,
+        bytes: &[u8],
+        replace: bool,
+        sync_dir: impl FnOnce(&fs::File) -> io::Result<()>,
+    ) -> Result<(), VaultError> {
+        if bytes.len() as u64 > MAX_VAULT_FILE_BYTES {
+            return Err(VaultError::UnsafeFile);
+        }
+        let mut suffix = [0u8; 16];
+        fill_os_random(&mut suffix)?;
+        let tmp = CString::new(format!(".synapbench-vault-{}.tmp", hex::encode(suffix)))
+            .expect("hex filename");
+        let mut file = self.open_at(&tmp, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
+        let dir = self.dir.as_raw_fd();
+        let result = (|| -> io::Result<()> {
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            // SAFETY: both names are valid C strings relative to the live dir.
+            let rc = unsafe {
+                if replace {
+                    libc::renameat(dir, tmp.as_ptr(), dir, self.name.as_ptr())
+                } else {
+                    libc::renameat2(
+                        dir,
+                        tmp.as_ptr(),
+                        dir,
+                        self.name.as_ptr(),
+                        libc::RENAME_NOREPLACE,
+                    )
+                }
+            };
+            if rc == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        })();
+        if let Err(error) = result {
+            // SAFETY: the name belongs to the exclusive temp file we created.
+            unsafe { libc::unlinkat(dir, tmp.as_ptr(), 0) };
+            return Err(error.into());
+        }
+        sync_dir(&self.dir).map_err(VaultError::DurabilityUncertain)
+    }
+}
+
 pub struct Vault {
-    path: Option<PathBuf>,
+    target: Option<Arc<VaultPath>>,
     doc: VaultDocument,
     session: Option<SessionKeys>,
     clock: Arc<dyn Clock>,
@@ -272,7 +467,7 @@ pub struct Vault {
 impl fmt::Debug for Vault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Vault")
-            .field("path", &self.path)
+            .field("path", &self.path())
             .field("locked", &self.session.is_none())
             .field("format_version", &self.doc.format_version)
             .finish_non_exhaustive()
@@ -308,6 +503,27 @@ impl Vault {
         kdf: KdfParams,
         unlock_mode: UnlockMode,
     ) -> Result<Self, VaultError> {
+        let mut vault = Self::build(
+            VaultPath::bind(path)?,
+            passphrase,
+            random,
+            clock,
+            kdf,
+            unlock_mode,
+        )?;
+        vault.persist()?;
+        Ok(vault)
+    }
+
+    /// Builds a new unlocked vault in memory without writing it.
+    fn build(
+        target: Arc<VaultPath>,
+        passphrase: &[u8],
+        random: &mut dyn RandomSource,
+        clock: Arc<dyn Clock>,
+        kdf: KdfParams,
+        unlock_mode: UnlockMode,
+    ) -> Result<Self, VaultError> {
         if passphrase.is_empty() {
             return Err(VaultError::InvalidInput);
         }
@@ -329,8 +545,8 @@ impl Vault {
             unlock_mode,
             secrets: Vec::new(),
         };
-        let mut vault = Self {
-            path: Some(path.to_path_buf()),
+        Ok(Self {
+            target: Some(target),
             doc,
             session: Some(SessionKeys {
                 master_key: master,
@@ -338,24 +554,52 @@ impl Vault {
                 unlocked_until: None,
             }),
             clock,
-        };
-        vault.persist()?;
-        Ok(vault)
-    }
-
-    pub fn open(path: &Path, clock: Arc<dyn Clock>) -> Result<Self, VaultError> {
-        let raw = fs::read(path)?;
-        let doc = parse_vault_document(&raw)?;
-        Ok(Self {
-            path: Some(path.to_path_buf()),
-            doc,
-            session: None,
-            clock,
         })
     }
 
+    /// Publishes a fully synced new vault atomically without replacing a name.
+    pub fn create_new(
+        path: &Path,
+        passphrase: &[u8],
+        random: &mut dyn RandomSource,
+        clock: Arc<dyn Clock>,
+        kdf: KdfParams,
+        unlock_mode: UnlockMode,
+    ) -> Result<Self, VaultError> {
+        VaultPath::bind(path)?.create_new(passphrase, random, clock, kdf, unlock_mode)
+    }
+
+    /// Metadata of every stored credential, never a value.
+    pub fn secret_records(&self) -> Vec<SecretRecord> {
+        self.doc
+            .secrets
+            .iter()
+            .map(|secret| SecretRecord {
+                project_id: secret.project_id.clone(),
+                id: secret.id.clone(),
+                kind: secret.kind.clone(),
+                label: secret.label.clone(),
+                version: secret.version,
+                created_at: secret.created_at,
+                updated_at: secret.updated_at,
+            })
+            .collect()
+    }
+
+    /// Whether a credential `(project_id, id)` is stored; no decryption.
+    pub fn has_secret(&self, project_id: &str, id: &str) -> bool {
+        self.doc
+            .secrets
+            .iter()
+            .any(|secret| secret.project_id == project_id && secret.id == id)
+    }
+
+    pub fn open(path: &Path, clock: Arc<dyn Clock>) -> Result<Self, VaultError> {
+        VaultPath::bind(path)?.open(clock)
+    }
+
     pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
+        self.target.as_ref().map(|target| target.path.as_path())
     }
 
     pub fn is_locked(&self) -> bool {
@@ -511,22 +755,16 @@ impl Vault {
         self.session.as_mut().ok_or(VaultError::Locked)
     }
 
+    fn document_bytes(&self) -> Result<Vec<u8>, VaultError> {
+        serde_json::to_vec_pretty(&self.doc).map_err(|e| VaultError::Malformed(e.to_string()))
+    }
+
     fn persist(&mut self) -> Result<(), VaultError> {
-        let Some(path) = &self.path else {
+        let Some(target) = &self.target else {
             return Ok(());
         };
         self.doc.updated_at = self.clock.now_unix_seconds();
-        let json = serde_json::to_vec_pretty(&self.doc)
-            .map_err(|e| VaultError::Malformed(e.to_string()))?;
-        let tmp = path.with_extension("vault.tmp");
-        fs::write(&tmp, &json)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-        }
-        fs::rename(&tmp, path)?;
-        Ok(())
+        target.publish(&self.document_bytes()?, true)
     }
 
     pub fn put_secret(
@@ -552,8 +790,8 @@ impl Vault {
             .iter()
             .position(|s| s.project_id == project_id && s.id == id);
         let version = existing_idx
-            .map(|i| self.doc.secrets[i].version + 1)
-            .unwrap_or(1);
+            .map_or(Some(1), |i| self.doc.secrets[i].version.checked_add(1))
+            .ok_or(VaultError::InvalidInput)?;
         let mut entry = StoredSecret {
             project_id: project_id.to_string(),
             id: id.to_string(),
@@ -573,12 +811,26 @@ impl Vault {
         let ct = seal(&master, &nonce, &aad, value)?;
         entry.nonce_b64 = B64.encode(nonce);
         entry.ciphertext_b64 = B64.encode(ct);
-        if let Some(i) = existing_idx {
-            self.doc.secrets[i] = entry;
+        let previous = if let Some(i) = existing_idx {
+            Some(std::mem::replace(&mut self.doc.secrets[i], entry))
         } else {
             self.doc.secrets.push(entry);
+            None
+        };
+        let previous_updated_at = self.doc.updated_at;
+        if let Err(error) = self.persist() {
+            // A refused publication must not leave the in-memory view ahead of
+            // disk. An uncertain fsync occurs only after the new file is live.
+            if !matches!(error, VaultError::DurabilityUncertain(_)) {
+                if let Some((index, previous)) = existing_idx.zip(previous) {
+                    self.doc.secrets[index] = previous;
+                } else {
+                    self.doc.secrets.pop();
+                }
+                self.doc.updated_at = previous_updated_at;
+            }
+            return Err(error);
         }
-        self.persist()?;
         Ok(version)
     }
 
@@ -833,7 +1085,7 @@ impl Vault {
         let inner = open(&key, &nonce, aad.as_bytes(), &ct)?;
         let doc = parse_vault_document(&inner)?;
         Ok(Self {
-            path: None,
+            target: None,
             doc,
             session: None,
             clock,
@@ -841,7 +1093,7 @@ impl Vault {
     }
 
     pub fn save_to(&mut self, path: &Path) -> Result<(), VaultError> {
-        self.path = Some(path.to_path_buf());
+        self.target = Some(VaultPath::bind(path)?);
         self.persist()
     }
 }
@@ -879,7 +1131,6 @@ fn decode_nonce(b64: &str) -> Result<[u8; 24], VaultError> {
 }
 
 fn fill_os_random(buf: &mut [u8]) -> Result<(), VaultError> {
-    use std::io::Read;
     let mut file = fs::File::open("/dev/urandom")?;
     file.read_exact(buf)?;
     Ok(())
@@ -1052,6 +1303,7 @@ mod tests {
         doc["secrets"][0]["ciphertext_b64"] = serde_json::Value::String(B64.encode(bytes));
         let tampered_path = dir.path().join("tampered.syn");
         fs::write(&tampered_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        fs::set_permissions(&tampered_path, fs::Permissions::from_mode(0o600)).unwrap();
         let mut tampered = Vault::open(&tampered_path, clock.clone()).unwrap();
         tampered.unlock(b"pass").unwrap();
         assert!(matches!(
@@ -1064,6 +1316,7 @@ mod tests {
         downgraded["format_version"] = serde_json::json!(0);
         let downgraded_path = dir.path().join("downgraded.syn");
         fs::write(&downgraded_path, serde_json::to_vec(&downgraded).unwrap()).unwrap();
+        fs::set_permissions(&downgraded_path, fs::Permissions::from_mode(0o600)).unwrap();
         assert!(matches!(
             Vault::open(&downgraded_path, clock),
             Err(VaultError::UnsupportedVersion)
@@ -1297,5 +1550,281 @@ mod tests {
         // scope denial when mode is not DesktopSession.
         reopened.unlock(b"pass").unwrap();
         assert!(reopened.get_secret("project-a", "k").is_ok());
+    }
+    fn dir_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn create_new_writes_an_owner_only_vault_and_refuses_existing_paths() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("operator.vault");
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock::new(1000));
+        let mut random = DeterministicRandom::new(21);
+        let kdf = fast_kdf(&mut random);
+        let vault = Vault::create_new(
+            &path,
+            b"pass",
+            &mut random,
+            clock.clone(),
+            kdf,
+            UnlockMode::Manual,
+        )
+        .unwrap();
+        drop(vault);
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(dir_names(dir.path()), vec!["operator.vault".to_string()]);
+        let mut opened = Vault::open(&path, clock.clone()).unwrap();
+        opened.unlock(b"pass").unwrap();
+        assert!(opened.secret_records().is_empty());
+
+        // An existing file, symlink or directory is refused and left unchanged.
+        let before = fs::read(&path).unwrap();
+        let mut random = DeterministicRandom::new(22);
+        let kdf = fast_kdf(&mut random);
+        assert!(
+            Vault::create_new(
+                &path,
+                b"other",
+                &mut random,
+                clock.clone(),
+                kdf,
+                UnlockMode::Manual
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+        let victim = dir.path().join("victim.txt");
+        fs::write(&victim, b"victim").unwrap();
+        let link = dir.path().join("link.vault");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        let kdf = fast_kdf(&mut random);
+        assert!(
+            Vault::create_new(
+                &link,
+                b"pass",
+                &mut random,
+                clock.clone(),
+                kdf,
+                UnlockMode::Manual
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(&victim).unwrap(), b"victim");
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let subdir = dir.path().join("dir.vault");
+        fs::create_dir(&subdir).unwrap();
+        let kdf = fast_kdf(&mut random);
+        assert!(
+            Vault::create_new(
+                &subdir,
+                b"pass",
+                &mut random,
+                clock.clone(),
+                kdf,
+                UnlockMode::Manual
+            )
+            .is_err()
+        );
+        assert!(subdir.is_dir());
+        // A missing parent directory is refused without creating anything.
+        let kdf = fast_kdf(&mut random);
+        assert!(
+            Vault::create_new(
+                &dir.path().join("missing/operator.vault"),
+                b"pass",
+                &mut random,
+                clock,
+                kdf,
+                UnlockMode::Manual
+            )
+            .is_err()
+        );
+        assert!(!dir.path().join("missing").exists());
+    }
+
+    #[test]
+    fn persist_replaces_the_vault_atomically_without_leftover_temp_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("operator.vault");
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock::new(1000));
+        let mut random = DeterministicRandom::new(23);
+        let kdf = fast_kdf(&mut random);
+        let mut vault = Vault::create_new(
+            &path,
+            b"pass",
+            &mut random,
+            clock.clone(),
+            kdf,
+            UnlockMode::Manual,
+        )
+        .unwrap();
+        let inode_before = {
+            use std::os::unix::fs::MetadataExt;
+            fs::metadata(&path).unwrap().ino()
+        };
+        vault
+            .put_secret(
+                "project-a",
+                "runner-key",
+                "api_key",
+                "Runner",
+                CANARY.as_bytes(),
+            )
+            .unwrap();
+        let inode_after = {
+            use std::os::unix::fs::MetadataExt;
+            fs::metadata(&path).unwrap().ino()
+        };
+        assert_ne!(
+            inode_before, inode_after,
+            "persist renames a fresh file into place"
+        );
+        assert_eq!(dir_names(dir.path()), vec!["operator.vault".to_string()]);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let records = vault.secret_records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].project_id, "project-a");
+        assert_eq!(records[0].id, "runner-key");
+        assert_eq!(records[0].kind, "api_key");
+        assert_eq!(records[0].label, "Runner");
+        assert_eq!(records[0].version, 1);
+        assert_eq!(records[0].created_at, 1000);
+        assert_eq!(records[0].updated_at, 1000);
+        assert!(vault.has_secret("project-a", "runner-key"));
+        assert!(!vault.has_secret("project-b", "runner-key"));
+        let mut reopened = Vault::open(&path, clock).unwrap();
+        reopened.unlock(b"pass").unwrap();
+        let (version, value) = reopened.get_secret("project-a", "runner-key").unwrap();
+        assert_eq!(version, 1);
+        assert_eq!(value.expose(), CANARY.as_bytes());
+    }
+    #[test]
+    fn bound_vault_publish_stays_in_original_parent_and_reports_late_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("original");
+        fs::create_dir(&parent).unwrap();
+        let path = parent.join("operator.vault");
+        let target = VaultPath::bind(&path).unwrap();
+        let moved = root.path().join("moved");
+        fs::rename(&parent, &moved).unwrap();
+        fs::create_dir(&parent).unwrap();
+        fs::write(&path, b"other directory").unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock::new(1));
+        let mut random = DeterministicRandom::new(26);
+        let kdf = fast_kdf(&mut random);
+        let vault = target
+            .create_new(b"pass", &mut random, clock.clone(), kdf, UnlockMode::Manual)
+            .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"other directory");
+        assert!(target.open(clock).is_ok());
+        let bytes = vault.document_bytes().unwrap();
+        let published = moved.join("operator.vault");
+        assert_eq!(fs::read(&published).unwrap(), bytes);
+        assert!(
+            matches!(target.publish(b"clobber", false), Err(VaultError::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists)
+        );
+        assert_eq!(fs::read(&published).unwrap(), bytes);
+        assert!(matches!(
+            target.publish(&vec![0; MAX_VAULT_FILE_BYTES as usize + 1], true),
+            Err(VaultError::UnsafeFile)
+        ));
+        assert_eq!(fs::read(&published).unwrap(), bytes);
+        assert!(matches!(
+            target.publish_with(b"new bytes", true, |_| {
+                assert_eq!(fs::read(&published).unwrap(), b"new bytes");
+                Err(io::Error::other("fixture directory sync failure"))
+            }),
+            Err(VaultError::DurabilityUncertain(_))
+        ));
+        assert_eq!(fs::read(&published).unwrap(), b"new bytes");
+        assert_eq!(dir_names(&moved), vec!["operator.vault".to_string()]);
+    }
+
+    #[test]
+    fn directory_writer_lock_survives_replacement_and_next_reader_sees_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("operator.vault");
+        let first = VaultPath::bind(&path).unwrap();
+        let second = VaultPath::bind(&path).unwrap();
+        first.lock_exclusive().unwrap();
+        let check_excluded = || {
+            assert_eq!(
+                unsafe { libc::flock(second.dir.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+                -1
+            );
+            assert_eq!(io::Error::last_os_error().kind(), io::ErrorKind::WouldBlock);
+        };
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock::new(1));
+        let mut random = DeterministicRandom::new(25);
+        let kdf = fast_kdf(&mut random);
+        let mut vault = first
+            .create_new(b"pass", &mut random, clock.clone(), kdf, UnlockMode::Manual)
+            .unwrap();
+        check_excluded();
+        vault
+            .put_secret("project", "left", "api_key", "", CANARY.as_bytes())
+            .unwrap();
+        check_excluded();
+        drop(vault);
+        drop(first);
+        second.lock_exclusive().unwrap();
+        let mut vault = second.open(clock).unwrap();
+        vault.unlock(b"pass").unwrap();
+        assert!(vault.has_secret("project", "left"));
+        vault
+            .put_secret("project", "right", "api_key", "", CANARY.as_bytes())
+            .unwrap();
+        assert!(vault.has_secret("project", "left"));
+        assert!(vault.has_secret("project", "right"));
+    }
+
+    #[test]
+    fn vault_descriptor_rejects_symlink_fifo_hardlink_and_untrusted_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock::new(1));
+        let path = dir.path().join("operator.vault");
+        let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        assert!(matches!(
+            Vault::open(&path, clock.clone()),
+            Err(VaultError::UnsafeFile)
+        ));
+        fs::remove_file(&path).unwrap();
+        let file = dir.path().join("private");
+        fs::write(&file, b"not a vault").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&file, &path).unwrap();
+        assert!(matches!(
+            Vault::open(&path, clock.clone()),
+            Err(VaultError::Io(_))
+        ));
+        fs::remove_file(&path).unwrap();
+        fs::hard_link(&file, &path).unwrap();
+        assert!(matches!(
+            Vault::open(&path, clock),
+            Err(VaultError::UnsafeFile)
+        ));
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(matches!(
+            VaultPath::bind(&path),
+            Err(VaultError::UnsafeFile)
+        ));
     }
 }

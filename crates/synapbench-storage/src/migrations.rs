@@ -257,6 +257,14 @@ fn apply_pending(
             continue;
         }
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // A separate opener may have applied this migration after our scan.
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
+            [migration.version],
+            |row| row.get::<_, bool>(0),
+        )? {
+            continue;
+        }
         tx.execute_batch(migration.sql)?;
         tx.execute(
             "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",

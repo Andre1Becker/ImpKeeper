@@ -90,6 +90,11 @@ Capability semantics:
 - A failed catalog refresh returns `failed_reason` and `catalog_count` of the previous catalog; it never clears or replaces stored snapshots. Snapshot identity includes `model_version`, so a new version is a new model requiring a new decision.
 - Discovery/refresh never grants consent. Repeated refreshes deduplicate notifications; `Not now` and `Declined` persist across refresh/restart and suppress re-notification; later `Enabled` is allowed explicitly. Unapproved models are refused with `ConsentRequired` before credential access or network I/O. Enabling a model writes only the consent row; project constraints, pins, allowed providers, local-only flag and spending limit remain unchanged.
 
+Operator catalog and consent seeding (runner contract 21, ADR 0139; `PROVIDER_CONTRACT_VERSION` 4 unchanged because the adapter/event contract is untouched):
+
+- `synapbench provider-consent catalog|grant|revoke|list --capability-db <PATH>` (plus `--audit-db`, `--account-id`, `--model`, `--model-version`, `--actor`, `--note` for writes; see the [runner contract](runner-contracts.md#vault-and-provider-consent-seeding-commands-version-21)). Writes require committed audit intent before any registry creation or migration. `catalog` commits the official route and the model snapshot together. `grant` checks catalog membership in its write transaction; each write returns its committed view without a following read. The separate audit intent does not guarantee mutation success.
+- `CapabilityRegistry::open_read_only()` requires an existing rollback-journal database with the current migration ledger and neither migrates nor creates it. WAL mode is refused rather than letting SQLite create WAL/SHM coordination files under a read-only open. `consent_overview()` lists every catalogued model and recorded decision (`provider`, `account_id`, `model_id`, `model_version`, `catalogued`, `consent`, `decided_at`), ordered by provider, account, model and version.
+
 Runtime gates in the provider client (before credentials/transport):
 
 1. Request bounds and capability validation (streaming/tools/structured output/modalities/effort/max output).

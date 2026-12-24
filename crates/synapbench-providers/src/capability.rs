@@ -518,9 +518,80 @@ pub struct CapabilityRegistry {
 
 impl CapabilityRegistry {
     pub fn open(path: &Path, clock: Arc<dyn Clock>) -> Result<Self, RegistryError> {
-        let mut conn = Connection::open(path)?;
+        Self::open_writable(path, clock, true)
+    }
+
+    /// Migrate an existing registry without creating a database if absent.
+    pub fn open_existing(path: &Path, clock: Arc<dyn Clock>) -> Result<Self, RegistryError> {
+        Self::open_writable(path, clock, false)
+    }
+
+    fn open_writable(
+        path: &Path,
+        clock: Arc<dyn Clock>,
+        create: bool,
+    ) -> Result<Self, RegistryError> {
+        use rusqlite::OpenFlags;
+        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        if create {
+            flags |= OpenFlags::SQLITE_OPEN_CREATE;
+        }
+        let mut conn = Connection::open_with_flags(path, flags)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         synapbench_storage::migrations::apply(&mut conn, clock.as_ref())
             .map_err(|err| RegistryError::Migration(err.to_string()))?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            clock,
+        })
+    }
+
+    /// Inspect an existing current-schema registry without running migrations
+    /// or creating SQLite files. Operator registries use rollback journaling;
+    /// the default SQLite VFS may create coordination files for a WAL database
+    /// even when the main database opens read-only, so refuse that mode first.
+    pub fn open_read_only(path: &Path, clock: Arc<dyn Clock>) -> Result<Self, RegistryError> {
+        use rusqlite::OpenFlags;
+        use std::io::Read;
+        let invalid =
+            || RegistryError::Migration("expected an existing rollback-journal registry".into());
+        let mut file = synapbench_security::secret_input::open_regular_nofollow(path)
+            .map_err(|_| invalid())?;
+        let mut header = [0; 20];
+        file.read_exact(&mut header).map_err(|_| invalid())?;
+        // SQLite header bytes 18 and 19 are the write/read format versions.
+        if &header[..16] != b"SQLite format 3\0" || header[18..] != [1, 1] {
+            return Err(invalid());
+        }
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let mut stmt =
+            conn.prepare("SELECT version, name FROM schema_migrations ORDER BY version")?;
+        let recorded = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let expected = synapbench_storage::migrations::MIGRATIONS
+            .iter()
+            .map(|m| (m.version, m.name));
+        if !recorded
+            .iter()
+            .map(|(version, name)| (*version, name.as_str()))
+            .eq(expected)
+        {
+            return Err(RegistryError::Migration(
+                "registry schema is not current".into(),
+            ));
+        }
+        drop(stmt);
         Ok(Self {
             conn: Mutex::new(conn),
             clock,
@@ -562,8 +633,40 @@ impl CapabilityRegistry {
                     model.provider, model.account_id, provider, account_id
                 )));
             }
-            let caps_json = serde_json::to_string(&model.capabilities)?;
-            tx.execute(
+            if Self::insert_snapshot(&tx, model, source, now)? {
+                new_notifications.push(ModelNotification {
+                    provider,
+                    account_id: account_id.to_string(),
+                    model_id: model.model_id.clone(),
+                    model_version: model.model_version.clone(),
+                    source: source.to_string(),
+                    price_known: model.capabilities.input_price_per_million.is_some(),
+                    experimental: model.capabilities.experimental,
+                });
+            }
+            snapshots_recorded += 1;
+        }
+        tx.commit()?;
+        drop(conn);
+        let catalog_count = self.latest_snapshot_count()?;
+        Ok(RefreshOutcome {
+            failed_reason: None,
+            snapshots_recorded,
+            new_notifications,
+            catalog_count,
+        })
+    }
+
+    fn insert_snapshot(
+        conn: &Connection,
+        model: &ModelDescriptor,
+        source: &str,
+        now: i64,
+    ) -> Result<bool, RegistryError> {
+        let provider = model.provider;
+        let account_id = &model.account_id;
+        let caps_json = serde_json::to_string(&model.capabilities)?;
+        conn.execute(
                 "INSERT INTO provider_catalog_snapshots
                     (provider, account_id, model_id, model_version, source, fetched_at, capabilities_json)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -577,51 +680,103 @@ impl CapabilityRegistry {
                     caps_json
                 ],
             )?;
-            snapshots_recorded += 1;
-
-            let has_consent: Option<String> = tx
-                .query_row(
-                    "SELECT decision FROM model_consent
-                     WHERE provider = ?1 AND account_id = ?2 AND model_id = ?3 AND model_version = ?4",
-                    params![provider.as_str(), account_id, model.model_id, model.model_version],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if has_consent.is_none() {
-                let inserted = tx.execute(
-                    "INSERT OR IGNORE INTO model_notifications
+        if Self::read_consent(
+            conn,
+            provider,
+            account_id,
+            &model.model_id,
+            &model.model_version,
+        )?
+        .is_some()
+        {
+            return Ok(false);
+        }
+        let inserted = conn.execute(
+            "INSERT OR IGNORE INTO model_notifications
                         (provider, account_id, model_id, model_version, first_notified_at)
                      VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![
-                        provider.as_str(),
-                        account_id,
-                        model.model_id,
-                        model.model_version,
-                        now
-                    ],
-                )?;
-                if inserted == 1 {
-                    new_notifications.push(ModelNotification {
-                        provider,
-                        account_id: account_id.to_string(),
-                        model_id: model.model_id.clone(),
-                        model_version: model.model_version.clone(),
-                        source: source.to_string(),
-                        price_known: model.capabilities.input_price_per_million.is_some(),
-                        experimental: model.capabilities.experimental,
-                    });
-                }
-            }
-        }
+            params![
+                provider.as_str(),
+                account_id,
+                model.model_id,
+                model.model_version,
+                now
+            ],
+        )?;
+        Ok(inserted == 1)
+    }
+
+    /// Register the official operator route and its snapshot in one commit.
+    /// Return the consent observed in that commit, not a later read.
+    pub fn catalog_operator_model(
+        &self,
+        model: &ModelDescriptor,
+        source: &str,
+        permission_status: &str,
+    ) -> Result<Option<ConsentDecision>, RegistryError> {
+        let now = self.clock.now_unix_seconds();
+        let mut conn = self.conn.lock().expect("registry lock");
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        Self::write_account_route(
+            &tx,
+            model.provider,
+            &model.account_id,
+            RouteClass::Official,
+            false,
+            permission_status,
+            now,
+        )?;
+        Self::insert_snapshot(&tx, model, source, now)?;
+        let consent = Self::read_consent(
+            &tx,
+            model.provider,
+            &model.account_id,
+            &model.model_id,
+            &model.model_version,
+        )?;
         tx.commit()?;
-        drop(conn);
-        let catalog_count = self.latest_snapshot_count()?;
-        Ok(RefreshOutcome {
-            failed_reason: None,
-            snapshots_recorded,
-            new_notifications,
-            catalog_count,
-        })
+        Ok(consent)
+    }
+
+    /// Apply one operator decision and return its committed view. Enabled
+    /// consent requires a catalogued model in the same transaction.
+    pub fn decide_operator_consent(
+        &self,
+        provider: ProviderKind,
+        account_id: &str,
+        model_id: &str,
+        model_version: &str,
+        decision: ConsentDecision,
+    ) -> Result<Option<ConsentOverviewRecord>, RegistryError> {
+        let now = self.clock.now_unix_seconds();
+        let mut conn = self.conn.lock().expect("registry lock");
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let catalogued = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM provider_catalog_snapshots WHERE provider = ?1 AND account_id = ?2 AND model_id = ?3 AND model_version = ?4)",
+            params![provider.as_str(), account_id, model_id, model_version], |row| row.get::<_, bool>(0),
+        )?;
+        if decision == ConsentDecision::Enabled && !catalogued {
+            return Ok(None);
+        }
+        Self::write_consent(
+            &tx,
+            provider,
+            account_id,
+            model_id,
+            model_version,
+            decision,
+            now,
+        )?;
+        tx.commit()?;
+        Ok(Some(ConsentOverviewRecord {
+            provider,
+            account_id: account_id.into(),
+            model_id: model_id.into(),
+            model_version: model_version.into(),
+            catalogued,
+            consent: Some(decision),
+            decided_at: Some(now),
+        }))
     }
 
     pub fn latest_snapshots(
@@ -701,6 +856,26 @@ impl CapabilityRegistry {
     ) -> Result<(), RegistryError> {
         let now = self.clock.now_unix_seconds();
         let conn = self.conn.lock().expect("registry lock");
+        Self::write_consent(
+            &conn,
+            provider,
+            account_id,
+            model_id,
+            model_version,
+            decision,
+            now,
+        )
+    }
+
+    fn write_consent(
+        conn: &Connection,
+        provider: ProviderKind,
+        account_id: &str,
+        model_id: &str,
+        model_version: &str,
+        decision: ConsentDecision,
+        now: i64,
+    ) -> Result<(), RegistryError> {
         conn.execute(
             "INSERT INTO model_consent
                 (provider, account_id, model_id, model_version, decision, decided_at)
@@ -727,6 +902,16 @@ impl CapabilityRegistry {
         model_version: &str,
     ) -> Result<Option<ConsentDecision>, RegistryError> {
         let conn = self.conn.lock().expect("registry lock");
+        Self::read_consent(&conn, provider, account_id, model_id, model_version)
+    }
+
+    fn read_consent(
+        conn: &Connection,
+        provider: ProviderKind,
+        account_id: &str,
+        model_id: &str,
+        model_version: &str,
+    ) -> Result<Option<ConsentDecision>, RegistryError> {
         let raw: Option<String> = conn
             .query_row(
                 "SELECT decision FROM model_consent
@@ -739,6 +924,63 @@ impl CapabilityRegistry {
             .transpose()
     }
 
+    /// Read-only operator listing (runner contract version 21, ADR 0139):
+    /// every catalogued model and every recorded consent decision, one row
+    /// per `(provider, account, model, version)` ordered by those fields.
+    pub fn consent_overview(&self) -> Result<Vec<ConsentOverviewRecord>, RegistryError> {
+        let conn = self.conn.lock().expect("registry lock");
+        let mut stmt = conn.prepare(
+            "SELECT keys.provider, keys.account_id, keys.model_id, keys.model_version,
+                    EXISTS (
+                        SELECT 1 FROM provider_catalog_snapshots s
+                        WHERE s.provider = keys.provider AND s.account_id = keys.account_id
+                          AND s.model_id = keys.model_id AND s.model_version = keys.model_version
+                    ),
+                    c.decision, c.decided_at
+             FROM (
+                 SELECT provider, account_id, model_id, model_version FROM provider_catalog_snapshots
+                 UNION
+                 SELECT provider, account_id, model_id, model_version FROM model_consent
+             ) AS keys
+             LEFT JOIN model_consent c
+               ON c.provider = keys.provider AND c.account_id = keys.account_id
+              AND c.model_id = keys.model_id AND c.model_version = keys.model_version
+             ORDER BY keys.provider, keys.account_id, keys.model_id, keys.model_version",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<i64>>(6)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (provider, account_id, model_id, model_version, catalogued, decision, decided_at) =
+                row?;
+            let provider = ProviderKind::from_str(&provider)
+                .map_err(|_| RegistryError::InvalidValue(provider))?;
+            let consent = decision
+                .as_deref()
+                .map(ConsentDecision::from_str)
+                .transpose()?;
+            out.push(ConsentOverviewRecord {
+                provider,
+                account_id,
+                model_id,
+                model_version,
+                catalogued: catalogued != 0,
+                consent,
+                decided_at,
+            });
+        }
+        Ok(out)
+    }
+
     pub fn register_account_route(
         &self,
         provider: ProviderKind,
@@ -749,6 +991,26 @@ impl CapabilityRegistry {
     ) -> Result<(), RegistryError> {
         let now = self.clock.now_unix_seconds();
         let conn = self.conn.lock().expect("registry lock");
+        Self::write_account_route(
+            &conn,
+            provider,
+            account_id,
+            route_class,
+            experimental_opt_in,
+            permission_status,
+            now,
+        )
+    }
+
+    fn write_account_route(
+        conn: &Connection,
+        provider: ProviderKind,
+        account_id: &str,
+        route_class: RouteClass,
+        experimental_opt_in: bool,
+        permission_status: &str,
+        now: i64,
+    ) -> Result<(), RegistryError> {
         conn.execute(
             "INSERT INTO provider_account_routes
                 (provider, account_id, route_class, experimental_opt_in, permission_status, recorded_at)
@@ -957,6 +1219,18 @@ impl CapabilityRegistry {
     }
 }
 
+/// One catalogued model or recorded consent decision (operator listing).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsentOverviewRecord {
+    pub provider: ProviderKind,
+    pub account_id: String,
+    pub model_id: String,
+    pub model_version: String,
+    pub catalogued: bool,
+    pub consent: Option<ConsentDecision>,
+    pub decided_at: Option<i64>,
+}
+
 impl ProviderRuntimeGate for CapabilityRegistry {
     fn is_model_enabled(
         &self,
@@ -998,6 +1272,100 @@ mod tests {
             model_version: version.into(),
             capabilities: ModelCapabilities::fixture_for(provider),
         }
+    }
+
+    #[test]
+    fn consent_overview_lists_catalogued_models_with_their_decisions() {
+        let dir = tempdir().unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock::new(500));
+        let registry = CapabilityRegistry::open(&dir.path().join("cap.db"), clock).unwrap();
+        assert!(registry.consent_overview().unwrap().is_empty());
+        registry
+            .apply_refresh(
+                ProviderKind::OpenAiCompatible,
+                "acct-1",
+                "operator-catalog",
+                Ok(vec![
+                    descriptor(ProviderKind::OpenAiCompatible, "model-b", "1"),
+                    descriptor(ProviderKind::OpenAiCompatible, "model-a", "2"),
+                ]),
+            )
+            .unwrap();
+        registry
+            .decide_consent(
+                ProviderKind::OpenAiCompatible,
+                "acct-1",
+                "model-a",
+                "2",
+                ConsentDecision::Enabled,
+            )
+            .unwrap();
+        // A decision for a model that was never catalogued is listed too.
+        registry
+            .decide_consent(
+                ProviderKind::OpenAiCompatible,
+                "acct-2",
+                "model-z",
+                "1",
+                ConsentDecision::Declined,
+            )
+            .unwrap();
+        let overview = registry.consent_overview().unwrap();
+        type Row = (
+            String,
+            String,
+            String,
+            bool,
+            Option<ConsentDecision>,
+            Option<i64>,
+        );
+        let rows: Vec<Row> = overview
+            .iter()
+            .map(|row| {
+                (
+                    row.account_id.clone(),
+                    row.model_id.clone(),
+                    row.model_version.clone(),
+                    row.catalogued,
+                    row.consent,
+                    row.decided_at,
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    "acct-1".into(),
+                    "model-a".into(),
+                    "2".into(),
+                    true,
+                    Some(ConsentDecision::Enabled),
+                    Some(500)
+                ),
+                (
+                    "acct-1".into(),
+                    "model-b".into(),
+                    "1".into(),
+                    true,
+                    None,
+                    None
+                ),
+                (
+                    "acct-2".into(),
+                    "model-z".into(),
+                    "1".into(),
+                    false,
+                    Some(ConsentDecision::Declined),
+                    Some(500)
+                ),
+            ]
+        );
+        assert!(
+            overview
+                .iter()
+                .all(|row| row.provider == ProviderKind::OpenAiCompatible)
+        );
     }
 
     #[test]

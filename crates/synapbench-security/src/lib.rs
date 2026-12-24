@@ -15,4 +15,5 @@ pub mod product_api;
 pub mod remote;
 pub mod sandbox;
 pub mod scanner;
+pub mod secret_input;
 pub mod vault;

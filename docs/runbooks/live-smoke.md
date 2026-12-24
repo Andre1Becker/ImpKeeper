@@ -142,6 +142,120 @@ export SYNAPBENCH_LIVE_ROUTES='[{"provider":"openai","account_id":"openai-sub","
 
 5. The single live run: the same command without `--plan-only`. When the stored token is at or inside the 120-second expiry window the command refreshes once before the smoke call (using the resolved public client id, or the optional `--client-id-env` override when set) and persists the rotated tokens in the token store before recording the run. Outcome fields: `route_mode: "subscription"`, `route_class: "experimental"`, `experimental: true`, `plan_quota_used: true`, `cost: null`, `paid_fallback_authorized: false`, `aborted_at_threshold: false` and `failure_kind` (`null` on success, else the fixed failure label such as `auth_expired`, `auth_revoked`, `invalid_request`, `server_error` or `malformed`). The eleventh run on the same UTC day is refused with `live_subscription_daily_cap`; a revoked/rejected refresh returns `subscription_auth_revoked` and writes nothing (re-authenticate with `subscription-auth` before retrying). For the Gemini / Antigravity route the run first performs one `loadCodeAssist` project-discovery request and then the single wrapped-SSE Cloud Code smoke call; a discovery refusal (`subscription_project_unavailable`, `subscription_auth_revoked`, `subscription_route_unavailable`, `subscription_oauth_invalid` or `subscription_transport_error`) writes no ledger record, while a failed provider call is recorded as `failed` and consumes the UTC day slot.
 
+## Seed a live provider route for `run` and `serve`
+
+Seed both providers into **one shared set of stores** for a version-2 `run`/`serve` route. These commands do not call either provider. Run them in Bash on the operator host, outside the repository, with `jq` installed. Replace the quoted placeholders before running; use a new directory you control. `approved-secret-manager read` is a placeholder for your approved secret-manager command: it must write just the selected secret (optionally with one trailing newline) to stdout. Only the item locator goes on argv, never the secret. Disable shell tracing first.
+
+1. Prepare the owner-only directory and publish a new passphrase file without clobbering an existing one. The secret-manager command must succeed before the passphrase is published. Do not retry initialization by replacing a passphrase; an existing vault must keep its matching passphrase.
+
+   ```bash
+   set +x
+   set -euo pipefail
+   umask 077
+   ROUTE="$HOME/.local/share/synapbench/live-route"
+   mkdir -p -- "$ROUTE"
+   chmod 700 -- "$ROUTE"
+   ROUTE=$(cd -- "$ROUTE" && pwd -P)
+   V="$ROUTE/provider.vault"
+   P="$ROUTE/vault.passphrase"
+   A="$ROUTE/operator-audit.sqlite"
+   C="$ROUTE/capability.sqlite"
+   G="$ROUTE/grants.sqlite"
+   PROJECT='project-a'
+   (
+     tmp=$(mktemp -- "$ROUTE/.passphrase.XXXXXX")
+     trap 'rm -f -- "$tmp"' EXIT
+     approved-secret-manager read 'synapbench/vault-passphrase' > "$tmp"
+     test -s "$tmp"
+     ln -T -- "$tmp" "$P"
+   )
+   synapbench vault init --vault-file "$V" --passphrase-file "$P" --audit-db "$A" --actor owner
+   ```
+
+2. Store both keys. A terminal is refused, and a producer must never be piped straight into `vault put`: end-of-input does not tell the CLI whether the producer succeeded, so a producer that prints a valid-looking prefix and then exits nonzero would still have that prefix stored. Instead stage each key in an owner-only file inside a private `mktemp -d` directory (umask 077), check the producer's exit status first, run `vault put` with the staged file as redirected stdin only on success, then remove the staging directory on every path, including a failing `vault put` (the function stays safe under `set -euo pipefail`). Removal is plain deletion, not secure erasure: the key may remain recoverable from the underlying storage, so use a protected local filesystem. Never put a secret in an argument, shell variable, environment variable or note. If a step fails, inspect `vault list` before trying again. Use `--replace` only for intentional rotation. The regression `documented_staged_procedure_stores_nothing_when_the_producer_fails` runs this exact function against a synthetic failing producer.
+
+   ```bash
+   stage_put() { # usage: stage_put <secret-manager-name> <credential-ref> <label>
+     local stage rc
+     stage=$(mktemp -d -- "$ROUTE/.stage.XXXXXX") || return 1
+     chmod 700 -- "$stage" || { rm -rf -- "$stage"; return 1; }
+     if ! approved-secret-manager read "$1" > "$stage/key"; then
+       rm -rf -- "$stage"
+       echo 'secret producer failed; nothing stored' >&2
+       return 1
+     fi
+     if ! test -s "$stage/key"; then
+       rm -rf -- "$stage"
+       echo 'secret producer returned nothing; nothing stored' >&2
+       return 1
+     fi
+     rc=0
+     synapbench vault put --vault-file "$V" --passphrase-file "$P" --audit-db "$A" --actor owner \
+       --project "$PROJECT" --credential-ref "$2" --label "$3" < "$stage/key" || rc=$?
+     rm -rf -- "$stage"
+     return "$rc"
+   }
+   stage_put 'synapbench/deepseek-api-key' deepseek-key 'DeepSeek API key'
+   stage_put 'synapbench/mistral-api-key' mistral-key 'Mistral API key'
+   synapbench vault list --vault-file "$V" --passphrase-file "$P"
+   ```
+
+3. Use the actual model ids/version labels for the two providers. Reuse these exact values in the route file below. Keep the registry’s default rollback journaling; `provider-consent list` refuses WAL mode rather than creating sidecars. Mistral is provider B ([Round 30](../round-30-decisions.md) Q338).
+
+   ```bash
+   DEEPSEEK_MODEL='<deepseek-model-id>'
+   DEEPSEEK_VERSION='<deepseek-model-version>'
+   MISTRAL_MODEL='<mistral-model-id>'
+   MISTRAL_VERSION='<mistral-model-version>'
+   DEEPSEEK_BASE='https://api.deepseek.com/v1'
+   MISTRAL_BASE='https://api.mistral.ai/v1'
+   for action in catalog grant; do
+     synapbench provider-consent "$action" --capability-db "$C" --audit-db "$A" \
+       --account-id deepseek-api --model "$DEEPSEEK_MODEL" --model-version "$DEEPSEEK_VERSION" \
+       --actor owner --note 'DeepSeek operator seeding'
+     synapbench provider-consent "$action" --capability-db "$C" --audit-db "$A" \
+       --account-id mistral-api --model "$MISTRAL_MODEL" --model-version "$MISTRAL_VERSION" \
+       --actor owner --note 'Mistral operator seeding'
+   done
+   synapbench provider-consent list --capability-db "$C"
+   ```
+
+4. Add both durable broker grants. The grant host must match the corresponding base URL in step 3. HTTPS routing checks the hostname against both host fields. `--project` on `run`/`serve` must equal `$PROJECT`.
+
+   ```bash
+   set -C  # Do not overwrite operator JSON files below.
+   add_provider_grant() {
+     local id=$1 ref=$2 host=$3
+     jq -n --arg id "$id" --arg ref "$ref" --arg host "$host" --arg project "$PROJECT" '
+       {id:$id, credential_ref:$ref, project_id:$project, agent:"synapbench-runner",
+        tool:"provider", operation:"generate", target:{allowed_hosts:[$host],
+        allowed_ports:[443], allowed_path_prefix:"/", allowed_resolved_ips:[$host]},
+        task_id:null, workflow:null, expires_at:null, one_time:false, approval_id:null,
+        created_at:0, revoked:false, consumed:false}' > "$ROUTE/$id.json"
+     synapbench broker-grant --store "$G" --audit-db "$A" --add "$ROUTE/$id.json"
+   }
+   add_provider_grant grant-deepseek deepseek-key api.deepseek.com
+   add_provider_grant grant-mistral mistral-key api.mistral.ai
+   synapbench broker-grant --store "$G" --audit-db "$A" --list
+   ```
+
+5. Write the [version-2 route file](../contracts/runner-contracts.md#cli-operator-failover-route-version-17). The fallback inherits the primary vault, passphrase, registry, grant store and broker audit DB. Catalog, consent and grants do **not** authorize billed fallback: keep `paid_fallback_authorized: false` unless the owner separately authorizes paid fallback under the applicable policy and budget.
+
+   ```bash
+   jq -n --arg v "$V" --arg p "$P" --arg a "$A" --arg c "$C" --arg g "$G" \
+     --arg abase "$DEEPSEEK_BASE" --arg amodel "$DEEPSEEK_MODEL" --arg av "$DEEPSEEK_VERSION" \
+     --arg bbase "$MISTRAL_BASE" --arg bmodel "$MISTRAL_MODEL" --arg bv "$MISTRAL_VERSION" '
+     {version:2, provider:"openai_compatible", base_url:$abase, model:$amodel, model_version:$av,
+      account_id:"deepseek-api", credential_ref:"deepseek-key", vault_file:$v,
+      vault_passphrase_file:$p, grant_store_file:$g, broker_audit_db:$a, capability_db:$c,
+      failover:{paid_fallback_authorized:false, routes:[{base_url:$bbase, model:$bmodel,
+        model_version:$bv, account_id:"mistral-api", credential_ref:"mistral-key", fallback_billed:true}]}}' \
+     > "$ROUTE/route-v2.json"
+   synapbench audit-verify --db "$A"
+   ```
+
+Use `--provider-route "$ROUTE/route-v2.json"` only for a separately authorized owner-run `run`/`serve` invocation; keep its orchestrator database distinct from the seeding stores. `provider-consent revoke` with the corresponding account, model and version records `declined`; the primary route then refuses a new run with `consent_required` before connecting. The audit rows show intent, not completed seeding. If a command reports failure or durability uncertainty after audit admission, reconcile with `vault list`, `provider-consent list` and `broker-grant --list` before retrying. Existing service processes may have loaded a previous vault snapshot or failover configuration; restart before relying on changed seeding state.
+
 ## Stop and abort rules
 
 - Stop immediately at the 80 % thresholds (8 total, 1.6 per run) or when the command reports `live_total_abort_threshold`, `live_ceiling_reached`, `live_cost_unknown` or `over_limit`. Do not raise or edit ceilings, do not delete the ledger to continue, and do not pursue paid fallback.

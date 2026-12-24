@@ -6,7 +6,7 @@ Per-package briefs with scope, acceptance tests and the current slice. Create `W
 |---|---|
 | [WP00 — Discovery](WP00-discovery.md) | Complete |
 | [WP01 — Foundation](WP01-foundation.md) | Complete |
-| [WP02 — Security and vault](WP02-security-vault.md) | Complete |
+| [WP02 — Security and vault](WP02-security-vault.md) | Complete (post-closure [operator vault and provider-consent seeding commands slice](WP02-security-vault.md#current-slice--operator-vault-and-provider-consent-seeding-commands-fixture-backed) implementation-recorded 2026-12-24; implementation CI and acceptance pending) |
 | [WP03 — Provider adapters](WP03-provider-adapters.md) | Complete (fixture scope; live smoke runs recorded) |
 | [WP04 — Runtime and tools](WP04-runtime-tools.md) | Complete (fixture scope) |
 | [WP05 — Orchestrator](WP05-orchestrator.md) | In progress — [enrollment-token command accepted fixture-backed](evidence/WP05-orchestrator-slices.md#accepted-slice--synapbench-owned-enrollment-token-issuance-retrieval-and-reissue) |
