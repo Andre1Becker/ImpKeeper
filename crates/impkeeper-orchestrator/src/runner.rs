@@ -18,6 +18,7 @@ use std::sync::Arc;
 use impkeeper_context::{MAX_CONTEXT_RESOURCE_TOKENS, RotationReason, RotationResource};
 use impkeeper_core::clock::Clock;
 use impkeeper_core::ids::DeterministicRandom;
+use impkeeper_core::quota::FailureClass;
 use impkeeper_core::redaction::PayloadRedactor;
 use impkeeper_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use impkeeper_providers::adapters::ProviderAdapter;
@@ -54,7 +55,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use crate::failover::effective_route_requirements;
+use crate::failover::{effective_route_requirements, gate_now};
 use crate::{
     CheckpointDraft, FailoverHandoverBuildFields, FailoverHandoverFields, FailoverResolution,
     FinishRequest, MAX_QUOTA_LIST, Orchestrator, OrchestratorError, ProviderFailureDraft,
@@ -62,7 +63,7 @@ use crate::{
 };
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 30;
+pub const RUNNER_CONTRACT_VERSION: u32 = 31;
 /// Synthetic account id used by the loopback fixture route.
 pub const RUNNER_LOOPBACK_ACCOUNT: &str = "loopback-fixture";
 /// Static candidate fields shared by the CLI failover candidates and the
@@ -2582,9 +2583,7 @@ fn finish_waiting(
     };
     let now = clock.now_unix_seconds();
     let next_eligible_at = if matches!(wait_reason, WaitReason::Quota) {
-        result
-            .reset_at
-            .or_else(|| result.retry_after_s.map(|seconds| now + seconds as i64))
+        reported_reset_at(result.reset_at, result.retry_after_s, now)
     } else {
         None
     };
@@ -2837,20 +2836,84 @@ fn finish_failover(
             out.journal_state = journal_state(orch, request.project_id, request.task_id, idem_key);
             Ok(out)
         }
-        FailoverResolution::WaitExhausted(_) => finish_failed(
-            orch,
-            request,
-            "quota_wait_exhausted",
-            proof,
-            out,
-            clock,
-            redactor,
-            idem_key,
-        ),
+        FailoverResolution::WaitExhausted(_) => {
+            park_exhausted_wait(orch, request, proof, out, clock, redactor, idem_key)
+        }
         FailoverResolution::Recorded(_) => {
             finish_failed(orch, request, label, proof, out, clock, redactor, idem_key)
         }
     }
+}
+
+/// Wait attempts this task already used: every quota failure that selected no
+/// route left one durable decision record, written with its wait, so the count
+/// survives restarts. A full (truncated) decision list counts as used up.
+fn durable_wait_attempt(
+    orch: &Orchestrator,
+    request: &RunnerRequest<'_>,
+) -> Result<u32, RunnerError> {
+    let decisions = orch.list_failover_decisions(request.project_id, request.task_id)?;
+    if decisions.len() >= MAX_QUOTA_LIST {
+        return Ok(u32::MAX);
+    }
+    let waits = decisions
+        .iter()
+        .filter(|decision| {
+            decision.failure_class == FailureClass::Quota && decision.selected_provider.is_none()
+        })
+        .count();
+    Ok(u32::try_from(waits).unwrap_or(u32::MAX))
+}
+
+/// Parks a task whose wait attempts are used up: no due time and no automatic
+/// resume, so only the owner can cause another provider request.
+#[allow(clippy::too_many_arguments)]
+fn park_exhausted_wait(
+    orch: &mut Orchestrator,
+    request: &RunnerRequest<'_>,
+    proof: LeaseProof<'_>,
+    mut out: RunnerOutcome,
+    clock: Arc<dyn Clock>,
+    redactor: &dyn PayloadRedactor,
+    idem_key: &str,
+) -> Result<RunnerOutcome, RunnerError> {
+    let waited = match orch.wait_fenced(
+        &WaitRequest {
+            project_id: request.project_id,
+            task_id: request.task_id,
+            expected_version: task_version(orch, request)?,
+            reason: WaitReason::Quota,
+            resume_policy: ResumePolicy::Manual,
+            next_eligible_at: None,
+        },
+        proof,
+        clock.as_ref(),
+        redactor,
+    ) {
+        Ok(waited) => waited,
+        Err(OrchestratorError::Storage(error))
+            if claim_released(orch, request, proof.lease_epoch, &error)? =>
+        {
+            return released_outcome(orch, request, out, idem_key);
+        }
+        Err(OrchestratorError::Storage(error)) if is_lease_denial(&error) => {
+            return lease_failure_outcome(orch, request, &error, out, idem_key);
+        }
+        Err(error) => return Err(RunnerError::Orchestrator(error)),
+    };
+    out.outcome = "waiting";
+    out.status = Some(waited.status.as_str().to_string());
+    out.reason = Some("quota_wait_exhausted".to_string());
+    out.wait_reason = Some(WaitReason::Quota.as_str().to_string());
+    out.task_version = Some(waited.version);
+    out.journal_state = journal_state(orch, request.project_id, request.task_id, idem_key);
+    Ok(out)
+}
+
+/// The reset time a provider reported: the absolute time, else `now` plus the
+/// retry-after delay. A delay that does not fit is ignored.
+fn reported_reset_at(reset_at: Option<i64>, retry_after_s: Option<u64>, now: i64) -> Option<i64> {
+    reset_at.or_else(|| now.checked_add(i64::try_from(retry_after_s?).ok()?))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2872,12 +2935,16 @@ fn invoke_failure_handler(
         &active.account_id,
         &active.model_id,
     );
-    let now = clock.now_unix_seconds();
-    let quota_reset_at = result
-        .reset_at
-        .or_else(|| result.retry_after_s.map(|seconds| now + seconds as i64));
+    // The gate time the wait is planned from: after a backward clock jump the
+    // durable watermark is ahead of the raw clock.
+    let now = gate_now(orch.database(), clock)?;
+    let wait_attempt = durable_wait_attempt(orch, request)?.max(failover.wait_attempt);
+    // A reported reset that is already over, or one after the last attempt,
+    // must not schedule another automatic retry outside the backoff bounds.
+    let quota_reset_at = reported_reset_at(result.reset_at, result.retry_after_s, now)
+        .filter(|reset| *reset > now && wait_attempt < failover.wait_policy.max_attempts);
     let refs = TaskAuthorityRefs::default();
-    let mut random = DeterministicRandom::new(u64::from(failover.wait_attempt) + 1);
+    let mut random = DeterministicRandom::new(u64::from(wait_attempt) + 1);
     let draft = ProviderFailureDraft {
         project_id: request.project_id,
         task_id: request.task_id,
@@ -2887,7 +2954,7 @@ fn invoke_failure_handler(
         breaker_failure_threshold: failover.breaker_failure_threshold,
         breaker_open_duration_s: failover.breaker_open_duration_s,
         quota_reset_at,
-        wait_attempt: failover.wait_attempt,
+        wait_attempt,
         wait_policy: failover.wait_policy,
         wait_limit_seconds: failover.wait_limit_seconds,
         wait_resume_policy: failover.wait_resume_policy,
@@ -3162,7 +3229,91 @@ mod tests {
     use super::*;
     use impkeeper_core::clock::FixedClock;
     use impkeeper_core::ids::DeterministicRandom;
+    use impkeeper_core::quota::{ProjectPolicy, RouteMode};
     use impkeeper_core::redaction::Redactor;
+    use impkeeper_storage::FailoverDecisionDraft;
+
+    #[test]
+    fn reported_reset_prefers_the_absolute_time_and_ignores_an_oversized_delay() {
+        assert_eq!(reported_reset_at(Some(7), Some(60), 1_000), Some(7));
+        assert_eq!(reported_reset_at(None, Some(60), 1_000), Some(1_060));
+        assert_eq!(reported_reset_at(None, None, 1_000), None);
+        assert_eq!(reported_reset_at(None, Some(u64::MAX), 1_000), None);
+        assert_eq!(reported_reset_at(None, Some(1), i64::MAX), None);
+    }
+
+    #[test]
+    fn durable_wait_attempt_counts_quota_waits_and_treats_a_full_list_as_used_up() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let clock = FixedClock::new(1000);
+        let redactor = Redactor::empty();
+        let mut orch = Orchestrator::open(
+            dir.path().join("db.sqlite"),
+            &clock,
+            &mut DeterministicRandom::new(5),
+        )
+        .expect("open");
+        orch.database_mut()
+            .create_task("project-a", "t", &clock, &redactor)
+            .expect("create");
+        let request = RunnerRequest {
+            project_id: "project-a",
+            task_id: "t",
+            goal: "goal",
+            project_root: dir.path(),
+            report: "report.json",
+            owner: "worker",
+            lease_seconds: 60,
+            tool_deadline_seconds: None,
+            approve_read: false,
+            route: RunnerRoute {
+                base_url: "http://127.0.0.1:9",
+                model_id: "fixture-model",
+                model_version: "1",
+                max_output_tokens: None,
+            },
+            provider_auth: RunnerProviderAuth::LoopbackFixture,
+            failover: None,
+        };
+        let record =
+            |orch: &mut Orchestrator, class: FailureClass, selected: Option<(&str, &str)>| {
+                orch.record_failover_decision(
+                    FailoverDecisionDraft {
+                        project_id: "project-a",
+                        task_id: "t",
+                        failure_class: class,
+                        route_mode: RouteMode::Automatic,
+                        policy: ProjectPolicy::Standard,
+                        selected_provider: selected.map(|(provider, _)| provider),
+                        selected_model: selected.map(|(_, model)| model),
+                        selected_effort: None,
+                        threshold_stage: crate::ThresholdStage::Normal,
+                        paid_fallback_authorized: false,
+                        paid_fallback_billed: false,
+                        exclusions: &[],
+                        note: "note",
+                    },
+                    &clock,
+                    &redactor,
+                )
+                .expect("decision");
+            };
+        record(&mut orch, FailureClass::Quota, None);
+        record(&mut orch, FailureClass::Network, None);
+        record(
+            &mut orch,
+            FailureClass::Quota,
+            Some(("openai_compatible", "fixture-model-b")),
+        );
+        assert_eq!(durable_wait_attempt(&orch, &request).expect("count"), 1);
+        for _ in 3..MAX_QUOTA_LIST {
+            record(&mut orch, FailureClass::Network, None);
+        }
+        assert_eq!(
+            durable_wait_attempt(&orch, &request).expect("full"),
+            u32::MAX
+        );
+    }
 
     // The version conflict between `task_version` and `finish` cannot be
     // injected through a whole invocation, so the predicate is tested alone.

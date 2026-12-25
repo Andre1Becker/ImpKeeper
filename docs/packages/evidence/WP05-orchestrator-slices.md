@@ -37,7 +37,7 @@ Accepted slice proposals, per-slice results and status history from the [WP05 br
 
 ## Current slice — bounded quota-wake retry
 
-**Status: proposed 2026-12-25 under the standing owner approval; implementation follows.** This fixes finding 1 of the [WP15 live-path review](WP15-integration-release-slices.md) and the matching [MVP task list](../../mvp-task-list.md) fix slice. Decisions are in [ADR 0159](../../adr/0159-wp05-quota-wake-retry.md). Reviewer: owner for scope and budget (standing approval); independent review before acceptance.
+**Status: implemented 2026-12-25 under the standing owner approval; fixture-backed only, acceptance pending.** This fixes finding 1 of the [WP15 live-path review](WP15-integration-release-slices.md) and the matching [MVP task list](../../mvp-task-list.md) fix slice. Decisions are in [ADR 0159](../../adr/0159-wp05-quota-wake-retry.md). Reviewer: owner for scope and budget (standing approval); independent review before acceptance.
 
 - **Objective:** a quota wait under denied paid fallback backs off, ends after `max_attempts`, and never stops the service.
 - **Reproduced (local real-process, fixture providers):** the second wait was planned after 11 s instead of 20 to 25 s, and a refused wake ended `serve` with `head_skipped`.
@@ -47,7 +47,7 @@ Accepted slice proposals, per-slice results and status history from the [WP05 br
   1. Real-process test with a version-2 route, denied paid fallback and injected quota that fails on the old code.
   2. Injected-clock test: delays follow the policy, no request before the due time, after `max_attempts` a manual wait and no further request.
   3. Service loop test: a refused wake leaves task and checkpoint unchanged, the loop continues and runs later work, and the same loop completes the task once the quota returns, without a second report read.
-  4. The fixture request counters show zero requests while quota is exhausted, and none to a denied fallback.
+  4. The fixture request counters show no request before a due time or while a durable quota snapshot is exhausted, at most one request per due retry, and none to a denied fallback.
   5. Existing tests updated to the new semantics; all workspace gates pass.
 - **Budget:** maximum four agent-hours, EUR 0, no live provider call.
 - **Carried forward:** cancelling in-flight provider calls, provider price verification, the other WP15 live-path findings, attempt limits for waits outside the failover path, the owner's live denial run.

@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -765,7 +766,7 @@ fn run_v2_route_fails_over_to_route_b_after_quota_error() {
         out.stdout, out.stderr
     );
     let value = out.json();
-    assert_eq!(value["contract_version"], 30);
+    assert_eq!(value["contract_version"], 31);
     assert_eq!(value["outcome"], "completed");
     assert_eq!(value["status"], "completed");
     assert_eq!(value["answer"], ANSWER);
@@ -840,7 +841,7 @@ fn run_v2_file_denial_caps_stored_authorization_without_route_b_request() {
         out.stdout, out.stderr
     );
     let value = out.json();
-    assert_eq!(value["contract_version"], 30);
+    assert_eq!(value["contract_version"], 31);
     assert_eq!(value["outcome"], "waiting");
     assert_eq!(value["status"], "waiting_for_quota");
     assert_eq!(value["reason"], "quota_exhausted");
@@ -1026,7 +1027,7 @@ fn run_v1_positional_route_keeps_waiting_without_failover() {
     let out = cli(&fixture.run_args(&route));
     assert!(out.success, "run failed: stderr={}", out.stderr);
     let value = out.json();
-    assert_eq!(value["contract_version"], 30);
+    assert_eq!(value["contract_version"], 31);
     assert_eq!(value["outcome"], "waiting");
     assert_eq!(value["wait_reason"], "quota");
     assert_eq!(fixture.server_a.count(), 2);
@@ -1064,9 +1065,9 @@ fn serve_v2_route_completes_seeded_task_through_failover_in_one_tick() {
     let lines = out.lines();
     assert_eq!(lines.len(), 2, "one tick and one summary: {lines:?}");
     let tick = &lines[0];
-    assert_eq!(tick["contract_version"], 30);
+    assert_eq!(tick["contract_version"], 31);
     assert_eq!(tick["kind"], "ran");
-    assert_eq!(tick["runner"]["contract_version"], 30);
+    assert_eq!(tick["runner"]["contract_version"], 31);
     assert_eq!(tick["runner"]["outcome"], "completed");
     assert_eq!(tick["runner"]["answer"], ANSWER);
     assert_eq!(tick["runner"]["provider_turns"], 3);
@@ -1130,7 +1131,7 @@ fn serve_v2_route_revalidates_due_quota_wait() {
     assert_eq!(lines[0]["task_id"], TASK);
     assert_eq!(lines[0]["reason"], "quota_wait_due");
     let runner = &lines[0]["runner"];
-    assert_eq!(runner["contract_version"], 30);
+    assert_eq!(runner["contract_version"], 31);
     assert_eq!(runner["outcome"], "waiting");
     assert_eq!(runner["status"], "waiting_for_quota");
     assert_eq!(runner["reason"], "quota_exhausted");
@@ -1164,7 +1165,7 @@ fn serve_v2_route_revalidates_due_quota_wait() {
     assert_eq!(lines[0]["kind"], "ran");
     assert_eq!(lines[0]["reason"], "quota_wait_due");
     let runner = &lines[0]["runner"];
-    assert_eq!(runner["contract_version"], 30);
+    assert_eq!(runner["contract_version"], 31);
     assert_eq!(runner["outcome"], "completed");
     assert_eq!(runner["answer"], ANSWER);
     assert_eq!(runner["tool_dispatched"], false);
@@ -1224,10 +1225,11 @@ fn serve_v2_quota_wake_refuses_when_primary_consent_is_disabled_and_fallback_den
         .expect("task");
 
     let refused = cli(&fixture.serve_args(&route, false));
-    assert!(!refused.success, "head_skipped exits non-zero");
+    assert!(refused.success, "{}", refused.stderr);
     let lines = refused.lines();
     assert_eq!(lines[0]["kind"], "skipped");
     assert_eq!(lines[0]["reason"], "quota_still_exhausted");
+    assert_eq!(lines[1]["stop_reason"], "tick_limit");
     assert_eq!(fixture.server_a.count(), 2);
     assert_eq!(fixture.server_b.count(), 0);
     assert_eq!(
@@ -1241,6 +1243,14 @@ fn serve_v2_quota_wake_refuses_when_primary_consent_is_disabled_and_fallback_den
     fixture.assert_secrets_absent(&[&parked, &refused]);
     fixture.server_a.finish();
     fixture.server_b.finish();
+}
+
+/// Whether a stored `next_eligible_at - updated_at` matches a delay planned in
+/// `planned`. The service reads the wall clock separately for the two values, so
+/// the difference can fall short by the seconds between the reads. The slack
+/// stays below the gap between two backoff steps.
+fn matches_planned_delay(stored: i64, planned: RangeInclusive<i64>) -> bool {
+    (planned.start() - 5..=*planned.end()).contains(&stored)
 }
 
 #[test]
@@ -1299,7 +1309,10 @@ fn serve_v2_denied_fallback_quota_wait_wakes_after_restart_and_completes_on_prim
             |row| row.get(0),
         )
         .expect("planned delay");
-    assert!((10..=13).contains(&delay), "planned delay: {delay}");
+    assert!(
+        matches_planned_delay(delay, 10..=13),
+        "planned delay: {delay}"
+    );
 
     // The service process is gone; the wait becomes due and a fresh service
     // process starts without injection on the same database and denied route.
@@ -1316,7 +1329,7 @@ fn serve_v2_denied_fallback_quota_wait_wakes_after_restart_and_completes_on_prim
     assert_eq!(lines[0]["task_id"], TASK);
     assert_eq!(lines[0]["reason"], "quota_wait_due");
     let resumed = &lines[0]["runner"];
-    assert_eq!(resumed["contract_version"], 30);
+    assert_eq!(resumed["contract_version"], 31);
     assert_eq!(resumed["outcome"], "completed");
     assert_eq!(resumed["status"], "completed");
     assert_eq!(resumed["answer"], ANSWER);
@@ -1340,6 +1353,193 @@ fn serve_v2_denied_fallback_quota_wait_wakes_after_restart_and_completes_on_prim
         .expect("task");
     assert_eq!(task.status.as_str(), "completed");
     fixture.assert_secrets_absent(&[&first, &second]);
+    fixture.server_a.finish();
+    fixture.server_b.finish();
+}
+
+/// The documented denial flow: the continuation quota parks the task, then
+/// services whose every continuation is still refused at the adapter boundary
+/// (`--inject-quota-at-request 1`, zero provider connections) must back off
+/// with a growing durable wait attempt and park it for the owner after
+/// `max_attempts`.
+#[test]
+fn serve_v2_denied_fallback_quota_waits_back_off_and_park_after_max_attempts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = prepare(
+        dir.path(),
+        vec![tool_reply(), citation_reply()],
+        vec![],
+        true,
+        true,
+        false,
+    );
+    let mut value = fixture.base.clone();
+    value["failover"]["wait"] = json!({
+        "base_ms": 10_000,
+        "max_ms": 60_000,
+        "max_attempts": 3,
+        "limit_seconds": 3_600,
+    });
+    let route = fixture.write_route("route-v2-backoff.json", &value);
+    let parked = cli(&fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "2"]));
+    assert_eq!(
+        parked.json()["status"],
+        "waiting_for_quota",
+        "{}",
+        parked.stderr
+    );
+    assert_eq!(fixture.server_a.count(), 1);
+
+    let wait = || -> (Option<i64>, String) {
+        rusqlite::Connection::open(&fixture.db)
+            .expect("open db")
+            .query_row(
+                "SELECT next_eligible_at - updated_at, resume_policy FROM tasks WHERE task_id = ?1",
+                [TASK],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("wait fields")
+    };
+    let inject = ["--inject-quota-at-request", "1"];
+    let (first, policy) = wait();
+    assert!(
+        matches_planned_delay(first.expect("due"), 10..=13),
+        "wait 1: {first:?}"
+    );
+    assert_eq!(policy, "auto");
+
+    // Waits 2 and 3 double the planned delay.
+    for (number, range) in [(2, 20..=25), (3, 40..=50)] {
+        fixture.make_quota_wait_due();
+        let woke = cli(&fixture.serve_args_with(Some(&route), false, 1, &inject));
+        assert!(woke.success, "{} {}", woke.stdout, woke.stderr);
+        let lines = woke.lines();
+        assert_eq!(lines[0]["reason"], "quota_wait_due");
+        assert_eq!(lines[0]["runner"]["status"], "waiting_for_quota");
+        assert_eq!(lines[0]["runner"]["reason"], "quota_exhausted");
+        let (planned, _) = wait();
+        assert!(
+            matches_planned_delay(planned.expect("due"), range),
+            "wait {number}: {planned:?}"
+        );
+    }
+
+    // The third automatic retry fails too: no further automatic retry.
+    fixture.make_quota_wait_due();
+    let exhausted = cli(&fixture.serve_args_with(Some(&route), false, 1, &inject));
+    assert!(
+        exhausted.success,
+        "{} {}",
+        exhausted.stdout, exhausted.stderr
+    );
+    let runner = exhausted.lines()[0]["runner"].clone();
+    assert_eq!(runner["outcome"], "waiting");
+    assert_eq!(runner["status"], "waiting");
+    assert_eq!(runner["reason"], "quota_wait_exhausted");
+    assert_eq!(wait(), (None, "manual".to_string()));
+
+    // Without injection a later service makes no request at all.
+    let idle = cli(&fixture.serve_args_with(Some(&route), false, 3, &[]));
+    assert!(idle.success, "{}", idle.stderr);
+    assert_eq!(idle.lines()[3]["idle"], 3);
+    assert_eq!(
+        fixture.server_a.count(),
+        1,
+        "only the tool turn reached route A"
+    );
+    assert_eq!(fixture.server_b.count(), 0);
+    assert_eq!(fixture.journal_rows().len(), 1);
+    fixture.assert_secrets_absent(&[&parked, &exhausted, &idle]);
+    fixture.server_a.finish();
+    fixture.server_b.finish();
+}
+
+/// The owner demonstration's no-spend setting: a one-hour `failover.wait`
+/// holds the denied wait, so the service sends nothing while it is shown.
+#[test]
+fn serve_v2_denial_with_a_one_hour_wait_sends_no_further_request() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = prepare(
+        dir.path(),
+        vec![tool_reply(), citation_reply()],
+        vec![],
+        true,
+        true,
+        false,
+    );
+    let mut value = fixture.base.clone();
+    value["failover"]["wait"] = json!({
+        "base_ms": 3_600_000,
+        "max_ms": 3_600_000,
+        "max_attempts": 5,
+        "limit_seconds": 3_600,
+    });
+    let route = fixture.write_route("route-v2-hold.json", &value);
+    let served =
+        cli(&fixture.serve_args_with(Some(&route), true, 4, &["--inject-quota-at-request", "2"]));
+    assert!(served.success, "{} {}", served.stdout, served.stderr);
+    let lines = served.lines();
+    assert_eq!(lines[0]["runner"]["status"], "waiting_for_quota");
+    assert_eq!(lines[4]["idle"], 3);
+    let task = fixture
+        .orchestrator()
+        .database()
+        .get_task(PROJECT, TASK)
+        .expect("task");
+    let held = task.next_eligible_at.expect("due") - task.updated_at;
+    assert!(matches_planned_delay(held, 3_600..=3_600), "held: {held}");
+    assert_eq!(fixture.server_a.count(), 1);
+    assert_eq!(fixture.server_b.count(), 0);
+    fixture.server_a.finish();
+    fixture.server_b.finish();
+}
+
+/// A refused quota wake keeps the service polling instead of stopping it.
+#[test]
+fn serve_v2_refused_quota_wake_keeps_the_service_polling() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = prepare(
+        dir.path(),
+        vec![tool_reply(), quota_reply(), citation_reply()],
+        vec![],
+        true,
+        true,
+        false,
+    );
+    fixture.record_account_quota(ACCOUNT_A, 100);
+    let route = fixture.write_route("route-v2-polling.json", &fixture.base);
+    let parked = cli(&fixture.run_args(&route));
+    assert_eq!(
+        parked.json()["status"],
+        "waiting_for_quota",
+        "{}",
+        parked.stderr
+    );
+    fixture.make_quota_wait_due();
+    let task = || {
+        fixture
+            .orchestrator()
+            .database()
+            .get_task(PROJECT, TASK)
+            .expect("task")
+    };
+    let waiting = task();
+
+    let refused = cli(&fixture.serve_args_with(Some(&route), false, 3, &[]));
+    assert!(refused.success, "{} {}", refused.stdout, refused.stderr);
+    let lines = refused.lines();
+    assert_eq!(lines.len(), 4, "three ticks and one summary: {lines:?}");
+    assert_eq!(lines[0]["kind"], "skipped");
+    assert_eq!(lines[0]["reason"], "quota_still_exhausted");
+    // The refused task is left alone for a few seconds: no retry per poll.
+    assert_eq!(lines[1]["kind"], "idle");
+    assert_eq!(lines[2]["kind"], "idle");
+    assert_eq!(lines[3]["stop_reason"], "tick_limit");
+    assert_eq!(lines[3]["skipped"], 1);
+    assert_eq!(lines[3]["idle"], 2);
+    assert_eq!(task(), waiting);
+    assert_eq!(fixture.server_a.count(), 2);
+    assert_eq!(fixture.server_b.count(), 0);
     fixture.server_a.finish();
     fixture.server_b.finish();
 }
@@ -1368,7 +1568,7 @@ fn serve_v2_quota_wake_refuses_when_primary_quota_still_exhausted_and_fallback_d
         .expect("task");
 
     let both_exhausted = cli(&fixture.serve_args(&route, false));
-    assert!(!both_exhausted.success, "head_skipped exits non-zero");
+    assert!(both_exhausted.success, "{}", both_exhausted.stderr);
     assert_eq!(both_exhausted.lines()[0]["reason"], "quota_still_exhausted");
     assert_eq!(
         fixture
@@ -1419,7 +1619,7 @@ fn run_v2_injected_continuation_quota_fails_over_without_contacting_provider_a()
         out.stdout, out.stderr
     );
     let value = out.json();
-    assert_eq!(value["contract_version"], 30);
+    assert_eq!(value["contract_version"], 31);
     assert_eq!(value["outcome"], "completed");
     assert_eq!(value["status"], "completed");
     assert_eq!(value["answer"], ANSWER);
@@ -1492,7 +1692,7 @@ fn run_v2_injected_quota_denied_fallback_waits_without_provider_b_or_cost() {
         out.stdout, out.stderr
     );
     let value = out.json();
-    assert_eq!(value["contract_version"], 30);
+    assert_eq!(value["contract_version"], 31);
     assert_eq!(value["outcome"], "waiting");
     assert_eq!(value["status"], "waiting_for_quota");
     assert_eq!(value["reason"], "quota_exhausted");
@@ -1546,7 +1746,7 @@ fn run_v1_route_injected_quota_waits_without_failover_or_spend() {
     let out = cli(&fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "2"]));
     assert!(out.success, "run failed: stderr={}", out.stderr);
     let value = out.json();
-    assert_eq!(value["contract_version"], 30);
+    assert_eq!(value["contract_version"], 31);
     assert_eq!(value["outcome"], "waiting");
     assert_eq!(value["status"], "waiting");
     assert_eq!(value["reason"], "quota_exhausted");
@@ -1583,7 +1783,7 @@ fn run_v2_injected_quota_beyond_requests_never_triggers_and_is_unlabelled() {
     let out = cli(&fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "3"]));
     assert!(out.success, "run failed: stderr={}", out.stderr);
     let value = out.json();
-    assert_eq!(value["contract_version"], 30);
+    assert_eq!(value["contract_version"], 31);
     assert_eq!(value["outcome"], "completed");
     assert_eq!(value["answer"], ANSWER);
     assert_eq!(value["provider_turns"], 2);
@@ -1654,7 +1854,7 @@ fn run_v2_injects_failover_handover_turn_at_third_request() {
     let out = cli(&fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "3"]));
     assert!(out.success, "run failed: stderr={}", out.stderr);
     let value = out.json();
-    assert_eq!(value["contract_version"], 30);
+    assert_eq!(value["contract_version"], 31);
     assert_eq!(value["outcome"], "waiting");
     assert_eq!(value["status"], "waiting");
     assert_eq!(value["reason"], "quota_exhausted");
@@ -1708,9 +1908,9 @@ fn serve_v2_injected_quota_fails_over_in_one_tick() {
     let lines = out.lines();
     assert_eq!(lines.len(), 2, "one tick and one summary: {lines:?}");
     let tick = &lines[0];
-    assert_eq!(tick["contract_version"], 30);
+    assert_eq!(tick["contract_version"], 31);
     assert_eq!(tick["kind"], "ran");
-    assert_eq!(tick["runner"]["contract_version"], 30);
+    assert_eq!(tick["runner"]["contract_version"], 31);
     assert_eq!(tick["runner"]["outcome"], "completed");
     assert_eq!(tick["runner"]["answer"], ANSWER);
     assert_eq!(tick["runner"]["injected_quota"], true);

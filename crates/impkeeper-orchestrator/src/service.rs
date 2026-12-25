@@ -12,6 +12,7 @@
 //! through the explicit host-supplied `RunnerFailover` forwarded from
 //! `ServeRequest`.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,6 +41,9 @@ use crate::{
 pub const MAX_POLL_INTERVAL_MILLIS: u64 = 60_000;
 /// Maximum accepted stop-file path length in bytes.
 pub const MAX_STOP_FILE_CHARS: usize = 1024;
+/// Seconds the service loop leaves a task alone after refusing its wake, so a
+/// refused wait never stops the service, spins the loop or hides later work.
+pub const REFUSED_WAKE_RETRY_SECONDS: i64 = 5;
 
 const DEFAULT_PLACEHOLDER_TASK: &str = "seed-task";
 const DEFAULT_PLACEHOLDER_GOAL: &str = "seed-goal";
@@ -218,12 +222,49 @@ pub fn validate_serve_request(request: &ServeRequest<'_>) -> Result<(), RunnerEr
     validate_request(&runner_request(request, task_id, goal))
 }
 
+/// Tasks whose refused wake the service loop leaves alone for now, by task id
+/// with the clock second the deferral ends. Expired entries are dropped before
+/// every tick and a task that ran is forgotten, so the memory holds only the
+/// refusals of the last [`REFUSED_WAKE_RETRY_SECONDS`].
+#[derive(Default)]
+struct RefusedWakes(HashMap<String, i64>);
+
+impl RefusedWakes {
+    /// Drops the deferrals that are over at `now`.
+    fn expire(&mut self, now: i64) {
+        self.0.retain(|_, until| *until > now);
+    }
+
+    fn defers(&self, task_id: &str) -> bool {
+        self.0.contains_key(task_id)
+    }
+
+    /// Notes the result of the tick that read the clock as `now`.
+    fn observe(&mut self, tick: &ServeTick, now: i64) {
+        let Some(task_id) = tick.task_id.as_ref() else {
+            return;
+        };
+        match tick.kind {
+            "skipped" => {
+                let until = now.saturating_add(REFUSED_WAKE_RETRY_SECONDS);
+                self.0.insert(task_id.clone(), until);
+            }
+            "ran" => {
+                self.0.remove(task_id);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Read-only queue discovery: the earliest task that is the claimable queue
 /// head, a crashed-worker task or a due auto waiting task decides the tick.
+/// A task whose refused wake is still deferred is not due yet.
 fn discover(
     orch: &Orchestrator,
     request: &ServeRequest<'_>,
     now: i64,
+    deferred: &RefusedWakes,
 ) -> Result<Discovery, RunnerError> {
     let head = match orch.database().peek_claimable_task(request.project_id, now) {
         Ok(head) => head,
@@ -248,7 +289,8 @@ fn discover(
             task.status,
             TaskStatus::Waiting | TaskStatus::WaitingForQuota
         ) && task.resume_policy == ResumePolicy::Auto
-            && task.next_eligible_at.is_none_or(|due| due <= now);
+            && task.next_eligible_at.is_none_or(|due| due <= now)
+            && !deferred.defers(&task.task_id);
         if waiting_due {
             return Ok(Discovery::WaitingDue(task));
         }
@@ -481,6 +523,7 @@ fn wake_quota_wait(
 /// Executes one read-only discovery step and at most one runner invocation
 /// for an already validated request. Never returns an error: a storage error
 /// during discovery or a runner error is an `error` tick with its fixed label.
+#[allow(clippy::too_many_arguments)]
 fn tick_once(
     orch: &mut Orchestrator,
     request: &ServeRequest<'_>,
@@ -488,9 +531,10 @@ fn tick_once(
     clock: Arc<dyn Clock>,
     redactor: &dyn PayloadRedactor,
     tick_index: u32,
+    now: i64,
+    deferred: &RefusedWakes,
 ) -> ServeTick {
-    let now = clock.now_unix_seconds();
-    let discovery = match discover(orch, request, now) {
+    let discovery = match discover(orch, request, now, deferred) {
         Ok(discovery) => discovery,
         Err(err) => return error_tick(tick_index, None, err.label()),
     };
@@ -620,12 +664,24 @@ pub fn serve_tick(
     tick_index: u32,
 ) -> Result<ServeTick, RunnerError> {
     validate_serve_request(request)?;
-    Ok(tick_once(orch, request, job, clock, redactor, tick_index))
+    let now = clock.now_unix_seconds();
+    Ok(tick_once(
+        orch,
+        request,
+        job,
+        clock,
+        redactor,
+        tick_index,
+        now,
+        &RefusedWakes::default(),
+    ))
 }
 
 /// Runs the poll loop until the stop file exists or `max_ticks` is reached,
-/// or stops fail-closed with `head_skipped` or `runner_error`. Sleeps
-/// `poll_interval_millis` only after `idle` or `busy` ticks.
+/// or stops fail-closed with `head_skipped` (a due retrying queue head) or
+/// `runner_error`. A refused wake does not stop the loop; the task is left
+/// alone for [`REFUSED_WAKE_RETRY_SECONDS`]. Sleeps `poll_interval_millis`
+/// only after `idle`, `busy` or `skipped` ticks.
 pub fn serve_loop(
     orch: &mut Orchestrator,
     request: &ServeRequest<'_>,
@@ -636,6 +692,7 @@ pub fn serve_loop(
 ) -> Result<ServeSummary, RunnerError> {
     validate_serve_request(request)?;
     let mut summary = ServeSummary::new();
+    let mut deferred = RefusedWakes::default();
     loop {
         if request
             .stop_file
@@ -651,6 +708,8 @@ pub fn serve_loop(
             break;
         }
         let tick_index = summary.ticks + 1;
+        let now = clock.now_unix_seconds();
+        deferred.expire(now);
         let current = tick_once(
             orch,
             request,
@@ -658,11 +717,15 @@ pub fn serve_loop(
             clock.clone(),
             redactor,
             tick_index,
+            now,
+            &deferred,
         );
         summary.record(&current);
+        // Before `on_tick`: the deferral counts from this tick's clock reading.
+        deferred.observe(&current, now);
         on_tick(&current);
         match current.kind {
-            "skipped" => {
+            "skipped" if current.reason.as_deref() == Some("retrying_head") => {
                 summary.stop_reason = "head_skipped";
                 break;
             }
@@ -670,18 +733,18 @@ pub fn serve_loop(
                 summary.stop_reason = "runner_error";
                 break;
             }
-            "idle" | "busy" if request.poll_interval_millis > 0 => {
+            "ran" => {}
+            _ => {
                 let stop_pending = request
                     .stop_file
                     .is_some_and(|stop_file| stop_file.exists());
                 let tick_limit = request
                     .max_ticks
                     .is_some_and(|max_ticks| summary.ticks >= max_ticks);
-                if !stop_pending && !tick_limit {
+                if request.poll_interval_millis > 0 && !stop_pending && !tick_limit {
                     std::thread::sleep(Duration::from_millis(request.poll_interval_millis));
                 }
             }
-            _ => {}
         }
     }
     Ok(summary)
@@ -711,6 +774,39 @@ mod tests {
             injected_quota: false,
             injected_quota_request: None,
         }
+    }
+
+    #[test]
+    fn refused_wake_memory_stays_bounded_and_forgets_tasks_that_ran() {
+        let skipped = |id: &str| {
+            let reason = Some("quota_still_exhausted".to_string());
+            tick(1, "skipped", Some(id.to_string()), reason, None)
+        };
+        let mut refused = RefusedWakes::default();
+        // One new task is refused every second: only the refusals of the last
+        // `REFUSED_WAKE_RETRY_SECONDS` seconds are kept.
+        for now in 0..1_000 {
+            refused.expire(now);
+            refused.observe(&skipped(&format!("task-{now}")), now);
+            let kept = usize::try_from((now + 1).min(REFUSED_WAKE_RETRY_SECONDS)).expect("kept");
+            assert_eq!(refused.0.len(), kept, "second {now}");
+        }
+        assert!(refused.defers("task-999"));
+        assert!(refused.defers("task-995"));
+        assert!(!refused.defers("task-994"));
+        refused.expire(999 + REFUSED_WAKE_RETRY_SECONDS);
+        assert!(refused.0.is_empty());
+
+        refused.observe(&skipped("task-1"), 2_000);
+        refused.observe(&skipped("task-2"), 2_000);
+        // A tick that did not run the task keeps its deferral.
+        let busy = tick(2, "busy", Some("task-1".to_string()), None, None);
+        refused.observe(&busy, 2_001);
+        assert!(refused.defers("task-1"));
+        let ran = tick(3, "ran", Some("task-1".to_string()), None, None);
+        refused.observe(&ran, 2_001);
+        assert!(!refused.defers("task-1"));
+        assert!(refused.defers("task-2"));
     }
 
     #[test]

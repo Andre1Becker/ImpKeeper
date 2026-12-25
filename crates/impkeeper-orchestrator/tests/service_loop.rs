@@ -2245,10 +2245,13 @@ fn due_waiting_task_refused_by_trusted_facts_is_skipped_and_blocked() {
     request.waiting_revalidation = Some(facts);
     let (ticks, summary) = run_loop(&mut orch, &request, &root, clock.clone(), &redactor, None);
 
-    assert_eq!(ticks.len(), 1);
+    assert_eq!(ticks.len(), 2);
+    assert_eq!(ticks[1].kind, "idle");
     assert_eq!(ticks[0].kind, "skipped");
     assert_eq!(ticks[0].reason.as_deref(), Some("provider_unavailable"));
-    assert_eq!(summary.stop_reason, "head_skipped");
+    assert_eq!(summary.stop_reason, "tick_limit");
+    assert_eq!(summary.skipped, 1);
+    assert_eq!(summary.idle, 1);
     let stored = orch.database().get_task(PROJECT, "task-1").expect("task");
     assert_eq!(stored.status, TaskStatus::Blocked);
     assert_eq!(stored.wait_reason.as_deref(), Some("provider_unavailable"));

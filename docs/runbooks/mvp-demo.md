@@ -72,7 +72,7 @@ Procedure for the [work plan MVP acceptance scenario — recover a coding task r
 
 ## 3. Start, stop and restart the headless service
 
-Loopback fixture route with the write/control product API (current runner contract 30, [runner contract § `impkeeper serve` command](../contracts/runner-contracts.md#impkeeper-serve-command)):
+Loopback fixture route with the write/control product API (current runner contract 31, [runner contract § `impkeeper serve` command](../contracts/runner-contracts.md#impkeeper-serve-command)):
 
 ```bash
 "$BIN" serve \
@@ -93,9 +93,9 @@ Loopback fixture route with the write/control product API (current runner contra
   --api-write > "$DEMO/out/serve.log" 2> "$DEMO/out/serve.err" &
 ```
 
-- Observed first stdout line (ready line, recorded under runner contract 20; current binaries report `28`): `{"contract_version":20,"kind":"product_api_ready","address":"127.0.0.1:18443"}` followed by one JSON tick line per poll (`{"contract_version":20,"tick":1,"kind":"idle",...}`).
+- Observed first stdout line (ready line, recorded under runner contract 20; current binaries report `31`): `{"contract_version":20,"kind":"product_api_ready","address":"127.0.0.1:18443"}` followed by one JSON tick line per poll (`{"contract_version":20,"tick":1,"kind":"idle",...}`).
 - `--api-write` unlocks the write/control, approval-inbox, decision, re-authentication, revocation and admin routes; without it the instance is read-only and those routes answer `403 {"error":"route_not_allowed"}`. Add `--approve-read` to auto-approve the one-time read (two fixture provider requests instead of three).
-- Stop gracefully with the stop file: `echo stop > "$CONFIG/service.stop"`. Observed final line (recorded under runner contract 20; current binaries report `28`): `{"contract_version":20,"stop_reason":"stop_requested","ticks":7,"completed":0,"waiting":1,...}`, exit 0. Remove the stop file before restarting (`rm -f "$CONFIG/service.stop"`).
+- Stop gracefully with the stop file: `echo stop > "$CONFIG/service.stop"`. Observed final line (recorded under runner contract 20; current binaries report `31`): `{"contract_version":20,"stop_reason":"stop_requested","ticks":7,"completed":0,"waiting":1,...}`, exit 0. Remove the stop file before restarting (`rm -f "$CONFIG/service.stop"`).
 - **Live UI in a browser:** `impkeeper serve` hosts the built web UI itself (runner contract 28, ADR 0156). Build the bundle once with `(cd ui && npm ci && npm run build)`, then add these two options to the command above, keeping `--api-write` for the write controls:
 
   ```bash
@@ -156,7 +156,7 @@ curl -sS -X POST "$BASE/api/v1/projects/project-a/tasks" \
 
 Without `--approve-read`, the first tick runs to the one-time approval checkpoint. Observed tick line:
 
-Sample recorded under runner contract 20; current binaries report `28`.
+Sample recorded under runner contract 20; current binaries report `31`.
 
 ```json
 {"contract_version":20,"tick":12,"kind":"ran","task_id":"task-demo","reason":null,"runner":{"contract_version":20,"project_id":"project-a","task_id":"task-demo","outcome":"waiting","status":"waiting","reason":"approval","wait_reason":"approval","answer":null,"task_version":5,"lease_epoch":1,"checkpoints":1,"checkpoint_version":2,"journal_state":null,"provider_turns":1,"tool_dispatched":false}}
@@ -197,7 +197,7 @@ Sample recorded under runner contract 20; current binaries report `28`.
 
    Observed resume `200` (`status: queued`, `version: 6`) and the next tick:
 
-   Sample recorded under runner contract 20; current binaries report `28`.
+   Sample recorded under runner contract 20; current binaries report `31`.
 
    ```json
    {"contract_version":20,"tick":17,"kind":"ran","task_id":"task-demo","reason":null,"runner":{"contract_version":20,"project_id":"project-a","task_id":"task-demo","outcome":"completed","status":"completed","reason":null,"wait_reason":null,"answer":"`rejects_empty_name` failed at `src/validation.rs:27`.","task_version":11,"lease_epoch":2,"checkpoints":3,"checkpoint_version":5,"journal_state":"confirmed","provider_turns":2,"tool_dispatched":true}}
@@ -280,7 +280,7 @@ cp -r fixtures/mvp/project-a "$LIVE_DEMO/project-a"
   --inject-quota-at-request 2
 ```
 
-The seeded route B is `fallback_billed: true`, so the route file decides the result. With `paid_fallback_authorized: false` (the seeded value) route B is denied: expect the denial result described below, not a handover. For the handover the owner must first authorize paid fallback by setting `paid_fallback_authorized: true` in the route file (use a copy and pass it with `--provider-route`); route B calls are then billed. In that authorized case confirm the task completes through route B with the cited answer `` `rejects_empty_name` failed at `src/validation.rs:27`. ``, `"outcome":"completed"`, `"provider_turns":3`, `"journal_state":"confirmed"`, one `event/effect_confirmed` event and one confirmed journal row (no repeated read), and the outcome JSON carries `"injected_quota":true,"injected_quota_request":2` with the stderr fault-injection line above; this is an injected-failure run, not a live provider quota failure. For the denial run keep `paid_fallback_authorized: false` (or set the stored project/task billing denial), use a fresh database and task id, run with `--inject-quota-at-request 2`, and confirm the task stays `waiting_for_quota` with `"reason":"quota_exhausted"`, zero route-B requests and zero recorded cost. `impkeeper serve --provider-route "$ROUTE/route-v2.json" --inject-quota-at-request 2` applies the same injection per tick's task execution. Record the run in the section 11 checklist; the 2026-12-24 `run` results are recorded there.
+The seeded route B is `fallback_billed: true`, so the route file decides the result. With `paid_fallback_authorized: false` (the seeded value) route B is denied: expect the denial result described below, not a handover. For the handover the owner must first authorize paid fallback by setting `paid_fallback_authorized: true` in the route file (use a copy and pass it with `--provider-route`); route B calls are then billed. In that authorized case confirm the task completes through route B with the cited answer `` `rejects_empty_name` failed at `src/validation.rs:27`. ``, `"outcome":"completed"`, `"provider_turns":3`, `"journal_state":"confirmed"`, one `event/effect_confirmed` event and one confirmed journal row (no repeated read), and the outcome JSON carries `"injected_quota":true,"injected_quota_request":2` with the stderr fault-injection line above; this is an injected-failure run, not a live provider quota failure. For the denial run keep `paid_fallback_authorized: false` (or set the stored project/task billing denial), use a fresh database and task id, run with `--inject-quota-at-request 2`, and confirm the task stays `waiting_for_quota` with `"reason":"quota_exhausted"`, zero route-B requests and zero recorded cost. `impkeeper serve --provider-route "$ROUTE/route-v2.json" --inject-quota-at-request 2` applies the same injection per tick's task execution. A wake makes one provider request, so this injection does not reach it: after 10 to 13 s the service retries route A for real, and the task completes if route A answers. While route A keeps failing for quota the delay doubles up to 60 s, and after at most 5 automatic retries (default `failover.wait`) the task stays `waiting` with reason `quota_wait_exhausted` until the owner resumes or cancels it ([runner contract](../contracts/runner-contracts.md#bounded-quota-wake-retry-version-31)). For a `serve` denial demonstration that sends nothing further, use a route copy whose `failover` object has `"wait": {"base_ms": 3600000, "max_ms": 3600000, "max_attempts": 5, "limit_seconds": 3600}`; the retry is then due after one hour. Fixture proof: `cargo test --locked -p impkeeper-cli --test provider_route_failover serve_v2_denial_with_a_one_hour_wait`. Record the run in the section 11 checklist; the 2026-12-24 `run` results are recorded there.
 
 ## 8. Second LAN device over TLS
 

@@ -669,12 +669,12 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
     stdout_lines.push(ready_line.clone());
     assert!(
         ready_line
-            .starts_with("{\"contract_version\":30,\"kind\":\"product_api_ready\",\"address\":\""),
+            .starts_with("{\"contract_version\":31,\"kind\":\"product_api_ready\",\"address\":\""),
         "ready line shape and key order: {ready_line}"
     );
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_exact_keys(&ready, &READY_KEYS, "ready line");
-    assert_eq!(ready["contract_version"], 30);
+    assert_eq!(ready["contract_version"], 31);
     assert_eq!(ready["kind"], "product_api_ready");
     let address: SocketAddr = ready["address"]
         .as_str()
@@ -1021,10 +1021,10 @@ fn cli_serve_exposes_product_api_reads_live_stream_and_shutdown() {
             break value;
         }
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 30);
+        assert_eq!(value["contract_version"], 31);
     };
     assert_exact_keys(&summary, &SUMMARY_KEYS, "summary line");
-    assert_eq!(summary["contract_version"], 30);
+    assert_eq!(summary["contract_version"], 31);
     assert_eq!(summary["stop_reason"], "stop_requested");
     assert_eq!(summary["completed"], 1);
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -2155,12 +2155,12 @@ fn spawn_api_serve(
         .expect("read product API ready line");
     assert!(
         ready_line
-            .starts_with("{\"contract_version\":30,\"kind\":\"product_api_ready\",\"address\":\""),
+            .starts_with("{\"contract_version\":31,\"kind\":\"product_api_ready\",\"address\":\""),
         "ready line shape and key order: {ready_line}"
     );
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_exact_keys(&ready, &READY_KEYS, "ready line");
-    assert_eq!(ready["contract_version"], 30);
+    assert_eq!(ready["contract_version"], 31);
     assert_eq!(ready["kind"], "product_api_ready");
     let address: SocketAddr = ready["address"]
         .as_str()
@@ -2177,7 +2177,7 @@ fn spawn_api_serve(
     let tick_value: Value = serde_json::from_str(&first_tick)
         .unwrap_or_else(|_| panic!("non-JSON first stdout line: {first_tick}"));
     assert_exact_keys(&tick_value, &TICK_KEYS, "first tick line");
-    assert_eq!(tick_value["contract_version"], 30);
+    assert_eq!(tick_value["contract_version"], 31);
     assert_eq!(tick_value["tick"], 1);
     assert_eq!(tick_value["kind"], "idle");
     stdout_lines.push(first_tick);
@@ -2200,11 +2200,11 @@ fn read_api_summary(lines: &mut Vec<String>, rx: &Receiver<String>) -> Value {
             serde_json::from_str(&line).unwrap_or_else(|_| panic!("non-JSON stdout line: {line}"));
         if value.get("stop_reason").is_some() {
             assert_exact_keys(&value, &SUMMARY_KEYS, "summary line");
-            assert_eq!(value["contract_version"], 30);
+            assert_eq!(value["contract_version"], 31);
             return value;
         }
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 30);
+        assert_eq!(value["contract_version"], 31);
     }
 }
 
@@ -2641,7 +2641,7 @@ fn cli_serve_api_write_goal_less_task_stays_polling_and_is_cancellable_via_api()
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 30);
+        assert_eq!(value["contract_version"], 31);
         if value["kind"] == "busy" && value["reason"] == "goal_missing" {
             busy_tick = Some(value);
         }
@@ -2684,7 +2684,7 @@ fn cli_serve_api_write_goal_less_task_stays_polling_and_is_cancellable_via_api()
             break;
         }
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 30);
+        assert_eq!(value["contract_version"], 31);
         if value["kind"] == "idle" && value["task_id"].is_null() {
             idle_seen = true;
         }
@@ -2873,7 +2873,7 @@ fn cli_serve_api_write_pause_route_pauses_goal_less_task_at_safe_point_checkpoin
         if value.get("stop_reason").is_some() {
             break;
         }
-        assert_eq!(value["contract_version"], 30);
+        assert_eq!(value["contract_version"], 31);
         if value["kind"] == "idle" && value["task_id"].is_null() {
             idle_seen = true;
         }
@@ -3688,7 +3688,7 @@ fn cli_serve_api_write_goal_submission_executes_through_the_service_loop() {
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 30);
+        assert_eq!(value["contract_version"], 31);
         if value["kind"] == "ran" && value["task_id"] == "task-goal" {
             ran = Some(value);
         }
@@ -3700,7 +3700,7 @@ fn cli_serve_api_write_goal_submission_executes_through_the_service_loop() {
     let ran = ran.expect("ran tick");
     assert_eq!(ran["reason"], Value::Null);
     let runner = &ran["runner"];
-    assert_eq!(runner["contract_version"], 30);
+    assert_eq!(runner["contract_version"], 31);
     assert_eq!(runner["project_id"], PROJECT);
     assert_eq!(runner["task_id"], "task-goal");
     assert_eq!(runner["outcome"], "completed");
@@ -3903,7 +3903,7 @@ fn cli_serve_api_write_shared_approval_source_decides_waiting_task() {
             srv.stdout_lines.push(line.clone());
             let value: Value = serde_json::from_str(&line).expect("tick JSON");
             assert_exact_keys(&value, &TICK_KEYS, "tick line");
-            assert_eq!(value["contract_version"], 30);
+            assert_eq!(value["contract_version"], 31);
             if value["kind"] == "ran"
                 && value["task_id"] == task
                 && value["runner"]["outcome"] == expected_outcome
@@ -4500,12 +4500,12 @@ fn cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anony
     stdout_lines.push(ready_line.clone());
     assert!(
         ready_line
-            .starts_with("{\"contract_version\":30,\"kind\":\"product_api_ready\",\"address\":\""),
+            .starts_with("{\"contract_version\":31,\"kind\":\"product_api_ready\",\"address\":\""),
         "ready line shape and key order: {ready_line}"
     );
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_exact_keys(&ready, &READY_KEYS, "ready line");
-    assert_eq!(ready["contract_version"], 30);
+    assert_eq!(ready["contract_version"], 31);
     assert_eq!(ready["kind"], "product_api_ready");
     let address: SocketAddr = ready["address"]
         .as_str()
@@ -4521,7 +4521,7 @@ fn cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anony
     let tick_value: Value = serde_json::from_str(&first_tick)
         .unwrap_or_else(|_| panic!("non-JSON first stdout line: {first_tick}"));
     assert_exact_keys(&tick_value, &TICK_KEYS, "first tick line");
-    assert_eq!(tick_value["contract_version"], 30);
+    assert_eq!(tick_value["contract_version"], 31);
     assert_eq!(tick_value["tick"], 1);
     assert_eq!(tick_value["kind"], "idle");
     stdout_lines.push(first_tick);
@@ -5008,12 +5008,12 @@ fn cli_serve_api_lan_tls_read_only_mode_serves_reads_and_refuses_write_routes() 
     stdout_lines.push(ready_line.clone());
     assert!(
         ready_line
-            .starts_with("{\"contract_version\":30,\"kind\":\"product_api_ready\",\"address\":\""),
+            .starts_with("{\"contract_version\":31,\"kind\":\"product_api_ready\",\"address\":\""),
         "ready line shape and key order: {ready_line}"
     );
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_exact_keys(&ready, &READY_KEYS, "ready line");
-    assert_eq!(ready["contract_version"], 30);
+    assert_eq!(ready["contract_version"], 31);
     let address: SocketAddr = ready["address"]
         .as_str()
         .expect("bound address")
@@ -5190,7 +5190,7 @@ fn cli_serve_api_write_approval_persistence_survives_restart() {
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 30);
+        assert_eq!(value["contract_version"], 31);
         if value["kind"] == "ran" && value["runner"]["outcome"] == "waiting" {
             break value;
         }
@@ -5328,7 +5328,7 @@ fn cli_serve_api_write_approval_persistence_survives_restart() {
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 30);
+        assert_eq!(value["contract_version"], 31);
         if value["kind"] == "ran"
             && value["task_id"] == "task-restart"
             && value["runner"]["outcome"] == "completed"
@@ -5372,7 +5372,7 @@ fn cli_serve_api_write_approval_persistence_survives_restart() {
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 30);
+        assert_eq!(value["contract_version"], 31);
         if value["kind"] == "ran"
             && value["task_id"] == "task-deny"
             && value["runner"]["outcome"] == "waiting"
@@ -5457,7 +5457,7 @@ fn cli_serve_api_write_approval_persistence_survives_restart() {
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 30);
+        assert_eq!(value["contract_version"], 31);
         if value["kind"] == "ran"
             && value["task_id"] == "task-deny"
             && value["runner"]["outcome"] == "failed"
@@ -5656,7 +5656,7 @@ fn cli_serve_api_write_pending_approval_survives_forced_kill() {
         srv.stdout_lines.push(line.clone());
         let value: Value = serde_json::from_str(&line).expect("tick JSON");
         assert_exact_keys(&value, &TICK_KEYS, "tick line");
-        assert_eq!(value["contract_version"], 30);
+        assert_eq!(value["contract_version"], 31);
         if value["kind"] == "ran" && value["runner"]["outcome"] == "waiting" {
             break value;
         }
@@ -6012,12 +6012,12 @@ fn cli_serve_api_unix_socket_mode_enrolls_reads_and_refuses_anonymous() {
     stdout_lines.push(ready_line.clone());
     assert!(
         ready_line
-            .starts_with("{\"contract_version\":30,\"kind\":\"product_api_ready\",\"address\":\""),
+            .starts_with("{\"contract_version\":31,\"kind\":\"product_api_ready\",\"address\":\""),
         "ready line shape and key order: {ready_line}"
     );
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_exact_keys(&ready, &READY_KEYS, "ready line");
-    assert_eq!(ready["contract_version"], 30);
+    assert_eq!(ready["contract_version"], 31);
     assert_eq!(ready["kind"], "product_api_ready");
     assert_eq!(
         ready["address"], socket_text,
@@ -6028,7 +6028,7 @@ fn cli_serve_api_unix_socket_mode_enrolls_reads_and_refuses_anonymous() {
         .expect("read first tick line");
     let tick_value: Value = serde_json::from_str(&first_tick).expect("tick JSON");
     assert_exact_keys(&tick_value, &TICK_KEYS, "first tick line");
-    assert_eq!(tick_value["contract_version"], 30);
+    assert_eq!(tick_value["contract_version"], 31);
     assert_eq!(tick_value["tick"], 1);
     assert_eq!(tick_value["kind"], "idle");
     stdout_lines.push(first_tick);
@@ -6193,12 +6193,12 @@ fn cli_serve_api_reverse_proxy_mode_enrolls_and_enforces_host_allowlist() {
     stdout_lines.push(ready_line.clone());
     assert!(
         ready_line
-            .starts_with("{\"contract_version\":30,\"kind\":\"product_api_ready\",\"address\":\""),
+            .starts_with("{\"contract_version\":31,\"kind\":\"product_api_ready\",\"address\":\""),
         "ready line shape and key order: {ready_line}"
     );
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
     assert_exact_keys(&ready, &READY_KEYS, "ready line");
-    assert_eq!(ready["contract_version"], 30);
+    assert_eq!(ready["contract_version"], 31);
     let address: SocketAddr = ready["address"]
         .as_str()
         .expect("bound address")
@@ -6210,7 +6210,7 @@ fn cli_serve_api_reverse_proxy_mode_enrolls_and_enforces_host_allowlist() {
         .expect("read first tick line");
     let tick_value: Value = serde_json::from_str(&first_tick).expect("tick JSON");
     assert_exact_keys(&tick_value, &TICK_KEYS, "first tick line");
-    assert_eq!(tick_value["contract_version"], 30);
+    assert_eq!(tick_value["contract_version"], 31);
     assert_eq!(tick_value["kind"], "idle");
     stdout_lines.push(first_tick);
 
@@ -6366,7 +6366,7 @@ fn cli_serve_api_reverse_proxy_refuses_authenticated_requests_from_untrusted_pee
         .expect("read product API ready line");
     stdout_lines.push(ready_line.clone());
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
-    assert_eq!(ready["contract_version"], 30);
+    assert_eq!(ready["contract_version"], 31);
     let address: SocketAddr = ready["address"]
         .as_str()
         .expect("bound address")
@@ -6529,7 +6529,7 @@ fn spawn_store_serve(
         .expect("read store serve ready line");
     assert!(
         ready_line
-            .starts_with("{\"contract_version\":30,\"kind\":\"product_api_ready\",\"address\":\""),
+            .starts_with("{\"contract_version\":31,\"kind\":\"product_api_ready\",\"address\":\""),
         "ready line shape and key order: {ready_line}"
     );
     let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
@@ -7405,6 +7405,111 @@ fn cli_serve_pause_of_a_resumed_continuation_keeps_the_service_running() {
     let ran = next_run(&mut srv);
     assert_eq!(ran["runner"]["outcome"], "completed", "{ran}");
     assert_eq!(ran["runner"]["tool_dispatched"], false, "{ran}");
+
+    fs::write(&stop_file, b"stop").expect("stop file");
+    let summary = read_api_summary(&mut srv.stdout_lines, &srv.rx);
+    assert_eq!(summary["stop_reason"], "stop_requested");
+    assert!(srv.child.wait().success());
+}
+
+/// A refused quota wake (ADR 0159) keeps the service and its product API up.
+/// The loopback mode has no failover configuration, so the wake is refused.
+#[test]
+fn cli_serve_refused_quota_wake_keeps_the_product_api_answering() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("refused-wake.sqlite");
+    let root = dir.path().join(PROJECT);
+    fs::create_dir_all(&root).expect("project root");
+    copy_fixture_project("project-a", &root);
+    let token_file = dir.path().join("enroll.token");
+    fs::write(&token_file, ENROLL_TOKEN).expect("token file");
+    let reauth_file = dir.path().join("owner.reauth");
+    fs::write(&reauth_file, OWNER_REAUTH).expect("reauth file");
+    let stop_file = dir.path().join("service.stop");
+    let server = FixtureServer::start(Vec::new());
+    let mut srv = spawn_api_serve(
+        &db,
+        &root,
+        20,
+        &stop_file,
+        &dir.path().join("audit.db"),
+        &token_file,
+        &reauth_file,
+        &server.base_url(),
+        true,
+        false,
+    );
+
+    // A goal-less task only reports `busy`, so it cannot run before it is
+    // parked in a due quota wait and given its goal.
+    let clock = SystemClock;
+    let redactor = Redactor::empty();
+    let mut random = DeterministicRandom::new(11);
+    let mut orch =
+        impkeeper_orchestrator::Orchestrator::open(&db, &clock, &mut random).expect("open");
+    orch.database_mut()
+        .create_task(PROJECT, TASK, &clock, &redactor)
+        .expect("create task");
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    orch.wait_for_quota(
+        impkeeper_storage::QuotaWaitDraft {
+            project_id: PROJECT,
+            task_id: TASK,
+            expected_version: task.version,
+            reason: impkeeper_core::task::WaitReason::Quota,
+            resume_policy: impkeeper_core::task::ResumePolicy::Auto,
+            next_eligible_at: Some(clock.now_unix_seconds() + 1),
+            wait_source: "reported_reset",
+        },
+        &clock,
+        &redactor,
+    )
+    .expect("quota wait");
+    orch.checkpoint(
+        PROJECT,
+        TASK,
+        &impkeeper_orchestrator::CheckpointDraft::minimal(1, GOAL, "read the report"),
+        &clock,
+        &redactor,
+    )
+    .expect("goal checkpoint");
+    let waiting = orch.database().get_task(PROJECT, TASK).expect("task");
+
+    let next_tick = |srv: &mut ApiServe| {
+        let line = srv
+            .rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("tick line");
+        srv.stdout_lines.push(line.clone());
+        serde_json::from_str::<Value>(&line).expect("tick JSON")
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let tick = next_tick(&mut srv);
+        if tick["kind"] == "skipped" {
+            assert_eq!(tick["reason"], "quota_revalidation_missing", "{tick}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "no refused wake: {tick}");
+    }
+    // The loop keeps ticking and leaves the refused task alone.
+    for _ in 0..3 {
+        let tick = next_tick(&mut srv);
+        assert_eq!(tick["kind"], "idle", "{tick}");
+    }
+    let (cookie, _) = enroll(srv.address, ENROLL_TOKEN);
+    let (status, body) = get_json(
+        srv.address,
+        "/api/v1/projects/project-a/tasks/task-1",
+        &cookie,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["task"]["status"], "waiting_for_quota");
+    assert_eq!(
+        orch.database().get_task(PROJECT, TASK).expect("task"),
+        waiting
+    );
+    assert_eq!(server.request_count(), 0);
 
     fs::write(&stop_file, b"stop").expect("stop file");
     let summary = read_api_summary(&mut srv.stdout_lines, &srv.rx);

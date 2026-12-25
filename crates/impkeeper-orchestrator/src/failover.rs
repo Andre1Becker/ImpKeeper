@@ -35,7 +35,10 @@ use crate::{
 
 /// Effective gate time: `max(raw clock, durable clock watermark)` when the
 /// schema-17 health/clock tables exist, otherwise the previous raw clock.
-fn gate_now(db: &impkeeper_storage::Database, clock: &dyn Clock) -> Result<i64, StorageError> {
+pub(crate) fn gate_now(
+    db: &impkeeper_storage::Database,
+    clock: &dyn Clock,
+) -> Result<i64, StorageError> {
     if db.has_health_clock_schema()? {
         db.effective_now(clock)
     } else {
