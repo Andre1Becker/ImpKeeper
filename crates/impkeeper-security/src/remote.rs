@@ -66,6 +66,26 @@ use crate::web_ui::{WEB_UI_CSP, WebUiAsset, WebUiBundle};
 
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Hard cap on tracked peers in the auth-failure map. A full map never evicts
+/// a live entry; an untracked peer is denied instead (ADR 0161).
+const AUTH_FAILURE_PEER_CAP: usize = 1024;
+/// A peer is locked out by more than this many failures within the window.
+const AUTH_FAILURE_LIMIT: usize = 10;
+const AUTH_FAILURE_WINDOW_SECS: i64 = 60;
+
+/// Drops expired timestamps and then peers without any left.
+fn prune_auth_failures(failures: &mut HashMap<String, Vec<i64>>, now: i64) {
+    failures.retain(|_, list| {
+        list.retain(|t| now - *t < AUTH_FAILURE_WINDOW_SECS);
+        !list.is_empty()
+    });
+}
+
+/// The fixed lockout answer.
+fn too_many_failures() -> HttpResponse {
+    HttpResponse::json(429, json!({"error": "too many authentication failures"}))
+}
+
 pub const API_VERSION: &str = "v1";
 pub const SESSION_COOKIE: &str = "impkeeper_session";
 pub const REAUTH_WINDOW_SECONDS: i64 = 120;
@@ -345,6 +365,10 @@ struct Shared {
     interactive_grants: Mutex<HashMap<String, InteractiveGrant>>,
     control_state: Mutex<HashMap<(String, String), u32>>,
     auth_failures: Mutex<HashMap<String, Vec<i64>>>,
+    /// Held by enrollment and re-authentication across lockout check, secret
+    /// comparison and failure record, so parallel guesses cannot outrun the
+    /// lockout. Never taken while another lock is held.
+    secret_attempts: Mutex<()>,
     shutdown: AtomicBool,
     next_id: Mutex<u64>,
     /// Optional durable product data source (WP13 product API). When
@@ -394,12 +418,47 @@ impl Shared {
             .cloned()
     }
 
+    /// Records one failure; true when the peer is now locked out. Only the
+    /// newest `AUTH_FAILURE_LIMIT + 1` timestamps are kept, which decides the
+    /// sliding window exactly in constant space.
     fn record_auth_failure(&self, peer: &str, now: i64) -> bool {
         let mut failures = self.auth_failures.lock().expect("auth failure lock");
+        prune_auth_failures(&mut failures, now);
+        if failures.len() >= AUTH_FAILURE_PEER_CAP && !failures.contains_key(peer) {
+            return true;
+        }
         let list = failures.entry(peer.to_string()).or_default();
-        list.retain(|t| now - *t < 60);
         list.push(now);
-        list.len() > 10
+        if list.len() > AUTH_FAILURE_LIMIT + 1 {
+            list.remove(0);
+        }
+        list.len() > AUTH_FAILURE_LIMIT
+    }
+
+    /// True when the peer is currently locked out, or is untracked while the
+    /// map is full (its failures could not be counted). Checked before any
+    /// token or secret comparison so a locked-out peer gets no oracle.
+    fn auth_locked_out(&self, peer: &str, now: i64) -> bool {
+        let mut failures = self.auth_failures.lock().expect("auth failure lock");
+        prune_auth_failures(&mut failures, now);
+        match failures.get(peer) {
+            Some(list) => list.len() > AUTH_FAILURE_LIMIT,
+            None => failures.len() >= AUTH_FAILURE_PEER_CAP,
+        }
+    }
+
+    /// The fixed lockout refusal, audited with the fixed `auth_lockout`
+    /// reason (metadata only, never a token or secret).
+    fn lockout_response(&self, actor: &str, target: &str) -> HttpResponse {
+        self.audit(
+            None,
+            actor,
+            AuditAction::AuthFailure,
+            target,
+            "denied",
+            json!({"reason": "auth_lockout"}),
+        );
+        too_many_failures()
     }
 }
 
@@ -567,6 +626,7 @@ fn start_server_with_product(
         interactive_grants: Mutex::new(HashMap::new()),
         control_state: Mutex::new(HashMap::new()),
         auth_failures: Mutex::new(HashMap::new()),
+        secret_attempts: Mutex::new(()),
         shutdown: AtomicBool::new(false),
         next_id: Mutex::new(1),
         product,
@@ -985,10 +1045,7 @@ fn authenticate(
             json!({"reason": "missing_or_invalid_session"}),
         );
         if locked_out {
-            return Err(HttpResponse::json(
-                429,
-                json!({"error": "too many authentication failures"}),
-            ));
+            return Err(too_many_failures());
         }
         return Err(HttpResponse::json(
             401,
@@ -1087,8 +1144,18 @@ fn handle_connection(shared: Arc<Shared>, mut stream: Connection, peer: Option<I
         return;
     }
 
-    // Enrollment is unauthenticated except for the one-time token header.
+    // Enrollment is unauthenticated except for the one-time token header. In
+    // reverse-proxy mode it must pass the same proxy/host allowlist as
+    // authenticated routes and static assets before the token is looked at
+    // (ADR 0161); the peer lockout is checked inside handle_enroll before any
+    // token comparison.
     if request.method == "POST" && request.path == "/api/v1/auth/enroll" {
+        if !proxy_host_allowed(&shared, &request, peer) {
+            // Fixed target: the anonymous caller chooses the Host header.
+            let response = refuse_proxy_host(&shared, &peer_str, "/api/v1/auth/enroll");
+            let _ = write_response(&mut stream, &response);
+            return;
+        }
         let response = handle_enroll(&shared, &request, &peer_str);
         let _ = write_response(&mut stream, &response.response);
         return;
@@ -1156,6 +1223,14 @@ fn random_secret(prefix: &str) -> Option<String> {
 
 fn handle_enroll(shared: &Shared, request: &HttpRequest, peer: &str) -> EnrollResult {
     let now = shared.clock.now_unix_seconds();
+    // Lockout is checked before the token is looked at, so a locked-out peer
+    // gets no oracle and its (even correct) token is never consumed (ADR 0161).
+    let _attempt = shared.secret_attempts.lock().expect("secret attempt lock");
+    if shared.auth_locked_out(peer, now) {
+        return EnrollResult {
+            response: shared.lockout_response(peer, "/api/v1/auth/enroll"),
+        };
+    }
     let provided = request.header("x-enrollment-token").unwrap_or_default();
     let consumed = match &shared.enrollment_store {
         Some(store) if provided.is_empty() => false,
@@ -1190,6 +1265,9 @@ fn handle_enroll(shared: &Shared, request: &HttpRequest, peer: &str) -> EnrollRe
         }
     };
     if !consumed {
+        // Invalid/used tokens count in the same per-peer lockout as session
+        // failures (ADR 0161); the fixed reason stays metadata-only.
+        let locked_out = shared.record_auth_failure(peer, now);
         shared.audit(
             None,
             peer,
@@ -1199,10 +1277,14 @@ fn handle_enroll(shared: &Shared, request: &HttpRequest, peer: &str) -> EnrollRe
             json!({"reason": "invalid_or_used_enrollment_token"}),
         );
         return EnrollResult {
-            response: HttpResponse::json(
-                401,
-                json!({"error": "invalid or already used enrollment token"}),
-            ),
+            response: if locked_out {
+                too_many_failures()
+            } else {
+                HttpResponse::json(
+                    401,
+                    json!({"error": "invalid or already used enrollment token"}),
+                )
+            },
         };
     }
     let mut id_guard = shared.next_id.lock().expect("id lock");
@@ -1271,9 +1353,17 @@ fn handle_enroll(shared: &Shared, request: &HttpRequest, peer: &str) -> EnrollRe
     EnrollResult { response }
 }
 
-fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome, _peer: &str) -> HttpResponse {
+fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome, peer: &str) -> HttpResponse {
     let path = request.path.as_str();
     if request.method == "POST" && path == "/api/v1/auth/reauth" {
+        let now = shared.clock.now_unix_seconds();
+        // The peer lockout is checked before the secret comparison, so a
+        // locked-out peer gets no oracle and even a correct secret is refused
+        // (ADR 0161).
+        let _attempt = shared.secret_attempts.lock().expect("secret attempt lock");
+        if shared.auth_locked_out(peer, now) {
+            return shared.lockout_response(&auth.session.device_id, path);
+        }
         let Ok(body) = serde_json::from_slice::<Value>(&request.body) else {
             return HttpResponse::json(400, json!({"error": "malformed json"}));
         };
@@ -1282,6 +1372,9 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome, _peer: &str
             .and_then(Value::as_str)
             .unwrap_or_default();
         if password != shared.owner_reauth_secret {
+            // Wrong secrets count in the same per-peer lockout as session
+            // failures (ADR 0161); the fixed reason stays metadata-only.
+            let locked_out = shared.record_auth_failure(peer, now);
             shared.audit(
                 None,
                 &auth.session.device_id,
@@ -1290,9 +1383,11 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome, _peer: &str
                 "denied",
                 json!({"reason": "reauth_failed"}),
             );
+            if locked_out {
+                return too_many_failures();
+            }
             return HttpResponse::json(401, json!({"error": "reauthentication failed"}));
         }
-        let now = shared.clock.now_unix_seconds();
         if let Some(session) = shared
             .sessions
             .lock()
@@ -5670,28 +5765,663 @@ mod tests {
                 "POST /api/v1/auth/enroll HTTP/1.1\r\nHost: app.example.test\r\nX-Forwarded-Proto: https\r\nX-Enrollment-Token: {ENROLL_TOKEN}\r\nContent-Length: 0\r\n\r\n"
             ),
         );
-        let value2: Value = serde_json::from_str(enroll2.split("\r\n\r\n").nth(1).unwrap_or("{}"))
-            .unwrap_or(Value::Null);
-        let cookie2 = value2["cookie_value"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        let csrf2 = value2["csrf_token"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
+        // The enrollment route is now behind the same proxy/host allowlist as
+        // authenticated routes (ADR 0161): the untrusted peer cannot enroll at
+        // all, so this request is refused with the fixed host refusal and no
+        // cookie is issued.
+        assert!(
+            enroll2.starts_with("HTTP/1.1 403"),
+            "untrusted peer enroll must be refused: {enroll2}"
+        );
+        assert!(enroll2.contains("host or proxy not allowed"), "{enroll2}");
+        assert!(!enroll2.contains("Set-Cookie"), "{enroll2}");
+        // A live session presented by the untrusted peer is still refused by
+        // the host check: the session alone is not enough.
+        seed_session(&server2.shared, "tok-seeded", "session-s", "device-s");
+        let body = json!({"password": OWNER_REAUTH}).to_string();
         let spoofed = plain_request(
             addr2,
             &format!(
-                "POST /api/v1/auth/reauth HTTP/1.1\r\nHost: app.example.test\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 203.0.113.9\r\nOrigin: https://app.example.test\r\nCookie: impkeeper_session={cookie2}\r\nX-CSRF-Token: {csrf2}\r\nContent-Length: 2\r\n\r\n{{}}"
+                "POST /api/v1/auth/reauth HTTP/1.1\r\nHost: app.example.test\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 203.0.113.9\r\nOrigin: https://app.example.test\r\nCookie: {SESSION_COOKIE}=tok-seeded\r\nX-CSRF-Token: csrf-test\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
             ),
         );
         assert!(
             spoofed.starts_with("HTTP/1.1 403"),
             "spoofed proxy headers must fail closed: {spoofed}"
         );
-        assert!(!spoofed.contains("Set-Cookie: impkeeper_session=; HttpOnly; Secure"));
+        assert!(spoofed.contains("host or proxy not allowed"), "{spoofed}");
+        assert!(!spoofed.contains("Set-Cookie"), "{spoofed}");
+        assert!(
+            server2.shared.sessions.lock().unwrap()["session-s"]
+                .reauthenticated_at
+                .is_none()
+        );
         server2.shutdown();
+    }
+
+    /// Build a minimal `Shared` (no listener) for direct handler tests. The
+    /// audit log, fixed clock and redactor mirror `start_tls`.
+    fn direct_shared(clock: Arc<FixedClock>, audit_dir: &Path) -> (Arc<Shared>, Arc<AuditLog>) {
+        let clock_dyn: Arc<dyn Clock> = {
+            struct SharedClock(Arc<FixedClock>);
+            impl Clock for SharedClock {
+                fn now_unix_seconds(&self) -> i64 {
+                    self.0.now_unix_seconds()
+                }
+            }
+            Arc::new(SharedClock(clock))
+        };
+        let audit =
+            Arc::new(AuditLog::open(&audit_dir.join("audit.db"), clock_dyn.clone()).unwrap());
+        let config = RemoteConfig {
+            mode: Some(BindMode::Loopback),
+            bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+            tls: None,
+            trusted_proxies: vec![],
+            allowed_hosts: vec!["localhost".into()],
+            allowed_origins: vec!["https://localhost".into()],
+            allowed_projects: vec!["project-a".into()],
+            product_read_only: false,
+            socket_path: None,
+            allow_wildcard_with_tls: false,
+        };
+        let plan = validate_config(&config, NOW).unwrap();
+        let shared = Arc::new(Shared {
+            config,
+            plan,
+            clock: clock_dyn,
+            audit: audit.clone(),
+            redactor: Redactor::new([CANARY]).unwrap(),
+            owner_reauth_secret: OWNER_REAUTH.into(),
+            enrollment_tokens: Mutex::new(vec![ENROLL_TOKEN.into()]),
+            enrollment_store: None,
+            sessions: Mutex::new(HashMap::new()),
+            events: Mutex::new(Vec::new()),
+            next_event_seq: Mutex::new(1),
+            stream_cv: Condvar::new(),
+            interactive_grants: Mutex::new(HashMap::new()),
+            control_state: Mutex::new(HashMap::new()),
+            auth_failures: Mutex::new(HashMap::new()),
+            secret_attempts: Mutex::new(()),
+            shutdown: AtomicBool::new(false),
+            next_id: Mutex::new(1),
+            product: None,
+            product_control: None,
+            product_approvals: None,
+            web_ui: OnceLock::new(),
+            socket_timeout_ms: AtomicU64::new(SOCKET_TIMEOUT.as_millis() as u64),
+        });
+        (shared, audit)
+    }
+
+    fn request(method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> HttpRequest {
+        HttpRequest {
+            method: method.into(),
+            path: path.into(),
+            query: String::new(),
+            headers: headers
+                .iter()
+                .map(|(k, v)| (k.to_ascii_lowercase(), v.to_string()))
+                .collect(),
+            body: body.to_vec(),
+        }
+    }
+
+    fn seed_session(shared: &Shared, token: &str, id: &str, device: &str) {
+        let now = shared.clock.now_unix_seconds();
+        shared.sessions.lock().expect("sessions lock").insert(
+            id.to_string(),
+            Session {
+                id: id.into(),
+                device_id: device.into(),
+                device_name: "test".into(),
+                role: Role::Owner,
+                created_at: now,
+                expires_at: now + 3600,
+                csrf_token: "csrf-test".into(),
+                session_token: token.into(),
+                revoked: false,
+                reauthenticated_at: None,
+                allowed_projects: vec!["project-a".into()],
+            },
+        );
+    }
+
+    fn reauth(shared: &Shared, peer: &str, password: &str) -> HttpResponse {
+        let req = request(
+            "POST",
+            "/api/v1/auth/reauth",
+            &[
+                ("cookie", &format!("{SESSION_COOKIE}=tok-{peer}")),
+                ("x-csrf-token", "csrf-test"),
+                ("origin", "https://localhost"),
+            ],
+            json!({"password": password}).to_string().as_bytes(),
+        );
+        let auth = AuthOutcome {
+            session: shared
+                .sessions
+                .lock()
+                .unwrap()
+                .values()
+                .find(|s| s.session_token == format!("tok-{peer}"))
+                .cloned()
+                .unwrap(),
+        };
+        route(shared, &req, &auth, peer)
+    }
+
+    fn enroll_attempt(shared: &Shared, peer: &str, token: &str) -> HttpResponse {
+        let req = request(
+            "POST",
+            "/api/v1/auth/enroll",
+            &[("x-enrollment-token", token)],
+            b"",
+        );
+        handle_enroll(shared, &req, peer).response
+    }
+
+    #[test]
+    fn reauth_failures_lock_the_peer_out_and_a_correct_secret_is_refused_while_locked() {
+        let clock = Arc::new(FixedClock::new(NOW));
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, audit) = direct_shared(clock.clone(), dir.path());
+        seed_session(&shared, "tok-peer-a", "session-a", "device-a");
+        seed_session(&shared, "tok-peer-b", "session-b", "device-b");
+
+        // Positive control: the correct secret succeeds when not locked.
+        let ok = reauth(&shared, "peer-b", OWNER_REAUTH);
+        assert_eq!(ok.status, 200, "{}", String::from_utf8_lossy(&ok.body));
+
+        // 10 wrong secrets stay under the threshold.
+        for _ in 0..10 {
+            let r = reauth(&shared, "peer-a", "wrong-secret");
+            assert_eq!(r.status, 401);
+        }
+        // The 11th failure crosses the threshold and is answered with 429.
+        let r = reauth(&shared, "peer-a", "wrong-secret");
+        assert_eq!(r.status, 429);
+        assert!(shared.auth_locked_out("peer-a", clock.now_unix_seconds()));
+        // A locked-out peer is refused before the secret check: even the
+        // correct secret gets the fixed 429, no oracle.
+        let locked = reauth(&shared, "peer-a", OWNER_REAUTH);
+        assert_eq!(locked.status, 429);
+        assert!(
+            shared.sessions.lock().unwrap()["session-a"]
+                .reauthenticated_at
+                .is_none()
+        );
+        assert_eq!(
+            locked.body,
+            json!({"error": "too many authentication failures"})
+                .to_string()
+                .as_bytes()
+        );
+        // The second peer is unaffected.
+        let other = reauth(&shared, "peer-b", OWNER_REAUTH);
+        assert_eq!(other.status, 200);
+        // After the 60 s window elapses the peer can try again.
+        clock.set(NOW + 61);
+        assert!(!shared.auth_locked_out("peer-a", clock.now_unix_seconds()));
+        let again = reauth(&shared, "peer-a", OWNER_REAUTH);
+        assert_eq!(
+            again.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&again.body)
+        );
+
+        // Audit: fixed reasons, metadata only; the lockout refusal carries the
+        // fixed auth_lockout reason and no secret is echoed.
+        let entries = audit.entries().unwrap();
+        let lockouts = entries
+            .iter()
+            .filter(|e| {
+                e.action == "auth_failure"
+                    && e.detail.to_string().contains("\"reason\":\"auth_lockout\"")
+            })
+            .count();
+        assert_eq!(lockouts, 1);
+        assert!(
+            entries
+                .iter()
+                .filter(|e| e.action == "auth_failure")
+                .all(|e| e
+                    .detail
+                    .to_string()
+                    .contains("\"reason\":\"reauth_failed\"")
+                    || e.detail.to_string().contains("\"reason\":\"auth_lockout\""))
+        );
+        assert!(
+            !entries
+                .iter()
+                .any(|e| format!("{e:?}").contains("wrong-secret")
+                    || format!("{e:?}").contains(OWNER_REAUTH))
+        );
+        assert!(!String::from_utf8_lossy(&locked.body).contains(OWNER_REAUTH));
+    }
+
+    #[test]
+    fn enroll_failures_lock_the_peer_and_a_locked_correct_token_is_not_consumed() {
+        let clock = Arc::new(FixedClock::new(NOW));
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, audit) = direct_shared(clock.clone(), dir.path());
+
+        // 11 invalid tokens from one peer: the last crosses the threshold.
+        for i in 0..11 {
+            let r = enroll_attempt(&shared, "peer-a", &format!("wrong-token-{i}"));
+            assert_eq!(r.status, if i < 10 { 401 } else { 429 }, "attempt {i}");
+        }
+        assert!(shared.auth_locked_out("peer-a", clock.now_unix_seconds()));
+        // The locked-out request with the CORRECT token is refused with 429
+        // and does not consume it.
+        let locked = enroll_attempt(&shared, "peer-a", ENROLL_TOKEN);
+        assert_eq!(locked.status, 429);
+        assert_eq!(
+            locked.body,
+            json!({"error": "too many authentication failures"})
+                .to_string()
+                .as_bytes()
+        );
+        assert!(
+            shared
+                .enrollment_tokens
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|t| t == ENROLL_TOKEN),
+            "locked-out request must not consume the token"
+        );
+        assert!(shared.sessions.lock().unwrap().is_empty());
+        // Positive control: the same token still works from an unlocked peer.
+        let ok = enroll_attempt(&shared, "peer-b", ENROLL_TOKEN);
+        assert_eq!(ok.status, 200, "{}", String::from_utf8_lossy(&ok.body));
+        assert_eq!(shared.sessions.lock().unwrap().len(), 1);
+        // The token is now consumed; a later attempt from any peer fails 401.
+        let again = enroll_attempt(&shared, "peer-c", ENROLL_TOKEN);
+        assert_eq!(again.status, 401);
+
+        // Audit: fixed reasons, metadata only; the canary token never appears.
+        let entries = audit.entries().unwrap();
+        assert!(entries.iter().any(|e| {
+            e.action == "auth_failure"
+                && e.detail
+                    .to_string()
+                    .contains("\"reason\":\"invalid_or_used_enrollment_token\"")
+        }));
+        assert!(entries.iter().any(|e| e.action == "auth_failure"
+            && e.detail.to_string().contains("\"reason\":\"auth_lockout\"")));
+        assert!(
+            !entries
+                .iter()
+                .any(|e| format!("{e:?}").contains(ENROLL_TOKEN)
+                    || format!("{e:?}").contains("wrong-token"))
+        );
+        assert!(!String::from_utf8_lossy(&locked.body).contains(ENROLL_TOKEN));
+    }
+
+    #[test]
+    fn canary_in_a_wrong_token_or_secret_never_reaches_audit_or_response() {
+        let clock = Arc::new(FixedClock::new(NOW));
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, audit) = direct_shared(clock.clone(), dir.path());
+        seed_session(&shared, "tok-peer-a", "session-a", "device-a");
+
+        let canary_token = format!("{CANARY}-wrong-token");
+        let r = enroll_attempt(&shared, "peer-a", &canary_token);
+        assert_eq!(r.status, 401);
+        assert!(!String::from_utf8_lossy(&r.body).contains(CANARY));
+        let r = reauth(&shared, "peer-a", CANARY);
+        assert_eq!(r.status, 401);
+        assert!(!String::from_utf8_lossy(&r.body).contains(CANARY));
+
+        // Positive control: the canary IS registered as a deny value, so its
+        // absence from the audit rows is meaningful, and a row containing it
+        // would be refused by the audit log itself.
+        let mut probe = AuditLog::open(&dir.path().join("probe.db"), {
+            let c: Arc<dyn Clock> = Arc::new(impkeeper_core::clock::SystemClock);
+            c
+        })
+        .unwrap();
+        probe.deny_secret_value(CANARY);
+        assert!(
+            probe
+                .append(AuditInput {
+                    project_id: None,
+                    actor: "peer-a".into(),
+                    action: AuditAction::AuthFailure,
+                    target: "/probe".into(),
+                    outcome: "denied".into(),
+                    detail: json!({"reason": canary_token}),
+                })
+                .is_err()
+        );
+
+        // Cross the threshold, then send the canary while locked out.
+        for _ in 0..9 {
+            enroll_attempt(&shared, "peer-a", &canary_token);
+        }
+        for r in [
+            enroll_attempt(&shared, "peer-a", &canary_token),
+            reauth(&shared, "peer-a", CANARY),
+        ] {
+            assert_eq!(r.status, 429);
+            assert!(!String::from_utf8_lossy(&r.body).contains(CANARY));
+        }
+
+        // 11 counted failures and 2 lockout refusals: no row was dropped.
+        let entries = audit.entries().unwrap();
+        assert_eq!(entries.len(), 13);
+        for e in entries {
+            let row = format!("{e:?}");
+            assert!(!row.contains(CANARY), "canary leaked into audit row: {row}");
+        }
+    }
+
+    /// Number of audit rows carrying the fixed `reason`.
+    fn audit_reasons(audit: &AuditLog, reason: &str) -> usize {
+        audit
+            .entries()
+            .unwrap()
+            .iter()
+            .filter(|e| e.detail["reason"] == reason)
+            .count()
+    }
+
+    fn anonymous_attempt(shared: &Shared, peer: &str) -> u16 {
+        let req = request("GET", "/api/v1/projects/project-a/tasks", &[], b"");
+        authenticate(shared, &req, None, peer, false, false)
+            .err()
+            .expect("no session")
+            .status
+    }
+
+    #[test]
+    fn enroll_reauth_and_session_failures_share_one_counter_that_success_keeps() {
+        let clock = Arc::new(FixedClock::new(NOW));
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, _audit) = direct_shared(clock, dir.path());
+        seed_session(&shared, "tok-peer-a", "session-a", "device-a");
+
+        for _ in 0..4 {
+            assert_eq!(enroll_attempt(&shared, "peer-a", "wrong").status, 401);
+        }
+        for _ in 0..3 {
+            assert_eq!(reauth(&shared, "peer-a", "wrong").status, 401);
+            assert_eq!(anonymous_attempt(&shared, "peer-a"), 401);
+        }
+        // Ten failures: successes are still served and reset nothing.
+        assert_eq!(reauth(&shared, "peer-a", OWNER_REAUTH).status, 200);
+        assert_eq!(enroll_attempt(&shared, "peer-a", ENROLL_TOKEN).status, 200);
+        assert_eq!(reauth(&shared, "peer-a", "wrong").status, 429);
+        assert_eq!(reauth(&shared, "peer-a", OWNER_REAUTH).status, 429);
+        assert_eq!(enroll_attempt(&shared, "peer-a", "wrong").status, 429);
+    }
+
+    #[test]
+    fn enroll_lockout_protects_the_durable_token_store_until_the_window_ends() {
+        let clock = Arc::new(FixedClock::new(NOW));
+        let dir = tempfile::tempdir().unwrap();
+        let (mut shared, _audit) = direct_shared(clock.clone(), dir.path());
+        let store = EnrollmentTokenStore::open(&dir.path().join("tokens.db")).unwrap();
+        store.insert_pending(ENROLL_TOKEN, NOW).unwrap();
+        Arc::get_mut(&mut shared).unwrap().enrollment_store = Some(Arc::new(store));
+
+        for _ in 0..11 {
+            enroll_attempt(&shared, "peer-a", "wrong");
+        }
+        clock.set(NOW + 59);
+        assert_eq!(enroll_attempt(&shared, "peer-a", ENROLL_TOKEN).status, 429);
+        // The window ends and the token was never consumed.
+        clock.set(NOW + 60);
+        assert_eq!(enroll_attempt(&shared, "peer-a", ENROLL_TOKEN).status, 200);
+    }
+
+    #[test]
+    fn parallel_wrong_secrets_cannot_outrun_the_lockout() {
+        let clock = Arc::new(FixedClock::new(NOW));
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, audit) = direct_shared(clock, dir.path());
+        seed_session(&shared, "tok-peer-a", "session-a", "device-a");
+        // A large body widens the gap between lockout check and record.
+        let wrong = "x".repeat(1 << 20);
+        let start = std::sync::Barrier::new(32);
+        std::thread::scope(|scope| {
+            for _ in 0..32 {
+                scope.spawn(|| {
+                    start.wait();
+                    reauth(&shared, "peer-a", &wrong);
+                });
+            }
+        });
+        assert_eq!(audit_reasons(&audit, "reauth_failed"), 11);
+        assert_eq!(audit_reasons(&audit, "auth_lockout"), 21);
+    }
+
+    #[test]
+    fn the_per_peer_failure_list_stays_bounded_while_locked_out() {
+        let clock = Arc::new(FixedClock::new(NOW));
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, _audit) = direct_shared(clock.clone(), dir.path());
+        for i in 0..100 {
+            let status = anonymous_attempt(&shared, "peer-a");
+            assert_eq!(status, if i < 10 { 401 } else { 429 }, "attempt {i}");
+        }
+        assert_eq!(shared.auth_failures.lock().unwrap()["peer-a"].len(), 11);
+        assert!(shared.auth_locked_out("peer-a", NOW + 59));
+        assert!(!shared.auth_locked_out("peer-a", NOW + 60));
+    }
+
+    #[test]
+    fn auth_failure_map_is_bounded_and_prunes_stale_peers() {
+        let clock = Arc::new(FixedClock::new(NOW));
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, _audit) = direct_shared(clock.clone(), dir.path());
+
+        // Peers recorded at an old timestamp are pruned by the next record at a
+        // current timestamp (their whole 60 s window has expired).
+        for i in 0..5 {
+            assert!(!shared.record_auth_failure(&format!("old-{i}"), NOW - 120));
+        }
+        assert!(!shared.auth_failures.lock().unwrap().is_empty());
+        shared.record_auth_failure("trigger", NOW);
+        {
+            let failures = shared.auth_failures.lock().unwrap();
+            assert!(
+                !failures.keys().any(|k| k.starts_with("old-")),
+                "stale peers must be pruned: {failures:?}"
+            );
+            assert!(failures.contains_key("trigger"));
+        }
+
+        // A peer older than the window is not locked out.
+        for _ in 0..11 {
+            shared.record_auth_failure("stale", NOW - 120);
+        }
+        assert!(!shared.auth_locked_out("stale", NOW));
+
+        // The hard cap bounds the map without ever dropping a live entry.
+        for _ in 0..11 {
+            shared.record_auth_failure("victim", NOW);
+        }
+        for i in 0..AUTH_FAILURE_PEER_CAP + 10 {
+            shared.record_auth_failure(&format!("peer-{i}"), NOW);
+        }
+        assert_eq!(
+            shared.auth_failures.lock().unwrap().len(),
+            AUTH_FAILURE_PEER_CAP
+        );
+        assert!(shared.auth_locked_out("victim", NOW));
+        assert!(!shared.auth_locked_out("peer-0", NOW));
+        // An untracked peer cannot be counted, so it is denied.
+        assert!(shared.record_auth_failure("newcomer", NOW));
+        assert!(shared.auth_locked_out("newcomer", NOW));
+        assert_eq!(
+            enroll_attempt(&shared, "newcomer", ENROLL_TOKEN).status,
+            429
+        );
+        assert!(
+            !shared
+                .auth_failures
+                .lock()
+                .unwrap()
+                .contains_key("newcomer")
+        );
+        // Once the window has passed the map is free again.
+        assert!(!shared.auth_locked_out("newcomer", NOW + 60));
+    }
+
+    #[test]
+    fn reverse_proxy_enroll_requires_trusted_proxy_and_allowed_host_before_the_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(FixedClock::new(NOW));
+        let clock_dyn: Arc<dyn Clock> = {
+            struct SharedClock(Arc<FixedClock>);
+            impl Clock for SharedClock {
+                fn now_unix_seconds(&self) -> i64 {
+                    self.0.now_unix_seconds()
+                }
+            }
+            Arc::new(SharedClock(clock))
+        };
+        let audit =
+            Arc::new(AuditLog::open(&dir.path().join("audit.db"), clock_dyn.clone()).unwrap());
+        // Trusted proxy 127.0.0.1, allowed host app.example.test.
+        let trusted_config = RemoteConfig {
+            mode: Some(BindMode::ReverseProxy),
+            bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+            tls: None,
+            trusted_proxies: vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))],
+            allowed_hosts: vec!["app.example.test".into()],
+            allowed_origins: vec!["https://app.example.test".into()],
+            allowed_projects: vec!["project-a".into()],
+            product_read_only: false,
+            socket_path: None,
+            allow_wildcard_with_tls: false,
+        };
+        let server = start_server(
+            trusted_config,
+            clock_dyn.clone(),
+            Arc::clone(&audit),
+            Redactor::new([CANARY]).unwrap(),
+            OWNER_REAUTH.into(),
+            ENROLL_TOKEN.into(),
+        )
+        .unwrap();
+        let addr = server.address().unwrap();
+
+        // The untrusted-peer case cannot be simulated from 127.0.0.1, so use
+        // a second server whose trusted proxy is a different address: the
+        // direct peer (127.0.0.1) is then untrusted there.
+        let untrusted_config = RemoteConfig {
+            trusted_proxies: vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))],
+            ..RemoteConfig {
+                mode: Some(BindMode::ReverseProxy),
+                bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+                tls: None,
+                trusted_proxies: vec![],
+                allowed_hosts: vec!["app.example.test".into()],
+                allowed_origins: vec!["https://app.example.test".into()],
+                allowed_projects: vec!["project-a".into()],
+                product_read_only: false,
+                socket_path: None,
+                allow_wildcard_with_tls: false,
+            }
+        };
+        let server2 = start_server(
+            untrusted_config,
+            clock_dyn.clone(),
+            Arc::clone(&audit),
+            Redactor::new([CANARY]).unwrap(),
+            OWNER_REAUTH.into(),
+            ENROLL_TOKEN.into(),
+        )
+        .unwrap();
+        let addr2 = server2.address().unwrap();
+
+        // Untrusted peer + allowed Host: enrollment refused with the fixed
+        // host-refusal, token not consumed, no session.
+        let refused = plain_request(
+            addr2,
+            &format!(
+                "POST /api/v1/auth/enroll HTTP/1.1\r\nHost: app.example.test\r\nX-Forwarded-Proto: https\r\nX-Enrollment-Token: {ENROLL_TOKEN}\r\nContent-Length: 0\r\n\r\n"
+            ),
+        );
+        assert!(
+            refused.starts_with("HTTP/1.1 403"),
+            "untrusted peer enroll must be refused: {refused}"
+        );
+        assert!(refused.contains("host or proxy not allowed"), "{refused}");
+        assert!(
+            !refused.contains("Set-Cookie"),
+            "no session on refusal: {refused}"
+        );
+
+        // Trusted peer (127.0.0.1) but wrong Host: also refused.
+        let enroll_with_host = |host: &str| {
+            plain_request(
+                addr,
+                &format!(
+                    "POST /api/v1/auth/enroll HTTP/1.1\r\nHost: {host}\r\nX-Forwarded-Proto: https\r\nX-Enrollment-Token: {ENROLL_TOKEN}\r\nContent-Length: 0\r\n\r\n"
+                ),
+            )
+        };
+        let wrong_host = enroll_with_host(CANARY);
+        assert!(wrong_host.starts_with("HTTP/1.1 403"), "{wrong_host}");
+        // Neither refusal consumed a token or created a session.
+        for refused_by in [&server, &server2] {
+            let tokens = refused_by.shared.enrollment_tokens.lock().unwrap();
+            assert_eq!(*tokens, [ENROLL_TOKEN]);
+            assert!(refused_by.shared.sessions.lock().unwrap().is_empty());
+        }
+
+        // Positive control: trusted proxy + allowed Host succeeds.
+        let ok = enroll_with_host("app.example.test");
+        assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+
+        // The host check comes before an active lockout and records no
+        // authentication failure.
+        for _ in 0..11 {
+            server.shared.record_auth_failure("127.0.0.1", NOW);
+        }
+        let auth_failures = || {
+            let entries = audit.entries().unwrap();
+            entries
+                .iter()
+                .filter(|e| e.action == "auth_failure")
+                .count()
+        };
+        assert_eq!(auth_failures(), 0);
+        let locked_wrong_host = enroll_with_host("evil.test");
+        assert!(
+            locked_wrong_host.starts_with("HTTP/1.1 403"),
+            "{locked_wrong_host}"
+        );
+        assert_eq!(auth_failures(), 0);
+        let locked = enroll_with_host("app.example.test");
+        assert!(locked.starts_with("HTTP/1.1 429"), "{locked}");
+        assert_eq!(auth_failures(), 1);
+        server2.shutdown();
+        server.shutdown();
+
+        // Every host refusal is audited under the fixed target, never under
+        // the caller's Host; no token value.
+        let entries = audit.entries().unwrap();
+        let refusals: Vec<_> = entries
+            .iter()
+            .filter(|e| e.detail["reason"] == "untrusted_proxy_or_host")
+            .collect();
+        assert_eq!(refusals.len(), 3);
+        assert!(
+            refusals
+                .iter()
+                .all(|e| { e.action == "blocked_action" && e.target == "/api/v1/auth/enroll" })
+        );
+        assert!(!entries.iter().any(|e| {
+            let row = format!("{e:?}");
+            row.contains(ENROLL_TOKEN) || row.contains(CANARY) || row.contains("evil.test")
+        }));
     }
 
     #[test]

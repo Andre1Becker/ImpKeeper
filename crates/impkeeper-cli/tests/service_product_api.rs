@@ -6307,7 +6307,7 @@ fn cli_serve_api_reverse_proxy_mode_enrolls_and_enforces_host_allowlist() {
 }
 
 #[test]
-fn cli_serve_api_reverse_proxy_refuses_authenticated_requests_from_untrusted_peer() {
+fn cli_serve_api_reverse_proxy_refuses_enrollment_from_untrusted_peer_and_grants_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("reverse-proxy-untrusted.sqlite");
     let root = dir.path().join(PROJECT);
@@ -6376,34 +6376,33 @@ fn cli_serve_api_reverse_proxy_refuses_authenticated_requests_from_untrusted_pee
         .recv_timeout(Duration::from_secs(30))
         .expect("read first tick line");
 
-    // Enrollment is unauthenticated at the boundary (one-time token required).
+    // Enrollment is behind the same proxy/host allowlist as authenticated
+    // routes in reverse-proxy mode (ADR 0161): a non-trusted peer cannot
+    // enroll at all, so the token is not consumed and no cookie is issued.
     let enroll_request = format!(
         "POST /api/v1/auth/enroll HTTP/1.1\r\nHost: app.example.test\r\nX-Forwarded-Proto: https\r\nX-Enrollment-Token: {ENROLL_TOKEN}\r\nX-Device-Name: untrusted-device\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
-    let (status, _, body) = raw_http(address, &enroll_request);
-    assert_eq!(status, 200, "enrollment from a non-trusted peer: {body}");
-    let enrolled: Value = serde_json::from_str(&body).expect("enroll JSON");
-    let cookie = enrolled["cookie_value"]
-        .as_str()
-        .expect("cookie")
-        .to_string();
-
-    let list_request = format!(
-        "GET /api/v1/projects/project-a/tasks HTTP/1.1\r\nHost: app.example.test\r\nX-Forwarded-Proto: https\r\nCookie: impkeeper_session={cookie}\r\nConnection: close\r\n\r\n"
-    );
-    let (status, _, body) = raw_http(address, &list_request);
+    let (status, head, body) = raw_http(address, &enroll_request);
     assert_eq!(
         status, 403,
-        "authenticated request from an untrusted peer must be refused: {body}"
+        "enrollment from a non-trusted peer must be refused: {body}"
     );
     assert!(
         body.contains("host or proxy not allowed"),
-        "untrusted peer answer: {body}"
+        "untrusted peer enroll answer: {body}"
     );
-    assert!(
-        !body.contains("\"tasks\""),
-        "untrusted peer must not receive task data: {body}"
-    );
+    assert!(!head.contains("Set-Cookie"), "no cookie on refusal: {head}");
+
+    // Without a live session the request fails at the session check, for an
+    // allowed and a disallowed Host alike; the host check needs a session.
+    // A live session from an untrusted peer is covered in the remote.rs tests.
+    for host in ["app.example.test", "evil.example.test"] {
+        let list_request = format!(
+            "GET /api/v1/projects/project-a/tasks HTTP/1.1\r\nHost: {host}\r\nX-Forwarded-Proto: https\r\nCookie: impkeeper_session=unknown-session\r\nConnection: close\r\n\r\n"
+        );
+        let (status, _, body) = raw_http(address, &list_request);
+        assert_eq!(status, 401, "unknown session fails closed: {body}");
+    }
 
     fs::write(&stop_file, b"stop").expect("stop file");
     let summary = read_api_summary(&mut stdout_lines, &rx);
@@ -6421,7 +6420,7 @@ fn cli_serve_api_reverse_proxy_refuses_authenticated_requests_from_untrusted_pee
         .expect("untrusted proxy audit rows");
     assert_eq!(
         denied, 1,
-        "the refused untrusted-proxy request must be audited"
+        "only the refused enrollment is audited as untrusted_proxy_or_host"
     );
 }
 

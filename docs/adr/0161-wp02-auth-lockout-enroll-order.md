@@ -12,11 +12,12 @@ The [WP15 live-path review](../packages/evidence/WP15-integration-release-slices
 
 ## Decision
 
-- Enrollment and re-authentication failures count in the same per-peer auth-failure lockout as session authentication, using the existing window/threshold semantics of `Shared::record_auth_failure` (more than 10 failures in the last 60 s per peer, fixed clock). Once the threshold is crossed the peer is refused with the same fixed response `429 {"error":"too many authentication failures"}` **before** any token comparison or secret check, so a correct token/secret during lockout is also refused (no oracle) and a locked-out request never consumes an enrollment token or creates a session.
+- Enrollment and re-authentication failures count in the same per-peer auth-failure lockout as session authentication, using the existing window/threshold semantics of `Shared::record_auth_failure` (more than 10 failures in the last 60 s per peer, fixed clock). The failure that crosses the threshold is already answered with the fixed `429 {"error":"too many authentication failures"}`, as in session authentication. From then on enroll and reauth are refused **before** any token comparison or secret check, so a correct token/secret during lockout is also refused (no oracle) and a locked-out request never consumes an enrollment token or creates a session. One lock is held across lockout check, comparison and failure record; without it parallel connections could all pass the check before the first failure is recorded.
 - A failed enroll/reauth keeps its existing audit entry (`AuditAction::AuthFailure`, unchanged fixed reason `invalid_or_used_enrollment_token` / `reauth_failed`, metadata only); a locked-out refusal is audited with the new fixed reason `auth_lockout` (metadata only: no token, secret or canary). No secret is ever echoed.
 - A successful enroll or reauth does not reset the peer's failure list: the per-peer window keeps counting failures until they age out of the 60 s window, so a success does not clear an attacker's earlier failures and cannot be used to reset the lockout (documented trade-off; the alternative would let a single success reset the counter and re-open brute forcing).
 - In `ReverseProxy` mode (and any mode with host/proxy allowlists, i.e. whenever `proxy_host_allowed` is meaningful), `POST /api/v1/auth/enroll` passes the same `proxy_host_allowed` check as authenticated routes and static assets **before** the lockout check and before the token is looked at; a refusal uses the existing fixed host-refusal response `403 {"error":"host or proxy not allowed"}` with the existing audited blocked action reason `untrusted_proxy_or_host`, and leaves tokens and sessions unchanged. Plain loopback/LAN TLS/Unix-socket modes keep their current behaviour (direct peers allowed).
-- The lockout state stays bounded: `record_auth_failure` already prunes entries older than the 60 s window per peer; the map is additionally pruned of peers whose window has fully expired (no unbounded growth from many distinct peers), with a hard cap as a fail-safe.
+- The lockout state stays bounded: at most the 11 newest timestamps are kept per peer, expired entries and peers are removed, and at most 1024 peers are tracked. A full map never evicts a live entry, so cap pressure cannot lift a lockout; an untracked peer fails closed (`429`, enroll and reauth refused) until an entry expires.
+- A refused anonymous enrollment is audited under the fixed target `/api/v1/auth/enroll`, never the caller's `Host`.
 - `/health` and static web UI behaviour and session/CSRF token entropy (32 bytes of OS randomness each) stay unchanged.
 
 ## Consequences
@@ -24,6 +25,7 @@ The [WP15 live-path review](../packages/evidence/WP15-integration-release-slices
 - A peer that crosses the threshold is locked out for at most the remainder of its 60 s window; after the window elapses it can try again (no permanent ban, no new state on disk).
 - The lockout is per direct peer address; in reverse-proxy mode the direct peer is the trusted proxy, so the lockout also applies per proxy and enrollment additionally requires the allowed Host.
 - Existing tests that drive many anonymous failures from one peer can now cross the threshold; they are updated to the documented semantics.
+- While 1024 peers have live failures, a new peer cannot enroll or re-authenticate for up to 60 s. This availability cost is accepted so that no lockout can be flushed. Enrollment and re-authentication are also serialized across peers.
 
 ## Rejected alternatives
 
