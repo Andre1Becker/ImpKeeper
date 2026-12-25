@@ -1,0 +1,24 @@
+# ADR 0154 — WP09 operator extension commands on the service database
+
+- Status: proposed 2026-12-25 under the standing owner approval; no result is accepted yet ([proposal](../packages/evidence/WP09-extension-manager-slices.md#current-slice--operator-extension-commands-and-local-management-on-the-real-service)).
+- Context: the MVP requires that an operator can install a local skill disabled, inspect its requests, activate it for project A, load it on demand and disable it on the real service ([extension acceptance checks](../work-plan/extensions-migration.md#extension-and-migration-acceptance-checks)). The WP09 APIs already do this, but only `orchestrator-fixture` calls them. Review and activation need a WP02 approval with the exact canonical scope ([ADR 0088](0088-wp09-approval-store-verification.md)). `impkeeper serve --api-write` keeps approvals in the durable store of the service database ([ADR 0118](0118-wp02-durable-approval-store.md)).
+- Decision:
+  - Add `impkeeper extension install|list|inspect|request-approval|review|activate|load|deactivate|revoke`. Every command works on one existing service database (`--db`) and one `--project`, reuses the accepted storage and orchestrator APIs and adds no storage semantics. A missing database or a schema that is not current is refused before any write; no command creates or migrates a database.
+  - **Approval goes through the service inbox.** `request-approval` only submits a pending approval with the canonical scope. The owner decides it over the accepted inbox and decision routes, with an enrolled session, fresh re-authentication, CSRF token and exact scope hash. The CLI has no approve or deny command and never constructs an owner principal.
+  - **Expiry is mandatory.** Extension approval verification is read-only and does not consume an approval, so an approved request stays usable until it expires. `request-approval` therefore always sets an expiry of 60 to 3600 seconds (default 900) and records `one_time = false`, because a one-time label would promise a consumption that does not happen. An identical pending request is reused with its original expiry; reuse never extends it.
+  - `install` reads a local directory on the host: bounded, without following symlinks, without special files, UTF-8 paths only. File kinds follow the published skill adapter rules. Files are hashed; only the `SKILL.md` text reaches storage. Only type `skill` and project installs are accepted. The manifest is a separate operator-supplied file.
+  - `load` is the only command that prints an instruction body.
+  - Bump the runner contract from 26 to 27. Extension contract 6, schema 37, product API contract 12, UI contract 36 and all dependencies stay unchanged.
+- Consequences:
+  - Local management runs against the live service database while the service keeps running. SQLite serializes the writers; a busy database is refused with a fixed label after the bounded five-second timeout.
+  - Within its validity window an activation approval can activate the same extension again after a deactivation. A revocation wins over a still-valid approval.
+  - Owner decisions need a running write-capable service. Without one, a request stays pending and expires.
+  - The integrity digest is computed from the directory the operator names. It detects a changed package under an already installed id and version, not a package that was altered before its first install.
+  - The emergency stop does not gate extension calls today: the extension storage APIs do not read the stop state. This slice documents that behaviour and does not change it.
+  - Loaded instructions are printed for the operator. The runner does not put active skills into model requests.
+- Alternatives rejected:
+  - Approving in the CLI: a process that can open the database file would grant itself R3 authority without re-authentication.
+  - Approvals without expiry: they would authorize a repeated activation indefinitely.
+  - Consuming approvals on use: it changes the accepted read-only verification of extension contract 6 and needs an approval transition inside the extension transaction.
+  - Generating the manifest from the directory: it would guess the licence and requested permissions.
+  - New product API routes for install and activation: a wider remote surface than local management needs.
