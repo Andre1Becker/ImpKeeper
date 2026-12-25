@@ -11,13 +11,13 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use impkeeper_core::clock::Clock;
+use impkeeper_core::ids::{RandomSource, SystemRandom};
 use impkeeper_core::quota::{RouteScopeKind, valid_quota_window_label};
 use impkeeper_core::redaction::Redactor;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::audit::{AuditAction, AuditInput, AuditLog};
@@ -1075,6 +1075,12 @@ struct EnrollResult {
     response: HttpResponse,
 }
 
+fn random_secret(prefix: &str) -> Option<String> {
+    let mut bytes = [0u8; 32];
+    SystemRandom.fill(&mut bytes).ok()?;
+    Some(format!("{prefix}-{}", hex::encode(bytes)))
+}
+
 fn handle_enroll(shared: &Shared, request: &HttpRequest, peer: &str) -> EnrollResult {
     let now = shared.clock.now_unix_seconds();
     let provided = request.header("x-enrollment-token").unwrap_or_default();
@@ -1131,14 +1137,14 @@ fn handle_enroll(shared: &Shared, request: &HttpRequest, peer: &str) -> EnrollRe
     let n = *id_guard;
     drop(id_guard);
     let session_id = format!("session-{n}");
-    let session_token = format!(
-        "tok-{n}-{}",
-        hex::encode(Sha256::digest(format!("{now}:{n}")))
-    );
-    let csrf_token = format!(
-        "csrf-{n}-{}",
-        hex::encode(Sha256::digest(format!("csrf:{now}:{n}")))
-    );
+    // Both values are bearer secrets: 32 OS-random bytes each, never derived
+    // from the clock or the session counter.
+    let (Some(session_token), Some(csrf_token)) = (random_secret("tok"), random_secret("csrf"))
+    else {
+        return EnrollResult {
+            response: HttpResponse::json(503, json!({"error": "randomness unavailable"})),
+        };
+    };
     let session = Session {
         id: session_id.clone(),
         device_id: format!("device-{n}"),
@@ -4974,6 +4980,23 @@ mod tests {
                 .any(|e| e.action == "auth_failure")
         );
         server.shutdown();
+    }
+
+    #[test]
+    fn session_and_csrf_tokens_are_not_derived_from_time_or_counter() {
+        // Two servers with the same clock and the same enrollment order must
+        // still issue unrelated secrets.
+        let enroll = || {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let (server, cert_dir, _audit_dir) = start_tls(clock);
+            let mut device = connect_tls(&server, cert_dir.path(), "localhost");
+            device.enroll();
+            (device.cookie, device.csrf)
+        };
+        let (first_cookie, first_csrf) = enroll();
+        let (second_cookie, second_csrf) = enroll();
+        assert_ne!(first_cookie, second_cookie);
+        assert_ne!(first_csrf, second_csrf);
     }
 
     #[test]
