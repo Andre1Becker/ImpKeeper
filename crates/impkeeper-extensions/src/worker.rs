@@ -31,6 +31,9 @@ pub const MAX_MCP_ARGUMENTS_BYTES: usize = 4096;
 pub const MAX_MCP_TOOL_NAME_CHARS: usize = 64;
 pub const MAX_TRANSPORT_REF_CHARS: usize = 128;
 
+// Digest domain for worker input digests. The `synapbench-` prefix is part of
+// the persisted digest input and must never change; pin it with a literal test
+// below. (`WORKER_PAYLOAD_TAG` is a payload tag, not a digest domain.)
 const WORKER_INPUT_DOMAIN: &str = "synapbench-extension-worker-input-v1\n";
 const WORKER_PAYLOAD_TAG: &str = "synapbench-extension-worker-v1";
 
@@ -632,4 +635,19 @@ pub fn input_names(inputs: &[WorkerInput]) -> Vec<String> {
             .map(|input| input.name.clone())
             .collect::<Vec<_>>(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_input_domain_keeps_the_legacy_synapbench_prefix() {
+        // The digest domain is persisted input; renaming it would change every
+        // pre-rename worker input digest.
+        assert_eq!(
+            WORKER_INPUT_DOMAIN,
+            "synapbench-extension-worker-input-v1\n"
+        );
+    }
 }

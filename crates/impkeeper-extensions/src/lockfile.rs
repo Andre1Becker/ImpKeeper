@@ -27,6 +27,9 @@ pub const MAX_LOCK_ENTRIES: usize = 64;
 pub const MAX_LOCK_DEPENDENCIES: usize = 16;
 pub const MAX_REVISION_CHARS: usize = 64;
 
+// Digest domain for lock revision digests. The `synapbench-` prefix is part of
+// the persisted digest input: digests computed before the rename must stay
+// stable, so the value must never change. Pin it with a literal test below.
 const LOCK_DOMAIN: &str = "synapbench-extension-lock-v1\n";
 
 const TOP_KEYS: [&str; 2] = ["schema_version", "entries"];
@@ -498,4 +501,16 @@ pub fn platform_compatible(manifest: &Manifest) -> bool {
         .platforms
         .iter()
         .any(|platform| matches!(platform, Platform::Any | Platform::Linux))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_domain_keeps_the_legacy_synapbench_prefix() {
+        // The digest domain is persisted input; renaming it would change every
+        // pre-rename lock revision digest.
+        assert_eq!(LOCK_DOMAIN, "synapbench-extension-lock-v1\n");
+    }
 }

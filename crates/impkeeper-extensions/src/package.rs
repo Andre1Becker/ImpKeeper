@@ -28,6 +28,9 @@ pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 pub const MAX_PACKAGE_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_SNAPSHOT_BYTES: usize = 1024 * 1024;
 
+// Digest domains for package integrity and permission digests. The
+// `synapbench-` prefix is part of the persisted digest input, so both values
+// must never change; pin them with a literal test below.
 const INTEGRITY_DOMAIN: &str = "synapbench-extension-package-v1\n";
 const PERMISSION_DOMAIN: &str = "synapbench-extension-permissions-v1\n";
 
@@ -412,4 +415,17 @@ pub fn validate_package(snapshot: &PackageSnapshot) -> Result<ValidatedPackage, 
         canonical_manifest: manifest.canonical_json(),
         frontmatter,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn digest_domains_keep_the_legacy_synapbench_prefix() {
+        // The digest domains are persisted input; renaming them would change
+        // every pre-rename package integrity and permission digest.
+        assert_eq!(INTEGRITY_DOMAIN, "synapbench-extension-package-v1\n");
+        assert_eq!(PERMISSION_DOMAIN, "synapbench-extension-permissions-v1\n");
+    }
 }

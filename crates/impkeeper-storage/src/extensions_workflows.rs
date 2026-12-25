@@ -36,6 +36,9 @@ const MAX_RUN_KEY_CHARS: usize = 48;
 const MAX_EXPANDED_NODE_ID_CHARS: usize = 64;
 const MAX_WORKFLOW_ATTEMPTS: u32 = 4;
 
+/// Digest domain for workflow evidence records. The `synapbench-` prefix is
+/// part of the persisted digest input and must never change; pin it with a
+/// literal test below.
 pub const WORKFLOW_EVIDENCE_DOMAIN: &str = "synapbench-extension-workflow-evidence-v1";
 
 // ---------------------------------------------------------------------------
@@ -2424,4 +2427,19 @@ fn load_parameters(parameters_json: &str) -> Result<BTreeMap<String, Value>, Sto
         .iter()
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workflow_evidence_domain_keeps_the_legacy_synapbench_prefix() {
+        // The digest domain is persisted input; renaming it would change every
+        // pre-rename workflow evidence digest.
+        assert_eq!(
+            WORKFLOW_EVIDENCE_DOMAIN,
+            "synapbench-extension-workflow-evidence-v1"
+        );
+    }
 }
