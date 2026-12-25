@@ -38,6 +38,10 @@ All files live in [`Assets/brand/`](../Assets/brand/README.md), generated from `
 - 48–64 px: use `app-icon-flat` (no glow).
 - 128 px and up: use `app-icon` with glow.
 
+## Planned replacement (not yet adopted)
+
+An owner-supplied replacement kit (neon imp mark, palette `#FF007F`/`#E0218A`/`#9D00FF`/`#0B0D12`) is stored verbatim in [`Assets/impkeeper-brand-assets/`](../Assets/impkeeper-brand-assets/README.md); it is not yet referenced by the product, README or tests. Adoption is planned in the [brand kit adoption brief](planned-slices/brand-assets-integration.md) and keeps the tree above active until that slice is accepted.
+
 ## Changing the brand
 
 Edit colours or text in `Assets/brand/source/build.py`, then run the build as described in [`Assets/brand/README.md`](../Assets/brand/README.md). Keep the mirrors (`ui/apps/web/public/brand/`, the Tauri icon and the inline symbol in `Shell.tsx`) in sync when the symbol changes.
