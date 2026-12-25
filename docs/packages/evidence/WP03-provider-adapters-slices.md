@@ -458,3 +458,15 @@ Next: brief WP04 (agent loop and first read-only tool) or WP12 mockups in the ag
 - **Risks/carry-forward:** a body shorter than `Content-Length` keeps the pre-existing `truncated` marker and is parsed like the complete body (unchanged from before this slice; the marker is not a disconnect signal); a blocked read can only be aborted between received body chunks (a server that stalls mid-chunk still waits for the request timeout; no async socket polling or provider-side cancellation call); incremental chunk boundaries exist only for chunked transfer encoding (content-length / close-delimited streaming responses wait for the complete bounded body); the Cloud Code `fetchAvailableModels`/thinking-budget/`thoughtSignature`/daily-endpoint fallback items, the DeepSeek price-snapshot confirmation, any Gemini live run, the MVP demonstration, the fresh independent agent review, the owner manual checks and WP03/Gates B/C/D closures remain carried forward and evidence-gated.
 
 - **Owner acceptance:** under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on 2026-12-18, the slice is accepted on 2026-12-21 based on the recorded local fixture/build and gate evidence and passing remote CI run [50763968010](https://github.com/Andre1Becker/SynapBench/actions/runs/50763968010) on `7fa2b74` (all four jobs successful: commit-policy, checks, ui, desktop). This acceptance covers the WP03 mid-stream abort slice only; WP03 closure, the Cloud Code / DeepSeek follow-ups, the MVP demonstration, the fresh independent agent review, the owner manual checks and Gates B/C/D remain open and evidence-gated.
+
+## Live evidence — API-key smoke runs, 2026-12-24
+
+Owner-executed. Recorded on 2026-12-25 from the live smoke ledger outside the repository (SHA-256 prefix `101f4a20d8bde01f`); the JSON command outputs and the price snapshot values are not retained here. This closes no package or gate and does not replace the fresh smoke runs on the demonstration day.
+
+| Route | Model id | Outcome | Tokens in/out/total | Cost (USD) |
+|---|---|---|---|---|
+| `deepseek`/`deepseek-api` | `deepseek-flash` | `completed` | 37/12/49 | 0.000026 |
+| `mistral`/`mistral-api` | `mistral-small-2603` | `failed`, `quota_exhausted` | unknown | unknown |
+| `mistral`/`mistral-api` | `mistral-small-2603` | `completed` | 22/2/24 | 0.000004 |
+
+Ledger `total_spent` after these runs: DeepSeek 0.00003 USD (including the 2026-12-20 run), Mistral 0.000004 USD.
