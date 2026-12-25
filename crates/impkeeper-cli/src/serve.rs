@@ -26,6 +26,7 @@ use impkeeper_security::remote::{
     BindMode, RemoteConfig, TlsConfig, start_server_with_product_api,
     start_server_with_product_data,
 };
+use impkeeper_security::web_ui::WebUiBundle;
 use impkeeper_storage::Database;
 use serde::Serialize;
 
@@ -151,6 +152,9 @@ pub struct ServeArgs {
     /// Allowed Host header value for the reverse-proxy mode (repeatable; requires --api-reverse-proxy).
     #[arg(long = "api-allowed-host")]
     pub api_allowed_hosts: Vec<String>,
+    /// Built web UI directory (ui/dist/web) served on the product API listener (requires a TCP product API).
+    #[arg(long)]
+    pub api_ui_dir: Option<PathBuf>,
 }
 
 enum ApiTransport {
@@ -179,6 +183,7 @@ struct ProductApiOptions {
     enrollment_token_store: Option<PathBuf>,
     owner_reauth_secret: String,
     write_enabled: bool,
+    web_ui: Option<Arc<WebUiBundle>>,
 }
 
 #[derive(Serialize)]
@@ -319,7 +324,8 @@ fn validate_product_api_args(
         || args.api_unix_socket.is_some()
         || args.api_reverse_proxy
         || !args.api_trusted_proxies.is_empty()
-        || !args.api_allowed_hosts.is_empty();
+        || !args.api_allowed_hosts.is_empty()
+        || args.api_ui_dir.is_some();
     if !group_present {
         return Ok(None);
     }
@@ -351,6 +357,7 @@ fn validate_product_api_args(
             || tls.is_some()
             || args.api_reverse_proxy
             || reverse_inputs_present
+            || args.api_ui_dir.is_some()
         {
             return Err(invalid_api_input("api_mode"));
         }
@@ -490,6 +497,12 @@ fn validate_product_api_args(
             .unwrap_or_else(|| Path::new("")),
         "api_owner_reauth_file",
     )?;
+    let web_ui = match &args.api_ui_dir {
+        Some(dir) => Some(Arc::new(
+            WebUiBundle::load(dir).map_err(|_| invalid_api_input("api_ui_dir"))?,
+        )),
+        None => None,
+    };
     Ok(Some(ProductApiOptions {
         transport,
         allowed_origins: args.api_allowed_origins.clone(),
@@ -498,6 +511,7 @@ fn validate_product_api_args(
         enrollment_token_store: args.api_enrollment_token_store.clone(),
         owner_reauth_secret,
         write_enabled: args.api_write,
+        web_ui,
     }))
 }
 
@@ -862,6 +876,12 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
                 )
             }
             .map_err(|err| format!("product API startup failed: {err}"))?;
+            // Attached before the ready line announces the listener.
+            if let Some(bundle) = &options.web_ui
+                && !server.attach_web_ui(Arc::clone(bundle))
+            {
+                return Err("product API startup failed: web UI".into());
+            }
             let address = server
                 .address()
                 .map(|addr| addr.to_string())

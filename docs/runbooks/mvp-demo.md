@@ -72,7 +72,7 @@ Procedure for the [work plan MVP acceptance scenario — recover a coding task r
 
 ## 3. Start, stop and restart the headless service
 
-Loopback fixture route with the write/control product API (current runner contract 27, [runner contract § `impkeeper serve` command](../contracts/runner-contracts.md#impkeeper-serve-command)):
+Loopback fixture route with the write/control product API (current runner contract 28, [runner contract § `impkeeper serve` command](../contracts/runner-contracts.md#impkeeper-serve-command)):
 
 ```bash
 "$BIN" serve \
@@ -93,9 +93,17 @@ Loopback fixture route with the write/control product API (current runner contra
   --api-write > "$DEMO/out/serve.log" 2> "$DEMO/out/serve.err" &
 ```
 
-- Observed first stdout line (ready line, recorded under runner contract 20; current binaries report `27`): `{"contract_version":20,"kind":"product_api_ready","address":"127.0.0.1:18443"}` followed by one JSON tick line per poll (`{"contract_version":20,"tick":1,"kind":"idle",...}`).
+- Observed first stdout line (ready line, recorded under runner contract 20; current binaries report `28`): `{"contract_version":20,"kind":"product_api_ready","address":"127.0.0.1:18443"}` followed by one JSON tick line per poll (`{"contract_version":20,"tick":1,"kind":"idle",...}`).
 - `--api-write` unlocks the write/control, approval-inbox, decision, re-authentication, revocation and admin routes; without it the instance is read-only and those routes answer `403 {"error":"route_not_allowed"}`. Add `--approve-read` to auto-approve the one-time read (two fixture provider requests instead of three).
-- Stop gracefully with the stop file: `echo stop > "$CONFIG/service.stop"`. Observed final line (recorded under runner contract 20; current binaries report `27`): `{"contract_version":20,"stop_reason":"stop_requested","ticks":7,"completed":0,"waiting":1,...}`, exit 0. Remove the stop file before restarting (`rm -f "$CONFIG/service.stop"`).
+- Stop gracefully with the stop file: `echo stop > "$CONFIG/service.stop"`. Observed final line (recorded under runner contract 20; current binaries report `28`): `{"contract_version":20,"stop_reason":"stop_requested","ticks":7,"completed":0,"waiting":1,...}`, exit 0. Remove the stop file before restarting (`rm -f "$CONFIG/service.stop"`).
+- **Live UI in a browser:** `impkeeper serve` hosts the built web UI itself (runner contract 28, ADR 0156). Build the bundle once with `(cd ui && npm ci && npm run build)`, then add these two options to the command above, keeping `--api-write` for the write controls:
+
+  ```bash
+    --api-allowed-origin http://127.0.0.1:18443 \
+    --api-ui-dir "$PWD/ui/dist/web"
+  ```
+
+  The allowed origin must be exactly the address typed into the browser. Open `http://127.0.0.1:18443/?live=1&project=project-a`, enter the one-time enrollment token and connect; then re-authenticate as owner before submitting, deciding approvals or using task controls. A token used by an earlier enrollment is spent: stop the service, run `"$BIN" enrollment reissue --token-file "$CONFIG/enroll.token"` and start again. A rebuilt bundle needs a restart, and the directory must hold nothing but the build output, because its files are served without a session. From a second device use the LAN TLS form: add `--api-ui-dir` to the [LAN TLS `serve` command](lan-tls.md#4-start-the-service-with-the-lan-tls-pair), trust the certificate on that device and open `https://<lan-ip>:8443/?live=1&project=project-a`. A real-browser check of this flow with the loopback fixture provider (local evidence, not live provider evidence) is `node scripts/live-browser-check.mjs` after `(cd ui && npm ci)`; it builds the binary and the bundle itself and prints their hashes. It runs over plain loopback HTTP only: a browser over LAN TLS has not been exercised.
 - **LAN TLS and the second device:** follow [the LAN TLS runbook](lan-tls.md) — [certificate generation](lan-tls.md#2-generate-the-certificate-service-host-outside-the-repository), [trusting the certificate](lan-tls.md#3-trust-the-certificate-on-the-second-device), [the LAN TLS `serve` invocation with `--api-tls-cert`/`--api-tls-key`](lan-tls.md#4-start-the-service-with-the-lan-tls-pair), [enrollment](lan-tls.md#5-enroll-the-second-device-one-time), [login, read and signed-cursor replay](lan-tls.md#6-log-in-read-and-subscribe) and [revocation and refusals](lan-tls.md#7-revoke-the-session-and-verify-the-refusals); use `https://<lan-ip>:8443` in the requests below. Unix-socket and reverse-proxy transports are in the [service transports runbook](service-transports.md).
 - **Operator provider route files (live layer only):** `--provider-route <FILE>` replaces the loopback trio with a production HTTPS broker route (version 1, [runner contract](../contracts/runner-contracts.md#cli-operator-provider-route-file-version-15), ADR 0112) or a version-2 file adding the `failover` routes (ADR 0126, [runner contract](../contracts/runner-contracts.md#cli-operator-failover-route-version-17)). Vault, passphrase, grant store, broker audit, capability registry and orchestrator paths must be distinct and stay outside the repository; credentials live in the WP02 vault and consent in the WP03 capability registry. The loopback fixture provider script is not a route file target (route files require `https://`).
 - **Seed both routes (live layer only):** follow the [shared-store seeding sequence](live-smoke.md#seed-a-live-provider-route-for-run-and-serve). It initializes one vault, stages each key from an approved secret manager in an owner-only file inside a private temporary directory, checks the producer's exit status and only then redirects that file into `vault put` (never a direct pipe; direct terminal input is refused), catalogs and grants consent for each account/model/version, adds both host-scoped broker grants, and writes the matching version-2 file. Provider A is DeepSeek; provider B is Mistral with the route base URL `https://api.mistral.ai` (without `/v1`; the adapter appends `/v1/chat/completions`, [Round 30](../round-30-decisions.md) Q338). Seeding makes no provider call and does not authorize paid fallback.
@@ -148,7 +156,7 @@ curl -sS -X POST "$BASE/api/v1/projects/project-a/tasks" \
 
 Without `--approve-read`, the first tick runs to the one-time approval checkpoint. Observed tick line:
 
-Sample recorded under runner contract 20; current binaries report `27`.
+Sample recorded under runner contract 20; current binaries report `28`.
 
 ```json
 {"contract_version":20,"tick":12,"kind":"ran","task_id":"task-demo","reason":null,"runner":{"contract_version":20,"project_id":"project-a","task_id":"task-demo","outcome":"waiting","status":"waiting","reason":"approval","wait_reason":"approval","answer":null,"task_version":5,"lease_epoch":1,"checkpoints":1,"checkpoint_version":2,"journal_state":null,"provider_turns":1,"tool_dispatched":false}}
@@ -189,7 +197,7 @@ Sample recorded under runner contract 20; current binaries report `27`.
 
    Observed resume `200` (`status: queued`, `version: 6`) and the next tick:
 
-   Sample recorded under runner contract 20; current binaries report `27`.
+   Sample recorded under runner contract 20; current binaries report `28`.
 
    ```json
    {"contract_version":20,"tick":17,"kind":"ran","task_id":"task-demo","reason":null,"runner":{"contract_version":20,"project_id":"project-a","task_id":"task-demo","outcome":"completed","status":"completed","reason":null,"wait_reason":null,"answer":"`rejects_empty_name` failed at `src/validation.rs:27`.","task_version":11,"lease_epoch":2,"checkpoints":3,"checkpoint_version":5,"journal_state":"confirmed","provider_turns":2,"tool_dispatched":true}}

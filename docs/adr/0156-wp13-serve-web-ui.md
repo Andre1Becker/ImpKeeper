@@ -19,7 +19,10 @@ The live web UI only talks to a same-origin API ([ADR 0105](0105-wp12-live-produ
 ## Consequences
 
 - Anyone who can reach the listener can read the bundle and learn that an ImpKeeper UI runs there. The bundle is public project code and holds no secret or project data. The operator must not place private files in the directory; the extension allowlist refuses databases, keys and token files.
-- The unauthenticated surface grows from `/health` and enrollment to the bundle files. The boundary has no connection cap or socket timeouts today, so a slow or repeated anonymous download can hold threads; this stays open.
+- The unauthenticated surface grows from `/health` and enrollment to the bundle files. Every accepted TCP socket, with or without the flag, now has a 30 second timeout per read and per write (set before the TLS wrap), so a silent or non-reading client is dropped. The timeout is per operation, not per request: a very slow client can still hold a thread, and there is no connection cap. The cap stays open.
+- A refused anonymous bundle request in reverse-proxy mode is audited with the bundle path as target, not the client's `Host` value.
+- Files are opened with `O_NOFOLLOW | O_NONBLOCK`, but directories are walked by path. The bundle directory must therefore be trusted: whoever can write it controls the served script.
+- A browser over LAN TLS has not been exercised. The real-browser check ran over plain loopback HTTP; TLS was tested with a Rust client only.
 - Direct (loopback and LAN TLS) modes check no `Host` header, as before. The session cookie is `SameSite=Strict`, and writes still need an allowlisted `Origin` and the CSRF token.
 - A rebuilt bundle needs a service restart.
 

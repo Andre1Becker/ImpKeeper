@@ -1,6 +1,6 @@
 # Second-device setup over LAN TLS
 
-Procedure for reaching the `impkeeper serve` product API from a second device on the same LAN over TLS. It uses the accepted WP02 remote boundary in `BindMode::Lan` (introduced in runner contract version 14, current runner contract version 27, [ADR 0111](../adr/0111-wp05-service-lan-tls.md)). Everything below is a host procedure: run it against the real service, keep certificates and secret files outside the repository, and record the outcome separately from fixture evidence.
+Procedure for reaching the `impkeeper serve` product API from a second device on the same LAN over TLS. It uses the accepted WP02 remote boundary in `BindMode::Lan` (introduced in runner contract version 14, current runner contract version 28, [ADR 0111](../adr/0111-wp05-service-lan-tls.md)). Everything below is a host procedure: run it against the real service, keep certificates and secret files outside the repository, and record the outcome separately from fixture evidence.
 
 **Evidence boundary.** The automated slice evidence is loopback TLS with a synthetic self-signed certificate (`crates/impkeeper-cli/tests/service_product_api.rs`). A real second device on the LAN, a real certificate and the MVP scenario are owner-executed live evidence: the real second-device demonstration on 2026-12-23 is recorded in the [WP05 evidence](../packages/evidence/WP05-orchestrator-slices.md#live-evidence--second-lan-device-over-tls-2026-12-23) with a loopback fixture provider route; the live provider route and the full MVP scenario remain open until recorded.
 
@@ -70,7 +70,9 @@ impkeeper serve \
   --api-write
 ```
 
-`--api-write` reaches the accepted write/control routes, the approval inbox and decision routes, the fresh owner re-authentication route, session revocation and device-enrollment issuance used in sections 6 and 7; without it the instance is read-only over the same TLS boundary and those routes answer `403 {"error":"route_not_allowed"}`. Drop the stop-file flag only if you stop the service another way. The first stdout line is the ready line: `{"contract_version":27,"kind":"product_api_ready","address":"192.168.1.20:8443"}`; because the TLS pair is set, reach it with `https://`.
+`--api-write` reaches the accepted write/control routes, the approval inbox and decision routes, the fresh owner re-authentication route, session revocation and device-enrollment issuance used in sections 6 and 7; without it the instance is read-only over the same TLS boundary and those routes answer `403 {"error":"route_not_allowed"}`. Drop the stop-file flag only if you stop the service another way. The first stdout line is the ready line: `{"contract_version":28,"kind":"product_api_ready","address":"192.168.1.20:8443"}`; because the TLS pair is set, reach it with `https://`.
+
+To use the live web UI from the second device (a browser over LAN TLS has not been exercised yet; only a Rust TLS client has fetched the bundle), add `--api-ui-dir <repository>/ui/dist/web` and open `https://192.168.1.20:8443/?live=1&project=project-a`; see [the live UI step of the MVP runbook](mvp-demo.md#3-start-stop-and-restart-the-headless-service).
 
 `--base-url` (or `--provider-route`) must stay reachable while the task runs. The 2026-12-23 second-device run used a loopback fixture provider on `127.0.0.1:11500` that answered the WP04 tool-call turn for both the initial and the post-approval provider turn, then the citation turn (3 requests); a citation-only second response fails closed with runner outcome `failed`, reason `missing_evidence` and `tool_dispatched: false`.
 
@@ -145,4 +147,4 @@ Expected results:
 
 ## 8. Record the evidence
 
-Record the second-device demonstration separately from fixtures: device, LAN address, certificate fingerprint and validity window, service invocation (without secret values), ready line, enrollment result, framed replay output, revocation closure and each refusal. Stop the service through the stop file (`touch ~/.config/impkeeper/service.stop`, the `--stop-file` path of the invocation above) and record the summary line (`contract_version` `27`). Do not commit the certificate, private key or secret files.
+Record the second-device demonstration separately from fixtures: device, LAN address, certificate fingerprint and validity window, service invocation (without secret values), ready line, enrollment result, framed replay output, revocation closure and each refusal. Stop the service through the stop file (`touch ~/.config/impkeeper/service.stop`, the `--stop-file` path of the invocation above) and record the summary line (`contract_version` `28`). Do not commit the certificate, private key or secret files.

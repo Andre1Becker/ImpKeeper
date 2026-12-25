@@ -5,8 +5,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -61,6 +61,10 @@ use crate::product_api::{
     ProductRouteScopeList, ProductRouteScopeSetDraft, ProductRouteScopeSetting, ProductSteerUpdate,
     ProductTask, has_exact_keys, pin_change_approval_scope,
 };
+
+use crate::web_ui::{WEB_UI_CSP, WebUiAsset, WebUiBundle};
+
+const SOCKET_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub const API_VERSION: &str = "v1";
 pub const SESSION_COOKIE: &str = "impkeeper_session";
@@ -355,6 +359,11 @@ struct Shared {
     /// WP02 `ApprovalStore`. When absent, the approval routes answer
     /// `503 source_unavailable`.
     product_approvals: Option<Arc<dyn ProductApprovalSource>>,
+    /// Optional web UI bundle (ADR 0156), attached once after start.
+    web_ui: OnceLock<Arc<WebUiBundle>>,
+    /// Per-read and per-write timeout of accepted TCP sockets. Always
+    /// [`SOCKET_TIMEOUT`]; only tests of this module shorten it.
+    socket_timeout_ms: AtomicU64,
 }
 
 impl Shared {
@@ -414,6 +423,12 @@ impl RunningServer {
             StartupPlan::UnixSocket(path) => Some(path),
             StartupPlan::Tcp { .. } => None,
         }
+    }
+
+    /// Serve a web UI bundle from this TCP boundary (ADR 0156). Returns
+    /// `false` without effect on a Unix socket or when one is already attached.
+    pub fn attach_web_ui(&self, bundle: Arc<WebUiBundle>) -> bool {
+        matches!(self.plan, StartupPlan::Tcp { .. }) && self.shared.web_ui.set(bundle).is_ok()
     }
 
     pub fn shutdown(mut self) {
@@ -557,6 +572,8 @@ fn start_server_with_product(
         product,
         product_control,
         product_approvals,
+        web_ui: OnceLock::new(),
+        socket_timeout_ms: AtomicU64::new(SOCKET_TIMEOUT.as_millis() as u64),
     });
     match &plan {
         StartupPlan::UnixSocket(path) => {
@@ -638,10 +655,17 @@ fn start_server_with_product(
                             let shared = Arc::clone(&shared_thread);
                             let tls_config = tls_config.clone();
                             std::thread::spawn(move || {
-                                let stream = match stream.set_nodelay(true) {
-                                    Ok(()) => stream,
-                                    Err(_) => return,
-                                };
+                                // A silent or non-reading peer must not hold
+                                // its thread forever (set before any TLS wrap).
+                                let timeout = Duration::from_millis(
+                                    shared.socket_timeout_ms.load(Ordering::SeqCst),
+                                );
+                                if stream.set_nodelay(true).is_err()
+                                    || stream.set_read_timeout(Some(timeout)).is_err()
+                                    || stream.set_write_timeout(Some(timeout)).is_err()
+                                {
+                                    return;
+                                }
                                 if let Some(cfg) = tls_config {
                                     let _ = ring_provider().install_default();
                                     let conn = match rustls::ServerConnection::new(cfg) {
@@ -837,6 +861,79 @@ fn query_param(query: &str, key: &str) -> bool {
         .any(|pair| pair.split_once('=').is_some_and(|(k, _)| k == key) || pair == key)
 }
 
+/// Tokens in URLs are always rejected.
+fn has_url_token(query: &str) -> bool {
+    ["token", "session", "cookie", "access_token"]
+        .iter()
+        .any(|key| query_param(query, key))
+}
+
+/// Reverse-proxy mode only: the peer must be a trusted proxy and `Host` must be
+/// allowed. Other modes apply no host check.
+fn proxy_host_allowed(shared: &Shared, request: &HttpRequest, peer: Option<IpAddr>) -> bool {
+    if !matches!(
+        shared.plan,
+        StartupPlan::Tcp {
+            reverse_proxy: true,
+            ..
+        }
+    ) {
+        return true;
+    }
+    let host = request.header("host").unwrap_or_default();
+    peer.is_some_and(|ip| shared.config.trusted_proxies.contains(&ip))
+        && shared
+            .config
+            .allowed_hosts
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(host))
+}
+
+/// `target` is the audit target; anonymous callers must not choose it freely.
+fn refuse_proxy_host(shared: &Shared, actor: &str, target: &str) -> HttpResponse {
+    shared.audit(
+        None,
+        actor,
+        AuditAction::BlockedAction,
+        target,
+        "denied",
+        json!({"reason": "untrusted_proxy_or_host"}),
+    );
+    HttpResponse::json(403, json!({"error": "host or proxy not allowed"}))
+}
+
+/// The bundle file answering this request without a session, if any. `/health`
+/// and `/api` are never looked up.
+fn web_ui_asset<'a>(shared: &'a Shared, request: &HttpRequest) -> Option<&'a WebUiAsset> {
+    let path = request.path.as_str();
+    if request.method != "GET"
+        || path == "/health"
+        || path == "/api"
+        || path.starts_with("/api/")
+        || has_url_token(&request.query)
+    {
+        return None;
+    }
+    shared.web_ui.get()?.asset(path)
+}
+
+/// Writes the borrowed bundle bytes without copying them per request.
+fn write_asset(stream: &mut Connection, path: &str, asset: &WebUiAsset) -> std::io::Result<()> {
+    let cache = if path.starts_with("/assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-store"
+    };
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\nContent-Type: {}\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nCross-Origin-Resource-Policy: same-origin\r\nContent-Security-Policy: {WEB_UI_CSP}\r\n\r\n",
+        asset.bytes.len(),
+        asset.content_type,
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(&asset.bytes)?;
+    stream.flush()
+}
+
 struct AuthOutcome {
     session: Session,
 }
@@ -850,12 +947,7 @@ fn authenticate(
     is_stream: bool,
 ) -> Result<AuthOutcome, HttpResponse> {
     let now = shared.clock.now_unix_seconds();
-    // Tokens in URLs are always rejected.
-    if query_param(&request.query, "token")
-        || query_param(&request.query, "session")
-        || query_param(&request.query, "cookie")
-        || query_param(&request.query, "access_token")
-    {
+    if has_url_token(&request.query) {
         shared.audit(
             None,
             peer_str,
@@ -918,42 +1010,11 @@ fn authenticate(
         ));
     }
 
-    let reverse_proxy = matches!(
-        shared.plan,
-        StartupPlan::Tcp {
-            reverse_proxy: true,
-            ..
-        }
-    );
-    let peer_trusted = peer.is_some_and(|ip| shared.config.trusted_proxies.contains(&ip));
-
-    if reverse_proxy {
-        // Only trusted proxies may supply host/forwarded headers; untrusted
-        // spoofed headers are ignored and fail host validation.
+    // Only trusted proxies may supply host/forwarded headers; untrusted
+    // spoofed headers are ignored and fail host validation.
+    if !proxy_host_allowed(shared, request, peer) {
         let host = request.header("host").unwrap_or_default();
-        let host_ok = if peer_trusted {
-            shared
-                .config
-                .allowed_hosts
-                .iter()
-                .any(|h| h.eq_ignore_ascii_case(host))
-        } else {
-            false
-        };
-        if !host_ok || !peer_trusted {
-            shared.audit(
-                None,
-                &session.device_id,
-                AuditAction::BlockedAction,
-                host,
-                "denied",
-                json!({"reason": "untrusted_proxy_or_host"}),
-            );
-            return Err(HttpResponse::json(
-                403,
-                json!({"error": "host or proxy not allowed"}),
-            ));
-        }
+        return Err(refuse_proxy_host(shared, &session.device_id, host));
     }
 
     // Origin + CSRF on state-changing requests and stream subscriptions.
@@ -1030,6 +1091,18 @@ fn handle_connection(shared: Arc<Shared>, mut stream: Connection, peer: Option<I
     if request.method == "POST" && request.path == "/api/v1/auth/enroll" {
         let response = handle_enroll(&shared, &request, &peer_str);
         let _ = write_response(&mut stream, &response.response);
+        return;
+    }
+
+    // Static web UI files load before enrollment, so they need no session.
+    if let Some(asset) = web_ui_asset(&shared, &request) {
+        if proxy_host_allowed(&shared, &request, peer) {
+            let _ = write_asset(&mut stream, &request.path, asset);
+        } else {
+            // The path is one of the bundle keys, so it is a bounded target.
+            let response = refuse_proxy_host(&shared, &peer_str, &request.path);
+            let _ = write_response(&mut stream, &response);
+        }
         return;
     }
 
@@ -5396,6 +5469,113 @@ mod tests {
             "anonymous API denied: {anon}"
         );
         server.shutdown();
+    }
+
+    /// A TCP server holding a bundle whose `/big.svg` is the per-file limit.
+    fn start_web_ui(
+        mode: BindMode,
+        dir: &TempDir,
+        timeout_ms: Option<u64>,
+    ) -> (RunningServer, Arc<AuditLog>) {
+        let ui = dir.path().join("ui");
+        std::fs::create_dir(&ui).unwrap();
+        std::fs::write(ui.join("index.html"), b"<!doctype html>").unwrap();
+        std::fs::File::create(ui.join("big.svg"))
+            .and_then(|file| file.set_len(crate::web_ui::WEB_UI_MAX_FILE_BYTES))
+            .unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock::new(NOW));
+        let audit = Arc::new(AuditLog::open(&dir.path().join("audit.db"), clock.clone()).unwrap());
+        let mut config = RemoteConfig::loopback("127.0.0.1:0".parse().unwrap());
+        if mode == BindMode::ReverseProxy {
+            config.mode = Some(mode);
+            config.trusted_proxies = vec![IpAddr::V4(Ipv4Addr::LOCALHOST)];
+            config.allowed_hosts = vec!["app.example.test".into()];
+        }
+        let server = start_server(
+            config,
+            clock,
+            Arc::clone(&audit),
+            Redactor::new([CANARY]).unwrap(),
+            OWNER_REAUTH.into(),
+            ENROLL_TOKEN.into(),
+        )
+        .unwrap();
+        assert!(server.attach_web_ui(Arc::new(WebUiBundle::load(&ui).unwrap())));
+        if let Some(timeout_ms) = timeout_ms {
+            server
+                .shared
+                .socket_timeout_ms
+                .store(timeout_ms, Ordering::SeqCst);
+        }
+        (server, audit)
+    }
+
+    #[test]
+    fn a_non_reading_or_silent_tcp_client_is_dropped_after_the_socket_timeout() {
+        use std::os::fd::AsRawFd;
+
+        assert_eq!(SOCKET_TIMEOUT, Duration::from_secs(30));
+        let dir = tempfile::tempdir().unwrap();
+        let (server, _audit) = start_web_ui(BindMode::Loopback, &dir, Some(200));
+        let addr = server.address().unwrap();
+        let connect = || {
+            let stream = TcpStream::connect(addr).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            stream
+        };
+
+        let mut stalled = connect();
+        // A small receive window keeps the response from fitting in buffers.
+        let size: libc::c_int = 4096;
+        // SAFETY: a valid socket descriptor and an option value of the given size.
+        let set = unsafe {
+            libc::setsockopt(
+                stalled.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_RCVBUF,
+                std::ptr::from_ref(&size).cast(),
+                std::mem::size_of_val(&size) as libc::socklen_t,
+            )
+        };
+        assert_eq!(set, 0);
+        stalled
+            .write_all(b"GET /big.svg HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        let mut silent = connect();
+        std::thread::sleep(Duration::from_millis(1500));
+
+        let mut received = Vec::new();
+        // A reset is as good as a close: the server gave the connection up.
+        if let Err(error) = stalled.read_to_end(&mut received) {
+            assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
+        }
+        assert!(received.starts_with(b"HTTP/1.1 200"), "positive control");
+        assert!(
+            (received.len() as u64) < crate::web_ui::WEB_UI_MAX_FILE_BYTES,
+            "the whole file was sent to a client that was not reading"
+        );
+        let mut byte = [0u8; 1];
+        assert_eq!(silent.read(&mut byte).unwrap(), 0, "server closed");
+        server.shutdown();
+    }
+
+    #[test]
+    fn a_refused_anonymous_asset_request_does_not_audit_the_clients_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let (server, audit) = start_web_ui(BindMode::ReverseProxy, &dir, None);
+        let host = format!("evil-{}.test", "x".repeat(2000));
+        let response = plain_request(
+            server.address().unwrap(),
+            &format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+        );
+        assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+        server.shutdown();
+        let entries = audit.entries().unwrap();
+        let refusal = entries.last().expect("audit row");
+        assert_eq!(refusal.target, "/");
+        assert!(!format!("{refusal:?}").contains("evil-"));
     }
 
     #[test]
