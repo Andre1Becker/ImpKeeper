@@ -5,7 +5,7 @@
 | Contract | `ORCHESTRATOR_CONTRACT_VERSION = 40`, `CHECKPOINT_SCHEMA_VERSION = 1` |
 | SQLite schema | 37 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
-| Latest change | Version 40, 2026-12-24, [ADR 0151](../adr/0151-wp05-impact-budget.md): per-task impact budget with approval when exceeded |
+| Latest change | Version 40, 2026-12-25, [ADR 0151](../adr/0151-wp05-impact-budget.md): per-task impact budget with approval when exceeded |
 | History | [Version changelog](changelog/orchestrator-contracts.md), [slice evidence](../packages/evidence/WP05-orchestrator-slices.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
