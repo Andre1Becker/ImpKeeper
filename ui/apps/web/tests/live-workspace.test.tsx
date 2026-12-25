@@ -165,6 +165,24 @@ function apiHarness(streamFactory: (call: Call, streamCalls: number) => unknown)
 }
 
 describe('live product API workspace', () => {
+  it('places the task list and stream right below task submission', async () => {
+    const { fetchImpl } = apiHarness(() => streamResponse([], true));
+    render(
+      <LiveWorkspace
+        storage={memoryStorage()}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    const list = screen.getByRole('region', { name: 'Live task list' });
+    expect(list.parentElement!.previousElementSibling).toBe(
+      screen.getByRole('region', { name: 'Owner task submission' }),
+    );
+  });
+
   it('connects with the one-time token in a header only and labels the live source', async () => {
     const storage = memoryStorage();
     const { calls, fetchImpl } = apiHarness(() => streamResponse([], true));
@@ -433,7 +451,7 @@ describe('live product API workspace', () => {
     connectForm();
     await settle();
     expect(screen.getByTestId('live-error').textContent).toContain(
-      'Enrollment token invalid or already used',
+      'Enrollment token not accepted (wrong or already used)',
     );
     expect(screen.queryByTestId('live-task-list')).toBeNull();
 
@@ -4431,6 +4449,14 @@ describe('live cursor retention across reload', () => {
         'Stored cursor cleared; the next stream will start fresh.',
       );
       expect(screen.queryByTestId('live-cursor-error')).toBeNull();
+      // A rejected cursor says what happened and what to do next.
+      const failed = screen.getByTestId('live-stream-failed').textContent;
+      if (error === 'invalid_cursor' || error === 'cursor_binding_mismatch') {
+        expect(failed).toContain('Stored stream position no longer matches this service.');
+        expect(failed).toContain('Choose Restart stream');
+      } else {
+        expect(failed).not.toContain('Stored stream position');
+      }
       cleanup();
     }
 

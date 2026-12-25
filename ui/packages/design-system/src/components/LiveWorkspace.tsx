@@ -171,6 +171,9 @@ function failureText(failure: string | null): string {
   if (failure === null) {
     return 'Unknown failure';
   }
+  if (failure === 'invalid_cursor' || failure === 'cursor_binding_mismatch') {
+    return 'Stored stream position no longer matches this service. It was cleared. Choose Restart stream to load the events from the start.';
+  }
   if (
     failure === LIVE_PAYLOAD_INVALID ||
     failure === LIVE_DRAFT_INVALID ||
@@ -2567,6 +2570,179 @@ export function LiveWorkspace({
             ) : null}
           </section>
 
+          <div className="sb-live-grid">
+            <section className="sb-live-card" aria-label="Live task list">
+              <h2>Tasks</h2>
+              {taskList === null ? (
+                <p className="sb-live-empty" data-testid="live-task-list-empty">
+                  No task list loaded.
+                </p>
+              ) : taskList.tasks.length === 0 ? (
+                <p className="sb-live-empty" data-testid="live-task-list-empty">
+                  No tasks in this project.
+                </p>
+              ) : (
+                <ul className="sb-live-tasks" data-testid="live-task-list">
+                  {taskList.tasks.map((task) => {
+                    const selected = task.task_id === selectedTaskId;
+                    return (
+                      <li key={task.task_id}>
+                        <button
+                          type="button"
+                          className={`sb-live-task${selected ? ' sb-live-task--selected' : ''}`}
+                          data-testid={`live-task-${task.task_id}`}
+                          aria-pressed={selected}
+                          aria-current={selected ? 'true' : undefined}
+                          onClick={() => {
+                            setSelectedTaskId(task.task_id);
+                            if (connectedProject !== null) {
+                              const stored = readLiveDraft(storage, connectedProject, task.task_id);
+                              setDraft(stored.ok ? stored.value : '');
+                              setDraftLabel(stored.ok ? null : stored.label);
+                            }
+                          }}
+                        >
+                          <span className="sb-live-task-head">
+                            <code className="sb-live-task-id">{task.task_id}</code>
+                            <StatusPill status={task.status} waitReason={task.wait_reason} />
+                          </span>
+                          <span className="sb-live-task-meta">{taskMeta(task).join(' · ')}</span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {taskList?.truncated ? (
+                <p className="sb-live-hint" data-testid="live-task-list-truncated">
+                  The list is capped at 256 tasks; older tasks are not shown.
+                </p>
+              ) : null}
+            </section>
+
+            <section className="sb-live-card" aria-label="Live task stream">
+              {selectedTask === null ? (
+                <p className="sb-live-empty" data-testid="live-stream-empty">
+                  Select a task to follow its recorded events.
+                </p>
+              ) : (
+                <>
+                  <div className="sb-live-stream-head">
+                    <h2>
+                      Stream <code>{selectedTask.task_id}</code>
+                    </h2>
+                    <span
+                      className="sb-live-conn-state"
+                      data-testid="live-stream-phase"
+                      data-phase={activeStream.phase}
+                    >
+                      <span
+                        className={`ph ${PHASE_ICONS[activeStream.phase]}`}
+                        aria-hidden="true"
+                      />
+                      {phaseLabel(activeStream)}
+                    </span>
+                  </div>
+                  <p className="sb-live-hint" data-testid="live-stream-count">
+                    {events.length} recorded events · last sequence {activeStream.lastSeq}
+                    {cursorStored ? ' · cursor retained on this device' : ''}
+                  </p>
+                  <p
+                    className="sb-live-hint"
+                    data-testid="live-cursor-state"
+                    data-cursor-state={cursorState}
+                  >
+                    {cursorState === 'restored'
+                      ? 'Resumed from the stored cursor for this task.'
+                      : cursorState === 'cleared'
+                        ? 'Stored cursor cleared; the next stream will start fresh.'
+                        : 'Fresh stream start; no stored cursor was restored.'}
+                  </p>
+                  {cursorLabel !== null ? (
+                    <div className="sb-live-banner" role="alert" data-testid="live-cursor-error">
+                      <span className="ph ph-warning-circle" aria-hidden="true" />
+                      <span>Cursor storage rejected: {cursorLabel}</span>
+                    </div>
+                  ) : null}
+                  <p
+                    className="sb-live-status"
+                    role="status"
+                    data-testid="live-stream-announcement"
+                  >
+                    {events.length === 0 ? 'No recorded events yet.' : groupAnnouncement(groups)}
+                  </p>
+                  {activeStream.phase === 'resync' ? (
+                    <div className="sb-live-banner" role="alert" data-testid="live-resync">
+                      <span className="ph ph-warning-circle" aria-hidden="true" />
+                      <span>
+                        Resync required: events before sequence {activeStream.resyncMinSeq ?? '?'}{' '}
+                        were pruned and are not shown. The stream never skips events silently.
+                      </span>
+                    </div>
+                  ) : null}
+                  {activeStream.phase === 'failed' ? (
+                    <div className="sb-live-banner" role="alert" data-testid="live-stream-failed">
+                      <span className="ph ph-x-circle" aria-hidden="true" />
+                      <span>Stream failed: {failureText(activeStream.failure)}</span>
+                    </div>
+                  ) : null}
+                  <div className="sb-live-actions">
+                    <button
+                      type="button"
+                      className="sb-live-button"
+                      data-testid="live-restart-stream"
+                      onClick={restartStream}
+                    >
+                      Restart stream
+                    </button>
+                  </div>
+                  {events.length === 0 ? (
+                    <p className="sb-live-empty" data-testid="live-events-empty">
+                      No recorded events yet.
+                    </p>
+                  ) : (
+                    <ol className="sb-live-events" data-testid="live-events">
+                      {items.map((item) => (
+                        <li key={item.seq} data-testid={`live-event-${item.seq}`}>
+                          <span className="sb-live-event-seq">#{item.seq}</span>
+                          <span className={`ph ${item.icon}`} aria-hidden="true" />
+                          <span className="sb-live-event-label">{item.label}</span>
+                          {item.detail !== null ? (
+                            <span className="sb-live-event-detail">{item.detail}</span>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                  <div className="sb-live-draft">
+                    <label className="sb-live-field" htmlFor="live-draft-input">
+                      <span>Composer draft (not sent)</span>
+                    </label>
+                    <textarea
+                      id="live-draft-input"
+                      data-testid="live-draft"
+                      value={draft}
+                      rows={4}
+                      maxLength={4000}
+                      onChange={(event) => changeDraft(event.target.value)}
+                    />
+                    <p className="sb-live-hint" data-testid="live-draft-note">
+                      Drafts stay on this device per project and task and are never sent
+                      automatically. Use the goal field in the owner task submission section to send
+                      a goal; this per-task draft is not transmitted.
+                    </p>
+                    {draftLabel !== null ? (
+                      <div className="sb-live-banner" role="alert" data-testid="live-draft-error">
+                        <span className="ph ph-warning-circle" aria-hidden="true" />
+                        <span>Draft storage rejected: {draftLabel}</span>
+                      </div>
+                    ) : null}
+                  </div>
+                </>
+              )}
+            </section>
+          </div>
+
           {selectedTask !== null ? (
             <section
               className="sb-live-card"
@@ -3904,179 +4080,6 @@ export function LiveWorkspace({
               </p>
             ) : null}
           </section>
-
-          <div className="sb-live-grid">
-            <section className="sb-live-card" aria-label="Live task list">
-              <h2>Tasks</h2>
-              {taskList === null ? (
-                <p className="sb-live-empty" data-testid="live-task-list-empty">
-                  No task list loaded.
-                </p>
-              ) : taskList.tasks.length === 0 ? (
-                <p className="sb-live-empty" data-testid="live-task-list-empty">
-                  No tasks in this project.
-                </p>
-              ) : (
-                <ul className="sb-live-tasks" data-testid="live-task-list">
-                  {taskList.tasks.map((task) => {
-                    const selected = task.task_id === selectedTaskId;
-                    return (
-                      <li key={task.task_id}>
-                        <button
-                          type="button"
-                          className={`sb-live-task${selected ? ' sb-live-task--selected' : ''}`}
-                          data-testid={`live-task-${task.task_id}`}
-                          aria-pressed={selected}
-                          aria-current={selected ? 'true' : undefined}
-                          onClick={() => {
-                            setSelectedTaskId(task.task_id);
-                            if (connectedProject !== null) {
-                              const stored = readLiveDraft(storage, connectedProject, task.task_id);
-                              setDraft(stored.ok ? stored.value : '');
-                              setDraftLabel(stored.ok ? null : stored.label);
-                            }
-                          }}
-                        >
-                          <span className="sb-live-task-head">
-                            <code className="sb-live-task-id">{task.task_id}</code>
-                            <StatusPill status={task.status} waitReason={task.wait_reason} />
-                          </span>
-                          <span className="sb-live-task-meta">{taskMeta(task).join(' · ')}</span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-              {taskList?.truncated ? (
-                <p className="sb-live-hint" data-testid="live-task-list-truncated">
-                  The list is capped at 256 tasks; older tasks are not shown.
-                </p>
-              ) : null}
-            </section>
-
-            <section className="sb-live-card" aria-label="Live task stream">
-              {selectedTask === null ? (
-                <p className="sb-live-empty" data-testid="live-stream-empty">
-                  Select a task to follow its recorded events.
-                </p>
-              ) : (
-                <>
-                  <div className="sb-live-stream-head">
-                    <h2>
-                      Stream <code>{selectedTask.task_id}</code>
-                    </h2>
-                    <span
-                      className="sb-live-conn-state"
-                      data-testid="live-stream-phase"
-                      data-phase={activeStream.phase}
-                    >
-                      <span
-                        className={`ph ${PHASE_ICONS[activeStream.phase]}`}
-                        aria-hidden="true"
-                      />
-                      {phaseLabel(activeStream)}
-                    </span>
-                  </div>
-                  <p className="sb-live-hint" data-testid="live-stream-count">
-                    {events.length} recorded events · last sequence {activeStream.lastSeq}
-                    {cursorStored ? ' · cursor retained on this device' : ''}
-                  </p>
-                  <p
-                    className="sb-live-hint"
-                    data-testid="live-cursor-state"
-                    data-cursor-state={cursorState}
-                  >
-                    {cursorState === 'restored'
-                      ? 'Resumed from the stored cursor for this task.'
-                      : cursorState === 'cleared'
-                        ? 'Stored cursor cleared; the next stream will start fresh.'
-                        : 'Fresh stream start; no stored cursor was restored.'}
-                  </p>
-                  {cursorLabel !== null ? (
-                    <div className="sb-live-banner" role="alert" data-testid="live-cursor-error">
-                      <span className="ph ph-warning-circle" aria-hidden="true" />
-                      <span>Cursor storage rejected: {cursorLabel}</span>
-                    </div>
-                  ) : null}
-                  <p
-                    className="sb-live-status"
-                    role="status"
-                    data-testid="live-stream-announcement"
-                  >
-                    {events.length === 0 ? 'No recorded events yet.' : groupAnnouncement(groups)}
-                  </p>
-                  {activeStream.phase === 'resync' ? (
-                    <div className="sb-live-banner" role="alert" data-testid="live-resync">
-                      <span className="ph ph-warning-circle" aria-hidden="true" />
-                      <span>
-                        Resync required: events before sequence {activeStream.resyncMinSeq ?? '?'}{' '}
-                        were pruned and are not shown. The stream never skips events silently.
-                      </span>
-                    </div>
-                  ) : null}
-                  {activeStream.phase === 'failed' ? (
-                    <div className="sb-live-banner" role="alert" data-testid="live-stream-failed">
-                      <span className="ph ph-x-circle" aria-hidden="true" />
-                      <span>Stream failed: {failureText(activeStream.failure)}</span>
-                    </div>
-                  ) : null}
-                  <div className="sb-live-actions">
-                    <button
-                      type="button"
-                      className="sb-live-button"
-                      data-testid="live-restart-stream"
-                      onClick={restartStream}
-                    >
-                      Restart stream
-                    </button>
-                  </div>
-                  {events.length === 0 ? (
-                    <p className="sb-live-empty" data-testid="live-events-empty">
-                      No recorded events yet.
-                    </p>
-                  ) : (
-                    <ol className="sb-live-events" data-testid="live-events">
-                      {items.map((item) => (
-                        <li key={item.seq} data-testid={`live-event-${item.seq}`}>
-                          <span className="sb-live-event-seq">#{item.seq}</span>
-                          <span className={`ph ${item.icon}`} aria-hidden="true" />
-                          <span className="sb-live-event-label">{item.label}</span>
-                          {item.detail !== null ? (
-                            <span className="sb-live-event-detail">{item.detail}</span>
-                          ) : null}
-                        </li>
-                      ))}
-                    </ol>
-                  )}
-                  <div className="sb-live-draft">
-                    <label className="sb-live-field" htmlFor="live-draft-input">
-                      <span>Composer draft (not sent)</span>
-                    </label>
-                    <textarea
-                      id="live-draft-input"
-                      data-testid="live-draft"
-                      value={draft}
-                      rows={4}
-                      maxLength={4000}
-                      onChange={(event) => changeDraft(event.target.value)}
-                    />
-                    <p className="sb-live-hint" data-testid="live-draft-note">
-                      Drafts stay on this device per project and task and are never sent
-                      automatically. Use the goal field in the owner task submission section to send
-                      a goal; this per-task draft is not transmitted.
-                    </p>
-                    {draftLabel !== null ? (
-                      <div className="sb-live-banner" role="alert" data-testid="live-draft-error">
-                        <span className="ph ph-warning-circle" aria-hidden="true" />
-                        <span>Draft storage rejected: {draftLabel}</span>
-                      </div>
-                    ) : null}
-                  </div>
-                </>
-              )}
-            </section>
-          </div>
         </>
       )}
     </main>

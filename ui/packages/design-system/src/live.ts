@@ -813,7 +813,7 @@ export function liveErrorLabel(error: string): string {
     case 'session expired or revoked':
       return 'Session expired or revoked';
     case 'invalid or already used enrollment token':
-      return 'Enrollment token invalid or already used';
+      return 'Enrollment token not accepted (wrong or already used)';
     case 'too many authentication failures':
       return 'Too many authentication attempts';
     case 'reauthentication failed':
