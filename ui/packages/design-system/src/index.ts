@@ -3,6 +3,7 @@ export * from './contrast';
 export * from './theme';
 export * from './motion';
 export * from './shortcuts';
+export * from './storage';
 export * from './layout';
 export * from './events';
 export * from './replay';
