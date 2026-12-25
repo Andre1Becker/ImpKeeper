@@ -12,18 +12,18 @@ Procedure for the [work plan MVP acceptance scenario — recover a coding task r
 ## 1. Prerequisites and environment setup
 
 - Repository checkout and the pinned Rust toolchain (`rust-toolchain.toml`), `python3` (standard library only, for the loopback fixture provider), `curl` and `sqlite3` (optional inspection). No Node/UI build, no browser and no network egress are needed for the fixture layer.
-- Build the CLI binaries (`synapbench` and `synapbench-report-worker`):
+- Build the CLI binaries (`impkeeper` and `impkeeper-report-worker`):
 
   ```bash
-  cargo build --locked -p synapbench-cli
+  cargo build --locked -p impkeeper-cli
   ```
 
 - Keep all run data and secrets outside the repository:
 
   ```bash
-  BIN=target/debug/synapbench
-  CONFIG="$HOME/.config/synapbench-demo"
-  DEMO="$HOME/.local/share/synapbench-demo"
+  BIN=target/debug/impkeeper
+  CONFIG="$HOME/.config/impkeeper-demo"
+  DEMO="$HOME/.local/share/impkeeper-demo"
   mkdir -p "$CONFIG" "$DEMO/out"
   chmod 700 "$CONFIG"
   cp -r fixtures/mvp/project-a "$DEMO/project-a"
@@ -50,13 +50,13 @@ Procedure for the [work plan MVP acceptance scenario — recover a coding task r
 
 ## 2. Fixture project and expected answer
 
-- `fixtures/mvp/project-a/` is a standalone Rust crate (its own `[workspace]` table, not a SynapBench workspace member) with `src/validation.rs` declaring the intentionally failing test `rejects_empty_name` on line 27 (`fn rejects_empty_name() {`; the assertion on line 28 fails) and the saved report `reports/test-report.json` with the exact citation `{"test":"rejects_empty_name","file":"src/validation.rs","line":27}`.
+- `fixtures/mvp/project-a/` is a standalone Rust crate (its own `[workspace]` table, not a ImpKeeper workspace member) with `src/validation.rs` declaring the intentionally failing test `rejects_empty_name` on line 27 (`fn rejects_empty_name() {`; the assertion on line 28 fails) and the saved report `reports/test-report.json` with the exact citation `{"test":"rejects_empty_name","file":"src/validation.rs","line":27}`.
 - `fixtures/mvp/project-b/` carries the synthetic project-B canaries (`MVP_PROJECT_B_REPORT_CANARY_4417`, `MVP_PROJECT_B_SOURCE_CANARY_4417`) that must never reach a project-A request, event, export or database.
 - **Expected answer:** "`rejects_empty_name` failed at `src/validation.rs:27`." (the declaration line, not the failing assertion line 28).
 - Fixture assertions (the line is derived from the source content, the fixture crate's test really fails and the runbook answer matches the report):
 
   ```bash
-  cargo test --locked -p synapbench-cli --test mvp_demo_fixture
+  cargo test --locked -p impkeeper-cli --test mvp_demo_fixture
   ```
 
 - Direct observation of the failing fixture test (report cites line 27, the test fails at line 28). Run it in a throwaway copy under `$CONFIG` so Cargo's target directory and generated `Cargo.lock` stay outside `$DEMO` and the run-directory canary file count stays stable:
@@ -72,7 +72,7 @@ Procedure for the [work plan MVP acceptance scenario — recover a coding task r
 
 ## 3. Start, stop and restart the headless service
 
-Loopback fixture route with the write/control product API (current runner contract 26, [runner contract § `synapbench serve` command](../contracts/runner-contracts.md#synapbench-serve-command)):
+Loopback fixture route with the write/control product API (current runner contract 26, [runner contract § `impkeeper serve` command](../contracts/runner-contracts.md#impkeeper-serve-command)):
 
 ```bash
 "$BIN" serve \
@@ -114,7 +114,7 @@ curl -sS -X POST "$BASE/api/v1/auth/enroll" \
 Observed `200` with `session_id`, `cookie_value` and `csrf_token` (and the only `Set-Cookie`); keep them in shell variables:
 
 ```bash
-COOKIE='synapbench_session=<cookie_value>'
+COOKIE='impkeeper_session=<cookie_value>'
 CSRF='<csrf_token>'
 SESSION_ID='<session_id>'
 
@@ -193,26 +193,26 @@ Sample recorded under runner contract 20; current binaries report `26`.
    {"contract_version":20,"tick":17,"kind":"ran","task_id":"task-demo","reason":null,"runner":{"contract_version":20,"project_id":"project-a","task_id":"task-demo","outcome":"completed","status":"completed","reason":null,"wait_reason":null,"answer":"`rejects_empty_name` failed at `src/validation.rs:27`.","task_version":11,"lease_epoch":2,"checkpoints":3,"checkpoint_version":5,"journal_state":"confirmed","provider_turns":2,"tool_dispatched":true}}
    ```
 
-4. Evidence checks: the fixture provider log shows three requests (`tool-turn`, `tool-turn`, `citation-turn`; with `--approve-read` two: `tool-turn`, `citation-turn`); `synapbench usage-report --db "$DEMO/service.sqlite" --project project-a --task task-demo --trace` lists exactly one `event/effect_confirmed` entry; the report shows `task_outcome: measured=completed`; the task detail is `status: completed`, `step: 3`, `version: 11`. The read report tool call ran once; the resumed invocation re-asks the provider for the tool-call turn and then continues with the single confirmed read.
+4. Evidence checks: the fixture provider log shows three requests (`tool-turn`, `tool-turn`, `citation-turn`; with `--approve-read` two: `tool-turn`, `citation-turn`); `impkeeper usage-report --db "$DEMO/service.sqlite" --project project-a --task task-demo --trace` lists exactly one `event/effect_confirmed` entry; the report shows `task_outcome: measured=completed`; the task detail is `status: completed`, `step: 3`, `version: 11`. The read report tool call ran once; the resumed invocation re-asks the provider for the tool-call turn and then continues with the single confirmed read.
 
 ## 6. Close the UI and restart the service after the checkpoint
 
-The audit, task, checkpoint, journal and approval state live in the durable SQLite database (`--db`); sessions are process-local, so a restarted process needs a fresh enrollment (with the same token file, or with `--api-enrollment-token-store` reissue the token with `synapbench enrollment reissue --token-file "$CONFIG/enroll.token"` while the service is stopped, as in [the LAN TLS runbook](lan-tls.md#4-start-the-service-with-the-lan-tls-pair)) and a fresh re-authentication. Closing the UI or the `curl -N` event stream does not stop the service loop.
+The audit, task, checkpoint, journal and approval state live in the durable SQLite database (`--db`); sessions are process-local, so a restarted process needs a fresh enrollment (with the same token file, or with `--api-enrollment-token-store` reissue the token with `impkeeper enrollment reissue --token-file "$CONFIG/enroll.token"` while the service is stopped, as in [the LAN TLS runbook](lan-tls.md#4-start-the-service-with-the-lan-tls-pair)) and a fresh re-authentication. Closing the UI or the `curl -N` event stream does not stop the service loop.
 
 1. Stop the service through the stop file (`echo stop > "$CONFIG/service.stop"`), confirm the summary line with `"stop_reason":"stop_requested"` and remove the stop file.
 2. Restart the same invocation from section 3 on the same `--db`, `--project-root` and provider route.
 3. Re-enroll, re-authenticate and read the state. Observed with a pending approval at the checkpoint: after restart the ready line and fresh enrollment succeed, `GET /api/v1/projects/project-a/approvals` still lists the same `approval_id` and `scope_hash` as pending, the task detail is still `status: waiting`, `wait_reason: approval`, `version: 5`; approving and resuming then completes with the answer `... , task_version: 11, journal_state: confirmed, tool_dispatched: true, checkpoints: 3`, the provider log shows one request before the restart and two after (3 total) and the trace has exactly one `event/effect_confirmed` entry.
-4. Automated real-process equivalent: `cargo test --locked -p synapbench-cli --test service_product_api cli_serve_api_write_approval_persistence_survives_restart`.
-5. **Owner live restart procedure (owner-executed; fixture-backed slice, live result open):** `bash ~/.local/share/synapbench/live-restart-run.sh` (outside the repository) runs the restart-after-checkpoint case on the seeded live route without modifying it: it copies the route file's stores into the run directory and redirects a run-local route copy to them, starts `synapbench serve` with `--inject-quota-at-request 2` and the denied paid fallback, waits for the confirmed report read and `waiting_for_quota`, stops the service through its stop file, starts a second service on the same database and route/store copies without injection, waits for the due wake to resume the continuation on DeepSeek, stops it, and prints `ok`/`FAIL` checks for the same task id, exactly one `effect_confirmed`, one restart between parked wait and completion, the completed cited answer, and zero fallback credential uses. Expected real provider calls: two DeepSeek requests in total (the tool turn in run 1 and the resumed continuation in run 2); the injected request makes no provider connection and no Mistral request occurs (`paid_fallback_authorized: false`, billed fallback denied). The script refuses a route copy whose version, paid-fallback flag or billed fallback differs. Fixture proof: [quota-wait primary-route retry slice](../packages/evidence/WP05-orchestrator-slices.md#accepted-slice--quota-wait-primary-route-retry-fixture-backed) and `cargo test --locked -p synapbench-cli --test provider_tool_loop live_restart`. **Owner live result 2026-12-24:** the script passed all five `ok` checks on the seeded route (run directory `20261224T173909Z-restart-4tkH`, service-level/headless, two real DeepSeek requests, zero Mistral requests); see [live evidence](../packages/evidence/WP05-orchestrator-slices.md#live-evidence--restart-after-checkpoint-on-the-live-route-2026-12-24). The UI-attached close/restart variant stays open.
+4. Automated real-process equivalent: `cargo test --locked -p impkeeper-cli --test service_product_api cli_serve_api_write_approval_persistence_survives_restart`.
+5. **Owner live restart procedure (owner-executed; fixture-backed slice, live result open):** `bash ~/.local/share/impkeeper/live-restart-run.sh` (outside the repository) runs the restart-after-checkpoint case on the seeded live route without modifying it: it copies the route file's stores into the run directory and redirects a run-local route copy to them, starts `impkeeper serve` with `--inject-quota-at-request 2` and the denied paid fallback, waits for the confirmed report read and `waiting_for_quota`, stops the service through its stop file, starts a second service on the same database and route/store copies without injection, waits for the due wake to resume the continuation on DeepSeek, stops it, and prints `ok`/`FAIL` checks for the same task id, exactly one `effect_confirmed`, one restart between parked wait and completion, the completed cited answer, and zero fallback credential uses. Expected real provider calls: two DeepSeek requests in total (the tool turn in run 1 and the resumed continuation in run 2); the injected request makes no provider connection and no Mistral request occurs (`paid_fallback_authorized: false`, billed fallback denied). The script refuses a route copy whose version, paid-fallback flag or billed fallback differs. Fixture proof: [quota-wait primary-route retry slice](../packages/evidence/WP05-orchestrator-slices.md#accepted-slice--quota-wait-primary-route-retry-fixture-backed) and `cargo test --locked -p impkeeper-cli --test provider_tool_loop live_restart`. **Owner live result 2026-12-24:** the script passed all five `ok` checks on the seeded route (run directory `20261224T173909Z-restart-4tkH`, service-level/headless, two real DeepSeek requests, zero Mistral requests); see [live evidence](../packages/evidence/WP05-orchestrator-slices.md#live-evidence--restart-after-checkpoint-on-the-live-route-2026-12-24). The UI-attached close/restart variant stays open.
 
 ## 7. Quota error injection at the adapter boundary, provider-B handover and fallback denial
 
-**Documented injection.** The failure is injected at the adapter boundary as the route endpoint's response to the continuation request after the confirmed read: HTTP `429` with the JSON body `{"error":{"code":"insufficient_quota","message":"quota exhausted"}}` (the same documented quota error the accepted WP05 failover slices use). It is an injected failure, always labelled separately from live provider evidence. With runner contract 26 the live HTTPS transport accepts `--inject-quota-at-request <N>` on `synapbench run --provider-route` and `synapbench serve --provider-route`: `N` in `1..=64` counts the live provider HTTP requests of one runner invocation (for `serve` each tick's task execution restarts at 1; fresh, continuation and failover-handover turns count in order); on the Nth request the transport returns that exact response before resolving the host, opening a socket or starting TLS, and every other request goes to the provider unchanged. The option is refused before any store opens: a bare invocation without a route file or the complete loopback trio keeps the existing `provider_route` refusal, the flag together with the loopback trio or an `N` outside `1..=64` is refused as `inject_quota_at_request`, and unparsable, negative or overflowing values fail argument parsing (exit 2). When it fires, the outcome (`runner` in a tick line) adds `"injected_quota":true` and `"injected_quota_request":<N>`, and stderr prints one line per firing invocation: `note: injected quota 429 on provider request <N> of this invocation (fault injection; the injected request made no provider connection)`. An injected run is never live provider evidence; the provider request log proves the injected request never reached a provider endpoint.
+**Documented injection.** The failure is injected at the adapter boundary as the route endpoint's response to the continuation request after the confirmed read: HTTP `429` with the JSON body `{"error":{"code":"insufficient_quota","message":"quota exhausted"}}` (the same documented quota error the accepted WP05 failover slices use). It is an injected failure, always labelled separately from live provider evidence. With runner contract 26 the live HTTPS transport accepts `--inject-quota-at-request <N>` on `impkeeper run --provider-route` and `impkeeper serve --provider-route`: `N` in `1..=64` counts the live provider HTTP requests of one runner invocation (for `serve` each tick's task execution restarts at 1; fresh, continuation and failover-handover turns count in order); on the Nth request the transport returns that exact response before resolving the host, opening a socket or starting TLS, and every other request goes to the provider unchanged. The option is refused before any store opens: a bare invocation without a route file or the complete loopback trio keeps the existing `provider_route` refusal, the flag together with the loopback trio or an `N` outside `1..=64` is refused as `inject_quota_at_request`, and unparsable, negative or overflowing values fail argument parsing (exit 2). When it fires, the outcome (`runner` in a tick line) adds `"injected_quota":true` and `"injected_quota_request":<N>`, and stderr prints one line per firing invocation: `note: injected quota 429 on provider request <N> of this invocation (fault injection; the injected request made no provider connection)`. An injected run is never live provider evidence; the provider request log proves the injected request never reached a provider endpoint.
 
 **Fixture A — waiting without spending on the loopback route (reproducible locally):** prepare a separate demo directory like section 1 (project copy; the same `$CONFIG/enroll.token` and `$CONFIG/owner.reauth` files are reused):
 
 ```bash
-DEMO_QUOTA="$HOME/.local/share/synapbench-demo-quota"
+DEMO_QUOTA="$HOME/.local/share/impkeeper-demo-quota"
 mkdir -p "$DEMO_QUOTA/out"
 cp -r fixtures/mvp/project-a "$DEMO_QUOTA/project-a"
 ```
@@ -242,11 +242,11 @@ python3 fixtures/mvp/fixture-provider.py --addr 127.0.0.1:11502 --script tool-th
 
 Observed with the fresh demo directory: the tick is `outcome: waiting`, `reason: quota_exhausted`, `wait_reason: quota`, `journal_state: confirmed`, `provider_turns: 2`, `tool_dispatched: true`; the fixture provider log shows request 1 `200 tool-turn` and request 2 `429 quota-error` and no further request on later ticks; the task detail is `status: waiting`, `wait_reason: quota`, `resume_policy: manual` (no reset time in the injected body); the usage report shows `cost` records `0` for every label (no spend) and no new provider call. The loopback CLI passes no failover configuration, so this run demonstrates the documented injected failure and wait-without-spend without a provider B.
 
-**Fixture B — provider-B handover without repeating the completed call and denied fallback (reproducible locally through the accepted real-process tests):** a CLI failover configuration requires a version-2 operator route file over `https://` with a sealed vault, a durable grant store, a broker audit database and a capability registry with recorded consent; the fixture harness seeds those stores synthetically (never commit them) and runs the real `synapbench run`/`serve` processes:
+**Fixture B — provider-B handover without repeating the completed call and denied fallback (reproducible locally through the accepted real-process tests):** a CLI failover configuration requires a version-2 operator route file over `https://` with a sealed vault, a durable grant store, a broker audit database and a capability registry with recorded consent; the fixture harness seeds those stores synthetically (never commit them) and runs the real `impkeeper run`/`serve` processes:
 
 ```bash
-cargo test --locked -p synapbench-cli --test provider_route_failover
-cargo test --locked -p synapbench-orchestrator --test runner_failover
+cargo test --locked -p impkeeper-cli --test provider_route_failover
+cargo test --locked -p impkeeper-orchestrator --test runner_failover
 ```
 
 The real-process tests `run_v2_route_fails_over_to_route_b_after_quota_error`, `run_v1_positional_route_keeps_waiting_without_failover`, `run_v2_file_denial_caps_stored_authorization_without_route_b_request` and `serve_v2_route_revalidates_due_quota_wait` cover the injected quota response on route A, the failover handover to route B completing with the cited answer and exactly one confirmed journal row/one report-read invocation (no repeated read), the fallback-denial wait in `waiting_for_quota` with zero route-B requests, and the due quota-wait wake; the orchestrator tests `production_https_quota_failure_switches_route_without_repeating_read` and `production_https_denied_fallback_waits_without_spend` cover the same boundary over HTTPS. All labels here are fixture evidence with a scripted loopback/localhost TLS provider, never live provider evidence.
@@ -254,8 +254,8 @@ The real-process tests `run_v2_route_fails_over_to_route_b_after_quota_error`, `
 **Owner live step (owner-executed; agent sessions never call a provider):** seed the route stores with the [shared-store seeding sequence](live-smoke.md#seed-a-live-provider-route-for-run-and-serve) (authorized DeepSeek route A and Mistral route B credentials in the sealed vault, grant store, broker audit and capability registry), then run the same task with the documented quota error injected on the continuation request. The injected request makes no provider connection; the other turns are real owner-authorized live calls:
 
 ```bash
-ROUTE="$HOME/.local/share/synapbench/live-route"
-LIVE_DEMO="$HOME/.local/share/synapbench-demo-live"
+ROUTE="$HOME/.local/share/impkeeper/live-route"
+LIVE_DEMO="$HOME/.local/share/impkeeper-demo-live"
 mkdir -p "$LIVE_DEMO/out"
 cp -r fixtures/mvp/project-a "$LIVE_DEMO/project-a"
 "$BIN" run \
@@ -270,13 +270,13 @@ cp -r fixtures/mvp/project-a "$LIVE_DEMO/project-a"
   --inject-quota-at-request 2
 ```
 
-The seeded route B is `fallback_billed: true`, so the route file decides the result. With `paid_fallback_authorized: false` (the seeded value) route B is denied: expect the denial result described below, not a handover. For the handover the owner must first authorize paid fallback by setting `paid_fallback_authorized: true` in the route file (use a copy and pass it with `--provider-route`); route B calls are then billed. In that authorized case confirm the task completes through route B with the cited answer `` `rejects_empty_name` failed at `src/validation.rs:27`. ``, `"outcome":"completed"`, `"provider_turns":3`, `"journal_state":"confirmed"`, one `event/effect_confirmed` event and one confirmed journal row (no repeated read), and the outcome JSON carries `"injected_quota":true,"injected_quota_request":2` with the stderr fault-injection line above; this is an injected-failure run, not a live provider quota failure. For the denial run keep `paid_fallback_authorized: false` (or set the stored project/task billing denial), use a fresh database and task id, run with `--inject-quota-at-request 2`, and confirm the task stays `waiting_for_quota` with `"reason":"quota_exhausted"`, zero route-B requests and zero recorded cost. `synapbench serve --provider-route "$ROUTE/route-v2.json" --inject-quota-at-request 2` applies the same injection per tick's task execution. Record the run in the section 11 checklist; the 2026-12-24 `run` results are recorded there.
+The seeded route B is `fallback_billed: true`, so the route file decides the result. With `paid_fallback_authorized: false` (the seeded value) route B is denied: expect the denial result described below, not a handover. For the handover the owner must first authorize paid fallback by setting `paid_fallback_authorized: true` in the route file (use a copy and pass it with `--provider-route`); route B calls are then billed. In that authorized case confirm the task completes through route B with the cited answer `` `rejects_empty_name` failed at `src/validation.rs:27`. ``, `"outcome":"completed"`, `"provider_turns":3`, `"journal_state":"confirmed"`, one `event/effect_confirmed` event and one confirmed journal row (no repeated read), and the outcome JSON carries `"injected_quota":true,"injected_quota_request":2` with the stderr fault-injection line above; this is an injected-failure run, not a live provider quota failure. For the denial run keep `paid_fallback_authorized: false` (or set the stored project/task billing denial), use a fresh database and task id, run with `--inject-quota-at-request 2`, and confirm the task stays `waiting_for_quota` with `"reason":"quota_exhausted"`, zero route-B requests and zero recorded cost. `impkeeper serve --provider-route "$ROUTE/route-v2.json" --inject-quota-at-request 2` applies the same injection per tick's task execution. Record the run in the section 11 checklist; the 2026-12-24 `run` results are recorded there.
 
 ## 8. Second LAN device over TLS
 
-Follow the [LAN TLS runbook](lan-tls.md) sections 2–8 for certificate generation, trusting the certificate on the second device, the TLS `serve` invocation (`--api-tls-cert`/`--api-tls-key`, `--api-addr <lan-ip>:8443`, `--api-allowed-origin https://<lan-ip>:8443`), one-time enrollment (`X-Enrollment-Token`), authenticated task read, signed-cursor event replay from the second device, session revocation and the refusals (revoked cookie `401`, anonymous `401`, plaintext `http://` receives a TLS alert). For the MVP scenario add the section 4–5 task submission, approval decision, resume and event-stream commands over `https://<lan-ip>:8443` with `curl --cacert ~/.config/synapbench/lan-cert.pem` and `--api-write`; a restart keeps the durable state and the second device re-enrolls with the token file (or the durable token store reissue flow) and resumes the replay from its saved cursor.
+Follow the [LAN TLS runbook](lan-tls.md) sections 2–8 for certificate generation, trusting the certificate on the second device, the TLS `serve` invocation (`--api-tls-cert`/`--api-tls-key`, `--api-addr <lan-ip>:8443`, `--api-allowed-origin https://<lan-ip>:8443`), one-time enrollment (`X-Enrollment-Token`), authenticated task read, signed-cursor event replay from the second device, session revocation and the refusals (revoked cookie `401`, anonymous `401`, plaintext `http://` receives a TLS alert). For the MVP scenario add the section 4–5 task submission, approval decision, resume and event-stream commands over `https://<lan-ip>:8443` with `curl --cacert ~/.config/impkeeper/lan-cert.pem` and `--api-write`; a restart keeps the durable state and the second device re-enrolls with the token file (or the durable token store reissue flow) and resumes the replay from its saved cursor.
 
-- Fixture-reproducible TLS boundary evidence: `cargo test --locked -p synapbench-cli --test service_product_api cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anonymous` and `cargo test --locked -p synapbench-cli --test certificate` (synthetic self-signed certificate on localhost).
+- Fixture-reproducible TLS boundary evidence: `cargo test --locked -p impkeeper-cli --test service_product_api cli_serve_api_lan_tls_enrolls_streams_revokes_and_refuses_plaintext_and_anonymous` and `cargo test --locked -p impkeeper-cli --test certificate` (synthetic self-signed certificate on localhost).
 - Live evidence recorded 2026-12-23: real second device `agentrunner` (`172.18.0.120`) over LAN TLS with a **loopback fixture provider route** ([WP05 live evidence](../packages/evidence/WP05-orchestrator-slices.md#live-evidence--second-lan-device-over-tls-2026-12-23)).
 - Open live step: the real second LAN device with a live provider route and the full MVP scenario on that device; record in section 11.
 
@@ -307,7 +307,7 @@ curl -sS -X POST "$BASE/api/v1/auth/revoke-session" \
 # on task reads and a new event-stream subscription; an active stream closes (lan-tls section 7).
 ```
 
-- A denied tool call targeting project B fails closed with `cross_project` and `tool_dispatched: false` without reading project B (`cargo test --locked -p synapbench-cli --test report_tool cli_run_denies_project_b_target_without_reading_project_b`); the project-B canaries are checked absent from provider requests, events, outputs and database/WAL bytes there.
+- A denied tool call targeting project B fails closed with `cross_project` and `tool_dispatched: false` without reading project B (`cargo test --locked -p impkeeper-cli --test report_tool cli_run_denies_project_b_target_without_reading_project_b`); the project-B canaries are checked absent from provider requests, events, outputs and database/WAL bytes there.
 - Canary proof on this fixture run: the positive controls over `fixtures/mvp/project-b` and the scans of the run directory and the export are run after the export is written in [section 10](#10-redacted-trace-and-usage-report-commands-accepted-wp10-cli); that section records the exact commands and observed output.
 - **Open (owner/live):** closing the remote browser tab while a task is running and verifying progress continues, and the same denial set and canary absence on the live provider route; record in section 11.
 
@@ -335,8 +335,8 @@ Canary proof (run after the export above exists; `scan-canaries` scans every reg
 ```
 
 - Observed canary scans: the two positive controls over `fixtures/mvp/project-b` exit 1 with `{"clean":false,"files_scanned":3,"findings":["fixtures/mvp/project-b/reports/test-report.json","fixtures/mvp/project-b/src/lib.rs"]}` and `{"clean":false,"files_scanned":3,"findings":["fixtures/mvp/project-b/src/lib.rs"]}`, each with `error: canary found: scan gate fails closed` on stderr. Both scans of `$DEMO` with the service still running (12 files: `audit.db`, `export.json`, the four files under `project-a`, `out/fixture-provider.log`, `out/serve.err`, `out/serve.log`, and `service.sqlite` with `-shm`/`-wal`) exit 0 with `{"clean":true,"files_scanned":12,"findings":[]}`. The direct fixture `cargo test` copy and target stay under `$CONFIG` (section 2), so no `Cargo.lock` or target artifacts are added under `$DEMO`.
-- Observed human report (excerpt): `synapbench usage report (telemetry contract 2)`, `project: project-a`, `task: task-demo`, `elapsed_seconds: calculated=3`, `waiting_seconds: calculated=1`, `waiting_by_reason: approval: calculated=1` (every other reason 0), `token_totals` rows with `records=0` and `unknown` sums (never `0`), `cache_hit_rate_percent: unknown`, `cost` buckets `none` and zero record counts, `task_outcome: measured=completed`, `attempts: calculated=1`, `retries: calculated=0`.
-- Observed trace (`--trace`): `synapbench task trace (telemetry contract 2)`, `limit: 256`, `truncated: false`, `entries: 16`, one line per entry, including exactly one `event/effect_confirmed` (`source_ref` `event:12`).
+- Observed human report (excerpt): `impkeeper usage report (telemetry contract 2)`, `project: project-a`, `task: task-demo`, `elapsed_seconds: calculated=3`, `waiting_seconds: calculated=1`, `waiting_by_reason: approval: calculated=1` (every other reason 0), `token_totals` rows with `records=0` and `unknown` sums (never `0`), `cache_hit_rate_percent: unknown`, `cost` buckets `none` and zero record counts, `task_outcome: measured=completed`, `attempts: calculated=1`, `retries: calculated=0`.
+- Observed trace (`--trace`): `impkeeper task trace (telemetry contract 2)`, `limit: 256`, `truncated: false`, `entries: 16`, one line per entry, including exactly one `event/effect_confirmed` (`source_ref` `event:12`).
 - Observed `--json` outputs are the exact `UsageReport` and `TaskTrace` records (contract version 2, no wrapper); the export writes one compact single-line `TelemetryExport` JSON (no trailing newline) and exits 0. The export and the run directory are covered by the canary scan above. An existing export target is refused (`telemetry_export_exists`), fail-closed refusals exit 1 with one `error: <telemetry_*>` line on stderr (never echoing a canary).
 - Bounded deletion (dry-run by default; never automatic):
 

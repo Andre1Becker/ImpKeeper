@@ -1,5 +1,5 @@
 [package]
-name = "synapbench-wp12-shell-validation"
+name = "impkeeper-wp12-shell-validation"
 version = "0.1.0"
 edition = "2021"
 

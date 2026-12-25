@@ -17,14 +17,14 @@ Non-goals: live registries, Git fetches, network downloads, package managers, si
 Allowed files and tools before parallel work:
 
 - A new versioned contract `docs/contracts/extension-contracts.md` recording, before parallel work: the extension type list (Q116) and which types the first slice may activate; the strict manifest key set (schema version, identity, type, semantic version, runtime and platform compatibility, dependencies, entry points, requested permissions, destinations, credential needs by name only, resource limits, configuration keys without values, persistence, origin, license) and its fixed validation order; the package snapshot shape (manifest, bounded file inventory with path, size and SHA-256, instruction body of `SKILL.md`) and the deterministic package integrity digest; the strict `SKILL.md` frontmatter subset and the guarantee that scripts, references and assets are inventoried but never read for execution; the permission vocabulary, the permission-set digest and the review record; the install states (`installed_disabled`, `disabled`) and activation scopes (global, project, agent, workflow, task, session, request) with the narrower-cannot-weaken rule; the lazy catalog (metadata only, filterable by project, scope, type, language, phase, role and explicit request, with estimated context overhead), the instruction loader and the exposure projection used to keep unused extensions and tools out of model context; revocation semantics (no residual availability) and append-only audit; the project-isolation, redaction and canary rules; the schema gate and fixed labels; and the boundary to later slices.
-- Rust workspace changes: a new `synapbench-extensions` crate for deterministic manifest and `SKILL.md` parsing, package digest, permission-set digest, scope resolution, catalog filtering, exposure projection and validation; `synapbench-storage` changes with a registered SQLite migration `0026_extensions.sql` for installs, file inventories, permission reviews, activations and the append-only audit; `synapbench-orchestrator` trusted-host API wrappers and fail-closed schema guards; `synapbench-core` version constants (`EXTENSION_CONTRACT_VERSION`, orchestrator contract and schema bumps); fixture wiring in `synapbench-cli` with a new `extension-registry` scenario, synthetic skill packages under `fixtures/extensions/` and CI scenario registration.
+- Rust workspace changes: a new `impkeeper-extensions` crate for deterministic manifest and `SKILL.md` parsing, package digest, permission-set digest, scope resolution, catalog filtering, exposure projection and validation; `impkeeper-storage` changes with a registered SQLite migration `0026_extensions.sql` for installs, file inventories, permission reviews, activations and the append-only audit; `impkeeper-orchestrator` trusted-host API wrappers and fail-closed schema guards; `impkeeper-core` version constants (`EXTENSION_CONTRACT_VERSION`, orchestrator contract and schema bumps); fixture wiring in `impkeeper-cli` with a new `extension-registry` scenario, synthetic skill packages under `fixtures/extensions/` and CI scenario registration.
 - Edits to this brief, [`docs/packages/README.md`](README.md), the roadmap, work plan and new ADR(s) where a decision lands.
 - Tools: local Rust/SQLite/Git toolchain, local synthetic fixtures, disposable SQLite databases, injected clocks and secret-scan checks. No new third-party dependency (no YAML parser: the frontmatter subset is parsed strictly in-house, [ADR 0011](../adr/0011-runtime-dependency-budget.md)), no live accounts, credentials, paid calls, runtime network egress, schedules, background watchers or update checks, and no process spawn in any new module (a source gate asserts this).
 
 Scope items, each stopping for owner review:
 
 1. **Fixture-backed contract, manifest validation, install-disabled registry and scoped lazy activation (first slice).** Deliver `docs/contracts/extension-contracts.md`, the pure deterministic manifest, `SKILL.md` frontmatter and package-digest validation, and registered durable registry storage in migration `0026_extensions.sql`: install of a local package snapshot as disabled without running code or granting permissions (all fifteen extension types may be validated and recorded as installed-disabled; only the declarative `skill` type may be activated, executable types are refused activation with a fixed label until the worker slice); permission requests inspectable before activation, an explicit permission review bound to the exact permission-set digest and an approval reference, and fail-closed activation without a matching review; activation, deactivation and revocation per scope with narrower-cannot-weaken resolution and no cross-project access; a metadata-only lazy catalog, an instruction loader that only returns the body of an active, in-scope extension and an exposure projection that lists only active, relevant extensions with their estimated context overhead; global versus project installs where a global install is never active in a project until that project activates it; core operation with no extensions; append-only audit of install, review, activation, deactivation and load decisions without bodies; project deletion integration for project-scoped extension rows; deterministic positive and negative cross-project probes; and fail-closed schema, identity, redaction, integrity and canary checks.
-2. **Lockfile, pins, integrity, updates and rollback.** Deliver the project `.synapbench/extensions.lock` shape, exact-revision pins, integrity hashes and resolved dependencies, reproduction from an offline cache, missing-dependency and tampered-package refusals, blocked versions and revocations, upgrade preview with permission differences, activation blocked until a permission increase is reviewed, rollback that cannot restore revoked access, coexisting versions and update notifications without automatic installation.
+2. **Lockfile, pins, integrity, updates and rollback.** Deliver the project `.impkeeper/extensions.lock` shape, exact-revision pins, integrity hashes and resolved dependencies, reproduction from an offline cache, missing-dependency and tampered-package refusals, blocked versions and revocations, upgrade preview with permission differences, activation blocked until a permission increase is reviewed, rollback that cannot restore revoked access, coexisting versions and update notifications without automatic installation.
 3. **Executable workers and MCP integration.** Place executable extensions and MCP integrations behind the WP04 process-worker and MCP client boundaries with limited inputs, environment, files and credentials through the WP02 broker, lazy connection of only needed servers, health, timeout and cancellation, worker-failure handling and isolation of third-party code from the main process.
 4. **Hooks, agent templates and declarative workflows.** Add filtered synchronous and asynchronous hooks with ordering, timeout, failure handling, idempotency, recursion prevention, budgets, history and dry runs where hooks may restrict but never expand authority; reusable agent templates that create no persistent workers; and parameterized declarative workflows run through the existing orchestrator with parallel steps, a checkpoint and a required approval and no duplicate dispatch on restart.
 5. **Compatibility adapters, provenance, registry staging and telemetry boundary.** Add per-component compatibility assessment for Hermes, Claude Code, Codex, OpenCode, OpenClaw, portable Agent Skills and MCP with the six compatibility labels, provenance and trust classes (built-in, verified, trusted publisher, community, local, modified, quarantined) with revocations and advisories, staged registry, SDK and developer-mode fixtures that work offline, and the telemetry data contract for WP10; Hermes migration and independent review stay carried forward to WP15.
@@ -62,13 +62,13 @@ Every row is exercised on recorded fixtures unless labelled build or live; fixtu
 | Restriction-only hooks, agent templates and durable workflows | `extension-workflow`; fixture dispatch and durable restart checks | Measured wall-clock hook behavior or execution of real tools and agents from workflow nodes. |
 | Compatibility, provenance, registry/SDK/dev staging and telemetry | `extension-provenance`; staged metadata and synthetic compatibility records | Compatibility against shipped third-party formats, real SDK distribution, and live registry interactions. |
 
-**Actual local results:** `cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario <scenario>` exited zero for each of the five named scenarios. Their JSON returned respectively 13, 13, 22, 11 and 10 top-level boolean fields; none was false. `cargo test --locked -p synapbench-extensions --tests` passed 43 tests; `cargo test --locked -p synapbench-orchestrator --test extension_registry --test extension_lockfile --test extension_worker --test extension_workflow --test extension_provenance` passed 58; `cargo test --locked -p synapbench-cli --test extension_worker` passed 2. These are local results (103 tests, zero failures), not new live or remote evidence. Prior slice CI evidence remains in the results below.
+**Actual local results:** `cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario <scenario>` exited zero for each of the five named scenarios. Their JSON returned respectively 13, 13, 22, 11 and 10 top-level boolean fields; none was false. `cargo test --locked -p impkeeper-extensions --tests` passed 43 tests; `cargo test --locked -p impkeeper-orchestrator --test extension_registry --test extension_lockfile --test extension_worker --test extension_workflow --test extension_provenance` passed 58; `cargo test --locked -p impkeeper-cli --test extension_worker` passed 2. These are local results (103 tests, zero failures), not new live or remote evidence. Prior slice CI evidence remains in the results below.
 
 **Post-integration closure check (`68e5755`):** The approval-reference gaps in the historical matrix above are no longer open. The [approval verification result](evidence/WP09-extension-manager-slices.md#approval-verification-result--2026-12-21-accepted-under-the-standing-owner-approval) records the exact WP02 scope checks and refusal tests. The extension crate tests, the six orchestrator extension targets (including `extension_approval_verification`) and the CLI worker target passed again on this revision. The five CLI scenarios above also passed: 13, 13, 22, 11 and 10 top-level boolean checks respectively, none false. [Acceptance-docs CI](https://github.com/Andre1Becker/SynapBench/actions/runs/50786710233) passed on `68e5755`. This is fixture evidence, not a package closure.
 
 ### Published-format check: Anthropic brand-guidelines
 
-Tested the unchanged [upstream SKILL.md](https://raw.githubusercontent.com/anthropics/skills/c82f95bc9d46711013adb11f692bcd915f559ce0/skills/brand-guidelines/SKILL.md) with the production `parse_skill_md` from SynapBench `bd84fee` (extension contract 6). Input: 2,235 UTF-8 bytes, SHA-256 `1120b3769e2985cefb3d25be981b1f914abeba57ae079b83c20c666c164fa9fe`. Only the public document was downloaded; it was neither vendored nor installed. Budget: one public sample, local offline compilation, no credentials or provider spend.
+Tested the unchanged [upstream SKILL.md](https://raw.githubusercontent.com/anthropics/skills/c82f95bc9d46711013adb11f692bcd915f559ce0/skills/brand-guidelines/SKILL.md) with the production `parse_skill_md` from ImpKeeper `bd84fee` (extension contract 6). Input: 2,235 UTF-8 bytes, SHA-256 `1120b3769e2985cefb3d25be981b1f914abeba57ae079b83c20c666c164fa9fe`. Only the public document was downloaded; it was neither vendored nor installed. Budget: one public sample, local offline compilation, no credentials or provider spend.
 
 | Component | Observed result |
 |---|---|
@@ -80,9 +80,9 @@ Tested the unchanged [upstream SKILL.md](https://raw.githubusercontent.com/anthr
 Reproduce from the repository root with the pinned document downloaded to a scratch path (`sample`), `probe` set to a scratch output path, and the default Cargo target directory:
 
 ```sh
-cargo build --offline --locked -p synapbench-extensions
+cargo build --offline --locked -p impkeeper-extensions
 rustc --edition=2024 scripts/probes/wp09-brand-guidelines.rs -L dependency=target/debug/deps \
-  --extern synapbench_extensions=target/debug/libsynapbench_extensions.rlib -o "$probe"
+  --extern impkeeper_extensions=target/debug/libimpkeeper_extensions.rlib -o "$probe"
 "$probe" "$sample"
 ```
 
@@ -90,11 +90,11 @@ The [probe](../../scripts/probes/wp09-brand-guidelines.rs) checks the source dig
 
 ### Published-directory package check: Anthropic brand-guidelines
 
-Tested the complete pinned upstream directory [`skills/brand-guidelines`](https://github.com/anthropics/skills/tree/c82f95bc9d46711013adb11f692bcd915f559ce0/skills/brand-guidelines) against the production package, install, WP02 review, activation, catalog and load paths from SynapBench `1c102af` (extension contract 6, schema 30). The directory holds exactly two files: `SKILL.md` (2,235 bytes, SHA-256 `1120b3769e2985cefb3d25be981b1f914abeba57ae079b83c20c666c164fa9fe`) and `LICENSE.txt` (Apache License 2.0 text, 11,345 bytes, SHA-256 `bc6b3af2f331cbc7fb0da1344efb2cbe5877a31498b4d70dbc7000f3405a1362`). Only these public files were downloaded to a scratch path; they were neither vendored nor executed. The disposable SQLite database lived in scratch, and a fixed clock and an in-memory WP02 approval store with owner re-authentication were used. Budget: two public files, local offline compilation, no credentials, network calls from SynapBench or provider spend.
+Tested the complete pinned upstream directory [`skills/brand-guidelines`](https://github.com/anthropics/skills/tree/c82f95bc9d46711013adb11f692bcd915f559ce0/skills/brand-guidelines) against the production package, install, WP02 review, activation, catalog and load paths from ImpKeeper `1c102af` (extension contract 6, schema 30). The directory holds exactly two files: `SKILL.md` (2,235 bytes, SHA-256 `1120b3769e2985cefb3d25be981b1f914abeba57ae079b83c20c666c164fa9fe`) and `LICENSE.txt` (Apache License 2.0 text, 11,345 bytes, SHA-256 `bc6b3af2f331cbc7fb0da1344efb2cbe5877a31498b4d70dbc7000f3405a1362`). Only these public files were downloaded to a scratch path; they were neither vendored nor executed. The disposable SQLite database lived in scratch, and a fixed clock and an in-memory WP02 approval store with owner re-authentication were used. Budget: two public files, local offline compilation, no credentials, network calls from ImpKeeper or provider spend.
 
 | Component | Observed result |
 |---|---|
-| Published directory as a package | Not installable as published: the directory has no SynapBench manifest, and an installable package needs one. A host adapter must author the manifest. |
+| Published directory as a package | Not installable as published: the directory has no ImpKeeper manifest, and an installable package needs one. A host adapter must author the manifest. |
 | Header to manifest mapping | `name` and `description` map unchanged to manifest `id`/`name`/`description`. Copying the frontmatter `license` sentence (`Complete terms in LICENSE.txt`) into the manifest is refused with `extension_text`; the same manifest with `Apache-2.0` passes, so the license field is the cause. The adapter must also assign a version (upstream declares none; `0.0.0` was used) and a context budget (`max_context_tokens` must be 1–100,000; `2000` was used). The license identifier was read from `LICENSE.txt` by the host, not derived by the parser. |
 | Package snapshot and integrity | The unchanged `SKILL.md` and `LICENSE.txt` (inventoried as `other`, never read for execution) passed `validate_package`; integrity digest `69a3caec26c8176989c9efcbb5dc64b411a79f98fc4f45b2df2c74a5a9f0fe1c` for this adapter manifest. Flipping one byte of a copy of `LICENSE.txt` under the original digest returned `extension_integrity_mismatch`. |
 | Install, review and activation gates | Project install recorded `installed_disabled` with two inventory rows. Before review, loading returned `extension_not_active`, an activation carrying a valid WP02 activation approval returned `extension_permission_unreviewed`, and the active catalog was empty. After a WP02-approved review of the (empty) permission set, the same activation succeeded. |
@@ -104,13 +104,13 @@ Tested the complete pinned upstream directory [`skills/brand-guidelines`](https:
 Reproduce from the repository root with the two pinned files in a scratch directory (`sample_dir`), a fresh scratch directory for the database (`scratch_db`), `probe` set to a scratch output path, and the default Cargo target directory:
 
 ```sh
-cargo build --offline --locked -p synapbench-orchestrator -p synapbench-security
+cargo build --offline --locked -p impkeeper-orchestrator -p impkeeper-security
 d=target/debug
 rustc --edition=2024 -D warnings scripts/probes/wp09-brand-guidelines-package.rs -L dependency=$d/deps \
-  --extern synapbench_extensions=$d/libsynapbench_extensions.rlib \
-  --extern synapbench_orchestrator=$d/libsynapbench_orchestrator.rlib \
-  --extern synapbench_security=$d/libsynapbench_security.rlib \
-  --extern synapbench_core=$d/libsynapbench_core.rlib -o "$probe"
+  --extern impkeeper_extensions=$d/libimpkeeper_extensions.rlib \
+  --extern impkeeper_orchestrator=$d/libimpkeeper_orchestrator.rlib \
+  --extern impkeeper_security=$d/libimpkeeper_security.rlib \
+  --extern impkeeper_core=$d/libimpkeeper_core.rlib -o "$probe"
 "$probe" "$sample_dir" "$scratch_db"
 ```
 
@@ -118,14 +118,14 @@ The [package probe](../../scripts/probes/wp09-brand-guidelines-package.rs) check
 
 ### Published-directory package check: Anthropic mcp-builder
 
-Tested the complete pinned upstream directory [`skills/mcp-builder`](https://github.com/anthropics/skills/tree/c82f95bc9d46711013adb11f692bcd915f559ce0/skills/mcp-builder) against the production package, install, WP02 review, activation, catalog and load paths. The test used SynapBench `74ad3de` (extension contract 6, schema 30) and the host-side [published skill adapter rules](../contracts/extension-contracts.md#published-skill-adapter-rules-host-side-manual) recorded with this check. The directory holds 11 files, 159,159 bytes in total:
+Tested the complete pinned upstream directory [`skills/mcp-builder`](https://github.com/anthropics/skills/tree/c82f95bc9d46711013adb11f692bcd915f559ce0/skills/mcp-builder) against the production package, install, WP02 review, activation, catalog and load paths. The test used ImpKeeper `74ad3de` (extension contract 6, schema 30) and the host-side [published skill adapter rules](../contracts/extension-contracts.md#published-skill-adapter-rules-host-side-manual) recorded with this check. The directory holds 11 files, 159,159 bytes in total:
 
 - `SKILL.md`: 11,129 bytes, SHA-256 `b483b56d6673134497e45489c317f26ae0f1429c194db0297e43073e17e6748c`.
 - Five Markdown files under `reference/`.
 - Four files under `scripts/`: two Python files, an XML example and `requirements.txt`.
 - `LICENSE.txt`: the same Apache License 2.0 text as brand-guidelines.
 
-The probe pins every path and digest. Only these public files were downloaded to a scratch path; they were neither vendored nor executed. The run used a disposable SQLite database, a fixed clock and an in-memory WP02 approval store with owner re-authentication. Budget: one public directory, local offline compilation, no credentials, no network calls from SynapBench and no provider spend.
+The probe pins every path and digest. Only these public files were downloaded to a scratch path; they were neither vendored nor executed. The run used a disposable SQLite database, a fixed clock and an in-memory WP02 approval store with owner re-authentication. Budget: one public directory, local offline compilation, no credentials, no network calls from ImpKeeper and no provider spend.
 
 | Component | Observed result |
 |---|---|
@@ -140,17 +140,17 @@ The probe pins every path and digest. Only these public files were downloaded to
 Reproduce from the repository root with the 11 pinned files in a scratch directory (`sample_dir`), a scratch path that does not yet exist (`scratch_run`), `probe` set to a scratch output path, and the default Cargo target directory:
 
 ```sh
-cargo build --offline --locked -p synapbench-orchestrator -p synapbench-security
+cargo build --offline --locked -p impkeeper-orchestrator -p impkeeper-security
 d=target/debug
 rustc --edition=2024 -D warnings scripts/probes/wp09-mcp-builder-package.rs -L dependency=$d/deps \
-  --extern synapbench_extensions=$d/libsynapbench_extensions.rlib \
-  --extern synapbench_orchestrator=$d/libsynapbench_orchestrator.rlib \
-  --extern synapbench_security=$d/libsynapbench_security.rlib \
-  --extern synapbench_core=$d/libsynapbench_core.rlib -o "$probe"
+  --extern impkeeper_extensions=$d/libimpkeeper_extensions.rlib \
+  --extern impkeeper_orchestrator=$d/libimpkeeper_orchestrator.rlib \
+  --extern impkeeper_security=$d/libimpkeeper_security.rlib \
+  --extern impkeeper_core=$d/libimpkeeper_core.rlib -o "$probe"
 "$probe" "$sample_dir" "$scratch_run"
 ```
 
-The [mcp-builder probe](../../scripts/probes/wp09-mcp-builder-package.rs) applies the adapter rules in code local to the probe. This is evidence for one manual adapter path; it does not add an importer to SynapBench. A published skill's scripts stay inert metadata here. Running them would need SynapBench's own WP02-gated shell or worker tools and is outside this check. **Next WP09 closure evidence:** real execution, live MCP, registry and SDK evidence, and the independent WP15 review remain separate. Hermes migration (Q135) stays with WP15; WP09 and Gate D remain open.
+The [mcp-builder probe](../../scripts/probes/wp09-mcp-builder-package.rs) applies the adapter rules in code local to the probe. This is evidence for one manual adapter path; it does not add an importer to ImpKeeper. A published skill's scripts stay inert metadata here. Running them would need ImpKeeper's own WP02-gated shell or worker tools and is outside this check. **Next WP09 closure evidence:** real execution, live MCP, registry and SDK evidence, and the independent WP15 review remain separate. Hermes migration (Q135) stays with WP15; WP09 and Gate D remain open.
 
 ## Slice history
 

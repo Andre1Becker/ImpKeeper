@@ -1,6 +1,6 @@
 # ETA display acceptance checks (Round 18, planned — not results)
 
-Part of the [SynapBench work plan](../work-plan.md).
+Part of the [ImpKeeper work plan](../work-plan.md).
 
 Package placement: [WP05 — Orchestrator](../packages/WP05-orchestrator.md) and [WP12 — Interface](../packages/WP12-interface.md) (Q256). These checks are planned, not executed.
 

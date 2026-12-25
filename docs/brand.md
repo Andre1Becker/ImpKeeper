@@ -1,6 +1,6 @@
 # Brand
 
-The SynapBench identity is a dark, quiet developer-tool mark: an open circular signal ring with a terminal prompt (`>_`) inside.
+The ImpKeeper identity is a dark, quiet developer-tool mark: an open circular signal ring with a terminal prompt (`>_`) inside.
 
 ## Palette
 
@@ -20,7 +20,7 @@ All files live in [`Assets/brand/`](../Assets/brand/README.md), generated from `
 - `symbol/` — the mark alone (standard, `-small` for 16–32 px, glow, white, black; PNG 64–1024).
 - `app-icon/` — rounded-square icon with glow, flat (48–64 px) and small (16–32 px) variants; PNG 64–1024.
 - `logo/` — horizontal, stacked and wordmark-only logos for dark and light backgrounds plus glow; SVG and PNG @1x/@2x.
-- `linux/hicolor/` — Freedesktop icon tree for desktop installs (`Icon=synapbench`).
+- `linux/hicolor/` — Freedesktop icon tree for desktop installs (`Icon=impkeeper`).
 - `web/` — favicons, `apple-touch-icon.png` and PWA icons; mirrored under `ui/apps/web/public/brand/`.
 - `github/` — `social-preview.png` (1280×640) and the README hero for dark and light themes (1280×400, @2x).
 

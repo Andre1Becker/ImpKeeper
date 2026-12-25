@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "synapbench-wp12-shell-validation",
+  "productName": "impkeeper-wp12-shell-validation",
   "version": "0.1.0",
-  "identifier": "org.synapbench.wp12.validation",
+  "identifier": "org.impkeeper.wp12.validation",
   "build": {
     "frontendDist": "../web/dist"
   },

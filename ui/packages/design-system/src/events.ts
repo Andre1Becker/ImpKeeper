@@ -1,5 +1,5 @@
 /**
- * Typed read-only event contract binding for the SynapBench WP12 shell.
+ * Typed read-only event contract binding for the ImpKeeper WP12 shell.
  *
  * The UI consumes the WP01 event envelope verbatim and never writes task
  * state, approvals, configuration or authority. The constants below are

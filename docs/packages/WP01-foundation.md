@@ -1,6 +1,6 @@
 # WP01 — Foundation
 
-- Status: Complete. Open remainder: Round 23 installation doctor: remaining checks from owning packages carried forward; Round 25 first-run wizard/`synapbench setup` and `project new`/`profile new` wizards decided, not implemented (Q296–Q311; profile templates deferred, Q307). The local pre-push gate script (`scripts/pre-push.sh`) is recorded 2026-12-23 in the [slice evidence](evidence/WP01-foundation-slices.md#local-pre-push-gate-script-scriptsprepushsh). The full status history and per-slice evidence are in the [slice evidence](evidence/WP01-foundation-slices.md#status-history).
+- Status: Complete. Open remainder: Round 23 installation doctor: remaining checks from owning packages carried forward; Round 25 first-run wizard/`impkeeper setup` and `project new`/`profile new` wizards decided, not implemented (Q296–Q311; profile templates deferred, Q307). The local pre-push gate script (`scripts/pre-push.sh`) is recorded 2026-12-23 in the [slice evidence](evidence/WP01-foundation-slices.md#local-pre-push-gate-script-scriptsprepushsh). The full status history and per-slice evidence are in the [slice evidence](evidence/WP01-foundation-slices.md#status-history).
 - Dependencies: WP00 (complete, accepted 2026-12-16); WP10 event schema starts alongside this package; WP12 mockups may start after WP00 per the [roadmap](../roadmap.md)
 - Reviewer: owner (Andre1Becker) for gate A; independent review for the event/migration contracts and CI gates before sign-off
 
@@ -63,7 +63,7 @@ Proposed 2026-12-16, pending owner acceptance before execution:
 
 Accepted slice proposals and their results are recorded verbatim in the [WP01 slice evidence](evidence/WP01-foundation-slices.md). New accepted slices add one line here and their detail there.
 
-- [Accepted slice — Round 23 installation doctor core checks (`synapbench doctor`)](evidence/WP01-foundation-slices.md#accepted-slice--round-23-installation-doctor-core-checks-synapbench-doctor)
+- [Accepted slice — Round 23 installation doctor core checks (`impkeeper doctor`)](evidence/WP01-foundation-slices.md#accepted-slice--round-23-installation-doctor-core-checks-synapbench-doctor)
 
 ## Result
 

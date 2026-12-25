@@ -2784,5 +2784,5 @@
     }
   ],
   "contract": "docs/contracts/activity-achievements-contracts.md",
-  "generated_by": "cargo test -p synapbench-core --test office_ui_golden (UPDATE_OFFICE_GOLDEN=1)"
+  "generated_by": "cargo test -p impkeeper-core --test office_ui_golden (UPDATE_OFFICE_GOLDEN=1)"
 }

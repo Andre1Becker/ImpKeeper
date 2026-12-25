@@ -16,7 +16,7 @@ from http.server import ThreadingHTTPServer
 HERE = Path(__file__).resolve().parent
 REPORTS = HERE / "reports"
 PORT = 18765
-TAURI_BIN = HERE / "src-tauri" / "target" / "debug" / "synapbench-ui-spike"
+TAURI_BIN = HERE / "src-tauri" / "target" / "debug" / "impkeeper-ui-spike"
 RUNS = 3
 
 

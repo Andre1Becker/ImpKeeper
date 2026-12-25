@@ -1,0 +1,13 @@
+[package]
+name = "impkeeper-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+impkeeper-core = { path = "../impkeeper-core", version = "0.1.0" }
+impkeeper-providers = { path = "../impkeeper-providers", version = "0.1.0" }
+impkeeper-security = { path = "../impkeeper-security", version = "0.1.0" }
+serde.workspace = true
+serde_json.workspace = true

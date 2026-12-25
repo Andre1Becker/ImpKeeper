@@ -1,6 +1,6 @@
 <!-- Source brief supplied by the owner on 2026-12-21 (verbatim). Amended only by [Round 22](round-22-decisions.md); the gap analysis is in [architecture-extensions-gap-analysis.md](architecture-extensions-gap-analysis.md). Its requirements become binding only as decided in the round records. -->
 
-# SynapBench – Proposed Architecture Extensions
+# ImpKeeper – Proposed Architecture Extensions
 
 Review the following capabilities against existing requirements, ADRs, roadmap and work packages. Identify gaps, avoid duplication and integrate missing functionality into the project planning.
 

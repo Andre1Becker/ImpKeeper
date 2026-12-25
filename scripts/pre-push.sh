@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Local pre-push gate for SynapBench. Requires bash >= 4.4, git, python3 and
+# Local pre-push gate for ImpKeeper. Requires bash >= 4.4, git, python3 and
 # cargo; gitleaks and node/npm are used only when relevant and available.
 #
 # Runs fast checks for the commits in <base>..HEAD before they are pushed:
@@ -231,7 +231,7 @@ run_secret_scan() {
     echo "    SKIP: gitleaks is not installed locally (remote CI runs it)"
     return 0
   fi
-  if ! SNAPSHOT="$(mktemp -d "${TMPDIR:-/tmp}/synapbench-gitleaks.XXXXXX")"; then
+  if ! SNAPSHOT="$(mktemp -d "${TMPDIR:-/tmp}/impkeeper-gitleaks.XXXXXX")"; then
     echo "pre-push gate failed at: secret scan snapshot (mktemp)" >&2
     exit 1
   fi
@@ -301,7 +301,7 @@ step "Commit policy ($BASE..HEAD)" bash scripts/check-commits.sh "$BASE..HEAD"
 
 # 2. Markdown relative links always (cheap after the first build).
 if [ -f Cargo.toml ]; then
-  step "Docs links" cargo test --locked -p synapbench-core --test docs_links
+  step "Docs links" cargo test --locked -p impkeeper-core --test docs_links
 fi
 
 # 3. Secret scan snapshot.

@@ -178,15 +178,15 @@ import {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../../..');
 const productApiSource = readFileSync(
-  path.join(repoRoot, 'crates/synapbench-security/src/product_api.rs'),
+  path.join(repoRoot, 'crates/impkeeper-security/src/product_api.rs'),
   'utf8',
 );
 const remoteSource = readFileSync(
-  path.join(repoRoot, 'crates/synapbench-security/src/remote.rs'),
+  path.join(repoRoot, 'crates/impkeeper-security/src/remote.rs'),
   'utf8',
 );
 const policySource = readFileSync(
-  path.join(repoRoot, 'crates/synapbench-security/src/policy.rs'),
+  path.join(repoRoot, 'crates/impkeeper-security/src/policy.rs'),
   'utf8',
 );
 const goldenPath = path.join(here, 'fixtures/live-api-rust-golden.json');
@@ -3578,7 +3578,7 @@ describe('live draft retention and formatting', () => {
   it('keeps drafts per project and task, fails closed on malformed storage', () => {
     const storage = memoryStorage();
     const key = liveDraftKey('project-a', 'task-1');
-    expect(key).toEqual({ ok: true, value: 'synapbench.live.draft.v1.project-a.task-1' });
+    expect(key).toEqual({ ok: true, value: 'impkeeper.live.draft.v1.project-a.task-1' });
     expect(liveDraftKey('bad id', 'task-1')).toEqual({ ok: false, label: LIVE_DRAFT_INVALID });
     expect(readLiveDraft(storage, 'project-a', 'task-1')).toEqual({ ok: true, value: '' });
     expect(writeLiveDraft(storage, 'project-a', 'task-1', 'investigate failing test').ok).toBe(
@@ -3601,12 +3601,12 @@ describe('live draft retention and formatting', () => {
       ok: false,
       label: LIVE_DRAFT_INVALID,
     });
-    storage.setItem('synapbench.live.draft.v1.project-a.task-3', '{not json');
+    storage.setItem('impkeeper.live.draft.v1.project-a.task-3', '{not json');
     expect(readLiveDraft(storage, 'project-a', 'task-3')).toEqual({
       ok: false,
       label: LIVE_DRAFT_INVALID,
     });
-    storage.setItem('synapbench.live.draft.v1.project-a.task-4', '{"version":2,"text":"x"}');
+    storage.setItem('impkeeper.live.draft.v1.project-a.task-4', '{"version":2,"text":"x"}');
     expect(readLiveDraft(storage, 'project-a', 'task-4')).toEqual({
       ok: false,
       label: LIVE_DRAFT_INVALID,
@@ -3617,7 +3617,7 @@ describe('live draft retention and formatting', () => {
     const storage = memoryStorage();
     expect(liveGoalDraftKey('project-a')).toEqual({
       ok: true,
-      value: 'synapbench.live.goal.v1.project-a',
+      value: 'impkeeper.live.goal.v1.project-a',
     });
     expect(liveGoalDraftKey('bad id')).toEqual({ ok: false, label: LIVE_GOAL_DRAFT_INVALID });
     expect(readLiveGoalDraft(storage, 'project-a')).toEqual({ ok: true, value: '' });
@@ -3658,23 +3658,23 @@ describe('live draft retention and formatting', () => {
     });
     expect(readLiveGoalDraft(storage, 'project-a')).toEqual({ ok: true, value: astralMax });
     expect(writeLiveGoalDraft(storage, 'project-a', '')).toEqual({ ok: true, value: '' });
-    storage.setItem('synapbench.live.goal.v1.project-a', '{not json');
+    storage.setItem('impkeeper.live.goal.v1.project-a', '{not json');
     expect(readLiveGoalDraft(storage, 'project-a')).toEqual({
       ok: false,
       label: LIVE_GOAL_DRAFT_INVALID,
     });
-    storage.setItem('synapbench.live.goal.v1.project-a', '{"version":2,"goal":"x"}');
+    storage.setItem('impkeeper.live.goal.v1.project-a', '{"version":2,"goal":"x"}');
     expect(readLiveGoalDraft(storage, 'project-a')).toEqual({
       ok: false,
       label: LIVE_GOAL_DRAFT_INVALID,
     });
-    storage.setItem('synapbench.live.goal.v1.project-a', '{"version":1,"goal":"line\\nbreak"}');
+    storage.setItem('impkeeper.live.goal.v1.project-a', '{"version":1,"goal":"line\\nbreak"}');
     expect(readLiveGoalDraft(storage, 'project-a')).toEqual({
       ok: false,
       label: LIVE_GOAL_DRAFT_INVALID,
     });
     storage.setItem(
-      'synapbench.live.goal.v1.project-a',
+      'impkeeper.live.goal.v1.project-a',
       JSON.stringify({ version: 1, goal: 'line\u2028separator' }),
     );
     expect(readLiveGoalDraft(storage, 'project-a')).toEqual({
@@ -5148,12 +5148,12 @@ describe('live cursor retention store', () => {
   }
 
   it('derives one bounded key per project and task and refuses unsafe scopes', () => {
-    expect(LIVE_CURSOR_KEY_PREFIX).toBe('synapbench.live.cursor.v1');
+    expect(LIVE_CURSOR_KEY_PREFIX).toBe('impkeeper.live.cursor.v1');
     expect(LIVE_CURSOR_STORE_KEYS).toEqual(['version', 'cursor']);
     expect(LIVE_CURSOR_STORE_INVALID).toBe('interface_live_cursor');
     expect(liveCursorKey('project-a', 'task-1')).toEqual({
       ok: true,
-      value: 'synapbench.live.cursor.v1.project-a.task-1',
+      value: 'impkeeper.live.cursor.v1.project-a.task-1',
     });
     const unsafe: Array<[string, string]> = [
       ['project/../other', 'task-1'],
@@ -5184,7 +5184,7 @@ describe('live cursor retention store', () => {
       ok: true,
       value: 'v1.cursor-token_1.x',
     });
-    const raw = storage.map.get('synapbench.live.cursor.v1.project-a.task-1')!;
+    const raw = storage.map.get('impkeeper.live.cursor.v1.project-a.task-1')!;
     expect(raw).toBe(JSON.stringify({ version: 1, cursor: 'v1.cursor-token_1.x' }));
     expect(Object.keys(JSON.parse(raw) as Record<string, unknown>).sort()).toEqual([
       'cursor',
@@ -5201,7 +5201,7 @@ describe('live cursor retention store', () => {
       value: 'v1.other-task',
     });
     expect(clearLiveCursor(storage, 'project-a', 'task-1')).toEqual({ ok: true, value: true });
-    expect(storage.removed).toEqual(['synapbench.live.cursor.v1.project-a.task-1']);
+    expect(storage.removed).toEqual(['impkeeper.live.cursor.v1.project-a.task-1']);
     expect(readLiveCursor(storage, 'project-a', 'task-1')).toEqual({ ok: true, value: null });
     expect(readLiveCursor(storage, 'project-a', 'task-2')).toEqual({
       ok: true,
@@ -5288,7 +5288,7 @@ describe('live cursor retention store', () => {
     ];
     for (const raw of malformed) {
       const storage = cursorStorage();
-      storage.map.set('synapbench.live.cursor.v1.project-a.task-1', raw);
+      storage.map.set('impkeeper.live.cursor.v1.project-a.task-1', raw);
       expect(readLiveCursor(storage, 'project-a', 'task-1')).toEqual({
         ok: false,
         label: LIVE_CURSOR_STORE_INVALID,

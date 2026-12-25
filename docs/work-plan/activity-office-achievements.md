@@ -1,6 +1,6 @@
 # Activity office and app-wide achievements acceptance checks (Round 17, planned — not results)
 
-Part of the [SynapBench work plan](../work-plan.md).
+Part of the [ImpKeeper work plan](../work-plan.md).
 
 Package placement: [WP17](../packages/WP17-activity-office-achievements.md) (four fixture slices accepted; live integration and Android parity remain proposed and unauthorized). These checks stay planned and are not results.
 

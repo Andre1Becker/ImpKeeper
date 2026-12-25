@@ -1,11 +1,11 @@
-//! SynapBench desktop wrapper.
+//! ImpKeeper desktop wrapper.
 //!
 //! Loads the same built fixture-backed shell (`ui/dist/web`) as the browser
 //! client inside a Tauri 2 / WebKitGTK window. The shell is read-only fixture
 //! data: this wrapper registers no plugins, no network capability and no
 //! remote origin. The only extra surface is the local fixture smoke hook
-//! (`SYNAPBENCH_DESKTOP_SMOKE_DRIVER`, `SYNAPBENCH_DESKTOP_SMOKE_AXE`,
-//! `SYNAPBENCH_DESKTOP_SMOKE_REPORT`), which the smoke harness sets to inject
+//! (`IMPKEEPER_DESKTOP_SMOKE_DRIVER`, `IMPKEEPER_DESKTOP_SMOKE_AXE`,
+//! `IMPKEEPER_DESKTOP_SMOKE_REPORT`), which the smoke harness sets to inject
 //! its check driver and receive the boot marker and final JSON report. The
 //! scripts are only read and injected when the report path is set; without it
 //! the hook does nothing and the report commands fail closed.
@@ -14,9 +14,9 @@ use std::fs;
 use std::path::Path;
 use tauri::{WebviewUrl, WebviewWindowBuilder};
 
-const SMOKE_DRIVER_ENV: &str = "SYNAPBENCH_DESKTOP_SMOKE_DRIVER";
-const SMOKE_AXE_ENV: &str = "SYNAPBENCH_DESKTOP_SMOKE_AXE";
-const SMOKE_REPORT_ENV: &str = "SYNAPBENCH_DESKTOP_SMOKE_REPORT";
+const SMOKE_DRIVER_ENV: &str = "IMPKEEPER_DESKTOP_SMOKE_DRIVER";
+const SMOKE_AXE_ENV: &str = "IMPKEEPER_DESKTOP_SMOKE_AXE";
+const SMOKE_REPORT_ENV: &str = "IMPKEEPER_DESKTOP_SMOKE_REPORT";
 const SMOKE_REPORT_MAX_BYTES: usize = 4 * 1024 * 1024;
 const SMOKE_READY_MAX_BYTES: usize = 64 * 1024;
 
@@ -101,7 +101,7 @@ fn main() {
         .setup(move |app| {
             let mut window =
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                    .title("SynapBench")
+                    .title("ImpKeeper")
                     .inner_size(1440.0, 900.0)
                     .min_inner_size(640.0, 480.0);
             if let Some(script) = &axe_script {
@@ -114,5 +114,5 @@ fn main() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running SynapBench desktop shell");
+        .expect("error while running ImpKeeper desktop shell");
 }

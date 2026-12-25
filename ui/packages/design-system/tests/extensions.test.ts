@@ -68,19 +68,19 @@ import {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../../..');
 const manifestSource = readFileSync(
-  path.join(repoRoot, 'crates/synapbench-extensions/src/manifest.rs'),
+  path.join(repoRoot, 'crates/impkeeper-extensions/src/manifest.rs'),
   'utf8',
 );
 const catalogSource = readFileSync(
-  path.join(repoRoot, 'crates/synapbench-extensions/src/catalog.rs'),
+  path.join(repoRoot, 'crates/impkeeper-extensions/src/catalog.rs'),
   'utf8',
 );
 const scopeSource = readFileSync(
-  path.join(repoRoot, 'crates/synapbench-extensions/src/scope.rs'),
+  path.join(repoRoot, 'crates/impkeeper-extensions/src/scope.rs'),
   'utf8',
 );
 const provenanceSource = readFileSync(
-  path.join(repoRoot, 'crates/synapbench-extensions/src/provenance.rs'),
+  path.join(repoRoot, 'crates/impkeeper-extensions/src/provenance.rs'),
   'utf8',
 );
 

@@ -32,7 +32,7 @@
 
 ## Fixture scenarios
 
-`synapbench handoff-fixture --scenario <name>` reproduces:
+`impkeeper handoff-fixture --scenario <name>` reproduces:
 
 - `parallel-join`: required `branch-a` and `branch-b` join into `join` with `max_concurrency = 2`; all complete, `peak_in_flight = 2`.
 - `concurrency-bound`: the same two-branch join with `max_concurrency = 1`; all complete, `peak_in_flight = 1`.
@@ -48,7 +48,7 @@
 - `budget-exhausted`: chain `step-1 → step-2 → step-3` of unit-cost nodes with a two-unit budget; `step-3` is `skipped_budget`.
 - `competing-writes`: two isolated writers (`writer-a`, `writer-b`) change `src/lib.rs` differently; the base copy is never passed to a worker and stays unchanged, both distinct candidates exist before temp cleanup and are listed in `conflicts`, outcome `conflict_review_required`.
 
-Every scenario uses disposable temp directories and the existing sandboxed `synapbench-dryrun-worker`; no provider, account, external network or host toolchain call occurs (the worker only attempts its existing loopback denial probe). The CLI requires the package binaries to be built (`cargo build --locked -p synapbench-cli --bins`, as CI does) and fails with a clear error when `synapbench-dryrun-worker` is missing.
+Every scenario uses disposable temp directories and the existing sandboxed `impkeeper-dryrun-worker`; no provider, account, external network or host toolchain call occurs (the worker only attempts its existing loopback denial probe). The CLI requires the package binaries to be built (`cargo build --locked -p impkeeper-cli --bins`, as CI does) and fails with a clear error when `impkeeper-dryrun-worker` is missing.
 
 ## Limitations (carry-forward)
 

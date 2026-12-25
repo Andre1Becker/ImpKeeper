@@ -1,0 +1,54 @@
+[package]
+name = "impkeeper-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+default-run = "impkeeper"
+
+[[bin]]
+name = "impkeeper"
+path = "src/main.rs"
+
+[[bin]]
+name = "impkeeper-report-worker"
+path = "src/bin/report_worker.rs"
+
+[[bin]]
+name = "impkeeper-mcp-fixture-server"
+path = "src/bin/mcp_fixture_server.rs"
+
+[[bin]]
+name = "impkeeper-dryrun-worker"
+path = "src/bin/dryrun_worker.rs"
+
+[[bin]]
+name = "impkeeper-browser-worker"
+path = "src/bin/browser_worker.rs"
+
+[[bin]]
+name = "impkeeper-shell-worker"
+path = "src/bin/shell_worker.rs"
+
+[[bin]]
+name = "impkeeper-extension-worker"
+path = "src/bin/extension_worker.rs"
+
+[dependencies]
+impkeeper-core = { path = "../impkeeper-core", version = "0.1.0" }
+impkeeper-context = { path = "../impkeeper-context", version = "0.1.0" }
+impkeeper-knowledge = { path = "../impkeeper-knowledge", version = "0.1.0" }
+impkeeper-storage = { path = "../impkeeper-storage", version = "0.1.0" }
+impkeeper-security = { path = "../impkeeper-security", version = "0.1.0" }
+impkeeper-providers = { path = "../impkeeper-providers", version = "0.1.0" }
+impkeeper-runtime = { path = "../impkeeper-runtime", version = "0.1.0" }
+impkeeper-orchestrator = { path = "../impkeeper-orchestrator", version = "0.1.0" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+rusqlite.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
+rustls.workspace = true

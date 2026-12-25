@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /*
- * SynapBench desktop smoke harness.
+ * ImpKeeper desktop smoke harness.
  *
  * Launches the release Tauri 2 / WebKitGTK wrapper once per run with the
  * parity smoke driver injected, waits for the boot marker and the final JSON
@@ -24,7 +24,7 @@ function parseArgs(argv) {
   const options = {
     runs: 3,
     out: path.join(here, 'observed-results.json'),
-    binary: path.join(uiRoot, 'apps/desktop/src-tauri/target/release/synapbench-desktop'),
+    binary: path.join(uiRoot, 'apps/desktop/src-tauri/target/release/impkeeper-desktop'),
     timeoutMs: 180000,
     keepTemp: false,
   };
@@ -137,9 +137,9 @@ function sampleProcessTree(rootPid) {
 
 function displayEnvironment() {
   const env = { ...process.env, WEBKIT_DISABLE_COMPOSITING_MODE: '1' };
-  const requested = process.env.SYNAPBENCH_DESKTOP_SMOKE_BACKEND;
+  const requested = process.env.IMPKEEPER_DESKTOP_SMOKE_BACKEND;
   if (requested === 'wayland' && !process.env.WAYLAND_DISPLAY) {
-    throw new Error('SYNAPBENCH_DESKTOP_SMOKE_BACKEND=wayland requires WAYLAND_DISPLAY.');
+    throw new Error('IMPKEEPER_DESKTOP_SMOKE_BACKEND=wayland requires WAYLAND_DISPLAY.');
   }
   const useWayland =
     requested === 'wayland' || (!requested && Boolean(process.env.WAYLAND_DISPLAY));
@@ -197,7 +197,7 @@ async function terminate(child) {
 }
 
 async function runOnce(index, options, baseEnv, backend) {
-  const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'synapbench-desktop-smoke-'));
+  const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'impkeeper-desktop-smoke-'));
   const reportPath = path.join(runDir, 'report.json');
   const readyPath = `${reportPath}.ready`;
   const env = {
@@ -206,9 +206,9 @@ async function runOnce(index, options, baseEnv, backend) {
     XDG_CACHE_HOME: path.join(runDir, 'cache'),
     XDG_CONFIG_HOME: path.join(runDir, 'config'),
     XDG_STATE_HOME: path.join(runDir, 'state'),
-    SYNAPBENCH_DESKTOP_SMOKE_DRIVER: path.join(here, 'driver.js'),
-    SYNAPBENCH_DESKTOP_SMOKE_AXE: path.join(uiRoot, 'node_modules/axe-core/axe.min.js'),
-    SYNAPBENCH_DESKTOP_SMOKE_REPORT: reportPath,
+    IMPKEEPER_DESKTOP_SMOKE_DRIVER: path.join(here, 'driver.js'),
+    IMPKEEPER_DESKTOP_SMOKE_AXE: path.join(uiRoot, 'node_modules/axe-core/axe.min.js'),
+    IMPKEEPER_DESKTOP_SMOKE_REPORT: reportPath,
   };
   let stdout = '';
   let stderr = '';
@@ -396,7 +396,7 @@ async function main() {
   const binaryBytes = fs.statSync(options.binary).size;
   const distBytes = directoryBytes(path.join(uiRoot, 'dist/web'));
   const results = {
-    schema: 'synapbench.desktop-smoke.results.v1',
+    schema: 'impkeeper.desktop-smoke.results.v1',
     evidence:
       'Local fixture/build measurements: release Tauri 2 / WebKitGTK wrapper over the ' +
       'fixture-backed shell, headless compositing-disabled WebKitGTK on the recorded ' +
@@ -415,7 +415,7 @@ async function main() {
     },
     artifacts: {
       binary: {
-        label: 'ui/apps/desktop/src-tauri/target/release/synapbench-desktop',
+        label: 'ui/apps/desktop/src-tauri/target/release/impkeeper-desktop',
         bytes: binaryBytes,
         mib: round(binaryBytes / (1024 * 1024), 2),
       },

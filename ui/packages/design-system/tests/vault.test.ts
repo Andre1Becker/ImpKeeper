@@ -35,7 +35,7 @@ import {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../../..');
 const vaultSource = readFileSync(
-  path.join(repoRoot, 'crates/synapbench-security/src/vault.rs'),
+  path.join(repoRoot, 'crates/impkeeper-security/src/vault.rs'),
   'utf8',
 );
 

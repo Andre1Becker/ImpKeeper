@@ -57,7 +57,7 @@
     "content_type": "text/event-stream",
     "status": 200
   },
-  "generated_by": "cargo test -p synapbench-security --test product_api_ui_golden (UPDATE_LIVE_GOLDEN=1)",
+  "generated_by": "cargo test -p impkeeper-security --test product_api_ui_golden (UPDATE_LIVE_GOLDEN=1)",
   "project_id": "golden-project",
   "resync_stream_frame": "event: resync\ndata: {\"contract_version\":12,\"error\":\"resync_required\",\"min_seq\":4}\n\n",
   "task_detail": {

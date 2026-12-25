@@ -1,6 +1,6 @@
 # Adaptive routing and optimization acceptance checks
 
-Part of the [SynapBench work plan](../work-plan.md).
+Part of the [ImpKeeper work plan](../work-plan.md).
 
 Use [Round 7](../round-7-decisions.md) to separate runtime selection from changes to future behavior. These are planned tests. Suggest is the default; no experiment, paid call, background job or cross-project sharing is authorized by this plan.
 

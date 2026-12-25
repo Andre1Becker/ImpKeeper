@@ -84,7 +84,7 @@ export const QUOTA_USAGE_WINDOW_LABEL_PATTERN = /^[A-Za-z0-9_-]{1,16}$/;
 export const QUOTA_USAGE_SCOPE_REF_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 export const QUOTA_USAGE_PRODUCT_API_CONTRACT_VERSION = LIVE_PRODUCT_API_CONTRACT_VERSION;
 
-/** Round 3 Q30 thresholds, mirrored from `synapbench_core::quota`. */
+/** Round 3 Q30 thresholds, mirrored from `impkeeper_core::quota`. */
 export const QUOTA_USAGE_THRESHOLD_ALTERNATIVES_PERCENT = 65;
 export const QUOTA_USAGE_THRESHOLD_CHECKPOINT_PERCENT = 80;
 export const QUOTA_USAGE_THRESHOLD_MOVE_NEW_WORK_PERCENT = 90;

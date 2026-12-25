@@ -1,17 +1,17 @@
 # Second-device setup over LAN TLS
 
-Procedure for reaching the `synapbench serve` product API from a second device on the same LAN over TLS. It uses the accepted WP02 remote boundary in `BindMode::Lan` (introduced in runner contract version 14, current runner contract version 26, [ADR 0111](../adr/0111-wp05-service-lan-tls.md)). Everything below is a host procedure: run it against the real service, keep certificates and secret files outside the repository, and record the outcome separately from fixture evidence.
+Procedure for reaching the `impkeeper serve` product API from a second device on the same LAN over TLS. It uses the accepted WP02 remote boundary in `BindMode::Lan` (introduced in runner contract version 14, current runner contract version 26, [ADR 0111](../adr/0111-wp05-service-lan-tls.md)). Everything below is a host procedure: run it against the real service, keep certificates and secret files outside the repository, and record the outcome separately from fixture evidence.
 
-**Evidence boundary.** The automated slice evidence is loopback TLS with a synthetic self-signed certificate (`crates/synapbench-cli/tests/service_product_api.rs`). A real second device on the LAN, a real certificate and the MVP scenario are owner-executed live evidence: the real second-device demonstration on 2026-12-23 is recorded in the [WP05 evidence](../packages/evidence/WP05-orchestrator-slices.md#live-evidence--second-lan-device-over-tls-2026-12-23) with a loopback fixture provider route; the live provider route and the full MVP scenario remain open until recorded.
+**Evidence boundary.** The automated slice evidence is loopback TLS with a synthetic self-signed certificate (`crates/impkeeper-cli/tests/service_product_api.rs`). A real second device on the LAN, a real certificate and the MVP scenario are owner-executed live evidence: the real second-device demonstration on 2026-12-23 is recorded in the [WP05 evidence](../packages/evidence/WP05-orchestrator-slices.md#live-evidence--second-lan-device-over-tls-2026-12-23) with a loopback fixture provider route; the live provider route and the full MVP scenario remain open until recorded.
 
 ## 1. Prerequisites
 
 - The service host and the second device are on the same LAN; the service host has a stable LAN address (example `192.168.1.20`).
 - The service host firewall allows the second device's address/subnet to the chosen TLS port (example `sudo ufw allow from 172.18.0.0/16 to any port 8443 proto tcp`); without that rule ping can work while every TCP connection is dropped.
-- A built `synapbench` binary with the `synapbench-report-worker` binary beside it (or pass `--worker <path>`) and `curl` on the service host; `serve` resolves the report worker before it starts.
+- A built `impkeeper` binary with the `impkeeper-report-worker` binary beside it (or pass `--worker <path>`) and `curl` on the service host; `serve` resolves the report worker before it starts.
 - A prepared project root directory (for example a copy of `fixtures/mvp/project-a`) containing the bound report `reports/test-report.json` and the cited source files; `--project-root` must be an existing directory.
 - On the second device: `curl` and the copied certificate; sections 5–7 run there, sections 2–4 on the service host. For sections 6–7 the second device also needs the enrollment token value (for `X-Enrollment-Token`) and the owner re-authentication secret value (for `/api/v1/auth/reauth`): copy the files mode 0600 or enter the values at a prompt, and remove them after the run. Keep the session cookie, CSRF token and secrets in memory only.
-- Three secret files outside the repository: the one-time enrollment token file (generate it with `synapbench enrollment issue --token-file ~/.config/synapbench/enroll.token`; 16–512 printable characters, mode 0600), the owner re-authentication secret (same length and character rules) and the TLS private key. Restrict them (for example `chmod 600`); keep them outside the repository. Optionally keep a durable token store (`--api-enrollment-token-store`, for example `~/.local/share/synapbench/enroll-store.sqlite`, mode 0600) outside the repository; it stores only SHA-256 token hashes.
+- Three secret files outside the repository: the one-time enrollment token file (generate it with `impkeeper enrollment issue --token-file ~/.config/impkeeper/enroll.token`; 16–512 printable characters, mode 0600), the owner re-authentication secret (same length and character rules) and the TLS private key. Restrict them (for example `chmod 600`); keep them outside the repository. Optionally keep a durable token store (`--api-enrollment-token-store`, for example `~/.local/share/impkeeper/enroll-store.sqlite`, mode 0600) outside the repository; it stores only SHA-256 token hashes.
 - At least one allowed browser origin, for example `https://192.168.1.20:8443` for the browser shell or API client on the LAN.
 
 ## 2. Generate the certificate (service host, outside the repository)
@@ -19,11 +19,11 @@ Procedure for reaching the `synapbench serve` product API from a second device o
 Use the LAN address as the subject alternative name so the second device verifies the host, and keep the certificate/key pair outside the repository:
 
 ```bash
-install -d -m 700 ~/.config/synapbench/tls
-synapbench certificate generate \
-  --cert-file ~/.config/synapbench/tls/lan-cert.pem \
-  --key-file ~/.config/synapbench/tls/lan-key.pem \
-  --san 192.168.1.20 --san synapbench.local \
+install -d -m 700 ~/.config/impkeeper/tls
+impkeeper certificate generate \
+  --cert-file ~/.config/impkeeper/tls/lan-cert.pem \
+  --key-file ~/.config/impkeeper/tls/lan-key.pem \
+  --san 192.168.1.20 --san impkeeper.local \
   --days 30
 ```
 
@@ -31,9 +31,9 @@ synapbench certificate generate \
 
 ## 3. Trust the certificate on the second device
 
-Copy `lan-cert.pem` to the second device (for example `~/.config/synapbench/lan-cert.pem`, mode 644) and trust it there:
+Copy `lan-cert.pem` to the second device (for example `~/.config/impkeeper/lan-cert.pem`, mode 644) and trust it there:
 
-- `curl` and API clients: pass `--cacert ~/.config/synapbench/lan-cert.pem`.
+- `curl` and API clients: pass `--cacert ~/.config/impkeeper/lan-cert.pem`.
 - Browser: import the certificate into the device/browser trust store and open `https://192.168.1.20:8443` (the host must also match the certificate SAN).
 
 An expired certificate is refused at service startup (`product API startup failed`), so renew before it expires.
@@ -41,32 +41,32 @@ An expired certificate is refused at service startup (`product API startup faile
 ## 4. Start the service with the LAN TLS pair
 
 ```bash
-mkdir -p ~/.config/synapbench ~/.local/share/synapbench
-synapbench enrollment issue --token-file ~/.config/synapbench/enroll.token
-printf '%s' '<owner-reauth-secret>' > ~/.config/synapbench/owner.reauth
-chmod 600 ~/.config/synapbench/owner.reauth
+mkdir -p ~/.config/impkeeper ~/.local/share/impkeeper
+impkeeper enrollment issue --token-file ~/.config/impkeeper/enroll.token
+printf '%s' '<owner-reauth-secret>' > ~/.config/impkeeper/owner.reauth
+chmod 600 ~/.config/impkeeper/owner.reauth
 ```
 
-`enrollment issue` prints `{"token_file":"...","issued":true}` and never the token value; the file is created mode 0600 and an existing path is refused. Retrieve the token for the `X-Enrollment-Token` header with `synapbench enrollment show --token-file ~/.config/synapbench/enroll.token` (prints `{"token_file":"...","enrollment_token":"..."}`). With `--api-enrollment-token-store` the service imports the bootstrap token only if its hash is unknown and records consumption atomically, so a consumed token stays invalid across restarts. To rotate the token after consumption or suspected leakage either stop the service, run `synapbench enrollment reissue --token-file ~/.config/synapbench/enroll.token` (atomic replacement, mode 0600) and start the service again, or on a running `--api-write` instance use the admin reissue route in section 5; a running service keeps its startup token file value until restarted.
+`enrollment issue` prints `{"token_file":"...","issued":true}` and never the token value; the file is created mode 0600 and an existing path is refused. Retrieve the token for the `X-Enrollment-Token` header with `impkeeper enrollment show --token-file ~/.config/impkeeper/enroll.token` (prints `{"token_file":"...","enrollment_token":"..."}`). With `--api-enrollment-token-store` the service imports the bootstrap token only if its hash is unknown and records consumption atomically, so a consumed token stays invalid across restarts. To rotate the token after consumption or suspected leakage either stop the service, run `impkeeper enrollment reissue --token-file ~/.config/impkeeper/enroll.token` (atomic replacement, mode 0600) and start the service again, or on a running `--api-write` instance use the admin reissue route in section 5; a running service keeps its startup token file value until restarted.
 
 ```bash
-synapbench serve \
-  --db ~/.local/share/synapbench/service.sqlite \
+impkeeper serve \
+  --db ~/.local/share/impkeeper/service.sqlite \
   --project project-a \
-  --project-root ~/synapbench/project-a \
+  --project-root ~/impkeeper/project-a \
   --report reports/test-report.json \
   --base-url http://127.0.0.1:11500 \
   --model fixture-model --model-version 1 \
-  --stop-file ~/.config/synapbench/service.stop \
+  --stop-file ~/.config/impkeeper/service.stop \
   --api-addr 192.168.1.20:8443 \
   --api-allowed-origin https://192.168.1.20:8443 \
-  --api-allowed-origin https://synapbench.local:8443 \
-  --api-audit-db ~/.local/share/synapbench/audit.db \
-  --api-enrollment-token-file ~/.config/synapbench/enroll.token \
-  --api-enrollment-token-store ~/.local/share/synapbench/enroll-store.sqlite \
-  --api-owner-reauth-file ~/.config/synapbench/owner.reauth \
-  --api-tls-cert ~/.config/synapbench/tls/lan-cert.pem \
-  --api-tls-key ~/.config/synapbench/tls/lan-key.pem \
+  --api-allowed-origin https://impkeeper.local:8443 \
+  --api-audit-db ~/.local/share/impkeeper/audit.db \
+  --api-enrollment-token-file ~/.config/impkeeper/enroll.token \
+  --api-enrollment-token-store ~/.local/share/impkeeper/enroll-store.sqlite \
+  --api-owner-reauth-file ~/.config/impkeeper/owner.reauth \
+  --api-tls-cert ~/.config/impkeeper/tls/lan-cert.pem \
+  --api-tls-key ~/.config/impkeeper/tls/lan-key.pem \
   --api-write
 ```
 
@@ -79,44 +79,44 @@ Refused before startup: only one of `--api-tls-cert`/`--api-tls-key`, a certific
 ## 5. Enroll the second device (one time)
 
 ```bash
-curl --cacert ~/.config/synapbench/lan-cert.pem \
+curl --cacert ~/.config/impkeeper/lan-cert.pem \
   -X POST https://192.168.1.20:8443/api/v1/auth/enroll \
   -H "X-Enrollment-Token: <enrollment-token>" \
   -H "X-Device-Name: second-device" \
   -H "Content-Length: 0"
 ```
 
-A successful enrollment returns `200` with `session_id`, `cookie_value` and `csrf_token`, and it is the only response that sets the `Set-Cookie` header (`HttpOnly; Secure; SameSite=Strict`); later authenticated responses never clear or replace the session cookie. Keep the cookie value and CSRF token in memory only; the enrollment token is consumed by the first enrollment and a second attempt returns `401`. Without `--api-write` there is no token-issuance route: to enroll another device, reissue the token file with `synapbench enrollment reissue --token-file ~/.config/synapbench/enroll.token` and restart the service with it. On a `--api-write` instance a newly enrolled owner session with fresh re-authentication can issue one more one-time token with `POST /api/v1/admin/device-enrollments` (body `{}`, headers `Cookie`, `Origin` and `X-CSRF-Token`), which returns `200 {"enrollment_token":"..."}` (CSPRNG `enroll-`-prefixed 71-character token) and is audited metadata-only as `enrollment_issued`. With a configured store the owner session can read the counts with `GET /api/v1/admin/device-enrollments` (`200 {"pending":n,"consumed":m,"revoked":k}`) and revoke every pending token while issuing a fresh one with `POST /api/v1/admin/device-enrollments/reissue` (body `{}`, fresh reauthentication within 120 s), audited as `enrollment_reissued`; no route returns a stored token value. Without the store the status route answers `503 {"error":"source_unavailable"}`, and the reissue route rotates the in-memory pending token.
+A successful enrollment returns `200` with `session_id`, `cookie_value` and `csrf_token`, and it is the only response that sets the `Set-Cookie` header (`HttpOnly; Secure; SameSite=Strict`); later authenticated responses never clear or replace the session cookie. Keep the cookie value and CSRF token in memory only; the enrollment token is consumed by the first enrollment and a second attempt returns `401`. Without `--api-write` there is no token-issuance route: to enroll another device, reissue the token file with `impkeeper enrollment reissue --token-file ~/.config/impkeeper/enroll.token` and restart the service with it. On a `--api-write` instance a newly enrolled owner session with fresh re-authentication can issue one more one-time token with `POST /api/v1/admin/device-enrollments` (body `{}`, headers `Cookie`, `Origin` and `X-CSRF-Token`), which returns `200 {"enrollment_token":"..."}` (CSPRNG `enroll-`-prefixed 71-character token) and is audited metadata-only as `enrollment_issued`. With a configured store the owner session can read the counts with `GET /api/v1/admin/device-enrollments` (`200 {"pending":n,"consumed":m,"revoked":k}`) and revoke every pending token while issuing a fresh one with `POST /api/v1/admin/device-enrollments/reissue` (body `{}`, fresh reauthentication within 120 s), audited as `enrollment_reissued`; no route returns a stored token value. Without the store the status route answers `503 {"error":"source_unavailable"}`, and the reissue route rotates the in-memory pending token.
 
 ## 6. Log in, read and subscribe
 
-All requests carry the session cookie `synapbench_session=<cookie_value>`; state-changing requests and stream subscriptions also carry `Origin: https://192.168.1.20:8443` and `X-CSRF-Token: <csrf_token>`. A same-origin browser stream subscription may omit `Origin` when it sends `Sec-Fetch-Site: same-origin` and the CSRF token.
+All requests carry the session cookie `impkeeper_session=<cookie_value>`; state-changing requests and stream subscriptions also carry `Origin: https://192.168.1.20:8443` and `X-CSRF-Token: <csrf_token>`. A same-origin browser stream subscription may omit `Origin` when it sends `Sec-Fetch-Site: same-origin` and the CSRF token.
 
 ```bash
-COOKIE='synapbench_session=<cookie_value>'
+COOKIE='impkeeper_session=<cookie_value>'
 CSRF='<csrf_token>'
 ORIGIN='https://192.168.1.20:8443'
 
-curl --cacert ~/.config/synapbench/lan-cert.pem \
+curl --cacert ~/.config/impkeeper/lan-cert.pem \
   -H "Cookie: $COOKIE" https://192.168.1.20:8443/api/v1/projects/project-a/tasks
 ```
 
 To replay a task stream, submit a task first (requires `--api-write` and a fresh re-authentication):
 
 ```bash
-curl --cacert ~/.config/synapbench/lan-cert.pem -X POST \
+curl --cacert ~/.config/impkeeper/lan-cert.pem -X POST \
   -H "Cookie: $COOKIE" -H "Origin: $ORIGIN" -H "X-CSRF-Token: $CSRF" \
   -H "Content-Type: application/json" \
   -d '{"password":"<owner-reauth-secret>"}' \
   https://192.168.1.20:8443/api/v1/auth/reauth
 
-curl --cacert ~/.config/synapbench/lan-cert.pem -X POST \
+curl --cacert ~/.config/impkeeper/lan-cert.pem -X POST \
   -H "Cookie: $COOKIE" -H "Origin: $ORIGIN" -H "X-CSRF-Token: $CSRF" \
   -H "Content-Type: application/json" \
   -d '{"task_id":"task-1","goal":"Read reports/test-report.json and cite the failing check."}' \
   https://192.168.1.20:8443/api/v1/projects/project-a/tasks
 
-curl --cacert ~/.config/synapbench/lan-cert.pem -N \
+curl --cacert ~/.config/impkeeper/lan-cert.pem -N \
   -H "Cookie: $COOKIE" -H "Origin: $ORIGIN" -H "X-CSRF-Token: $CSRF" \
   "https://192.168.1.20:8443/api/v1/projects/project-a/tasks/task-1/events"
 ```
@@ -128,7 +128,7 @@ The submission returns `201` with the nine-key task summary and records a `task_
 Within the fresh re-authentication window (120 s):
 
 ```bash
-curl --cacert ~/.config/synapbench/lan-cert.pem -X POST \
+curl --cacert ~/.config/impkeeper/lan-cert.pem -X POST \
   -H "Cookie: $COOKIE" -H "Origin: $ORIGIN" -H "X-CSRF-Token: $CSRF" \
   -H "Content-Type: application/json" \
   -d '{"session_id":"<session_id>"}' \
@@ -145,4 +145,4 @@ Expected results:
 
 ## 8. Record the evidence
 
-Record the second-device demonstration separately from fixtures: device, LAN address, certificate fingerprint and validity window, service invocation (without secret values), ready line, enrollment result, framed replay output, revocation closure and each refusal. Stop the service through the stop file (`touch ~/.config/synapbench/service.stop`, the `--stop-file` path of the invocation above) and record the summary line (`contract_version` `26`). Do not commit the certificate, private key or secret files.
+Record the second-device demonstration separately from fixtures: device, LAN address, certificate fingerprint and validity window, service invocation (without secret values), ready line, enrollment result, framed replay output, revocation closure and each refusal. Stop the service through the stop file (`touch ~/.config/impkeeper/service.stop`, the `--stop-file` path of the invocation above) and record the summary line (`contract_version` `26`). Do not commit the certificate, private key or secret files.

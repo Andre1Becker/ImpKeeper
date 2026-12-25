@@ -37,7 +37,7 @@ test.afterEach(() => {
 test('renders the labelled fixture shell without hidden reasoning or network access', async ({
   page,
 }) => {
-  await expect(page).toHaveTitle(/SynapBench/);
+  await expect(page).toHaveTitle(/ImpKeeper/);
   await expect(page.getByTestId('simulation-tag')).toContainText('Local simulation');
   await expect(page.getByTestId('readonly-note')).toContainText('no model call');
   await expect(page.locator('meta[http-equiv="Content-Security-Policy"]')).toHaveAttribute(
@@ -86,7 +86,7 @@ test('compact status bar stays visible in the viewport with and without banners'
   expect(normal.mainHeight).toBeGreaterThan(100);
 
   await page.evaluate(() => {
-    localStorage.setItem('synapbench.shell.layout.v1', '{"version":1,"bad":true}');
+    localStorage.setItem('impkeeper.shell.layout.v1', '{"version":1,"bad":true}');
   });
   await page.reload();
   await expect(page.getByTestId('layout-error')).toBeVisible();
@@ -289,7 +289,7 @@ test('panels resize by keyboard, collapse by shortcut and restore layout state o
   await expect(root).toHaveAttribute('data-layout', 'focus');
 
   const stored = await page.evaluate(() =>
-    JSON.parse(localStorage.getItem('synapbench.shell.layout.v1') ?? '{}'),
+    JSON.parse(localStorage.getItem('impkeeper.shell.layout.v1') ?? '{}'),
   );
   expect(stored.preset).toBe('focus');
   expect(stored.panels.leftWidth).toBe(216);
@@ -301,7 +301,7 @@ test('panels resize by keyboard, collapse by shortcut and restore layout state o
   await expect(page.getByTestId('shell-root')).toHaveAttribute('data-layout', 'focus');
   await expect(page.getByRole('separator', { name: 'Resize projects panel' })).toHaveCount(0);
   const restored = await page.evaluate(() =>
-    JSON.parse(localStorage.getItem('synapbench.shell.layout.v1') ?? '{}'),
+    JSON.parse(localStorage.getItem('impkeeper.shell.layout.v1') ?? '{}'),
   );
   expect(restored.panels.leftWidth).toBe(216);
   await page.getByTestId('layout-preset-workbench').click();
@@ -414,7 +414,7 @@ test('replays recorded events from signed cursors and fails closed visibly', asy
   await expect(page.getByTestId('replay-resync')).toBeVisible();
   expect(await page.getByTestId('pending-approval').textContent()).toBe(pendingBefore);
   const stored = await page.evaluate(() =>
-    JSON.parse(localStorage.getItem('synapbench.shell.layout.v1') ?? '{}'),
+    JSON.parse(localStorage.getItem('impkeeper.shell.layout.v1') ?? '{}'),
   );
   expect(JSON.stringify(stored)).not.toContain('resync');
   expect(stored.replayState).toBeUndefined();

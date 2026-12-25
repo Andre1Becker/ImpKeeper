@@ -1,10 +1,10 @@
-# SynapBench foundation contracts (WP01)
+# ImpKeeper foundation contracts (WP01)
 
 **Status:** version 1 contracts for the foundation package, created 2026-12-16. These are reviewed contracts for later WP02+ integration, not a complete product API. Changes require a recorded version bump or an ADR.
 
 ## Schema and contract versions
 
-Separate version constants live in `synapbench-core` (Round 10 Q178):
+Separate version constants live in `impkeeper-core` (Round 10 Q178):
 
 | Contract | Constant | Current | Policy |
 |---|---|---|---|
@@ -13,7 +13,7 @@ Separate version constants live in `synapbench-core` (Round 10 Q178):
 | REST/JSON API | `API_SCHEMA_VERSION` | 1 | Versioned OpenAPI/typed contract; breaking changes bump with a documented deprecation window. |
 | Replay cursor | `CURSOR_VERSION` | 1 | Version prefix in the cursor string; unknown versions are rejected (`UnsupportedVersion`). |
 
-`synapbench-storage` asserts during tests that the latest migration version equals `DB_SCHEMA_VERSION`.
+`impkeeper-storage` asserts during tests that the latest migration version equals `DB_SCHEMA_VERSION`.
 
 ## Event envelope and replay
 
@@ -70,27 +70,27 @@ Journal states: `prepared → dispatched → confirmed | rejected | uncertain | 
 
 ## Live provider call guard and CI gates
 
-- `LiveCallPolicy` denies live provider calls unless `SYNAPBENCH_ALLOW_LIVE_CALLS=1` and a valid route-aware, currency-neutral `SYNAPBENCH_LIVE_ROUTES` rule set is configured ([live-smoke contracts](live-smoke-contracts.md), contract version 3, Round 20 Q262–Q265/Q269; the live HTTPS transport, explicit `live-smoke` command and the experimental subscription OAuth routes with their local token store stay opt-in and owner-executed, [live smoke runbook](../runbooks/live-smoke.md)); the pre-existing EUR ceiling variable was removed and authorizes nothing. Default CI runs `synapbench assert-live-calls-disabled`, which fails if an environment accidentally authorizes any live route (Round 10 Q170/Q187).
+- `LiveCallPolicy` denies live provider calls unless `IMPKEEPER_ALLOW_LIVE_CALLS=1` and a valid route-aware, currency-neutral `IMPKEEPER_LIVE_ROUTES` rule set is configured ([live-smoke contracts](live-smoke-contracts.md), contract version 3, Round 20 Q262–Q265/Q269; the live HTTPS transport, explicit `live-smoke` command and the experimental subscription OAuth routes with their local token store stay opt-in and owner-executed, [live smoke runbook](../runbooks/live-smoke.md)); the pre-existing EUR ceiling variable was removed and authorizes nothing. Default CI runs `impkeeper assert-live-calls-disabled`, which fails if an environment accidentally authorizes any live route (Round 10 Q170/Q187).
 - Defined CI checks (`.github/workflows/ci.yml`):
   1. Conventional Commit subject + DCO `Signed-off-by` check on the pushed/PR range (`scripts/check-commits.sh`).
   2. `cargo fmt --all -- --check`
   3. `cargo clippy --workspace --all-targets --all-features -- -D warnings`
   4. `cargo test --workspace --all-targets --locked` (includes migration/FTS5, atomic transaction, replay/cursor, crash/recovery, redaction-canary, deterministic time/DST, docs-link and live-call-guard tests)
   5. `cargo build --workspace --release --locked`
-  6. Reproducible migration and replay: `synapbench migrate`, `synapbench-fixture demo`
+  6. Reproducible migration and replay: `impkeeper migrate`, `impkeeper-fixture demo`
   7. Live-call guard (`assert-live-calls-disabled`)
   8. `cargo-deny check` with `deny.toml` (licence allowlist from Q184, advisories, wildcards, sources)
   9. Gitleaks secret scan with `.gitleaks.toml`
 
 ## Layout
 
-- `crates/synapbench-core`: contracts and deterministic primitives (no network calls).
-- `crates/synapbench-context`: WP07 pure deterministic context filters, pressure/rotation engine, fixture benchmark baseline and five-configuration fixture benchmark (no network calls).
-- `crates/synapbench-storage`: SQLite migrations, atomic state/events, replay, FTS5, journal/recovery, fixture receiver.
-- `crates/synapbench-security`: WP02 policy, approvals, vault, broker, audit chain, paths/browser fixture, scanner, remote boundary and sandbox (see [security contracts](security-contracts.md)).
-- `crates/synapbench-providers`: WP03 provider adapters, capability registry/consent, decision contracts, fixture transport/server and the explicit live HTTPS transport (see [provider contracts](provider-contracts.md), [live-smoke contracts](live-smoke-contracts.md)).
-- `crates/synapbench-orchestrator`: WP05 durable queue/lease flow, checkpoint validation, task controls and restart recovery (see [orchestrator contracts](orchestrator-contracts.md)).
-- `crates/synapbench-cli`: `synapbench` binary with `migrate`, `replay`, `assert-live-calls-disabled`, `audit-verify`, `doctor` (read-only offline installation checks, see [doctor contracts](doctor-contracts.md)), `security-fixture`, `provider-fixture`, `live-smoke-fixture`, `live-smoke` (explicit owner-run, refused by default), `subscription-auth` (experimental subscription OAuth login/import into the local token store), `subscription-fixture`, `orchestrator-fixture`, `usage-report` (fixture-backed WP10 trace and labelled usage report read, redacted `--export` and bounded `--canary` scan, see [telemetry contracts](telemetry-contracts.md)), `telemetry-prune` (explicit bounded dry-run/confirmed WP10 task event retention deletion, with the `--policy` bound), `retention-policy` (explicit per-project WP10 telemetry retention policy set/clear/show), `scan-canaries`.
-- `crates/synapbench-fixture`: synthetic fixture binary (`demo`, `crash-after-effect`, `recover`).
+- `crates/impkeeper-core`: contracts and deterministic primitives (no network calls).
+- `crates/impkeeper-context`: WP07 pure deterministic context filters, pressure/rotation engine, fixture benchmark baseline and five-configuration fixture benchmark (no network calls).
+- `crates/impkeeper-storage`: SQLite migrations, atomic state/events, replay, FTS5, journal/recovery, fixture receiver.
+- `crates/impkeeper-security`: WP02 policy, approvals, vault, broker, audit chain, paths/browser fixture, scanner, remote boundary and sandbox (see [security contracts](security-contracts.md)).
+- `crates/impkeeper-providers`: WP03 provider adapters, capability registry/consent, decision contracts, fixture transport/server and the explicit live HTTPS transport (see [provider contracts](provider-contracts.md), [live-smoke contracts](live-smoke-contracts.md)).
+- `crates/impkeeper-orchestrator`: WP05 durable queue/lease flow, checkpoint validation, task controls and restart recovery (see [orchestrator contracts](orchestrator-contracts.md)).
+- `crates/impkeeper-cli`: `impkeeper` binary with `migrate`, `replay`, `assert-live-calls-disabled`, `audit-verify`, `doctor` (read-only offline installation checks, see [doctor contracts](doctor-contracts.md)), `security-fixture`, `provider-fixture`, `live-smoke-fixture`, `live-smoke` (explicit owner-run, refused by default), `subscription-auth` (experimental subscription OAuth login/import into the local token store), `subscription-fixture`, `orchestrator-fixture`, `usage-report` (fixture-backed WP10 trace and labelled usage report read, redacted `--export` and bounded `--canary` scan, see [telemetry contracts](telemetry-contracts.md)), `telemetry-prune` (explicit bounded dry-run/confirmed WP10 task event retention deletion, with the `--policy` bound), `retention-policy` (explicit per-project WP10 telemetry retention policy set/clear/show), `scan-canaries`.
+- `crates/impkeeper-fixture`: synthetic fixture binary (`demo`, `crash-after-effect`, `recover`).
 - `migrations/0001_foundation.sql`: foundation schema; `migrations/0002_security.sql`: append-only audit log (WP02); `migrations/0003_provider_catalog.sql`: provider catalog/consent tables (WP03); `migrations/0004_orchestrator.sql`: lease/attempt/checkpoint-history lifecycle (WP05); `migrations/0005_steering.sql`: steering version and steering records (WP05).
 - TypeScript workspace setup is deferred to WP12 because no real TypeScript package exists yet (avoids empty scaffolding per Round 2 Q14).

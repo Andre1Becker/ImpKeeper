@@ -6,7 +6,7 @@
 
 ## Context
 
-Sub-slice 2 bound the typed read-only event model to the WP01 contract constants and validated the shared fixture, but explicitly reserved HMAC-SHA256 replay-cursor verification, binding and resync handling for the next shell sub-slice. WP01 `crates/synapbench-core/src/cursor.rs` and `Database::replay` define the cursor string `v1.<hex payload>.<hex HMAC-SHA256 signature>` over compact UTF-8 JSON claims `{"v":1,"project_id":...,"task_id":...,"seq":N}`, bound to one project and task stream, with rejection of malformed, tampered, cross-project, cross-task and future cursors, an explicit `ResyncRequired` outcome before the retention floor, and gap-free, duplicate-free replay after the cursor sequence.
+Sub-slice 2 bound the typed read-only event model to the WP01 contract constants and validated the shared fixture, but explicitly reserved HMAC-SHA256 replay-cursor verification, binding and resync handling for the next shell sub-slice. WP01 `crates/impkeeper-core/src/cursor.rs` and `Database::replay` define the cursor string `v1.<hex payload>.<hex HMAC-SHA256 signature>` over compact UTF-8 JSON claims `{"v":1,"project_id":...,"task_id":...,"seq":N}`, bound to one project and task stream, with rejection of malformed, tampered, cross-project, cross-task and future cursors, an explicit `ResyncRequired` outcome before the retention floor, and gap-free, duplicate-free replay after the cursor sequence.
 
 ## Decision
 

@@ -10,7 +10,7 @@ import {
   type AnalyticsReadModel,
   type SchedulerReadModel,
   type OptimizationReadModel,
-} from '@synapbench/design-system';
+} from '@impkeeper/design-system';
 import { fixture, hiddenReasoningMarker } from '../src/fixtures';
 
 afterEach(() => {
@@ -149,7 +149,7 @@ describe('shell structure in jsdom', () => {
   it('falls back to the family accent when a stored custom accent fails contrast', () => {
     const base = JSON.parse(JSON.stringify(defaultLayoutState())) as Record<string, unknown>;
     base.customAccent = '#223355';
-    localStorage.setItem('synapbench.shell.layout.v1', JSON.stringify(base));
+    localStorage.setItem('impkeeper.shell.layout.v1', JSON.stringify(base));
     render(<Shell fixture={fixture} />);
     const root = screen.getByTestId('shell-root');
     expect(screen.getByTestId('accent-notice').textContent).toContain('interface_accent_contrast');
@@ -165,7 +165,7 @@ describe('shell structure in jsdom', () => {
     expect(nav.hidden).toBe(true);
     expect(screen.getByTestId('toggle-left').getAttribute('aria-expanded')).toBe('false');
 
-    const stored = JSON.parse(localStorage.getItem('synapbench.shell.layout.v1') ?? '{}');
+    const stored = JSON.parse(localStorage.getItem('impkeeper.shell.layout.v1') ?? '{}');
     expect(stored.panels.leftCollapsed).toBe(true);
     expect(stored.scenarioId).toBeUndefined();
     expect(stored.pendingApproval).toBeUndefined();
@@ -186,7 +186,7 @@ describe('shell structure in jsdom', () => {
     fireEvent.change(shortcut, { target: { value: 'Alt+J' } });
     fireEvent.keyDown(shortcut, { key: 'Enter' });
     expect(screen.queryByTestId('shortcut-message')).toBeNull();
-    const updated = JSON.parse(localStorage.getItem('synapbench.shell.layout.v1') ?? '{}');
+    const updated = JSON.parse(localStorage.getItem('impkeeper.shell.layout.v1') ?? '{}');
     expect(updated.shortcuts.toggleInspector).toBe('Alt+J');
 
     const inspector = screen.getByTestId('inspector');
@@ -275,7 +275,7 @@ describe('fixture replay binding', () => {
       expect(screen.getByTestId('pending-approval').textContent).toBe(pendingBefore);
       expect(container.textContent).not.toContain(hiddenReasoningMarker);
     }
-    const stored = JSON.parse(localStorage.getItem('synapbench.shell.layout.v1') ?? '{}');
+    const stored = JSON.parse(localStorage.getItem('impkeeper.shell.layout.v1') ?? '{}');
     expect(JSON.stringify(stored)).not.toContain('resync');
     expect(stored.replayState).toBeUndefined();
     expect(stored.scenarioId).toBeUndefined();
@@ -422,7 +422,7 @@ describe('shared task views in jsdom', () => {
       expect(screen.getByTestId('task-detail').textContent).toBe(detailBefore);
       expect(screen.getByTestId('replay-success')).toBeTruthy();
     }
-    const stored = JSON.parse(localStorage.getItem('synapbench.shell.layout.v1') ?? '{}');
+    const stored = JSON.parse(localStorage.getItem('impkeeper.shell.layout.v1') ?? '{}');
     expect(JSON.stringify(stored)).not.toContain('view');
     expect(stored.taskView).toBeUndefined();
 

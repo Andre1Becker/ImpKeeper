@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { EASINGS, MOTION_DURATIONS, Shell } from '@synapbench/design-system';
+import { EASINGS, MOTION_DURATIONS, Shell } from '@impkeeper/design-system';
 import { fixture } from '../src/fixtures';
 
 interface MorphRectValues {
@@ -136,7 +136,7 @@ describe('shared-element view morphing in jsdom', () => {
     fireEvent.click(screen.getByTestId('layout-preset-focus'));
     fireEvent.click(screen.getByTestId('replay-probe-saved'));
     expect(screen.getByTestId('replay-success').textContent).toContain('3 events');
-    const storedBefore = localStorage.getItem('synapbench.shell.layout.v1');
+    const storedBefore = localStorage.getItem('impkeeper.shell.layout.v1');
     const detailBefore = screen.getByTestId('task-detail').textContent;
     const themeBefore = {
       family: root.getAttribute('data-family'),
@@ -175,7 +175,7 @@ describe('shared-element view morphing in jsdom', () => {
     expect(boardAnchor).toBe(record.element);
 
     // Presentation state only: the switched view changes, everything else persists.
-    expect(localStorage.getItem('synapbench.shell.layout.v1')).toBe(storedBefore);
+    expect(localStorage.getItem('impkeeper.shell.layout.v1')).toBe(storedBefore);
     expect(screen.getByTestId('task-detail').textContent).toBe(detailBefore);
     expect(screen.getByTestId('view-board').getAttribute('aria-pressed')).toBe('true');
     expect({

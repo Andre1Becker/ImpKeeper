@@ -1,5 +1,5 @@
 // Standalone evidence probe; see the WP09 closure readiness review for invocation.
-use synapbench_extensions::{content_sha256, parse_skill_md};
+use impkeeper_extensions::{content_sha256, parse_skill_md};
 
 fn main() {
     let input = std::fs::read_to_string(std::env::args_os().nth(1).expect("SKILL.md path"))

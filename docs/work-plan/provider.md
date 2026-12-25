@@ -1,6 +1,6 @@
 # Provider acceptance checks
 
-Part of the [SynapBench work plan](../work-plan.md).
+Part of the [ImpKeeper work plan](../work-plan.md).
 
 - WP03: Test six cloud contracts, Ollama, a configurable compatible endpoint, distinct Laya and Jev decision contracts and experimental Gemini account fixtures. Simulate expiry and revocation without paid substitution.
 - WP03/WP11/WP13: Add a model to a fixture catalog. Verify a single prompt across repeated refreshes and restart, no calls before consent, persistent decline, later opt-in and unchanged project, pinning and spending constraints.

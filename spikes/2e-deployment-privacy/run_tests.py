@@ -139,7 +139,7 @@ def first_data_line(f):
 
 def run():
     results = []
-    with tempfile.TemporaryDirectory(prefix="synapbench-2e-") as td:
+    with tempfile.TemporaryDirectory(prefix="impkeeper-2e-") as td:
         td = Path(td)
         cert, key = gen_cert(td)
 
@@ -170,7 +170,7 @@ def run():
         print("PASS mode_refusals")
 
         # ---------- Mode 1: local (unix socket only) ----------
-        sock_path = str(td / "local" / "synapbench.sock")
+        sock_path = str(td / "local" / "impkeeper.sock")
         h = start_server(Config("local", unix_path=sock_path), ["ENROLL-OWNER", "ENROLL-MEMBER"])
         try:
             st = os.stat(sock_path)

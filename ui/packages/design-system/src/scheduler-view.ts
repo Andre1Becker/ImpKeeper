@@ -3,7 +3,7 @@
  *
  * The model reads only the strict, fail-closed read-model payload defined by
  * `docs/contracts/scheduler-view-contracts.md` (contract 1, ADR 0148) and the
- * WP05 explicit trigger vocabulary in `crates/synapbench-storage/src/triggers.rs`.
+ * WP05 explicit trigger vocabulary in `crates/impkeeper-storage/src/triggers.rs`.
  * It never creates, updates, activates, pauses, cancels, ticks, dry-runs,
  * deletes or edits anything and never calls a scheduler, model or network API,
  * never carries a trigger template, prompt, goal, instruction or message and
@@ -17,7 +17,7 @@ import { formatRecordedUtcDateTime } from './views';
 export const SCHEDULER_VIEW_CONTRACT_VERSION = 1;
 export const SCHEDULER_PAYLOAD_INVALID = 'interface_scheduler_payload';
 
-/** Fixed WP05 `TriggerKind` order (`crates/synapbench-storage/src/triggers.rs`). */
+/** Fixed WP05 `TriggerKind` order (`crates/impkeeper-storage/src/triggers.rs`). */
 export const SCHEDULER_KIND_ORDER = ['one_time', 'interval', 'recurring'] as const;
 export type SchedulerTriggerKind = (typeof SCHEDULER_KIND_ORDER)[number];
 export const SCHEDULER_KIND_LABELS: Record<SchedulerTriggerKind, string> = {
@@ -31,7 +31,7 @@ export const SCHEDULER_KIND_ICONS: Record<SchedulerTriggerKind, string> = {
   recurring: 'ph-arrows-clockwise',
 };
 
-/** Fixed WP05 `TriggerState` order (`crates/synapbench-storage/src/triggers.rs`). */
+/** Fixed WP05 `TriggerState` order (`crates/impkeeper-storage/src/triggers.rs`). */
 export const SCHEDULER_STATE_ORDER = ['disabled', 'enabled', 'cancelled'] as const;
 export type SchedulerTriggerState = (typeof SCHEDULER_STATE_ORDER)[number];
 export const SCHEDULER_STATE_LABELS: Record<SchedulerTriggerState, string> = {
@@ -45,7 +45,7 @@ export const SCHEDULER_STATE_ICONS: Record<SchedulerTriggerState, string> = {
   cancelled: 'ph-prohibit',
 };
 
-/** Fixed WP05 `MissedPolicy` order (`crates/synapbench-storage/src/triggers.rs`). */
+/** Fixed WP05 `MissedPolicy` order (`crates/impkeeper-storage/src/triggers.rs`). */
 export const SCHEDULER_MISSED_POLICY_ORDER = ['skip', 'coalesce_one'] as const;
 export type SchedulerMissedPolicy = (typeof SCHEDULER_MISSED_POLICY_ORDER)[number];
 export const SCHEDULER_MISSED_POLICY_LABELS: Record<SchedulerMissedPolicy, string> = {
@@ -53,7 +53,7 @@ export const SCHEDULER_MISSED_POLICY_LABELS: Record<SchedulerMissedPolicy, strin
   coalesce_one: 'Coalesce into one',
 };
 
-/** Fixed WP05 `TriggerOutcome` order (`crates/synapbench-storage/src/triggers.rs`). */
+/** Fixed WP05 `TriggerOutcome` order (`crates/impkeeper-storage/src/triggers.rs`). */
 export const SCHEDULER_OUTCOME_ORDER = [
   'fired',
   'fired_coalesced',
@@ -83,7 +83,7 @@ export const SCHEDULER_OUTCOME_ICONS: Record<SchedulerOutcome, string> = {
   refused_budget: 'ph-warning-circle',
 };
 
-/** Fixed WP05 `TriggerPlanOutcome` order (`crates/synapbench-storage/src/triggers.rs`). */
+/** Fixed WP05 `TriggerPlanOutcome` order (`crates/impkeeper-storage/src/triggers.rs`). */
 export const SCHEDULER_PLAN_OUTCOME_ORDER = [
   'disabled',
   'cancelled',

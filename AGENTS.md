@@ -1,4 +1,4 @@
-# SynapBench project rules
+# ImpKeeper project rules
 
 - Use English for all project work: communication, documentation, filenames, identifiers, comments, UI text, tests, commit messages and review notes. Preserve exact external identifiers and protocol values.
 - Before starting a package, check the [roadmap](docs/roadmap.md) and [work plan](docs/work-plan.md) for sequence, current decisions and gates. Decision records live in `docs/round-*-decisions.md` and ADRs in `docs/adr/`. Use [the project brief](docs/agent-harness-project-brief.md) for original requirements, the accepted rounds for amendments, and [the glossary](GLOSSARY.md) for domain terms. For the path to the first MVP demonstration, follow the [MVP task list](docs/mvp-task-list.md) as the current priority order. Read the current project state there; do not record status in this file.
@@ -10,7 +10,7 @@
 
 ## graphify
 
-This project has a knowledge graph at `graphify-out/` (generated artifact, git-ignored) with god nodes, community structure, and cross-file relationships. The graphify skill is installed in the Hermes profile `synapbench`.
+This project has a knowledge graph at `graphify-out/` (generated artifact, git-ignored) with god nodes, community structure, and cross-file relationships. The graphify skill is installed in the Hermes profile `impkeeper`.
 
 Rules:
 - When `graphify-out/graph.json` exists, use the graph before your first grep, search or source-file read for a codebase question, and put this rule in every subagent prompt that explores code. For a precise structural lookup, run a terse `file:line` command — `graphify def NAME`, `graphify callers NAME` / `graphify callees NAME` (add `--depth 3` for callers of callers), `graphify chain FROM TO`, `graphify importers FILE`, `graphify tests NAME`, or `graphify outline FILE`; `callers` already cross-checks with rg, so do not grep again to confirm. Use `graphify query "<question>"` for a broad question about how a feature spans files. Read raw files only for the lines these commands point to. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. When the answer is under a Markdown heading, `graphify section "<heading>"` prints that section's text. These return a scoped subgraph, usually much smaller than `GRAPH_REPORT.md` or raw grep output.

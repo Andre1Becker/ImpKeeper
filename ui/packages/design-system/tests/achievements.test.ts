@@ -32,7 +32,7 @@ import {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../../..');
 const rustSource = readFileSync(
-  path.join(repoRoot, 'crates/synapbench-core/src/activity_achievements.rs'),
+  path.join(repoRoot, 'crates/impkeeper-core/src/activity_achievements.rs'),
   'utf8',
 );
 const achievementsSource = readFileSync(path.join(here, '../src/achievements.ts'), 'utf8');
@@ -181,7 +181,7 @@ describe('achievement catalogue and contract binding', () => {
 
 describe('achievement page parser', () => {
   it('parses every Rust-generated golden page and preserves masking, progress and timestamps', () => {
-    expect(golden.schema).toBe('synapbench.achievements-ui-golden.v1');
+    expect(golden.schema).toBe('impkeeper.achievements-ui-golden.v1');
     expect(golden.contract_version).toBe(1);
     expect(golden.pages.map((entry) => entry.name)).toEqual([
       'empty-masked',

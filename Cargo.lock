@@ -1241,7 +1241,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "synapbench-cli"
+name = "impkeeper-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
@@ -1250,19 +1250,19 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
- "synapbench-context",
- "synapbench-core",
- "synapbench-knowledge",
- "synapbench-orchestrator",
- "synapbench-providers",
- "synapbench-runtime",
- "synapbench-security",
- "synapbench-storage",
+ "impkeeper-context",
+ "impkeeper-core",
+ "impkeeper-knowledge",
+ "impkeeper-orchestrator",
+ "impkeeper-providers",
+ "impkeeper-runtime",
+ "impkeeper-security",
+ "impkeeper-storage",
  "tempfile",
 ]
 
 [[package]]
-name = "synapbench-context"
+name = "impkeeper-context"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -1271,7 +1271,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "synapbench-core"
+name = "impkeeper-core"
 version = "0.1.0"
 dependencies = [
  "base64",
@@ -1285,7 +1285,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "synapbench-extensions"
+name = "impkeeper-extensions"
 version = "0.1.0"
 dependencies = [
  "hex",
@@ -1296,18 +1296,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "synapbench-fixture"
+name = "impkeeper-fixture"
 version = "0.1.0"
 dependencies = [
  "clap",
  "serde_json",
- "synapbench-core",
- "synapbench-storage",
+ "impkeeper-core",
+ "impkeeper-storage",
  "tempfile",
 ]
 
 [[package]]
-name = "synapbench-knowledge"
+name = "impkeeper-knowledge"
 version = "0.1.0"
 dependencies = [
  "hex",
@@ -1318,7 +1318,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "synapbench-orchestrator"
+name = "impkeeper-orchestrator"
 version = "0.1.0"
 dependencies = [
  "rcgen",
@@ -1326,20 +1326,20 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
- "synapbench-context",
- "synapbench-core",
- "synapbench-extensions",
- "synapbench-knowledge",
- "synapbench-providers",
- "synapbench-runtime",
- "synapbench-security",
- "synapbench-storage",
+ "impkeeper-context",
+ "impkeeper-core",
+ "impkeeper-extensions",
+ "impkeeper-knowledge",
+ "impkeeper-providers",
+ "impkeeper-runtime",
+ "impkeeper-security",
+ "impkeeper-storage",
  "tempfile",
  "thiserror",
 ]
 
 [[package]]
-name = "synapbench-providers"
+name = "impkeeper-providers"
 version = "0.1.0"
 dependencies = [
  "jiff",
@@ -1350,26 +1350,26 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "synapbench-core",
- "synapbench-security",
- "synapbench-storage",
+ "impkeeper-core",
+ "impkeeper-security",
+ "impkeeper-storage",
  "tempfile",
  "thiserror",
 ]
 
 [[package]]
-name = "synapbench-runtime"
+name = "impkeeper-runtime"
 version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "synapbench-core",
- "synapbench-providers",
- "synapbench-security",
+ "impkeeper-core",
+ "impkeeper-providers",
+ "impkeeper-security",
 ]
 
 [[package]]
-name = "synapbench-security"
+name = "impkeeper-security"
 version = "0.1.0"
 dependencies = [
  "argon2",
@@ -1385,8 +1385,8 @@ dependencies = [
  "serde_json",
  "sha2",
  "subtle",
- "synapbench-core",
- "synapbench-storage",
+ "impkeeper-core",
+ "impkeeper-storage",
  "tempfile",
  "thiserror",
  "x509-parser",
@@ -1394,7 +1394,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "synapbench-storage"
+name = "impkeeper-storage"
 version = "0.1.0"
 dependencies = [
  "hex",
@@ -1403,10 +1403,10 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "synapbench-context",
- "synapbench-core",
- "synapbench-extensions",
- "synapbench-knowledge",
+ "impkeeper-context",
+ "impkeeper-core",
+ "impkeeper-extensions",
+ "impkeeper-knowledge",
  "tempfile",
  "thiserror",
 ]

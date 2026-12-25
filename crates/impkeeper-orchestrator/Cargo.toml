@@ -1,0 +1,25 @@
+[package]
+name = "impkeeper-orchestrator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+impkeeper-core = { path = "../impkeeper-core", version = "0.1.0" }
+impkeeper-context = { path = "../impkeeper-context", version = "0.1.0" }
+impkeeper-knowledge = { path = "../impkeeper-knowledge", version = "0.1.0" }
+impkeeper-extensions = { path = "../impkeeper-extensions", version = "0.1.0" }
+impkeeper-storage = { path = "../impkeeper-storage", version = "0.1.0" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+impkeeper-security = { path = "../impkeeper-security", version = "0.1.0" }
+impkeeper-providers = { path = "../impkeeper-providers", version = "0.1.0" }
+impkeeper-runtime = { path = "../impkeeper-runtime", version = "0.1.0" }
+
+[dev-dependencies]
+tempfile.workspace = true
+rusqlite.workspace = true
+rustls.workspace = true
+rcgen.workspace = true

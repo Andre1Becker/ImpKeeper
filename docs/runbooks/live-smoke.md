@@ -14,9 +14,9 @@ This runbook is for the owner-operated Round 20 live smoke runs. Nothing in defa
 Keep all live-test data outside the tracked tree, for example under the Hermes profile directory:
 
 ```sh
-mkdir -p /home/andre/.hermes/profiles/synapbench/live-smoke
-LEDGER=/home/andre/.hermes/profiles/synapbench/live-smoke/live-smoke-ledger.json
-TOKEN_STORE=/home/andre/.hermes/profiles/synapbench/live-smoke/subscription-tokens.json
+mkdir -p /home/andre/.hermes/profiles/impkeeper/live-smoke
+LEDGER=/home/andre/.hermes/profiles/impkeeper/live-smoke/live-smoke-ledger.json
+TOKEN_STORE=/home/andre/.hermes/profiles/impkeeper/live-smoke/subscription-tokens.json
 ```
 
 - Never commit the ledger or the token store and never edit them by hand; the commands validate both fail-closed and write atomically.
@@ -25,22 +25,22 @@ TOKEN_STORE=/home/andre/.hermes/profiles/synapbench/live-smoke/subscription-toke
 
 ## Before the first API-key run
 
-1. Build the CLI locally: `cargo build --locked -p synapbench-cli`.
+1. Build the CLI locally: `cargo build --locked -p impkeeper-cli`.
 2. Choose the ledger path **outside the tracked tree**, for example `target/live-smoke/live-smoke-ledger.json` (`/target/` is git-ignored). Never commit the ledger or edit it by hand; the command validates it fail-closed and writes it atomically.
 3. Confirm the model id and the model's current public price list from the provider. Record the price snapshot values and the date/source you took them from:
 
    ```sh
-   export SYNAPBENCH_SMOKE_MODEL="deepseek-chat"
-   export SYNAPBENCH_SMOKE_INPUT_PRICE="0.27"   # per million input tokens, from the provider price page
-   export SYNAPBENCH_SMOKE_OUTPUT_PRICE="1.10"  # per million output tokens, same page
-   export SYNAPBENCH_SMOKE_CURRENCY="USD"       # billing currency of the route
+   export IMPKEEPER_SMOKE_MODEL="deepseek-chat"
+   export IMPKEEPER_SMOKE_INPUT_PRICE="0.27"   # per million input tokens, from the provider price page
+   export IMPKEEPER_SMOKE_OUTPUT_PRICE="1.10"  # per million output tokens, same page
+   export IMPKEEPER_SMOKE_CURRENCY="USD"       # billing currency of the route
    ```
 
 4. Export the route policy. The example is the DeepSeek API-key route with the Round 20 ceilings; adjust `currency` to the provider's billing currency but never raise `total` above 10 or `per_run` above 2:
 
    ```sh
-   export SYNAPBENCH_ALLOW_LIVE_CALLS=1
-   export SYNAPBENCH_LIVE_ROUTES='[{"provider":"deepseek","account_id":"deepseek-api","mode":"api_key","total":{"amount":10,"currency":"USD"},"per_run":{"amount":2,"currency":"USD"}}]'
+   export IMPKEEPER_ALLOW_LIVE_CALLS=1
+   export IMPKEEPER_LIVE_ROUTES='[{"provider":"deepseek","account_id":"deepseek-api","mode":"api_key","total":{"amount":10,"currency":"USD"},"per_run":{"amount":2,"currency":"USD"}}]'
    ```
 
    The subscription rule shapes (implemented, experimental) are `{"provider":"openai","account_id":"openai-sub","mode":"subscription"}`, `{"provider":"anthropic","account_id":"anthropic-sub","mode":"subscription"}` and `{"provider":"gemini","account_id":"gemini-sub","mode":"subscription"}`. Any invalid or duplicate rule fails the whole configuration closed and authorizes nothing.
@@ -48,8 +48,8 @@ TOKEN_STORE=/home/andre/.hermes/profiles/synapbench/live-smoke/subscription-toke
 5. Load the credential into an environment variable without echoing it and without shell history. Type the value only at the silent prompt; never paste it into chat, a commit, a log or a shell argument:
 
    ```sh
-   read -rsp "DeepSeek API key: " SYNAPBENCH_LIVE_SMOKE_KEY; echo
-   export SYNAPBENCH_LIVE_SMOKE_KEY
+   read -rsp "DeepSeek API key: " IMPKEEPER_LIVE_SMOKE_KEY; echo
+   export IMPKEEPER_LIVE_SMOKE_KEY
    ```
 
    `read` only sets a shell variable; `export` is required so the `cargo run` child process sees it in its environment (otherwise the command fails with `live_credential_invalid`).
@@ -57,14 +57,14 @@ TOKEN_STORE=/home/andre/.hermes/profiles/synapbench/live-smoke/subscription-toke
 ## Dry check (no call, no ledger write)
 
 ```sh
-cargo run --locked -p synapbench-cli -- live-smoke \
+cargo run --locked -p impkeeper-cli -- live-smoke \
   --ledger target/live-smoke/live-smoke-ledger.json \
   --provider deepseek --account-id deepseek-api \
-  --model "$SYNAPBENCH_SMOKE_MODEL" \
-  --credential-env SYNAPBENCH_LIVE_SMOKE_KEY \
-  --input-price-per-million "$SYNAPBENCH_SMOKE_INPUT_PRICE" \
-  --output-price-per-million "$SYNAPBENCH_SMOKE_OUTPUT_PRICE" \
-  --price-currency "$SYNAPBENCH_SMOKE_CURRENCY" \
+  --model "$IMPKEEPER_SMOKE_MODEL" \
+  --credential-env IMPKEEPER_LIVE_SMOKE_KEY \
+  --input-price-per-million "$IMPKEEPER_SMOKE_INPUT_PRICE" \
+  --output-price-per-million "$IMPKEEPER_SMOKE_OUTPUT_PRICE" \
+  --price-currency "$IMPKEEPER_SMOKE_CURRENCY" \
   --plan-only
 ```
 
@@ -76,11 +76,11 @@ Remove `--plan-only` from the same command and run it once. It prints one JSON l
 
 - `ok: true` and `outcome: "completed"` for a completed smoke call;
 - token counts, `cost: {amount, currency}` from measured tokens × the supplied price snapshot, `aborted_at_threshold` (true when the cost reached the per-run or total 80 % threshold), `total_spent` for the route, `paid_fallback_authorized: false` and `failure_kind` (`null` on a completed run, else the fixed failure label of the failed call, e.g. `auth_expired`, `auth_revoked`, `invalid_request`, `server_error`, `malformed`);
-- exit status 0 when a run record was written (completed or failed); a provider failure is recorded as `outcome: "failed"` (no spend for an API-key run without measured cost; the `cost_unknown` latch then denies further runs until the ledger is reviewed). A refusal the provider returns with an HTTP 4xx status (`rate_limited`, `quota_exhausted`, `auth_expired`, `auth_revoked`, `invalid_request` with no usage) is recorded as `failed` but does not latch. After checking the provider's usage records, clear a latch with `synapbench live-smoke-review --ledger "$LEDGER" --provider <id> --account-id <id> --confirm-no-charge`; never edit the ledger by hand.
+- exit status 0 when a run record was written (completed or failed); a provider failure is recorded as `outcome: "failed"` (no spend for an API-key run without measured cost; the `cost_unknown` latch then denies further runs until the ledger is reviewed). A refusal the provider returns with an HTTP 4xx status (`rate_limited`, `quota_exhausted`, `auth_expired`, `auth_revoked`, `invalid_request` with no usage) is recorded as `failed` but does not latch. After checking the provider's usage records, clear a latch with `impkeeper live-smoke-review --ledger "$LEDGER" --provider <id> --account-id <id> --confirm-no-charge`; never edit the ledger by hand.
 
 ## Experimental subscription routes (OpenAI Codex / Anthropic Claude Code / Gemini Antigravity)
 
-The subscription routes use a local token store outside the tracked tree (`$TOKEN_STORE`, mode 0600) instead of a credential environment variable, and require an explicit per-invocation opt-in. The public OAuth client configuration is resolved the same way the harness apps obtain it, in a fixed chain: first a non-empty named environment variable override (`SYNAPBENCH_SUBSCRIPTION_CLIENT_ID`, or any name passed to `--client-id-env`), else the owner's local client config file outside the repository (`SYNAPBENCH_OAUTH_CLIENT_CONFIG`, default `~/.config/synapbench/oauth-clients.json` or `~/.hermes/profiles/synapbench/live-smoke/oauth-clients.json`, mode 0600), else the public client configuration discovered in the locally installed application sources (`~/.hermes/hermes-agent/hermes_cli/auth_constants.py`, `~/.hermes/hermes-agent/agent/anthropic_credentials.py`, and `OAuthProvider.kt` of a TokenApp checkout when `SYNAPBENCH_OAUTH_DISCOVERY_ROOTS` lists it), else the embedded public default. OpenAI Codex (`app_EMoamEEZ73f0CkXaXp7hrann`) and Anthropic Claude Code (`9d1c250a-e61b-44d9-88ed-5944d1962f5e`) have embedded public defaults. The Gemini / Antigravity route has no embedded client configuration: the public Google Antigravity client id and its public installed-app client secret stay out of the repository and are read from the local client config file (or a locally configured TokenApp checkout / override); without one the route fails closed with `subscription_client_id_unavailable`. Local client config file template (create it outside the repository, mode 0600; fill `client_id` and `client_secret` from the local Antigravity/TokenApp app configuration):
+The subscription routes use a local token store outside the tracked tree (`$TOKEN_STORE`, mode 0600) instead of a credential environment variable, and require an explicit per-invocation opt-in. The public OAuth client configuration is resolved the same way the harness apps obtain it, in a fixed chain: first a non-empty named environment variable override (`IMPKEEPER_SUBSCRIPTION_CLIENT_ID`, or any name passed to `--client-id-env`), else the owner's local client config file outside the repository (`IMPKEEPER_OAUTH_CLIENT_CONFIG`, default `~/.config/impkeeper/oauth-clients.json` or `~/.hermes/profiles/impkeeper/live-smoke/oauth-clients.json`, mode 0600), else the public client configuration discovered in the locally installed application sources (`~/.hermes/hermes-agent/hermes_cli/auth_constants.py`, `~/.hermes/hermes-agent/agent/anthropic_credentials.py`, and `OAuthProvider.kt` of a TokenApp checkout when `IMPKEEPER_OAUTH_DISCOVERY_ROOTS` lists it), else the embedded public default. OpenAI Codex (`app_EMoamEEZ73f0CkXaXp7hrann`) and Anthropic Claude Code (`9d1c250a-e61b-44d9-88ed-5944d1962f5e`) have embedded public defaults. The Gemini / Antigravity route has no embedded client configuration: the public Google Antigravity client id and its public installed-app client secret stay out of the repository and are read from the local client config file (or a locally configured TokenApp checkout / override); without one the route fails closed with `subscription_client_id_unavailable`. Local client config file template (create it outside the repository, mode 0600; fill `client_id` and `client_secret` from the local Antigravity/TokenApp app configuration):
 
 ```json
 {"version":1,"clients":{"gemini":{"client_id":"<public Antigravity client id>","client_secret":"<public installed-app client secret>"}}}
@@ -89,20 +89,20 @@ The subscription routes use a local token store outside the tracked tree (`$TOKE
 Inspect which value and source would be used (prints no secret material):
 
 ```sh
-cargo run --locked -p synapbench-cli -- subscription-client-id --provider gemini
-SYNAPBENCH_OAUTH_DISCOVERY_ROOTS=/path/to/TokenAppMobile \
-  cargo run --locked -p synapbench-cli -- subscription-client-id --provider gemini
+cargo run --locked -p impkeeper-cli -- subscription-client-id --provider gemini
+IMPKEEPER_OAUTH_DISCOVERY_ROOTS=/path/to/TokenAppMobile \
+  cargo run --locked -p impkeeper-cli -- subscription-client-id --provider gemini
 ```
 
 ```sh
-export SYNAPBENCH_ALLOW_LIVE_CALLS=1
-export SYNAPBENCH_LIVE_ROUTES='[{"provider":"openai","account_id":"openai-sub","mode":"subscription"},{"provider":"anthropic","account_id":"anthropic-sub","mode":"subscription"},{"provider":"gemini","account_id":"gemini-sub","mode":"subscription"}]'
+export IMPKEEPER_ALLOW_LIVE_CALLS=1
+export IMPKEEPER_LIVE_ROUTES='[{"provider":"openai","account_id":"openai-sub","mode":"subscription"},{"provider":"anthropic","account_id":"anthropic-sub","mode":"subscription"},{"provider":"gemini","account_id":"gemini-sub","mode":"subscription"}]'
 ```
 
 1. OpenAI Codex device-code login (prints the verification URL `https://auth.openai.com/codex/device` and a user code on stderr; complete the sign-in in the browser):
 
    ```sh
-   cargo run --locked -p synapbench-cli -- subscription-auth \
+   cargo run --locked -p impkeeper-cli -- subscription-auth \
      --provider openai --account-id openai-sub \
      --token-store "$TOKEN_STORE"
    ```
@@ -112,7 +112,7 @@ export SYNAPBENCH_LIVE_ROUTES='[{"provider":"openai","account_id":"openai-sub","
    ```sh
    read -rsp "Claude Code setup token: " CLAUDE_CODE_OAUTH_TOKEN; echo
    export CLAUDE_CODE_OAUTH_TOKEN
-   cargo run --locked -p synapbench-cli -- subscription-auth \
+   cargo run --locked -p impkeeper-cli -- subscription-auth \
      --provider anthropic --account-id anthropic-sub \
      --token-store "$TOKEN_STORE" \
      --token-env CLAUDE_CODE_OAUTH_TOKEN
@@ -123,7 +123,7 @@ export SYNAPBENCH_LIVE_ROUTES='[{"provider":"openai","account_id":"openai-sub","
 3. Gemini / Antigravity loopback PKCE login (binds `127.0.0.1:51121`, prints the Google authorize URL on stderr; open it in a browser on the same machine and approve — the command receives the redirect, validates `state`, exchanges the code with the public installed-app client secret from the resolved client configuration and stores the tokens):
 
    ```sh
-   cargo run --locked -p synapbench-cli -- subscription-auth \
+   cargo run --locked -p impkeeper-cli -- subscription-auth \
      --provider gemini --account-id gemini-sub \
      --token-store "$TOKEN_STORE"
    ```
@@ -131,7 +131,7 @@ export SYNAPBENCH_LIVE_ROUTES='[{"provider":"openai","account_id":"openai-sub","
 4. Dry check (no call, no refresh, no ledger or store write):
 
    ```sh
-   cargo run --locked -p synapbench-cli -- live-smoke \
+   cargo run --locked -p impkeeper-cli -- live-smoke \
      --ledger "$LEDGER" --provider openai --account-id openai-sub \
      --model gpt-6.2-sol \
      --token-store "$TOKEN_STORE" --experimental-opt-in \
@@ -152,7 +152,7 @@ Seed both providers into **one shared set of stores** for a version-2 `run`/`ser
    set +x
    set -euo pipefail
    umask 077
-   ROUTE="$HOME/.local/share/synapbench/live-route"
+   ROUTE="$HOME/.local/share/impkeeper/live-route"
    mkdir -p -- "$ROUTE"
    chmod 700 -- "$ROUTE"
    ROUTE=$(cd -- "$ROUTE" && pwd -P)
@@ -165,11 +165,11 @@ Seed both providers into **one shared set of stores** for a version-2 `run`/`ser
    (
      tmp=$(mktemp -- "$ROUTE/.passphrase.XXXXXX")
      trap 'rm -f -- "$tmp"' EXIT
-     approved-secret-manager read 'synapbench/vault-passphrase' > "$tmp"
+     approved-secret-manager read 'impkeeper/vault-passphrase' > "$tmp"
      test -s "$tmp"
      ln -T -- "$tmp" "$P"
    )
-   synapbench vault init --vault-file "$V" --passphrase-file "$P" --audit-db "$A" --actor owner
+   impkeeper vault init --vault-file "$V" --passphrase-file "$P" --audit-db "$A" --actor owner
    ```
 
 2. Store both keys. A terminal is refused, and a producer must never be piped straight into `vault put`: end-of-input does not tell the CLI whether the producer succeeded, so a producer that prints a valid-looking prefix and then exits nonzero would still have that prefix stored. Instead stage each key in an owner-only file inside a private `mktemp -d` directory (umask 077), check the producer's exit status first, run `vault put` with the staged file as redirected stdin only on success, then remove the staging directory on every path, including a failing `vault put` (the function stays safe under `set -euo pipefail`). Removal is plain deletion, not secure erasure: the key may remain recoverable from the underlying storage, so use a protected local filesystem. Never put a secret in an argument, shell variable, environment variable or note. If a step fails, inspect `vault list` before trying again. Use `--replace` only for intentional rotation. The regression `documented_staged_procedure_stores_nothing_when_the_producer_fails` runs this exact function against a synthetic failing producer.
@@ -190,14 +190,14 @@ Seed both providers into **one shared set of stores** for a version-2 `run`/`ser
        return 1
      fi
      rc=0
-     synapbench vault put --vault-file "$V" --passphrase-file "$P" --audit-db "$A" --actor owner \
+     impkeeper vault put --vault-file "$V" --passphrase-file "$P" --audit-db "$A" --actor owner \
        --project "$PROJECT" --credential-ref "$2" --label "$3" < "$stage/key" || rc=$?
      rm -rf -- "$stage"
      return "$rc"
    }
-   stage_put 'synapbench/deepseek-api-key' deepseek-key 'DeepSeek API key'
-   stage_put 'synapbench/mistral-api-key' mistral-key 'Mistral API key'
-   synapbench vault list --vault-file "$V" --passphrase-file "$P"
+   stage_put 'impkeeper/deepseek-api-key' deepseek-key 'DeepSeek API key'
+   stage_put 'impkeeper/mistral-api-key' mistral-key 'Mistral API key'
+   impkeeper vault list --vault-file "$V" --passphrase-file "$P"
    ```
 
 3. Use the actual model ids/version labels for the two providers. Reuse these exact values in the route file below. Keep the registry’s default rollback journaling; `provider-consent list` refuses WAL mode rather than creating sidecars. Mistral is provider B ([Round 30](../round-30-decisions.md) Q338). Give the base URLs without `/v1`: the route appends `/v1/chat/completions` itself.
@@ -210,14 +210,14 @@ Seed both providers into **one shared set of stores** for a version-2 `run`/`ser
    DEEPSEEK_BASE='https://api.deepseek.com'
    MISTRAL_BASE='https://api.mistral.ai'
    for action in catalog grant; do
-     synapbench provider-consent "$action" --capability-db "$C" --audit-db "$A" \
+     impkeeper provider-consent "$action" --capability-db "$C" --audit-db "$A" \
        --account-id deepseek-api --model "$DEEPSEEK_MODEL" --model-version "$DEEPSEEK_VERSION" \
        --actor owner --note 'DeepSeek operator seeding'
-     synapbench provider-consent "$action" --capability-db "$C" --audit-db "$A" \
+     impkeeper provider-consent "$action" --capability-db "$C" --audit-db "$A" \
        --account-id mistral-api --model "$MISTRAL_MODEL" --model-version "$MISTRAL_VERSION" \
        --actor owner --note 'Mistral operator seeding'
    done
-   synapbench provider-consent list --capability-db "$C"
+   impkeeper provider-consent list --capability-db "$C"
    ```
 
 4. Add both durable broker grants. The grant host must match the corresponding base URL in step 3. HTTPS routing checks the hostname against both host fields. `--project` on `run`/`serve` must equal `$PROJECT`.
@@ -227,16 +227,16 @@ Seed both providers into **one shared set of stores** for a version-2 `run`/`ser
    add_provider_grant() {
      local id=$1 ref=$2 host=$3
      jq -n --arg id "$id" --arg ref "$ref" --arg host "$host" --arg project "$PROJECT" '
-       {id:$id, credential_ref:$ref, project_id:$project, agent:"synapbench-runner",
+       {id:$id, credential_ref:$ref, project_id:$project, agent:"impkeeper-runner",
         tool:"provider", operation:"generate", target:{allowed_hosts:[$host],
         allowed_ports:[443], allowed_path_prefix:"/", allowed_resolved_ips:[$host]},
         task_id:null, workflow:null, expires_at:null, one_time:false, approval_id:null,
         created_at:0, revoked:false, consumed:false}' > "$ROUTE/$id.json"
-     synapbench broker-grant --store "$G" --audit-db "$A" --add "$ROUTE/$id.json"
+     impkeeper broker-grant --store "$G" --audit-db "$A" --add "$ROUTE/$id.json"
    }
    add_provider_grant grant-deepseek deepseek-key api.deepseek.com
    add_provider_grant grant-mistral mistral-key api.mistral.ai
-   synapbench broker-grant --store "$G" --audit-db "$A" --list
+   impkeeper broker-grant --store "$G" --audit-db "$A" --list
    ```
 
 5. Write the [version-2 route file](../contracts/runner-contracts.md#cli-operator-failover-route-version-17). The fallback inherits the primary vault, passphrase, registry, grant store and broker audit DB. Catalog, consent and grants do **not** authorize billed fallback: keep `paid_fallback_authorized: false` unless the owner separately authorizes paid fallback under the applicable policy and budget.
@@ -251,7 +251,7 @@ Seed both providers into **one shared set of stores** for a version-2 `run`/`ser
       failover:{paid_fallback_authorized:false, routes:[{base_url:$bbase, model:$bmodel,
         model_version:$bv, account_id:"mistral-api", credential_ref:"mistral-key", fallback_billed:true}]}}' \
      > "$ROUTE/route-v2.json"
-   synapbench audit-verify --db "$A"
+   impkeeper audit-verify --db "$A"
    ```
 
 Use `--provider-route "$ROUTE/route-v2.json"` only for a separately authorized owner-run `run`/`serve` invocation; keep its orchestrator database distinct from the seeding stores. `provider-consent revoke` with the corresponding account, model and version records `declined`; the primary route then refuses a new run with `consent_required` before connecting. The audit rows show intent, not completed seeding. If a command reports failure or durability uncertainty after audit admission, reconcile with `vault list`, `provider-consent list` and `broker-grant --list` before retrying. Existing service processes may have loaded a previous vault snapshot or failover configuration; restart before relying on changed seeding state.
@@ -266,7 +266,7 @@ Use `--provider-route "$ROUTE/route-v2.json"` only for a separately authorized o
 
 1. Keep the ledger and token store under the local data directory outside the repository (never commit them).
 2. Record in the WP03 brief result: the date/time (UTC), provider, account id, model, route mode, the JSON output (including `failure_kind` for a failed run), the price snapshot with its source/date (API-key routes), the plan-quota use (subscription routes) and the ledger `total_spent` after the run. Label it as **live evidence**, separate from the fixture-only transport evidence.
-3. `unset SYNAPBENCH_LIVE_SMOKE_KEY SYNAPBENCH_SUBSCRIPTION_CLIENT_ID CLAUDE_CODE_OAUTH_TOKEN` and close the shell when finished.
+3. `unset IMPKEEPER_LIVE_SMOKE_KEY IMPKEEPER_SUBSCRIPTION_CLIENT_ID CLAUDE_CODE_OAUTH_TOKEN` and close the shell when finished.
 4. The MVP second-device demonstration, the fresh independent agent review, the owner manual accessibility checks and Gate B/C/D closures stay separate evidence-gated steps; a live smoke run alone closes no package or gate.
 
 ## Current limitations (carried forward)

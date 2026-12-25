@@ -471,7 +471,7 @@ test('live writer submits a task after owner reauthentication and explicit confi
   });
 
   await page.addInitScript((projectId: string) => {
-    localStorage.setItem(`synapbench.live.goal.v1.${projectId}`, '{broken');
+    localStorage.setItem(`impkeeper.live.goal.v1.${projectId}`, '{broken');
   }, golden.project_id);
   await page.goto(`/?live=1&project=${golden.project_id}`);
   await connect(page);
@@ -503,7 +503,7 @@ test('live writer submits a task after owner reauthentication and explicit confi
   await expect(page.getByTestId('live-goal-draft-error')).toHaveCount(0);
   expect(
     await page.evaluate(
-      (projectId) => localStorage.getItem(`synapbench.live.goal.v1.${projectId}`),
+      (projectId) => localStorage.getItem(`impkeeper.live.goal.v1.${projectId}`),
       golden.project_id,
     ),
   ).toBe(JSON.stringify({ version: 1, goal: 'inspect the failing report' }));
@@ -529,7 +529,7 @@ test('live writer submits a task after owner reauthentication and explicit confi
   await expect(page.getByTestId('live-goal-input')).toHaveValue('');
   expect(
     await page.evaluate(
-      (projectId) => localStorage.getItem(`synapbench.live.goal.v1.${projectId}`),
+      (projectId) => localStorage.getItem(`impkeeper.live.goal.v1.${projectId}`),
       golden.project_id,
     ),
   ).toBe(JSON.stringify({ version: 1, goal: '' }));
@@ -2539,7 +2539,7 @@ test('live cursor retention resumes the stored cursor on reload without duplicat
   };
   const secondCursor = cursorFor(blocks.second);
   const thirdCursor = cursorFor(blocks.third);
-  const cursorKey = `synapbench.live.cursor.v1.${golden.project_id}.${golden.task_id}`;
+  const cursorKey = `impkeeper.live.cursor.v1.${golden.project_id}.${golden.task_id}`;
   const requests: string[] = [];
   const streamUrls: string[] = [];
   let generation = 0;

@@ -1,6 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import '@synapbench/design-system/styles.css';
+import '@impkeeper/design-system/styles.css';
 import { App } from './App';
 
 const container = document.getElementById('root');

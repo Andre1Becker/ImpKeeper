@@ -156,7 +156,7 @@ test('shared-element morphing runs between anchored views under catalogue B', as
   await page.getByTestId('scenario-coding').click();
   await expect(page.getByTestId('shell-root')).toHaveAttribute('data-view-morph', 'idle');
   const storedBefore = await page.evaluate(
-    () => localStorage.getItem('synapbench.shell.layout.v1') ?? '',
+    () => localStorage.getItem('impkeeper.shell.layout.v1') ?? '',
   );
 
   // Conversation has no shared anchor: plain switch, no animation.
@@ -196,7 +196,7 @@ test('shared-element morphing runs between anchored views under catalogue B', as
   // Presentation state only: selection, approval, layout and read-only boundary persist.
   await expect(page.getByTestId('task-detail')).toContainText('Shorten cache lifetime');
   await expect(page.getByTestId('pending-approval')).toContainText('Fixture request');
-  expect(await page.evaluate(() => localStorage.getItem('synapbench.shell.layout.v1') ?? '')).toBe(
+  expect(await page.evaluate(() => localStorage.getItem('impkeeper.shell.layout.v1') ?? '')).toBe(
     storedBefore,
   );
   const authority = page.getByRole('button', {

@@ -1,40 +1,40 @@
 # Unix-socket and reverse-proxy service transports
 
-Procedure for exposing the `synapbench serve` product API over the two remaining WP02 remote transport modes: an owner-only Unix-domain socket (`--api-unix-socket`, [runner contract version 26](../contracts/runner-contracts.md), [ADR 0129](../adr/0129-wp05-service-transport-modes.md)) and a loopback plain-HTTP boundary behind a local TLS-terminating reverse proxy (`--api-reverse-proxy` with `--api-trusted-proxy` and `--api-allowed-host`). Everything below is a host procedure: keep secrets and tokens outside the repository and record any live outcome separately from fixture evidence.
+Procedure for exposing the `impkeeper serve` product API over the two remaining WP02 remote transport modes: an owner-only Unix-domain socket (`--api-unix-socket`, [runner contract version 26](../contracts/runner-contracts.md), [ADR 0129](../adr/0129-wp05-service-transport-modes.md)) and a loopback plain-HTTP boundary behind a local TLS-terminating reverse proxy (`--api-reverse-proxy` with `--api-trusted-proxy` and `--api-allowed-host`). Everything below is a host procedure: keep secrets and tokens outside the repository and record any live outcome separately from fixture evidence.
 
-**Evidence boundary.** The automated slice evidence is real-process `synapbench serve` over a temporary Unix socket (mode 0600) and a loopback reverse-proxy fixture with synthetic secrets (`crates/synapbench-cli/tests/service_product_api.rs`). A real reverse-proxy deployment and a real second device are owner-executed live evidence and stay open until recorded.
+**Evidence boundary.** The automated slice evidence is real-process `impkeeper serve` over a temporary Unix socket (mode 0600) and a loopback reverse-proxy fixture with synthetic secrets (`crates/impkeeper-cli/tests/service_product_api.rs`). A real reverse-proxy deployment and a real second device are owner-executed live evidence and stay open until recorded.
 
 ## 1. Common prerequisites
 
-- A built `synapbench` binary with the `synapbench-report-worker` binary beside it (or `--worker <path>`), a prepared project root (for example a copy of `fixtures/mvp/project-a`) and at least one allowed browser origin.
-- Two secret files outside the repository: the one-time enrollment token file (generate with `synapbench enrollment issue --token-file ~/.config/synapbench/enroll.token`) and the owner re-authentication secret (16-512 printable characters each, mode 600).
+- A built `impkeeper` binary with the `impkeeper-report-worker` binary beside it (or `--worker <path>`), a prepared project root (for example a copy of `fixtures/mvp/project-a`) and at least one allowed browser origin.
+- Two secret files outside the repository: the one-time enrollment token file (generate with `impkeeper enrollment issue --token-file ~/.config/impkeeper/enroll.token`) and the owner re-authentication secret (16-512 printable characters each, mode 600).
 - Exactly one transport is selected per invocation: the plain loopback default (`--api-addr`), the LAN TLS pair (`--api-tls-cert`/`--api-tls-key`), `--api-unix-socket <PATH>` or `--api-reverse-proxy` with `--api-trusted-proxy <IP>` and `--api-allowed-host <HOST>`. Mixing transports is refused before the database is opened as `invalid service input: api_mode`. Without `--api-write` the instance is read-only and every write/control route answers `403 {"error":"route_not_allowed"}`.
 
 ```bash
-mkdir -p ~/.config/synapbench ~/.local/share/synapbench
-synapbench enrollment issue --token-file ~/.config/synapbench/enroll.token
-printf '%s' '<owner-reauth-secret>' > ~/.config/synapbench/owner.reauth
-chmod 600 ~/.config/synapbench/owner.reauth
+mkdir -p ~/.config/impkeeper ~/.local/share/impkeeper
+impkeeper enrollment issue --token-file ~/.config/impkeeper/enroll.token
+printf '%s' '<owner-reauth-secret>' > ~/.config/impkeeper/owner.reauth
+chmod 600 ~/.config/impkeeper/owner.reauth
 ```
 
-`enrollment issue` creates the token file mode 0600 and prints only `token_file` and `issued`; retrieve it for the `X-Enrollment-Token` header with `synapbench enrollment show --token-file ~/.config/synapbench/enroll.token` (prints `enrollment_token`). Rotate it while the service is stopped with `synapbench enrollment reissue --token-file ~/.config/synapbench/enroll.token`, then start the service again (a running service keeps its startup token; a running `--api-write` instance offers the admin enrollment routes below). Optionally add `--api-enrollment-token-store ~/.local/share/synapbench/enroll-store.sqlite` to a `--api-write` invocation: the durable store keeps only SHA-256 token hashes across restarts, and the admin routes `GET /api/v1/admin/device-enrollments` (owner session, counts only) and `POST /api/v1/admin/device-enrollments/reissue` (owner with fresh reauthentication, body `{}`) report the token counts and revoke pending tokens while issuing one fresh one; without the flag the accepted in-memory behavior is unchanged and the status route answers `503 {"error":"source_unavailable"}`.
+`enrollment issue` creates the token file mode 0600 and prints only `token_file` and `issued`; retrieve it for the `X-Enrollment-Token` header with `impkeeper enrollment show --token-file ~/.config/impkeeper/enroll.token` (prints `enrollment_token`). Rotate it while the service is stopped with `impkeeper enrollment reissue --token-file ~/.config/impkeeper/enroll.token`, then start the service again (a running service keeps its startup token; a running `--api-write` instance offers the admin enrollment routes below). Optionally add `--api-enrollment-token-store ~/.local/share/impkeeper/enroll-store.sqlite` to a `--api-write` invocation: the durable store keeps only SHA-256 token hashes across restarts, and the admin routes `GET /api/v1/admin/device-enrollments` (owner session, counts only) and `POST /api/v1/admin/device-enrollments/reissue` (owner with fresh reauthentication, body `{}`) report the token counts and revoke pending tokens while issuing one fresh one; without the flag the accepted in-memory behavior is unchanged and the status route answers `503 {"error":"source_unavailable"}`.
 
 ## 2. Unix-socket mode
 
 ```bash
-synapbench serve \
-  --db ~/.local/share/synapbench/service.sqlite \
+impkeeper serve \
+  --db ~/.local/share/impkeeper/service.sqlite \
   --project project-a \
-  --project-root ~/synapbench/project-a \
+  --project-root ~/impkeeper/project-a \
   --report reports/test-report.json \
   --base-url http://127.0.0.1:11500 \
   --model fixture-model --model-version 1 \
-  --stop-file ~/.config/synapbench/service.stop \
+  --stop-file ~/.config/impkeeper/service.stop \
   --api-allowed-origin http://localhost:5173 \
-  --api-audit-db ~/.local/share/synapbench/audit.db \
-  --api-enrollment-token-file ~/.config/synapbench/enroll.token \
-  --api-owner-reauth-file ~/.config/synapbench/owner.reauth \
-  --api-unix-socket ~/.local/share/synapbench/api.sock
+  --api-audit-db ~/.local/share/impkeeper/audit.db \
+  --api-enrollment-token-file ~/.config/impkeeper/enroll.token \
+  --api-owner-reauth-file ~/.config/impkeeper/owner.reauth \
+  --api-unix-socket ~/.local/share/impkeeper/api.sock
 ```
 
 - The first stdout line is the ready line: `{"contract_version":26,"kind":"product_api_ready","address":"<socket-path>"}`; in socket mode `address` is the socket path, not a `host:port`.
@@ -42,16 +42,16 @@ synapbench serve \
 - Example requests (the `Host` header is a plain placeholder; no TCP port is opened):
 
 ```bash
-curl --unix-socket ~/.local/share/synapbench/api.sock http://localhost/health
+curl --unix-socket ~/.local/share/impkeeper/api.sock http://localhost/health
 
-curl --unix-socket ~/.local/share/synapbench/api.sock \
+curl --unix-socket ~/.local/share/impkeeper/api.sock \
   -X POST http://localhost/api/v1/auth/enroll \
   -H "X-Enrollment-Token: <enrollment-token>" \
   -H "X-Device-Name: local-device" \
   -H "Content-Length: 0"
 
-curl --unix-socket ~/.local/share/synapbench/api.sock \
-  -H "Cookie: synapbench_session=<cookie_value>" \
+curl --unix-socket ~/.local/share/impkeeper/api.sock \
+  -H "Cookie: impkeeper_session=<cookie_value>" \
   http://localhost/api/v1/projects/project-a/tasks
 ```
 
@@ -63,22 +63,22 @@ curl --unix-socket ~/.local/share/synapbench/api.sock \
 Run the service on a loopback plain-HTTP address behind a local TLS-terminating reverse proxy that forwards `Host`, `X-Forwarded-Proto` and `X-Forwarded-For`:
 
 ```bash
-synapbench serve \
-  --db ~/.local/share/synapbench/service.sqlite \
+impkeeper serve \
+  --db ~/.local/share/impkeeper/service.sqlite \
   --project project-a \
-  --project-root ~/synapbench/project-a \
+  --project-root ~/impkeeper/project-a \
   --report reports/test-report.json \
   --base-url http://127.0.0.1:11500 \
   --model fixture-model --model-version 1 \
-  --stop-file ~/.config/synapbench/service.stop \
+  --stop-file ~/.config/impkeeper/service.stop \
   --api-addr 127.0.0.1:8443 \
-  --api-allowed-origin https://synapbench.example \
-  --api-audit-db ~/.local/share/synapbench/audit.db \
-  --api-enrollment-token-file ~/.config/synapbench/enroll.token \
-  --api-owner-reauth-file ~/.config/synapbench/owner.reauth \
+  --api-allowed-origin https://impkeeper.example \
+  --api-audit-db ~/.local/share/impkeeper/audit.db \
+  --api-enrollment-token-file ~/.config/impkeeper/enroll.token \
+  --api-owner-reauth-file ~/.config/impkeeper/owner.reauth \
   --api-reverse-proxy \
   --api-trusted-proxy 127.0.0.1 \
-  --api-allowed-host synapbench.example
+  --api-allowed-host impkeeper.example
 ```
 
 - The ready line reports the bound loopback `host:port` (plain HTTP between the proxy and the service; clients use `https://` through the proxy).

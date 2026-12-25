@@ -18,7 +18,7 @@ WEB = HERE / "web"
 DIST = WEB / "dist"
 REPORTS = HERE / "reports"
 RAW = REPORTS / "raw"
-TAURI_BIN = HERE / "src-tauri" / "target" / "release" / "synapbench-wp12-shell-validation"
+TAURI_BIN = HERE / "src-tauri" / "target" / "release" / "impkeeper-wp12-shell-validation"
 MODE_SET = "monaco-editor/esm/vs/editor/editor.api"
 RUNS = 3
 

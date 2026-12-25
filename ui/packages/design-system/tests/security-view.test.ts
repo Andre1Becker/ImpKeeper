@@ -25,7 +25,7 @@ import {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../../..');
 const auditSource = readFileSync(
-  path.join(repoRoot, 'crates/synapbench-security/src/audit.rs'),
+  path.join(repoRoot, 'crates/impkeeper-security/src/audit.rs'),
   'utf8',
 );
 const securitySource = [
@@ -38,7 +38,7 @@ const securitySource = [
   'policy.rs',
   'approvals.rs',
 ]
-  .map((file) => readFileSync(path.join(repoRoot, 'crates/synapbench-security/src', file), 'utf8'))
+  .map((file) => readFileSync(path.join(repoRoot, 'crates/impkeeper-security/src', file), 'utf8'))
   .join('\n');
 
 function rustConst(source: string, name: string): string {

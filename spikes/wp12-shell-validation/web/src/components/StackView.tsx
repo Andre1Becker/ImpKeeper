@@ -159,7 +159,7 @@ export function StackView() {
   return (
     <div className="flex h-full flex-col bg-base text-ink" data-ready={query.isSuccess ? 'true' : 'false'}>
       <header className="flex items-center gap-3 border-b border-white/10 px-4 py-2">
-        <span className="font-semibold">SynapBench</span>
+        <span className="font-semibold">ImpKeeper</span>
         <span className="rounded bg-panel px-2 py-0.5 text-xs text-muted">
           {query.data?.project ?? 'loading'}
         </span>

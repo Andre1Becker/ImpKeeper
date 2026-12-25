@@ -1,4 +1,4 @@
-# Third-party notices — SynapBench UI workspace
+# Third-party notices — ImpKeeper UI workspace
 
 Bundled runtime dependencies, pinned in `package.json` / `package-lock.json`. Font and icon licence texts and the shared React/React DOM MIT text are copied under `ui/licenses/` (`geist-OFL-1.1.txt`, `geist-mono-OFL-1.1.txt`, `phosphor-icons-MIT.txt`, `react-MIT.txt`).
 

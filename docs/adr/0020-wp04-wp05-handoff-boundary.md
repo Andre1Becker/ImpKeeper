@@ -8,7 +8,7 @@
 - Record the handover boundary in the versioned [handoff contract](../contracts/handover-contracts.md) (`HANDOVER_CONTRACT_VERSION = 1`). The runtime receives a trusted typed workflow DAG with explicit dependencies, optional flags, delegation depth, budget cost and write targets, validates structural limits before dispatch and runs ready nodes as supervised sandboxed workers with bounded concurrency.
 - Enforce deterministic failure semantics: required failures fail the workflow, stop new dispatch and skip dependents; optional failures are isolated and still satisfy their dependency edges; completion requires a bounded worker payload with `ok: true` and the expected action; outcomes follow fixed precedence (`failed` > `cancelled` > `budget_exhausted` > `conflict_review_required` > `completed`).
 - Detect competing writers by declared canonical `write_target`, bind each writer to its own isolated root in the fixture, retain both candidates untouched and signal `conflict_review_required` instead of merging. Persistence, reconciliation, promotion and scheduler/recovery behavior remain WP05 scope and are carried forward.
-- Expose the runtime fixture as `synapbench handoff-fixture --scenario <name>` reusing `synapbench-dryrun-worker`; keep the default CI live-call-free.
+- Expose the runtime fixture as `impkeeper handoff-fixture --scenario <name>` reusing `impkeeper-dryrun-worker`; keep the default CI live-call-free.
 
 ## Consequences
 

@@ -19,7 +19,7 @@ def call(db, receiver, *args):
 
 
 def scenario(name, crash_at=None, readback=True, decisions=(None,), expect=None):
-    with tempfile.TemporaryDirectory(prefix="synapbench-2a-") as td:
+    with tempfile.TemporaryDirectory(prefix="impkeeper-2a-") as td:
         td = Path(td)
         db, rec = td / "state.db", td / "receiver.db"
         code, out, err = call(db, rec, "run", *(["--crash-at", crash_at] if crash_at else []))

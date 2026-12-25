@@ -5,7 +5,7 @@
 
 ## Context
 
-The accepted runner (`synapbench run`) and service loop (`synapbench serve`) treat every provider quota failure as a local `orch.wait` or failed finish on the same route. The accepted WP06 failure handler (`Orchestrator::handle_provider_failure` with atomic decision and wait/handover application) and the failover handover with canonical context build exist, but the runner never calls them, so a quota error on the continuation turn cannot switch the same task to an authorized alternative route, and no fallback-denial wait-without-spend is recorded. [MVP task list](../mvp-task-list.md) item 5 asks for documented quota-error injection at the adapter boundary, fallback denial with wait-without-spend, a route switch to provider B through the accepted handover and proof that the completed call is never repeated.
+The accepted runner (`impkeeper run`) and service loop (`impkeeper serve`) treat every provider quota failure as a local `orch.wait` or failed finish on the same route. The accepted WP06 failure handler (`Orchestrator::handle_provider_failure` with atomic decision and wait/handover application) and the failover handover with canonical context build exist, but the runner never calls them, so a quota error on the continuation turn cannot switch the same task to an authorized alternative route, and no fallback-denial wait-without-spend is recorded. [MVP task list](../mvp-task-list.md) item 5 asks for documented quota-error injection at the adapter boundary, fallback denial with wait-without-spend, a route switch to provider B through the accepted handover and proof that the completed call is never repeated.
 
 ## Decision
 

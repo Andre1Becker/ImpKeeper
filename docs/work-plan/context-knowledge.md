@@ -1,6 +1,6 @@
 # Context and knowledge acceptance checks
 
-Part of the [SynapBench work plan](../work-plan.md).
+Part of the [ImpKeeper work plan](../work-plan.md).
 
 Use the [Round 6 policy and benchmark matrix](../round-6-decisions.md), [Round 12](../round-12-decisions.md) and [Round 19](../round-19-decisions.md) for provider-neutral context storage. Compression-compatibility detection and the per-action compression opt-out follow [Round 26](../round-26-decisions.md). Gate D stays open. The following are planned tests, not measured savings.
 

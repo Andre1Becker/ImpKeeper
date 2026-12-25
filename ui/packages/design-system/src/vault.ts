@@ -23,7 +23,7 @@ export const VAULT_STATE_LABELS: Record<VaultStateId, string> = {
   unlocked: 'Unlocked',
 };
 
-/** Fixed WP02 `UnlockMode` order (`crates/synapbench-security/src/vault.rs`). */
+/** Fixed WP02 `UnlockMode` order (`crates/impkeeper-security/src/vault.rs`). */
 export const VAULT_UNLOCK_MODE_ORDER = [
   'manual',
   'desktop_session',

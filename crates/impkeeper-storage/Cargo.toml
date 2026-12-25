@@ -1,0 +1,22 @@
+[package]
+name = "impkeeper-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+impkeeper-core = { path = "../impkeeper-core", version = "0.1.0" }
+impkeeper-context = { path = "../impkeeper-context", version = "0.1.0" }
+impkeeper-knowledge = { path = "../impkeeper-knowledge", version = "0.1.0" }
+impkeeper-extensions = { path = "../impkeeper-extensions", version = "0.1.0" }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+jiff.workspace = true
+sha2.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

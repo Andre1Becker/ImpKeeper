@@ -6,7 +6,7 @@ import {
   LAYOUT_STORAGE_KEY,
   Shell,
   type ShellFixture,
-} from '@synapbench/design-system';
+} from '@impkeeper/design-system';
 import { fixture, hiddenReasoningMarker } from '../src/fixtures';
 
 afterEach(() => {

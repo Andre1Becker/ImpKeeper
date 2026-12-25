@@ -36,7 +36,7 @@ import {
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../../..');
-const etaRs = readFileSync(path.join(repoRoot, 'crates/synapbench-storage/src/eta.rs'), 'utf8');
+const etaRs = readFileSync(path.join(repoRoot, 'crates/impkeeper-storage/src/eta.rs'), 'utf8');
 
 const BASE = 1_768_000_000;
 

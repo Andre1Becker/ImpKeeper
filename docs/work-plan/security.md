@@ -1,6 +1,6 @@
 # Security acceptance checks
 
-Part of the [SynapBench work plan](../work-plan.md).
+Part of the [ImpKeeper work plan](../work-plan.md).
 
 Apply [Round 4](../round-4-decisions.md) across the entire execution path. These checks are planned, not completed.
 

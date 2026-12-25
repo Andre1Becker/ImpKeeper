@@ -7,7 +7,7 @@
 
 - Implement a fixture-scoped MCP client for the modern `2026-07-28` revision only, recorded in the [MCP contract](../contracts/mcp-contract.md) with dated primary sources. The negotiation handshake is `server/discover` plus `-32022` supported-version selection; there is no `initialize` session.
 - Defer legacy `2025-11-25` and earlier handshake compatibility. Dual-era probing adds era detection and legacy session semantics without an in-scope legacy server; a modern `-32022` error never falls back to `initialize`.
-- Keep the transport inside `synapbench-runtime::mcp` using the standard library JSON-RPC framing (stdio newline-delimited, loopback Streamable HTTP over TCP). No new dependencies are introduced.
+- Keep the transport inside `impkeeper-runtime::mcp` using the standard library JSON-RPC framing (stdio newline-delimited, loopback Streamable HTTP over TCP). No new dependencies are introduced.
 - Execute HTTP requests inside the WP02 broker worker closure for the exact endpoint identity so secret values never reach the client; bound responses, pagination, schemas and tool text; fail closed on identity mismatch, schema rejection, deadline expiry, cancellation or oversized input.
 - Keep MCP serving disabled (`MCP_SERVING_ENABLED = false`). Serving and extension activation remain later scope.
 - Run the stdio fixture server under the WP02 `mcp` sandbox profile; the Streamable HTTP fixture is loopback-only inside the fixture process.

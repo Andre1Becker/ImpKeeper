@@ -12,7 +12,7 @@
 
 ## Sandboxed worker boundary
 
-- `synapbench-dryrun-worker` validates mode-specific arguments (relative paths only, bounded find/replace strings, fixed mode list) before isolation and applies a WP02 sandbox profile before any file I/O: `read`/`home-read` → `read` (Landlock read-only), `edit`/`home-set` → `edit` (project-root write), `test` → `build-test`. Missing Landlock or seccomp exits 2 with empty stdout and a `refusing to start` diagnostic.
+- `impkeeper-dryrun-worker` validates mode-specific arguments (relative paths only, bounded find/replace strings, fixed mode list) before isolation and applies a WP02 sandbox profile before any file I/O: `read`/`home-read` → `read` (Landlock read-only), `edit`/`home-set` → `edit` (project-root write), `test` → `build-test`. Missing Landlock or seccomp exits 2 with empty stdout and a `refusing to start` diagnostic.
 - After confinement the worker reads an optional `--outside-probe` file outside the project root; if it is readable the worker exits 3. It then attempts a loopback TCP connect (seccomp denies socket/connect with `EPERM`); if the connection succeeds the worker exits 3. Successful payloads carry `outside_denied: true` and `network_denied: true`.
 - Only after both probes pass does the worker print the `started` handshake and exactly one bounded JSON payload after the requested operation. `--block` parks the worker after the handshake so injected-clock deadlines can kill it deterministically without wall-clock sleeps.
 - Supported fixture operations:

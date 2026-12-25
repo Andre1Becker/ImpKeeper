@@ -18,7 +18,7 @@ Exit codes: `0` checks passed or nothing to check, `1` a check failed (including
 
 | Change class | Paths | Checks |
 |---|---|---|
-| Always | all | `scripts/check-commits.sh <base>..HEAD` (DCO + Conventional Commits), `cargo test --locked -p synapbench-core --test docs_links`, gitleaks over a tracked+untracked non-ignored snapshot when `gitleaks` is installed |
+| Always | all | `scripts/check-commits.sh <base>..HEAD` (DCO + Conventional Commits), `cargo test --locked -p impkeeper-core --test docs_links`, gitleaks over a tracked+untracked non-ignored snapshot when `gitleaks` is installed |
 | `docs` | `docs/**`, `*.md` | the always checks only |
 | `scripts` | `scripts/**` | always checks plus `bash -n` for changed `.sh` and a syntax compile for changed `.py` |
 | `ui` | `ui/**` | always checks plus `ui` `format:check`, `lint`, `typecheck`, `npm test`, `policy:check`, `build` (requires `ui/node_modules` from `cd ui && npm ci`) |

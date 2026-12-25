@@ -938,5 +938,5 @@
     }
   ],
   "profile_id": "owner-golden",
-  "schema": "synapbench.achievements-ui-golden.v1"
+  "schema": "impkeeper.achievements-ui-golden.v1"
 }

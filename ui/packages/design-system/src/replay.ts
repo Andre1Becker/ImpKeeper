@@ -1,8 +1,8 @@
 /**
  * WP01-compatible signed replay cursor verification and read-only fixture
- * replay for the SynapBench WP12 shell.
+ * replay for the ImpKeeper WP12 shell.
  *
- * The cursor format matches `crates/synapbench-core/src/cursor.rs`:
+ * The cursor format matches `crates/impkeeper-core/src/cursor.rs`:
  * `v1.<hex payload>.<hex HMAC-SHA256 signature>` where the payload is the
  * compact JSON object `{"v":1,"project_id":...,"task_id":...,"seq":N}`.
  * Every failure is mapped to a fixed label and resolved as a visible resync

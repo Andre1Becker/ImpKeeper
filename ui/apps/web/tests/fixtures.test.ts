@@ -14,7 +14,7 @@ import {
   FIXTURE_SECURITY_INVALID,
   FIXTURE_VAULT_INVALID,
   validateShellFixture,
-} from '@synapbench/design-system';
+} from '@impkeeper/design-system';
 import { fixture } from '../src/fixtures';
 
 describe('shared fixture validation', () => {

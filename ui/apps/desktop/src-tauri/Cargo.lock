@@ -2642,7 +2642,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "synapbench-desktop"
+name = "impkeeper-desktop"
 version = "0.1.0"
 dependencies = [
  "serde_json",

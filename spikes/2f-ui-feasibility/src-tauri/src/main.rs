@@ -3,5 +3,5 @@
 fn main() {
     tauri::Builder::default()
         .run(tauri::generate_context!())
-        .expect("error while running SynapBench 2f UI spike");
+        .expect("error while running ImpKeeper 2f UI spike");
 }

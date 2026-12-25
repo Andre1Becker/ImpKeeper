@@ -93,7 +93,7 @@ jobs:
       - name: Desktop wrapper release build
         run: cargo build --release --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
       - name: Desktop WebKitGTK smoke
-        run: xvfb-run -a node apps/desktop/smoke/run-smoke.mjs --runs 1 --out /tmp/synapbench-desktop-smoke.json
+        run: xvfb-run -a node apps/desktop/smoke/run-smoke.mjs --runs 1 --out /tmp/impkeeper-desktop-smoke.json
 
   checks:
     runs-on: ubuntu-latest
@@ -115,101 +115,101 @@ jobs:
         run: cargo build --workspace --release --locked
       - name: Reproduce migration and event replay
         run: |
-          cargo run --locked -p synapbench-cli -- migrate --db target/ci-foundation.sqlite
-          cargo run --locked -p synapbench-fixture -- demo --db target/ci-demo.sqlite
+          cargo run --locked -p impkeeper-cli -- migrate --db target/ci-foundation.sqlite
+          cargo run --locked -p impkeeper-fixture -- demo --db target/ci-demo.sqlite
       - name: Run read-only installation doctor
         run: |
-          cargo run --locked -p synapbench-cli -- doctor --db target/ci-foundation.sqlite --json > target/ci-doctor.json
+          cargo run --locked -p impkeeper-cli -- doctor --db target/ci-foundation.sqlite --json > target/ci-doctor.json
           python3 -c "import json; r=json.load(open('target/ci-doctor.json')); assert r['contract_version']==1 and r['passed'] is True; ids=[c['id'] for c in r['checks']]; assert ids==['doctor.binary_version','doctor.data_directory','doctor.schema_migrations','doctor.sqlite_integrity','doctor.audit_chain','doctor.live_call_guard','doctor.canary_scan'], ids; assert sum(r['summary'].values())==len(r['checks']); assert all(c['severity']!='fail' for c in r['checks'])"
       - name: Reproduce WP02 security fixture and verify audit
         run: |
-          cargo run --locked -p synapbench-cli -- security-fixture --dir target/ci-wp02 --audit-db target/ci-wp02/audit.db
-          cargo run --locked -p synapbench-cli -- audit-verify --db target/ci-wp02/audit.db
+          cargo run --locked -p impkeeper-cli -- security-fixture --dir target/ci-wp02 --audit-db target/ci-wp02/audit.db
+          cargo run --locked -p impkeeper-cli -- audit-verify --db target/ci-wp02/audit.db
       - name: Reproduce WP03 provider fixture and verify audit
         run: |
-          cargo run --locked -p synapbench-cli -- provider-fixture --dir target/ci-wp03 --audit-db target/ci-wp03/audit.db
-          cargo run --locked -p synapbench-cli -- audit-verify --db target/ci-wp03/audit.db
+          cargo run --locked -p impkeeper-cli -- provider-fixture --dir target/ci-wp03 --audit-db target/ci-wp03/audit.db
+          cargo run --locked -p impkeeper-cli -- audit-verify --db target/ci-wp03/audit.db
       - name: Reproduce WP03 live-smoke policy fixture
-        run: cargo run --locked -p synapbench-cli -- live-smoke-fixture --dir target/ci-wp03-live
+        run: cargo run --locked -p impkeeper-cli -- live-smoke-fixture --dir target/ci-wp03-live
       - name: Reproduce WP03 subscription OAuth fixture
-        run: cargo run --locked -p synapbench-cli -- subscription-fixture --dir target/ci-wp03-subscription
+        run: cargo run --locked -p impkeeper-cli -- subscription-fixture --dir target/ci-wp03-subscription
       - name: Reproduce WP04 runtime fixtures
         run: |
-          cargo build --locked -p synapbench-cli --bins
-          cargo run --locked -p synapbench-cli -- runtime-fixture --scenario citation
-          cargo run --locked -p synapbench-cli -- runtime-fixture --scenario process-read
-          cargo run --locked -p synapbench-cli -- mcp-fixture --scenario stdio-discover
-          cargo run --locked -p synapbench-cli -- mcp-fixture --scenario http-discover
-          cargo run --locked -p synapbench-cli -- dry-run --scenario coding-dry-run
-          cargo run --locked -p synapbench-cli -- dry-run --scenario home-dry-run
-          cargo run --locked -p synapbench-cli -- handoff-fixture --scenario parallel-join
-          cargo run --locked -p synapbench-cli -- handoff-fixture --scenario competing-writes
-          cargo run --locked -p synapbench-cli -- browser-fixture --scenario profile-isolation
-          cargo run --locked -p synapbench-cli -- browser-fixture --scenario assisted-login
-          cargo run --locked -p synapbench-cli -- browser-fixture --scenario upload-approved
-          cargo run --locked -p synapbench-cli -- browser-fixture --scenario untrusted-instruction
-          cargo run --locked -p synapbench-cli -- pool-fixture --scenario workflow-contention
-          cargo run --locked -p synapbench-cli -- pool-fixture --scenario workflow-budget-refund
-          cargo run --locked -p synapbench-cli -- pool-fixture --scenario workflow-peak
-          cargo run --locked -p synapbench-cli -- pool-fixture --scenario saturation
-          cargo run --locked -p synapbench-cli -- pool-fixture --scenario queue-timeout
-          cargo run --locked -p synapbench-cli -- pool-fixture --scenario queue-order
-          cargo run --locked -p synapbench-cli -- pool-fixture --scenario queue-head-removal
-          cargo run --locked -p synapbench-cli -- pool-fixture --scenario multi-tool
-          cargo run --locked -p synapbench-cli -- shell-fixture --scenario allowed-command
-          cargo run --locked -p synapbench-cli -- shell-fixture --scenario command-denied
-          cargo run --locked -p synapbench-cli -- shell-fixture --scenario approval-approved
-          cargo run --locked -p synapbench-cli -- shell-fixture --scenario timeout
-          cargo run --locked -p synapbench-cli -- shell-fixture --scenario pool-bounded
+          cargo build --locked -p impkeeper-cli --bins
+          cargo run --locked -p impkeeper-cli -- runtime-fixture --scenario citation
+          cargo run --locked -p impkeeper-cli -- runtime-fixture --scenario process-read
+          cargo run --locked -p impkeeper-cli -- mcp-fixture --scenario stdio-discover
+          cargo run --locked -p impkeeper-cli -- mcp-fixture --scenario http-discover
+          cargo run --locked -p impkeeper-cli -- dry-run --scenario coding-dry-run
+          cargo run --locked -p impkeeper-cli -- dry-run --scenario home-dry-run
+          cargo run --locked -p impkeeper-cli -- handoff-fixture --scenario parallel-join
+          cargo run --locked -p impkeeper-cli -- handoff-fixture --scenario competing-writes
+          cargo run --locked -p impkeeper-cli -- browser-fixture --scenario profile-isolation
+          cargo run --locked -p impkeeper-cli -- browser-fixture --scenario assisted-login
+          cargo run --locked -p impkeeper-cli -- browser-fixture --scenario upload-approved
+          cargo run --locked -p impkeeper-cli -- browser-fixture --scenario untrusted-instruction
+          cargo run --locked -p impkeeper-cli -- pool-fixture --scenario workflow-contention
+          cargo run --locked -p impkeeper-cli -- pool-fixture --scenario workflow-budget-refund
+          cargo run --locked -p impkeeper-cli -- pool-fixture --scenario workflow-peak
+          cargo run --locked -p impkeeper-cli -- pool-fixture --scenario saturation
+          cargo run --locked -p impkeeper-cli -- pool-fixture --scenario queue-timeout
+          cargo run --locked -p impkeeper-cli -- pool-fixture --scenario queue-order
+          cargo run --locked -p impkeeper-cli -- pool-fixture --scenario queue-head-removal
+          cargo run --locked -p impkeeper-cli -- pool-fixture --scenario multi-tool
+          cargo run --locked -p impkeeper-cli -- shell-fixture --scenario allowed-command
+          cargo run --locked -p impkeeper-cli -- shell-fixture --scenario command-denied
+          cargo run --locked -p impkeeper-cli -- shell-fixture --scenario approval-approved
+          cargo run --locked -p impkeeper-cli -- shell-fixture --scenario timeout
+          cargo run --locked -p impkeeper-cli -- shell-fixture --scenario pool-bounded
       - name: Reproduce WP05 orchestrator fixtures
         run: |
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario queue-leases
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario restart-no-duplicate
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario controls-recovery
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario authority-blocks
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario journal-recovery
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario steering-invalidation
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario wait-revalidation
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario delegation-reconciliation
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario delegation-join
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario delegation-authority
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario delegation-worker-limits
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario delegation-nesting
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario delegation-evidence
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario conflict-promotion
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario loop-detection
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario drift-stagnation
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario triggers-scheduler
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario emergency-stop
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario session-handover
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario eta-values
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario quota-failover
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario quota-failover-integration
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario route-scope-policy
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario health-clock-gates
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario cost-evidence
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario trace-usage
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario context-engine
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario context-continuation
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario context-profiles-compression
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario context-cache-inspector
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario context-benchmark
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario knowledge-index
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario knowledge-branches
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario knowledge-lifecycle
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario knowledge-retention
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario knowledge-telemetry
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario extension-registry
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario extension-lockfile
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario extension-worker
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario extension-workflow
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario extension-provenance
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario handover-continuity
-          cargo run --locked -p synapbench-cli -- orchestrator-fixture --scenario activity-achievements
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario queue-leases
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario restart-no-duplicate
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario controls-recovery
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario authority-blocks
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario journal-recovery
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario steering-invalidation
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario wait-revalidation
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario delegation-reconciliation
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario delegation-join
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario delegation-authority
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario delegation-worker-limits
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario delegation-nesting
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario delegation-evidence
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario conflict-promotion
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario loop-detection
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario drift-stagnation
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario triggers-scheduler
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario emergency-stop
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario session-handover
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario eta-values
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario quota-failover
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario quota-failover-integration
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario route-scope-policy
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario health-clock-gates
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario cost-evidence
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario trace-usage
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario context-engine
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario context-continuation
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario context-profiles-compression
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario context-cache-inspector
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario context-benchmark
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario knowledge-index
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario knowledge-branches
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario knowledge-lifecycle
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario knowledge-retention
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario knowledge-telemetry
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario extension-registry
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario extension-lockfile
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario extension-worker
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario extension-workflow
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario extension-provenance
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario handover-continuity
+          cargo run --locked -p impkeeper-cli -- orchestrator-fixture --scenario activity-achievements
       - name: Default CI rejects live provider calls
         run: |
-          unset SYNAPBENCH_ALLOW_LIVE_CALLS SYNAPBENCH_LIVE_ROUTES SYNAPBENCH_COST_CEILING_EUR
-          cargo run --locked -p synapbench-cli -- assert-live-calls-disabled
+          unset IMPKEEPER_ALLOW_LIVE_CALLS IMPKEEPER_LIVE_ROUTES IMPKEEPER_COST_CEILING_EUR
+          cargo run --locked -p impkeeper-cli -- assert-live-calls-disabled
       - name: Install cargo-deny
         run: cargo install --locked cargo-deny --version 0.22.2
       - name: License and advisory check

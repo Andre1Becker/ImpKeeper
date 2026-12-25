@@ -2,7 +2,7 @@
  * Pure deterministic WP17 activity-office projection over recorded fixture
  * facts.
  *
- * Mirrors `synapbench-core::activity_achievements::project_office`
+ * Mirrors `impkeeper-core::activity_achievements::project_office`
  * (docs/contracts/activity-achievements-contracts.md v1): four permanent desks,
  * two shared seats, stable seats through retries/steering/handovers, an
  * off-screen waiting count, fixed worker states and speech-bubble verbs,

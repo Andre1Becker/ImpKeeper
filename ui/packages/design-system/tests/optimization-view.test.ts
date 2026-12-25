@@ -48,10 +48,7 @@ import {
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../../..');
-const quotaSource = readFileSync(
-  path.join(repoRoot, 'crates/synapbench-core/src/quota.rs'),
-  'utf8',
-);
+const quotaSource = readFileSync(path.join(repoRoot, 'crates/impkeeper-core/src/quota.rs'), 'utf8');
 
 function quotaEnumArms(source: string, name: string): string[] {
   const marker = `quota_enum!(${name} {`;

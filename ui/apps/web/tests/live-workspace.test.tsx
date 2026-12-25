@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { LiveWorkspace } from '@synapbench/design-system';
+import { LiveWorkspace } from '@impkeeper/design-system';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const golden = JSON.parse(
@@ -327,7 +327,7 @@ describe('live product API workspace', () => {
     await settle();
     const textarea = screen.getByTestId('live-draft') as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: 'draft: investigate failing test' } });
-    expect(storage.map.get('synapbench.live.draft.v1.golden-project.task-alpha')).toBe(
+    expect(storage.map.get('impkeeper.live.draft.v1.golden-project.task-alpha')).toBe(
       JSON.stringify({ version: 1, text: 'draft: investigate failing test' }),
     );
     first.unmount();
@@ -349,7 +349,7 @@ describe('live product API workspace', () => {
     cleanup();
 
     const malformed = memoryStorage();
-    malformed.setItem('synapbench.live.draft.v1.golden-project.task-alpha', '{broken');
+    malformed.setItem('impkeeper.live.draft.v1.golden-project.task-alpha', '{broken');
     render(
       <LiveWorkspace
         storage={malformed}
@@ -379,7 +379,7 @@ describe('live product API workspace', () => {
     await settle();
     const goalInput = screen.getByTestId('live-goal-input') as HTMLInputElement;
     fireEvent.change(goalInput, { target: { value: 'inspect the failing report' } });
-    expect(storage.map.get('synapbench.live.goal.v1.golden-project')).toBe(
+    expect(storage.map.get('impkeeper.live.goal.v1.golden-project')).toBe(
       JSON.stringify({ version: 1, goal: 'inspect the failing report' }),
     );
     first.unmount();
@@ -401,7 +401,7 @@ describe('live product API workspace', () => {
     cleanup();
 
     const malformed = memoryStorage();
-    malformed.setItem('synapbench.live.goal.v1.golden-project', '{broken');
+    malformed.setItem('impkeeper.live.goal.v1.golden-project', '{broken');
     render(
       <LiveWorkspace
         storage={malformed}
@@ -461,13 +461,13 @@ describe('live product API workspace', () => {
     fireEvent.change(screen.getByTestId('live-goal-input'), {
       target: { value: 'inspect the failing report' },
     });
-    expect(storage.map.get('synapbench.live.goal.v1.golden-project')).toBe(
+    expect(storage.map.get('impkeeper.live.goal.v1.golden-project')).toBe(
       JSON.stringify({ version: 1, goal: 'inspect the failing report' }),
     );
     fireEvent.click(screen.getByTestId('live-disconnect'));
     expect(screen.getByTestId('live-connect-form')).toBeTruthy();
     expect((screen.queryByTestId('live-goal-input') as HTMLInputElement | null) ?? null).toBeNull();
-    expect(storage.map.get('synapbench.live.goal.v1.golden-project')).toBe(
+    expect(storage.map.get('impkeeper.live.goal.v1.golden-project')).toBe(
       JSON.stringify({ version: 1, goal: '' }),
     );
   });
@@ -625,7 +625,7 @@ describe('live product API workspace', () => {
     fireEvent.change(screen.getByTestId('live-goal-input'), {
       target: { value: 'inspect the failing report' },
     });
-    expect(storage.map.get('synapbench.live.goal.v1.golden-project')).toBe(
+    expect(storage.map.get('impkeeper.live.goal.v1.golden-project')).toBe(
       JSON.stringify({ version: 1, goal: 'inspect the failing report' }),
     );
     fireEvent.click(screen.getByTestId('live-submit-review'));
@@ -647,7 +647,7 @@ describe('live product API workspace', () => {
     expect(screen.getByTestId('live-task-task-gamma').getAttribute('aria-pressed')).toBe('true');
     expect((screen.getByTestId('live-task-id-input') as HTMLInputElement).value).toBe('');
     expect((screen.getByTestId('live-goal-input') as HTMLInputElement).value).toBe('');
-    expect(storage.map.get('synapbench.live.goal.v1.golden-project')).toBe(
+    expect(storage.map.get('impkeeper.live.goal.v1.golden-project')).toBe(
       JSON.stringify({ version: 1, goal: '' }),
     );
     expect(screen.getByTestId('live-write-status').textContent).toContain(
@@ -671,7 +671,7 @@ describe('live product API workspace', () => {
       getItem: base.getItem,
       setItem: (key: string, value: string) => {
         if (
-          key === 'synapbench.live.goal.v1.golden-project' &&
+          key === 'impkeeper.live.goal.v1.golden-project' &&
           value === JSON.stringify({ version: 1, goal: '' })
         ) {
           throw new Error('quota exceeded');
@@ -722,7 +722,7 @@ describe('live product API workspace', () => {
     fireEvent.change(screen.getByTestId('live-goal-input'), {
       target: { value: 'inspect the failing report' },
     });
-    expect(storage.map.get('synapbench.live.goal.v1.golden-project')).toBe(
+    expect(storage.map.get('impkeeper.live.goal.v1.golden-project')).toBe(
       JSON.stringify({ version: 1, goal: 'inspect the failing report' }),
     );
     fireEvent.click(screen.getByTestId('live-submit-review'));
@@ -732,7 +732,7 @@ describe('live product API workspace', () => {
       'interface_live_goal_draft',
     );
     expect((screen.getByTestId('live-goal-input') as HTMLInputElement).value).toBe('');
-    expect(storage.map.get('synapbench.live.goal.v1.golden-project')).toBe(
+    expect(storage.map.get('impkeeper.live.goal.v1.golden-project')).toBe(
       JSON.stringify({ version: 1, goal: 'inspect the failing report' }),
     );
 
@@ -742,7 +742,7 @@ describe('live product API workspace', () => {
     fireEvent.click(screen.getByTestId('live-disconnect'));
     expect(screen.getByTestId('live-connect-form')).toBeTruthy();
     expect(screen.getByTestId('live-error').textContent).toContain('interface_live_goal_draft');
-    expect(storage.map.get('synapbench.live.goal.v1.golden-project')).toBe(
+    expect(storage.map.get('impkeeper.live.goal.v1.golden-project')).toBe(
       JSON.stringify({ version: 1, goal: 'second goal' }),
     );
   });
@@ -3836,8 +3836,8 @@ describe('live product API workspace', () => {
 });
 
 describe('live cursor retention across reload', () => {
-  const CURSOR_KEY = `synapbench.live.cursor.v1.${golden.project_id}.${golden.task_id}`;
-  const BETA_KEY = `synapbench.live.cursor.v1.${golden.project_id}.task-beta`;
+  const CURSOR_KEY = `impkeeper.live.cursor.v1.${golden.project_id}.${golden.task_id}`;
+  const BETA_KEY = `impkeeper.live.cursor.v1.${golden.project_id}.task-beta`;
 
   function storedCursor(cursor: string): string {
     return JSON.stringify({ version: 1, cursor });
@@ -4214,9 +4214,9 @@ describe('live cursor retention across reload', () => {
   it('keeps cursors scoped per project across project switches', async () => {
     const storage = memoryStorage();
     const blocks = goldenFrameBlocks();
-    const FIRST_KEY = `synapbench.live.cursor.v1.${golden.project_id}.${golden.task_id}`;
+    const FIRST_KEY = `impkeeper.live.cursor.v1.${golden.project_id}.${golden.task_id}`;
     const SECOND_PROJECT = 'project-beta';
-    const SECOND_KEY = `synapbench.live.cursor.v1.${SECOND_PROJECT}.${golden.task_id}`;
+    const SECOND_KEY = `impkeeper.live.cursor.v1.${SECOND_PROJECT}.${golden.task_id}`;
     storage.map.set(FIRST_KEY, storedCursor('v1.first-project-cursor'));
     storage.map.set(SECOND_KEY, storedCursor('v1.second-project-cursor'));
     const betaFrame = `id: 1\nevent: task_event\ndata: ${JSON.stringify({

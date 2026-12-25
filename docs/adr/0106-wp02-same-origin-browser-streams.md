@@ -1,7 +1,7 @@
 # ADR 0106 — WP02 same-origin browser stream acceptance
 
 - Status: accepted under the standing owner approval after implementation CI [51051039181](https://github.com/Andre1Becker/SynapBench/actions/runs/51051039181) passed on `b5e35cb`; independently reviewed (findings applied) and locally verified
-- Decision scope: the WP02 remote boundary CSRF/Origin check for GET stream subscriptions (`crates/synapbench-security/src/remote.rs` `authenticate`), the [security contracts](../contracts/security-contracts.md) remote boundary wording and the [product API contracts](../contracts/product-api-contracts.md) authorization-boundary wording; no product API wire version, schema, event type or crate dependency change
+- Decision scope: the WP02 remote boundary CSRF/Origin check for GET stream subscriptions (`crates/impkeeper-security/src/remote.rs` `authenticate`), the [security contracts](../contracts/security-contracts.md) remote boundary wording and the [product API contracts](../contracts/product-api-contracts.md) authorization-boundary wording; no product API wire version, schema, event type or crate dependency change
 
 ## Context
 
@@ -16,7 +16,7 @@ The accepted WP02 remote boundary requires an allowlisted `Origin` header and th
 ## Consequences
 
 - A same-origin browser page can subscribe to the product API event stream with its HttpOnly session cookie and in-memory CSRF token; a cross-site page cannot set `Sec-Fetch-Site` or the CSRF token and stays refused, and state-changing requests from browsers still carry `Origin` and hit the allowlist check.
-- The WP12 live workspace (ADR 0105) works against a same-origin reverse-proxy deployment without CORS headers; no `synapbench serve` CLI or product API wire version changes.
+- The WP12 live workspace (ADR 0105) works against a same-origin reverse-proxy deployment without CORS headers; no `impkeeper serve` CLI or product API wire version changes.
 - The rule is a deliberate widening of the Origin check for same-origin GET stream requests only; an independent security review reviewed the boundary change (state-changing scoping, signal variants and audit coverage covered by fixture tests) and its findings were applied before slice acceptance. The boundary does not record a separate origin-source decision for accepted streams; the existing stream audit entries stay unchanged.
 
 ## Alternatives rejected

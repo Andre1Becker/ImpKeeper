@@ -1,4 +1,4 @@
-# SynapBench WP00 spikes
+# ImpKeeper WP00 spikes
 
 Disposable experiments for WP00 prototypes **2a–2f**, constrained by the [1c threat model](../docs/discovery/1c-threat-model.md) and the [prototype interface contracts](../docs/discovery/2-prototype-contracts.md). All evidence here is **fixture/local evidence only**: no live provider accounts, no credentials, no paid calls, no remote deployment.
 

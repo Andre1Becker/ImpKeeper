@@ -3,7 +3,7 @@ import { Resvg } from '@resvg/resvg-js';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-const root = 'out/synapbench-brand';
+const root = 'out/impkeeper-brand';
 
 const renderPng = (source, target, fitWidth) => {
   const svg = readFileSync(`${root}/${source}`, 'utf8');
@@ -13,27 +13,27 @@ const renderPng = (source, target, fitWidth) => {
 };
 
 const iconSourceForSize = (size) => {
-  if (size <= 32) return 'app-icon/synapbench-app-icon-small.svg';
-  if (size <= 64) return 'app-icon/synapbench-app-icon-flat.svg';
-  return 'app-icon/synapbench-app-icon.svg';
+  if (size <= 32) return 'app-icon/impkeeper-app-icon-small.svg';
+  if (size <= 64) return 'app-icon/impkeeper-app-icon-flat.svg';
+  return 'app-icon/impkeeper-app-icon.svg';
 };
 
 for (const size of [16, 22, 24, 32, 48, 64, 128, 256, 512]) {
-  renderPng(iconSourceForSize(size), `linux/hicolor/${size}x${size}/apps/synapbench.png`, size);
+  renderPng(iconSourceForSize(size), `linux/hicolor/${size}x${size}/apps/impkeeper.png`, size);
 }
 for (const size of [64, 128, 256, 512, 1024]) {
-  renderPng(iconSourceForSize(size), `app-icon/png/synapbench-app-icon-${size}.png`, size);
+  renderPng(iconSourceForSize(size), `app-icon/png/impkeeper-app-icon-${size}.png`, size);
 }
 for (const size of [16, 32, 48]) {
-  renderPng('symbol/synapbench-symbol-small.svg', `web/favicon-${size}.png`, size);
+  renderPng('symbol/impkeeper-symbol-small.svg', `web/favicon-${size}.png`, size);
 }
-renderPng('app-icon/synapbench-app-icon.svg', 'web/apple-touch-icon.png', 180);
-renderPng('app-icon/synapbench-app-icon.svg', 'web/icon-192.png', 192);
-renderPng('app-icon/synapbench-app-icon.svg', 'web/icon-512.png', 512);
+renderPng('app-icon/impkeeper-app-icon.svg', 'web/apple-touch-icon.png', 180);
+renderPng('app-icon/impkeeper-app-icon.svg', 'web/icon-192.png', 192);
+renderPng('app-icon/impkeeper-app-icon.svg', 'web/icon-512.png', 512);
 
 for (const size of [64, 128, 256, 512, 1024]) {
-  renderPng('symbol/synapbench-symbol.svg', `symbol/png/synapbench-symbol-${size}.png`, size);
-  renderPng('symbol/synapbench-symbol-glow.svg', `symbol/png/synapbench-symbol-glow-${size}.png`, size);
+  renderPng('symbol/impkeeper-symbol.svg', `symbol/png/impkeeper-symbol-${size}.png`, size);
+  renderPng('symbol/impkeeper-symbol-glow.svg', `symbol/png/impkeeper-symbol-glow-${size}.png`, size);
 }
 
 const logos = [
@@ -42,8 +42,8 @@ const logos = [
   'wordmark-dark-bg', 'wordmark-light-bg',
 ];
 for (const name of logos) {
-  renderPng(`logo/synapbench-${name}.svg`, `logo/png/synapbench-${name}-1x.png`, 600);
-  renderPng(`logo/synapbench-${name}.svg`, `logo/png/synapbench-${name}-2x.png`, 1200);
+  renderPng(`logo/impkeeper-${name}.svg`, `logo/png/impkeeper-${name}-1x.png`, 600);
+  renderPng(`logo/impkeeper-${name}.svg`, `logo/png/impkeeper-${name}-2x.png`, 1200);
 }
 
 renderPng('github/social-preview.svg', 'github/social-preview.png', 1280);

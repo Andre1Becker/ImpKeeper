@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { Shell } from '@synapbench/design-system';
+import { Shell } from '@impkeeper/design-system';
 import { fixture, hiddenReasoningMarker } from '../src/fixtures';
 
 afterEach(() => {
@@ -302,7 +302,7 @@ describe('coding scenario end state', () => {
     expect(screen.getByTestId('coding-simulation-state').textContent).toBe(
       'Approved once. Both changes applied in the simulation.',
     );
-    const stored = localStorage.getItem('synapbench.shell.layout.v1') ?? '';
+    const stored = localStorage.getItem('impkeeper.shell.layout.v1') ?? '';
     expect(stored).not.toContain('coding-approved');
     expect(stored).not.toContain('approved');
     expect(stored).not.toContain('question-');

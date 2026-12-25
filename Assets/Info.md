@@ -1,6 +1,6 @@
 # Brand assets
 
-Graphic assets for SynapBench live in [`brand/`](brand/README.md): the complete brand kit with SVGs, PNG exports, Linux icon tree, favicons and GitHub headers, plus its generator sources (`brand/source/`).
+Graphic assets for ImpKeeper live in [`brand/`](brand/README.md): the complete brand kit with SVGs, PNG exports, Linux icon tree, favicons and GitHub headers, plus its generator sources (`brand/source/`).
 
 Design direction, palette and usage rules are documented in [docs/brand.md](../docs/brand.md).
 

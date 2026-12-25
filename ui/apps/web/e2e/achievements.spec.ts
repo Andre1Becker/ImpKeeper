@@ -285,7 +285,7 @@ test('achievements unlock toast and notices stay read-only and session-only', as
   await expect(toast).not.toContainText('First Light');
   const taskDetailBefore = await page.getByTestId('task-detail').innerText();
   const storedBefore = await page.evaluate(
-    () => localStorage.getItem('synapbench.shell.layout.v1') ?? '',
+    () => localStorage.getItem('impkeeper.shell.layout.v1') ?? '',
   );
   expect(storedBefore).not.toContain('achievement');
   expect(storedBefore).not.toContain('unseen');
@@ -300,7 +300,7 @@ test('achievements unlock toast and notices stay read-only and session-only', as
   await expect(page.getByTestId('achievements-mark-seen')).toBeDisabled();
   await expect(page.getByTestId('achievements-unseen')).toContainText('Unseen achievements: 0');
   const storedAfter = await page.evaluate(
-    () => localStorage.getItem('synapbench.shell.layout.v1') ?? '',
+    () => localStorage.getItem('impkeeper.shell.layout.v1') ?? '',
   );
   expect(storedAfter).toBe(storedBefore);
 
@@ -326,9 +326,7 @@ test('achievements stay profile-wide across layout presets, scenarios and palett
   await page.getByTestId('appearance-light').click();
   await expect(page.getByTestId('achievements-summary')).toContainText('3 of 17 unlocked');
   await expect(page.getByTestId('profile-unseen-marker')).toContainText('2 unseen');
-  const stored = await page.evaluate(
-    () => localStorage.getItem('synapbench.shell.layout.v1') ?? '',
-  );
+  const stored = await page.evaluate(() => localStorage.getItem('impkeeper.shell.layout.v1') ?? '');
   expect(stored).not.toContain('achievement');
   expect(stored).not.toContain('unseen');
   expect(stored).not.toContain('owner-profile');

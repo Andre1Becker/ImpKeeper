@@ -12,7 +12,7 @@ This brief does not authorize live model calls, real accounts, production or phy
 
 ## Scope
 
-- Proposed implementation paths: a `crates/synapbench-runtime/` crate; minimal wiring in `synapbench-core`, `synapbench-security`, `synapbench-providers`, `synapbench-cli` and `synapbench-fixture`; workspace manifest/lockfile and synthetic data under `fixtures/`. No storage migration unless separately scoped and reviewed. Do not weaken existing policies or change completed package result records.
+- Proposed implementation paths: a `crates/impkeeper-runtime/` crate; minimal wiring in `impkeeper-core`, `impkeeper-security`, `impkeeper-providers`, `impkeeper-cli` and `impkeeper-fixture`; workspace manifest/lockfile and synthetic data under `fixtures/`. No storage migration unless separately scoped and reviewed. Do not weaken existing policies or change completed package result records.
 - Record agreed interfaces in `docs/contracts/runtime-contracts.md` before parallel implementation. Record significant design trade-offs under `docs/adr/`. Extend `scripts/` and `.github/workflows/ci.yml` only for reproducible WP04 gates; keep default CI live-call-free.
 - Permitted tools after approval: local Rust/Git toolchain and existing CI gates; fake clocks; generated certificates; disposable project roots, isolated subprocesses, browser profiles and loopback fixtures; public versioned specifications; pinned build dependencies subject to existing license and dependency policy. No real credentials or devices, unrelated MCP servers, external transfers or elevated execution.
 

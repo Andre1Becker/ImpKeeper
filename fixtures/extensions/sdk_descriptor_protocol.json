@@ -14,6 +14,6 @@
     "examples",
     "documentation"
   ],
-  "package_name": "synapbench-extension-protocol",
+  "package_name": "impkeeper-extension-protocol",
   "python_core_required": false
 }

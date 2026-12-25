@@ -1,6 +1,6 @@
 -- WP05 orchestrator schema: durable leases, attempt history, versioned
 -- checkpoint history and lifecycle columns on the shared tasks table.
--- Applied exactly once inside a transaction by synapbench-storage.
+-- Applied exactly once inside a transaction by impkeeper-storage.
 
 ALTER TABLE tasks ADD COLUMN resume_policy TEXT NOT NULL DEFAULT 'auto';
 ALTER TABLE tasks ADD COLUMN next_eligible_at INTEGER;

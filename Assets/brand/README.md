@@ -1,4 +1,4 @@
-# SynapBench Brand Kit
+# ImpKeeper Brand Kit
 
 Accent `#E4507A` (on light backgrounds `#C7365F`) · Background `#0B0F17` · Text `#E8ECF3`
 Wordmark: Unbounded SemiBold (600), outlined to paths. The font does not need to be installed.
@@ -27,7 +27,7 @@ cp -r linux/hicolor/* ~/.local/share/icons/hicolor/
 gtk-update-icon-cache ~/.local/share/icons/hicolor
 ```
 
-In your `.desktop` file: `Icon=synapbench`
+In your `.desktop` file: `Icon=impkeeper`
 
 ## GitHub
 
@@ -38,7 +38,7 @@ README hero that switches with the GitHub theme:
 ```html
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="Assets/brand/github/readme-hero-dark.png">
-  <img alt="SynapBench – an agent runtime and orchestrator" src="Assets/brand/github/readme-hero-light.png">
+  <img alt="ImpKeeper – an agent runtime and orchestrator" src="Assets/brand/github/readme-hero-light.png">
 </picture>
 ```
 
@@ -52,4 +52,4 @@ pip install fonttools brotli uharfbuzz pillow
 python3 build.py && node render.mjs
 ```
 
-The output goes to `out/synapbench-brand/`. `favicon.ico` is built separately from `web/favicon-{16,32,48}.png` with Pillow.
+The output goes to `out/impkeeper-brand/`. `favicon.ico` is built separately from `web/favicon-{16,32,48}.png` with Pillow.

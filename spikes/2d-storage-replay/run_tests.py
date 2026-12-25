@@ -35,7 +35,7 @@ def check_integrity(conn, expect_agree=True):
 
 def main():
     results = []
-    with tempfile.TemporaryDirectory(prefix="synapbench-2d-") as td:
+    with tempfile.TemporaryDirectory(prefix="impkeeper-2d-") as td:
         td = Path(td)
 
         # 1. Crash before commit: neither state nor event persisted.

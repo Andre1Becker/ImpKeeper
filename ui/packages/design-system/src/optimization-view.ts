@@ -4,7 +4,7 @@
  * The model reads only the strict, fail-closed read-model payload defined by
  * `docs/contracts/optimization-view-contracts.md` (contract 1, ADR 0150). The
  * five-label evidence order binds to the WP10 `TelemetryLabel` enum in
- * `crates/synapbench-core/src/quota.rs`; the optimizer mode, target, status,
+ * `crates/impkeeper-core/src/quota.rs`; the optimizer mode, target, status,
  * risk, regression-check outcome, approval-state and unit vocabularies are
  * UI-defined fixture vocabulary derived from Round 7 Q104/Q105/Q114 and the
  * WP14 brief. The model never approves, rejects, defers, tests, applies,
@@ -21,7 +21,7 @@ import { formatRecordedUtcDateTime } from './views';
 export const OPTIMIZATION_VIEW_CONTRACT_VERSION = 1;
 export const OPTIMIZATION_PAYLOAD_INVALID = 'interface_optimization_payload';
 
-/** Fixed WP10 `TelemetryLabel` order (`crates/synapbench-core/src/quota.rs`, 5 labels). */
+/** Fixed WP10 `TelemetryLabel` order (`crates/impkeeper-core/src/quota.rs`, 5 labels). */
 export const OPTIMIZATION_EVIDENCE_LABEL_ORDER = [
   'measured',
   'provider_reported',

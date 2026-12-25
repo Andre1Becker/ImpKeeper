@@ -224,7 +224,7 @@
       const head = el('div', 'msg-head');
       const avatar = ph('pulse');
       avatar.classList.add('msg-avatar');
-      head.append(avatar, el('span', 'msg-who', 'SynapBench'), el('span', 'msg-role', 'Answer'));
+      head.append(avatar, el('span', 'msg-who', 'ImpKeeper'), el('span', 'msg-role', 'Answer'));
       card.append(head);
       const answer = el('p', 'answer-text');
       answer.id = 'answerText';

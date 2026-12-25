@@ -1,22 +1,22 @@
-// Standalone evidence probe: published skill directory -> SynapBench package.
+// Standalone evidence probe: published skill directory -> ImpKeeper package.
 // See "Published-directory package check" in the WP09 brief for invocation.
 // Arguments: <directory holding the pinned SKILL.md and LICENSE.txt> <scratch dir>.
 use std::path::Path;
 
-use synapbench_core::clock::FixedClock;
-use synapbench_core::ids::DeterministicRandom;
-use synapbench_core::redaction::Redactor;
-use synapbench_extensions::approval::{activation_approval_binding, review_approval_binding};
-use synapbench_extensions::{
+use impkeeper_core::clock::FixedClock;
+use impkeeper_core::ids::DeterministicRandom;
+use impkeeper_core::redaction::Redactor;
+use impkeeper_extensions::approval::{activation_approval_binding, review_approval_binding};
+use impkeeper_extensions::{
     CatalogFilter, FileKind, PackageSnapshot, content_sha256, parse_manifest, parse_skill_md,
     validate_package,
 };
-use synapbench_orchestrator::{
+use impkeeper_orchestrator::{
     ExtensionActivationRequest, ExtensionAuthority, ExtensionInstallRequest, ExtensionKey,
     ExtensionReviewRequest, InstallScope, InstallState, InstallTarget, Orchestrator,
     OrchestratorError, ScopeContext, ScopeRef, extension_approval_scope,
 };
-use synapbench_security::approvals::{ApprovalStore, ReauthProof, reject_model_authority};
+use impkeeper_security::approvals::{ApprovalStore, ReauthProof, reject_model_authority};
 
 const SKILL_SHA256: &str = "1120b3769e2985cefb3d25be981b1f914abeba57ae079b83c20c666c164fa9fe";
 const LICENSE_SHA256: &str = "bc6b3af2f331cbc7fb0da1344efb2cbe5877a31498b4d70dbc7000f3405a1362";
@@ -32,7 +32,7 @@ fn label<T>(result: Result<T, OrchestratorError>) -> &'static str {
 
 fn approve(
     store: &ApprovalStore,
-    binding: &synapbench_extensions::approval::ExtensionApprovalBinding,
+    binding: &impkeeper_extensions::approval::ExtensionApprovalBinding,
 ) -> String {
     let scope = extension_approval_scope(binding);
     let id = store.submit(scope.clone(), None, false).expect("submit");
@@ -65,7 +65,7 @@ fn main() {
     published.sort();
     assert_eq!(published, ["LICENSE.txt", "SKILL.md"]);
 
-    // 1. The published directory carries no SynapBench manifest; the frontmatter
+    // 1. The published directory carries no ImpKeeper manifest; the frontmatter
     //    license sentence is not a manifest license token.
     let (front, body) = parse_skill_md(&skill_md).expect("frontmatter");
     let frontmatter_license = front.license.clone().expect("license text");

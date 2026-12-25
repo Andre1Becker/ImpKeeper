@@ -1,4 +1,4 @@
-"""Builds the SynapBench brand kit as SVG sources (text outlined to paths)."""
+"""Builds the ImpKeeper brand kit as SVG sources (text outlined to paths)."""
 import math
 import os
 import uharfbuzz as hb
@@ -6,7 +6,7 @@ from fontTools.ttLib import TTFont
 from fontTools.pens.svgPathPen import SVGPathPen
 from fontTools.pens.transformPen import TransformPen
 
-OUT = "out/synapbench-brand"
+OUT = "out/impkeeper-brand"
 ACCENT = "#E4507A"
 ACCENT_ON_LIGHT = "#C7365F"
 INK_DARK_BG = "#E8ECF3"
@@ -120,7 +120,7 @@ def placedSymbol(x, y, size, color=ACCENT, glow=False, small=False, filterId="gl
     return f'<g transform="translate({x:.2f} {y:.2f}) scale({scale:.4f})"{filterAttr}>{symbolBody(color, small)}</g>'
 
 
-def svgDoc(width, height, body, defs="", title="SynapBench"):
+def svgDoc(width, height, body, defs="", title="ImpKeeper"):
     defsBlock = f"<defs>{defs}</defs>" if defs else ""
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img">'
@@ -145,7 +145,7 @@ def appIcon(size=1024, glow=True, small=False):
         f'<rect x="1.5" y="1.5" width="{size - 3}" height="{size - 3}" rx="{radius - 1.5}" fill="none" stroke="#1F2633" stroke-width="3"/>'
         + placedSymbol(offset, offset, symbolSize, glow=glow, small=small)
     )
-    return svgDoc(size, size, body, defs, "SynapBench app icon")
+    return svgDoc(size, size, body, defs, "ImpKeeper app icon")
 
 
 def horizontalLogo(inkColor, accentColor, glow=False):
@@ -213,7 +213,7 @@ def banner(width, height, symbolSize, fontSize, taglineLines, light=False):
         + placedSymbol(left, symbolY, symbolSize, accent, glow=not light)
         + text + lines
     )
-    return svgDoc(width, height, body, glowFilter("glow", 10), "SynapBench – an agent runtime and orchestrator")
+    return svgDoc(width, height, body, glowFilter("glow", 10), "ImpKeeper – an agent runtime and orchestrator")
 
 
 def main():
@@ -221,27 +221,27 @@ def main():
     line2 = "Tasks that outlive models, sessions and limits."
 
     # Master symbol
-    write("symbol/synapbench-symbol.svg", svgDoc(200, 200, symbolBody(ACCENT), title="SynapBench symbol"))
-    write("symbol/synapbench-symbol-small.svg", svgDoc(200, 200, symbolBody(ACCENT, small=True), title="SynapBench symbol (16-32 px)"))
-    write("symbol/synapbench-symbol-glow.svg", svgDoc(240, 240, placedSymbol(20, 20, 200, glow=True), glowFilter("glow", 10)))
-    write("symbol/synapbench-symbol-white.svg", svgDoc(200, 200, symbolBody("#FFFFFF")))
-    write("symbol/synapbench-symbol-black.svg", svgDoc(200, 200, symbolBody("#000000")))
+    write("symbol/impkeeper-symbol.svg", svgDoc(200, 200, symbolBody(ACCENT), title="ImpKeeper symbol"))
+    write("symbol/impkeeper-symbol-small.svg", svgDoc(200, 200, symbolBody(ACCENT, small=True), title="ImpKeeper symbol (16-32 px)"))
+    write("symbol/impkeeper-symbol-glow.svg", svgDoc(240, 240, placedSymbol(20, 20, 200, glow=True), glowFilter("glow", 10)))
+    write("symbol/impkeeper-symbol-white.svg", svgDoc(200, 200, symbolBody("#FFFFFF")))
+    write("symbol/impkeeper-symbol-black.svg", svgDoc(200, 200, symbolBody("#000000")))
 
     # App icons
-    write("app-icon/synapbench-app-icon.svg", appIcon(1024, glow=True))
-    write("app-icon/synapbench-app-icon-flat.svg", appIcon(1024, glow=False))
-    write("app-icon/synapbench-app-icon-small.svg", appIcon(1024, glow=False, small=True))
-    write("linux/hicolor/scalable/apps/synapbench.svg", appIcon(1024, glow=True))
+    write("app-icon/impkeeper-app-icon.svg", appIcon(1024, glow=True))
+    write("app-icon/impkeeper-app-icon-flat.svg", appIcon(1024, glow=False))
+    write("app-icon/impkeeper-app-icon-small.svg", appIcon(1024, glow=False, small=True))
+    write("linux/hicolor/scalable/apps/impkeeper.svg", appIcon(1024, glow=True))
     symbolic = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 200 200">' + symbolBody("#2E3436", small=True) + "</svg>\n"
-    write("linux/hicolor/symbolic/apps/synapbench-symbolic.svg", symbolic)
+    write("linux/hicolor/symbolic/apps/impkeeper-symbolic.svg", symbolic)
 
     # In-app logos
     for theme, ink, accent in (("dark-bg", INK_DARK_BG, ACCENT), ("light-bg", INK_LIGHT_BG, ACCENT_ON_LIGHT)):
-        write(f"logo/synapbench-logo-horizontal-{theme}.svg", horizontalLogo(ink, accent))
-        write(f"logo/synapbench-logo-stacked-{theme}.svg", stackedLogo(ink, accent))
-        write(f"logo/synapbench-wordmark-{theme}.svg", wordmarkOnly(ink, accent))
-    write("logo/synapbench-logo-horizontal-dark-bg-glow.svg", horizontalLogo(INK_DARK_BG, ACCENT, glow=True))
-    write("logo/synapbench-logo-stacked-dark-bg-glow.svg", stackedLogo(INK_DARK_BG, ACCENT, glow=True))
+        write(f"logo/impkeeper-logo-horizontal-{theme}.svg", horizontalLogo(ink, accent))
+        write(f"logo/impkeeper-logo-stacked-{theme}.svg", stackedLogo(ink, accent))
+        write(f"logo/impkeeper-wordmark-{theme}.svg", wordmarkOnly(ink, accent))
+    write("logo/impkeeper-logo-horizontal-dark-bg-glow.svg", horizontalLogo(INK_DARK_BG, ACCENT, glow=True))
+    write("logo/impkeeper-logo-stacked-dark-bg-glow.svg", stackedLogo(INK_DARK_BG, ACCENT, glow=True))
 
     # GitHub
     socialLines = [(line1, 32, "muted"), (line2, 26, "soft")]
@@ -251,7 +251,7 @@ def main():
     write("github/readme-hero-light.svg", banner(1280, 400, 200, 72, heroLines, light=True))
 
     # Favicon source
-    write("web/favicon.svg", svgDoc(200, 200, symbolBody(ACCENT, small=True), title="SynapBench"))
+    write("web/favicon.svg", svgDoc(200, 200, symbolBody(ACCENT, small=True), title="ImpKeeper"))
 
 
 if __name__ == "__main__":

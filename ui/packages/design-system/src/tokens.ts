@@ -1,5 +1,5 @@
 /**
- * SynapBench shared design system tokens.
+ * ImpKeeper shared design system tokens.
  *
  * Single source of truth for semantic colour roles, typography, radii and
  * motion. The committed CSS in `styles/tokens.css` must match these tables;

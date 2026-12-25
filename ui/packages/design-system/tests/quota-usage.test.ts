@@ -45,21 +45,21 @@ import {
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../../..');
-const coreQuota = readFileSync(path.join(repoRoot, 'crates/synapbench-core/src/quota.rs'), 'utf8');
+const coreQuota = readFileSync(path.join(repoRoot, 'crates/impkeeper-core/src/quota.rs'), 'utf8');
 const storageQuota = readFileSync(
-  path.join(repoRoot, 'crates/synapbench-storage/src/quota.rs'),
+  path.join(repoRoot, 'crates/impkeeper-storage/src/quota.rs'),
   'utf8',
 );
 const productApi = readFileSync(
-  path.join(repoRoot, 'crates/synapbench-security/src/product_api.rs'),
+  path.join(repoRoot, 'crates/impkeeper-security/src/product_api.rs'),
   'utf8',
 );
 const remoteSource = readFileSync(
-  path.join(repoRoot, 'crates/synapbench-security/src/remote.rs'),
+  path.join(repoRoot, 'crates/impkeeper-security/src/remote.rs'),
   'utf8',
 );
 const providerQuotaUsage = readFileSync(
-  path.join(repoRoot, 'crates/synapbench-providers/src/quota_usage.rs'),
+  path.join(repoRoot, 'crates/impkeeper-providers/src/quota_usage.rs'),
   'utf8',
 );
 

@@ -275,10 +275,10 @@ export const LIVE_API_BASE_INVALID = 'interface_live_api_base';
 
 export const LIVE_SSE_BUFFER_MAX_CHARS = 262_144;
 export const LIVE_STREAM_MAX_EVENTS = 10_000;
-export const LIVE_DRAFT_KEY_PREFIX = 'synapbench.live.draft.v1';
+export const LIVE_DRAFT_KEY_PREFIX = 'impkeeper.live.draft.v1';
 export const LIVE_DRAFT_MAX_CHARS = 4000;
-export const LIVE_GOAL_DRAFT_KEY_PREFIX = 'synapbench.live.goal.v1';
-export const LIVE_CURSOR_KEY_PREFIX = ['synapbench', 'live', 'cursor', 'v1'].join('.');
+export const LIVE_GOAL_DRAFT_KEY_PREFIX = 'impkeeper.live.goal.v1';
+export const LIVE_CURSOR_KEY_PREFIX = ['impkeeper', 'live', 'cursor', 'v1'].join('.');
 export const LIVE_CURSOR_STORE_KEYS = ['version', 'cursor'] as const;
 export const LIVE_DEFAULT_RETRY_BASE_MS = 250;
 export const LIVE_DEFAULT_RETRY_MAX_MS = 2000;

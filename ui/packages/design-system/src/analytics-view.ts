@@ -15,7 +15,7 @@ import type { ParseResult } from './events';
 export const ANALYTICS_VIEW_CONTRACT_VERSION = 1;
 export const ANALYTICS_PAYLOAD_INVALID = 'interface_analytics_payload';
 
-/** Fixed WP10 `TelemetryLabel` order (`crates/synapbench-core/src/quota.rs`, 5 labels). */
+/** Fixed WP10 `TelemetryLabel` order (`crates/impkeeper-core/src/quota.rs`, 5 labels). */
 export const ANALYTICS_EVIDENCE_LABEL_ORDER = [
   'measured',
   'provider_reported',

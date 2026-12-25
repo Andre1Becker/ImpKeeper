@@ -679,7 +679,7 @@ export function LiveWorkspace({
       return;
     }
     const previous = document.title;
-    document.title = 'SynapBench | Workbench live';
+    document.title = 'ImpKeeper | Workbench live';
     return () => {
       document.title = previous;
     };
@@ -2214,7 +2214,7 @@ export function LiveWorkspace({
           <span className="sb-live-brand" aria-hidden="true">
             <span className="ph ph-plugs-connected" aria-hidden="true" />
           </span>
-          <h1>SynapBench Workbench</h1>
+          <h1>ImpKeeper Workbench</h1>
           <span className="sb-live-tag" data-testid="live-tag">
             <span className="ph ph-broadcast" aria-hidden="true" />
             {LIVE_SOURCE_LABEL}

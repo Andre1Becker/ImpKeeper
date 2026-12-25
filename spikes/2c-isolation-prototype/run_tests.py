@@ -37,7 +37,7 @@ def expect_denied(fn, expected_codes=None):
 
 def run():
     results = []
-    with tempfile.TemporaryDirectory(prefix="synapbench-2c-") as td:
+    with tempfile.TemporaryDirectory(prefix="impkeeper-2c-") as td:
         root = Path(td)
         pa, pb = make_fixtures(root)
         policy = Policy(root)

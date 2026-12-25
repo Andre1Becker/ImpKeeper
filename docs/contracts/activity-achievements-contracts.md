@@ -33,7 +33,7 @@ Every schema-31 activity/achievements API fails closed with `StorageError::Activ
 
 ## Deterministic office projection (Q228–Q240)
 
-`synapbench-core::activity_achievements::project_office(input: &OfficeProjectionInput) -> Result<OfficeProjection, ActivityError>` is a pure function over one project's recorded facts and an injected-clock-free snapshot. `Database::activity_office_projection(project_id)` loads those facts in one read transaction and calls it; it writes nothing, emits no event and reads no clock.
+`impkeeper-core::activity_achievements::project_office(input: &OfficeProjectionInput) -> Result<OfficeProjection, ActivityError>` is a pure function over one project's recorded facts and an injected-clock-free snapshot. `Database::activity_office_projection(project_id)` loads those facts in one read transaction and calls it; it writes nothing, emits no event and reads no clock.
 
 `OfficeProjectionInput { project_id, events, tasks, slots }`:
 
@@ -94,7 +94,7 @@ Every schema-31 activity/achievements API fails closed with `StorageError::Activ
 
 `restart_recovery_recorded` has the exact payload `{ project_id, task_id }`: the trusted host recorded that a restart recovery resumed that task from retained state. `achievement_unlocked` has the exact payload `{ goal_id, unlocked_at }` (catalogue id and injected clock timestamp) and is written only by the reducer.
 
-**Trigger mapping** (evaluated by `synapbench-core::activity_achievements::evaluate_achievement_facts` in catalogue order; a malformed recorded fact needed by an evaluation fails `activity_payload`):
+**Trigger mapping** (evaluated by `impkeeper-core::activity_achievements::evaluate_achievement_facts` in catalogue order; a malformed recorded fact needed by an evaluation fails `activity_payload`):
 
 1. `first-light` — at least one verified completion fact exists.
 2. `steady-hands` — at least ten distinct verified completion facts exist. Bounded visible progress `current = min(count, 10)`, `target = 10`.

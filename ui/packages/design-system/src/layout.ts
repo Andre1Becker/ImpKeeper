@@ -60,7 +60,7 @@ export interface ShellLayoutState {
   shortcuts: ShortcutMap;
 }
 
-export const LAYOUT_STORAGE_KEY = 'synapbench.shell.layout.v1';
+export const LAYOUT_STORAGE_KEY = 'impkeeper.shell.layout.v1';
 export const LAYOUT_STATE_INVALID = 'interface_layout_state';
 
 export function defaultLayoutState(): ShellLayoutState {

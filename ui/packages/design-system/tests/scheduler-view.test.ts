@@ -42,7 +42,7 @@ import {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../../..');
 const triggersSource = readFileSync(
-  path.join(repoRoot, 'crates/synapbench-storage/src/triggers.rs'),
+  path.join(repoRoot, 'crates/impkeeper-storage/src/triggers.rs'),
   'utf8',
 );
 

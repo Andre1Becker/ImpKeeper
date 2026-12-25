@@ -1,6 +1,6 @@
 # Extension and migration acceptance checks
 
-Part of the [SynapBench work plan](../work-plan.md).
+Part of the [ImpKeeper work plan](../work-plan.md).
 
 Apply [Round 8](../round-8-decisions.md). Local management is an MVP requirement; Git installation, registry services, SDKs and migration are separate increments. An import target is not a verified compatibility claim. The following are planned checks, not results.
 

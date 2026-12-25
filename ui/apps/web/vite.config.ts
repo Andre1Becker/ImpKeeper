@@ -11,11 +11,11 @@ export default defineConfig({
   resolve: {
     alias: [
       {
-        find: '@synapbench/design-system/styles.css',
+        find: '@impkeeper/design-system/styles.css',
         replacement: path.resolve(here, '../../packages/design-system/src/styles/index.css'),
       },
       {
-        find: /^@synapbench\/design-system$/,
+        find: /^@impkeeper\/design-system$/,
         replacement: path.resolve(here, '../../packages/design-system/src/index.ts'),
       },
     ],

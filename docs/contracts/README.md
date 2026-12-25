@@ -1,6 +1,6 @@
 # Contracts
 
-Public contracts between SynapBench packages. The format is decided in [ADR 0116](../adr/0116-contract-document-format.md):
+Public contracts between ImpKeeper packages. The format is decided in [ADR 0116](../adr/0116-contract-document-format.md):
 
 - A contract document states only the current contract: a short field table (constants, schema, owner, latest change, history links), a scope section and topic sections. A slice edits the affected topic section; it does not append a per-version section or extend a status line.
 - Version history lives in `changelog/<contract-file-name>.md`, one table row per version.

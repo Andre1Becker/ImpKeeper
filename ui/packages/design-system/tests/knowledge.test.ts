@@ -47,15 +47,15 @@ import {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../../..');
 const modelSource = readFileSync(
-  path.join(repoRoot, 'crates/synapbench-knowledge/src/model.rs'),
+  path.join(repoRoot, 'crates/impkeeper-knowledge/src/model.rs'),
   'utf8',
 );
 const indexSource = readFileSync(
-  path.join(repoRoot, 'crates/synapbench-knowledge/src/index.rs'),
+  path.join(repoRoot, 'crates/impkeeper-knowledge/src/index.rs'),
   'utf8',
 );
 const storageSource = readFileSync(
-  path.join(repoRoot, 'crates/synapbench-storage/src/knowledge.rs'),
+  path.join(repoRoot, 'crates/impkeeper-storage/src/knowledge.rs'),
   'utf8',
 );
 

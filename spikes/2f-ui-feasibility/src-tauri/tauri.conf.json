@@ -1,15 +1,15 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "synapbench-ui-spike",
+  "productName": "impkeeper-ui-spike",
   "version": "0.1.0",
-  "identifier": "org.synapbench.uispike",
+  "identifier": "org.impkeeper.uispike",
   "build": {
     "frontendDist": "../web/dist"
   },
   "app": {
     "windows": [
       {
-        "title": "SynapBench 2f UI spike",
+        "title": "ImpKeeper 2f UI spike",
         "width": 1440,
         "height": 960,
         "url": "index.html?autorun=1&host=tauri-webkitgtk&api=http://127.0.0.1:18765"

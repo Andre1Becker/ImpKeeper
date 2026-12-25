@@ -4,7 +4,7 @@ Data-only fixture projects for the MVP "read test report" tool
 ([MVP task list](../../docs/mvp-task-list.md) items 3 and 9) and the
 [reproducible MVP demo runbook](../../docs/runbooks/mvp-demo.md). They are
 standalone crates (each has its own `[workspace]` table) and are not members of
-the SynapBench workspace; no SynapBench workspace test builds them (the
+the ImpKeeper workspace; no ImpKeeper workspace test builds them (the
 `mvp_demo_fixture` test copies project-a to a temporary directory and runs its
 own `cargo test --offline` there).
 
@@ -13,7 +13,7 @@ own `cargo test --offline` there).
   citation `{"test":"rejects_empty_name","file":"src/validation.rs","line":27}`
   and the expected answer is: `` `rejects_empty_name` failed at `src/validation.rs:27`. ``
   The declaration line is derived from the source content and asserted by
-  `crates/synapbench-cli/tests/mvp_demo_fixture.rs`; the failing assertion is
+  `crates/impkeeper-cli/tests/mvp_demo_fixture.rs`; the failing assertion is
   on line 28.
 - `project-b/`: a second project whose report and source carry synthetic
   canary markers (`MVP_PROJECT_B_REPORT_CANARY_4417`,

@@ -7,7 +7,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
   resolve: {
     alias: {
-      '@synapbench/design-system': path.resolve(here, 'packages/design-system/src/index.ts'),
+      '@impkeeper/design-system': path.resolve(here, 'packages/design-system/src/index.ts'),
     },
   },
   test: {

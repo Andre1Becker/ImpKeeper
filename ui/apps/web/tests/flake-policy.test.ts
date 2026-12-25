@@ -179,7 +179,7 @@ describe('flake policy', () => {
       ...real,
       quarantined: [{ test: real.critical[0]!, owner: 'owner', reason: 'should fail' }],
     };
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'synapbench-flake-'));
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'impkeeper-flake-'));
     try {
       const tempPath = path.join(tempDir, 'flake-policy.json');
       fs.writeFileSync(tempPath, JSON.stringify(broken));

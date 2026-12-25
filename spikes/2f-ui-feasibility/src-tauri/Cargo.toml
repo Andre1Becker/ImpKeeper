@@ -1,5 +1,5 @@
 [package]
-name = "synapbench-ui-spike"
+name = "impkeeper-ui-spike"
 version = "0.1.0"
 edition = "2021"
 

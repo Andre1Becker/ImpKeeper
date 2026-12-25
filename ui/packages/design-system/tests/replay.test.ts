@@ -28,11 +28,11 @@ import {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../../..');
 const cursorSource = readFileSync(
-  path.join(repoRoot, 'crates/synapbench-core/src/cursor.rs'),
+  path.join(repoRoot, 'crates/impkeeper-core/src/cursor.rs'),
   'utf8',
 );
 
-// Cursor produced by the Rust `synapbench_core::cursor::encode_cursor` with this
+// Cursor produced by the Rust `impkeeper_core::cursor::encode_cursor` with this
 // simulation key (verified against the Rust crate before recording the vector).
 const RUST_CURSOR_KEY = 'Local simulation replay cursor fixture key; not a credential';
 const RUST_CURSOR =

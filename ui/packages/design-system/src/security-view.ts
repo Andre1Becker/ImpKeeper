@@ -15,7 +15,7 @@ import type { ParseResult } from './events';
 export const SECURITY_VIEW_CONTRACT_VERSION = 1;
 export const SECURITY_PAYLOAD_INVALID = 'interface_security_payload';
 
-/** Fixed WP02 `AuditAction` order (`crates/synapbench-security/src/audit.rs`, 20 tokens). */
+/** Fixed WP02 `AuditAction` order (`crates/impkeeper-security/src/audit.rs`, 20 tokens). */
 export const SECURITY_ACTION_ORDER = [
   'auth_success',
   'auth_failure',
@@ -65,7 +65,7 @@ export const SECURITY_ACTION_LABELS: Record<SecurityActionId, string> = {
 /**
  * UI-defined audit outcome fixture vocabulary. Rust stores the audit outcome as
  * a free-form `outcome: String` with no enum; every label below is a literal
- * used in `crates/synapbench-security/src` and is bound in the contract test.
+ * used in `crates/impkeeper-security/src` and is bound in the contract test.
  */
 export const SECURITY_OUTCOME_ORDER = [
   'allowed',

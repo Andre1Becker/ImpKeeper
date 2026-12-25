@@ -1,17 +1,17 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/synapbench-core",
-    "crates/synapbench-context",
-    "crates/synapbench-knowledge",
-    "crates/synapbench-extensions",
-    "crates/synapbench-storage",
-    "crates/synapbench-security",
-    "crates/synapbench-providers",
-    "crates/synapbench-runtime",
-    "crates/synapbench-orchestrator",
-    "crates/synapbench-cli",
-    "crates/synapbench-fixture",
+    "crates/impkeeper-core",
+    "crates/impkeeper-context",
+    "crates/impkeeper-knowledge",
+    "crates/impkeeper-extensions",
+    "crates/impkeeper-storage",
+    "crates/impkeeper-security",
+    "crates/impkeeper-providers",
+    "crates/impkeeper-runtime",
+    "crates/impkeeper-orchestrator",
+    "crates/impkeeper-cli",
+    "crates/impkeeper-fixture",
 ]
 
 [workspace.package]
@@ -20,7 +20,7 @@ edition = "2024"
 license = "Apache-2.0"
 rust-version = "1.98"
 authors = ["Andre1Becker"]
-repository = "https://github.com/Andre1Becker/SynapBench"
+repository = "https://github.com/Andre1Becker/ImpKeeper"
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }

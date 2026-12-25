@@ -41,7 +41,7 @@ Continuing a task through a different authorized account or provider when the cu
 A provider-imposed usage allowance. Its remaining amount or reset time may be unknown.
 
 **Plan quota window**:
-A provider-limited usage window of a subscription plan (for example a rolling five-hour window or a weekly limit) with its reported usage and reset. Distinct from a SynapBench session.
+A provider-limited usage window of a subscription plan (for example a rolling five-hour window or a weekly limit) with its reported usage and reset. Distinct from a ImpKeeper session.
 
 **Budget**:
 A user-defined limit on the resources a task may consume. Available quota does not override a budget.
@@ -153,7 +153,7 @@ Starting alternative approaches to the same step within a separate budget, only 
 The central view of pending owner decisions across tasks (approvals, clarification questions, fallback and quota decisions, optimization proposals), ordered by blocking impact.
 
 **Installation doctor**:
-The read-only `synapbench doctor` CLI command that checks durable installation state offline (migrations, storage integrity, audit chain, live-call guard, vault and route metadata, extension data, knowledge index, tool registrations, emergency stop, UI version) and reports stable check IDs with severities `ok`, `info`, `warn` or `fail`, non-ok remediation hints, a `--json` report and exit code 1 on failure (or on warnings with `--strict`). It never writes, calls a provider, prints secret values or executes extension-supplied check code.
+The read-only `impkeeper doctor` CLI command that checks durable installation state offline (migrations, storage integrity, audit chain, live-call guard, vault and route metadata, extension data, knowledge index, tool registrations, emergency stop, UI version) and reports stable check IDs with severities `ok`, `info`, `warn` or `fail`, non-ok remediation hints, a `--json` report and exit code 1 on failure (or on warnings with `--strict`). It never writes, calls a provider, prints secret values or executes extension-supplied check code.
 
 **Model recommendation**:
 The single per-task suggested model and effort shown in the task composer with its short reason and ranked alternates, derived from the WP11 ranking (Q98 rules, optional System 1 assist under a per-scope opt-out, WP10 registry history), labelled with its basis and Q101 evidence class. It is advisory only and never changes pins, routing modes, project policy, budget or consent.
@@ -165,7 +165,7 @@ A named, reusable bundle of defaults (agent persona/instructions, autonomy level
 The guided setup (CLI first, UI later over the same step contract) that runs when the durable setup record is missing or incomplete and ends with review, activation and a doctor run. Mandatory steps: deployment mode, owner authentication, vault and unlock mode, first project and first agent profile; other steps are skippable with safe defaults.
 
 **Setup manifest**:
-The versioned file passed to `synapbench setup --manifest` by another harness or provisioning tool to run the same setup steps non-interactively (with `--dry-run` preview). It contains only references to secrets, never secret values, and completes the same setup record so the first-run wizard does not appear.
+The versioned file passed to `impkeeper setup --manifest` by another harness or provisioning tool to run the same setup steps non-interactively (with `--dry-run` preview). It contains only references to secrets, never secret values, and completes the same setup record so the first-run wizard does not appear.
 
 **Interface level**:
 A named bundle of presentation settings — workspace preset, activity density, visual density and panel visibility, and contextual-surfacing mode — selected in one step: Chat, Focus, Workbench (default), Control Center or Custom (any individually changed axis). It changes presentation only, never permissions, autonomy, approvals or behaviour; pending approvals, emergency stop, active project and running/blocked state stay visible on every level. The interface may adapt presentation to the user's habits through confirmed suggestions from local interaction counters (Round 28 Q323, Q328–Q331); manually set values stay pinned.

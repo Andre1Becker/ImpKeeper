@@ -1002,7 +1002,7 @@ export function Shell({ fixture, timeZone }: ShellProps) {
                 />
               </svg>
             </span>
-            <span className="sb-brand-name">SynapBench</span>
+            <span className="sb-brand-name">ImpKeeper</span>
           </div>
           <button
             type="button"

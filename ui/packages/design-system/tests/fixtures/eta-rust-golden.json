@@ -1,6 +1,6 @@
 {
   "contract": "docs/contracts/eta-contracts.md",
-  "generated_by": "cargo test -p synapbench-orchestrator --test eta_ui_golden (UPDATE_ETA_GOLDEN=1)",
+  "generated_by": "cargo test -p impkeeper-orchestrator --test eta_ui_golden (UPDATE_ETA_GOLDEN=1)",
   "records": [
     {
       "created_at": 1767225600,

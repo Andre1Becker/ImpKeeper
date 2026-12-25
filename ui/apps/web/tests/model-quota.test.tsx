@@ -8,8 +8,8 @@ import {
   QUOTA_USAGE_PRODUCT_API_CONTRACT_VERSION,
   UI_CONTRACT_VERSION,
   type QuotaUsageSnapshot,
-} from '@synapbench/design-system';
-import { Shell } from '@synapbench/design-system';
+} from '@impkeeper/design-system';
+import { Shell } from '@impkeeper/design-system';
 import { fixture } from '../src/fixtures';
 
 afterEach(() => {

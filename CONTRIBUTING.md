@@ -1,6 +1,6 @@
-# Contributing to SynapBench
+# Contributing to ImpKeeper
 
-SynapBench is in planning. Start with the [work plan](docs/work-plan.md) and discuss changes to scope, security boundaries or public interfaces before implementation.
+ImpKeeper is in planning. Start with the [work plan](docs/work-plan.md) and discuss changes to scope, security boundaries or public interfaces before implementation.
 
 - Write in English. Keep each change focused and explain which requirement it addresses.
 - Run `scripts/pre-push.sh` before pushing to run the fast local gate (commit policy, docs links, secret scan and change-specific checks); the remote CI run remains the full gate. See the [local pre-push gate](docs/runbooks/local-gates.md).

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>SynapBench mobile companion — layout and density study</title>
+<title>ImpKeeper mobile companion — layout and density study</title>
 <style>
 @font-face {
   font-family: 'Geist'; font-style: normal; font-display: swap; font-weight: 100 900;
@@ -212,7 +212,7 @@ code { font-family: var(--font-mono); font-size: .92em; background: var(--code-b
 </head>
 <body>
 <header class="study-head">
-  <p class="kicker">SynapBench mobile companion · study / simulation · fixture data only</p>
+  <p class="kicker">ImpKeeper mobile companion · study / simulation · fixture data only</p>
   <h1>Layout and density study — three lettered options</h1>
   <p>Same Workbench fixture data and Relay default palette in each option; only layout and density differ. Phones are illustrative and their controls are not interactive — use the study controls below to switch scenario states across all three options. Study tokens are not final semantic tokens, and screenshots or state checks are not contrast or WCAG evidence.</p>
   <div class="legend" role="group" aria-label="Shared Relay study tokens">
@@ -243,7 +243,7 @@ code { font-family: var(--font-mono); font-size: .92em; background: var(--code-b
 <div class="phone-slot">
   <div class="phone" data-state="coding" data-option="A" data-hold="false">
     <div class="phone-shell">
-      <div class="phone-statusbar" aria-hidden="true"><span>9:41</span><span>SynapBench study</span></div>
+      <div class="phone-statusbar" aria-hidden="true"><span>9:41</span><span>ImpKeeper study</span></div>
       <header class="apptop">
         <span class="project-chip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Tidepool</span></span>
         <span class="state-pills"><span class="pill pill-idle state-question-resting">Ready</span><span class="pill pill-live state-question-running"><span class="live-dot" aria-hidden="true"></span>Working</span><span class="pill pill-warn state-coding"><span class="status-mark" aria-hidden="true">◆</span>Pending approval</span><span class="pill pill-warn state-goal"><span class="status-mark" aria-hidden="true">■</span>Blocked</span></span>
@@ -257,7 +257,7 @@ code { font-family: var(--font-mono); font-size: .92em; background: var(--code-b
     <p class="user-line">How long do we cache tide readings?</p>
   </div>
   <div class="doc-block">
-    <p class="assistant-label">SynapBench</p>
+    <p class="assistant-label">ImpKeeper</p>
     <p>Tidepool caches each reading for one minute. The TTL setting in <code>src/config.js</code> is 60 seconds.</p>
     <p class="mono-chip">src/config.js:14 · TTL = 60</p>
   </div>
@@ -270,7 +270,7 @@ code { font-family: var(--font-mono); font-size: .92em; background: var(--code-b
     <p class="user-line">How long do we cache tide readings?</p>
   </div>
   <div class="doc-block">
-    <p class="assistant-label">SynapBench</p>
+    <p class="assistant-label">ImpKeeper</p>
     <p class="running-line">Tidepool caches each reading for <span class="caret" aria-hidden="true"></span></p>
     <div class="live-activity"><span class="live-dot" aria-hidden="true"></span><span>Reading <code>src/config.js</code></span><span class="dim">· grouped activity</span></div>
   </div>
@@ -283,7 +283,7 @@ code { font-family: var(--font-mono); font-size: .92em; background: var(--code-b
     <p class="user-line">Keep tide readings fresh: the test expects a 30-second cache.</p>
   </div>
   <div class="doc-block">
-    <p class="assistant-label">SynapBench</p>
+    <p class="assistant-label">ImpKeeper</p>
     <p>The cache lifetime is 60 seconds in <code>src/config.js</code>, but the test expects 30. I prepared a two-file change and need approval before writing.</p>
     <div class="activity-row"><span class="chev" aria-hidden="true">›</span><span class="activity-text">Prepared two changes in <code>src/config.js</code> and <code>test/cache.js</code></span></div>
   </div>
@@ -312,7 +312,7 @@ code { font-family: var(--font-mono); font-size: .92em; background: var(--code-b
 
       </div>
       <div class="composer" aria-label="Composer (illustrative)">
-        <span class="composer-field">Message SynapBench…</span>
+        <span class="composer-field">Message ImpKeeper…</span>
         <span class="composer-meta"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-7-6 16-3-7z"/></svg></span>
       </div>
       
@@ -355,7 +355,7 @@ code { font-family: var(--font-mono); font-size: .92em; background: var(--code-b
 <div class="phone-slot">
   <div class="phone" data-state="coding" data-option="B" data-hold="false">
     <div class="phone-shell">
-      <div class="phone-statusbar" aria-hidden="true"><span>9:41</span><span>SynapBench study</span></div>
+      <div class="phone-statusbar" aria-hidden="true"><span>9:41</span><span>ImpKeeper study</span></div>
       <header class="apptop">
         <span class="project-chip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Tidepool</span></span>
         <span class="state-pills"><span class="pill pill-idle state-question-resting">Ready</span><span class="pill pill-live state-question-running"><span class="live-dot" aria-hidden="true"></span>Working</span><span class="pill pill-warn state-coding"><span class="status-mark" aria-hidden="true">◆</span>Pending approval</span><span class="pill pill-warn state-goal"><span class="status-mark" aria-hidden="true">■</span>Blocked</span></span>
@@ -369,7 +369,7 @@ code { font-family: var(--font-mono); font-size: .92em; background: var(--code-b
     <p class="user-line">How long do we cache tide readings?</p>
   </div>
   <div class="doc-block">
-    <p class="assistant-label">SynapBench</p>
+    <p class="assistant-label">ImpKeeper</p>
     <p>Tidepool caches each reading for one minute. The TTL setting in <code>src/config.js</code> is 60 seconds.</p>
     <p class="mono-chip">src/config.js:14 · TTL = 60</p>
   </div>
@@ -382,7 +382,7 @@ code { font-family: var(--font-mono); font-size: .92em; background: var(--code-b
     <p class="user-line">How long do we cache tide readings?</p>
   </div>
   <div class="doc-block">
-    <p class="assistant-label">SynapBench</p>
+    <p class="assistant-label">ImpKeeper</p>
     <p class="running-line">Tidepool caches each reading for <span class="caret" aria-hidden="true"></span></p>
     <div class="live-activity"><span class="live-dot" aria-hidden="true"></span><span>Reading <code>src/config.js</code></span><span class="dim">· grouped activity</span></div>
   </div>
@@ -395,7 +395,7 @@ code { font-family: var(--font-mono); font-size: .92em; background: var(--code-b
     <p class="user-line">Keep tide readings fresh: the test expects a 30-second cache.</p>
   </div>
   <div class="doc-block">
-    <p class="assistant-label">SynapBench</p>
+    <p class="assistant-label">ImpKeeper</p>
     <p>The cache lifetime is 60 seconds in <code>src/config.js</code>, but the test expects 30. I prepared a two-file change and need approval before writing.</p>
     <div class="activity-row"><span class="chev" aria-hidden="true">›</span><span class="activity-text">Prepared two changes in <code>src/config.js</code> and <code>test/cache.js</code></span></div>
   </div>
@@ -424,7 +424,7 @@ code { font-family: var(--font-mono); font-size: .92em; background: var(--code-b
 
       </div>
       <div class="composer" aria-label="Composer (illustrative)">
-        <span class="composer-field">Message SynapBench…</span>
+        <span class="composer-field">Message ImpKeeper…</span>
         <span class="composer-meta"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-7-6 16-3-7z"/></svg></span>
       </div>
       
@@ -467,7 +467,7 @@ code { font-family: var(--font-mono); font-size: .92em; background: var(--code-b
 <div class="phone-slot">
   <div class="phone" data-state="coding" data-option="C" data-hold="false">
     <div class="phone-shell">
-      <div class="phone-statusbar" aria-hidden="true"><span>9:41</span><span>SynapBench study</span></div>
+      <div class="phone-statusbar" aria-hidden="true"><span>9:41</span><span>ImpKeeper study</span></div>
       <header class="apptop">
         <span class="project-chip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Tidepool</span></span>
         <span class="state-pills"><span class="pill pill-idle state-question-resting">Ready</span><span class="pill pill-live state-question-running"><span class="live-dot" aria-hidden="true"></span>Working</span><span class="pill pill-warn state-coding"><span class="status-mark" aria-hidden="true">◆</span>Pending approval</span><span class="pill pill-warn state-goal"><span class="status-mark" aria-hidden="true">■</span>Blocked</span></span>
@@ -481,7 +481,7 @@ code { font-family: var(--font-mono); font-size: .92em; background: var(--code-b
     <p class="user-line">How long do we cache tide readings?</p>
   </div>
   <div class="doc-block">
-    <p class="assistant-label">SynapBench</p>
+    <p class="assistant-label">ImpKeeper</p>
     <p>Tidepool caches each reading for one minute. The TTL setting in <code>src/config.js</code> is 60 seconds.</p>
     <p class="mono-chip">src/config.js:14 · TTL = 60</p>
   </div>
@@ -494,7 +494,7 @@ code { font-family: var(--font-mono); font-size: .92em; background: var(--code-b
     <p class="user-line">How long do we cache tide readings?</p>
   </div>
   <div class="doc-block">
-    <p class="assistant-label">SynapBench</p>
+    <p class="assistant-label">ImpKeeper</p>
     <p class="running-line">Tidepool caches each reading for <span class="caret" aria-hidden="true"></span></p>
     <div class="live-activity"><span class="live-dot" aria-hidden="true"></span><span>Reading <code>src/config.js</code></span><span class="dim">· grouped activity</span></div>
   </div>
@@ -507,7 +507,7 @@ code { font-family: var(--font-mono); font-size: .92em; background: var(--code-b
     <p class="user-line">Keep tide readings fresh: the test expects a 30-second cache.</p>
   </div>
   <div class="doc-block">
-    <p class="assistant-label">SynapBench</p>
+    <p class="assistant-label">ImpKeeper</p>
     <p>The cache lifetime is 60 seconds in <code>src/config.js</code>, but the test expects 30. I prepared a two-file change and need approval before writing.</p>
     <div class="activity-row"><span class="chev" aria-hidden="true">›</span><span class="activity-text">Prepared two changes in <code>src/config.js</code> and <code>test/cache.js</code></span></div>
   </div>
@@ -536,7 +536,7 @@ code { font-family: var(--font-mono); font-size: .92em; background: var(--code-b
 
       </div>
       <div class="composer" aria-label="Composer (illustrative)">
-        <span class="composer-field">Message SynapBench…</span>
+        <span class="composer-field">Message ImpKeeper…</span>
         <span class="composer-meta"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-7-6 16-3-7z"/></svg></span>
       </div>
       

@@ -1,4 +1,4 @@
-title = "SynapBench gitleaks configuration"
+title = "ImpKeeper gitleaks configuration"
 
 [extend]
 useDefault = true

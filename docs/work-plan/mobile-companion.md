@@ -1,6 +1,6 @@
 # Mobile companion acceptance checks (Rounds 13–16, planned — not results)
 
-Part of the [SynapBench work plan](../work-plan.md).
+Part of the [ImpKeeper work plan](../work-plan.md).
 
 ## Mobile companion acceptance checks (Round 13, planned — not results)
 

@@ -1,6 +1,6 @@
 -- WP05 slice 2: versioned steering records that invalidate only affected
 -- steps and approvals while preserving unaffected evidence.
--- Applied exactly once inside a transaction by synapbench-storage.
+-- Applied exactly once inside a transaction by impkeeper-storage.
 
 ALTER TABLE tasks ADD COLUMN steering_version INTEGER NOT NULL DEFAULT 0;
 

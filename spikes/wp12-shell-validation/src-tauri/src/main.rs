@@ -12,7 +12,7 @@ fn main() {
     tauri::Builder::default()
         .setup(move |app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App(url.clone().into()))
-                .title("SynapBench WP12 validation")
+                .title("ImpKeeper WP12 validation")
                 .inner_size(1280.0, 900.0)
                 .build()?;
             Ok(())

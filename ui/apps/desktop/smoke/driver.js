@@ -1,10 +1,10 @@
 /*
- * SynapBench desktop/web parity smoke driver (schema synapbench.desktop-smoke.v1).
+ * ImpKeeper desktop/web parity smoke driver (schema impkeeper.desktop-smoke.v1).
  *
  * The same driver runs inside the Tauri 2 / WebKitGTK desktop wrapper (injected
  * as a webview initialization script and answering through the local
  * `desktop_smoke_report` command) and inside headless Chromium (injected with
- * Playwright `addInitScript` and answering through `window.__synapbenchSmokeTransport`).
+ * Playwright `addInitScript` and answering through `window.__impkeeperSmokeTransport`).
  *
  * It exercises the built, read-only fixture shell only: no live provider, no
  * network, no writes to task state, approvals or configuration. Results are
@@ -276,8 +276,8 @@
   }
 
   async function signalReady(payload) {
-    if (typeof window.__synapbenchSmokeReady === 'function') {
-      window.__synapbenchSmokeReady(payload);
+    if (typeof window.__impkeeperSmokeReady === 'function') {
+      window.__impkeeperSmokeReady(payload);
       return;
     }
     if (window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === 'function') {
@@ -342,8 +342,8 @@
 
   async function run() {
     var report = {
-      schema: 'synapbench.desktop-smoke.v1',
-      host: window.__SYNAPBENCH_SMOKE_HOST__ || (window.__TAURI_INTERNALS__ ? 'tauri' : 'browser'),
+      schema: 'impkeeper.desktop-smoke.v1',
+      host: window.__IMPKEEPER_SMOKE_HOST__ || (window.__TAURI_INTERNALS__ ? 'tauri' : 'browser'),
       userAgent: navigator.userAgent,
       viewport: { width: window.innerWidth, height: window.innerHeight },
       boot: {},
@@ -2387,11 +2387,11 @@
       externalRequestCount === 0 &&
       state.errors.length === 0 &&
       state.consoleErrors.length === 0;
-    window.__SYNAPBENCH_SMOKE_REPORT__ = report;
+    window.__IMPKEEPER_SMOKE_REPORT__ = report;
 
-    if (typeof window.__synapbenchSmokeTransport === 'function') {
+    if (typeof window.__impkeeperSmokeTransport === 'function') {
       try {
-        window.__synapbenchSmokeTransport(report);
+        window.__impkeeperSmokeTransport(report);
       } catch {
         document.title = 'SMOKE_TRANSPORT_FAILED';
       }
@@ -2413,13 +2413,13 @@
     run().catch(function (error) {
       try {
         document.title = 'SMOKE_DRIVER_FAILED';
-        window.__SYNAPBENCH_SMOKE_REPORT__ = {
-          schema: 'synapbench.desktop-smoke.v1',
+        window.__IMPKEEPER_SMOKE_REPORT__ = {
+          schema: 'impkeeper.desktop-smoke.v1',
           ok: false,
           fatal: String((error && error.stack) || error),
         };
-        if (typeof window.__synapbenchSmokeTransport === 'function') {
-          window.__synapbenchSmokeTransport(window.__SYNAPBENCH_SMOKE_REPORT__);
+        if (typeof window.__impkeeperSmokeTransport === 'function') {
+          window.__impkeeperSmokeTransport(window.__IMPKEEPER_SMOKE_REPORT__);
         }
       } catch {
         document.title = 'SMOKE_DRIVER_CRASHED';

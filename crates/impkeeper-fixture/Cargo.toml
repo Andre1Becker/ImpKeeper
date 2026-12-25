@@ -1,0 +1,19 @@
+[package]
+name = "impkeeper-fixture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "impkeeper-fixture"
+path = "src/main.rs"
+
+[dependencies]
+impkeeper-core = { path = "../impkeeper-core", version = "0.1.0" }
+impkeeper-storage = { path = "../impkeeper-storage", version = "0.1.0" }
+clap.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

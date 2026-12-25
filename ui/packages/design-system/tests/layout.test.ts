@@ -36,7 +36,7 @@ describe('layout state', () => {
       leftCollapsed: false,
       rightCollapsed: false,
     });
-    expect(LAYOUT_STORAGE_KEY).toBe('synapbench.shell.layout.v1');
+    expect(LAYOUT_STORAGE_KEY).toBe('impkeeper.shell.layout.v1');
   });
 
   it('clamps panel widths and applies keyboard resize steps within bounds', () => {

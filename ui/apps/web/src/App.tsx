@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { LiveWorkspace, Shell, validateShellFixture } from '@synapbench/design-system';
+import { LiveWorkspace, Shell, validateShellFixture } from '@impkeeper/design-system';
 import { fixture } from './fixtures';
 
 function readLiveQuery(): { live: boolean; project: string } {

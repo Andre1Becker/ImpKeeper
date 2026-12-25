@@ -21,9 +21,9 @@ interface SmokeReport {
 
 declare global {
   interface Window {
-    __synapbenchSmokeTransport?: (report: SmokeReport) => void;
-    __SYNAPBENCH_SMOKE_REPORT__?: SmokeReport;
-    __SYNAPBENCH_SMOKE_HOST__?: string;
+    __impkeeperSmokeTransport?: (report: SmokeReport) => void;
+    __IMPKEEPER_SMOKE_REPORT__?: SmokeReport;
+    __IMPKEEPER_SMOKE_HOST__?: string;
   }
 }
 
@@ -40,17 +40,17 @@ test('the shared desktop parity smoke driver passes the same checks in Chromium'
   });
   await page.addInitScript(axeSource);
   await page.addInitScript(`
-    window.__SYNAPBENCH_SMOKE_HOST__ = 'chromium';
-    window.__synapbenchSmokeTransport = function (report) {
-      window.__SYNAPBENCH_SMOKE_REPORT__ = report;
+    window.__IMPKEEPER_SMOKE_HOST__ = 'chromium';
+    window.__impkeeperSmokeTransport = function (report) {
+      window.__IMPKEEPER_SMOKE_REPORT__ = report;
     };
   `);
   await page.addInitScript(driverSource);
   await page.goto('/');
-  await page.waitForFunction(() => Boolean(window.__SYNAPBENCH_SMOKE_REPORT__), null, {
+  await page.waitForFunction(() => Boolean(window.__IMPKEEPER_SMOKE_REPORT__), null, {
     timeout: 150_000,
   });
-  const report = await page.evaluate(() => window.__SYNAPBENCH_SMOKE_REPORT__);
+  const report = await page.evaluate(() => window.__IMPKEEPER_SMOKE_REPORT__);
   if (!report) {
     throw new Error('smoke driver produced no report');
   }

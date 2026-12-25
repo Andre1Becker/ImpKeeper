@@ -11,8 +11,8 @@ import type {
   OptimizationReadModel,
   ShellFixture,
   VaultReadModel,
-} from '@synapbench/design-system';
-import { EVENT_SCHEMA_VERSION, SIMULATION_LABEL } from '@synapbench/design-system';
+} from '@impkeeper/design-system';
+import { EVENT_SCHEMA_VERSION, SIMULATION_LABEL } from '@impkeeper/design-system';
 
 const PROJECT_ID = 'project-tidepool';
 const BRANCH = 'main';

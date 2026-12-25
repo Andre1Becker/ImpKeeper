@@ -1,5 +1,5 @@
 {
-  "schema": "synapbench.desktop-smoke.results.v1",
+  "schema": "impkeeper.desktop-smoke.results.v1",
   "evidence": "Local fixture/build measurements: release Tauri 2 / WebKitGTK wrapper over the fixture-backed shell, headless compositing-disabled WebKitGTK on the recorded machine, per run with fresh XDG data/cache/config/state dirs (other environment variables are inherited); not live provider, OS-input, assistive-technology or release-hardware-matrix evidence.",
   "environment": {
     "os": "linux",
@@ -13,7 +13,7 @@
   },
   "artifacts": {
     "binary": {
-      "label": "ui/apps/desktop/src-tauri/target/release/synapbench-desktop",
+      "label": "ui/apps/desktop/src-tauri/target/release/impkeeper-desktop",
       "bytes": 13647648,
       "mib": 13.02
     },

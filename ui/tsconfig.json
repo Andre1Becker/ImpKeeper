@@ -16,7 +16,7 @@
     "erasableSyntaxOnly": true,
     "types": ["node"],
     "paths": {
-      "@synapbench/design-system": ["./packages/design-system/src/index.ts"]
+      "@impkeeper/design-system": ["./packages/design-system/src/index.ts"]
     }
   },
   "include": [

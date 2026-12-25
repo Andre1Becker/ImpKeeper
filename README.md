@@ -1,9 +1,9 @@
-# SynapBench
+# ImpKeeper
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="Assets/brand/github/readme-hero-dark.png 1x, Assets/brand/github/readme-hero-dark@2x.png 2x">
   <source media="(prefers-color-scheme: light)" srcset="Assets/brand/github/readme-hero-light.png 1x, Assets/brand/github/readme-hero-light@2x.png 2x">
-  <img alt="SynapBench – an agent runtime and orchestrator. Tasks that outlive models, sessions and limits." src="Assets/brand/github/readme-hero-dark.png">
+  <img alt="ImpKeeper – an agent runtime and orchestrator. Tasks that outlive models, sessions and limits." src="Assets/brand/github/readme-hero-dark.png">
 </picture>
 
 **An independent, Linux-native AI agent runtime and orchestrator.**
@@ -11,11 +11,11 @@
 *Tasks that outlive models, sessions and limits.*
 
 > [!WARNING]
-> **Pre-MVP, under active development.** Discovery, foundation, security/vault, provider adapters and runtime tools are complete within their fixture-only scope; orchestration, context, knowledge, extensions and the interface are being built slice by slice. Nearly all evidence comes from offline fixtures — the MVP demonstration has not been run yet, and SynapBench is not ready for everyday use. Current state: [MVP task list](docs/mvp-task-list.md) and [roadmap](docs/roadmap.md).
+> **Pre-MVP, under active development.** Discovery, foundation, security/vault, provider adapters and runtime tools are complete within their fixture-only scope; orchestration, context, knowledge, extensions and the interface are being built slice by slice. Nearly all evidence comes from offline fixtures — the MVP demonstration has not been run yet, and ImpKeeper is not ready for everyday use. Current state: [MVP task list](docs/mvp-task-list.md) and [roadmap](docs/roadmap.md).
 
-## What is SynapBench?
+## What is ImpKeeper?
 
-SynapBench is a self-hosted, Linux-native agent runtime designed as a long-term alternative to existing agent applications such as Hermes. It runs as a background service independent of any user interface, and exposes the same interface to a native Linux desktop app and a remote web UI. Work is persisted as tasks that survive model changes, session rotation, quota exhaustion, process restarts and UI disconnects.
+ImpKeeper is a self-hosted, Linux-native agent runtime designed as a long-term alternative to existing agent applications such as Hermes. It runs as a background service independent of any user interface, and exposes the same interface to a native Linux desktop app and a remote web UI. Work is persisted as tasks that survive model changes, session rotation, quota exhaustion, process restarts and UI disconnects.
 
 The runtime is intended for coding (vibe coding), general tasks, browser automation, infrastructure and SSH work, smart home management, and advanced scheduling or event triggers. It is built for one self-hosted owner with multiple projects, provider accounts, concurrent tasks, agents and clients.
 
@@ -25,11 +25,11 @@ The primary optimization target is **outcome quality and resource use per succes
 
 What exists in the repository and runs in CI — fixture-backed unless stated otherwise:
 
-- **Durable storage and replay.** A Rust workspace with SQLite/WAL storage (32 schema migrations), atomic task state plus redacted append-only events, signed replay cursors and a read-only `synapbench doctor` installation check.
+- **Durable storage and replay.** A Rust workspace with SQLite/WAL storage (32 schema migrations), atomic task state plus redacted append-only events, signed replay cursors and a read-only `impkeeper doctor` installation check.
 - **Security boundary.** Policy engine, encrypted vault, secret broker, approvals, hash-chained audit log, sandbox and a TLS remote-access boundary (WP02).
 - **Provider adapters.** Adapters for six providers with a capability registry, model consent, a currency-neutral live-call policy and an HTTPS transport. Owner-executed live smoke runs exist for a DeepSeek API key and for the experimental OpenAI Codex and Anthropic Claude Code subscription routes (WP03).
 - **Runtime and tools.** Policy-mediated tool dispatch, MCP client (stdio and HTTP), browser, shell, dry-run and bounded worker-pool fixtures (WP04).
-- **Orchestration.** Persistent queue, leases, checkpoints, journal, restart recovery, controls, delegation, session handover, quota failover, a headless `synapbench run` runner and a `synapbench serve` service loop with a read-only product API and SSE replay on a loopback route (WP05, WP06).
+- **Orchestration.** Persistent queue, leases, checkpoints, journal, restart recovery, controls, delegation, session handover, quota failover, a headless `impkeeper run` runner and a `impkeeper serve` service loop with a read-only product API and SSE replay on a loopback route (WP05, WP06).
 - **Context, knowledge and extensions.** Context engine with profiles and benchmarks, project-isolated knowledge and memory lifecycle, and extension management with lockfile, workers, hooks and approvals (WP07–WP09).
 - **Interface.** The Workbench shell in React/TypeScript with a Tauri 2 desktop wrapper, task views, knowledge, orchestrator, activity-office and achievements views — all on fixture data, not yet bound to the live service (WP12, WP13, WP17).
 
@@ -45,12 +45,12 @@ cargo build --workspace --locked
 cargo test --workspace --all-targets --locked
 
 # Create a database, run the fixture demo and check the installation
-cargo run --locked -p synapbench-cli -- migrate --db target/demo.sqlite
-cargo run --locked -p synapbench-fixture -- demo --db target/demo-events.sqlite
-cargo run --locked -p synapbench-cli -- doctor --db target/demo.sqlite
+cargo run --locked -p impkeeper-cli -- migrate --db target/demo.sqlite
+cargo run --locked -p impkeeper-fixture -- demo --db target/demo-events.sqlite
+cargo run --locked -p impkeeper-cli -- doctor --db target/demo.sqlite
 
 # List all commands, including the WP02–WP05 fixture scenarios
-cargo run --locked -p synapbench-cli -- --help
+cargo run --locked -p impkeeper-cli -- --help
 
 # Build and preview the fixture-backed web UI
 cd ui && npm ci && npm run build && npm run preview
@@ -60,7 +60,7 @@ The [CI workflow](.github/workflows/ci.yml) is the complete list of reproducible
 
 ## Design principles
 
-- **Independent runtime.** SynapBench owns its orchestration, tasks, sessions, context, provider abstraction, security and UI; existing agent applications are not required ([ADR 0001](docs/adr/0001-independent-runtime.md)).
+- **Independent runtime.** ImpKeeper owns its orchestration, tasks, sessions, context, provider abstraction, security and UI; existing agent applications are not required ([ADR 0001](docs/adr/0001-independent-runtime.md)).
 - **Authority is enforced by the runtime.** Policy, approvals, permissions and project boundaries are enforced in code, never by model instructions or prompt text ([ADR 0003](docs/adr/0003-runtime-enforced-authority.md)).
 - **Security and isolation first.** Project roots, credentials, tools and remote access are isolated. Secrets are injected by a broker into authorized targets and never placed in model prompts, logs, checkpoints or telemetry.
 - **Correctness and recovery.** Current task state and redacted append-only events commit atomically in SQLite/WAL ([ADR 0002](docs/adr/0002-state-and-events.md)). Checkpoints record progress; uncertain external effects are reconciled rather than blindly retried, and duplicate effects are avoided ([ADR 0004](docs/adr/0004-task-recovery.md)).
@@ -107,7 +107,7 @@ flowchart TD
   SO --> OR
 ```
 
-**Implemented stack:** a Rust 2024-edition Cargo workspace (`synapbench-core`, `-storage`, `-security`, `-providers`, `-runtime`, `-orchestrator`, `-context`, `-knowledge`, `-extensions`, `-cli`, `-fixture`) using SQLite with WAL and FTS5 (bundled `rusqlite`), `rustls` for TLS and `clap` for the CLI; a shared React 19/TypeScript UI built with Vite, and a Tauri 2/WebKitGTK desktop wrapper around the same bundle. Further stack elements from the brief — `systemd --user` service with config in `~/.config/synapbench/` and data in `~/.local/share/synapbench/`, versioned REST/JSON with OpenAPI — remain the direction for parts not built yet. Browser, shell, plugin and MCP execution run in separate processes; Python is permitted only for justified optional workers, never as a core dependency.
+**Implemented stack:** a Rust 2024-edition Cargo workspace (`impkeeper-core`, `-storage`, `-security`, `-providers`, `-runtime`, `-orchestrator`, `-context`, `-knowledge`, `-extensions`, `-cli`, `-fixture`) using SQLite with WAL and FTS5 (bundled `rusqlite`), `rustls` for TLS and `clap` for the CLI; a shared React 19/TypeScript UI built with Vite, and a Tauri 2/WebKitGTK desktop wrapper around the same bundle. Further stack elements from the brief — `systemd --user` service with config in `~/.config/impkeeper/` and data in `~/.local/share/impkeeper/`, versioned REST/JSON with OpenAPI — remain the direction for parts not built yet. Browser, shell, plugin and MCP execution run in separate processes; Python is permitted only for justified optional workers, never as a core dependency.
 
 ## Roadmap
 

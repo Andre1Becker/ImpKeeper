@@ -38,7 +38,7 @@ import {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../../..');
 const rustSource = readFileSync(
-  path.join(repoRoot, 'crates/synapbench-core/src/activity_achievements.rs'),
+  path.join(repoRoot, 'crates/impkeeper-core/src/activity_achievements.rs'),
   'utf8',
 );
 

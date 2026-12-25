@@ -27,9 +27,9 @@ import {
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../../..');
-const coreLib = readFileSync(path.join(repoRoot, 'crates/synapbench-core/src/lib.rs'), 'utf8');
-const coreEvent = readFileSync(path.join(repoRoot, 'crates/synapbench-core/src/event.rs'), 'utf8');
-const coreTask = readFileSync(path.join(repoRoot, 'crates/synapbench-core/src/task.rs'), 'utf8');
+const coreLib = readFileSync(path.join(repoRoot, 'crates/impkeeper-core/src/lib.rs'), 'utf8');
+const coreEvent = readFileSync(path.join(repoRoot, 'crates/impkeeper-core/src/event.rs'), 'utf8');
+const coreTask = readFileSync(path.join(repoRoot, 'crates/impkeeper-core/src/task.rs'), 'utf8');
 
 function rustConst(source: string, name: string): string {
   const match = new RegExp(`pub const ${name}: [a-z0-9]+ = (\\d+);`).exec(source);

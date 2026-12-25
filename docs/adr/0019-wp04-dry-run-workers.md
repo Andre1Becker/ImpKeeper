@@ -7,7 +7,7 @@
 
 - Represent a dry run as a trusted, typed `DryRunStep` plan evaluated through `run_dry_run`: cancellation/deadline check, WP02 policy decision, exact approval revalidation (one-time consumption), then supervised worker dispatch with bounded JSON evidence. Any terminal failure skips the rest of the plan and produces no answer.
 - Reuse the existing process-worker supervisor through `run_process_worker`; keep the fixed payload cap and kill/reap guarantees rather than adding a parallel supervisor.
-- Run fixture operations in `synapbench-dryrun-worker` after applying a WP02 sandbox profile (`read`, `edit` or `build-test`), with fail-closed capability refusal, an outside-read probe and a loopback network probe before emitting evidence. File operations are relative-path bounded, and the allowlisted test command (`fixture-tests`) is compiled into the worker: no shell, host toolchain, network or device access.
+- Run fixture operations in `impkeeper-dryrun-worker` after applying a WP02 sandbox profile (`read`, `edit` or `build-test`), with fail-closed capability refusal, an outside-read probe and a loopback network probe before emitting evidence. File operations are relative-path bounded, and the allowlisted test command (`fixture-tests`) is compiled into the worker: no shell, host toolchain, network or device access.
 - Model smart-home state as a disposable JSON file with `"simulated": true`; require exact approval for the R2 light change under `Assistant`, verify the resulting state with a read step, and fail closed on missing policy permission or timeout.
 - Format the final answer only from verified evidence (final test passed, expected state reached, outside/network denials observed); never from a free-form model claim.
 

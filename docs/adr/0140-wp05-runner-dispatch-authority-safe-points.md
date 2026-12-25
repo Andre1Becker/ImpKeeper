@@ -1,7 +1,7 @@
 # ADR 0140 — WP05 runner dispatch-authority safe points between phases
 
 - Status: accepted 2026-12-24 under the standing owner approval; fixture-backed (implementation CI [51561089786](https://github.com/Andre1Becker/SynapBench/actions/runs/51561089786) on `aca1ea8`; independent review round 1 findings fixed and focused re-review approved; acceptance-commit CI [51563082744](https://github.com/Andre1Becker/SynapBench/actions/runs/51563082744) on `1be770c` passed)
-- Decision scope: runner safe-point checks in `crates/synapbench-orchestrator/src/runner.rs`, the optional `DispatchControls::continuation_gate` hook in `crates/synapbench-runtime/src/lib.rs`, runner contract 22 and focused fixtures; no new event type, route, migration, schema, crate or dependency
+- Decision scope: runner safe-point checks in `crates/impkeeper-orchestrator/src/runner.rs`, the optional `DispatchControls::continuation_gate` hook in `crates/impkeeper-runtime/src/lib.rs`, runner contract 22 and focused fixtures; no new event type, route, migration, schema, crate or dependency
 
 ## Context
 

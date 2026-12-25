@@ -1,5 +1,5 @@
 -- WP02 security schema: append-only tamper-evident audit log.
--- Applied exactly once inside a transaction by synapbench-storage.
+-- Applied exactly once inside a transaction by impkeeper-storage.
 
 CREATE TABLE audit_log (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,

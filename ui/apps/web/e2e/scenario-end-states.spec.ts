@@ -58,7 +58,7 @@ test('scenario end states stream the recorded answer and show grouped activity',
   await expect(page.getByTestId('simulated-answer')).toContainText('No simulated answer yet.');
 
   const storedBefore = await page.evaluate(
-    () => localStorage.getItem('synapbench.shell.layout.v1') ?? '',
+    () => localStorage.getItem('impkeeper.shell.layout.v1') ?? '',
   );
   await page.getByTestId('ask-sample-question').click();
   await expect(root).toHaveAttribute('data-scenario-sim', 'question-streaming');
@@ -83,7 +83,7 @@ test('scenario end states stream the recorded answer and show grouped activity',
   await expect(page.getByRole('region', { name: 'Grouped activity' })).toBeVisible();
   await expect(page.getByTestId('project-nav')).toContainText('Tidepool');
   await expect(page.getByTestId('status-bar')).toContainText('Tidepool');
-  expect(await page.evaluate(() => localStorage.getItem('synapbench.shell.layout.v1') ?? '')).toBe(
+  expect(await page.evaluate(() => localStorage.getItem('impkeeper.shell.layout.v1') ?? '')).toBe(
     storedBefore,
   );
 
@@ -179,7 +179,7 @@ test('scenario end states keep the request pending and advance only on simulated
     'Simulated edit applied: no files written',
   );
   expect(
-    await page.evaluate(() => localStorage.getItem('synapbench.shell.layout.v1') ?? ''),
+    await page.evaluate(() => localStorage.getItem('impkeeper.shell.layout.v1') ?? ''),
   ).not.toContain('approved');
 
   // 200 % zoom keeps the review dialog usable without overflow.

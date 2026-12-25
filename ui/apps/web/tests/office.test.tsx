@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { Shell, validateShellFixture } from '@synapbench/design-system';
+import { Shell, validateShellFixture } from '@impkeeper/design-system';
 import { fixture, hiddenReasoningMarker } from '../src/fixtures';
 
 afterEach(() => {
@@ -473,11 +473,11 @@ describe('activity office view in jsdom', () => {
     render(<Shell fixture={fixture} />);
     fireEvent.click(screen.getByTestId('scenario-question'));
     fireEvent.click(screen.getByTestId('view-office'));
-    const layoutBefore = localStorage.getItem('synapbench.shell.layout.v1');
+    const layoutBefore = localStorage.getItem('impkeeper.shell.layout.v1');
     fireEvent.click(screen.getByTestId('office-motion-toggle'));
     fireEvent.change(screen.getByTestId('office-replay-point'), { target: { value: '3' } });
     // Office control state is presentation state, never stored in the layout key.
-    expect(localStorage.getItem('synapbench.shell.layout.v1')).toBe(layoutBefore);
+    expect(localStorage.getItem('impkeeper.shell.layout.v1')).toBe(layoutBefore);
     expect(screen.getByTestId('task-view-office').getAttribute('data-office-motion')).toBe(
       'paused',
     );

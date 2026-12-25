@@ -1,25 +1,25 @@
 // Standalone evidence probe: published skill directory with reference and
-// script files -> SynapBench package via the recorded skill adapter rules.
+// script files -> ImpKeeper package via the recorded skill adapter rules.
 // See "Published-directory package check: Anthropic mcp-builder" in the WP09
 // brief for invocation.
 // Arguments: <directory holding the pinned mcp-builder files> <fresh scratch dir>.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use synapbench_core::clock::FixedClock;
-use synapbench_core::ids::DeterministicRandom;
-use synapbench_core::redaction::Redactor;
-use synapbench_extensions::approval::{activation_approval_binding, review_approval_binding};
-use synapbench_extensions::{
+use impkeeper_core::clock::FixedClock;
+use impkeeper_core::ids::DeterministicRandom;
+use impkeeper_core::redaction::Redactor;
+use impkeeper_extensions::approval::{activation_approval_binding, review_approval_binding};
+use impkeeper_extensions::{
     ActivationKind, CatalogFilter, FileKind, PackageSnapshot, content_sha256, estimate_tokens,
     manifest_activation_kind, parse_manifest, parse_skill_md, validate_package, worker_entry_point,
 };
-use synapbench_orchestrator::{
+use impkeeper_orchestrator::{
     ExtensionActivationRequest, ExtensionAuthority, ExtensionInstallRequest, ExtensionKey,
     ExtensionReviewRequest, InstallScope, InstallState, InstallTarget, Orchestrator,
     OrchestratorError, ScopeContext, ScopeRef, extension_approval_scope,
 };
-use synapbench_security::approvals::{ApprovalStore, ReauthProof, reject_model_authority};
+use impkeeper_security::approvals::{ApprovalStore, ReauthProof, reject_model_authority};
 
 /// Pinned anthropics/skills c82f95bc9d46711013adb11f692bcd915f559ce0,
 /// `skills/mcp-builder`: every published file with its SHA-256.
@@ -133,7 +133,7 @@ fn label<T>(result: Result<T, OrchestratorError>) -> &'static str {
 
 fn approve(
     store: &ApprovalStore,
-    binding: &synapbench_extensions::approval::ExtensionApprovalBinding,
+    binding: &impkeeper_extensions::approval::ExtensionApprovalBinding,
 ) -> String {
     let scope = extension_approval_scope(binding);
     let id = store.submit(scope.clone(), None, false).expect("submit");

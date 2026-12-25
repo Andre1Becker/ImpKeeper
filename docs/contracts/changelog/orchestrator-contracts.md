@@ -4,7 +4,7 @@ Version history of the [orchestrator contract](../orchestrator-contracts.md). Th
 
 The pre-restructure text, with one `Contract N` section per version, is kept in Git at [`a8074e2:docs/contracts/orchestrator-contracts.md`](https://github.com/Andre1Becker/SynapBench/blob/a8074e2/docs/contracts/orchestrator-contracts.md).
 
-`CHECKPOINT_SCHEMA_VERSION = 1` has not changed since version 1. Schema is the SQLite schema version at the time of the contract version; commit hashes name the implementing commit. New event types are taken from `crates/synapbench-core/src/event.rs`; the foundation event set predates version 1 and the WP17 events (`achievement_unlocked`, `owner_interaction_recorded`, `restart_recovery_recorded`) landed without an orchestrator version change.
+`CHECKPOINT_SCHEMA_VERSION = 1` has not changed since version 1. Schema is the SQLite schema version at the time of the contract version; commit hashes name the implementing commit. New event types are taken from `crates/impkeeper-core/src/event.rs`; the foundation event set predates version 1 and the WP17 events (`achievement_unlocked`, `owner_interaction_recorded`, `restart_recovery_recorded`) landed without an orchestrator version change.
 
 | Version | Date | ADR | Change | Schema | New migration | Package contract | New event type |
 |---|---|---|---|---|---|---|---|

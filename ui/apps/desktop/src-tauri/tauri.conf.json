@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "SynapBench",
+  "productName": "ImpKeeper",
   "version": "0.1.0",
-  "identifier": "org.synapbench.desktop",
+  "identifier": "org.impkeeper.desktop",
   "build": {
     "frontendDist": "../../../dist/web"
   },

@@ -1,6 +1,6 @@
 -- WP01 foundation schema: versioned tasks, append-only redacted events,
 -- checkpoints, effect journal, retention floor and FTS5 search.
--- Applied exactly once inside a transaction by synapbench-storage.
+-- Applied exactly once inside a transaction by impkeeper-storage.
 
 CREATE TABLE metadata (
     key TEXT PRIMARY KEY,
