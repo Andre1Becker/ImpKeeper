@@ -9,7 +9,7 @@ Accepted and delivered slice proposals, per-slice results and the full status hi
 
 ## Accepted slice — brand kit adoption (neon kit)
 
-**Status: accepted 2026-12-25 under the standing owner approval; implementation CI run [51777732303](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51777732303) on `7e5ee28` passed (checks, commit-policy, desktop and ui jobs all successful); decisions recorded in [ADR 0153](../../adr/0153-wp12-brand-kit-adoption.md).**
+**Status: accepted 2026-12-25 under the standing owner approval; implementation CI run [51777732303](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51777732303) on `7e5ee28` passed (checks, commit-policy, desktop and ui jobs all successful); acceptance-commit CI run [51778904646](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51778904646) on `4b7ca95` passed (same four jobs); decisions recorded in [ADR 0153](../../adr/0153-wp12-brand-kit-adoption.md).**
 
 - **Objective:** adopt the owner-supplied neon ImpKeeper kit as the only active brand: store complete, reproducible asset tree under `Assets/brand/`, replace every active brand reference (README hero, web favicons/PWA icons, shell inline mark, Tauri icon, `docs/brand.md`, `Assets/Info.md`), and settle licensing, copy, tagline, light theme, generator, derived coverage and palette scope before public use.
 - **Settled by the owner (2026-12-25, [ADR 0153](../../adr/0153-wp12-brand-kit-adoption.md)):**
