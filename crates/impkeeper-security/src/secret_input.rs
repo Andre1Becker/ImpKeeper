@@ -61,6 +61,15 @@ pub fn open_regular_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
+/// Open a directory without following a final symlink. `O_DIRECTORY` refuses
+/// every other file type, so a FIFO swapped in under the name cannot block.
+pub fn open_directory_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
 /// Reads an owner-only vault passphrase file: the path text must be valid
 /// UTF-8, non-empty, at most 1024 bytes and control-free; the file is opened
 /// with `O_NOFOLLOW | O_NONBLOCK` (a symlink, FIFO or device never blocks),
@@ -349,5 +358,25 @@ mod tests {
         );
         assert!(echo_on(slave.as_raw_fd()), "terminal state unchanged");
         drop(master);
+    }
+
+    #[test]
+    fn directory_open_refuses_links_fifos_and_files_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        // No writer: a blocking open of this FIFO would never return.
+        let fifo = dir.path().join("fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(open_directory_nofollow(dir.path()).is_ok());
+        for path in [&link, &file, &fifo] {
+            assert!(open_directory_nofollow(path).is_err(), "{path:?}");
+        }
     }
 }

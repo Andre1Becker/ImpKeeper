@@ -73,6 +73,22 @@ impl FileKind {
     }
 }
 
+/// Inventory kind of a normalized package path under the published skill
+/// adapter rules: the root `SKILL.md` is `instructions`, otherwise the first
+/// path segment decides and every other file is `other`. Metadata only.
+pub fn file_kind_for_path(path: &str) -> FileKind {
+    if path == SKILL_FILE_PATH {
+        return FileKind::Instructions;
+    }
+    match path.split_once('/').map(|(first, _)| first) {
+        Some("reference" | "references") => FileKind::Reference,
+        Some("scripts") => FileKind::Script,
+        Some("templates") => FileKind::Template,
+        Some("assets") => FileKind::Asset,
+        _ => FileKind::Other,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileEntry {
     pub path: String,
@@ -420,6 +436,25 @@ pub fn validate_package(snapshot: &PackageSnapshot) -> Result<ValidatedPackage, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_kinds_follow_the_first_path_segment() {
+        for (path, kind) in [
+            ("SKILL.md", FileKind::Instructions),
+            ("skill.md", FileKind::Other),
+            ("docs/SKILL.md", FileKind::Other),
+            ("reference/a.md", FileKind::Reference),
+            ("references/deep/a.md", FileKind::Reference),
+            ("scripts/run.sh", FileKind::Script),
+            ("scripts", FileKind::Other),
+            ("templates/t.txt", FileKind::Template),
+            ("assets/logo.png", FileKind::Asset),
+            ("src/scripts/run.sh", FileKind::Other),
+            ("LICENSE.txt", FileKind::Other),
+        ] {
+            assert_eq!(file_kind_for_path(path), kind, "{path}");
+        }
+    }
 
     #[test]
     fn digest_domains_keep_the_legacy_synapbench_prefix() {

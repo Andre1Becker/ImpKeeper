@@ -2313,6 +2313,7 @@ fn extension_fixtures_on_disk_match_embedded_snapshots_and_stay_synthetic() {
             "agent_template_alpha.json",
             "compatibility_hermes.json",
             "hook_alpha.json",
+            "local_skill",
             "lockfile_alpha.json",
             "mcp_alpha.json",
             "provenance_local.json",
@@ -2410,13 +2411,27 @@ fn extension_fixtures_on_disk_match_embedded_snapshots_and_stay_synthetic() {
         );
     }
     for name in names {
-        let text = std::fs::read_to_string(dir.join(&name)).unwrap();
+        let text = if name == "local_skill" {
+            // The only directory fixture: a package for the operator commands.
+            [
+                "manifest.json",
+                "package/SKILL.md",
+                "package/references/style.md",
+                "package/scripts/collect.sh",
+            ]
+            .map(|file| std::fs::read_to_string(dir.join(&name).join(file)).unwrap())
+            .concat()
+        } else {
+            std::fs::read_to_string(dir.join(&name)).unwrap()
+        };
         let lowered = text.to_ascii_lowercase();
         for forbidden in ["token=", "api_key=", "password=", "secret="] {
             assert!(!lowered.contains(forbidden), "{name} contains {forbidden}");
         }
         let test_digest = "a".repeat(64);
         match name.as_str() {
+            // Installed end to end by `tests/extension_command.rs`.
+            "local_skill" => {}
             "lockfile_alpha.json" => {
                 impkeeper_orchestrator::parse_lockfile(&text)
                     .unwrap_or_else(|error| panic!("{name}: {error}"));

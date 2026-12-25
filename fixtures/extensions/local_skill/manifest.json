@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "release-notes",
+  "type": "skill",
+  "version": "1.0.0",
+  "name": "Release notes",
+  "description": "Draft release notes from the project report",
+  "license": "Apache-2.0",
+  "origin": "local_directory",
+  "compatibility": {
+    "min_extension_contract": 1,
+    "platforms": [
+      "any"
+    ]
+  },
+  "dependencies": [],
+  "entry_points": [
+    {
+      "kind": "instructions",
+      "path": "SKILL.md"
+    }
+  ],
+  "tools": [
+    "read_test_report"
+  ],
+  "permissions": [
+    {
+      "kind": "file_read",
+      "target": "reports/test-report.json"
+    }
+  ],
+  "credentials": [
+    "docs-token"
+  ],
+  "resource_limits": {
+    "max_context_tokens": 2000,
+    "max_runtime_seconds": 0,
+    "max_memory_mb": 0
+  },
+  "config_keys": [
+    "notes_format"
+  ],
+  "persistence": "none",
+  "activation": {
+    "languages": [],
+    "phases": [],
+    "roles": []
+  }
+}

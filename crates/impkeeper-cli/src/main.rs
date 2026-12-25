@@ -16,6 +16,8 @@ mod certificate;
 mod doctor;
 mod dry_run;
 mod enrollment;
+mod extension_command;
+mod extension_package;
 mod handoff_fixture;
 mod live_smoke;
 mod live_smoke_fixture;
@@ -130,6 +132,8 @@ enum Command {
     ProviderConsent(provider_consent::ProviderConsentArgs),
     /// Issue, show or reissue the one-time device enrollment token file for `impkeeper serve`.
     Enrollment(enrollment::EnrollmentArgs),
+    /// Install, inspect, review, activate, load, deactivate or revoke a local skill in an existing service database.
+    Extension(extension_command::ExtensionArgs),
     /// Generate a self-signed LAN TLS certificate/key pair for `impkeeper serve`.
     Certificate(certificate::CertificateArgs),
     /// Run the offline WP04 MCP client fixture.
@@ -318,6 +322,10 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Command::Enrollment(args) => {
             let result = enrollment::run(&args)?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
+        Command::Extension(args) => {
+            let result = extension_command::run(&args)?;
             println!("{}", serde_json::to_string(&result)?);
         }
         Command::Certificate(args) => {

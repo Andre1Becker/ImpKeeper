@@ -83,6 +83,10 @@ pub use impkeeper_extensions::{
     permission_diff, platform_compatible, validate_package, worker_entry_point,
     worker_input_digest,
 };
+pub use impkeeper_extensions::{
+    MAX_BODY_BYTES, MAX_FILE_BYTES, MAX_MANIFEST_BYTES, MAX_PACKAGE_BYTES, MAX_PACKAGE_FILES,
+    SKILL_FILE_PATH, file_kind_for_path, validate_relative_path,
+};
 pub use impkeeper_knowledge::{
     AggregateCounts, ExportDecision, FixtureSemanticScorer, IndexBuild, IndexEntry, IndexEntryKind,
     IndexTelemetryAction, IndexTelemetryDraft, IndexTelemetryRecord, InvalidationRecord,

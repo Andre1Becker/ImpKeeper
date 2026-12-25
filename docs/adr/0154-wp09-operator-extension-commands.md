@@ -15,6 +15,9 @@
   - Owner decisions need a running write-capable service. Without one, a request stays pending and expires.
   - The integrity digest is computed from the directory the operator names. It detects a changed package under an already installed id and version, not a package that was altered before its first install.
   - The emergency stop does not gate extension calls today: the extension storage APIs do not read the stop state. This slice documents that behaviour and does not change it.
+  - The authority watermark of [ADR 0041](0041-wp05-emergency-stop.md) is not applied either: an approval created before an emergency stop stays usable for `activate` during and after it, until it expires. Gating this is carried forward.
+  - The 64 pending-request cap per operation is shared across all projects, and neither it nor pending-request reuse is atomic across processes.
+  - Known limits: an approval without expiry created by other host code is accepted; an approval is not bound to the package integrity digest; a failed approval store read reads as `extension_approval_missing`; an approval of another project reads as `extension_approval_denied`.
   - Loaded instructions are printed for the operator. The runner does not put active skills into model requests.
 - Alternatives rejected:
   - Approving in the CLI: a process that can open the database file would grant itself R3 authority without re-authentication.

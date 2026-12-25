@@ -85,8 +85,8 @@ pub use manifest::{
 pub use package::{
     FILE_KIND_ORDER, FileEntry, FileKind, MAX_BODY_BYTES, MAX_FILE_BYTES, MAX_PACKAGE_BYTES,
     MAX_PACKAGE_FILES, MAX_SNAPSHOT_BYTES, PackageSnapshot, SKILL_FILE_PATH, ValidatedPackage,
-    compute_integrity_digest, compute_permission_digest, content_sha256, parse_package_snapshot,
-    validate_package,
+    compute_integrity_digest, compute_permission_digest, content_sha256, file_kind_for_path,
+    parse_package_snapshot, validate_package,
 };
 pub use scope::{
     ACTIVATION_STATE_ORDER, ActivationState, Availability, SCOPE_KIND_ORDER, ScopeContext,
