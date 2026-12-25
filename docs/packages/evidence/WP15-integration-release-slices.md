@@ -50,7 +50,7 @@ Delivered under the standing owner approval; no live provider call was made and 
 
 Open findings from the live-path review. They are reviewer claims from code reading, not yet reproduced:
 
-1. **Blocking for the denial demonstration.** `serve` with a version-2 route and denied paid fallback wakes a quota wait after about 1 s and retries provider A without backoff (`wait_attempt` is always 0), which can spend on provider A; when the quota stays exhausted `serve` exits with `head_skipped`.
+1. **Blocking for the denial demonstration.** `serve` with a version-2 route and denied paid fallback wakes a quota wait after about 1 s and retries provider A without backoff (`wait_attempt` is always 0), which can spend on provider A; when the quota stays exhausted `serve` exits with `head_skipped`. Status 2026-12-25: reproduced; fix proposed in [bounded quota-wake retry](WP05-orchestrator-slices.md#current-slice--bounded-quota-wake-retry).
 2. A quota error on the failover route B can create a third attempt that fails with `resume_binding_mismatch`.
 3. `/api/v1/auth/reauth` and `/enroll` record no auth-failure lockout; in reverse-proxy mode `/enroll` is dispatched before the proxy and host allowlists.
 4. The product API emergency stop does not revoke temporary broker grants.
