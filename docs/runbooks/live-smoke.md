@@ -227,7 +227,7 @@ Seed both providers into **one shared set of stores** for a version-2 `run`/`ser
    add_provider_grant() {
      local id=$1 ref=$2 host=$3
      jq -n --arg id "$id" --arg ref "$ref" --arg host "$host" --arg project "$PROJECT" '
-       {id:$id, credential_ref:$ref, project_id:$project, agent:"impkeeper-runner",
+       {id:$id, credential_ref:$ref, project_id:$project, agent:"synapbench-runner",
         tool:"provider", operation:"generate", target:{allowed_hosts:[$host],
         allowed_ports:[443], allowed_path_prefix:"/", allowed_resolved_ips:[$host]},
         task_id:null, workflow:null, expires_at:null, one_time:false, approval_id:null,

@@ -205,7 +205,7 @@ fn grant(id: &str, credential_ref: &str, port: u16) -> Grant {
         id: id.to_string(),
         credential_ref: credential_ref.to_string(),
         project_id: PROJECT.to_string(),
-        agent: "impkeeper-runner".to_string(),
+        agent: "synapbench-runner".to_string(),
         tool: "provider".to_string(),
         operation: "generate".to_string(),
         target: TargetRule {

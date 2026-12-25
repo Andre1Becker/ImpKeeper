@@ -1194,7 +1194,7 @@ fn seed_route_with_cli(
         "id": "grant-cli",
         "credential_ref": CREDENTIAL_REF,
         "project_id": PROJECT,
-        "agent": "impkeeper-runner",
+        "agent": "synapbench-runner",
         "tool": "provider",
         "operation": "generate",
         "target": {
@@ -1973,7 +1973,7 @@ fn documented_grant_json_is_accepted_by_broker_grant() {
         assert_eq!(grant["id"], id);
         assert_eq!(grant["credential_ref"], credential_ref);
         assert_eq!(grant["project_id"], PROJECT);
-        assert_eq!(grant["agent"], "impkeeper-runner");
+        assert_eq!(grant["agent"], "synapbench-runner");
         assert_eq!(grant["tool"], "provider");
         assert_eq!(grant["operation"], "generate");
         assert_eq!(grant["target"]["allowed_hosts"], json!([host]));

@@ -196,7 +196,7 @@ fn grant_for(port: u16, one_time: bool, task_id: Option<&str>) -> Grant {
         id: "grant-runner".to_string(),
         credential_ref: CREDENTIAL_REF.to_string(),
         project_id: PROJECT.to_string(),
-        agent: "impkeeper-runner".to_string(),
+        agent: "synapbench-runner".to_string(),
         tool: "provider".to_string(),
         operation: "generate".to_string(),
         target: TargetRule {

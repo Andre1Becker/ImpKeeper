@@ -1132,6 +1132,11 @@ fn handover_billing_allowed(
     .paid_fallback_authorized)
 }
 
+/// Agent identity of the headless runner. Stored broker grants and audit rows
+/// bind to this exact value, so it keeps the former project name: a new value
+/// would make the broker refuse every existing owner grant.
+const RUNNER_AGENT: &str = "synapbench-runner";
+
 fn runner_client(
     request: &RunnerRequest<'_>,
     active: &ActiveRoute,
@@ -1140,7 +1145,7 @@ fn runner_client(
     let context = CallContext {
         project_id: request.project_id.to_string(),
         task_id: request.task_id.to_string(),
-        agent: "impkeeper-runner".to_string(),
+        agent: RUNNER_AGENT.to_string(),
         tool: "provider".to_string(),
         operation: "generate".to_string(),
         account_id: active.account_id.clone(),

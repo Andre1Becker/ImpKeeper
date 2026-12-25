@@ -520,7 +520,7 @@ fn route_file(dir: &Path, tls: &Tls, routes: &[(Profile, u16)]) -> PathBuf {
                 id: format!("grant-{}", profile.account()),
                 credential_ref: profile.credential().into(),
                 project_id: PROJECT.into(),
-                agent: "impkeeper-runner".into(),
+                agent: "synapbench-runner".into(),
                 tool: "provider".into(),
                 operation: "generate".into(),
                 target: TargetRule {
