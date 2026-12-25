@@ -16,7 +16,7 @@ Non-goals: provider adapters or live calls (WP03), agent loop and real tool impl
 
 Allowed files and directories (create only where the package delivers real, tested content):
 
-- `crates/` — new `impkeeper-security` crate (policy, approvals, vault crypto, broker, grants, audit chain, redaction/scanner), a `impkeeper-remote` crate or module set for the authenticated remote boundary, sandbox launcher/library and worker probe used by tests, plus the minimal changes to `impkeeper-core`, `impkeeper-storage`, `impkeeper-cli` and `impkeeper-fixture` needed to integrate the reviewed contracts and expose reproducible CLI checks
+- `crates/` — new `impkeeper-security` crate (policy, approvals, vault crypto, broker, grants, audit chain, redaction/scanner), an `impkeeper-remote` crate or module set for the authenticated remote boundary, sandbox launcher/library and worker probe used by tests, plus the minimal changes to `impkeeper-core`, `impkeeper-storage`, `impkeeper-cli` and `impkeeper-fixture` needed to integrate the reviewed contracts and expose reproducible CLI checks
 - `migrations/0002_security.sql` (and only forward migrations actually needed), versioned format/contract documents in `docs/contracts/security-contracts.md` with any change recorded as a version bump or ADR
 - `fixtures/` — synthetic F1–F7 fixture data, generated test certificates (never real keys), canary values; no real credentials
 - `docs/adr/` for new trade-offs, this package brief for results, minimal status updates in existing docs (`docs/roadmap.md`, `docs/work-plan.md`, `docs/packages/README.md`, `docs/contracts/foundation-contracts.md` version note if a foundation contract changes)

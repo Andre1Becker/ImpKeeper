@@ -50,7 +50,7 @@ Procedure for the [work plan MVP acceptance scenario — recover a coding task r
 
 ## 2. Fixture project and expected answer
 
-- `fixtures/mvp/project-a/` is a standalone Rust crate (its own `[workspace]` table, not a ImpKeeper workspace member) with `src/validation.rs` declaring the intentionally failing test `rejects_empty_name` on line 27 (`fn rejects_empty_name() {`; the assertion on line 28 fails) and the saved report `reports/test-report.json` with the exact citation `{"test":"rejects_empty_name","file":"src/validation.rs","line":27}`.
+- `fixtures/mvp/project-a/` is a standalone Rust crate (its own `[workspace]` table, not an ImpKeeper workspace member) with `src/validation.rs` declaring the intentionally failing test `rejects_empty_name` on line 27 (`fn rejects_empty_name() {`; the assertion on line 28 fails) and the saved report `reports/test-report.json` with the exact citation `{"test":"rejects_empty_name","file":"src/validation.rs","line":27}`.
 - `fixtures/mvp/project-b/` carries the synthetic project-B canaries (`MVP_PROJECT_B_REPORT_CANARY_4417`, `MVP_PROJECT_B_SOURCE_CANARY_4417`) that must never reach a project-A request, event, export or database.
 - **Expected answer:** "`rejects_empty_name` failed at `src/validation.rs:27`." (the declaration line, not the failing assertion line 28).
 - Fixture assertions (the line is derived from the source content, the fixture crate's test really fails and the runbook answer matches the report):

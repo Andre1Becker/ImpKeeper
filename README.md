@@ -10,6 +10,8 @@
 
 *Tasks that outlive models, sessions and limits.*
 
+ImpKeeper was formerly named SynapBench.
+
 > [!WARNING]
 > **Pre-MVP, under active development.** Discovery, foundation, security/vault, provider adapters and runtime tools are complete within their fixture-only scope; orchestration, context, knowledge, extensions and the interface are being built slice by slice. Nearly all evidence comes from offline fixtures — the MVP demonstration has not been run yet, and ImpKeeper is not ready for everyday use. Current state: [MVP task list](docs/mvp-task-list.md) and [roadmap](docs/roadmap.md).
 
@@ -29,7 +31,7 @@ What exists in the repository and runs in CI — fixture-backed unless stated ot
 - **Security boundary.** Policy engine, encrypted vault, secret broker, approvals, hash-chained audit log, sandbox and a TLS remote-access boundary (WP02).
 - **Provider adapters.** Adapters for six providers with a capability registry, model consent, a currency-neutral live-call policy and an HTTPS transport. Owner-executed live smoke runs exist for a DeepSeek API key and for the experimental OpenAI Codex and Anthropic Claude Code subscription routes (WP03).
 - **Runtime and tools.** Policy-mediated tool dispatch, MCP client (stdio and HTTP), browser, shell, dry-run and bounded worker-pool fixtures (WP04).
-- **Orchestration.** Persistent queue, leases, checkpoints, journal, restart recovery, controls, delegation, session handover, quota failover, a headless `impkeeper run` runner and a `impkeeper serve` service loop with a read-only product API and SSE replay on a loopback route (WP05, WP06).
+- **Orchestration.** Persistent queue, leases, checkpoints, journal, restart recovery, controls, delegation, session handover, quota failover, a headless `impkeeper run` runner and an `impkeeper serve` service loop with a read-only product API and SSE replay on a loopback route (WP05, WP06).
 - **Context, knowledge and extensions.** Context engine with profiles and benchmarks, project-isolated knowledge and memory lifecycle, and extension management with lockfile, workers, hooks and approvals (WP07–WP09).
 - **Interface.** The Workbench shell in React/TypeScript with a Tauri 2 desktop wrapper, task views, knowledge, orchestrator, activity-office and achievements views — all on fixture data, not yet bound to the live service (WP12, WP13, WP17).
 

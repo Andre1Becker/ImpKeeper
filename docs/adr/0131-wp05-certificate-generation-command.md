@@ -5,7 +5,7 @@
 
 ## Context
 
-The accepted LAN TLS service mode (`impkeeper serve --api-tls-cert`/`--api-tls-key`, ADR 0111) requires a certificate/key PEM pair as regular non-symlink files with a valid non-expired certificate and matching key. The second-device runbook `docs/runbooks/lan-tls.md` had the operator generate a self-signed certificate with `openssl req -x509` and set the private-key mode by hand, while the WP05 enrollment-token slice (ADR 0130) introduced a `impkeeper`-owned helper for the token file and left the certificate helper as an open follow-up in the [MVP task list](../mvp-task-list.md) item 2. Certificate generation is a local, self-signed LAN helper only: no ACME, CA or trust-store integration exists or is authorized by this decision.
+The accepted LAN TLS service mode (`impkeeper serve --api-tls-cert`/`--api-tls-key`, ADR 0111) requires a certificate/key PEM pair as regular non-symlink files with a valid non-expired certificate and matching key. The second-device runbook `docs/runbooks/lan-tls.md` had the operator generate a self-signed certificate with `openssl req -x509` and set the private-key mode by hand, while the WP05 enrollment-token slice (ADR 0130) introduced an `impkeeper`-owned helper for the token file and left the certificate helper as an open follow-up in the [MVP task list](../mvp-task-list.md) item 2. Certificate generation is a local, self-signed LAN helper only: no ACME, CA or trust-store integration exists or is authorized by this decision.
 
 ## Decision
 
