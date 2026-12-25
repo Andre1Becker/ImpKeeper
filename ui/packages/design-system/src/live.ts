@@ -28,6 +28,7 @@ import {
   type EventEnvelope,
   type ParseResult,
 } from './events';
+import { legacyStorageKey, readWithLegacyTakeover, removeLegacyStorageKey } from './storage';
 
 export const LIVE_PRODUCT_API_CONTRACT_VERSION = 12;
 export const LIVE_TASK_LIST_LIMIT = 256;
@@ -3518,7 +3519,7 @@ export function readLiveGoalDraft(
   }
   let raw: string | null;
   try {
-    raw = storage.getItem(key.value);
+    raw = readWithLegacyTakeover(storage, key.value);
   } catch {
     return { ok: false, label: LIVE_GOAL_DRAFT_INVALID };
   }
@@ -3566,6 +3567,7 @@ export function writeLiveGoalDraft(
   } catch {
     return { ok: false, label: LIVE_GOAL_DRAFT_INVALID };
   }
+  removeLegacyStorageKey(storage, key.value);
   return { ok: true, value: goal };
 }
 
@@ -3583,7 +3585,7 @@ export function readLiveDraft(
   }
   let raw: string | null;
   try {
-    raw = storage.getItem(key.value);
+    raw = readWithLegacyTakeover(storage, key.value);
   } catch {
     return { ok: false, label: LIVE_DRAFT_INVALID };
   }
@@ -3632,6 +3634,7 @@ export function writeLiveDraft(
   } catch {
     return { ok: false, label: LIVE_DRAFT_INVALID };
   }
+  removeLegacyStorageKey(storage, key.value);
   return { ok: true, value: text };
 }
 
@@ -3671,7 +3674,7 @@ export function readLiveCursor(
   }
   let raw: string | null;
   try {
-    raw = storage.getItem(key.value);
+    raw = readWithLegacyTakeover(storage, key.value);
   } catch {
     return { ok: false, label: LIVE_CURSOR_STORE_INVALID };
   }
@@ -3718,6 +3721,7 @@ export function writeLiveCursor(
   } catch {
     return { ok: false, label: LIVE_CURSOR_STORE_INVALID };
   }
+  removeLegacyStorageKey(storage, key.value);
   return { ok: true, value: cursor };
 }
 
@@ -3740,6 +3744,10 @@ export function clearLiveCursor(
   }
   try {
     storage.removeItem(key.value);
+    const legacyKey = legacyStorageKey(key.value);
+    if (legacyKey !== null && storage.getItem(legacyKey) !== null) {
+      storage.removeItem(legacyKey);
+    }
   } catch {
     return { ok: false, label: LIVE_CURSOR_STORE_INVALID };
   }

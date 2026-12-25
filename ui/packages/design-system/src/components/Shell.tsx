@@ -48,6 +48,7 @@ import {
   type LayoutParseResult,
   type ShellLayoutState,
 } from '../layout';
+import { readWithLegacyTakeover, removeLegacyStorageKey } from '../storage';
 import {
   resolveMotion,
   resolveViewMorph,
@@ -146,7 +147,7 @@ interface ShellReplayState {
 function readStoredLayout(): LayoutParseResult {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      return parseLayoutState(window.localStorage.getItem(LAYOUT_STORAGE_KEY));
+      return parseLayoutState(readWithLegacyTakeover(window.localStorage, LAYOUT_STORAGE_KEY));
     }
   } catch {
     return { state: defaultLayoutState(), error: LAYOUT_STATE_INVALID };
@@ -197,6 +198,7 @@ export function Shell({ fixture, timeZone }: ShellProps) {
   useEffect(() => {
     try {
       window.localStorage.setItem(LAYOUT_STORAGE_KEY, serializeLayoutState(layout));
+      removeLegacyStorageKey(window.localStorage, LAYOUT_STORAGE_KEY);
     } catch {
       // Persistence failure never changes shell state or authority.
     }

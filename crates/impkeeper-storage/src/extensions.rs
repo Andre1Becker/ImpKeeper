@@ -1502,6 +1502,8 @@ const CACHE_SELECT: &str = "SELECT extension_id, version, integrity_digest, perm
 fn cache_rendition_digest(manifest: &Manifest, files: &[FileEntry], body: &str) -> String {
     let mut sorted: Vec<&FileEntry> = files.iter().collect();
     sorted.sort_by(|a, b| a.path.cmp(&b.path));
+    // The `synapbench-` prefix is part of the persisted rendition digest input
+    // and must never change, so pre-rename cache entries keep matching.
     let mut buffer = String::from("synapbench-extension-cache-rendition-v1\n");
     buffer.push_str(&canonical_json(&manifest.to_value()));
     buffer.push('\n');

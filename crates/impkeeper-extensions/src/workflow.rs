@@ -25,6 +25,9 @@ pub const MAX_WORKFLOW_BUDGET_UNITS: u64 = 1_000_000;
 pub const MAX_WORKFLOW_PARAMETER_VALUES_BYTES: usize = 8 * 1024;
 pub const MAX_WORKFLOW_STRING_LENGTH: u32 = 1024;
 pub const MAX_WORKFLOW_NODE_ID_CHARS: usize = 64;
+/// Digest tag for resolved workflow-parameter digests. The `synapbench-` prefix
+/// is part of the persisted digest input and must never change; pin it with a
+/// literal test below.
 pub const WORKFLOW_PARAMETER_DIGEST_TAG: &str = "synapbench-extension-workflow-parameters-v1";
 
 /// Deterministic digest over canonical resolved workflow parameters.
@@ -1078,4 +1081,19 @@ pub fn validate_attempt_outcome(
         return Err(rule("extension_workflow_evidence"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workflow_parameter_digest_tag_keeps_the_legacy_synapbench_prefix() {
+        // The digest tag is persisted input; renaming it would change every
+        // pre-rename workflow-parameter digest.
+        assert_eq!(
+            WORKFLOW_PARAMETER_DIGEST_TAG,
+            "synapbench-extension-workflow-parameters-v1"
+        );
+    }
 }

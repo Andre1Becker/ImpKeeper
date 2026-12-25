@@ -156,6 +156,18 @@ describe('shell structure in jsdom', () => {
     expect(root.style.getPropertyValue('--accent')).toBe('#78B5FF');
   });
 
+  it('migrates legacy synapbench.shell.layout.v1 state into impkeeper.shell.layout.v1 on mount', () => {
+    const legacy = { ...defaultLayoutState(), preset: 'focus' as const };
+    localStorage.setItem('synapbench.shell.layout.v1', JSON.stringify(legacy));
+    render(<Shell fixture={fixture} />);
+    expect(screen.getByTestId('layout-preset-focus').getAttribute('aria-pressed')).toBe('true');
+    expect(localStorage.getItem('synapbench.shell.layout.v1')).toBeNull();
+    const stored = JSON.parse(localStorage.getItem('impkeeper.shell.layout.v1') ?? '{}') as {
+      preset?: string;
+    };
+    expect(stored.preset).toBe('focus');
+  });
+
   it('collapses panels, persists layout state and rejects conflicting shortcuts', () => {
     render(<Shell fixture={fixture} />);
     const root = screen.getByTestId('shell-root');

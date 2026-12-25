@@ -352,8 +352,11 @@ struct LocalClientEntry {
 
 /// Path of the optional local client config file outside the repository:
 /// `IMPKEEPER_OAUTH_CLIENT_CONFIG` when set, else the first existing file
-/// among `~/.config/impkeeper/oauth-clients.json` and
-/// `~/.hermes/profiles/impkeeper/live-smoke/oauth-clients.json`.
+/// among `~/.config/impkeeper/oauth-clients.json`,
+/// `~/.hermes/profiles/impkeeper/live-smoke/oauth-clients.json`, and their
+/// pre-rename `synapbench` equivalents. The legacy paths are fallbacks only so
+/// a previously installed client config keeps resolving after the rename; the
+/// new-name paths always win.
 pub fn default_client_config_path(
     home: &Path,
     env_lookup: impl FnOnce(&str) -> Option<String>,
@@ -371,6 +374,14 @@ pub fn default_client_config_path(
         home.join(".hermes")
             .join("profiles")
             .join("impkeeper")
+            .join("live-smoke")
+            .join("oauth-clients.json"),
+        home.join(".config")
+            .join("synapbench")
+            .join("oauth-clients.json"),
+        home.join(".hermes")
+            .join("profiles")
+            .join("synapbench")
             .join("live-smoke")
             .join("oauth-clients.json"),
     ];
@@ -776,6 +787,37 @@ mod tests {
             default_client_config_path(&home, |_| None),
             Some(profile_file)
         );
+        let config_file = write(&home, ".config/impkeeper/oauth-clients.json", "{}");
+        assert_eq!(
+            default_client_config_path(&home, |_| None),
+            Some(config_file)
+        );
+    }
+
+    #[test]
+    fn default_client_config_path_falls_back_to_legacy_synapbench_paths() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("home");
+
+        // With no new-name path present, the legacy profile path resolves.
+        let legacy_profile = write(
+            &home,
+            ".hermes/profiles/synapbench/live-smoke/oauth-clients.json",
+            "{}",
+        );
+        assert_eq!(
+            default_client_config_path(&home, |_| None),
+            Some(legacy_profile)
+        );
+
+        // The legacy `.config` path precedes the legacy profile path.
+        let legacy_config = write(&home, ".config/synapbench/oauth-clients.json", "{}");
+        assert_eq!(
+            default_client_config_path(&home, |_| None),
+            Some(legacy_config)
+        );
+
+        // A new-name path always wins over any legacy fallback.
         let config_file = write(&home, ".config/impkeeper/oauth-clients.json", "{}");
         assert_eq!(
             default_client_config_path(&home, |_| None),

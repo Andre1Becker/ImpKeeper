@@ -21,6 +21,10 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use zeroize::{Zeroize, Zeroizing};
 
+// Persisted on-disk format magic. The `SYNAPBENCH-` prefix is a persisted
+// format identifier, not a display name: vault and backup files written before
+// the rename must keep opening, so these values must never change even though
+// the project is now ImpKeeper. Pin them with a literal test below.
 pub const VAULT_MAGIC: &str = "SYNAPBENCH-VAULT";
 pub const VAULT_FORMAT_VERSION: u32 = 1;
 pub const MAX_VAULT_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -1147,6 +1151,14 @@ mod tests {
 
     fn fast_kdf(random: &mut dyn RandomSource) -> KdfParams {
         KdfParams::fixture(random).expect("fixture kdf")
+    }
+
+    #[test]
+    fn persisted_format_magic_keeps_the_legacy_synapbench_prefix() {
+        // The on-disk magic must keep the `SYNAPBENCH-` prefix so pre-rename
+        // vault and backup files still open; renaming it would orphan them.
+        assert_eq!(VAULT_MAGIC, "SYNAPBENCH-VAULT");
+        assert_eq!(BACKUP_MAGIC, "SYNAPBENCH-VAULT-BACKUP");
     }
 
     #[test]

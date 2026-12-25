@@ -72,7 +72,7 @@ def capHeight(font, size):
 
 
 def wordmark(size, x, baseline, inkColor, accentColor):
-    return textPaths(UNBOUNDED, [("Synap", accentColor), ("Bench", inkColor)], size, x, baseline, -0.02)
+    return textPaths(UNBOUNDED, [("Imp", accentColor), ("Keeper", inkColor)], size, x, baseline, -0.02)
 
 
 def ringPoint(angleDeg, r, cx=100, cy=100):
@@ -178,7 +178,8 @@ def wordmarkOnly(inkColor, accentColor):
     fontSize = 120
     cap = capHeight(UNBOUNDED, fontSize)
     text, textWidth = wordmark(fontSize, 4, cap + 4, inkColor, accentColor)
-    return svgDoc(math.ceil(textWidth + 8), math.ceil(cap + 8), text)
+    descender = fontSize * 0.2  # room for the "p" descenders
+    return svgDoc(math.ceil(textWidth + 8), math.ceil(cap + descender + 8), text)
 
 
 def banner(width, height, symbolSize, fontSize, taglineLines, light=False):
