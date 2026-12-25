@@ -1324,8 +1324,8 @@ fn migration_0035_to_0036_preserves_rows_and_schema_guard_fails_closed() {
 
     let mut random = DeterministicRandom::new(7);
     let mut upgraded =
-        Database::open_migrated(&path, &clock, &mut random).expect("upgrade to schema 36");
-    assert_eq!(upgraded.schema_version().expect("schema"), 36);
+        Database::open_migrated(&path, &clock, &mut random).expect("upgrade to schema 37");
+    assert_eq!(upgraded.schema_version().expect("schema"), 37);
     let kept = upgraded.get_task(PROJECT, "kept").expect("kept preserved");
     assert_eq!(kept.task_id, "kept");
     assert_eq!(kept.version, task.version);
@@ -1368,7 +1368,7 @@ fn migration_0035_to_0036_preserves_rows_and_schema_guard_fails_closed() {
     {
         let raw = Connection::open(&path).expect("raw drift");
         raw.execute(
-            "UPDATE schema_migrations SET version = 37 WHERE version = 36",
+            "UPDATE schema_migrations SET version = 38 WHERE version = 37",
             [],
         )
         .expect("drift version");
@@ -1380,7 +1380,7 @@ fn migration_0035_to_0036_preserves_rows_and_schema_guard_fails_closed() {
     {
         let raw = Connection::open(&path).expect("raw restore");
         raw.execute(
-            "UPDATE schema_migrations SET version = 36 WHERE version = 37",
+            "UPDATE schema_migrations SET version = 37 WHERE version = 38",
             [],
         )
         .expect("restore version");

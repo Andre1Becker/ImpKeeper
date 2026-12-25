@@ -2268,8 +2268,8 @@ fn bounded_listings_and_identity_validation_use_fixed_labels() {
         );
     }
     assert_eq!(synapbench_core::EXTENSION_CONTRACT_VERSION, 6);
-    assert_eq!(synapbench_core::DB_SCHEMA_VERSION, 36);
-    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 39);
+    assert_eq!(synapbench_core::DB_SCHEMA_VERSION, 37);
+    assert_eq!(synapbench_core::ORCHESTRATOR_CONTRACT_VERSION, 40);
     assert_eq!(
         synapbench_extensions::SUPPORTED_EXTENSION_CONTRACT_VERSION,
         synapbench_core::EXTENSION_CONTRACT_VERSION
@@ -2308,7 +2308,8 @@ fn legacy_tables(conn: &Connection) -> Vec<String> {
              AND name NOT IN ('app_events', 'achievement_unlocks', 'achievement_notice_state',
                               'task_goal_contracts', 'checkpoint_attempts', 'progress_reports',
                               'drift_findings', 'stagnation_stops', 'approvals',
-                              'telemetry_retention_policies', 'resource_leases')
+                              'telemetry_retention_policies', 'resource_leases',
+                              'task_impact_ledger', 'task_impact_actions')
              ORDER BY name",
         )
         .unwrap();
@@ -2380,9 +2381,11 @@ fn seed_legacy_db(dir: &Path, name: &str) -> PathBuf {
          DROP TABLE approvals;
          DROP TABLE telemetry_retention_policies;
          DROP TABLE resource_leases;
+         DROP TABLE task_impact_ledger;
+         DROP TABLE task_impact_actions;
          DELETE FROM sqlite_sequence WHERE name LIKE 'extension_%';
          ALTER TABLE quota_snapshots DROP COLUMN window_label;
-         DELETE FROM schema_migrations WHERE version IN (26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36);",
+         DELETE FROM schema_migrations WHERE version IN (26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37);",
     )
     .unwrap();
     db_path
@@ -2845,7 +2848,7 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
             .collect()
     };
     let applied = orch.database_mut().migrate(&clock).unwrap();
-    assert_eq!(applied.len(), 11);
+    assert_eq!(applied.len(), 12);
     assert_eq!(applied[0].version, 26);
     assert_eq!(applied[0].name, "0026_extensions");
     assert_eq!(applied[1].version, 27);
@@ -2868,7 +2871,9 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
     assert_eq!(applied[9].name, "0035_telemetry_retention");
     assert_eq!(applied[10].version, 36);
     assert_eq!(applied[10].name, "0036_resource_leases");
-    assert_eq!(orch.database().schema_version().unwrap(), 36);
+    assert_eq!(applied[11].version, 37);
+    assert_eq!(applied[11].name, "0037_task_impact_budget");
+    assert_eq!(orch.database().schema_version().unwrap(), 37);
     assert!(orch.database().has_extension_schema().unwrap());
     let after: Vec<(String, Vec<String>)> = {
         let raw = Connection::open(&db_path).unwrap();
@@ -2880,10 +2885,10 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
             })
             .collect()
     };
-    // schema_migrations gained exactly the 0026 through 0036 rows; every other table is identical.
+    // schema_migrations gained exactly the 0026 through 0037 rows; every other table is identical.
     for ((table, rows_before), (_, rows_after)) in before.iter().zip(after.iter()) {
         if table == "schema_migrations" {
-            assert_eq!(rows_after.len(), rows_before.len() + 11);
+            assert_eq!(rows_after.len(), rows_before.len() + 12);
             assert!(rows_after.iter().any(|row| row.contains("0026_extensions")));
             assert!(
                 rows_after
@@ -2935,6 +2940,11 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
                     .iter()
                     .any(|row| row.contains("0036_resource_leases"))
             );
+            assert!(
+                rows_after
+                    .iter()
+                    .any(|row| row.contains("0037_task_impact_budget"))
+            );
         } else {
             assert_eq!(rows_before, rows_after, "{table} changed during upgrade");
         }
@@ -2949,6 +2959,8 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
             "approvals",
             "telemetry_retention_policies",
             "resource_leases",
+            "task_impact_ledger",
+            "task_impact_actions",
         ] {
             let count: i64 = raw
                 .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
@@ -2961,9 +2973,9 @@ fn schema_25_gate_upgrade_preserves_every_legacy_row_and_enables_the_registry() 
     // The registry works after the upgrade.
     install_project(&mut orch, &clock, ALPHA, &snap(SKILL_ALPHA));
     assert_eq!(orch.list_extension_installs(ALPHA, 8).unwrap().len(), 1);
-    // Migration list ends at 0036.
+    // Migration list ends at 0037.
     let last = synapbench_storage::MIGRATIONS.last().unwrap();
-    assert_eq!((last.version, last.name), (36, "0036_resource_leases"));
+    assert_eq!((last.version, last.name), (37, "0037_task_impact_budget"));
 }
 
 #[test]

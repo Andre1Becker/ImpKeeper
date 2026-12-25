@@ -35,6 +35,7 @@ pub mod extensions_authority;
 pub mod failover;
 pub mod handover;
 pub mod health;
+pub mod impact;
 pub mod knowledge;
 pub mod loop_detection;
 pub mod quota;
@@ -51,6 +52,7 @@ pub use failover::{
     ProviderFailureInput, ProviderRequestAdmission, ProviderRequestDraft, QuotaResumeDraft,
     route_breaker_key,
 };
+pub use impact::{ImpactActionDraft, impact_budget_approval_scope};
 pub use route_policy::{
     PinChangeApproval, ResolvedRouteScope, RouteExplanationRequest, RouteScopeResolveDraft,
     pin_change_approval_scope,
@@ -239,6 +241,7 @@ impl OrchestratorError {
             Self::Storage(StorageError::Trigger(reason)) => reason,
             Self::Storage(StorageError::Emergency(reason)) => reason,
             Self::Storage(StorageError::Resource(reason)) => reason,
+            Self::Storage(StorageError::Impact(reason)) => reason,
             Self::Storage(StorageError::Handover(reason)) => reason,
             Self::Storage(StorageError::Quota(reason)) => reason,
             Self::Storage(StorageError::RoutePolicy(reason)) => reason,

@@ -30,6 +30,7 @@ const EVENT_PRESENTATION: Record<EventType, { label: string; icon: string }> = {
   task_strategy_changed: { label: 'Strategy changed', icon: 'ph-tree-structure' },
   task_goal_recorded: { label: 'Goal recorded', icon: 'ph-target' },
   resource_lease_changed: { label: 'Resource lease changed', icon: 'ph-lock' },
+  impact_budget_changed: { label: 'Impact budget changed', icon: 'ph-gauge' },
   task_handover_recorded: { label: 'Handover recorded', icon: 'ph-arrow-left' },
   eta_updated: { label: 'ETA updated', icon: 'ph-clock' },
   failover_decision_recorded: { label: 'Failover decision recorded', icon: 'ph-warning-circle' },

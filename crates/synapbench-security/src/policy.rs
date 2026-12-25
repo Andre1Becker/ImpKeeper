@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use synapbench_core::impact::ImpactBudget;
 
 /// Risk tier from Round 4 approval defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -63,6 +64,11 @@ pub struct ProjectPolicy {
     /// R3 operations narrowly pre-authorized for this project (Round 4
     /// approval defaults: "Ask unless narrowly pre-authorized").
     pub preauthorized_r3_operations: Vec<String>,
+    /// Optional per-task impact-budget configuration for this project (Round 22
+    /// Q279). When absent the named defaults apply; an invalid budget fails
+    /// closed at the WP05 enforcement boundary before any write.
+    #[serde(default)]
+    pub impact_budget: Option<ImpactBudget>,
 }
 
 /// Input to policy evaluation. Only runtime-held fields grant authority; model
@@ -94,6 +100,16 @@ impl PolicyEngine {
 
     pub fn set_project_policy(&mut self, project_id: impl Into<String>, policy: ProjectPolicy) {
         self.policies.insert(project_id.into(), policy);
+    }
+
+    /// Configured per-task impact-budget override for one project, if any.
+    /// Precedence: this override when present, otherwise the named defaults
+    /// (`ImpactBudget::defaults()`). It never widens or weakens any profile,
+    /// isolation, cross-project or budget-exhausted policy decision.
+    pub fn impact_budget_for(&self, project_id: &str) -> Option<ImpactBudget> {
+        self.policies
+            .get(project_id)
+            .and_then(|policy| policy.impact_budget)
     }
 
     /// Evaluate fixed precedence: security policy (project/isolation/budget)
@@ -304,6 +320,7 @@ mod tests {
             ProjectPolicy {
                 denied_operations: vec![],
                 preauthorized_r3_operations: vec!["edit".into()],
+                ..ProjectPolicy::default()
             },
         );
         let req = request(Profile::Autonomous, RiskTier::R4Critical);
@@ -327,6 +344,7 @@ mod tests {
             ProjectPolicy {
                 denied_operations: vec!["edit".into()],
                 preauthorized_r3_operations: vec!["deploy".into()],
+                ..ProjectPolicy::default()
             },
         );
         let denied = request(Profile::Autonomous, RiskTier::R2Modify);
@@ -366,5 +384,86 @@ mod tests {
                 reason: "observer_is_read_only".into()
             }
         );
+    }
+
+    #[test]
+    fn pre_field_project_policy_json_deserializes_without_budget_and_invalid_budget_is_rejected() {
+        // A policy JSON written before the optional `impact_budget` field
+        // still deserializes and yields no override (named defaults apply).
+        let legacy: ProjectPolicy = serde_json::from_str(
+            r#"{"denied_operations":["edit"],"preauthorized_r3_operations":[]}"#,
+        )
+        .expect("pre-field policy deserializes");
+        assert!(legacy.impact_budget.is_none());
+        let mut engine = PolicyEngine::new();
+        engine.set_project_policy("project-a", legacy);
+        assert_eq!(engine.impact_budget_for("project-a"), None);
+        // Negative, wrong-type and extra-field budget configuration is
+        // rejected by serde before any call.
+        assert!(
+            serde_json::from_str::<ProjectPolicy>(
+                r#"{"denied_operations":[],"preauthorized_r3_operations":[],"impact_budget":{"max_changed_files":-1,"max_external_effects":1,"max_distinct_targets":1}}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<ProjectPolicy>(
+                r#"{"denied_operations":[],"preauthorized_r3_operations":[],"impact_budget":{"max_changed_files":"1","max_external_effects":1,"max_distinct_targets":1}}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<ProjectPolicy>(
+                r#"{"denied_operations":[],"preauthorized_r3_operations":[],"impact_budget":{"max_changed_files":1,"max_external_effects":1,"max_distinct_targets":1,"unlimited":true}}"#
+            )
+            .is_err()
+        );
+        // A value that fits u32 but exceeds MAX_IMPACT_BOUND deserializes and
+        // is rejected fail-closed at the enforcement boundary by validate().
+        let over: ProjectPolicy = serde_json::from_str(
+            r#"{"denied_operations":[],"preauthorized_r3_operations":[],"impact_budget":{"max_changed_files":10001,"max_external_effects":1,"max_distinct_targets":1}}"#,
+        )
+        .expect("overflowing bound deserializes as u32");
+        assert_eq!(
+            over.impact_budget
+                .expect("configured budget")
+                .validate()
+                .unwrap_err()
+                .label(),
+            "impact_budget_changed_files"
+        );
+    }
+
+    #[test]
+    fn impact_budget_override_is_optional_and_never_weakens_policy() {
+        let mut engine = PolicyEngine::new();
+        assert_eq!(engine.impact_budget_for("project-a"), None);
+        let configured = ImpactBudget {
+            max_changed_files: 3,
+            max_external_effects: 0,
+            max_distinct_targets: 2,
+        };
+        engine.set_project_policy(
+            "project-a",
+            ProjectPolicy {
+                denied_operations: vec!["edit".into()],
+                preauthorized_r3_operations: vec![],
+                impact_budget: Some(configured),
+            },
+        );
+        assert_eq!(engine.impact_budget_for("project-a"), Some(configured));
+        assert_eq!(engine.impact_budget_for("project-b"), None);
+        let denied = request(Profile::Autonomous, RiskTier::R2Modify);
+        assert_eq!(
+            engine.evaluate(&denied),
+            Decision::Deny {
+                reason: "denied_by_project_policy".into()
+            }
+        );
+        let cross = PolicyRequest {
+            target_project: "project-b".into(),
+            ..request(Profile::Autonomous, RiskTier::R1Low)
+        };
+        assert!(matches!(engine.evaluate(&cross), Decision::Deny { .. }));
     }
 }

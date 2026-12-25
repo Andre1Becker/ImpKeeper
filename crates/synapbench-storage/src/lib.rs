@@ -22,6 +22,7 @@ pub mod extensions_workflows;
 pub mod failover;
 pub mod handover;
 pub mod health;
+pub mod impact;
 pub mod knowledge;
 pub mod knowledge_boundary;
 pub mod knowledge_telemetry;
@@ -151,6 +152,11 @@ pub use handover::{
 pub use health::{
     ActiveHealthConfig, ActiveHealthConfigDraft, ActiveHealthProbe, HEALTH_CLOCK_SCHEMA_REASON,
     PersistentFaultRecord, PersistentFaultState, ProbeOutcome,
+};
+pub use impact::{
+    IMPACT_APPROVAL_OPERATION, IMPACT_APPROVAL_RISK, IMPACT_APPROVAL_TOOL,
+    IMPACT_BUDGET_SCHEMA_REASON, ImpactAdmissionOutcome, ImpactAdmitRequest, ImpactLedgerRow,
+    MAX_IMPACT_LEDGER_LIST, PendingImpactApproval,
 };
 pub use knowledge::{
     FreshnessOutcome, GlobalPromotionResolution, IndexScopeState, IndexSnapshotOutcome,

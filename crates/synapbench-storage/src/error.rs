@@ -103,6 +103,8 @@ pub enum StorageError {
     Emergency(&'static str),
     #[error("resource arbitration rule violation: {0}")]
     Resource(&'static str),
+    #[error("impact budget rule violation: {0}")]
+    Impact(&'static str),
     #[error("session handover rule violation: {0}")]
     Handover(&'static str),
     #[error("quota or failover rule violation: {0}")]

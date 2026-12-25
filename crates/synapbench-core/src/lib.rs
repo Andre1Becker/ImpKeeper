@@ -9,6 +9,7 @@ pub mod clock;
 pub mod cursor;
 pub mod event;
 pub mod ids;
+pub mod impact;
 pub mod live;
 pub mod quota;
 pub mod redaction;
@@ -19,13 +20,13 @@ pub mod telemetry;
 /// Version of the stored event envelope and payload contract.
 pub const EVENT_SCHEMA_VERSION: u32 = 1;
 /// Version of the SQLite schema owned by the storage crate.
-pub const DB_SCHEMA_VERSION: u32 = 36;
+pub const DB_SCHEMA_VERSION: u32 = 37;
 /// Version of the WP05 orchestrator lifecycle, queue, lease, checkpoint,
 /// steering, delegation join, evidence, conflict, loop-detection,
 /// trigger/scheduling, emergency-stop, session-handover, ETA, quota-wait,
-/// context-engine, checkpoint drift/stagnation and named-resource lease
-/// contract.
-pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 39;
+/// context-engine, checkpoint drift/stagnation, named-resource lease and
+/// per-task impact-budget contract.
+pub const ORCHESTRATOR_CONTRACT_VERSION: u32 = 40;
 /// Version of the WP07 context-engine contract.
 pub const CONTEXT_ENGINE_CONTRACT_VERSION: u32 = 6;
 /// Version of the WP08 project knowledge and memory contract.

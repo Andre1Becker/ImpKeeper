@@ -193,6 +193,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0036_resource_leases",
         sql: include_str!("../../../migrations/0036_resource_leases.sql"),
     },
+    Migration {
+        version: 37,
+        name: "0037_task_impact_budget",
+        sql: include_str!("../../../migrations/0037_task_impact_budget.sql"),
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

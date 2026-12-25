@@ -728,7 +728,8 @@ fn bubble_verb(event: &EventEnvelope) -> Result<Option<&'static str>, ActivityEr
         | EventType::CostEvidenceRecorded
         | EventType::TaskStrategyChanged
         | EventType::TaskGoalRecorded
-        | EventType::ResourceLeaseChanged => Ok(None),
+        | EventType::ResourceLeaseChanged
+        | EventType::ImpactBudgetChanged => Ok(None),
         EventType::OwnerInteractionRecorded
         | EventType::RestartRecoveryRecorded
         | EventType::AchievementUnlocked => Err(projection_error()),
@@ -1581,6 +1582,7 @@ pub fn evaluate_achievement_facts(
             | EventType::TaskStrategyChanged
             | EventType::TaskGoalRecorded
             | EventType::ResourceLeaseChanged
+            | EventType::ImpactBudgetChanged
             | EventType::EffectPrepared
             | EventType::EffectDispatched
             | EventType::EffectConfirmed

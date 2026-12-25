@@ -4975,8 +4975,8 @@ fn drift_stagnation() -> Result<Value, Box<dyn std::error::Error>> {
         "canary_absent_from_storage": canary_absent_from_storage,
     });
     let expected = json!({
-        "contract_version": 39,
-        "schema_version": 36,
+        "contract_version": 40,
+        "schema_version": 37,
         "drift": {
             "in_scope_unchanged": true,
             "outcome": "drift_detected",

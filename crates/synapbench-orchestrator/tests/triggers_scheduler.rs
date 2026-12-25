@@ -1179,7 +1179,7 @@ fn validation_schema_upgrade_dry_run_and_canary_redaction_fail_closed() {
     assert_eq!(claim.task.task_id, "legacy-task");
 
     let applied = legacy.migrate(&legacy_clock).expect("migrate");
-    assert_eq!(applied.len(), 26);
+    assert_eq!(applied.len(), 27);
     assert_eq!(
         applied
             .iter()
@@ -1212,9 +1212,10 @@ fn validation_schema_upgrade_dry_run_and_canary_redaction_fail_closed() {
             "0034_plan_quota_window_label",
             "0035_telemetry_retention",
             "0036_resource_leases",
+            "0037_task_impact_budget",
         ]
     );
-    assert_eq!(legacy.schema_version().expect("schema"), 36);
+    assert_eq!(legacy.schema_version().expect("schema"), 37);
     assert!(legacy.list_triggers(PROJECT).expect("triggers").is_empty());
     assert!(matches!(
         legacy.list_trigger_firings(PROJECT, "legacy").unwrap_err(),

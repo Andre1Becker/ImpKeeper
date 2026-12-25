@@ -542,6 +542,182 @@ fn status_columns(status: &ApprovalRecordStatus) -> StatusColumns {
     }
 }
 
+/// Transaction-scoped read of one approval record. Used by the durable store
+/// and by the impact-budget admission transaction, which must observe and
+/// transition the approval atomically with the task and ledger writes.
+pub(crate) fn get_approval_record_tx(
+    conn: &Connection,
+    id: &str,
+) -> Result<Option<ApprovalRecord>, StorageError> {
+    require_approvals_schema(conn)?;
+    let row = conn
+        .query_row(
+            "SELECT id, project_id, task_id, tool, operation, target,
+                    parameters_json, credential_scope_json, risk, scope_hash,
+                    status, one_time, created_at, expires_at,
+                    decided_at, decided_by, high_assurance, invalidated_at,
+                    invalidated_reason, consumed_at, expired_at
+             FROM approvals WHERE id = ?1",
+            params![id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                    row.get(10)?,
+                    row.get(11)?,
+                    row.get(12)?,
+                    row.get(13)?,
+                    row.get(14)?,
+                    row.get(15)?,
+                    row.get(16)?,
+                    row.get(17)?,
+                    row.get(18)?,
+                    row.get(19)?,
+                    row.get(20)?,
+                ))
+            },
+        )
+        .optional()?;
+    row.map(row_to_record).transpose()
+}
+
+/// Transaction-scoped insert of one validated and redaction-checked pending
+/// approval record inside the caller's `BEGIN IMMEDIATE` transaction. The
+/// creation sequence is allocated and the id derived (`approval-NNNNNN`)
+/// exactly like [`DurableApprovalStore::insert`].
+pub(crate) fn insert_pending_approval_tx(
+    conn: &Connection,
+    record: &ApprovalRecord,
+    redactor: &dyn PayloadRedactor,
+) -> Result<String, StorageError> {
+    require_approvals_schema(conn)?;
+    validate_approval_record(record)?;
+    require_approval_redaction_unchanged(record, redactor)?;
+    let parameters = serde_json::to_string(&record.parameters)
+        .map_err(|_| approvals_error(APPROVALS_INVALID_LABEL))?;
+    let credential_scope = serde_json::to_string(&record.credential_scope)
+        .map_err(|_| approvals_error(APPROVALS_INVALID_LABEL))?;
+    let (
+        status,
+        decided_at,
+        decided_by,
+        high_assurance,
+        invalidated_at,
+        invalidated_reason,
+        consumed_at,
+        expired_at,
+    ) = status_columns(&record.status);
+    let next: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(seq), 0) + 1 FROM approvals",
+        [],
+        |row| row.get(0),
+    )?;
+    let id = format!("approval-{next:06}");
+    conn.execute(
+        "INSERT INTO approvals (
+            seq, id, project_id, task_id, tool, operation, target,
+            parameters_json, credential_scope_json, risk, scope_hash,
+            status, one_time, created_at, expires_at, decided_at, decided_by,
+            high_assurance, invalidated_at, invalidated_reason, consumed_at,
+            expired_at
+        ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+            ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22
+        )",
+        params![
+            next,
+            id,
+            record.project_id,
+            record.task_id,
+            record.tool,
+            record.operation,
+            record.target,
+            parameters,
+            credential_scope,
+            record.risk,
+            record.scope_hash,
+            status,
+            i64::from(record.one_time),
+            record.created_at,
+            record.expires_at,
+            decided_at,
+            decided_by,
+            high_assurance,
+            invalidated_at,
+            invalidated_reason,
+            consumed_at,
+            expired_at
+        ],
+    )?;
+    Ok(id)
+}
+
+/// Transaction-scoped status-preconditioned compare-and-set of one approval
+/// record, byte-compatible with [`DurableApprovalStore::update`].
+pub(crate) fn update_approval_record_tx(
+    conn: &Connection,
+    expected_status: &ApprovalRecordStatus,
+    record: &ApprovalRecord,
+    redactor: &dyn PayloadRedactor,
+) -> Result<(), StorageError> {
+    require_approvals_schema(conn)?;
+    validate_approval_record(record)?;
+    require_approval_redaction_unchanged(record, redactor)?;
+    let (
+        status,
+        decided_at,
+        decided_by,
+        high_assurance,
+        invalidated_at,
+        invalidated_reason,
+        consumed_at,
+        expired_at,
+    ) = status_columns(&record.status);
+    let changed = conn.execute(
+        "UPDATE approvals SET
+            status = ?1, one_time = ?2, expires_at = ?3, decided_at = ?4,
+            decided_by = ?5, high_assurance = ?6, invalidated_at = ?7,
+            invalidated_reason = ?8, consumed_at = ?9, expired_at = ?10
+         WHERE id = ?11 AND status = ?12",
+        params![
+            status,
+            i64::from(record.one_time),
+            record.expires_at,
+            decided_at,
+            decided_by,
+            high_assurance,
+            invalidated_at,
+            invalidated_reason,
+            consumed_at,
+            expired_at,
+            record.id,
+            status_label(expected_status)
+        ],
+    )?;
+    if changed != 1 {
+        let current: Option<String> = conn
+            .query_row(
+                "SELECT status FROM approvals WHERE id = ?1",
+                params![record.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        return Err(approvals_error(match current {
+            None => APPROVALS_INVALID_LABEL,
+            Some(_) => APPROVALS_CONFLICT_LABEL,
+        }));
+    }
+    Ok(())
+}
+
 /// SQLite-backed durable approval store over one connection to the migrated
 /// orchestrator database. Every mutation is atomic across connections and
 /// processes: `insert` runs its sequence allocation and row write in one
@@ -615,67 +791,7 @@ impl DurableApprovalStore {
         redactor: &dyn PayloadRedactor,
     ) -> Result<String, StorageError> {
         require_approvals_schema(&self.conn)?;
-        validate_approval_record(record)?;
-        require_approval_redaction_unchanged(record, redactor)?;
-        let parameters = serde_json::to_string(&record.parameters)
-            .map_err(|_| approvals_error(APPROVALS_INVALID_LABEL))?;
-        let credential_scope = serde_json::to_string(&record.credential_scope)
-            .map_err(|_| approvals_error(APPROVALS_INVALID_LABEL))?;
-        let (
-            status,
-            decided_at,
-            decided_by,
-            high_assurance,
-            invalidated_at,
-            invalidated_reason,
-            consumed_at,
-            expired_at,
-        ) = status_columns(&record.status);
-        self.immediate_transaction(|conn| {
-            let next: i64 = conn.query_row(
-                "SELECT COALESCE(MAX(seq), 0) + 1 FROM approvals",
-                [],
-                |row| row.get(0),
-            )?;
-            let id = format!("approval-{next:06}");
-            conn.execute(
-                "INSERT INTO approvals (
-                    seq, id, project_id, task_id, tool, operation, target,
-                    parameters_json, credential_scope_json, risk, scope_hash,
-                    status, one_time, created_at, expires_at, decided_at, decided_by,
-                    high_assurance, invalidated_at, invalidated_reason, consumed_at,
-                    expired_at
-                ) VALUES (
-                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                    ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22
-                )",
-                params![
-                    next,
-                    id,
-                    record.project_id,
-                    record.task_id,
-                    record.tool,
-                    record.operation,
-                    record.target,
-                    parameters,
-                    credential_scope,
-                    record.risk,
-                    record.scope_hash,
-                    status,
-                    i64::from(record.one_time),
-                    record.created_at,
-                    record.expires_at,
-                    decided_at,
-                    decided_by,
-                    high_assurance,
-                    invalidated_at,
-                    invalidated_reason,
-                    consumed_at,
-                    expired_at
-                ],
-            )?;
-            Ok(id)
-        })
+        self.immediate_transaction(|conn| insert_pending_approval_tx(conn, record, redactor))
     }
 
     /// Compare-and-set one record transition from `expected_status` to the
@@ -690,96 +806,12 @@ impl DurableApprovalStore {
         redactor: &dyn PayloadRedactor,
     ) -> Result<(), StorageError> {
         require_approvals_schema(&self.conn)?;
-        validate_approval_record(record)?;
-        require_approval_redaction_unchanged(record, redactor)?;
-        let (
-            status,
-            decided_at,
-            decided_by,
-            high_assurance,
-            invalidated_at,
-            invalidated_reason,
-            consumed_at,
-            expired_at,
-        ) = status_columns(&record.status);
-        let changed = self.conn.execute(
-            "UPDATE approvals SET
-                status = ?1, one_time = ?2, expires_at = ?3, decided_at = ?4,
-                decided_by = ?5, high_assurance = ?6, invalidated_at = ?7,
-                invalidated_reason = ?8, consumed_at = ?9, expired_at = ?10
-             WHERE id = ?11 AND status = ?12",
-            params![
-                status,
-                i64::from(record.one_time),
-                record.expires_at,
-                decided_at,
-                decided_by,
-                high_assurance,
-                invalidated_at,
-                invalidated_reason,
-                consumed_at,
-                expired_at,
-                record.id,
-                status_label(expected_status)
-            ],
-        )?;
-        if changed != 1 {
-            let current: Option<String> = self
-                .conn
-                .query_row(
-                    "SELECT status FROM approvals WHERE id = ?1",
-                    params![record.id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            return Err(approvals_error(match current {
-                None => APPROVALS_INVALID_LABEL,
-                Some(_) => APPROVALS_CONFLICT_LABEL,
-            }));
-        }
-        Ok(())
+        update_approval_record_tx(&self.conn, expected_status, record, redactor)
     }
 
     pub fn get(&self, id: &str) -> Result<Option<ApprovalRecord>, StorageError> {
         require_approvals_schema(&self.conn)?;
-        let row = self
-            .conn
-            .query_row(
-                "SELECT id, project_id, task_id, tool, operation, target,
-                        parameters_json, credential_scope_json, risk, scope_hash,
-                        status, one_time, created_at, expires_at,
-                        decided_at, decided_by, high_assurance, invalidated_at,
-                        invalidated_reason, consumed_at, expired_at
-                 FROM approvals WHERE id = ?1",
-                params![id],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                        row.get(7)?,
-                        row.get(8)?,
-                        row.get(9)?,
-                        row.get(10)?,
-                        row.get(11)?,
-                        row.get(12)?,
-                        row.get(13)?,
-                        row.get(14)?,
-                        row.get(15)?,
-                        row.get(16)?,
-                        row.get(17)?,
-                        row.get(18)?,
-                        row.get(19)?,
-                        row.get(20)?,
-                    ))
-                },
-            )
-            .optional()?;
-        row.map(row_to_record).transpose()
+        get_approval_record_tx(&self.conn, id)
     }
 
     pub fn list(&self) -> Result<Vec<ApprovalRecord>, StorageError> {
