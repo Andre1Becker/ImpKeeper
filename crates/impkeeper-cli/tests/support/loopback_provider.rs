@@ -54,6 +54,15 @@ pub const DEEPSEEK_CALL_ID: &str = "call_00_kw66qNnNto11bSfJVIdlV5Oo";
 pub const MISTRAL_CALL_ID: &str = "D681PevKs";
 pub const QUOTA_BODY: &str =
     r#"{"error":{"code":"insufficient_quota","message":"quota exhausted"}}"#;
+pub const RATE_LIMIT_BODY: &str =
+    r#"{"error":{"code":"rate_limit_exceeded","message":"rate limit reached"}}"#;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scripted {
+    Normal,
+    QuotaAfterTool,
+    RateLimited(u32),
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
@@ -303,10 +312,22 @@ pub struct Provider {
     pub port: u16,
     stop: Arc<AtomicBool>,
     seen: Arc<Mutex<Vec<Exchange>>>,
+    script: Arc<Mutex<Scripted>>,
     handle: Option<thread::JoinHandle<()>>,
 }
 
 impl Provider {
+    /// Switches the running provider to answer continuation requests with
+    /// `429 insufficient_quota` (or back to normal replies).
+    pub fn set_quota_after_tool(&self, enabled: bool) {
+        let mut script = self.script.lock().expect("script");
+        *script = if enabled {
+            Scripted::QuotaAfterTool
+        } else {
+            Scripted::Normal
+        };
+    }
+
     pub fn finish(mut self) -> Vec<Exchange> {
         self.stop.store(true, Ordering::SeqCst);
         self.handle
@@ -363,6 +384,24 @@ fn read_body(stream: &mut impl BufRead) -> Option<Value> {
 
 /// `quota_after_tool` answers the continuation with `429 insufficient_quota`.
 pub fn start(tls: &Tls, profile: Profile, quota_after_tool: bool) -> Provider {
+    start_scripted(
+        tls,
+        profile,
+        if quota_after_tool {
+            Scripted::QuotaAfterTool
+        } else {
+            Scripted::Normal
+        },
+    )
+}
+
+/// Answers every request with `429` rate-limited JSON and a `Retry-After`
+/// header of `retry_after` seconds.
+pub fn start_rate_limited(tls: &Tls, profile: Profile, retry_after: u32) -> Provider {
+    start_scripted(tls, profile, Scripted::RateLimited(retry_after))
+}
+
+fn start_scripted(tls: &Tls, profile: Profile, initial: Scripted) -> Provider {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind fixture");
     let port = listener.local_addr().expect("fixture addr").port();
     listener.set_nonblocking(true).expect("nonblocking");
@@ -371,6 +410,8 @@ pub fn start(tls: &Tls, profile: Profile, quota_after_tool: bool) -> Provider {
     let stop_thread = Arc::clone(&stop);
     let seen = Arc::new(Mutex::new(Vec::new()));
     let seen_thread = Arc::clone(&seen);
+    let script = Arc::new(Mutex::new(initial));
+    let script_thread = Arc::clone(&script);
     let handle = thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(120);
         while !stop_thread.load(Ordering::SeqCst) && Instant::now() < deadline {
@@ -398,21 +439,44 @@ pub fn start(tls: &Tls, profile: Profile, quota_after_tool: bool) -> Provider {
             let continuation = body["messages"]
                 .as_array()
                 .is_some_and(|m| m.iter().any(|m| m["role"] == "tool"));
+            let scripted = *script_thread.lock().expect("script");
             let reply = check_rules(profile, &body).and_then(|()| answer(profile, &body));
-            let (status, content_type, payload, refusal) = match reply {
-                Ok(_) if quota_after_tool && continuation => (
+            let (status, content_type, payload, refusal, retry_after) = match reply {
+                Ok(_) if scripted == Scripted::RateLimited(0) => (
+                    "429 Too Many Requests",
+                    "application/json",
+                    RATE_LIMIT_BODY.to_string(),
+                    None,
+                    None,
+                ),
+                Ok(_) if matches!(scripted, Scripted::RateLimited(_)) => {
+                    let retry_after = match scripted {
+                        Scripted::RateLimited(seconds) => seconds,
+                        _ => 1,
+                    };
+                    (
+                        "429 Too Many Requests",
+                        "application/json",
+                        RATE_LIMIT_BODY.to_string(),
+                        None,
+                        Some(retry_after),
+                    )
+                }
+                Ok(_) if scripted == Scripted::QuotaAfterTool && continuation => (
                     "429 Too Many Requests",
                     "application/json",
                     QUOTA_BODY.to_string(),
                     None,
+                    None,
                 ),
-                Ok(sse) => ("200 OK", "text/event-stream", sse, None),
+                Ok(sse) => ("200 OK", "text/event-stream", sse, None, None),
                 Err(reason) => (
                     "400 Bad Request",
                     "application/json",
                     json!({"error": {"code": "invalid_request_error", "message": reason}})
                         .to_string(),
                     Some(reason),
+                    None,
                 ),
             };
             seen_thread
@@ -420,9 +484,12 @@ pub fn start(tls: &Tls, profile: Profile, quota_after_tool: bool) -> Provider {
                 .expect("seen")
                 .push(Exchange { body, refusal });
             let tls = stream.get_mut();
+            let retry_header = retry_after
+                .map(|seconds| format!("Retry-After: {seconds}\r\n"))
+                .unwrap_or_default();
             let _ = write!(
                 tls,
-                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{retry_header}Content-Length: {}\r\nConnection: close\r\n\r\n",
                 payload.len()
             );
             let _ = tls.write_all(payload.as_bytes());
@@ -433,6 +500,7 @@ pub fn start(tls: &Tls, profile: Profile, quota_after_tool: bool) -> Provider {
         port,
         stop,
         seen,
+        script,
         handle: Some(handle),
     }
 }

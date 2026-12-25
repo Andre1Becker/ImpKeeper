@@ -72,4 +72,5 @@ Accepted slice proposals and their results are recorded verbatim in the [WP15 sl
 
 Per-slice results are in the [slice evidence](evidence/WP15-integration-release-slices.md#result):
 
+- [MVP live-evidence preparation result (fixture-backed; open live-path findings listed)](evidence/WP15-integration-release-slices.md#mvp-live-evidence-preparation-result-fixture-backed-2026-12-25)
 - [Reproducible MVP demo fixture and runbook result (fixture-backed, independently reviewed, accepted under the standing owner approval)](evidence/WP15-integration-release-slices.md#reproducible-mvp-demo-fixture-and-runbook-result-fixture-backed-independently-reviewed-accepted-under-the-standing-owner-approval)

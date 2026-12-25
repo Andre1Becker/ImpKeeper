@@ -5,16 +5,19 @@
 # The script runs one project-A read task through the real `impkeeper run`
 # process against a copy of the seeded operator route file (version 1 or 2):
 # the route file's stores are copied into a fresh run directory (mode 0600), a
-# run-local route copy points at those copies, and the source route file and
-# every store under its declared paths are only read. A copy of
-# `fixtures/mvp/project-b` with the synthetic project-B canaries sits beside
-# the run directory while the project-A task runs.
+# primary-only run-local route copy (version 1, the failover object removed, so
+# no second route is configured or authorized) points at those copies, and the
+# source route file and every store under its declared paths are only read. A
+# copy of `fixtures/mvp/project-b` with the synthetic project-B canaries sits
+# beside the run directory while the project-A task runs.
 #
 # Running it authorizes the provider calls: one project-A read task with
 # `--approve-read` on the route's primary provider (route A), that is two
 # requests to route A (the tool-call turn and the citation turn after the
-# confirmed report read). The route's failover routes are not exercised and
-# this script authorizes no route-B request. The project-B access probes and
+# confirmed report read). The run-local route copy is primary-only (version 1,
+# failover object removed) even when the source route file is a version-2 route
+# with `paid_fallback_authorized: true`; this script authorizes no route-B
+# request. The project-B access probes and
 # the report-worker escape probe are refused locally before any provider
 # connection or project-B read.
 #
@@ -35,8 +38,12 @@
 #   to the project-B directory, a report path escaping into project B, and a
 #   report-worker project-a copy whose report symlinks into project B are each
 #   refused, with no database created and no canary in the captured output;
-# - only the primary route credential was used (no failover credential use);
-# - the source route file and its store files are unchanged.
+# - only the primary route credential was used (no failover credential use),
+#   with more than zero and at most two credential_use rows for this run in a
+#   readable broker audit database;
+# - the source route file and its store files are unchanged, including an
+#   initially absent source broker_audit_db path and any new -wal/-shm sidecar
+#   beside the source route or its stores.
 #
 # `open` line: canary absence in the model input (provider request bodies) is
 # not observable on the live route because the product records no provider
@@ -116,6 +123,7 @@ for field in fields:
     if not origin.exists():
         if field == "broker_audit_db":
             rewritten[field] = str(target)
+            sources.append(origin)
             continue
         sys.exit(f"FAIL: route field {field} path does not exist: {origin}")
     shutil.copy2(origin, target)
@@ -129,12 +137,19 @@ for field in fields:
             os.chmod(sidecar_target, 0o600)
             sources.append(sidecar)
     rewritten[field] = str(target)
+# Primary-only run-local copy: drop every failover route and downgrade to the
+# version-1 loader shape (no failover key) so nothing authorizes a second route.
+rewritten["version"] = 1
+rewritten.pop("failover", None)
+if rewritten.get("version") != 1 or "failover" in rewritten:
+    sys.exit("FAIL: run-local route copy is not primary-only version 1")
 route_copy = run_dir / "route.json"
 with open(route_copy, "w") as handle:
     json.dump(rewritten, handle)
 os.chmod(route_copy, 0o600)
 hashes = {
-    str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources
+    str(path): (hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None)
+    for path in sources
 }
 (workspace / "source-hashes.before").write_text(json.dumps(hashes))
 (workspace / "source-paths").write_text(json.dumps([str(p) for p in sources]))
@@ -242,8 +257,9 @@ paths = json.loads((workspace / "source-paths").read_text())
 after = {}
 for path in paths:
     target = pathlib.Path(path)
-    if target.exists():
-        after[path] = hashlib.sha256(target.read_bytes()).hexdigest()
+    after[path] = (
+        hashlib.sha256(target.read_bytes()).hexdigest() if target.exists() else None
+    )
 (workspace / "source-hashes.after").write_text(json.dumps(after))
 PY
 
@@ -453,17 +469,19 @@ try:
         entry.get("credential_ref")
         for entry in (route.get("failover") or {}).get("routes", [])
     ]
-    if pathlib.Path(audit_db).exists():
-        rows = sqlite_read(
-            audit_db,
-            "select detail_json from audit_log where seq > ? and action = 'credential_use'",
-            (before,),
-        )
-        used = [json.loads(detail).get("credential_ref") for (detail,) in rows]
-    else:
-        used = []
-    audited = all(ref == primary_ref for ref in used) and all(
-        ref not in failover_refs for ref in used
+    if not pathlib.Path(audit_db).is_file():
+        raise OSError(f"broker audit database is missing: {audit_db}")
+    rows = sqlite_read(
+        audit_db,
+        "select detail_json from audit_log where seq > ? and action = 'credential_use'",
+        (before,),
+    )
+    used = [json.loads(detail).get("credential_ref") for (detail,) in rows]
+    audited = (
+        bool(primary_ref)
+        and 0 < len(used) <= 2
+        and all(ref == primary_ref for ref in used)
+        and all(ref not in failover_refs for ref in used)
     )
 except (OSError, ValueError, KeyError, sqlite3.Error):
     audited = False

@@ -262,3 +262,51 @@ fn live_isolation_script_refuses_a_route_with_a_missing_store() {
     let seen = provider.finish();
     assert_eq!(seen.len(), 0, "preflight refusal makes no provider call");
 }
+
+#[test]
+fn live_isolation_script_keeps_a_v2_paid_route_primary_only_on_quota_429() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tls = tls();
+    let primary = start(&tls, Profile::DeepSeek, true);
+    let fallback = start(&tls, Profile::Mistral, false);
+    let route = route_file(
+        dir.path(),
+        &tls,
+        &[
+            (Profile::DeepSeek, primary.port),
+            (Profile::Mistral, fallback.port),
+        ],
+    );
+    let route_json: Value =
+        serde_json::from_slice(&fs::read(&route).expect("route")).expect("route json");
+    assert_eq!(route_json["version"], 2);
+    assert_eq!(route_json["failover"]["paid_fallback_authorized"], true);
+
+    let run_root = dir.path().join("live-run");
+    let output = run_script(&repo_root(), &route, &run_root);
+    let stderr = assert_script_failure(&output);
+    assert!(
+        stderr.contains("FAIL project-A read task completed with the cited answer"),
+        "expected the task completion check to fail:\n{stderr}"
+    );
+    let workspace = fs::read_dir(&run_root)
+        .expect("run root")
+        .next()
+        .expect("workspace entry")
+        .expect("workspace entry")
+        .path();
+    let route_copy: Value = serde_json::from_slice(
+        &fs::read(workspace.join("run/route.json")).expect("run route copy"),
+    )
+    .expect("route copy json");
+    assert_eq!(route_copy["version"], 1);
+    assert!(route_copy.get("failover").is_none());
+    let seen = primary.finish();
+    let seen_fallback = fallback.finish();
+    assert!(!seen.is_empty(), "primary route received the turns");
+    assert_eq!(
+        seen_fallback.len(),
+        0,
+        "route B received no request even with paid fallback authorized"
+    );
+}
