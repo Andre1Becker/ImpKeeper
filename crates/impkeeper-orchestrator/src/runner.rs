@@ -62,7 +62,7 @@ use crate::{
 };
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 29;
+pub const RUNNER_CONTRACT_VERSION: u32 = 30;
 /// Synthetic account id used by the loopback fixture route.
 pub const RUNNER_LOOPBACK_ACCOUNT: &str = "loopback-fixture";
 /// Static candidate fields shared by the CLI failover candidates and the
@@ -433,24 +433,39 @@ fn block_at_safe_point(
     idem_key: &str,
     mut out: RunnerOutcome,
 ) -> Result<RunnerOutcome, RunnerError> {
-    let blocked = if EMERGENCY_STOP_LABELS.contains(&reason) {
-        let version = task_version(orch, request)?;
-        orch.block(
-            request.project_id,
-            request.task_id,
-            version,
-            reason,
-            clock.as_ref(),
-            redactor,
-        )?
-    } else {
-        let source = claimed.ok_or(RunnerError::InvalidInput("steering_invalidated"))?;
-        let current = current_task(orch, request.project_id, request.task_id)?;
-        let mut refreshed = source.clone();
-        refreshed.task.version = current.version;
-        let fence = DelegationFence::from_claim(&refreshed)?;
-        orch.database_mut()
-            .block_delegation_parent(fence, reason, clock.as_ref(), redactor)?
+    let blocked: Result<Task, RunnerError> = (|| {
+        Ok(if EMERGENCY_STOP_LABELS.contains(&reason) {
+            let version = task_version(orch, request)?;
+            orch.block(
+                request.project_id,
+                request.task_id,
+                version,
+                reason,
+                clock.as_ref(),
+                redactor,
+            )?
+        } else {
+            let source = claimed.ok_or(RunnerError::InvalidInput("steering_invalidated"))?;
+            let current = current_task(orch, request.project_id, request.task_id)?;
+            let mut refreshed = source.clone();
+            refreshed.task.version = current.version;
+            let fence = DelegationFence::from_claim(&refreshed)?;
+            orch.database_mut()
+                .block_delegation_parent(fence, reason, clock.as_ref(), redactor)?
+        })
+    })();
+    let blocked = match blocked {
+        Ok(task) => task,
+        Err(RunnerError::Storage(error))
+        | Err(RunnerError::Orchestrator(OrchestratorError::Storage(error)))
+            if claimed
+                .map(|claim| claim_released(orch, request, claim.lease.lease_epoch, &error))
+                .transpose()?
+                == Some(true) =>
+        {
+            return released_outcome(orch, request, out, idem_key);
+        }
+        Err(error) => return Err(error),
     };
     out.outcome = "failed";
     out.reason = Some(reason.to_string());
@@ -1522,12 +1537,17 @@ fn run_invocation(
                         out.journal_state = outcome_journal_state(orch, request, &task);
                         return Ok(out);
                     }
-                    orch.database_mut().reclaim_stale_lease(
+                    match orch.database_mut().reclaim_stale_lease(
                         request.project_id,
                         request.task_id,
                         clock.as_ref(),
                         redactor,
-                    )?;
+                    ) {
+                        // A control moved the task first; the guarded claim
+                        // below then claims nothing.
+                        Ok(_) | Err(StorageError::InvalidTaskTransition { .. }) => {}
+                        Err(err) => return Err(RunnerError::Storage(err)),
+                    }
                 }
                 TaskStatus::Reconciling => {
                     let out = reconciliation_outcome(
@@ -1558,8 +1578,9 @@ fn run_invocation(
     let mut accumulated_checkpoints = 0u32;
     let mut accumulated_tool = false;
     loop {
-        let Some(mut claimed) = orch.claim_next(
+        let Some(mut claimed) = orch.claim_next_if_queued(
             request.project_id,
+            request.task_id,
             request.owner,
             request.lease_seconds,
             clock.as_ref(),
@@ -1707,12 +1728,18 @@ fn run_claimed(
                 let active = active_route_for_handover(request, &handover)?;
                 if !handover_billing_allowed(orch, request, &handover)? {
                     let reason = "paid_fallback_not_authorized";
-                    let blocked = orch.database_mut().block_delegation_parent(
+                    let blocked = match orch.database_mut().block_delegation_parent(
                         DelegationFence::from_claim(claimed)?,
                         reason,
                         clock.as_ref(),
                         redactor,
-                    )?;
+                    ) {
+                        Ok(task) => task,
+                        Err(error) if claim_released(orch, request, proof.lease_epoch, &error)? => {
+                            return released_outcome(orch, request, out, &idem_key);
+                        }
+                        Err(error) => return Err(RunnerError::Storage(error)),
+                    };
                     out.reason = Some(reason.to_string());
                     out.status = Some(blocked.status.as_str().to_string());
                     out.task_version = Some(blocked.version);
@@ -1864,16 +1891,6 @@ fn run_fresh(
         .map(|seconds| clock.now_unix_seconds() + i64::from(seconds));
     let clock_ref: Option<&dyn Clock> = deadline.map(|_| clock.as_ref());
 
-    let provider = |provider_request: &ProviderRequest| {
-        provider_call(
-            &client,
-            &context,
-            provider_request,
-            &provider_turns,
-            &provider_failure_label,
-        )
-    };
-
     let project_id = request.project_id;
     let task_id = request.task_id;
     let goal = request.goal;
@@ -1884,6 +1901,24 @@ fn run_fresh(
     let approval_id_ref = approval_id.as_str();
     let gate_clock = clock.clone();
     let orch_cell = RefCell::new(&mut *orch);
+    // The answer of a claim that a control released while the call was in
+    // flight is dropped before the runtime sees it, so it cannot consume the
+    // one-time approval that the resumed task still needs.
+    let provider = |provider_request: &ProviderRequest| {
+        let events = provider_call(
+            &client,
+            &context,
+            provider_request,
+            &provider_turns,
+            &provider_failure_label,
+        );
+        let released = orch_cell
+            .borrow()
+            .database()
+            .get_lease(project_id, task_id)
+            .is_ok_and(|lease| lease.is_none_or(|lease| lease.lease_epoch != proof.lease_epoch));
+        if released { Default::default() } else { events }
+    };
     let dispatched_ref = &dispatched;
     let confirmed_ref = &confirmed;
     let gate_failure_ref = &gate_failure;
@@ -2390,6 +2425,11 @@ fn finalize_from_checkpoint(
             out.journal_state = Some("confirmed");
             Ok(out)
         }
+        Err(OrchestratorError::Storage(error))
+            if claim_released(orch, request, proof.lease_epoch, &error)? =>
+        {
+            released_outcome(orch, request, out, &idem_key)
+        }
         Err(error) => Err(RunnerError::Orchestrator(error)),
     }
 }
@@ -2572,6 +2612,11 @@ fn finish_waiting(
         redactor,
     ) {
         Ok(waited) => waited,
+        Err(OrchestratorError::Storage(error))
+            if claim_released(orch, request, proof.lease_epoch, &error)? =>
+        {
+            return released_outcome(orch, request, out, idem_key);
+        }
         Err(OrchestratorError::Storage(error)) if is_lease_denial(&error) => {
             return lease_failure_outcome(orch, request, &error, out, idem_key);
         }
@@ -2754,6 +2799,11 @@ fn finish_failover(
                 return Ok(failed);
             }
             resolution
+        }
+        Err(RunnerError::Orchestrator(OrchestratorError::Storage(error)))
+            if claim_released(orch, request, proof.lease_epoch, &error)? =>
+        {
+            return released_outcome(orch, request, out, idem_key);
         }
         Err(RunnerError::Orchestrator(OrchestratorError::Storage(error)))
             if is_lease_denial(&error) =>
@@ -2973,6 +3023,11 @@ fn finish_completed(
             out.journal_state = Some("confirmed");
             Ok(out)
         }
+        Err(OrchestratorError::Storage(error))
+            if claim_released(orch, request, proof.lease_epoch, &error)? =>
+        {
+            released_outcome(orch, request, out, idem_key)
+        }
         Err(error) => Err(RunnerError::Orchestrator(error)),
     }
 }
@@ -3005,6 +3060,54 @@ fn lease_failure_outcome(
     out.status = outcome_status(orch, request.project_id, request.task_id);
     out.task_version = Some(task_version(orch, request)?);
     out.journal_state = journal_state(orch, request.project_id, request.task_id, idem_key);
+    Ok(out)
+}
+
+/// A pause, stop or cancel can release the claim while the invocation runs.
+/// The storage refusal that follows is then a finished invocation, not a
+/// service error.
+fn claim_released(
+    orch: &Orchestrator,
+    request: &RunnerRequest<'_>,
+    lease_epoch: u32,
+    error: &StorageError,
+) -> Result<bool, RunnerError> {
+    if !matches!(
+        error,
+        StorageError::InvalidTaskTransition { .. }
+            | StorageError::VersionConflict { .. }
+            | StorageError::DelegationFence
+            | StorageError::LeaseNotFound { .. }
+    ) {
+        return Ok(false);
+    }
+    let lease = orch
+        .database()
+        .get_lease(request.project_id, request.task_id)?;
+    if lease
+        .as_ref()
+        .is_some_and(|lease| lease.lease_epoch == lease_epoch)
+    {
+        return Ok(false);
+    }
+    // A missing lease on a still active task keeps its own lease label.
+    Ok(!matches!(error, StorageError::LeaseNotFound { .. })
+        || !current_task(orch, request.project_id, request.task_id)?
+            .status
+            .requires_lease())
+}
+
+fn released_outcome(
+    orch: &mut Orchestrator,
+    request: &RunnerRequest<'_>,
+    out: RunnerOutcome,
+    idem_key: &str,
+) -> Result<RunnerOutcome, RunnerError> {
+    let released = StorageError::StaleLease {
+        task_id: request.task_id.to_string(),
+    };
+    let mut out = lease_failure_outcome(orch, request, &released, out, idem_key)?;
+    out.reason = Some("lease_lost".to_string());
     Ok(out)
 }
 
@@ -3045,6 +3148,103 @@ fn finish_failed(
             out.status = outcome_status(orch, request.project_id, request.task_id);
             Ok(out)
         }
+        Err(OrchestratorError::Storage(error))
+            if claim_released(orch, request, proof.lease_epoch, &error)? =>
+        {
+            released_outcome(orch, request, out, idem_key)
+        }
         Err(error) => Err(RunnerError::Orchestrator(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use impkeeper_core::clock::FixedClock;
+    use impkeeper_core::ids::DeterministicRandom;
+    use impkeeper_core::redaction::Redactor;
+
+    // The version conflict between `task_version` and `finish` cannot be
+    // injected through a whole invocation, so the predicate is tested alone.
+    #[test]
+    fn only_a_released_claim_turns_a_storage_refusal_into_an_outcome() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let clock = FixedClock::new(1000);
+        let redactor = Redactor::empty();
+        let mut orch = Orchestrator::open(
+            dir.path().join("db.sqlite"),
+            &clock,
+            &mut DeterministicRandom::new(5),
+        )
+        .expect("open");
+        orch.database_mut()
+            .create_task("project-a", "t", &clock, &redactor)
+            .expect("create");
+        orch.checkpoint(
+            "project-a",
+            "t",
+            &CheckpointDraft::minimal(1, "goal", "next"),
+            &clock,
+            &redactor,
+        )
+        .expect("checkpoint");
+        let claimed = orch
+            .claim_next("project-a", "worker", 60, &clock, &redactor)
+            .expect("claim")
+            .expect("task");
+        let epoch = claimed.lease.lease_epoch;
+        let request = RunnerRequest {
+            project_id: "project-a",
+            task_id: "t",
+            goal: "goal",
+            project_root: dir.path(),
+            report: "report.json",
+            owner: "worker",
+            lease_seconds: 60,
+            tool_deadline_seconds: None,
+            approve_read: false,
+            route: RunnerRoute {
+                base_url: "http://127.0.0.1:9",
+                model_id: "fixture-model",
+                model_version: "1",
+                max_output_tokens: None,
+            },
+            provider_auth: RunnerProviderAuth::LoopbackFixture,
+            failover: None,
+        };
+        let refusals = || {
+            [
+                StorageError::VersionConflict {
+                    task_id: "t".into(),
+                    expected: 1,
+                    found: 2,
+                },
+                StorageError::InvalidTaskTransition {
+                    task_id: "t".into(),
+                    from: "paused".into(),
+                    to: "completed".into(),
+                },
+                StorageError::DelegationFence,
+                StorageError::LeaseNotFound {
+                    task_id: "t".into(),
+                },
+            ]
+        };
+        for error in refusals() {
+            assert!(!claim_released(&orch, &request, epoch, &error).expect("held"));
+        }
+        let version = orch
+            .database()
+            .get_task("project-a", "t")
+            .expect("task")
+            .version;
+        orch.database_mut()
+            .pause_task_at_checkpoint("project-a", "t", version, &clock, &redactor)
+            .expect("pause");
+        for error in refusals() {
+            assert!(claim_released(&orch, &request, epoch, &error).expect("released"));
+        }
+        let unrelated = StorageError::Redaction(impkeeper_core::redaction::RedactionError::Failed);
+        assert!(!claim_released(&orch, &request, epoch, &unrelated).expect("unrelated"));
     }
 }

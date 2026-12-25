@@ -58,6 +58,7 @@
     "live writer submits a task after owner reauthentication and explicit confirmation",
     "live writer keeps refusals visible, never retries and passes accessibility",
     "live task controls stop, cancel and resume only after confirmation and pass accessibility",
+    "live task pause keeps the last saved checkpoint and passes keyboard and accessibility checks",
     "live steering sends note-only steering only after confirmation and passes accessibility",
     "live steering sends invalidation-only steering only after confirmation and passes accessibility",
     "live emergency stop loads on demand and activates or releases only after confirmation and passes accessibility",

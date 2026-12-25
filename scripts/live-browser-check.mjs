@@ -253,6 +253,20 @@ async function main() {
     `event stream shows progress to the approval wait (${waitingEvents} events)`,
   );
 
+  // Pause the approval wait at the retained checkpoint; resume follows below.
+  await byId('live-control-pause').click();
+  ok(
+    (await byId('live-control-confirm-text').innerText()).includes('last saved checkpoint'),
+    'pause confirmation names the retained checkpoint',
+  );
+  await byId('live-control-confirm').click();
+  await byId('live-control-status').filter({ hasText: 'pause accepted' }).waitFor();
+  await waitForTask(/paused/i);
+  ok(
+    (await byId('live-control-pause').count()) === 0,
+    'task paused by the service and pause is no longer offered',
+  );
+
   await byId('live-approval-load').click();
   await byId('live-approval-list').waitFor();
   await page.locator('[data-testid^="live-approval-approve-"]').click();
@@ -260,11 +274,11 @@ async function main() {
   await byId('live-approval-status').waitFor();
   ok(true, 'approval decided');
 
-  await waitForTask(/waiting/i);
+  await waitForTask(/paused/i);
   await byId('live-control-resume').click();
   await byId('live-control-confirm').click();
-  await byId('live-control-status').waitFor();
-  ok(true, 'resume control action accepted');
+  await byId('live-control-status').filter({ hasText: 'resume accepted' }).waitFor();
+  ok(true, 'paused task resumed');
 
   await waitForTask(/completed/i);
   const deadline = Date.now() + TIMEOUT;

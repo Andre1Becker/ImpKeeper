@@ -439,7 +439,7 @@ impl Service {
         let ready: Value =
             serde_json::from_str(&lines.recv_timeout(Duration::from_secs(30)).unwrap()).unwrap();
         assert_eq!(ready["kind"], "product_api_ready");
-        assert_eq!(ready["contract_version"], 29);
+        assert_eq!(ready["contract_version"], 30);
         let mut service = Self {
             child,
             lines,
@@ -1339,7 +1339,7 @@ fn extensions_route_shows_real_extension_state_without_exposing_body() {
         &body,
         &["contract_version", "project_id", "extensions", "truncated"],
     );
-    assert_eq!(body["contract_version"], 13);
+    assert_eq!(body["contract_version"], 14);
     assert_eq!(body["project_id"], A);
     assert_eq!(body["extensions"], json!([]));
     assert_eq!(body["truncated"], false);

@@ -601,6 +601,8 @@ fn tick_once(
             wake_reason,
             Some(outcome),
         ),
+        // A control moved the task out of the queue after discovery.
+        Err(RunnerError::TaskNotQueued) => tick(tick_index, "idle", None, None, None),
         Err(err) => error_tick(tick_index, Some(task_id), err.label()),
     }
 }

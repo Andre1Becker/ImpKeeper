@@ -8,7 +8,7 @@ Accepted and delivered slice proposals, per-slice results and the full status hi
 
 ## Current slice — pause in the live UI
 
-**Status: proposed 2026-12-25 under the standing owner approval; implementation follows.** This is [MVP task list](../../mvp-task-list.md) item 6 (pause in the UI). Decisions are in [ADR 0158](../../adr/0158-wp13-pause-at-retained-checkpoint.md). Reviewer: owner for scope and budget (standing approval); independent data-integrity and accessibility review before acceptance.
+**Status: implemented 2026-12-25 under the standing owner approval; independent re-review, remote CI and acceptance are pending, and four workspace tests fail (see below).** This is [MVP task list](../../mvp-task-list.md) item 6 (pause in the UI). Decisions are in [ADR 0158](../../adr/0158-wp13-pause-at-retained-checkpoint.md). Reviewer: owner for scope and budget (standing approval); independent data-integrity and accessibility review before acceptance.
 
 - **Objective:** let the owner pause a task from the live UI without a runner-supplied checkpoint, without repeating or losing a confirmed external effect.
 - **Gap verified:** the control route refused `pause` without a checkpoint; a `finish` or `wait` after a released lease ended the service loop with an error tick.
@@ -22,6 +22,16 @@ Accepted and delivered slice proposals, per-slice results and the full status hi
   5. The real-browser check covers pause and resume against a real `serve` process (local real-process evidence, fixture provider).
 - **Budget:** maximum four agent-hours, EUR 0, no live provider call.
 - **Carried forward:** cancelling in-flight provider calls, mid-run safe-point requests from the runner, full Workbench shell live binding, second-device view, emergency-stop gate for extension approvals.
+
+### Result (local, 2026-12-25, not accepted)
+
+- **Delivered:** the checkpoint-less `pause` route and the live `Pause task` control as proposed, on product API 14, interface 38 and runner 30. A control that releases a claim ends the invocation as an ordinary outcome instead of a service error.
+- **Independent review:** READY FOR FIXES (one blocking, two important, four minor findings), all fixed: a pause just before `finish`, a wait, a fenced failover or a safe-point block no longer stops the service loop; pause and stop keep the due time and resume enforces it; the claim takes its task only while it is still queued; the confirmation text, contracts and `ui/README.md` were corrected. The fixes have not been re-reviewed.
+- **Tests added for the fixes:** `control_races.rs` (pause before `finish` on both completion paths, released claim on wait and on provider failure, task leaving the queue after discovery), a unit test of the released-claim predicate (its `version_conflict` case is covered only there), and storage tests for the kept due time and the guarded claim. With the fix switched off, each group fails. The refusal arms for a fenced failover, a safe-point block, a queue-head mismatch and a lost stale-lease reclaim have no direct test.
+- **Gates with exit 0:** `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`; `cargo build --workspace --release --locked`; `cargo deny check`; `gitleaks dir` on a copy of the tracked and non-ignored files; the `docs_links` test; from `ui/`: `npm run format:check`, `lint`, `typecheck`, `test` (29 files, 456 tests), `policy:check` (95 critical tests, 0 quarantined), `build`, `test:e2e` (95 passed), `desktop:build`, `desktop:smoke` (3 runs on the local Wayland session, 192/192 checks, 0 axe violations, `observed-results.json` refreshed and Prettier-formatted).
+- **Failing gate:** `cargo test --workspace --all-targets --locked --no-fail-fast` exit 101, 1512 passed, 4 failed. The four tests are in `live_evidence_controls` and `live_evidence_remote`: the WP15 scripts under `scripts/mvp/`, which this slice may not change, still expect product API 13. They need the version bump before CI can pass.
+- **Browser check:** `node scripts/live-browser-check.mjs`, 22 checks passed, real Chromium against a real `serve` process with the loopback fixture provider. It covers pause and resume of an approval wait; pause during an in-flight call is covered by the Rust real-process tests. Local real-process evidence, not live provider evidence.
+- **Limits:** an in-flight provider call is not cancelled, so a resume may pay for it twice. A control landing between the approval revalidation and the dispatch gate leaves the approval consumed. No live provider call was made.
 
 ## Accepted slice — same-origin web UI hosting by `impkeeper serve`
 

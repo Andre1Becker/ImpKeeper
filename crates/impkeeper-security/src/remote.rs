@@ -2554,9 +2554,9 @@ fn handle_product_control(
     struct ControlRequest {
         action: String,
         expected_version: u32,
-        /// Contract-version-6 pause checkpoint: absent for stop/cancel/resume
-        /// and a required object for pause; an explicit `null` is preserved so
-        /// every action refuses it as `invalid_body`.
+        /// Contract-version-6 pause checkpoint: absent for stop/cancel/resume,
+        /// optional for pause; an explicit `null` is preserved so every action
+        /// refuses it as `invalid_body`.
         #[serde(default, deserialize_with = "present_pause_checkpoint")]
         checkpoint: Option<Option<ProductPauseCheckpoint>>,
     }
@@ -2628,16 +2628,6 @@ fn handle_product_control(
             }
             Some(checkpoint)
         }
-        (ProductControlAction::Pause, _) => {
-            return product_write_denial(
-                shared,
-                auth,
-                Some(project_id),
-                path,
-                400,
-                PRODUCT_ERROR_INVALID_BODY,
-            );
-        }
         (_, Some(_)) => {
             return product_write_denial(
                 shared,
@@ -2660,14 +2650,11 @@ fn handle_product_control(
             PRODUCT_ERROR_SOURCE_UNAVAILABLE,
         );
     };
-    let result = match action {
-        ProductControlAction::Pause => control.pause_task(
-            project_id,
-            task_id,
-            body.expected_version,
-            checkpoint.as_ref().expect("validated pause checkpoint"),
-        ),
-        other => control.control_task(project_id, task_id, other, body.expected_version),
+    let result = match &checkpoint {
+        Some(checkpoint) => {
+            control.pause_task(project_id, task_id, body.expected_version, checkpoint)
+        }
+        None => control.control_task(project_id, task_id, action, body.expected_version),
     };
     match result {
         Ok(task) => {
@@ -9617,7 +9604,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&response).unwrap();
             assert_keys(&value, &PRODUCT_EXTENSIONS_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 13);
+            assert_eq!(value["contract_version"], 14);
             assert_eq!(value["project_id"], "project-a");
             assert_eq!(value["truncated"], false);
             let rows = value["extensions"].as_array().unwrap();
@@ -9699,7 +9686,7 @@ mod tests {
                 String::from_utf8_lossy(&response)
             );
             let member: Value = serde_json::from_slice(&response).unwrap();
-            assert_eq!(member["contract_version"], 13);
+            assert_eq!(member["contract_version"], 14);
             assert_eq!(member["project_id"], "project-a");
             assert_eq!(member["extensions"].as_array().unwrap().len(), 2);
             assert_eq!(blocked_count("owner_required"), 0);
@@ -9923,7 +9910,7 @@ mod tests {
                 (
                     200,
                     json!({
-                        "contract_version": 13,
+                        "contract_version": 14,
                         "project_id": "project-a",
                         "extensions": [],
                         "truncated": false,
@@ -10610,12 +10597,6 @@ mod tests {
             let long_item = "y".repeat(PRODUCT_PAUSE_MAX_ITEM_CHARS + 1);
             let invalid_bodies: Vec<(&str, Vec<u8>)> = vec![
                 (
-                    "missing checkpoint for pause",
-                    json!({"action": "pause", "expected_version": 1})
-                        .to_string()
-                        .into_bytes(),
-                ),
-                (
                     "null checkpoint for pause",
                     json!({"action": "pause", "expected_version": 1, "checkpoint": null})
                         .to_string()
@@ -10907,12 +10888,12 @@ mod tests {
             assert_eq!(status, 404);
             assert_eq!(value, json!({"error": "not_found"}));
             // Body validation precedes the storage lookup and the control-source
-            // check: an invalid checkpoint for an unknown task answers 400.
+            // check: an explicit null checkpoint for an unknown task answers 400.
             let (status, _, response) = owner.send_raw(
                 "POST",
                 "/api/v1/projects/project-a/tasks/task-pause-missing/control",
                 &[],
-                json!({"action": "pause", "expected_version": 1})
+                json!({"action": "pause", "expected_version": 1, "checkpoint": null})
                     .to_string()
                     .as_bytes(),
             );
@@ -11001,6 +10982,17 @@ mod tests {
                 serde_json::from_slice::<Value>(&response).unwrap(),
                 json!({"error": "route_not_allowed"})
             );
+            let (status, _, response) = readonly.send_raw(
+                "POST",
+                path,
+                &[],
+                br#"{"action":"pause","expected_version":1}"#,
+            );
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "route_not_allowed"})
+            );
             readonly_server.shutdown();
 
             let no_control_db = open_writer(&clock, &db_path, 71);
@@ -11038,16 +11030,110 @@ mod tests {
                     .to_string()
                     .as_bytes(),
             );
-            assert_eq!(status, 400);
+            assert_eq!(status, 503);
             assert_eq!(
                 serde_json::from_slice::<Value>(&response).unwrap(),
-                json!({"error": "invalid_body"})
+                json!({"error": "source_unavailable"})
             );
             no_control_server.shutdown();
             // No storage call happened: the durable task is still queued.
             let untouched = writer.get_task("project-a", "task-pause-bad").unwrap();
             assert_eq!(untouched.status, TaskStatus::Queued);
             assert_eq!(untouched.version, 1);
+        }
+
+        #[test]
+        fn product_api_pause_without_checkpoint_pauses_at_the_retained_checkpoint() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("product.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 79);
+            for task in ["task-pause", "task-bare", "task-flight"] {
+                writer
+                    .create_task("project-a", task, clock.as_ref(), &Redactor::empty())
+                    .unwrap();
+            }
+            for task in ["task-pause", "task-flight"] {
+                writer
+                    .save_checkpoint(
+                        "project-a",
+                        task,
+                        1,
+                        &json!({"goal": "retained goal"}),
+                        clock.as_ref(),
+                        &Redactor::empty(),
+                    )
+                    .unwrap();
+            }
+            let payload = json!({"project": "project-a"});
+            writer
+                .prepare_effect(
+                    &impkeeper_storage::NewEffect {
+                        project_id: "project-a",
+                        task_id: "task-flight",
+                        idem_key: "idem-flight",
+                        effect_id: "effect-flight",
+                        payload: &payload,
+                    },
+                    clock.as_ref(),
+                    &Redactor::empty(),
+                )
+                .unwrap();
+            writer
+                .try_mark_dispatched("idem-flight", clock.as_ref(), &Redactor::empty())
+                .unwrap();
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[]);
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let pause = |owner: &mut TlsClient, task: &str, version: u32| -> (u16, Value) {
+                let body = json!({"action": "pause", "expected_version": version}).to_string();
+                let path = format!("/api/v1/projects/project-a/tasks/{task}/control");
+                let (status, _, response) = owner.send_raw("POST", &path, &[], body.as_bytes());
+                (status, serde_json::from_slice(&response).unwrap())
+            };
+            let (status, value) = pause(&mut owner, "task-pause", 2);
+            assert_eq!(status, 403);
+            assert_eq!(value, json!({"error": "fresh_reauth_required"}));
+            reauth(&mut owner);
+            for (task, version, label) in [
+                ("task-pause", 1, "version_conflict"),
+                ("task-bare", 1, "missing_checkpoint"),
+                ("task-flight", 2, "control_blocked"),
+            ] {
+                let (status, value) = pause(&mut owner, task, version);
+                assert_eq!(status, 409, "{label}");
+                assert_eq!(value, json!({"error": label}));
+            }
+            let (status, value) = pause(&mut owner, "task-pause", 2);
+            assert_eq!(status, 200, "{value}");
+            assert_keys(&value, &PRODUCT_WRITE_RESPONSE_KEYS);
+            assert_keys(&value["task"], &PRODUCT_TASK_KEYS);
+            assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_eq!(value["task"]["status"], "paused");
+            assert_eq!(value["task"]["step"], 1);
+            assert_eq!(value["task"]["version"], 3);
+            let history = writer
+                .list_checkpoint_history("project-a", "task-pause")
+                .unwrap();
+            assert_eq!(history.len(), 1, "pause invents no checkpoint");
+            let (status, value) = pause(&mut owner, "task-pause", 3);
+            assert_eq!(status, 409);
+            assert_eq!(value, json!({"error": "invalid_transition"}));
+            let audit = rusqlite::Connection::open(audit_dir.path().join("audit.db")).unwrap();
+            let detail: String = audit
+                .query_row(
+                    "SELECT detail_json FROM audit_log
+                     WHERE action = 'remote_session' AND outcome = 'allowed'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&detail).unwrap(),
+                json!({"action": "pause", "task_id": "task-pause"})
+            );
+            server.shutdown();
         }
 
         #[test]
@@ -11843,12 +11929,7 @@ mod tests {
                 assert_eq!(status, 404, "target {target}");
                 assert_eq!(value, json!({"error": "not_found"}));
             }
-            for (action, expected) in [
-                ("pause", 1u32),
-                ("steer", 1),
-                ("stop", 0),
-                ("stop", 1_000_001),
-            ] {
+            for (action, expected) in [("steer", 1u32), ("stop", 0), ("stop", 1_000_001)] {
                 let (status, value, _) = control(&mut owner, "task-cancel", action, expected);
                 assert_eq!(status, 400, "action {action} expected {expected}");
                 assert_eq!(value, json!({"error": "invalid_body"}));

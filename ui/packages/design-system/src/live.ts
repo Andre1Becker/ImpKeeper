@@ -1,7 +1,7 @@
 /**
  * WP12 live product API connection: fail-closed parsers, an incremental SSE
  * decoder, a read-only stream state machine and same-origin fetch helpers for
- * the accepted WP13 product API contract version 13.
+ * the accepted WP13 product API contract version 14.
  *
  * The client submits one task id and its required bounded goal, sends
  * explicit stop, cancel and resume control actions and steering with an
@@ -30,7 +30,7 @@ import {
 } from './events';
 import { legacyStorageKey, readWithLegacyTakeover, removeLegacyStorageKey } from './storage';
 
-export const LIVE_PRODUCT_API_CONTRACT_VERSION = 13;
+export const LIVE_PRODUCT_API_CONTRACT_VERSION = 14;
 export const LIVE_TASK_LIST_LIMIT = 256;
 export const LIVE_TASK_KEYS = [
   'task_id',
@@ -59,8 +59,19 @@ export const LIVE_WRITE_RESPONSE_KEYS = ['contract_version', 'task'] as const;
 export const LIVE_REAUTH_KEYS = ['reauthenticated'] as const;
 export const LIVE_RESUME_POLICIES = ['auto', 'manual'] as const;
 export type LiveResumePolicy = (typeof LIVE_RESUME_POLICIES)[number];
-export const LIVE_CONTROL_ACTIONS = ['stop', 'cancel', 'resume'] as const;
+export const LIVE_CONTROL_ACTIONS = ['pause', 'stop', 'cancel', 'resume'] as const;
 export type LiveControlAction = (typeof LIVE_CONTROL_ACTIONS)[number];
+/** Task statuses that can be paused; mirrors the storage `pausable` guard. */
+export const LIVE_PAUSABLE_STATUSES: readonly string[] = [
+  'queued',
+  'planning',
+  'running',
+  'waiting',
+  'waiting_for_approval',
+  'waiting_for_quota',
+  'retrying',
+  'verifying',
+];
 export const LIVE_EXPECTED_VERSION_MAX = 1_000_000;
 export const LIVE_STEER_MAX_ITEMS = 16;
 export const LIVE_NOTE_MAX_CHARS = 256;
@@ -827,7 +838,7 @@ export function liveErrorLabel(error: string): string {
     case 'invalid_transition':
       return 'Task status does not allow this action';
     case 'missing_checkpoint':
-      return 'No retained checkpoint to resume';
+      return 'No retained checkpoint for this task';
     case 'control_blocked':
       return 'Blocked by a task control guard';
     case 'invalid_query':
@@ -1378,7 +1389,7 @@ export async function submitLiveTask(input: {
   return parseLiveSubmitResponse(body.value, input.taskId);
 }
 
-/** True only for the control actions this slice offers (`stop`, `cancel`, `resume`). */
+/** True only for the control actions this slice offers (`pause`, `stop`, `cancel`, `resume`). */
 export function isLiveControlAction(value: unknown): value is LiveControlAction {
   return typeof value === 'string' && (LIVE_CONTROL_ACTIONS as readonly string[]).includes(value);
 }
@@ -1484,10 +1495,10 @@ export function parseLiveControlResponse(
 }
 
 /**
- * Sends one explicit task control action (`stop`, `cancel` or `resume`) to
+ * Sends one explicit task control action (`pause`, `stop`, `cancel` or `resume`) to
  * `POST /api/v1/projects/{project}/tasks/{task}/control` with the exact-key
  * JSON body `{action, expected_version}`, the session `X-CSRF-Token` header
- * and same-origin credentials. Pause is never accepted; the helper performs
+ * and same-origin credentials. Pause is sent without a checkpoint; the helper performs
  * exactly one request per explicit call and never retries automatically.
  */
 export async function controlLiveTask(input: {

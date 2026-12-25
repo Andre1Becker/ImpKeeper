@@ -189,6 +189,47 @@ fn invalid_transition(task: &Task, to: &str) -> StorageError {
     }
 }
 
+/// Releases the lease and records the `paused` transition of an already
+/// checked task.
+fn commit_pause(
+    tx: rusqlite::Transaction<'_>,
+    task: Task,
+    now: i64,
+    redactor: &dyn PayloadRedactor,
+) -> Result<Task, StorageError> {
+    let new_version = task.version + 1;
+    tx.execute(
+        "DELETE FROM task_leases WHERE task_id = ?1",
+        params![task.task_id],
+    )?;
+    tx.execute(
+        "UPDATE tasks
+         SET status = 'paused', wait_reason = NULL,
+             version = ?1, updated_at = ?2
+         WHERE task_id = ?3",
+        params![i64::from(new_version), now, task.task_id],
+    )?;
+    insert_event_tx(
+        &tx,
+        &task.project_id,
+        &task.task_id,
+        EventType::TaskStatusChanged,
+        json!({"from": task.status.as_str(), "to": "paused", "reason": "paused"}),
+        new_version,
+        now,
+        redactor,
+    )?;
+    crate::eta::recompute_eta_tx(&tx, &task.project_id, &task.task_id, redactor, now)?;
+    tx.commit()?;
+    Ok(Task {
+        status: TaskStatus::Paused,
+        version: new_version,
+        wait_reason: None,
+        updated_at: now,
+        ..task
+    })
+}
+
 fn pausable(task: &Task) -> bool {
     matches!(
         task.status,
@@ -407,6 +448,40 @@ impl Database {
         clock: &dyn Clock,
         redactor: &dyn PayloadRedactor,
     ) -> Result<Option<ClaimedTask>, StorageError> {
+        self.claim_head(project_id, None, owner, lease_seconds, clock, redactor)
+    }
+
+    /// Like [`Self::claim_next_task`], but claims nothing when `task_id` is no
+    /// longer `queued`: a control that moved it after the caller read it must
+    /// not hand the caller the next task.
+    pub fn claim_next_task_if_queued(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        owner: &str,
+        lease_seconds: u32,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Option<ClaimedTask>, StorageError> {
+        self.claim_head(
+            project_id,
+            Some(task_id),
+            owner,
+            lease_seconds,
+            clock,
+            redactor,
+        )
+    }
+
+    fn claim_head(
+        &mut self,
+        project_id: &str,
+        queued_task_id: Option<&str>,
+        owner: &str,
+        lease_seconds: u32,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Option<ClaimedTask>, StorageError> {
         validate_token("project_id", project_id)?;
         validate_owner(owner)?;
         if lease_seconds == 0 || lease_seconds > 3600 {
@@ -417,6 +492,11 @@ impl Database {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         crate::emergency_stop::require_emergency_not_active(&tx)?;
         let now = clock.now_unix_seconds();
+        if let Some(requested) = queued_task_id
+            && load_task(&tx, project_id, requested)?.status != TaskStatus::Queued
+        {
+            return Ok(None);
+        }
         let Some(task_id) = claimable_task_id(&tx, project_id, now)? else {
             tx.commit()?;
             return Ok(None);
@@ -694,39 +774,50 @@ impl Database {
         if !pausable(&task) {
             return Err(invalid_transition(&task, "paused"));
         }
-        let now = clock.now_unix_seconds();
-        let new_version = task.version + 1;
-        tx.execute(
-            "DELETE FROM task_leases WHERE task_id = ?1",
-            params![task_id],
+        commit_pause(tx, task, clock.now_unix_seconds(), redactor)
+    }
+
+    /// Pauses at the retained checkpoint: no checkpoint or step is written.
+    /// Refused while an effect of the task is dispatched, because releasing the
+    /// lease then would keep the runner from recording the receipt.
+    pub fn pause_task_at_checkpoint(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        expected_version: u32,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Task, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = load_task(&tx, project_id, task_id)?;
+        check_version(&task, expected_version)?;
+        let has_checkpoint: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM checkpoints WHERE project_id = ?1 AND task_id = ?2)",
+            params![project_id, task_id],
+            |row| row.get(0),
         )?;
-        tx.execute(
-            "UPDATE tasks
-             SET status = 'paused', wait_reason = NULL, next_eligible_at = NULL,
-                 version = ?1, updated_at = ?2
-             WHERE task_id = ?3",
-            params![i64::from(new_version), now, task_id],
+        if !has_checkpoint {
+            return Err(StorageError::MissingCheckpoint {
+                task_id: task_id.to_string(),
+            });
+        }
+        if !pausable(&task) {
+            return Err(invalid_transition(&task, "paused"));
+        }
+        let effect_dispatched: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM journal
+             WHERE project_id = ?1 AND task_id = ?2 AND state = 'dispatched')",
+            params![project_id, task_id],
+            |row| row.get(0),
         )?;
-        insert_event_tx(
-            &tx,
-            project_id,
-            task_id,
-            EventType::TaskStatusChanged,
-            json!({"from": task.status.as_str(), "to": "paused", "reason": "paused"}),
-            new_version,
-            now,
-            redactor,
-        )?;
-        crate::eta::recompute_eta_tx(&tx, project_id, task_id, redactor, now)?;
-        tx.commit()?;
-        Ok(Task {
-            status: TaskStatus::Paused,
-            version: new_version,
-            wait_reason: None,
-            next_eligible_at: None,
-            updated_at: now,
-            ..task
-        })
+        if effect_dispatched {
+            return Err(StorageError::EffectInFlight {
+                task_id: task_id.to_string(),
+            });
+        }
+        commit_pause(tx, task, clock.now_unix_seconds(), redactor)
     }
 
     /// Pauses at a safe point in one transaction: the checkpoint, its event,
@@ -761,7 +852,7 @@ impl Database {
         )?;
         tx.execute(
             "UPDATE tasks
-             SET status = 'paused', wait_reason = NULL, next_eligible_at = NULL,
+             SET status = 'paused', wait_reason = NULL,
                  version = ?1, updated_at = ?2
              WHERE task_id = ?3",
             params![i64::from(new_version), now, task_id],
@@ -793,7 +884,6 @@ impl Database {
                 step: checkpoint.step,
                 version: new_version,
                 wait_reason: None,
-                next_eligible_at: None,
                 updated_at: now,
                 ..task
             },
@@ -824,7 +914,7 @@ impl Database {
         )?;
         tx.execute(
             "UPDATE tasks
-             SET status = 'stopped', wait_reason = NULL, next_eligible_at = NULL,
+             SET status = 'stopped', wait_reason = NULL,
                  version = ?1, updated_at = ?2
              WHERE task_id = ?3",
             params![i64::from(new_version), now, task_id],
@@ -845,7 +935,6 @@ impl Database {
             status: TaskStatus::Stopped,
             version: new_version,
             wait_reason: None,
-            next_eligible_at: None,
             updated_at: now,
             ..task
         })
@@ -882,7 +971,7 @@ impl Database {
         )?;
         tx.execute(
             "UPDATE tasks
-             SET status = 'stopped', wait_reason = NULL, next_eligible_at = NULL,
+             SET status = 'stopped', wait_reason = NULL,
                  version = ?1, updated_at = ?2
              WHERE task_id = ?3",
             params![i64::from(new_version), now, task_id],
@@ -914,7 +1003,6 @@ impl Database {
                 step: checkpoint.step,
                 version: new_version,
                 wait_reason: None,
-                next_eligible_at: None,
                 updated_at: now,
                 ..task
             },
@@ -1007,8 +1095,12 @@ impl Database {
         } else {
             raw_now
         };
-        if task.status == TaskStatus::WaitingForQuota
-            && task.next_eligible_at.is_some_and(|eligible| eligible > now)
+        // Pause and stop keep the due time of a quota wait or retry delay, so
+        // a resume cannot skip it.
+        if matches!(
+            task.status,
+            TaskStatus::WaitingForQuota | TaskStatus::Paused | TaskStatus::Stopped
+        ) && task.next_eligible_at.is_some_and(|eligible| eligible > now)
         {
             return Err(StorageError::Quota("quota_wait_not_due"));
         }

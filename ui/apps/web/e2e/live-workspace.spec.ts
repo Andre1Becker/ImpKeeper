@@ -91,7 +91,7 @@ function goldenBlocks(): { first: string; second: string; third: string } {
       .slice('data: '.length),
   ) as { event: { payload: Record<string, unknown> } };
   const third = `id: 3\nevent: task_event\ndata: ${JSON.stringify({
-    contract_version: 13,
+    contract_version: 14,
     cursor: 'v1.browser-cursor-frame-3',
     event: { ...payload.event, seq: 3, state_version: 3 },
   })}\n\n`;
@@ -115,7 +115,7 @@ function writeBody(key: string): unknown {
 
 function createdTaskFrame(): string {
   return `id: 1\nevent: task_event\ndata: ${JSON.stringify({
-    contract_version: 13,
+    contract_version: 14,
     cursor: 'v1.browser-cursor-task-gamma-1',
     event: {
       seq: 1,
@@ -182,7 +182,7 @@ async function installLiveRoutes(page: Page): Promise<LiveRequests> {
           status: 200,
           headers: { 'content-type': 'text/event-stream' },
           body: `event: resync\ndata: ${JSON.stringify({
-            contract_version: 13,
+            contract_version: 14,
             error: 'resync_required',
             min_seq: 6,
           })}\n\n`,
@@ -262,6 +262,7 @@ test('live workspace connects, replays with cursor reconnect, keeps drafts and s
   // the selected task; no approve, deny, pause or invalidated-step selection
   // control exists (steering is behind review and confirmation).
   expect(authorityButtons).toEqual([
+    { testId: 'live-control-pause', label: 'Pause task' },
     { testId: 'live-control-stop', label: 'Stop task' },
     { testId: 'live-control-cancel', label: 'Cancel task' },
     { testId: 'live-control-resume', label: 'Resume task' },
@@ -324,7 +325,7 @@ test('live workspace passes accessibility, keyboard selection and reduced-motion
           status: 200,
           headers: { 'content-type': 'text/event-stream' },
           body: `event: resync\ndata: ${JSON.stringify({
-            contract_version: 13,
+            contract_version: 14,
             error: 'resync_required',
             min_seq: 6,
           })}\n\n`,
@@ -426,7 +427,7 @@ test('live writer submits a task after owner reauthentication and explicit confi
           status: 200,
           headers: { 'content-type': 'text/event-stream' },
           body: `event: resync\ndata: ${JSON.stringify({
-            contract_version: 13,
+            contract_version: 14,
             error: 'resync_required',
             min_seq: 2,
           })}\n\n`,
@@ -439,7 +440,7 @@ test('live writer submits a task after owner reauthentication and explicit confi
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 13,
+          contract_version: 14,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -597,7 +598,7 @@ test('live writer keeps refusals visible, never retries and passes accessibility
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 13,
+          contract_version: 14,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -780,7 +781,7 @@ test('live task controls stop, cancel and resume only after confirmation and pas
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 13,
+          contract_version: 14,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -820,7 +821,7 @@ test('live task controls stop, cancel and resume only after confirmation and pas
   await expect(page.getByTestId('live-control-stop')).toHaveText('Stop task');
   await expect(page.getByTestId('live-control-cancel')).toHaveText('Cancel task');
   await expect(page.getByTestId('live-control-resume')).toHaveText('Resume task');
-  await expect(page.locator('[data-testid="live-control-pause"]')).toHaveCount(0);
+  await expect(page.getByTestId('live-control-pause')).toHaveText('Pause task');
   expect(controlLog).toHaveLength(0);
 
   // The confirmation gate names project, task id, action and expected version
@@ -920,7 +921,7 @@ test('live task controls stop, cancel and resume only after confirmation and pas
 
   for (const [label, expectedLength] of [
     ['Task status does not allow this action', 6],
-    ['No retained checkpoint to resume', 7],
+    ['No retained checkpoint for this task', 7],
     ['Blocked by a task control guard', 8],
     ['Not found', 9],
     ['Request body rejected', 10],
@@ -982,6 +983,46 @@ test('live task controls stop, cancel and resume only after confirmation and pas
   ).toBe(true);
 });
 
+test('live task pause keeps the last saved checkpoint and passes keyboard and accessibility checks', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
+  await installLiveRoutes(page);
+  const bodies: unknown[] = [];
+  await page.route(/\/tasks\/task-alpha\/control$/, async (route: Route) => {
+    bodies.push(route.request().postDataJSON());
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(writeBody('control_pause')),
+    });
+  });
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await connect(page);
+
+  await page.getByTestId('live-control-pause').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-control-confirm')).toBeFocused();
+  const text = page.getByTestId('live-control-confirm-text');
+  await expect(text).toContainText('keeps its last saved checkpoint');
+  await expect(text).toContainText('later unsaved work is not captured');
+  await expect(text).toContainText('in flight is not cancelled');
+  await expect(text).toContainText('repeated after resume, at extra cost');
+  const axe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(axe.violations).toEqual([]);
+  expect(bodies).toEqual([]);
+
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-control-status')).toContainText(
+    'Task task-alpha pause accepted (paused, version 3).',
+  );
+  expect(bodies).toEqual([{ action: 'pause', expected_version: 2 }]);
+  await expect(page.getByTestId('live-control-pause')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Task controls' })).toBeFocused();
+});
+
 test('live steering sends note-only steering only after confirmation and passes accessibility', async ({
   page,
 }) => {
@@ -1039,7 +1080,7 @@ test('live steering sends note-only steering only after confirmation and passes 
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 13,
+          contract_version: 14,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -1278,7 +1319,7 @@ test('live steering sends invalidation-only steering only after confirmation and
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 13,
+          contract_version: 14,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -1468,7 +1509,7 @@ test('live emergency stop loads on demand and activates or releases only after c
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 13,
+          contract_version: 14,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -1736,7 +1777,7 @@ test('live approval inbox loads on demand and decides only after confirmation an
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 13,
+          contract_version: 14,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -2153,7 +2194,7 @@ test('live route scope loads on demand and changes only after confirmation and p
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 13,
+          contract_version: 14,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -2785,7 +2826,7 @@ test('live extensions panel loads on demand, stays read-only and passes accessib
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 13,
+          contract_version: 14,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,

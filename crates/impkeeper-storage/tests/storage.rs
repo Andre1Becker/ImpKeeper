@@ -3042,3 +3042,260 @@ fn list_extension_overview_bounded_filters_orders_truncates_and_reports_state() 
             .any(|row| row.extension_id == "foreign-ext")
     );
 }
+
+fn stored_events(conn: &rusqlite::Connection) -> i64 {
+    conn.query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
+        .expect("event count")
+}
+
+#[test]
+fn pause_at_retained_checkpoint_guards_and_releases_the_lease() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (mut db, clock, path) = open_db(&dir);
+    let redactor = Redactor::empty();
+    db.create_task("project-a", "t", &clock, &redactor)
+        .expect("create");
+    assert!(matches!(
+        db.pause_task_at_checkpoint("project-a", "t", 1, &clock, &redactor),
+        Err(StorageError::MissingCheckpoint { .. })
+    ));
+    db.save_checkpoint(
+        "project-a",
+        "t",
+        1,
+        &json!({"goal": "g"}),
+        &clock,
+        &redactor,
+    )
+    .expect("checkpoint");
+    let claimed = db
+        .claim_next_task("project-a", "worker-1", 30, &clock, &redactor)
+        .expect("claim")
+        .expect("task");
+    let version = claimed.task.version;
+    assert!(matches!(
+        db.pause_task_at_checkpoint("project-a", "t", version - 1, &clock, &redactor),
+        Err(StorageError::VersionConflict { .. })
+    ));
+    assert!(matches!(
+        db.pause_task_at_checkpoint("project-b", "t", version, &clock, &redactor),
+        Err(StorageError::ProjectMismatch { .. } | StorageError::TaskNotFound { .. })
+    ));
+
+    // A failing event insert rolls the lease release and status back.
+    let raw = rusqlite::Connection::open(&path).expect("raw");
+    raw.execute_batch(
+        "CREATE TRIGGER fail_pause BEFORE INSERT ON events
+         BEGIN SELECT RAISE(ABORT, 'forced'); END;",
+    )
+    .expect("trigger");
+    let events_before = stored_events(&raw);
+    assert!(
+        db.pause_task_at_checkpoint("project-a", "t", version, &clock, &redactor)
+            .is_err()
+    );
+    let task = db.get_task("project-a", "t").expect("task");
+    assert_eq!((task.status, task.version), (TaskStatus::Running, version));
+    assert!(db.get_lease("project-a", "t").expect("lease").is_some());
+    assert_eq!(stored_events(&raw), events_before);
+    raw.execute_batch("DROP TRIGGER fail_pause;").expect("drop");
+
+    let paused = db
+        .pause_task_at_checkpoint("project-a", "t", version, &clock, &redactor)
+        .expect("pause");
+    assert_eq!(paused.status, TaskStatus::Paused);
+    assert_eq!(paused.step, 1);
+    assert!(db.get_lease("project-a", "t").expect("lease").is_none());
+    assert_eq!(
+        db.list_checkpoint_history("project-a", "t")
+            .expect("history")
+            .len(),
+        1
+    );
+
+    // Every status outside the pausable set is refused without a write.
+    for status in [
+        "draft",
+        "paused",
+        "stopped",
+        "blocked",
+        "reconciling",
+        "completed",
+        "failed",
+        "cancelled",
+    ] {
+        raw.execute("UPDATE tasks SET status = ?1 WHERE task_id = 't'", [status])
+            .expect("status");
+        let events_before = stored_events(&raw);
+        assert!(
+            matches!(
+                db.pause_task_at_checkpoint("project-a", "t", paused.version, &clock, &redactor),
+                Err(StorageError::InvalidTaskTransition { .. })
+            ),
+            "{status}"
+        );
+        assert_eq!(stored_events(&raw), events_before);
+    }
+}
+
+#[test]
+fn pause_at_retained_checkpoint_refuses_a_dispatched_effect() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (mut db, clock, _path) = open_db(&dir);
+    let redactor = Redactor::empty();
+    db.create_task("project-a", "t", &clock, &redactor)
+        .expect("create");
+    db.save_checkpoint(
+        "project-a",
+        "t",
+        1,
+        &json!({"goal": "g"}),
+        &clock,
+        &redactor,
+    )
+    .expect("checkpoint");
+    let payload = json!({"report": "r"});
+    db.prepare_effect(
+        &impkeeper_storage::NewEffect {
+            project_id: "project-a",
+            task_id: "t",
+            idem_key: "idem",
+            effect_id: "effect",
+            payload: &payload,
+        },
+        &clock,
+        &redactor,
+    )
+    .expect("prepare");
+    db.try_mark_dispatched("idem", &clock, &redactor)
+        .expect("dispatch");
+    let version = db.get_task("project-a", "t").expect("task").version;
+    assert!(matches!(
+        db.pause_task_at_checkpoint("project-a", "t", version, &clock, &redactor),
+        Err(StorageError::EffectInFlight { .. })
+    ));
+    db.confirm_effect("idem", &json!({"ok": true}), &clock, &redactor)
+        .expect("confirm");
+    let version = db.get_task("project-a", "t").expect("task").version;
+    db.pause_task_at_checkpoint("project-a", "t", version, &clock, &redactor)
+        .expect("pause after the receipt");
+}
+
+#[test]
+fn pause_and_stop_keep_a_due_time_that_resume_enforces() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (mut db, clock, path) = open_db(&dir);
+    let redactor = Redactor::empty();
+    let raw = rusqlite::Connection::open(&path).expect("raw");
+    for (index, (task, status, control)) in [
+        ("q-pause", "waiting_for_quota", "pause"),
+        ("q-draft", "waiting_for_quota", "checkpoint"),
+        ("q-stop", "waiting_for_quota", "stop"),
+        ("q-stop-draft", "waiting_for_quota", "stop_checkpoint"),
+        ("r-pause", "retrying", "pause"),
+        ("r-stop", "retrying", "stop"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // The health clock only moves forward, so each wait is due later.
+        let due = NOW + 3600 * (index as i64 + 1);
+        db.create_task("project-a", task, &clock, &redactor)
+            .expect("create");
+        db.save_checkpoint(
+            "project-a",
+            task,
+            1,
+            &json!({"goal": "g"}),
+            &clock,
+            &redactor,
+        )
+        .expect("checkpoint");
+        raw.execute(
+            "UPDATE tasks SET status = ?1, next_eligible_at = ?2 WHERE task_id = ?3",
+            rusqlite::params![status, due, task],
+        )
+        .expect("wait");
+        let version = db.get_task("project-a", task).expect("task").version;
+        let state = json!({"goal": "g"});
+        let held = match control {
+            "pause" => db
+                .pause_task_at_checkpoint("project-a", task, version, &clock, &redactor)
+                .expect("pause"),
+            "checkpoint" => {
+                db.pause_task_with_checkpoint(
+                    "project-a",
+                    task,
+                    version,
+                    1,
+                    &state,
+                    &clock,
+                    &redactor,
+                )
+                .expect("pause draft")
+                .1
+            }
+            "stop" => db
+                .stop_task("project-a", task, version, &clock, &redactor)
+                .expect("stop"),
+            _ => {
+                db.stop_task_with_checkpoint(
+                    "project-a",
+                    task,
+                    version,
+                    1,
+                    &state,
+                    &clock,
+                    &redactor,
+                )
+                .expect("stop draft")
+                .1
+            }
+        };
+        assert_eq!(held.next_eligible_at, Some(due), "{task}");
+        let resume = |db: &mut Database, at: i64| {
+            db.resume_task(
+                "project-a",
+                task,
+                held.version,
+                &FixedClock::new(at),
+                &redactor,
+            )
+        };
+        let early = resume(&mut db, due - 1);
+        assert!(
+            matches!(early, Err(StorageError::Quota("quota_wait_not_due"))),
+            "{task}: {early:?}"
+        );
+        let resumed = resume(&mut db, due).expect("due resume");
+        assert_eq!(resumed.status, TaskStatus::Queued, "{task}");
+        assert_eq!(resumed.next_eligible_at, None, "{task}");
+        db.cancel_task("project-a", task, resumed.version, &clock, &redactor)
+            .expect("cancel");
+    }
+}
+
+#[test]
+fn a_guarded_claim_never_takes_the_next_task() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (mut db, clock, _path) = open_db(&dir);
+    let redactor = Redactor::empty();
+    for task in ["first", "second"] {
+        db.create_task("project-a", task, &clock, &redactor)
+            .expect("create");
+    }
+    db.pause_task("project-a", "first", 1, &clock, &redactor)
+        .expect("pause");
+    assert!(
+        db.claim_next_task_if_queued("project-a", "first", "worker", 30, &clock, &redactor)
+            .expect("claim")
+            .is_none()
+    );
+    let second = db.get_task("project-a", "second").expect("task");
+    assert_eq!((second.status, second.version), (TaskStatus::Queued, 1));
+    let claimed = db
+        .claim_next_task_if_queued("project-a", "second", "worker", 30, &clock, &redactor)
+        .expect("claim")
+        .expect("task");
+    assert_eq!(claimed.task.task_id, "second");
+}

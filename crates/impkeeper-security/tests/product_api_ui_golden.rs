@@ -587,6 +587,32 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         r#"{"action":"stop","expected_version":2}"#,
     );
     assert_eq!(control_not_found.status, 404, "control not found");
+    // Checkpoint-less pause at the retained step-0 checkpoint. The task is
+    // cancelled afterwards so later emergency-stop goldens do not list it.
+    let pause_created = post_json(
+        addr,
+        &submit_path,
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"task_id":"task-zeta","goal":"pause the fixture report"}"#,
+    );
+    assert_eq!(pause_created.status, 201, "pause task created");
+    let control_pause = post_json(
+        addr,
+        &control_path("task-zeta"),
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"action":"pause","expected_version":2}"#,
+    );
+    assert_eq!(control_pause.status, 200, "control pause");
+    let pause_cancelled = post_json(
+        addr,
+        &control_path("task-zeta"),
+        Some(&cookie),
+        Some(&csrf),
+        r#"{"action":"cancel","expected_version":3}"#,
+    );
+    assert_eq!(pause_cancelled.status, 200, "pause task cancelled");
     // The goal-bearing `task-gamma` is queued at version 2 with a retained
     // step-0 checkpoint: stop, resume, stale stop, cancel and a terminal
     // cancel refusal in that order.
@@ -1548,7 +1574,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
     );
     assert_eq!(extensions_list.status, 200, "extensions list");
     let extensions_list_value = json_body(&extensions_list);
-    assert_eq!(extensions_list_value["contract_version"], 13);
+    assert_eq!(extensions_list_value["contract_version"], 14);
     assert_eq!(
         extensions_list_value["extensions"].as_array().map(Vec::len),
         Some(2),
@@ -1571,6 +1597,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         "submit_duplicate": response_record(&submit_duplicate),
         "submit_created": response_record(&submit_created),
         "submit_unauthenticated": response_record(&submit_unauthenticated),
+        "control_pause": response_record(&control_pause),
         "control_stop": response_record(&control_stop),
         "control_resume": response_record(&control_resume),
         "control_cancel": response_record(&control_cancel),

@@ -69,6 +69,8 @@ pub enum StorageError {
     MissingCheckpoint { task_id: String },
     #[error("restart settings are unchanged for task {task_id}")]
     SettingsUnchanged { task_id: String },
+    #[error("task {task_id} has a dispatched effect")]
+    EffectInFlight { task_id: String },
     #[error("task {task_id} still has an active lease")]
     LeaseActive { task_id: String },
     #[error("invalid stored value: {0}")]

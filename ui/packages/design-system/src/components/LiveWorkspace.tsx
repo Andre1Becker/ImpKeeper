@@ -7,7 +7,7 @@
  * stored task event stream over fetch-based SSE with cursor reconnect, replay
  * and an explicit visible resync state. The owner write section records a
  * fresh reauthentication, submits one task id plus its required bounded goal,
- * offers the selected task's stop, cancel and resume controls and sends a
+ * offers the selected task's pause, stop, cancel and resume controls and sends a
  * confirmed note-only steering request, each only after an explicit
  * confirmation (one request per user action, never retried automatically).
  * The approval inbox loads pending approvals only on explicit request and
@@ -23,6 +23,7 @@ import {
   LIVE_API_BASE_INVALID,
   LIVE_APPROVAL_LIST_LIMIT,
   LIVE_CONTROL_ACTIONS,
+  LIVE_PAUSABLE_STATUSES,
   LIVE_CONTRACT_VERSION,
   LIVE_DRAFT_INVALID,
   LIVE_EMERGENCY_MAX_SELECTED,
@@ -230,12 +231,14 @@ function formatApprovalParameters(parameters: Record<string, unknown>): string {
 }
 
 const CONTROL_BUTTON_LABELS: Record<LiveControlAction, string> = {
+  pause: 'Pause task',
   stop: 'Stop task',
   cancel: 'Cancel task',
   resume: 'Resume task',
 };
 
 const CONTROL_ACTION_VERBS: Record<LiveControlAction, string> = {
+  pause: 'Pause',
   stop: 'Stop',
   cancel: 'Cancel',
   resume: 'Resume',
@@ -481,6 +484,7 @@ export function LiveWorkspace({
   const controlTriggerRef = useRef<HTMLButtonElement | null>(null);
   const controlFocusReturnRef = useRef<HTMLButtonElement | null>(null);
   const controlConfirmRef = useRef<HTMLButtonElement | null>(null);
+  const controlHeadingRef = useRef<HTMLHeadingElement>(null);
   const [steerNote, setSteerNote] = useState('');
   const [steerStepsInput, setSteerStepsInput] = useState('');
   const [steerApprovalsInput, setSteerApprovalsInput] = useState('');
@@ -1076,6 +1080,11 @@ export function LiveWorkspace({
     }
     const previous = controlFocusReturnRef.current;
     controlFocusReturnRef.current = null;
+    // The pause button leaves the view once the task is paused.
+    if (previous !== null && !previous.isConnected) {
+      controlHeadingRef.current?.focus();
+      return;
+    }
     previous?.focus();
   }, [pendingControl]);
 
@@ -2274,7 +2283,7 @@ export function LiveWorkspace({
           settings with confirmation-gated set, clear and pin-approval requests and load, activate
           or release the instance-global emergency stop with confirmation here. The view also loads
           the project's live extension metadata read-only on an explicit request without
-          confirmation; approval creation and pause stay outside this view.
+          confirmation; approval creation stays outside this view.
         </p>
       </header>
 
@@ -2564,15 +2573,20 @@ export function LiveWorkspace({
               aria-label="Task controls"
               data-testid="live-task-controls"
             >
-              <h2>Task controls</h2>
+              <h2 ref={controlHeadingRef} tabIndex={-1}>
+                Task controls
+              </h2>
               <p className="sb-live-hint" data-testid="live-controls-note">
-                Stop, cancel or resume the selected task <code>{selectedTask.task_id}</code> through
-                the product API control route. Each action needs fresh owner reauthentication and an
-                explicit confirmation; approval creation, pause, invalidated step or approval
-                selection and configuration stay outside this view.
+                Pause, stop, cancel or resume the selected task <code>{selectedTask.task_id}</code>{' '}
+                through the product API control route. Pause is offered only while the task status
+                allows it. Each action needs fresh owner reauthentication and an explicit
+                confirmation; approval creation and configuration stay outside this view.
               </p>
               <div className="sb-live-actions">
-                {LIVE_CONTROL_ACTIONS.map((action) => (
+                {LIVE_CONTROL_ACTIONS.filter(
+                  (action) =>
+                    action !== 'pause' || LIVE_PAUSABLE_STATUSES.includes(selectedTask.status),
+                ).map((action) => (
                   <button
                     key={action}
                     type="button"
@@ -2600,6 +2614,9 @@ export function LiveWorkspace({
                     in project <code>{connectedProject}</code> at expected version{' '}
                     <code>{pendingControl.expectedVersion}</code>? This sends one control request to
                     the product API.
+                    {pendingControl.action === 'pause'
+                      ? ' The task keeps its last saved checkpoint; later unsaved work is not captured. A provider call already in flight is not cancelled; its answer may be discarded and the call repeated after resume, at extra cost.'
+                      : ''}
                   </p>
                   <div className="sb-live-actions">
                     <button
@@ -2646,7 +2663,7 @@ export function LiveWorkspace({
               <p className="sb-live-hint" data-testid="live-steering-note">
                 Send a steering request for the selected task <code>{selectedTask.task_id}</code>{' '}
                 through the product API steering route. At least one of an optional note,
-                invalidated steps or invalidated approvals is required; approval creation, pause and
+                invalidated steps or invalidated approvals is required; approval creation and
                 configuration stay outside this view.
               </p>
               <form

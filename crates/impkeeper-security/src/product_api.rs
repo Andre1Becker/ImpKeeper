@@ -1,5 +1,5 @@
 //! WP13 product API read model and write/control boundary, contract versions
-//! 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 and 13.
+//! 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 and 14.
 //!
 //! Durable task listing/detail and stored-event replay behind the WP02 remote
 //! boundary, plus the contract-version-2 task submission and stop/cancel/resume
@@ -18,7 +18,8 @@
 //! 12 adds the admin device-enrollment token status and reissue routes over
 //! the optional durable token store, and contract version 13 adds the
 //! read-only project extensions route over the bounded metadata-only overview
-//! read of the accepted WP09 extension storage. The
+//! read of the accepted WP09 extension storage. Contract version 14 adds the
+//! checkpoint-less pause at the retained checkpoint. The
 //! traits keep the HTTP/auth boundary independent from storage; `StorageProductData`
 //! maps the existing `Database::list_tasks`, `Database::get_task` and
 //! `Database::replay` read paths, `StorageProductControl` maps the existing
@@ -56,7 +57,7 @@ use crate::approvals::{
 };
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 13;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 14;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -987,9 +988,9 @@ pub enum ProductControlAction {
     Stop,
     Cancel,
     Resume,
-    /// Contract-version-6 pause at a safe point; handled by
-    /// `ProductControlSource::pause_task` with the runner-supplied checkpoint
-    /// draft. `control_task` refuses `Pause` as `invalid_body`.
+    /// With a runner-supplied checkpoint draft (contract version 6) handled by
+    /// `ProductControlSource::pause_task`; without one (contract version 14)
+    /// `control_task` pauses at the retained checkpoint.
     Pause,
 }
 
@@ -1614,9 +1615,10 @@ fn map_control_error(error: StorageError) -> ProductControlError {
             // trusted-host refusals answered as `control_blocked`.
             _ => ProductControlError::Blocked,
         },
-        StorageError::Loop(_) | StorageError::Drift(_) | StorageError::Quota(_) => {
-            ProductControlError::Blocked
-        }
+        StorageError::Loop(_)
+        | StorageError::Drift(_)
+        | StorageError::Quota(_)
+        | StorageError::EffectInFlight { .. } => ProductControlError::Blocked,
         _ => ProductControlError::Unavailable,
     }
 }
@@ -1684,9 +1686,15 @@ impl ProductControlSource for StorageProductControl {
                 self.clock.as_ref(),
                 &self.redactor,
             ),
-            // Pause requires the runner-supplied safe-point checkpoint and is
-            // served by `pause_task`; the plain control call refuses it.
-            ProductControlAction::Pause => return Err(ProductControlError::InvalidBody),
+            // The runner-supplied checkpoint form is served by `pause_task`;
+            // the plain call pauses at the retained checkpoint.
+            ProductControlAction::Pause => db.pause_task_at_checkpoint(
+                project_id,
+                task_id,
+                expected_version,
+                self.clock.as_ref(),
+                &self.redactor,
+            ),
         }
         .map_err(map_control_error)?;
         Ok(ProductTask::from_storage(task))

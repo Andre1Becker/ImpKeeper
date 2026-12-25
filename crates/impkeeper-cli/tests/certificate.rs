@@ -336,12 +336,12 @@ impl ServeProcess {
         self.lines.push(ready_line.clone());
         assert!(
             ready_line.starts_with(
-                "{\"contract_version\":29,\"kind\":\"product_api_ready\",\"address\":\""
+                "{\"contract_version\":30,\"kind\":\"product_api_ready\",\"address\":\""
             ),
             "ready line shape and key order: {ready_line}"
         );
         let ready: Value = serde_json::from_str(&ready_line).expect("ready JSON");
-        assert_eq!(ready["contract_version"], 29);
+        assert_eq!(ready["contract_version"], 30);
         assert_eq!(ready["kind"], "product_api_ready");
         ready["address"]
             .as_str()
@@ -545,7 +545,7 @@ fn cli_certificate_generate_pair_serves_real_lan_tls_api() {
     let (status, body) = tls_roundtrip(addr, std::sync::Arc::clone(&config), &list_request);
     assert_eq!(status, 200, "tls task list failed: {body}");
     let list: Value = serde_json::from_str(&body).expect("task list JSON");
-    assert_eq!(list["contract_version"], 13);
+    assert_eq!(list["contract_version"], 14);
     assert_eq!(list["project_id"], "project-a");
 
     fs::write(&stop_file, "").expect("stop file");

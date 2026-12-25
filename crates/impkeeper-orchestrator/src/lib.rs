@@ -483,6 +483,26 @@ impl Orchestrator {
             .claim_next_task(project_id, owner, lease_seconds, clock, redactor)?)
     }
 
+    /// Claims the queue head only while `task_id` is still `queued`.
+    pub fn claim_next_if_queued(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        owner: &str,
+        lease_seconds: u32,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Option<ClaimedTask>, OrchestratorError> {
+        Ok(self.db.claim_next_task_if_queued(
+            project_id,
+            task_id,
+            owner,
+            lease_seconds,
+            clock,
+            redactor,
+        )?)
+    }
+
     pub fn heartbeat(
         &mut self,
         project_id: &str,
