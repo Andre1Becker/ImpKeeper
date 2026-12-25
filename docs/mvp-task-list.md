@@ -21,7 +21,7 @@ Buffer: expect 1–3 fix slices from the first end-to-end run with real provider
 
 No agent session makes a live provider call without explicit owner authorization ([live smoke runbook](runbooks/live-smoke.md)); only the owner enters credentials. Record results in [runbook section 11](runbooks/mvp-demo.md#11-fixture-versus-live-evidence-and-the-owner-live-evidence-checklist).
 
-2. **Second LAN device over TLS with a live provider route.** Blocked: on `master` the session and CSRF tokens are derived from the time and a counter, so do not expose the service on the LAN until the fix (`d26611a` on `mvp/live-evidence-prep`) is merged.
+2. **Second LAN device over TLS with a live provider route.** Session and CSRF tokens come from OS randomness since the live-evidence preparation; run the second-device step only with a binary built from that change or later.
 3. **UI-attached close and service restart** on the live route. Needs item 6.
 4. **Project isolation and canary proof** on the live route and database: project-B denial with no I/O; no canary in model input, events, exports or SQLite/WAL bytes; redaction fails closed.
 5. **WP13 write/control routes** used in the scenario, on a live route.

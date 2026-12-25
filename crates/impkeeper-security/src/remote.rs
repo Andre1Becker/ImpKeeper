@@ -4657,6 +4657,7 @@ fn ring_provider() -> rustls::crypto::CryptoProvider {
 mod tests {
     use super::*;
     use impkeeper_core::clock::FixedClock;
+    use sha2::{Digest, Sha256};
     use std::net::Ipv4Addr;
     use tempfile::TempDir;
 
