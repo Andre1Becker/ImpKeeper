@@ -9,12 +9,16 @@ use std::time::{Duration, Instant};
 
 use impkeeper_core::clock::{Clock, FixedClock, SystemClock};
 use impkeeper_core::ids::DeterministicRandom;
+use impkeeper_core::redaction::Redactor;
 use impkeeper_providers::capability::{
     CapabilityRegistry, ConsentDecision, ModelCapabilities, ModelDescriptor,
 };
 use impkeeper_providers::contract::{Modality, ProviderKind};
+use impkeeper_security::approvals::ApprovalStore;
 use impkeeper_security::audit::AuditLog;
-use impkeeper_security::broker::{Grant, GrantStore, TargetRule};
+use impkeeper_security::broker::{
+    Broker, BrokerError, BrokerTarget, CredentialRequest, Grant, GrantStore, TargetRule,
+};
 use impkeeper_security::vault::{KdfParams, UnlockMode, Vault};
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use serde_json::{Value, json};
@@ -1213,5 +1217,516 @@ fn serve_provider_route_with_api_write_shares_approvals_and_completes_task() {
                 }
             }
         }
+    }
+}
+
+const API_ENROLL_TOKEN: &str = "stop-enrollment-token-123456";
+const API_REAUTH: &str = "stop-owner-reauth-secret-123456";
+const API_ORIGIN: &str = "https://console.example.test";
+const GRANT_STORE_CANARY: &str = "WP02_GRANT_STORE_CANARY_7d31";
+
+/// A running `impkeeper serve` with the product API, killed on drop.
+struct ApiServe {
+    child: std::process::Child,
+    stdout: std::sync::mpsc::Receiver<String>,
+    address: String,
+}
+
+impl Drop for ApiServe {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl ApiServe {
+    fn start(dir: &Path, route: &Path, stop_file: &Path, api_audit_db: &Path, write: bool) -> Self {
+        let token_file = dir.join("api-enrollment.txt");
+        let reauth_file = dir.join("api-reauth.txt");
+        fs::write(&token_file, API_ENROLL_TOKEN).expect("token file");
+        fs::write(&reauth_file, API_REAUTH).expect("reauth file");
+        let root = project_root(dir);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_impkeeper"));
+        command
+            .arg("serve")
+            .arg("--db")
+            .arg(dir.join("cli.sqlite"))
+            .args(["--project", PROJECT])
+            .arg("--project-root")
+            .arg(root)
+            .args(["--report", "reports/test-report.json"])
+            .arg("--provider-route")
+            .arg(route)
+            .args(["--poll-millis", "20", "--owner", "cli-serve"])
+            .arg("--stop-file")
+            .arg(stop_file)
+            .args(["--api-addr", "127.0.0.1:0"])
+            .args(["--api-allowed-origin", API_ORIGIN])
+            .arg("--api-audit-db")
+            .arg(api_audit_db)
+            .arg("--api-enrollment-token-file")
+            .arg(token_file)
+            .arg("--api-owner-reauth-file")
+            .arg(reauth_file)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if write {
+            command.arg("--api-write");
+        }
+        let mut child = command.spawn().expect("spawn serve");
+        let stdout = child.stdout.take().expect("stdout");
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut serve = Self {
+            child,
+            stdout: rx,
+            address: String::new(),
+        };
+        let line = serve
+            .stdout
+            .recv_timeout(Duration::from_secs(30))
+            .expect("ready line");
+        let ready: Value = serde_json::from_str(&line).expect("ready JSON");
+        serve.address = ready["address"].as_str().expect("address").to_string();
+        serve
+    }
+
+    fn request(&self, method: &str, path: &str, headers: &str, body: &str) -> (u16, String) {
+        let mut stream = std::net::TcpStream::connect(&self.address).expect("connect API");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("read timeout");
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .expect("send request");
+        let mut raw = String::new();
+        let _ = stream.read_to_string(&mut raw);
+        let (head, body) = raw.split_once("\r\n\r\n").expect("HTTP response");
+        let status = head
+            .split_whitespace()
+            .nth(1)
+            .and_then(|status| status.parse().ok())
+            .expect("status");
+        (status, body.to_string())
+    }
+
+    /// Enrolls one device and returns its session headers.
+    fn enroll(&self) -> String {
+        let (status, body) = self.request(
+            "POST",
+            "/api/v1/auth/enroll",
+            &format!("X-Enrollment-Token: {API_ENROLL_TOKEN}\r\nX-Device-Name: test-device\r\n"),
+            "",
+        );
+        assert_eq!(status, 200, "enroll: {body}");
+        let value: Value = serde_json::from_str(&body).expect("enroll JSON");
+        format!(
+            "Origin: {API_ORIGIN}\r\nCookie: impkeeper_session={}\r\nX-CSRF-Token: {}\r\n",
+            value["cookie_value"].as_str().expect("cookie"),
+            value["csrf_token"].as_str().expect("csrf"),
+        )
+    }
+
+    /// Requests a graceful stop and returns everything the process printed.
+    fn finish(mut self, stop_file: &Path) -> String {
+        fs::write(stop_file, "stop").expect("stop file");
+        let mut output = String::new();
+        while let Ok(line) = self.stdout.recv_timeout(Duration::from_secs(30)) {
+            output.push_str(&line);
+            output.push('\n');
+        }
+        let status = self.child.wait().expect("wait serve");
+        let mut stderr = String::new();
+        self.child
+            .stderr
+            .take()
+            .expect("stderr")
+            .read_to_string(&mut stderr)
+            .expect("read stderr");
+        assert!(status.success(), "serve failed: {output}{stderr}");
+        fs::remove_file(stop_file).expect("remove stop file");
+        output + &stderr
+    }
+}
+
+/// `(id, revoked)` rows read without decoding the grant payload, so it also
+/// works on a deliberately corrupted store.
+fn revoked_flags(store: &Path) -> Vec<(String, bool)> {
+    let conn = rusqlite::Connection::open(store).expect("open grant store");
+    let mut statement = conn
+        .prepare("SELECT id, revoked FROM broker_grants ORDER BY rowid")
+        .expect("prepare");
+    statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0))
+        })
+        .expect("query")
+        .map(|row| row.expect("row"))
+        .collect()
+}
+
+fn database_bytes(path: &Path) -> Vec<u8> {
+    let mut bytes = fs::read(path).expect("scanned database must exist");
+    for suffix in ["-wal", "-journal"] {
+        if let Ok(more) = fs::read(format!("{}{suffix}", path.display())) {
+            bytes.extend(more);
+        }
+    }
+    bytes
+}
+
+fn contains(haystack: &[u8], needle: &str) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle.as_bytes())
+}
+
+/// Grant ids of the `grant_revoked` audit rows, in append order.
+fn revoked_audit_ids(audit_db: &Path) -> Vec<String> {
+    let conn = rusqlite::Connection::open(audit_db).expect("open audit");
+    let mut statement = conn
+        .prepare("SELECT detail_json FROM audit_log WHERE action = 'grant_revoked' ORDER BY seq")
+        .expect("prepare");
+    statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .expect("query")
+        .map(|row| {
+            let detail: Value = serde_json::from_str(&row.expect("row")).expect("detail JSON");
+            detail["grant_id"].as_str().expect("grant id").to_string()
+        })
+        .collect()
+}
+
+/// `(action, outcome, detail)` of every audit row of one route, in order.
+fn route_audit_rows(audit_db: &Path, route: &str) -> Vec<(String, String, Value)> {
+    let conn = rusqlite::Connection::open(audit_db).expect("open audit");
+    let mut statement = conn
+        .prepare(
+            "SELECT action, outcome, detail_json FROM audit_log WHERE target = ?1 ORDER BY seq",
+        )
+        .expect("prepare");
+    statement
+        .query_map([route], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .expect("query")
+        .map(|row| {
+            let (action, outcome, detail) = row.expect("row");
+            let detail = serde_json::from_str(&detail).expect("detail JSON");
+            (action, outcome, detail)
+        })
+        .collect()
+}
+
+/// A peer process sharing the grant store: its own broker over the same
+/// vault and store, with a worker that makes no outbound call.
+fn peer_broker(dir: &Path, fixture: &RouteFixture) -> Broker {
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let vault = Vault::open(&fixture.vault_file, clock.clone()).expect("peer vault");
+    let broker = Broker::with_grant_store(
+        vault,
+        Arc::new(ApprovalStore::new(Box::new(SystemClock))),
+        Arc::new(AuditLog::open(&dir.join("peer-audit.sqlite"), clock.clone()).expect("audit")),
+        clock,
+        Redactor::empty(),
+        Arc::new(GrantStore::open(&fixture.grant_store_file).expect("peer grant store")),
+    );
+    broker
+        .unlock_vault(PASSPHRASE.as_bytes())
+        .expect("unlock peer vault");
+    broker
+}
+
+/// Each grant is bound to its own task id (the grant id), so one request
+/// can only match that grant.
+fn peer_use(broker: &Broker, port: u16, grant_id: &str) -> Result<(), BrokerError> {
+    let request = CredentialRequest {
+        project_id: PROJECT.into(),
+        agent: "synapbench-runner".into(),
+        tool: "provider".into(),
+        operation: "generate".into(),
+        credential_ref: CREDENTIAL_REF.into(),
+        task_id: grant_id.into(),
+        workflow: None,
+        target: BrokerTarget {
+            host: "localhost".into(),
+            port,
+            path: "/v1".into(),
+            host_header: "localhost".into(),
+            resolved_ip: "localhost".into(),
+        },
+        redirect_to: None,
+        approval_scope: None,
+    };
+    broker
+        .request_credential(&request, &mut |_secret| Ok(Vec::new()))
+        .map(|_| ())
+}
+
+#[test]
+fn serve_product_api_emergency_stop_revokes_temporary_broker_grants() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (server, cert_pem) = start_tls_server(vec![]);
+    let fixture = prepare_route_fixture(dir.path(), server.port, &cert_pem, Consent::Enabled, None);
+    let store = GrantStore::open(&fixture.grant_store_file).expect("grant store");
+    let port = server.port;
+    let bound = |id: &str, one_time: bool| Grant {
+        task_id: Some(id.to_string()),
+        ..grant(port, id, one_time)
+    };
+    let mut expiring = bound("grant-expiring", false);
+    expiring.expires_at = Some(4_000_000_000);
+    let mut consumed = bound("grant-consumed", true);
+    consumed.consumed = true;
+    let mut revoked = bound("grant-revoked", true);
+    revoked.revoked = true;
+    for item in [
+        &bound("grant-one-time", true),
+        &expiring,
+        &bound("grant-persistent", false),
+        &consumed,
+        &revoked,
+    ] {
+        store.insert(item).expect("insert grant");
+    }
+    let stop_file = dir.path().join("service.stop");
+    let api_audit_db = dir.path().join("api-audit.sqlite");
+    let flags = |one_time: bool, expiring: bool| {
+        let expected: Vec<(String, bool)> = [
+            ("grant-one-time", one_time),
+            ("grant-expiring", expiring),
+            ("grant-persistent", false),
+            ("grant-consumed", false),
+            ("grant-revoked", true),
+        ]
+        .map(|(id, revoked)| (id.to_string(), revoked))
+        .to_vec();
+        assert_eq!(revoked_flags(&fixture.grant_store_file), expected);
+    };
+    // Positive control: a temporary grant is usable by a peer before the stop.
+    let peer = peer_broker(dir.path(), &fixture);
+    peer_use(&peer, port, "grant-expiring").expect("usable before the stop");
+
+    // A read-only instance over the same route refuses the stop route.
+    let serve = ApiServe::start(
+        dir.path(),
+        &fixture.route_file,
+        &stop_file,
+        &api_audit_db,
+        false,
+    );
+    let session = serve.enroll();
+    let (status, body) = serve.request("POST", "/api/v1/emergency-stop", &session, "{}");
+    assert_eq!((status, body.contains("route_not_allowed")), (403, true));
+    serve.finish(&stop_file);
+    flags(false, false);
+
+    let serve = ApiServe::start(
+        dir.path(),
+        &fixture.route_file,
+        &stop_file,
+        &api_audit_db,
+        true,
+    );
+    let session = serve.enroll();
+    let (status, body) = serve.request(
+        "POST",
+        "/api/v1/auth/reauth",
+        &session,
+        &format!(r#"{{"password":"{API_REAUTH}"}}"#),
+    );
+    assert_eq!(status, 200, "reauth: {body}");
+    let (status, first) = serve.request("POST", "/api/v1/emergency-stop", &session, "{}");
+    assert_eq!(status, 200, "activate: {first}");
+    let state: Value = serde_json::from_str(&first).expect("state JSON");
+    assert_eq!(state["emergency_stop"]["active"], true);
+    flags(true, true);
+    for id in ["grant-one-time", "grant-expiring"] {
+        let refused = peer_use(&peer, port, id);
+        assert!(
+            matches!(refused, Err(BrokerError::GrantRevoked)),
+            "{id}: {refused:?}"
+        );
+    }
+    peer_use(&peer, port, "grant-persistent").expect("persistent grant stays usable");
+
+    // A repeated activation re-reports the unchanged state.
+    let (status, second) = serve.request("POST", "/api/v1/emergency-stop", &session, "{}");
+    assert_eq!(status, 200, "repeat: {second}");
+    assert_eq!(second, first);
+
+    // A temporary grant created after the stop is not touched by it.
+    let mut late = bound("grant-late", false);
+    late.expires_at = Some(4_000_000_000);
+    store.insert(&late).expect("insert late grant");
+    peer_use(&peer, port, "grant-late").expect("late grant usable");
+
+    let release = |version: &Value| {
+        let (status, released) = serve.request(
+            "POST",
+            "/api/v1/emergency-stop/release",
+            &session,
+            &format!(r#"{{"expected_version":{version},"selected":[]}}"#),
+        );
+        assert_eq!(status, 200, "release: {released}");
+    };
+    let report = || {
+        let (status, body) = serve.request("GET", "/api/v1/emergency-stop", &session, "");
+        assert_eq!(status, 200, "report: {body}");
+        let body: Value = serde_json::from_str(&body).expect("report JSON");
+        body["emergency_stop"].clone()
+    };
+    // Release does not give a revoked grant back.
+    release(&state["emergency_stop"]["version"]);
+    assert!(matches!(
+        peer_use(&peer, port, "grant-expiring"),
+        Err(BrokerError::GrantRevoked)
+    ));
+
+    // An initial activation whose revocation fails still commits the stop,
+    // for a listing failure (unreadable row) and for a refused update. Both
+    // fail closed with the fixed label and no grant change, also when
+    // repeated during the stop, until the store works again.
+    let raw = rusqlite::Connection::open(&fixture.grant_store_file).expect("open grant store");
+    let mut failures = Vec::new();
+    for (label, id, inject, clear) in [
+        (
+            "listing",
+            "grant-listing",
+            format!(
+                "INSERT INTO broker_grants (id, grant_json)
+                 VALUES ('grant-corrupt', '{{\"{GRANT_STORE_CANARY}')"
+            ),
+            "DELETE FROM broker_grants WHERE id = 'grant-corrupt'",
+        ),
+        (
+            "revocation",
+            "grant-revocation",
+            format!(
+                "CREATE TRIGGER refuse_revoke BEFORE UPDATE OF revoked ON broker_grants
+                 BEGIN SELECT RAISE(ABORT, '{GRANT_STORE_CANARY}'); END"
+            ),
+            "DROP TRIGGER refuse_revoke",
+        ),
+    ] {
+        let mut pending = bound(id, false);
+        pending.expires_at = Some(4_000_000_000);
+        store.insert(&pending).expect("insert pending grant");
+        let released = report();
+        assert_eq!(released["active"], false, "{label}");
+        raw.execute_batch(&inject).expect("inject the failure");
+        assert!(contains(
+            &database_bytes(&fixture.grant_store_file),
+            GRANT_STORE_CANARY
+        ));
+        let before = revoked_flags(&fixture.grant_store_file);
+        let mut stopped = Value::Null;
+        for attempt in ["initial", "repeated"] {
+            let (status, failed) = serve.request("POST", "/api/v1/emergency-stop", &session, "{}");
+            assert_eq!(
+                (status, failed.as_str()),
+                (503, r#"{"error":"emergency_stop_grant_revoke_failed"}"#),
+                "{label} {attempt}"
+            );
+            assert_eq!(revoked_flags(&fixture.grant_store_file), before, "{label}");
+            let current = report();
+            if attempt == "initial" {
+                assert_eq!(current["active"], true, "{label}");
+                for counter in ["version", "stop_epoch"] {
+                    assert_eq!(
+                        current[counter].as_u64(),
+                        released[counter].as_u64().map(|value| value + 1),
+                        "{label} {counter}"
+                    );
+                }
+                stopped = current;
+            } else {
+                assert_eq!(current, stopped, "{label}");
+            }
+            failures.push(failed);
+        }
+        raw.execute_batch(clear).expect("clear the failure");
+        let (status, retried) = serve.request("POST", "/api/v1/emergency-stop", &session, "{}");
+        assert_eq!(status, 200, "{label} retry: {retried}");
+        let retried: Value = serde_json::from_str(&retried).expect("retry JSON");
+        assert_eq!(retried["emergency_stop"], stopped, "{label}");
+        assert!(matches!(
+            peer_use(&peer, port, id),
+            Err(BrokerError::GrantRevoked)
+        ));
+        release(&stopped["version"]);
+    }
+    let process_output = serve.finish(&stop_file);
+    assert!(server.finish().is_empty(), "no provider request");
+
+    // Consumed, already revoked and persistent grants never get a revocation
+    // row. A refused update keeps the broker's audit-before-write row, so the
+    // two failed attempts and the retry each add one for that grant.
+    assert_eq!(
+        revoked_audit_ids(&fixture.broker_audit_db),
+        [
+            "grant-one-time",
+            "grant-expiring",
+            "grant-late",
+            "grant-listing",
+            "grant-revocation",
+            "grant-revocation",
+            "grant-revocation",
+        ]
+    );
+    let allowed = (
+        "remote_session".to_string(),
+        "allowed".to_string(),
+        serde_json::json!({"action": "emergency_stop_activate"}),
+    );
+    let denied = |reason: &str| {
+        (
+            "blocked_action".to_string(),
+            "denied".to_string(),
+            serde_json::json!({"reason": reason}),
+        )
+    };
+    let failed = denied("emergency_stop_grant_revoke_failed");
+    let mut expected = vec![
+        denied("route_not_allowed"),
+        allowed.clone(),
+        allowed.clone(),
+    ];
+    for _ in ["listing", "revocation"] {
+        expected.extend([failed.clone(), failed.clone(), allowed.clone()]);
+    }
+    assert_eq!(
+        route_audit_rows(&api_audit_db, "/api/v1/emergency-stop"),
+        expected
+    );
+
+    // Positive controls: every scanned surface carries its expected marker.
+    let api_audit = database_bytes(&api_audit_db);
+    assert!(contains(&api_audit, "emergency_stop_activate"));
+    let broker_audit = database_bytes(&fixture.broker_audit_db);
+    assert!(contains(&broker_audit, "grant_revoked"));
+    assert!(contains(process_output.as_bytes(), "stop_reason"));
+    let responses = failures.concat();
+    for (label, bytes) in [
+        ("failure responses", responses.as_bytes()),
+        ("api audit", &api_audit),
+        ("broker audit", &broker_audit),
+        ("process output", process_output.as_bytes()),
+    ] {
+        assert!(!contains(bytes, GRANT_STORE_CANARY), "{label} leaked");
     }
 }

@@ -189,6 +189,17 @@ pub(crate) fn quota_injection(auth: &RunnerProviderAuth) -> Option<QuotaInjectio
     }
 }
 
+/// Returns the broker of a provider auth, so the product API emergency stop
+/// revokes temporary grants in the very store the provider requests use.
+pub(crate) fn provider_broker(auth: &RunnerProviderAuth) -> Option<Arc<Broker>> {
+    match auth {
+        RunnerProviderAuth::Broker { broker, .. }
+        | RunnerProviderAuth::BrokerLoopbackTls { broker, .. }
+        | RunnerProviderAuth::BrokerHttps { broker, .. } => Some(Arc::clone(broker)),
+        RunnerProviderAuth::LoopbackFixture => None,
+    }
+}
+
 pub(crate) fn valid_cli_path(path: &Path) -> bool {
     let Some(text) = path.to_str() else {
         return false;

@@ -1,7 +1,7 @@
 /**
  * WP12 live product API connection: fail-closed parsers, an incremental SSE
  * decoder, a read-only stream state machine and same-origin fetch helpers for
- * the accepted WP13 product API contract version 14.
+ * the WP13 product API contract version 15.
  *
  * The client submits one task id and its required bounded goal, sends
  * explicit stop, cancel and resume control actions and steering with an
@@ -30,7 +30,7 @@ import {
 } from './events';
 import { legacyStorageKey, readWithLegacyTakeover, removeLegacyStorageKey } from './storage';
 
-export const LIVE_PRODUCT_API_CONTRACT_VERSION = 14;
+export const LIVE_PRODUCT_API_CONTRACT_VERSION = 15;
 export const LIVE_TASK_LIST_LIMIT = 256;
 export const LIVE_TASK_KEYS = [
   'task_id',
@@ -400,6 +400,7 @@ const ERROR_LABELS: Record<string, { status: number; kind: LiveErrorKind }> = {
   pin_approval_not_one_time: { status: 409, kind: 'protocol' },
   pin_approval_limit: { status: 409, kind: 'protocol' },
   source_unavailable: { status: 503, kind: 'unavailable' },
+  emergency_stop_grant_revoke_failed: { status: 503, kind: 'unavailable' },
 };
 
 export type LiveErrorKind = 'auth' | 'denied' | 'protocol' | 'reauth' | 'unavailable';
@@ -871,6 +872,8 @@ export function liveErrorLabel(error: string): string {
       return 'Not found';
     case 'source_unavailable':
       return 'Product API source unavailable';
+    case 'emergency_stop_grant_revoke_failed':
+      return 'Emergency stop is active, but temporary grants were not all revoked; activate it again';
     default:
       return 'Product API refused the request';
   }

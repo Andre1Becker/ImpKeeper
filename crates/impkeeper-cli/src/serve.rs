@@ -33,7 +33,7 @@ use serde::Serialize;
 use crate::provider_route::{
     ArcClock, ProviderRouteConfig, failover_candidates_from_gate, failover_requirements,
     failover_runner_routes, injected_quota_note, load_provider_route, prepare_provider_auth,
-    quota_injection, read_passphrase_file, runner_failover, same_path,
+    provider_broker, quota_injection, read_passphrase_file, runner_failover, same_path,
     validate_inject_quota_request, validate_provider_route_paths,
 };
 use crate::run::{report_job, report_worker_binary};
@@ -726,6 +726,7 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
         None => RunnerProviderAuth::LoopbackFixture,
     };
     let armed_quota_injection = quota_injection(&provider_auth);
+    let route_broker = provider_broker(&provider_auth);
     // A version-2 route file adds the operator failover routes, forwarded to
     // every tick and to the revalidated wake of due `waiting_for_quota` tasks.
     let failover_config = provider_config
@@ -846,6 +847,9 @@ pub fn serve_command(args: &ServeArgs) -> Result<ExitCode, Box<dyn std::error::E
                     StorageProductControl::new(control_db, clock.clone(), redactor.clone());
                 if let Some(store) = approvals.as_ref() {
                     control = control.with_approvals(Arc::clone(store));
+                }
+                if let Some(broker) = &route_broker {
+                    control = control.with_broker(Arc::clone(broker));
                 }
                 let control: Arc<dyn ProductControlSource> = Arc::new(control);
                 start_server_with_product_api(

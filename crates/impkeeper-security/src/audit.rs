@@ -27,6 +27,8 @@ pub enum AuditError {
     MissingAuditTable,
     #[error("audit entry serialization failed")]
     Serialization,
+    #[error("audit log is unavailable after an earlier failure")]
+    Poisoned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -313,7 +315,9 @@ impl AuditLog {
         if detail_secrets.any(|secret| detail_json.contains(secret)) {
             return Err(AuditError::SecretInEntry);
         }
-        let mut conn = self.conn.lock().expect("audit connection lock");
+        // Appends run inside callers that hold their own locks, so a poisoned
+        // connection is an error here rather than a second panic.
+        let mut conn = self.conn.lock().map_err(|_| AuditError::Poisoned)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if verify_chain {
             verify_entries_in(&tx)?;

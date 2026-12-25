@@ -19,7 +19,9 @@
 //! the optional durable token store, and contract version 13 adds the
 //! read-only project extensions route over the bounded metadata-only overview
 //! read of the accepted WP09 extension storage. Contract version 14 adds the
-//! checkpoint-less pause at the retained checkpoint. The
+//! checkpoint-less pause at the retained checkpoint. Contract version 15 makes
+//! emergency-stop activation revoke temporary broker grants and adds the fixed
+//! `emergency_stop_grant_revoke_failed` refusal (ADR 0162). The
 //! traits keep the HTTP/auth boundary independent from storage; `StorageProductData`
 //! maps the existing `Database::list_tasks`, `Database::get_task` and
 //! `Database::replay` read paths, `StorageProductControl` maps the existing
@@ -55,9 +57,10 @@ use crate::approvals::{
     Approval, ApprovalError, ApprovalOutcome, ApprovalScope, ApprovalStatus, ApprovalStore,
     OwnerPrincipal, ReauthProof,
 };
+use crate::broker::Broker;
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 14;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 15;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -75,6 +78,8 @@ pub const PRODUCT_ERROR_VERSION_CONFLICT: &str = "version_conflict";
 pub const PRODUCT_ERROR_INVALID_TRANSITION: &str = "invalid_transition";
 pub const PRODUCT_ERROR_MISSING_CHECKPOINT: &str = "missing_checkpoint";
 pub const PRODUCT_ERROR_CONTROL_BLOCKED: &str = "control_blocked";
+/// Same fixed label as the trusted-host emergency-stop path (ADR 0162).
+pub const PRODUCT_ERROR_GRANT_REVOKE_FAILED: &str = "emergency_stop_grant_revoke_failed";
 pub const PRODUCT_ERROR_FRESH_REAUTH_REQUIRED: &str = "fresh_reauth_required";
 pub const PRODUCT_ERROR_OWNER_REQUIRED: &str = "owner_required";
 pub const PRODUCT_ERROR_SCOPE_MISMATCH: &str = "scope_mismatch";
@@ -1035,6 +1040,9 @@ pub enum ProductControlError {
     PinApprovalReauth,
     PinApprovalNotOneTime,
     PinApprovalLimit,
+    /// The emergency stop is committed but temporary broker grants could not
+    /// all be revoked (ADR 0162).
+    GrantRevokeFailed,
     Unavailable,
 }
 
@@ -1058,6 +1066,7 @@ impl ProductControlError {
             Self::PinApprovalReauth => PRODUCT_ERROR_PIN_APPROVAL_REAUTH,
             Self::PinApprovalNotOneTime => PRODUCT_ERROR_PIN_APPROVAL_NOT_ONE_TIME,
             Self::PinApprovalLimit => PRODUCT_ERROR_PIN_APPROVAL_LIMIT,
+            Self::GrantRevokeFailed => PRODUCT_ERROR_GRANT_REVOKE_FAILED,
             Self::Unavailable => PRODUCT_ERROR_SOURCE_UNAVAILABLE,
         }
     }
@@ -1081,7 +1090,7 @@ impl ProductControlError {
             | Self::PinApprovalReauth
             | Self::PinApprovalNotOneTime
             | Self::PinApprovalLimit => 409,
-            Self::Unavailable => 503,
+            Self::GrantRevokeFailed | Self::Unavailable => 503,
         }
     }
 }
@@ -1469,6 +1478,31 @@ pub trait ProductControlSource: Send + Sync {
     ) -> Result<Option<ProductRouteScopeSetting>, ProductControlError>;
 }
 
+/// Commits the emergency stop, or with `adopt_active` returns the stop that is
+/// already active. Another writer of the database can release it between the
+/// refused activation and the state read; then activation runs again, and a
+/// second lost race answers `control_blocked` instead of an inactive state.
+fn activate_or_adopt_stop<D>(
+    db: &mut D,
+    adopt_active: bool,
+    mut activate: impl FnMut(&mut D) -> Result<EmergencyStopState, StorageError>,
+    current: impl Fn(&D) -> Result<EmergencyStopState, StorageError>,
+) -> Result<EmergencyStopState, ProductControlError> {
+    for _ in 0..2 {
+        match activate(db) {
+            Ok(state) => return Ok(state),
+            Err(StorageError::Emergency("emergency_stop_already_active")) if adopt_active => {
+                let state = current(db).map_err(map_control_error)?;
+                if state.active {
+                    return Ok(state);
+                }
+            }
+            Err(error) => return Err(map_control_error(error)),
+        }
+    }
+    Err(ProductControlError::Blocked)
+}
+
 /// Durable SQLite-backed control source over the existing storage task-control
 /// APIs. It uses a second connection to the same WAL database with the injected
 /// clock and redactor; expected-version checks, guard ordering and atomicity
@@ -1478,6 +1512,7 @@ pub struct StorageProductControl {
     clock: Arc<dyn Clock>,
     redactor: Redactor,
     approvals: Option<Arc<ApprovalStore>>,
+    broker: Option<Arc<Broker>>,
 }
 
 impl StorageProductControl {
@@ -1487,7 +1522,15 @@ impl StorageProductControl {
             clock,
             redactor,
             approvals: None,
+            broker: None,
         }
+    }
+
+    /// Shares the provider route's WP02 `Broker` so emergency-stop activation
+    /// revokes its temporary grants (ADR 0162).
+    pub fn with_broker(mut self, broker: Arc<Broker>) -> Self {
+        self.broker = Some(broker);
+        self
     }
 
     /// Shares the process-local WP02 `ApprovalStore` with the control bridge so
@@ -1773,10 +1816,25 @@ impl ProductControlSource for StorageProductControl {
             .db
             .lock()
             .map_err(|_| ProductControlError::Unavailable)?;
-        let report = db
-            .activate_emergency_stop(actor, self.clock.as_ref())
-            .map_err(map_control_error)?;
-        Ok(ProductEmergencyStopState::from_storage(report.state))
+        // With a broker a repeated activation is the retry path of a failed
+        // or interrupted revocation.
+        let state = activate_or_adopt_stop(
+            &mut *db,
+            self.broker.is_some(),
+            |db| {
+                db.activate_emergency_stop(actor, self.clock.as_ref())
+                    .map(|report| report.state)
+            },
+            |db| db.emergency_stop_state(),
+        )?;
+        // The stop is committed; the control lock stays held so a release
+        // through this instance cannot overtake the revocation.
+        if let Some(broker) = &self.broker {
+            broker
+                .revoke_temporary_grants()
+                .map_err(|_| ProductControlError::GrantRevokeFailed)?;
+        }
+        Ok(ProductEmergencyStopState::from_storage(state))
     }
 
     fn release_emergency_stop(
@@ -2240,6 +2298,57 @@ pub fn has_exact_keys(value: &Value, expected: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR 0162: another writer releases the stop between the refused
+    /// activation and the state read. The inactive state is never returned.
+    #[test]
+    fn released_stop_is_activated_again_instead_of_reported_inactive() {
+        let stop = |active: bool| EmergencyStopState {
+            active,
+            version: 3,
+            stop_epoch: 2,
+            last_actor: "owner-cli".into(),
+            activated_at: Some(10),
+            released_at: None,
+            updated_at: 10,
+        };
+        let refused = || StorageError::Emergency("emergency_stop_already_active");
+
+        let mut calls = 0;
+        let state = activate_or_adopt_stop(
+            &mut calls,
+            true,
+            |calls| {
+                *calls += 1;
+                if *calls == 1 {
+                    Err(refused())
+                } else {
+                    Ok(stop(true))
+                }
+            },
+            |_| Ok(stop(false)),
+        );
+        assert_eq!((state, calls), (Ok(stop(true)), 2));
+
+        let mut calls = 0;
+        let state = activate_or_adopt_stop(
+            &mut calls,
+            true,
+            |calls| {
+                *calls += 1;
+                Err(refused())
+            },
+            |_| Ok(stop(false)),
+        );
+        assert_eq!((state, calls), (Err(ProductControlError::Blocked), 2));
+
+        let adopted = activate_or_adopt_stop(&mut (), true, |_| Err(refused()), |_| Ok(stop(true)));
+        assert_eq!(adopted, Ok(stop(true)));
+        // Without a broker the refusal stays as before.
+        let without_broker =
+            activate_or_adopt_stop(&mut (), false, |_| Err(refused()), |_| Ok(stop(true)));
+        assert_eq!(without_broker, Err(ProductControlError::Blocked));
+    }
 
     fn max_checkpoint() -> ProductPauseCheckpoint {
         ProductPauseCheckpoint {

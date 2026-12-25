@@ -1339,7 +1339,7 @@ fn extensions_route_shows_real_extension_state_without_exposing_body() {
         &body,
         &["contract_version", "project_id", "extensions", "truncated"],
     );
-    assert_eq!(body["contract_version"], 14);
+    assert_eq!(body["contract_version"], 15);
     assert_eq!(body["project_id"], A);
     assert_eq!(body["extensions"], json!([]));
     assert_eq!(body["truncated"], false);

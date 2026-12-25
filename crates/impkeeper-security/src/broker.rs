@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use impkeeper_core::clock::Clock;
 use impkeeper_core::redaction::Redactor;
@@ -191,9 +191,15 @@ impl GrantStore {
         })
     }
 
+    /// A poisoned lock is a store failure, not a second panic: the emergency
+    /// stop revokes grants while its caller holds another lock (ADR 0162).
+    fn conn(&self) -> Result<MutexGuard<'_, Connection>, BrokerError> {
+        self.conn.lock().map_err(|_| BrokerError::GrantStore)
+    }
+
     pub fn insert(&self, grant: &Grant) -> Result<(), BrokerError> {
         let json = serde_json::to_string(grant).map_err(|_| BrokerError::GrantStore)?;
-        let conn = self.conn.lock().expect("grant store lock");
+        let conn = self.conn()?;
         conn.execute(
             "INSERT INTO broker_grants (id, grant_json, consumed, revoked)
              VALUES (?1, ?2, ?3, ?4)",
@@ -209,7 +215,7 @@ impl GrantStore {
     }
 
     pub fn list(&self) -> Result<Vec<Grant>, BrokerError> {
-        let conn = self.conn.lock().expect("grant store lock");
+        let conn = self.conn()?;
         let mut stmt = conn
             .prepare("SELECT grant_json, consumed, revoked FROM broker_grants ORDER BY rowid ASC")
             .map_err(|_| BrokerError::GrantStore)?;
@@ -238,7 +244,7 @@ impl GrantStore {
     }
 
     pub fn revoke(&self, id: &str) -> Result<(), BrokerError> {
-        let conn = self.conn.lock().expect("grant store lock");
+        let conn = self.conn()?;
         let changed = conn
             .execute(
                 "UPDATE broker_grants SET revoked = 1 WHERE id = ?1",
@@ -254,7 +260,7 @@ impl GrantStore {
     /// Atomically consumes one one-time grant; `false` means another caller
     /// already consumed it, the grant was revoked concurrently, or the id is gone.
     pub fn consume_one_time(&self, id: &str) -> Result<bool, BrokerError> {
-        let conn = self.conn.lock().expect("grant store lock");
+        let conn = self.conn()?;
         let changed = conn
             .execute(
                 "UPDATE broker_grants SET consumed = 1
@@ -411,7 +417,7 @@ impl Broker {
             store.insert(&grant)?;
             return Ok(id);
         }
-        let mut state = self.grants.lock().expect("grants lock");
+        let mut state = self.grant_state()?;
         state.next_id += 1;
         state.grants.push(grant.clone());
         drop(state);
@@ -427,7 +433,7 @@ impl Broker {
             store.revoke(id)?;
             return Ok(());
         }
-        let mut state = self.grants.lock().expect("grants lock");
+        let mut state = self.grant_state()?;
         let grant = state
             .grants
             .iter_mut()
@@ -450,11 +456,31 @@ impl Broker {
         Ok(())
     }
 
+    /// Emergency-stop revocation (ADR 0041, ADR 0162): revokes every grant
+    /// that is not revoked, not consumed and either one-time or expiring.
+    /// Persistent grants stay active. The first failure is returned; calling
+    /// again continues with the grants still active.
+    pub fn revoke_temporary_grants(&self) -> Result<(), BrokerError> {
+        for grant in self.list_grants()? {
+            if grant.revoked || grant.consumed {
+                continue;
+            }
+            if grant.one_time || grant.expires_at.is_some() {
+                self.revoke_grant(&grant.id)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn list_grants(&self) -> Result<Vec<Grant>, BrokerError> {
         if let Some(store) = &self.grant_store {
             return store.list();
         }
-        Ok(self.grants.lock().expect("grants lock").grants.clone())
+        Ok(self.grant_state()?.grants.clone())
+    }
+
+    fn grant_state(&self) -> Result<MutexGuard<'_, GrantState>, BrokerError> {
+        self.grants.lock().map_err(|_| BrokerError::GrantStore)
     }
 
     fn audit_denial(&self, req: &CredentialRequest, reason: &str) {
@@ -578,7 +604,7 @@ impl Broker {
 
         // 3. Find a matching grant and validate approval binding. A grant
         //    requiring approval cannot be used without an approved exact scope.
-        let mut state = self.grants.lock().expect("grants lock");
+        let mut state = self.grant_state()?;
         if let Some(store) = &self.grant_store {
             state.grants = store.list()?;
         }
@@ -1413,6 +1439,48 @@ mod tests {
                 .unwrap()
                 .consumed
         );
+    }
+
+    fn poison<G>(lock: impl FnOnce() -> G + Send) {
+        std::thread::scope(|scope| {
+            let holder = scope.spawn(|| {
+                let _guard = lock();
+                panic!("poison the lock");
+            });
+            assert!(holder.join().is_err());
+        });
+    }
+
+    /// ADR 0162: revocation runs under the product API control lock, so a
+    /// poisoned broker, store or audit lock is an error, not a second panic.
+    #[test]
+    fn poisoned_locks_fail_temporary_revocation_without_panicking() {
+        let temporary = || grant("provider-key", "project-a", "grant-poison");
+
+        let memory = fixture();
+        memory.broker.store_grant(temporary()).unwrap();
+        poison(|| memory.broker.grants.lock());
+        assert!(matches!(
+            memory.broker.revoke_temporary_grants(),
+            Err(BrokerError::GrantStore)
+        ));
+
+        let stored = durable_fixture();
+        stored.broker.store_grant(temporary()).unwrap();
+        poison(|| stored.broker.grant_store.as_ref().unwrap().conn.lock());
+        assert!(matches!(
+            stored.broker.revoke_temporary_grants(),
+            Err(BrokerError::GrantStore)
+        ));
+
+        let audited = durable_fixture();
+        audited.broker.store_grant(temporary()).unwrap();
+        poison(|| audited.broker.audit.raw_connection());
+        assert!(matches!(
+            audited.broker.revoke_temporary_grants(),
+            Err(BrokerError::AuditFailed)
+        ));
+        assert!(!audited.broker.list_grants().unwrap()[0].revoked);
     }
 
     #[test]

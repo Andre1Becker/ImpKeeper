@@ -14,7 +14,9 @@
 - Order: the durable stop commits first, then the revocation runs while the control lock is still held, so a release through the same instance cannot overtake it.
 - Failure: a listing or revocation failure answers `503 {"error":"emergency_stop_grant_revoke_failed"}` (the orchestrator path's fixed label, in the existing error shape), never success. The stop stays active and the refusal is audited as a blocked action with that reason.
 - Retry: with a broker attached, `POST /api/v1/emergency-stop` while the stop is already active changes no stop state, runs the revocation again and answers `200` with the unchanged state. Without this, a failed or interrupted revocation could never be repeated, because the second call was refused `409 control_blocked` before it reached the broker. Without a broker the `409 control_blocked` refusal is unchanged.
-- The product API contract version stays 14. Route, request, response keys and authority rules are unchanged; the change is the activation side effect, one refusal label and the repeat-call answer on broker-backed instances. A version bump would also require regenerating the UI golden fixture and changing the UI version constant, which this slice does not own.
+- The product API contract version moves from 14 to 15. Routes, request and response keys and authority rules are unchanged, but the new refusal label and the repeat-call answer are wire behaviour, and the live client's error labels are a closed allowlist: a client without the label would report the `503` as an unexpected response and hide that the stop is active. The UI mirror therefore moves with it (interface contract 39: version constant, one error label and its text, regenerated golden fixture). This extends the slice's allowed paths, which first excluded `ui/`; the proposal had kept the version at 14 and independent review rejected that.
+- Repeat activation never answers with an inactive state: if another writer releases the stop between the refused activation and the state read, activation runs again, and losing that race twice answers `409 control_blocked`.
+- A poisoned grant-store, broker grant-state or audit lock is an error (`503` on this route), not a second panic that would also poison the control lock held during the revocation.
 
 ## Consequences
 
@@ -22,6 +24,7 @@
 - A repeated activation revokes every temporary grant present at that moment, including one added during the active stop.
 - After a `503` the owner has to repeat the activation before releasing. Release does not check or repeat the revocation; that stays open.
 - A revocation failure on one grant stops the loop, leaving later temporary grants active until a successful retry.
+- The broker keeps its existing audit-before-write rule, so a failed durable write leaves a `grant_revoked` audit row for a grant that is still active; the `emergency_stop_grant_revoke_failed` blocked-action row marks that attempt.
 
 ## Rejected alternatives
 

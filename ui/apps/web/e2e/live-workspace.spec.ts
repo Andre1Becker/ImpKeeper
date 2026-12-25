@@ -91,7 +91,7 @@ function goldenBlocks(): { first: string; second: string; third: string } {
       .slice('data: '.length),
   ) as { event: { payload: Record<string, unknown> } };
   const third = `id: 3\nevent: task_event\ndata: ${JSON.stringify({
-    contract_version: 14,
+    contract_version: 15,
     cursor: 'v1.browser-cursor-frame-3',
     event: { ...payload.event, seq: 3, state_version: 3 },
   })}\n\n`;
@@ -115,7 +115,7 @@ function writeBody(key: string): unknown {
 
 function createdTaskFrame(): string {
   return `id: 1\nevent: task_event\ndata: ${JSON.stringify({
-    contract_version: 14,
+    contract_version: 15,
     cursor: 'v1.browser-cursor-task-gamma-1',
     event: {
       seq: 1,
@@ -182,7 +182,7 @@ async function installLiveRoutes(page: Page): Promise<LiveRequests> {
           status: 200,
           headers: { 'content-type': 'text/event-stream' },
           body: `event: resync\ndata: ${JSON.stringify({
-            contract_version: 14,
+            contract_version: 15,
             error: 'resync_required',
             min_seq: 6,
           })}\n\n`,
@@ -325,7 +325,7 @@ test('live workspace passes accessibility, keyboard selection and reduced-motion
           status: 200,
           headers: { 'content-type': 'text/event-stream' },
           body: `event: resync\ndata: ${JSON.stringify({
-            contract_version: 14,
+            contract_version: 15,
             error: 'resync_required',
             min_seq: 6,
           })}\n\n`,
@@ -427,7 +427,7 @@ test('live writer submits a task after owner reauthentication and explicit confi
           status: 200,
           headers: { 'content-type': 'text/event-stream' },
           body: `event: resync\ndata: ${JSON.stringify({
-            contract_version: 14,
+            contract_version: 15,
             error: 'resync_required',
             min_seq: 2,
           })}\n\n`,
@@ -440,7 +440,7 @@ test('live writer submits a task after owner reauthentication and explicit confi
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 14,
+          contract_version: 15,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -598,7 +598,7 @@ test('live writer keeps refusals visible, never retries and passes accessibility
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 14,
+          contract_version: 15,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -781,7 +781,7 @@ test('live task controls stop, cancel and resume only after confirmation and pas
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 14,
+          contract_version: 15,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -1080,7 +1080,7 @@ test('live steering sends note-only steering only after confirmation and passes 
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 14,
+          contract_version: 15,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -1319,7 +1319,7 @@ test('live steering sends invalidation-only steering only after confirmation and
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 14,
+          contract_version: 15,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -1509,7 +1509,7 @@ test('live emergency stop loads on demand and activates or releases only after c
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 14,
+          contract_version: 15,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -1777,7 +1777,7 @@ test('live approval inbox loads on demand and decides only after confirmation an
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 14,
+          contract_version: 15,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -2194,7 +2194,7 @@ test('live route scope loads on demand and changes only after confirmation and p
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 14,
+          contract_version: 15,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -2826,7 +2826,7 @@ test('live extensions panel loads on demand, stays read-only and passes accessib
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 14,
+          contract_version: 15,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
