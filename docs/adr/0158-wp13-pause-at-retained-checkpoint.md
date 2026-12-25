@@ -1,6 +1,6 @@
 # ADR 0158 — WP13 pause at the retained checkpoint from the live UI
 
-- Status: proposed 2026-12-25 under the standing owner approval.
+- Status: accepted 2026-12-25 under the standing owner approval with local fixture/gate evidence and passing implementation CI run [51841726516](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51841726516) on `86ae89d` ([result](../packages/evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--pause-in-the-live-ui)).
 - Decision scope: the checkpoint-less `pause` form of the task control route ([product API contract](../contracts/product-api-contracts.md) version 14), the live `Pause task` control ([interface contract](../contracts/interface-contracts.md) version 38) and the runner behaviour when a control releases its claim ([runner contract](../contracts/runner-contracts.md) version 30). No migration, event type or dependency; `ORCHESTRATOR_CONTRACT_VERSION` stays 40; the storage rules below are recorded in the [orchestrator contract](../contracts/orchestrator-contracts.md).
 
 ## Context

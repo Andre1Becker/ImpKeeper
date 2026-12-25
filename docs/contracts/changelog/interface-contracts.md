@@ -43,7 +43,7 @@ Version history of the [interface contract](../interface-contracts.md). See [WP1
 | 35 | 2026-12-24 | [0148](../../adr/0148-wp12-scheduler-management-view.md) | Add scheduler/trigger management read-only view over a fail-closed read model | `f2c9ffb` |
 | 36 | 2026-12-24 | [0150](../../adr/0150-wp12-optimization-management-view.md) | Add optimization management read-only view over a fail-closed read model | `cf0c674` |
 | 37 | 2026-12-25 | [0155](../../adr/0155-wp13-extensions-live-route-view.md) | Add the read-only live extensions panel over product API contract 13 (`GET /api/v1/projects/{project}/extensions`) | pending (filled by the acceptance commit) |
-| 38 | 2026-12-25 | [0158](../../adr/0158-wp13-pause-at-retained-checkpoint.md) | Add the live `Pause task` control (checkpoint-less `pause`) over product API contract 14 | pending (filled by the acceptance commit) |
+| 38 | 2026-12-25 | [0158](../../adr/0158-wp13-pause-at-retained-checkpoint.md) | Add the live `Pause task` control (checkpoint-less `pause`) over product API contract 14 | `b4c196e` |
 
 The WP17 achievements change (version 11) passed [CI run 50599273171](https://github.com/Andre1Becker/SynapBench/actions/runs/50599273171).
 
