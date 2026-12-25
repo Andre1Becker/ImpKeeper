@@ -59,3 +59,18 @@ Open findings from the live-path review. They are reviewer claims from code read
 7. Reproduced by `live-controls.sh` on the fixture: approvals created before an emergency stop stay usable after release.
 
 - [Reproducible MVP demo fixture and runbook result (fixture-backed, independently reviewed, accepted under the standing owner approval)](#reproducible-mvp-demo-fixture-and-runbook-result-fixture-backed-independently-reviewed-accepted-under-the-standing-owner-approval)
+
+## Live evidence — owner-run scripts (2026-12-25)
+
+Owner-executed with `deepseek-api`/`deepseek-flash` and a binary built from `e4890bd`. Every run-local route copy was primary-only: no fallback route was configured or used. The owner reported the script output; request counts (broker audit `credential_use`), file hashes and the second-device address (API audit) were re-read from the run directories outside the repository. No `FAIL` line. This closes no package or gate.
+
+| Script | Run directory | Result | Provider requests |
+|---|---|---|---|
+| `live-report.sh` (on a migrated copy of `20261224T173909Z-restart-4tkH`) | `20261225T164757Z-report-6ac0` | 9 `ok`; `open`: comparison with an uninterrupted run, cited answer read from runner logs | 0 |
+| `live-isolation.sh` | `20261225T164856Z-isolation-If5M` | 9 `ok`; `open`: canary absence in provider request bodies is not observable on a live route | 2 |
+| `live-controls.sh` | `20261225T165822Z-controls-F3by` | 15 `ok`; `open`: an approval requested before an emergency stop stays usable after release | 6 |
+| `live-remote.sh` with `live-remote-client.sh` on `agentrunner` (`172.18.0.120`, service `172.18.70.1:8443`, LAN TLS) | `20261225T164950Z-remote-547q` | 11 client and 11 service `ok`, including restart, re-enrollment and signed-cursor replay; `open`: browser UI and remote tab | 3 |
+
+SHA-256 (prefix): isolation database `547db92d3baba23e`; controls database `013aae29bec9bb89`, `serve.out` `20d46fe12f416aa5`; remote database `47b7cbc46dfd4194`, `serve-1.out` `ec12099a9da50e56`, `serve-2.out` `5afa3af8c7e41498`.
+
+The report script stops with `telemetry_schema` (and a Python traceback) on a run database older than the current schema; run `impkeeper migrate` on a copy first.

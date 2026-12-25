@@ -4,7 +4,7 @@ Current-only working list for the path to the first MVP demonstration. It lists 
 
 **MVP definition:** the work-plan MVP acceptance scenario — recover a coding task remotely: task in project A shown live in the UI, real provider route A with an approved read-only tool call and evidence-backed answer, close UI and restart the service after the checkpoint, inject a documented quota error at the adapter boundary and resume the same task through authorized provider B without repeating the completed call, optionally deny fallback and verify waiting without spending, second LAN device authenticates over TLS, reconnects and replays without lost progress, deny anonymous/revoked clients, disconnect the remote browser while progress continues; recorded reproducible fixture, expected answer, redacted trace, restart procedure, denial results and usage report. Both providers need authorized live smoke evidence. A localhost-only demonstration cannot pass the gate. See [work plan](work-plan.md#mvp-acceptance-scenario--recover-a-coding-task-remotely) and [Round 20](round-20-decisions.md).
 
-**Open: 8 items (2, 3, 4, 5, 6, 7, 9, 11).** Estimate: about 4–6 implementation slices, 5–9 including fix slices from the first end-to-end runs.
+**Open: 6 items (3, 4, 6, 7, 9, 11).** Estimate: about 4–6 implementation slices, 5–9 including fix slices from the first end-to-end runs.
 
 ## Open implementation
 
@@ -21,11 +21,9 @@ Buffer: expect 1–3 fix slices from the first end-to-end run with real provider
 
 No agent session makes a live provider call without explicit owner authorization ([live smoke runbook](runbooks/live-smoke.md)); only the owner enters credentials. Record results in [runbook section 11](runbooks/mvp-demo.md#11-fixture-versus-live-evidence-and-the-owner-live-evidence-checklist).
 
-2. **Second LAN device over TLS with a live provider route.** Session and CSRF tokens come from OS randomness since the live-evidence preparation; run the second-device step only with a binary built from that change or later.
-3. **UI-attached close and service restart** on the live route. Needs item 6.
-4. **Project isolation and canary proof** on the live route and database: project-B denial with no I/O; no canary in model input, events, exports or SQLite/WAL bytes; redaction fails closed.
-5. **WP13 write/control routes** used in the scenario, on a live route.
-9. **MVP demonstration run.** Fresh smoke runs for both providers on the demo day, the run with both providers, remote browser disconnect, comparison with an uninterrupted run, redacted trace and usage report.
+3. **UI-attached close and service restart** on the live route. Needs item 6. The API and event-stream path across a restart from a second device is recorded ([live evidence 2026-12-25](packages/evidence/WP15-integration-release-slices.md#live-evidence--owner-run-scripts-2026-12-25)).
+4. **Project isolation and canary proof**: recorded on the live route and database ([live evidence 2026-12-25](packages/evidence/WP15-integration-release-slices.md#live-evidence--owner-run-scripts-2026-12-25)). Open: canary absence in model input, which a live route cannot show (no request payload is recorded); only the loopback fixture test observes it.
+9. **MVP demonstration run.** Fresh smoke runs for both providers on the demo day, the run with both providers, remote browser disconnect, comparison with an uninterrupted run, redacted trace and usage report. A report and canary-checked export of the 2026-12-24 restart run is recorded without the comparison ([live evidence 2026-12-25](packages/evidence/WP15-integration-release-slices.md#live-evidence--owner-run-scripts-2026-12-25)).
 11. **Acceptance.** Fresh independent agent review before the demo, owner manual checks on the Linux desktop (Linux-first packaging where the run needs it), then execute and document the demonstration.
 
 ## After the MVP (not MVP-blocking)

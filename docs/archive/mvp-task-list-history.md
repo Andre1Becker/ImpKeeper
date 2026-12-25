@@ -116,3 +116,10 @@ These are runs, not code slices. No agent session executes a live provider call 
 - Round 22 P0 package-closure slices Q277 (resource arbitration: named-resource fenced leases and visible wait accepted fixture-backed 2026-12-24 under the standing owner approval, implementation CI [51695324125](https://github.com/Andre1Becker/SynapBench/actions/runs/51695324125) on `f533ce0` passed all four jobs (ui, checks, commit-policy, desktop), acceptance-commit CI [51704470272](https://github.com/Andre1Becker/SynapBench/actions/runs/51704470272) on `d31efa4` passed all four jobs (desktop, commit-policy, checks, ui), orchestrator contract 39, schema 36, ADR 0149; second Q277 sentence agent arbitration carried forward), Q279 (impact budget accepted fixture-backed 2026-12-25 under the standing owner approval, implementation CI [51750345470](https://github.com/Andre1Becker/SynapBench/actions/runs/51750345470) on `b61ef8d` passed all four jobs (desktop, checks, ui, commit-policy), acceptance-commit CI [51754869776](https://github.com/Andre1Becker/SynapBench/actions/runs/51754869776) on `64f85dd` passed all four jobs (desktop, commit-policy, checks, ui); orchestrator contract 40, schema 37, ADR 0151), Q275 (checkpoint fork), Q278 (data classes and disclosure profiles).
 - Full WP10 analytics, WP11 adaptive router, WP14 self-optimization, WP15 release/integration (end-to-end scenarios, independent reviews, packaging, upgrade/restore, Hermes migration).
 - Packaged installers, Gate B–E exits, full package closures and the remaining WP16/WP17 work.
+
+## Removed 2026-12-25 after owner-run live evidence
+
+Both recorded in the [WP15 slice evidence](../packages/evidence/WP15-integration-release-slices.md#live-evidence--owner-run-scripts-2026-12-25). The emergency-stop approval finding stays open there.
+
+2. **Second LAN device over TLS with a live provider route.** Session and CSRF tokens come from OS randomness since the live-evidence preparation; run the second-device step only with a binary built from that change or later.
+5. **WP13 write/control routes** used in the scenario, on a live route.
