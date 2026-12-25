@@ -1,6 +1,6 @@
 # ADR 0161 — WP02 auth-failure lockout on enroll/reauth and enrollment behind the proxy/host allowlists
 
-- Status: proposed 2026-12-25 under the standing owner approval.
+- Status: accepted 2026-12-25 under the standing owner approval with local fixture/real-process evidence and passing implementation CI run [51857053680](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51857053680) on `986762a` ([result](../packages/evidence/WP02-security-vault-slices.md#accepted-slice--auth-failure-lockout-on-enrollreauth-and-enrollment-behind-the-proxyhost-allowlists)).
 - Decision scope: the WP02 remote boundary (`crates/impkeeper-security/src/remote.rs`) and the [security contract](../contracts/security-contracts.md) remote boundary contract (remote boundary contract version 2, `API_SCHEMA_VERSION = 1` unchanged). No migration, event type, route, crate or dependency.
 
 ## Context
