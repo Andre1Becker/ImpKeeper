@@ -72,7 +72,7 @@ Procedure for the [work plan MVP acceptance scenario — recover a coding task r
 
 ## 3. Start, stop and restart the headless service
 
-Loopback fixture route with the write/control product API (current runner contract 29, [runner contract § `impkeeper serve` command](../contracts/runner-contracts.md#impkeeper-serve-command)):
+Loopback fixture route with the write/control product API (current runner contract 30, [runner contract § `impkeeper serve` command](../contracts/runner-contracts.md#impkeeper-serve-command)):
 
 ```bash
 "$BIN" serve \
