@@ -18,6 +18,7 @@ export const EVENT_TYPES = [
   'task_steered',
   'task_strategy_changed',
   'task_goal_recorded',
+  'resource_lease_changed',
   'task_handover_recorded',
   'eta_updated',
   'failover_decision_recorded',
