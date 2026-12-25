@@ -1,4 +1,4 @@
-// Renders PNG exports from the SVG sources.
+// Renders PNG exports from the SVG sources written by build.py.
 import { Resvg } from '@resvg/resvg-js';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -24,21 +24,20 @@ for (const size of [16, 22, 24, 32, 48, 64, 128, 256, 512]) {
 for (const size of [64, 128, 256, 512, 1024]) {
   renderPng(iconSourceForSize(size), `app-icon/png/impkeeper-app-icon-${size}.png`, size);
 }
+for (const size of [64, 128, 256, 512, 1024]) {
+  renderPng('symbol/impkeeper-symbol.svg', `symbol/png/impkeeper-symbol-${size}.png`, size);
+  renderPng('symbol/impkeeper-symbol-mono.svg', `symbol/png/impkeeper-symbol-mono-${size}.png`, size);
+}
 for (const size of [16, 32, 48]) {
-  renderPng('symbol/impkeeper-symbol-small.svg', `web/favicon-${size}.png`, size);
+  renderPng('web/favicon.svg', `web/favicon-${size}.png`, size);
 }
 renderPng('app-icon/impkeeper-app-icon.svg', 'web/apple-touch-icon.png', 180);
 renderPng('app-icon/impkeeper-app-icon.svg', 'web/icon-192.png', 192);
 renderPng('app-icon/impkeeper-app-icon.svg', 'web/icon-512.png', 512);
 
-for (const size of [64, 128, 256, 512, 1024]) {
-  renderPng('symbol/impkeeper-symbol.svg', `symbol/png/impkeeper-symbol-${size}.png`, size);
-  renderPng('symbol/impkeeper-symbol-glow.svg', `symbol/png/impkeeper-symbol-glow-${size}.png`, size);
-}
-
 const logos = [
-  'logo-horizontal-dark-bg', 'logo-horizontal-light-bg', 'logo-horizontal-dark-bg-glow',
-  'logo-stacked-dark-bg', 'logo-stacked-light-bg', 'logo-stacked-dark-bg-glow',
+  'logo-horizontal-dark-bg', 'logo-horizontal-light-bg',
+  'logo-stacked-dark-bg', 'logo-stacked-light-bg',
   'wordmark-dark-bg', 'wordmark-light-bg',
 ];
 for (const name of logos) {

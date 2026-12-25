@@ -1,1 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200" role="img"><title>ImpKeeper symbol</title><path d="M119.8 45.5 A58 58 0 1 1 80.2 45.5" fill="none" stroke="#E4507A" stroke-width="9" stroke-linecap="round"/><circle cx="100" cy="42" r="9" fill="#E4507A"/><path d="M84 86 L100 100 L84 114" fill="none" stroke="#E4507A" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><line x1="106" y1="114" x2="120" y2="114" stroke="#E4507A" stroke-width="8" stroke-linecap="round"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="940" viewBox="0 0 800 940" role="img"><title>ImpKeeper symbol (neon)</title><g fill="none" stroke-linecap="round" stroke-linejoin="round"><defs>
+    <linearGradient id="smask" gradientUnits="userSpaceOnUse" x1="0" y1="530" x2="0" y2="843">
+      <stop offset="0" stop-color="#FF007F"/>
+      <stop offset=".12" stop-color="#C400E0"/>
+      <stop offset="1" stop-color="#9D00FF"/>
+    </linearGradient>
+    <linearGradient id="sring" gradientUnits="userSpaceOnUse" x1="0" y1="472" x2="0" y2="506">
+      <stop offset="0" stop-color="#FF1090"/>
+      <stop offset="1" stop-color="#B400FF"/>
+    </linearGradient>
+    <filter id="swide" filterUnits="userSpaceOnUse" x="44" y="32" width="800" height="940"><feGaussianBlur stdDeviation="20"/></filter>
+    <filter id="stight" filterUnits="userSpaceOnUse" x="44" y="32" width="800" height="940"><feGaussianBlur stdDeviation="8"/></filter>
+    <path id="souter" d="M298 531 267 669 204 768 275 748 444 897 613 748 684 768 621 669 590 531"/>
+    <path id="sinner" d="M444 306H347L122 107 305 408 293 495 334 542 297 711 444 843 591 711 554 542 595 495 583 408 766 107 541 306H444"/>
+    <path id="snose" d="M421 480A43 43 0 1 0 467 480M424.5 477 430.5 493A25.5 25.5 0 1 0 457.500 493L463.500 477"/>
+  </defs>
+  <g opacity=".6" filter="url(#swide)" stroke-width="30">
+    <use href="#souter" stroke="#FF007F"/><use href="#sinner" stroke="url(#smask)"/><use href="#snose" stroke="#9D00FF"/>
+  </g>
+  <g opacity=".55" filter="url(#stight)" stroke-width="20">
+    <use href="#souter" stroke="#FF007F"/><use href="#sinner" stroke="url(#smask)"/><use href="#snose" stroke="#9D00FF"/>
+  </g>
+  <use href="#souter" stroke="#FF007F" stroke-width="16"/>
+  <use href="#sinner" stroke="url(#smask)" stroke-width="16"/>
+  <use href="#snose" stroke="url(#sring)" stroke-width="14.500"/>
+  <g stroke="#FBD9F2" stroke-width="7"><use href="#souter"/><use href="#sinner"/></g>
+  <use href="#snose" stroke="#FBD9F2" stroke-width="6"/></g></svg>

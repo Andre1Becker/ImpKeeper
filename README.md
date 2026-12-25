@@ -148,7 +148,7 @@ Package status, acceptance checks and gates live in the [roadmap](docs/roadmap.m
 | [`docs/round-*-decisions.md`](docs/round-1-decisions.md) | Planning round decision records |
 | [`docs/discovery/`](docs/discovery/README.md) | Discovery evidence: provider matrix, reuse/licenses, threat model |
 | [`docs/runbooks/`](docs/runbooks/live-smoke.md) | Operator runbooks |
-| [`Assets/`](Assets/Info.md) | Brand kit (symbol, app icon, logos, favicons, GitHub hero and social preview) |
+| [`Assets/`](Assets/Info.md) | Brand kit (neon imp emblem, app icon, logos, favicons, GitHub hero and social preview, master SVGs and generator) |
 | [`GLOSSARY.md`](GLOSSARY.md) | Shared domain vocabulary |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Contribution rules |
 | [`AGENTS.md`](AGENTS.md) | Rules for development agents working in this repository |
@@ -168,3 +168,5 @@ Please do not report security vulnerabilities in public issues; avoid posting cr
 ## License
 
 Licensed under the [Apache License 2.0](LICENSE). You retain your copyright; contributions are accepted under the same license as described in [Section 5](LICENSE) and in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+The ImpKeeper name and the brand assets in [`Assets/brand/`](Assets/brand/README.md) are not covered by Apache-2.0; see [`Assets/brand/LICENSE.md`](Assets/brand/LICENSE.md).

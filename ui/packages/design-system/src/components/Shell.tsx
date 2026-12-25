@@ -976,30 +976,35 @@ export function Shell({ fixture, timeZone }: ShellProps) {
         <header className="sb-topbar">
           <div className="sb-brand">
             <span className="sb-brand-mark" aria-hidden="true">
-              <svg viewBox="0 0 200 200" focusable="false" aria-hidden="true">
+              <svg viewBox="0 0 32 32" focusable="false" aria-hidden="true">
+                <defs>
+                  <linearGradient
+                    id="sb-brand-line"
+                    gradientUnits="userSpaceOnUse"
+                    x1="0"
+                    y1="14"
+                    x2="0"
+                    y2="28"
+                  >
+                    <stop offset="0" stopColor="#FF2E97" />
+                    <stop offset="1" stopColor="#B84DFF" />
+                  </linearGradient>
+                </defs>
                 <path
-                  d="M119.8 45.5 A58 58 0 1 1 80.2 45.5"
+                  className="sb-brand-head"
+                  d="M16 11H12.5L4.5 4 11 15 10.5 18 11.5 20 7.5 25 11 24.5 16 28.5 21 24.5 24.5 25 20.5 20 21.5 18 21 15 27.5 4 19.5 11Z"
                   fill="none"
-                  stroke="currentColor"
-                  strokeWidth="9"
-                  strokeLinecap="round"
-                />
-                <circle cx="100" cy="42" r="9" fill="currentColor" />
-                <path
-                  d="M84 86 L100 100 L84 114"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="8"
+                  stroke="url(#sb-brand-line)"
+                  strokeWidth="2.2"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
-                <line
-                  x1="106"
-                  y1="114"
-                  x2="120"
-                  y2="114"
-                  stroke="currentColor"
-                  strokeWidth="8"
+                <path
+                  className="sb-brand-nose"
+                  d="M14.8 16.7A2 2 0 1 0 17.2 16.7"
+                  fill="none"
+                  stroke="#FFFFFF"
+                  strokeWidth="1.5"
                   strokeLinecap="round"
                 />
               </svg>

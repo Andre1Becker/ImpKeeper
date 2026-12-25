@@ -1,1 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img"><title>ImpKeeper app icon</title><defs><filter id="glow" x="-60%" y="-60%" width="220%" height="220%" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceGraphic" stdDeviation="3.00" result="near"/><feComponentTransfer in="near" result="nearSoft"><feFuncA type="linear" slope="0.75"/></feComponentTransfer><feGaussianBlur in="SourceGraphic" stdDeviation="9.00" result="far"/><feComponentTransfer in="far" result="farSoft"><feFuncA type="linear" slope="0.4"/></feComponentTransfer><feMerge><feMergeNode in="farSoft"/><feMergeNode in="nearSoft"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs><rect width="1024" height="1024" rx="230.4" fill="#0B0F17"/><rect x="1.5" y="1.5" width="1021" height="1021" rx="228.9" fill="none" stroke="#1F2633" stroke-width="3"/><g transform="translate(174.08 174.08) scale(3.3792)" filter="url(#glow)"><path d="M119.8 45.5 A58 58 0 1 1 80.2 45.5" fill="none" stroke="#E4507A" stroke-width="9" stroke-linecap="round"/><circle cx="100" cy="42" r="9" fill="#E4507A"/><path d="M84 86 L100 100 L84 114" fill="none" stroke="#E4507A" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><line x1="106" y1="114" x2="120" y2="114" stroke="#E4507A" stroke-width="8" stroke-linecap="round"/></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img"><title>ImpKeeper app icon</title><rect width="1024" height="1024" rx="230.4" fill="#0B0D12"/><rect x="30.7" y="30.7" width="962.6" height="962.6" rx="201.6" fill="none" stroke="#FF007F" stroke-width="12.3"/><svg x="215.69" y="163.84" width="592.61" height="696.32" viewBox="44 32 800 940"><g fill="none" stroke-linecap="round" stroke-linejoin="round"><defs>
+    <linearGradient id="amask" gradientUnits="userSpaceOnUse" x1="0" y1="530" x2="0" y2="843">
+      <stop offset="0" stop-color="#FF007F"/>
+      <stop offset=".12" stop-color="#C400E0"/>
+      <stop offset="1" stop-color="#9D00FF"/>
+    </linearGradient>
+    <linearGradient id="aring" gradientUnits="userSpaceOnUse" x1="0" y1="472" x2="0" y2="506">
+      <stop offset="0" stop-color="#FF1090"/>
+      <stop offset="1" stop-color="#B400FF"/>
+    </linearGradient>
+    <filter id="awide" filterUnits="userSpaceOnUse" x="44" y="32" width="800" height="940"><feGaussianBlur stdDeviation="20"/></filter>
+    <filter id="atight" filterUnits="userSpaceOnUse" x="44" y="32" width="800" height="940"><feGaussianBlur stdDeviation="8"/></filter>
+    <path id="aouter" d="M298 531 267 669 204 768 275 748 444 897 613 748 684 768 621 669 590 531"/>
+    <path id="ainner" d="M444 306H347L122 107 305 408 293 495 334 542 297 711 444 843 591 711 554 542 595 495 583 408 766 107 541 306H444"/>
+    <path id="anose" d="M421 480A43 43 0 1 0 467 480M424.5 477 430.5 493A25.5 25.5 0 1 0 457.500 493L463.500 477"/>
+  </defs>
+  <g opacity=".6" filter="url(#awide)" stroke-width="30">
+    <use href="#aouter" stroke="#FF007F"/><use href="#ainner" stroke="url(#amask)"/><use href="#anose" stroke="#9D00FF"/>
+  </g>
+  <g opacity=".55" filter="url(#atight)" stroke-width="20">
+    <use href="#aouter" stroke="#FF007F"/><use href="#ainner" stroke="url(#amask)"/><use href="#anose" stroke="#9D00FF"/>
+  </g>
+  <use href="#aouter" stroke="#FF007F" stroke-width="16"/>
+  <use href="#ainner" stroke="url(#amask)" stroke-width="16"/>
+  <use href="#anose" stroke="url(#aring)" stroke-width="14.500"/>
+  <g stroke="#FBD9F2" stroke-width="7"><use href="#aouter"/><use href="#ainner"/></g>
+  <use href="#anose" stroke="#FBD9F2" stroke-width="6"/></g></svg></svg>

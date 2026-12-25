@@ -118,15 +118,17 @@ pre {
   place-items: center;
   width: 26px;
   height: 26px;
-  color: #e4507a;
 }
 .sb-brand-mark svg {
   display: block;
   width: 100%;
   height: 100%;
 }
-.sb-app[data-resolved='light'] .sb-brand-mark {
-  color: #c7365f;
+.sb-app[data-resolved='light'] .sb-brand-mark .sb-brand-head {
+  stroke: #c2007a;
+}
+.sb-app[data-resolved='light'] .sb-brand-mark .sb-brand-nose {
+  stroke: #0b0d12;
 }
 .sb-brand-name {
   font-size: 14.5px;
