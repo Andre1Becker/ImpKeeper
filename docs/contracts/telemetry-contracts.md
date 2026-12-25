@@ -4,7 +4,7 @@
 |---|---|
 | Telemetry contract | `TELEMETRY_CONTRACT_VERSION = 3` |
 | Event schema | `EVENT_SCHEMA_VERSION = 1` |
-| SQLite schema | `DB_SCHEMA_VERSION = 36` (migration `0036_resource_leases.sql`; schema 35 via `0035_telemetry_retention.sql`, ADR 0137) |
+| SQLite schema | `DB_SCHEMA_VERSION = 37` (migration `0037_task_impact_budget.sql`; schema 36 via `0036_resource_leases.sql`, ADR 0149; schema 35 via `0035_telemetry_retention.sql`, ADR 0137) |
 | Owner | [WP10 Telemetry and analytics](../packages/WP10-telemetry-analytics.md) |
 | Latest change | Version 3, 2026-12-24, [ADR 0137](../adr/0137-wp10-telemetry-retention-policy.md): configurable per-project telemetry retention policy record and storage (schema 35), the `retention-policy` CLI, the `telemetry-prune --policy` bound and the metadata-only deletion and policy audit rows |
 | History and evidence | [Version changelog](changelog/telemetry-contracts.md), [WP10 slice evidence](../packages/evidence/WP10-telemetry-analytics-slices.md) |
@@ -16,7 +16,7 @@ This contract defines the derived, fixture-backed read models over the existing 
 
 - The contract covers the record shapes, correlation IDs, the five-label vocabulary and its per-value rules, pricing snapshot and cost rules, aggregation and comparison definitions, export format, retention and deletion semantics, the per-project retention policy record, the deletion and policy audit rows, redaction rules, the fixture scenario and the CLI `usage-report`/`telemetry-prune`/`retention-policy` surface (WP10 scope item 1 and scope item 4 first part, [Round 10](../round-10-decisions.md) Q190, [work plan](../work-plan/telemetry.md)).
 - The read path is a pure projection: `synapbench-storage::task_telemetry` reads the retained rows of one project and task and writes nothing — no event, row, audit entry, schema change, lease, approval, grant, budget or authority change. `synapbench-orchestrator::telemetry` exposes read-only wrappers with the same guarantees. The CLI opens an existing database read-only for report, trace, export, dry-run prune and `retention-policy --show` (never creating or migrating it); `retention-policy --set`/`--clear` writes only the project's policy row and its metadata-only `policy_change` audit row, and only a confirmed `telemetry-prune --confirm` appends its `telemetry_prune` audit row and deletes bounded task events. No call invokes a provider, model, worker, network, credential or paid route.
-- Version constants: `TELEMETRY_CONTRACT_VERSION = 3`; `DB_SCHEMA_VERSION = 36` (migration `0036_resource_leases.sql` from WP05 ADR 0149; schema 35 via `0035_telemetry_retention.sql`, ADR 0137); unchanged: `EVENT_SCHEMA_VERSION = 1`, `AUDIT_SCHEMA_VERSION = 1`, `PRODUCT_API_CONTRACT_VERSION = 12`, `API_SCHEMA_VERSION = 1`, `CURSOR_VERSION = 1`, `PROVIDER_CONTRACT_VERSION = 5`, `QUOTA_FAILOVER_CONTRACT_VERSION = 8`, `ORCHESTRATOR_CONTRACT_VERSION = 39`, `RUNNER_CONTRACT_VERSION = 26`, `UI_CONTRACT_VERSION = 36`.
+- Version constants: `TELEMETRY_CONTRACT_VERSION = 3`; `DB_SCHEMA_VERSION = 37` (migration `0037_task_impact_budget.sql` from WP05 ADR 0151; schema 36 via `0036_resource_leases.sql`, ADR 0149; schema 35 via `0035_telemetry_retention.sql`, ADR 0137); unchanged: `EVENT_SCHEMA_VERSION = 1`, `AUDIT_SCHEMA_VERSION = 1`, `PRODUCT_API_CONTRACT_VERSION = 12`, `API_SCHEMA_VERSION = 1`, `CURSOR_VERSION = 1`, `PROVIDER_CONTRACT_VERSION = 5`, `QUOTA_FAILOVER_CONTRACT_VERSION = 8`, `ORCHESTRATOR_CONTRACT_VERSION = 40`, `RUNNER_CONTRACT_VERSION = 26`, `UI_CONTRACT_VERSION = 36`.
 - Out of scope in v3: schedules or background retention, automatic or scheduled deletion and automatic policy application, deletion of non-event telemetry tables; instrumentation across WP03–09, Model Performance Registry, analytics aggregation/filters/comparison, analytics UI (WP13), price tables and live provider evidence.
 
 ## Labels and value rules
@@ -168,7 +168,7 @@ Exit code `0` on success, `1` on any fail-closed refusal with a single `error: <
 | `telemetry_identity` | Invalid or missing `--project`/`--task` identity token, or `--task` omitted. |
 | `telemetry_limit` | `--limit` outside `1..=256`, more than 16 `--canary` values, or more than `MAX_TELEMETRY_PRUNE_ROWS` eligible prune rows. |
 | `telemetry_database` | Database path missing, unreadable or not a SQLite database; the CLI never creates one. |
-| `telemetry_schema` | Schema version differs from `DB_SCHEMA_VERSION = 36`, the `schema_migrations` table is missing, or a required table or column is missing. |
+| `telemetry_schema` | Schema version differs from `DB_SCHEMA_VERSION = 37`, the `schema_migrations` table is missing, or a required table or column is missing. |
 | `task_not_found` | Task absent or not visible in the database. |
 | `project_mismatch` | Task exists under another project. |
 | `telemetry_payload` | Malformed, missing or inconsistent stored row or payload, or an invalid produced record. |
@@ -230,7 +230,7 @@ This contract integrates the recorded boundary telemetry of WP05–WP09. The pac
 
 | Package contract | Current package version | Telemetry versions | Storage and orchestrator modules |
 |---|---|---|---|
-| [Orchestrator](orchestrator-contracts.md) | `ORCHESTRATOR_CONTRACT_VERSION = 39` | 1 | `synapbench-storage::task_telemetry` reads `tasks`, `events`, `task_attempts`, `task_delegations`, `task_handovers`, `step_outcomes`; `synapbench-orchestrator::telemetry` |
+| [Orchestrator](orchestrator-contracts.md) | `ORCHESTRATOR_CONTRACT_VERSION = 40` | 1 | `synapbench-storage::task_telemetry` reads `tasks`, `events`, `task_attempts`, `task_delegations`, `task_handovers`, `step_outcomes`; `synapbench-orchestrator::telemetry` |
 | [Quota/failover](quota-failover-contracts.md) | `QUOTA_FAILOVER_CONTRACT_VERSION = 8` | 1 | `cost_evidence_recorded` events with their strict 16-key payload, `route_selection_explanations` and `failover_decisions` `selected_effort` |
 | [Context engine](context-engine-contracts.md) | `CONTEXT_ENGINE_CONTRACT_VERSION = 6` | 1 | `context_cache_observations` labelled rows |
 | [Extension](extension-contracts.md) | `EXTENSION_CONTRACT_VERSION = 6` | 1 | `extension_worker_runs` task-scoped timeout count |
