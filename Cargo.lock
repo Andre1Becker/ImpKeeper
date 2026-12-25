@@ -660,6 +660,177 @@ dependencies = [
 ]
 
 [[package]]
+name = "impkeeper-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "impkeeper-context",
+ "impkeeper-core",
+ "impkeeper-knowledge",
+ "impkeeper-orchestrator",
+ "impkeeper-providers",
+ "impkeeper-runtime",
+ "impkeeper-security",
+ "impkeeper-storage",
+ "rcgen",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "impkeeper-context"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "impkeeper-core"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "hex",
+ "hmac",
+ "jiff",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "impkeeper-extensions"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "impkeeper-fixture"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "impkeeper-core",
+ "impkeeper-storage",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "impkeeper-knowledge"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "impkeeper-orchestrator"
+version = "0.1.0"
+dependencies = [
+ "impkeeper-context",
+ "impkeeper-core",
+ "impkeeper-extensions",
+ "impkeeper-knowledge",
+ "impkeeper-providers",
+ "impkeeper-runtime",
+ "impkeeper-security",
+ "impkeeper-storage",
+ "rcgen",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "impkeeper-providers"
+version = "0.1.0"
+dependencies = [
+ "impkeeper-core",
+ "impkeeper-security",
+ "impkeeper-storage",
+ "jiff",
+ "rcgen",
+ "rusqlite",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "impkeeper-runtime"
+version = "0.1.0"
+dependencies = [
+ "impkeeper-core",
+ "impkeeper-providers",
+ "impkeeper-security",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "impkeeper-security"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "base64",
+ "chacha20poly1305",
+ "clap",
+ "hex",
+ "impkeeper-core",
+ "impkeeper-storage",
+ "libc",
+ "rcgen",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "thiserror",
+ "x509-parser",
+ "zeroize",
+]
+
+[[package]]
+name = "impkeeper-storage"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "impkeeper-context",
+ "impkeeper-core",
+ "impkeeper-extensions",
+ "impkeeper-knowledge",
+ "jiff",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "inout"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1238,177 +1409,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
-]
-
-[[package]]
-name = "impkeeper-cli"
-version = "0.1.0"
-dependencies = [
- "clap",
- "rcgen",
- "rusqlite",
- "rustls",
- "serde",
- "serde_json",
- "impkeeper-context",
- "impkeeper-core",
- "impkeeper-knowledge",
- "impkeeper-orchestrator",
- "impkeeper-providers",
- "impkeeper-runtime",
- "impkeeper-security",
- "impkeeper-storage",
- "tempfile",
-]
-
-[[package]]
-name = "impkeeper-context"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "impkeeper-core"
-version = "0.1.0"
-dependencies = [
- "base64",
- "hex",
- "hmac",
- "jiff",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
-]
-
-[[package]]
-name = "impkeeper-extensions"
-version = "0.1.0"
-dependencies = [
- "hex",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
-]
-
-[[package]]
-name = "impkeeper-fixture"
-version = "0.1.0"
-dependencies = [
- "clap",
- "serde_json",
- "impkeeper-core",
- "impkeeper-storage",
- "tempfile",
-]
-
-[[package]]
-name = "impkeeper-knowledge"
-version = "0.1.0"
-dependencies = [
- "hex",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
-]
-
-[[package]]
-name = "impkeeper-orchestrator"
-version = "0.1.0"
-dependencies = [
- "rcgen",
- "rusqlite",
- "rustls",
- "serde",
- "serde_json",
- "impkeeper-context",
- "impkeeper-core",
- "impkeeper-extensions",
- "impkeeper-knowledge",
- "impkeeper-providers",
- "impkeeper-runtime",
- "impkeeper-security",
- "impkeeper-storage",
- "tempfile",
- "thiserror",
-]
-
-[[package]]
-name = "impkeeper-providers"
-version = "0.1.0"
-dependencies = [
- "jiff",
- "rcgen",
- "rusqlite",
- "rustls",
- "rustls-native-certs",
- "serde",
- "serde_json",
- "sha2",
- "impkeeper-core",
- "impkeeper-security",
- "impkeeper-storage",
- "tempfile",
- "thiserror",
-]
-
-[[package]]
-name = "impkeeper-runtime"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "impkeeper-core",
- "impkeeper-providers",
- "impkeeper-security",
-]
-
-[[package]]
-name = "impkeeper-security"
-version = "0.1.0"
-dependencies = [
- "argon2",
- "base64",
- "chacha20poly1305",
- "clap",
- "hex",
- "libc",
- "rcgen",
- "rusqlite",
- "rustls",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "impkeeper-core",
- "impkeeper-storage",
- "tempfile",
- "thiserror",
- "x509-parser",
- "zeroize",
-]
-
-[[package]]
-name = "impkeeper-storage"
-version = "0.1.0"
-dependencies = [
- "hex",
- "jiff",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "impkeeper-context",
- "impkeeper-core",
- "impkeeper-extensions",
- "impkeeper-knowledge",
- "tempfile",
- "thiserror",
 ]
 
 [[package]]
