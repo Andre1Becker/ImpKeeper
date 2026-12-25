@@ -50,6 +50,18 @@ Every row is exercised on recorded fixtures, a disposable installation or a docu
 - Later slices are budgeted separately before work starts; record actual wall-clock time, token use if the runtime exposes it (otherwise say so, do not estimate), cost and untested checks with each Result.
 - No slice is authorized by this brief alone before its scope and budget are recorded in the brief. Independent security/architecture reviews and Gate E stay evidence-gated.
 
+## Proposed batch — MVP live-evidence preparation
+
+Proposed 2026-12-25 under the standing owner approval. Objective: turn the open owner-executed live evidence of the [MVP task list](../mvp-task-list.md) into repository scripts that are proven against the loopback rule-enforcing fixture provider, so that each owner run is one command with printed `ok`/`FAIL` checks.
+
+1. Project isolation and canary proof (item 4): `scripts/mvp/live-isolation.sh`.
+2. Redacted trace, usage report and comparison with an uninterrupted run (item 9): `scripts/mvp/live-report.sh`.
+3. UI-attached close/restart and second-device TLS access on a provider route (items 2 and 3): `scripts/mvp/live-remote.sh`.
+4. Write/control route evidence (item 5): `scripts/mvp/live-controls.sh`.
+5. Independent pre-demonstration review of the live path (item 11, review part only).
+
+Allowed paths: `scripts/mvp/`, `crates/impkeeper-cli/tests/`, `docs/runbooks/mvp-demo.md`, this brief and its evidence file, the MVP task list. No production Rust, schema, contract or dependency change; findings that need one are recorded and carried forward. Budget: 4 agent-hours, no live provider call, no real credential. Acceptance: each script runs unchanged in a Rust test over loopback TLS, fails closed in at least one negative case, never prints a secret and never modifies the source route or stores. Fixture results are not live evidence and close no MVP item.
+
 ## Slice history
 
 Accepted slice proposals and their results are recorded verbatim in the [WP15 slice evidence](evidence/WP15-integration-release-slices.md). New accepted slices add one line here and their detail there.
