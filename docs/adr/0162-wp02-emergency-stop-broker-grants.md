@@ -1,6 +1,6 @@
 # ADR 0162 — Product API emergency stop revokes temporary broker grants
 
-- Status: proposed 2026-12-25 under the standing owner approval.
+- Status: accepted 2026-12-25 under the standing owner approval with local fixture/real-process evidence and passing implementation CI run [51859552204](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51859552204) on `551b4b4` ([result](../packages/evidence/WP02-security-vault-slices.md#accepted-slice--product-api-emergency-stop-revokes-temporary-broker-grants)).
 - Decision scope: the emergency-stop activation path of the [product API](../contracts/product-api-contracts.md) (`StorageProductControl`) and its `impkeeper serve` wiring. No migration, event type, route, response key, crate or dependency.
 
 ## Context
