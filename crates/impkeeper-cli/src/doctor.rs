@@ -492,7 +492,7 @@ fn check_schema_migrations(db: &Path, database: &DatabaseAccess) -> DoctorCheck 
                     "expected_schema_version": latest,
                 }),
             ),
-            format!("install a impkeeper binary that supports schema version {current}"),
+            format!("install an impkeeper binary that supports schema version {current}"),
         );
     }
     let pending: Vec<Value> = migrations::MIGRATIONS
