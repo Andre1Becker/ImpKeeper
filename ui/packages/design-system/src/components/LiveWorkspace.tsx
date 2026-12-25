@@ -172,7 +172,7 @@ function failureText(failure: string | null): string {
     return 'Unknown failure';
   }
   if (failure === 'invalid_cursor' || failure === 'cursor_binding_mismatch') {
-    return 'Stored stream position no longer matches this service. It was cleared. Choose Restart stream to load the events from the start.';
+    return 'Stored stream position no longer matches this service.';
   }
   if (
     failure === LIVE_PAYLOAD_INVALID ||
@@ -2582,7 +2582,12 @@ export function LiveWorkspace({
                   No tasks in this project.
                 </p>
               ) : (
-                <ul className="sb-live-tasks" data-testid="live-task-list">
+                <ul
+                  className="sb-live-tasks"
+                  data-testid="live-task-list"
+                  aria-label="Tasks"
+                  tabIndex={0}
+                >
                   {taskList.tasks.map((task) => {
                     const selected = task.task_id === selectedTaskId;
                     return (
@@ -2683,7 +2688,15 @@ export function LiveWorkspace({
                   {activeStream.phase === 'failed' ? (
                     <div className="sb-live-banner" role="alert" data-testid="live-stream-failed">
                       <span className="ph ph-x-circle" aria-hidden="true" />
-                      <span>Stream failed: {failureText(activeStream.failure)}</span>
+                      <span>
+                        Stream failed: {failureText(activeStream.failure)}
+                        {activeStream.failure === 'invalid_cursor' ||
+                        activeStream.failure === 'cursor_binding_mismatch'
+                          ? cursorState === 'cleared'
+                            ? ' It was cleared. Choose Restart stream to load the events from the start.'
+                            : ' It could not be cleared, so Restart stream will be refused again. Allow this site to change its stored data and retry.'
+                          : null}
+                      </span>
                     </div>
                   ) : null}
                   <div className="sb-live-actions">
@@ -2701,7 +2714,12 @@ export function LiveWorkspace({
                       No recorded events yet.
                     </p>
                   ) : (
-                    <ol className="sb-live-events" data-testid="live-events">
+                    <ol
+                      className="sb-live-events"
+                      data-testid="live-events"
+                      aria-label="Recorded events"
+                      tabIndex={0}
+                    >
                       {items.map((item) => (
                         <li key={item.seq} data-testid={`live-event-${item.seq}`}>
                           <span className="sb-live-event-seq">#{item.seq}</span>

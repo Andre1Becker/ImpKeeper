@@ -3157,7 +3157,9 @@ pre {
 .sb-live-tasks {
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 2px;
+  max-height: 420px;
+  overflow: auto;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -3242,7 +3244,9 @@ pre {
 .sb-live-events {
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 2px;
+  max-height: 420px;
+  overflow: auto;
   display: flex;
   flex-direction: column;
   gap: 4px;

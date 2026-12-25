@@ -4521,6 +4521,54 @@ describe('live cursor retention across reload', () => {
     );
   });
 
+  it('does not claim a rejected cursor was cleared when clearing failed', async () => {
+    const base = memoryStorage();
+    base.map.set(CURSOR_KEY, storedCursor('v1.rejected-cursor'));
+    const storage = {
+      ...base,
+      removeItem: () => {
+        throw new Error('denied');
+      },
+    };
+    const { fetchImpl } = apiHarness(() => jsonResponse(400, { error: 'invalid_cursor' }));
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    const failed = screen.getByTestId('live-stream-failed').textContent;
+    expect(failed).toContain('Stored stream position no longer matches this service.');
+    expect(failed).toContain('could not be cleared');
+    expect(failed).not.toContain('It was cleared');
+  });
+
+  it('keeps the task list and event list in labelled, focusable scroll boxes', async () => {
+    const { fetchImpl } = apiHarness(() => streamResponse([goldenFrameBlocks().first], true));
+    render(
+      <LiveWorkspace
+        storage={memoryStorage()}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    for (const [id, label] of [
+      ['live-task-list', 'Tasks'],
+      ['live-events', 'Recorded events'],
+    ]) {
+      const list = screen.getByTestId(id!);
+      expect(list.getAttribute('tabindex')).toBe('0');
+      expect(list.getAttribute('aria-label')).toBe(label);
+    }
+  });
+
   it('keeps cursors scoped per project and task across task switches', async () => {
     const storage = memoryStorage();
     const blocks = goldenFrameBlocks();
