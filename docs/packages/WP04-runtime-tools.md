@@ -1,6 +1,6 @@
 # WP04 — Runtime and tools
 
-- Status: Complete (fixture scope). Open remainder: Real toolchain execution beyond fixtures; WP05 persistence/orchestration integration; live smoke evidence. The full status history and per-slice evidence are in the [slice evidence](evidence/WP04-runtime-tools-slices.md#status-history).
+- Status: Complete (fixture scope). Open remainder: Real toolchain execution beyond fixtures; WP05 integration for dispatch paths other than the runner and service loop, including steering invalidation checks (runner path done fixture-backed, ADR 0140/0141); live smoke evidence. The full status history and per-slice evidence are in the [slice evidence](evidence/WP04-runtime-tools-slices.md#status-history).
 - Dependencies: WP01 [foundation contracts](../contracts/foundation-contracts.md), WP02 [security contracts](../contracts/security-contracts.md), WP03 [provider contracts](../contracts/provider-contracts.md) (all complete)
 - Reviewer: owner for scope and close-out; independent review of the tool dispatch and data-flow boundary before close-out
 
