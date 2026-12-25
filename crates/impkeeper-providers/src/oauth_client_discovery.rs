@@ -598,8 +598,8 @@ mod tests {
 
         let env = resolve_client(
             route,
-            "SYNAP_CLIENT_ID",
-            |name| (name == "SYNAP_CLIENT_ID").then(|| "app_ENVoverride1234567890".to_string()),
+            "IMPKEEPER_CLIENT_ID",
+            |name| (name == "IMPKEEPER_CLIENT_ID").then(|| "app_ENVoverride1234567890".to_string()),
             None,
             &[],
             &home,
@@ -608,22 +608,29 @@ mod tests {
         assert_eq!(env.client_id, "app_ENVoverride1234567890");
         assert!(env.source.starts_with("env:"));
 
-        let local =
-            resolve_client(route, "SYNAP_CLIENT_ID", |_| None, None, &[], &home).expect("local");
+        let local = resolve_client(route, "IMPKEEPER_CLIENT_ID", |_| None, None, &[], &home)
+            .expect("local");
         assert_eq!(local.client_id, "app_LOCALdiscovered1234567890");
         assert!(local.source.starts_with("local:"));
         assert!(local.source.contains("hermes"));
 
         let empty_home = dir.path().join("empty-home");
-        let builtin = resolve_client(route, "SYNAP_CLIENT_ID", |_| None, None, &[], &empty_home)
-            .expect("builtin");
+        let builtin = resolve_client(
+            route,
+            "IMPKEEPER_CLIENT_ID",
+            |_| None,
+            None,
+            &[],
+            &empty_home,
+        )
+        .expect("builtin");
         assert_eq!(builtin.client_id, "app_EMoamEEZ73f0CkXaXp7hrann");
         assert_eq!(builtin.source, "builtin");
 
         assert_eq!(
             resolve_client(
                 route,
-                "SYNAP_CLIENT_ID",
+                "IMPKEEPER_CLIENT_ID",
                 |_| Some(String::new()),
                 None,
                 &[],
@@ -650,7 +657,7 @@ mod tests {
         );
         let gemini = resolve_client(
             SubscriptionRoute::GeminiAntigravity,
-            "SYNAP_CLIENT_ID",
+            "IMPKEEPER_CLIENT_ID",
             |_| None,
             None,
             &[app_root],
@@ -674,7 +681,7 @@ mod tests {
         assert_eq!(
             resolve_client(
                 route,
-                "SYNAP_CLIENT_ID",
+                "IMPKEEPER_CLIENT_ID",
                 |_| None,
                 None,
                 &[],
@@ -702,7 +709,7 @@ mod tests {
 
         let resolved = resolve_client(
             SubscriptionRoute::GeminiAntigravity,
-            "SYNAP_CLIENT_ID",
+            "IMPKEEPER_CLIENT_ID",
             |_| None,
             Some(&config),
             &[],
@@ -717,7 +724,7 @@ mod tests {
         // configured secret.
         let overridden = resolve_client(
             SubscriptionRoute::GeminiAntigravity,
-            "SYNAP_CLIENT_ID",
+            "IMPKEEPER_CLIENT_ID",
             |_| Some("override-client".to_string()),
             Some(&config),
             &[],
@@ -726,7 +733,7 @@ mod tests {
         .expect("env override");
         assert_eq!(overridden.client_id, "override-client");
         assert_eq!(overridden.client_secret.as_deref(), Some(secret.as_str()));
-        assert_eq!(overridden.source, "env:SYNAP_CLIENT_ID");
+        assert_eq!(overridden.source, "env:IMPKEEPER_CLIENT_ID");
 
         #[cfg(unix)]
         {
@@ -734,7 +741,7 @@ mod tests {
             assert_eq!(
                 resolve_client(
                     SubscriptionRoute::GeminiAntigravity,
-                    "SYNAP_CLIENT_ID",
+                    "IMPKEEPER_CLIENT_ID",
                     |_| None,
                     Some(&config),
                     &[],
@@ -749,7 +756,7 @@ mod tests {
         assert_eq!(
             resolve_client(
                 SubscriptionRoute::GeminiAntigravity,
-                "SYNAP_CLIENT_ID",
+                "IMPKEEPER_CLIENT_ID",
                 |_| None,
                 Some(&config),
                 &[],
@@ -815,6 +822,17 @@ mod tests {
         assert_eq!(
             default_client_config_path(&home, |_| None),
             Some(legacy_config)
+        );
+
+        // Even the lower-ranked new-name profile path beats the legacy config.
+        let profile_file = write(
+            &home,
+            ".hermes/profiles/impkeeper/live-smoke/oauth-clients.json",
+            "{}",
+        );
+        assert_eq!(
+            default_client_config_path(&home, |_| None),
+            Some(profile_file)
         );
 
         // A new-name path always wins over any legacy fallback.

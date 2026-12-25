@@ -44,7 +44,7 @@ fn auth_args(provider: &str, account_id: &str, token_store: &Path) -> Subscripti
         provider: provider.into(),
         account_id: account_id.into(),
         token_store: token_store.to_path_buf(),
-        client_id_env: "SYNAP_CLIENT_ID".into(),
+        client_id_env: "IMPKEEPER_CLIENT_ID".into(),
         token_env: Some("CLAUDE_CODE_OAUTH_TOKEN".into()),
         poll_attempts: 5,
         poll_interval_secs: None,
@@ -67,7 +67,7 @@ fn smoke_args(
         model_version: "live".into(),
         credential_env: None,
         token_store: Some(token_store.to_path_buf()),
-        client_id_env: "SYNAP_CLIENT_ID".into(),
+        client_id_env: "IMPKEEPER_CLIENT_ID".into(),
         experimental_opt_in: true,
         max_output_tokens: 16,
         input_price_per_million: None,
@@ -575,7 +575,7 @@ pub fn run_subscription_fixture(dir: &Path, reset: bool) -> Result<Value, Box<dy
     let empty_home = dir.join("empty-home");
     let discovered = resolve_client(
         SubscriptionRoute::GeminiAntigravity,
-        "SYNAP_CLIENT_ID",
+        "IMPKEEPER_CLIENT_ID",
         |_| None,
         None,
         std::slice::from_ref(&app_root),
@@ -610,7 +610,7 @@ pub fn run_subscription_fixture(dir: &Path, reset: bool) -> Result<Value, Box<dy
     }
     let configured = resolve_client(
         SubscriptionRoute::GeminiAntigravity,
-        "SYNAP_CLIENT_ID",
+        "IMPKEEPER_CLIENT_ID",
         |_| None,
         Some(&local_config),
         &[],
@@ -628,7 +628,7 @@ pub fn run_subscription_fixture(dir: &Path, reset: bool) -> Result<Value, Box<dy
     check(
         resolve_client(
             SubscriptionRoute::GeminiAntigravity,
-            "SYNAP_CLIENT_ID",
+            "IMPKEEPER_CLIENT_ID",
             |_| None,
             None,
             &[],
