@@ -9,6 +9,7 @@ import {
   validateShellFixture,
   type AnalyticsReadModel,
   type SchedulerReadModel,
+  type OptimizationReadModel,
 } from '@synapbench/design-system';
 import { fixture, hiddenReasoningMarker } from '../src/fixtures';
 
@@ -2385,6 +2386,425 @@ describe('scheduler management view in jsdom', () => {
     fireEvent.click(screen.getByTestId('scenario-coding'));
     expect(screen.getByTestId('view-scheduler').getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByTestId('scheduler-view')).toBeTruthy();
+    expect(screen.getByTestId('pending-approval').textContent).toContain('Pending approval');
+    fireEvent.click(screen.getByText('Reset scenario'));
+    expect(screen.getByTestId('view-conversation').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('thread')).toBeTruthy();
+  });
+});
+
+describe('optimization management view in jsdom', () => {
+  it('renders proposals, metrics, checks, approvals and history read-only', () => {
+    const { container } = render(<Shell fixture={fixture} />);
+    expect(screen.getByTestId('view-optimization').getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(screen.getByTestId('view-optimization'));
+    expect(screen.getByTestId('view-optimization').getAttribute('aria-pressed')).toBe('true');
+    const view = screen.getByTestId('optimization-view');
+    expect(within(view).queryAllByRole('button')).toHaveLength(0);
+    expect(view.textContent).toContain('Optimization (3)');
+    expect(view.textContent).toContain('Local simulation');
+    expect(view.textContent).toContain('Read-only fixture');
+    expect(screen.getByTestId('optimization-captured').textContent).toBe('Captured at 00:13 UTC');
+
+    const mode = screen.getByTestId('optimization-mode');
+    expect(mode.getAttribute('data-mode')).toBe('suggest');
+    expect(mode.textContent).toBe('Optimizer mode: Suggest');
+    expect(mode.querySelector('.ph')?.getAttribute('aria-hidden')).toBe('true');
+    expect(screen.getByTestId('optimization-mode-note').textContent).toContain(
+      'Suggest is the default optimizer mode; proposals never change configuration without explicit approval.',
+    );
+    const legend = screen.getByTestId('optimization-legend').textContent;
+    expect(legend).toContain('Measured / Provider reported / Calculated / Estimated / Unknown');
+    expect(legend).toContain('Unknown is never rendered as 0');
+
+    expect(screen.getByTestId('optimization-proposal-count').textContent).toBe(
+      '3 recorded proposals',
+    );
+    const summaryTruncated = screen.getByTestId('optimization-proposals-truncated');
+    expect(summaryTruncated.getAttribute('data-truncated')).toBe('false');
+    expect(summaryTruncated.textContent).toBe(
+      'Not truncated: all recorded proposals are included.',
+    );
+    expect(summaryTruncated.querySelector('.ph')?.getAttribute('aria-hidden')).toBe('true');
+
+    const proposalIds = [...container.querySelectorAll('.sb-opt-proposal')].map((node) =>
+      node.getAttribute('data-testid'),
+    );
+    expect(proposalIds).toEqual([
+      'optimization-proposal-proposal-instructions-dedupe',
+      'optimization-proposal-proposal-routing-guard',
+      'optimization-proposal-proposal-skills-refresh',
+    ]);
+
+    const first = 'proposal-instructions-dedupe';
+    expect(screen.getByTestId(`optimization-proposal-status-${first}`).textContent).toBe('Adopted');
+    expect(
+      screen.getByTestId(`optimization-proposal-status-${first}`).getAttribute('data-status'),
+    ).toBe('adopted');
+    expect(screen.getByTestId(`optimization-proposal-target-${first}`).textContent).toBe(
+      'Instructions',
+    );
+    expect(screen.getByTestId(`optimization-proposal-risk-${first}`).textContent).toBe('Low');
+    expect(screen.getByTestId(`optimization-proposal-evidence-${first}`).textContent).toBe(
+      'Measured',
+    );
+    expect(screen.getByTestId(`optimization-proposal-revision-${first}`).textContent).toBe('3');
+    expect(screen.getByTestId(`optimization-proposal-reversible-${first}`).textContent).toBe('Yes');
+    expect(screen.getByTestId(`optimization-proposal-objective-${first}`).textContent).toBe(
+      'Remove duplicated project instructions.',
+    );
+    expect(screen.getByTestId(`optimization-proposal-scope-${first}`).textContent).toBe(
+      'Project instruction file',
+    );
+    expect(screen.getByTestId(`optimization-metric-value-${first}-baseline`).textContent).toBe(
+      '120 count',
+    );
+    expect(screen.getByTestId(`optimization-metric-label-${first}-baseline`).textContent).toBe(
+      'Measured',
+    );
+    expect(
+      screen.getByTestId(`optimization-metric-value-${first}-expected-benefit`).textContent,
+    ).toBe('35 percent');
+    expect(
+      screen.getByTestId(`optimization-metric-label-${first}-expected-benefit`).textContent,
+    ).toBe('Estimated');
+    expect(
+      screen.getByTestId(`optimization-metric-value-${first}-measured-benefit`).textContent,
+    ).toBe('28 percent');
+    expect(screen.getByTestId(`optimization-metric-value-${first}-overhead`).textContent).toBe(
+      '1200 tokens',
+    );
+    expect(screen.getByTestId(`optimization-metric-label-${first}-overhead`).textContent).toBe(
+      'Calculated',
+    );
+    expect(screen.getByTestId(`optimization-check-outcome-${first}-check-build`).textContent).toBe(
+      'Passed',
+    );
+    expect(
+      screen.getByTestId(`optimization-check-outcome-${first}-check-regression`).textContent,
+    ).toBe('Failed');
+    expect(screen.getByTestId(`optimization-approval-state-${first}`).textContent).toBe('Approved');
+    expect(screen.getByTestId(`optimization-approval-actor-${first}`).textContent).toBe(
+      'Actor: owner',
+    );
+    expect(screen.getByTestId(`optimization-rollback-plan-${first}`).textContent).toBe(
+      'Rollback plan: Restore the previous project instruction set.',
+    );
+    expect(screen.getByTestId(`optimization-rollback-available-${first}`).textContent).toBe(
+      'Rollback available: Yes',
+    );
+    expect(screen.getByTestId(`optimization-updated-${first}`).textContent).toBe(
+      'Updated 2026-01-09 22:06 UTC',
+    );
+    const historyRows = screen
+      .getByTestId(`optimization-history-list-${first}`)
+      .querySelectorAll('.sb-opt-history-row');
+    expect(historyRows).toHaveLength(3);
+    expect(screen.getByTestId(`optimization-history-status-${first}-1`).textContent).toBe(
+      'Proposed',
+    );
+    expect(screen.getByTestId(`optimization-history-status-${first}-2`).textContent).toBe(
+      'Testing',
+    );
+    expect(screen.getByTestId(`optimization-history-status-${first}-3`).textContent).toBe(
+      'Adopted',
+    );
+    expect(screen.getByTestId(`optimization-history-recorded-${first}-1`).textContent).toBe(
+      '2026-01-08 23:06 UTC',
+    );
+    expect(screen.getByTestId(`optimization-history-recorded-${first}-3`).textContent).toBe(
+      '2026-01-09 22:06 UTC',
+    );
+
+    const second = 'proposal-routing-guard';
+    expect(screen.getByTestId(`optimization-proposal-status-${second}`).textContent).toBe(
+      'Deferred',
+    );
+    expect(screen.getByTestId(`optimization-proposal-target-${second}`).textContent).toBe(
+      'Routing',
+    );
+    expect(screen.getByTestId(`optimization-proposal-risk-${second}`).textContent).toBe('High');
+    expect(screen.getByTestId(`optimization-proposal-evidence-${second}`).textContent).toBe(
+      'Calculated',
+    );
+    expect(screen.getByTestId(`optimization-metric-value-${second}-baseline`).textContent).toBe(
+      '40 seconds',
+    );
+    const unknownValue = screen.getByTestId(`optimization-metric-value-${second}-measured-benefit`);
+    expect(unknownValue.textContent).toBe('Unknown');
+    expect(unknownValue.textContent).not.toBe('0');
+    expect(
+      screen.getByTestId(`optimization-metric-label-${second}-measured-benefit`).textContent,
+    ).toBe('Unknown');
+    expect(screen.getByTestId(`optimization-metric-value-${second}-overhead`).textContent).toBe(
+      '250 micros',
+    );
+    expect(
+      screen.getByTestId(`optimization-check-outcome-${second}-check-latency`).textContent,
+    ).toBe('Not run');
+    expect(
+      screen.getByTestId(`optimization-check-outcome-${second}-check-quality`).textContent,
+    ).toBe('Blocked');
+    expect(screen.getByTestId(`optimization-approval-state-${second}`).textContent).toBe('Denied');
+    expect(screen.getByTestId(`optimization-approval-actor-${second}`).textContent).toBe(
+      'Actor: owner',
+    );
+    expect(screen.getByTestId(`optimization-rollback-plan-${second}`).textContent).toBe(
+      'Rollback plan: Keep the recorded routing order unchanged.',
+    );
+    expect(screen.getByTestId(`optimization-history-status-${second}-2`).textContent).toBe(
+      'Deferred',
+    );
+
+    const third = 'proposal-skills-refresh';
+    expect(screen.getByTestId(`optimization-proposal-status-${third}`).textContent).toBe(
+      'Proposed',
+    );
+    expect(screen.getByTestId(`optimization-proposal-target-${third}`).textContent).toBe('Skills');
+    expect(screen.getByTestId(`optimization-proposal-risk-${third}`).textContent).toBe('Medium');
+    expect(screen.getByTestId(`optimization-proposal-evidence-${third}`).textContent).toBe(
+      'Provider reported',
+    );
+    expect(screen.getByTestId(`optimization-proposal-reversible-${third}`).textContent).toBe('No');
+    expect(screen.getByTestId(`optimization-metric-value-${third}-baseline`).textContent).toBe(
+      '2400 tokens',
+    );
+    expect(
+      screen.getByTestId(`optimization-metric-value-${third}-expected-benefit`).textContent,
+    ).toBe('Unknown');
+    expect(
+      screen.getByTestId(`optimization-metric-value-${third}-measured-benefit`).textContent,
+    ).toBe('Unknown');
+    expect(screen.getByTestId(`optimization-metric-value-${third}-overhead`).textContent).toBe(
+      '600 tokens',
+    );
+    expect(screen.getByTestId(`optimization-checks-empty-${third}`).textContent).toBe(
+      'No regression checks recorded.',
+    );
+    expect(screen.getByTestId(`optimization-approval-state-${third}`).textContent).toBe('Pending');
+    expect(screen.getByTestId(`optimization-approval-actor-${third}`).textContent).toBe(
+      'Actor: None',
+    );
+    expect(screen.getByTestId(`optimization-rollback-available-${third}`).textContent).toBe(
+      'Rollback available: No',
+    );
+    expect(screen.getByTestId(`optimization-history-empty-${third}`).textContent).toBe(
+      'No recorded history.',
+    );
+
+    expect(container.querySelectorAll('.sb-opt-status')).toHaveLength(1);
+    for (const statusLine of container.querySelectorAll('.sb-opt-status')) {
+      expect(statusLine.querySelector('.ph')?.getAttribute('aria-hidden')).toBe('true');
+      expect((statusLine.textContent ?? '').length).toBeGreaterThan(0);
+    }
+    const pills = [...container.querySelectorAll('.sb-opt-pill')];
+    expect(pills.length).toBeGreaterThan(0);
+    for (const pill of pills) {
+      expect(pill.querySelector('.ph')?.getAttribute('aria-hidden')).toBe('true');
+      expect((pill.textContent ?? '').length).toBeGreaterThan(0);
+    }
+
+    const readonlyNote = screen.getByTestId('optimization-readonly-note').textContent;
+    expect(readonlyNote).toContain('Read-only optimization view');
+    expect(readonlyNote).toContain('no model or network request');
+    expect(readonlyNote).toContain('carried forward');
+    expect(readonlyNote).toContain(
+      'proposal controls (approve, reject, defer, test, disable, roll back)',
+    );
+    expect(readonlyNote).toContain('WP14 evaluation and regression backend');
+    expect(readonlyNote).toContain('WP14 is not implemented (fixture-only read model)');
+    expect(readonlyNote).toContain(
+      'no approve, reject, defer, test, disable, roll back, apply, edit, create or delete control exists',
+    );
+    expect(readonlyNote).toContain('Local simulation');
+    expect(container.textContent).not.toContain(hiddenReasoningMarker);
+  });
+
+  it('renders explicit empty, truncated and absent states', () => {
+    const emptyOptimization: OptimizationReadModel = {
+      schema_version: 1,
+      project_id: 'project-tidepool',
+      captured_at: 1_768_004_000,
+      mode: 'suggest',
+      proposals: [],
+      proposals_truncated: false,
+    };
+    const emptyProject = structuredClone(fixture);
+    emptyProject.optimization = emptyOptimization;
+    expect(validateShellFixture(emptyProject).ok).toBe(true);
+    render(<Shell fixture={emptyProject} />);
+    fireEvent.click(screen.getByTestId('view-optimization'));
+    expect(screen.getByTestId('optimization-proposal-count').textContent).toBe(
+      '0 recorded proposals',
+    );
+    expect(screen.getByTestId('optimization-proposals-empty').textContent).toBe(
+      'No recorded optimization proposals in this project.',
+    );
+    expect(screen.getByTestId('optimization-proposals-truncated').textContent).toBe(
+      'Not truncated: all recorded proposals are included.',
+    );
+    cleanup();
+
+    const truncatedProject = structuredClone(fixture);
+    const templateProposal = structuredClone(fixture.optimization!.proposals[1]!);
+    truncatedProject.optimization = {
+      schema_version: 1,
+      project_id: 'project-tidepool',
+      captured_at: 1_768_004_000,
+      mode: 'suggest',
+      proposals: Array.from({ length: 16 }, (_, index) => ({
+        ...structuredClone(templateProposal),
+        proposal_id: `proposal-${String(index).padStart(2, '0')}`,
+      })),
+      proposals_truncated: true,
+    };
+    expect(validateShellFixture(truncatedProject).ok).toBe(true);
+    render(<Shell fixture={truncatedProject} />);
+    fireEvent.click(screen.getByTestId('view-optimization'));
+    const proposalsTruncated = screen.getByTestId('optimization-proposals-truncated');
+    expect(proposalsTruncated.getAttribute('data-truncated')).toBe('true');
+    expect(proposalsTruncated.textContent).toBe(
+      'Showing the first 16 proposals; further proposals are not included.',
+    );
+    expect(screen.getByTestId('optimization-proposal-count').textContent).toBe(
+      '16 recorded proposals',
+    );
+    expect(screen.getAllByTestId(/^optimization-proposal-proposal-/)).toHaveLength(16);
+    cleanup();
+
+    render(<Shell fixture={{ ...fixture, optimization: null }} />);
+    fireEvent.click(screen.getByTestId('view-optimization'));
+    expect(screen.getByTestId('optimization-absent').textContent).toBe(
+      'No optimization read model in this fixture.',
+    );
+    expect(screen.queryByTestId('optimization-proposals')).toBeNull();
+  });
+
+  it('makes no network or model request when switching to the optimization view', () => {
+    const fetchSpy = vi.fn();
+    const xhrSpy = vi.fn();
+    class FakeXmlHttpRequest {
+      open(...args: unknown[]) {
+        xhrSpy(...args);
+      }
+      send(...args: unknown[]) {
+        xhrSpy(...args);
+      }
+    }
+    vi.stubGlobal('fetch', fetchSpy);
+    vi.stubGlobal('XMLHttpRequest', FakeXmlHttpRequest);
+    try {
+      render(<Shell fixture={fixture} />);
+      fireEvent.click(screen.getByTestId('view-optimization'));
+      expect(screen.getByTestId('optimization-view')).toBeTruthy();
+      expect(screen.getByTestId('optimization-proposal-list')).toBeTruthy();
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(xhrSpy).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByTestId('view-conversation'));
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(xhrSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('fails closed on a canary-bearing payload without echoing it and renders the malformed unavailable state', () => {
+    const canary = 'canary-optimization-content-must-not-render';
+    const malicious = {
+      ...fixture,
+      optimization: {
+        ...(fixture.optimization as unknown as Record<string, unknown>),
+        proposals: (fixture.optimization?.proposals ?? []).map((proposal, index) =>
+          index === 0
+            ? {
+                ...proposal,
+                instructions: canary,
+                skill_body: canary,
+                prompt: canary,
+                goal: canary,
+                diff: canary,
+                content: canary,
+                output: canary,
+                reasoning: canary,
+                message: canary,
+                secret: canary,
+                token: canary,
+              }
+            : proposal,
+        ),
+      },
+    } as unknown as typeof fixture;
+    const validation = validateShellFixture(malicious);
+    expect(validation).toEqual({ ok: false, label: 'interface_fixture_optimization' });
+    expect(JSON.stringify(validation)).not.toContain(canary);
+
+    const { container } = render(<Shell fixture={malicious} />);
+    fireEvent.click(screen.getByTestId('view-optimization'));
+    const unavailable = screen.getByTestId('optimization-unavailable');
+    expect(unavailable).not.toBeNull();
+    expect(unavailable.getAttribute('role')).toBe('alert');
+    expect(screen.getByRole('alert')).toBe(unavailable);
+    expect(unavailable.textContent).toContain('interface_optimization_payload');
+    expect(unavailable.getAttribute('data-optimization-reason')).toBe(
+      'interface_optimization_payload',
+    );
+    const scanTarget = screen.getByTestId('optimization-view');
+    expect(scanTarget).not.toBeNull();
+    expect(screen.queryByTestId('optimization-proposal-list')).toBeNull();
+    expect(screen.queryByTestId('optimization-summary')).toBeNull();
+    for (const serialized of [
+      scanTarget.innerHTML,
+      scanTarget.textContent ?? '',
+      scanTarget.outerHTML,
+      container.innerHTML,
+      container.textContent ?? '',
+      document.documentElement.outerHTML,
+    ]) {
+      expect(serialized).not.toContain(canary);
+    }
+    for (const element of [scanTarget, ...scanTarget.querySelectorAll('*')]) {
+      for (const attribute of element.attributes) {
+        expect(attribute.value).not.toContain(canary);
+      }
+    }
+    cleanup();
+
+    const brokenSchema = {
+      ...fixture,
+      optimization: {
+        ...(fixture.optimization as unknown as Record<string, unknown>),
+        schema_version: 2,
+      },
+    } as unknown as typeof fixture;
+    render(<Shell fixture={brokenSchema} />);
+    fireEvent.click(screen.getByTestId('view-optimization'));
+    expect(
+      screen.getByTestId('optimization-unavailable').getAttribute('data-optimization-reason'),
+    ).toBe('interface_optimization_payload');
+    expect(screen.getByTestId('optimization-unavailable').getAttribute('role')).toBe('alert');
+    expect(screen.getByRole('alert').textContent).toContain('interface_optimization_payload');
+    expect(screen.queryByTestId('optimization-proposals')).toBeNull();
+  });
+
+  it('keeps the optimization switcher keyboard-focusable and preserves the view across presets, scenarios and reset', () => {
+    render(<Shell fixture={fixture} />);
+    const switcher = screen.getByTestId('view-optimization');
+    expect(switcher.tagName).toBe('BUTTON');
+    expect(switcher.getAttribute('type')).toBe('button');
+    expect((switcher as HTMLButtonElement).disabled).toBe(false);
+    expect(switcher.getAttribute('aria-pressed')).toBe('false');
+    switcher.focus();
+    expect(document.activeElement).toBe(switcher);
+    fireEvent.click(switcher);
+    expect(switcher.getAttribute('aria-pressed')).toBe('true');
+    for (const preset of ['focus', 'control-center', 'workbench'] as const) {
+      fireEvent.click(screen.getByTestId(`layout-preset-${preset}`));
+      expect(screen.getByTestId('view-optimization').getAttribute('aria-pressed')).toBe('true');
+      expect(screen.getByTestId('optimization-view')).toBeTruthy();
+    }
+    fireEvent.click(screen.getByTestId('scenario-coding'));
+    expect(screen.getByTestId('view-optimization').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('optimization-view')).toBeTruthy();
     expect(screen.getByTestId('pending-approval').textContent).toContain('Pending approval');
     fireEvent.click(screen.getByText('Reset scenario'));
     expect(screen.getByTestId('view-conversation').getAttribute('aria-pressed')).toBe('true');

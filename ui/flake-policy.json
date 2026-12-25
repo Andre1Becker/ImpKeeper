@@ -88,7 +88,12 @@
     "scheduler view supports keyboard switching, zoom and status not colour alone",
     "scheduler view passes automated accessibility in every palette and appearance",
     "scheduler view stays read-only and preserved across layout presets and scenario changes",
-    "scheduler view honours reduced motion with no active animations"
+    "scheduler view honours reduced motion with no active animations",
+    "optimization view renders proposals, metrics and history read-only",
+    "optimization view supports keyboard switching, zoom and status not colour alone",
+    "optimization view passes automated accessibility in every palette and appearance",
+    "optimization view stays read-only and preserved across layout presets and scenario changes",
+    "optimization view honours reduced motion with no active animations"
   ],
   "quarantined": []
 }

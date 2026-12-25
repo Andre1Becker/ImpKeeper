@@ -10,6 +10,7 @@ import {
   FIXTURE_KNOWLEDGE_INVALID,
   FIXTURE_MODEL_DISPLAY_INVALID,
   FIXTURE_SCHEDULER_INVALID,
+  FIXTURE_OPTIMIZATION_INVALID,
   FIXTURE_SECURITY_INVALID,
   FIXTURE_VAULT_INVALID,
   validateShellFixture,
@@ -67,6 +68,32 @@ describe('shared fixture validation', () => {
       expect(parsed.value.scheduler?.triggers[0]?.budget?.total_tokens).toBe(20_000);
       expect(parsed.value.scheduler?.triggers[2]?.plan.outcome).toBe('cancelled');
       expect(parsed.value.scheduler?.triggers_truncated).toBe(false);
+      expect(parsed.value.optimization).not.toBeNull();
+      expect(parsed.value.optimization?.mode).toBe('suggest');
+      expect(parsed.value.optimization?.proposals).toHaveLength(3);
+      expect(parsed.value.optimization?.proposals.map((proposal) => proposal.target)).toEqual([
+        'instructions',
+        'routing',
+        'skills',
+      ]);
+      expect(parsed.value.optimization?.proposals.map((proposal) => proposal.status)).toEqual([
+        'adopted',
+        'deferred',
+        'proposed',
+      ]);
+      expect(parsed.value.optimization?.proposals[1]?.measured_benefit.value).toBeNull();
+      expect(parsed.value.optimization?.proposals[0]?.regression_checks[1]?.outcome).toBe('failed');
+      expect(parsed.value.optimization?.proposals[1]?.approval).toEqual({
+        state: 'denied',
+        actor: 'owner',
+      });
+      expect(parsed.value.optimization?.proposals[2]?.approval).toEqual({
+        state: 'pending',
+        actor: null,
+      });
+      expect(parsed.value.optimization?.proposals[2]?.reversible).toBe(false);
+      expect(parsed.value.optimization?.proposals[2]?.history).toEqual([]);
+      expect(parsed.value.optimization?.proposals_truncated).toBe(false);
       expect(parsed.value.achievements?.profile_id).toBe('owner-profile');
       expect(parsed.value.achievements?.unlocked_count).toBe(3);
       expect(parsed.value.achievements?.unseen_count).toBe(2);
@@ -431,6 +458,65 @@ describe('shared fixture validation', () => {
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
       expect(parsed.value.scheduler).toBeNull();
+    }
+  });
+
+  it('fails closed on a malformed optimization read model and accepts an absent one', () => {
+    const optimizationCanary = 'canary-fixture-optimization-secret-4c1d';
+    const badSchema = structuredClone(fixture) as unknown as Record<string, unknown>;
+    (badSchema.optimization as Record<string, unknown>).schema_version = 2;
+    expect(validateShellFixture(badSchema)).toEqual({
+      ok: false,
+      label: FIXTURE_OPTIMIZATION_INVALID,
+    });
+
+    const crossProject = structuredClone(fixture) as unknown as Record<string, unknown>;
+    (crossProject.optimization as Record<string, unknown>).project_id = 'project-other';
+    expect(validateShellFixture(crossProject)).toEqual({
+      ok: false,
+      label: FIXTURE_OPTIMIZATION_INVALID,
+    });
+
+    const unordered = structuredClone(fixture) as unknown as Record<string, unknown>;
+    const proposals = (unordered.optimization as Record<string, unknown>).proposals as unknown[];
+    (unordered.optimization as Record<string, unknown>).proposals = [
+      proposals[1],
+      proposals[0],
+      ...proposals.slice(2),
+    ];
+    expect(validateShellFixture(unordered)).toEqual({
+      ok: false,
+      label: FIXTURE_OPTIMIZATION_INVALID,
+    });
+
+    const contentBearing = structuredClone(fixture) as unknown as Record<string, unknown>;
+    const contentProposal = (
+      (contentBearing.optimization as Record<string, unknown>).proposals as Record<
+        string,
+        unknown
+      >[]
+    )[0]!;
+    contentProposal.prompt = optimizationCanary;
+    const contentResult = validateShellFixture(contentBearing);
+    expect(contentResult).toEqual({ ok: false, label: FIXTURE_OPTIMIZATION_INVALID });
+    expect(JSON.stringify(contentResult)).not.toContain(optimizationCanary);
+
+    const unknownZero = structuredClone(fixture) as unknown as Record<string, unknown>;
+    const unknownProposal = (
+      (unknownZero.optimization as Record<string, unknown>).proposals as Record<string, unknown>[]
+    )[1]!;
+    (unknownProposal.measured_benefit as Record<string, unknown>).value = 0;
+    expect(validateShellFixture(unknownZero)).toEqual({
+      ok: false,
+      label: FIXTURE_OPTIMIZATION_INVALID,
+    });
+
+    const absent = structuredClone(fixture) as unknown as Record<string, unknown>;
+    delete absent.optimization;
+    const parsed = validateShellFixture(absent);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.optimization).toBeNull();
     }
   });
 

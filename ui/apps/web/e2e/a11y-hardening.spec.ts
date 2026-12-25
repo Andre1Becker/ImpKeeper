@@ -147,6 +147,7 @@ test('keyboard-only walkthrough reaches every shell action with visible focus', 
     'view-security',
     'view-analytics',
     'view-scheduler',
+    'view-optimization',
     'layout-preset-focus',
     'layout-preset-control-center',
     'family-relay',
@@ -290,6 +291,13 @@ test('keyboard-only walkthrough reaches every shell action with visible focus', 
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('view-scheduler')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('scheduler-view')).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByTestId('shell-root')).toBeVisible();
+  expect(await tabToTestId(page, 'view-optimization')).toBe(true);
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('view-optimization')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('optimization-view')).toBeVisible();
 });
 
 test('screen-reader announcements are grouped per change and never per event or token', async ({
@@ -506,6 +514,24 @@ test('200 percent zoom keeps the shell usable without horizontal overflow', asyn
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze();
   expect(schedulerAxe.violations, 'scheduler view axe at 200 percent zoom').toEqual([]);
+  await page.getByTestId('view-optimization').click();
+  await expect(page.getByTestId('optimization-view')).toBeVisible();
+  const optimizationMetrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    verticalOverflow: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+  }));
+  expect(
+    optimizationMetrics.horizontalOverflow,
+    'optimization view horizontal overflow',
+  ).toBeLessThanOrEqual(1);
+  expect(
+    optimizationMetrics.verticalOverflow,
+    'optimization view vertical overflow',
+  ).toBeLessThanOrEqual(1);
+  const optimizationAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(optimizationAxe.violations, 'optimization view axe at 200 percent zoom').toEqual([]);
   await page.getByTestId('scenario-eta').click();
   for (const view of ['list', 'board', 'timeline'] as const) {
     await page.getByTestId(`view-${view}`).click();
@@ -654,6 +680,15 @@ const SCHEDULER_CONTRAST_SELECTORS = [
   '.sb-sc-pill',
   '.sb-sc-trigger .sb-task-title',
   '.sb-sc-section h4',
+] as const;
+
+const OPTIMIZATION_CONTRAST_SELECTORS = [
+  '.sb-opt-status',
+  '.sb-opt-status[data-truncated="false"]',
+  '.sb-opt-mode',
+  '.sb-opt-pill',
+  '.sb-opt-proposal .sb-task-title',
+  '.sb-opt-section h4',
 ] as const;
 
 const ORCHESTRATOR_CONTRAST_SELECTORS = {
@@ -1164,6 +1199,19 @@ test('computed text and control-boundary contrast passes in both appearances acr
           `${theme} scheduler sampled ${selector}`,
         ).toBeGreaterThan(0);
       }
+      await page.getByTestId('view-optimization').click();
+      await settle(page);
+      const optimizationAudit = await auditRenderedContrast(page, `${theme} optimization view`, {
+        text: [...OPTIMIZATION_CONTRAST_SELECTORS],
+        boundary: [],
+      });
+      failures.push(...optimizationAudit.failures);
+      for (const selector of OPTIMIZATION_CONTRAST_SELECTORS) {
+        expect(
+          optimizationAudit.sampled[selector] ?? 0,
+          `${theme} optimization sampled ${selector}`,
+        ).toBeGreaterThan(0);
+      }
       await page.getByTestId('scenario-eta').click();
       await page.getByTestId('view-office').click();
       await page.getByTestId('office-worker-lead:task-eta-deadline').click();
@@ -1398,6 +1446,25 @@ test('status is never conveyed by colour alone in every scenario', async ({ page
   expect(schedulerPillCount, 'scheduler view state pills').toBeGreaterThan(0);
   for (let index = 0; index < schedulerPillCount; index += 1) {
     const pill = schedulerPills.nth(index);
+    await expect(pill.locator('.ph')).toHaveCount(1);
+    await expect(pill.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
+    await expect(pill).not.toBeEmpty();
+  }
+  await page.getByTestId('view-optimization').click();
+  const optimizationStatusLines = page.getByTestId('optimization-view').locator('.sb-opt-status');
+  const optimizationStatusCount = await optimizationStatusLines.count();
+  expect(optimizationStatusCount, 'optimization truncation states').toBe(1);
+  for (let index = 0; index < optimizationStatusCount; index += 1) {
+    const line = optimizationStatusLines.nth(index);
+    await expect(line.locator('.ph')).toHaveCount(1);
+    await expect(line.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
+    await expect(line).not.toBeEmpty();
+  }
+  const optimizationPills = page.getByTestId('optimization-view').locator('.sb-opt-pill');
+  const optimizationPillCount = await optimizationPills.count();
+  expect(optimizationPillCount, 'optimization view state pills').toBeGreaterThan(0);
+  for (let index = 0; index < optimizationPillCount; index += 1) {
+    const pill = optimizationPills.nth(index);
     await expect(pill.locator('.ph')).toHaveCount(1);
     await expect(pill.locator('.ph')).toHaveAttribute('aria-hidden', 'true');
     await expect(pill).not.toBeEmpty();

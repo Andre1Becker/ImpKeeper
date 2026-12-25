@@ -1373,6 +1373,175 @@
           byTestId('view-conversation').getAttribute('aria-pressed') === 'true',
       );
 
+      // --- Read-only optimization management view ---
+      check(
+        'optimization.switcherPresent',
+        !!byTestId('view-optimization') &&
+          byTestId('view-optimization').getAttribute('aria-pressed') === 'false',
+      );
+      byTestId('view-optimization').click();
+      await nextFrame();
+      check(
+        'optimization.viewPresent',
+        !!byTestId('optimization-view') &&
+          !byTestId('thread') &&
+          byTestId('view-optimization').getAttribute('aria-pressed') === 'true',
+      );
+      check(
+        'optimization.summary',
+        contentOf(byTestId('optimization-captured')).indexOf('Captured at') >= 0 &&
+          byTestId('optimization-mode').getAttribute('data-mode') === 'suggest' &&
+          contentOf(byTestId('optimization-mode')) === 'Optimizer mode: Suggest' &&
+          contentOf(byTestId('optimization-mode-note')).indexOf('Suggest is the default') >= 0 &&
+          contentOf(byTestId('optimization-legend')).indexOf('Unknown is never rendered as 0') >=
+            0 &&
+          contentOf(byTestId('optimization-proposal-count')) === '3 recorded proposals' &&
+          byTestId('optimization-proposals-truncated').getAttribute('data-truncated') === 'false' &&
+          contentOf(byTestId('optimization-proposals-truncated')) ===
+            'Not truncated: all recorded proposals are included.',
+      );
+      var optimizationProposalIds = allBySelector('.sb-opt-proposal').map(function (node) {
+        return node.getAttribute('data-testid');
+      });
+      check(
+        'optimization.proposalOrderAndStates',
+        optimizationProposalIds.join('|') ===
+          'optimization-proposal-proposal-instructions-dedupe|optimization-proposal-proposal-routing-guard|optimization-proposal-proposal-skills-refresh' &&
+          contentOf(byTestId('optimization-proposal-status-proposal-instructions-dedupe')) ===
+            'Adopted' &&
+          contentOf(byTestId('optimization-proposal-target-proposal-instructions-dedupe')) ===
+            'Instructions' &&
+          contentOf(byTestId('optimization-proposal-risk-proposal-instructions-dedupe')) ===
+            'Low' &&
+          contentOf(byTestId('optimization-proposal-status-proposal-routing-guard')) ===
+            'Deferred' &&
+          contentOf(byTestId('optimization-proposal-target-proposal-routing-guard')) ===
+            'Routing' &&
+          contentOf(byTestId('optimization-proposal-risk-proposal-routing-guard')) === 'High' &&
+          contentOf(byTestId('optimization-proposal-status-proposal-skills-refresh')) ===
+            'Proposed' &&
+          contentOf(byTestId('optimization-proposal-target-proposal-skills-refresh')) ===
+            'Skills' &&
+          contentOf(byTestId('optimization-proposal-risk-proposal-skills-refresh')) === 'Medium',
+      );
+      check(
+        'optimization.metricsAndValues',
+        contentOf(byTestId('optimization-metric-value-proposal-instructions-dedupe-baseline')) ===
+          '120 count' &&
+          contentOf(byTestId('optimization-metric-label-proposal-instructions-dedupe-baseline')) ===
+            'Measured' &&
+          contentOf(
+            byTestId('optimization-metric-value-proposal-instructions-dedupe-expected-benefit'),
+          ) === '35 percent' &&
+          contentOf(
+            byTestId('optimization-metric-label-proposal-instructions-dedupe-expected-benefit'),
+          ) === 'Estimated' &&
+          contentOf(
+            byTestId('optimization-metric-value-proposal-instructions-dedupe-measured-benefit'),
+          ) === '28 percent' &&
+          contentOf(byTestId('optimization-metric-value-proposal-instructions-dedupe-overhead')) ===
+            '1200 tokens' &&
+          contentOf(byTestId('optimization-metric-label-proposal-instructions-dedupe-overhead')) ===
+            'Calculated' &&
+          contentOf(
+            byTestId('optimization-metric-value-proposal-routing-guard-measured-benefit'),
+          ) === 'Unknown' &&
+          contentOf(byTestId('optimization-metric-value-proposal-skills-refresh-baseline')) ===
+            '2400 tokens' &&
+          contentOf(
+            byTestId('optimization-metric-value-proposal-skills-refresh-expected-benefit'),
+          ) === 'Unknown' &&
+          contentOf(byTestId('optimization-metric-value-proposal-skills-refresh-overhead')) ===
+            '600 tokens',
+      );
+      check(
+        'optimization.checksApprovalRollback',
+        contentOf(
+          byTestId('optimization-check-outcome-proposal-instructions-dedupe-check-regression'),
+        ).indexOf('Failed') >= 0 &&
+          contentOf(
+            byTestId('optimization-check-outcome-proposal-routing-guard-check-quality'),
+          ).indexOf('Blocked') >= 0 &&
+          contentOf(byTestId('optimization-checks-empty-proposal-skills-refresh')) ===
+            'No regression checks recorded.' &&
+          contentOf(byTestId('optimization-approval-state-proposal-instructions-dedupe')) ===
+            'Approved' &&
+          contentOf(byTestId('optimization-approval-actor-proposal-instructions-dedupe')) ===
+            'Actor: owner' &&
+          contentOf(byTestId('optimization-approval-state-proposal-skills-refresh')) ===
+            'Pending' &&
+          contentOf(byTestId('optimization-approval-actor-proposal-skills-refresh')) ===
+            'Actor: None' &&
+          contentOf(byTestId('optimization-rollback-available-proposal-instructions-dedupe')) ===
+            'Rollback available: Yes' &&
+          contentOf(byTestId('optimization-rollback-available-proposal-skills-refresh')) ===
+            'Rollback available: No' &&
+          contentOf(byTestId('optimization-updated-proposal-instructions-dedupe')) ===
+            'Updated 2026-01-09 22:06 UTC' &&
+          contentOf(byTestId('optimization-history-status-proposal-instructions-dedupe-3')).indexOf(
+            'Adopted',
+          ) >= 0 &&
+          contentOf(byTestId('optimization-history-empty-proposal-skills-refresh')) ===
+            'No recorded history.',
+      );
+      check(
+        'optimization.pillsAndStatusIcons',
+        (function () {
+          var pills = allBySelector('.sb-opt-pill');
+          var statusLines = allBySelector('.sb-opt-status');
+          return (
+            pills.length > 0 &&
+            pills.every(function (pill) {
+              var icon = pill.querySelector('.ph');
+              return (
+                !!icon &&
+                icon.getAttribute('aria-hidden') === 'true' &&
+                contentOf(pill).trim().length > 0
+              );
+            }) &&
+            statusLines.length === 1 &&
+            statusLines.every(function (line) {
+              var icon = line.querySelector('.ph');
+              return (
+                !!icon && icon.getAttribute('aria-hidden') === 'true' && contentOf(line).length > 0
+              );
+            })
+          );
+        })(),
+      );
+      check(
+        'optimization.noAuthorityButtons',
+        allBySelector('[data-testid="optimization-view"] button').length === 0 &&
+          countNoAuthorityButtons() === 0 &&
+          contentOf(byTestId('optimization-readonly-note')).indexOf(
+            'Read-only optimization view',
+          ) >= 0 &&
+          contentOf(byTestId('optimization-readonly-note')).indexOf(
+            'no model or network request',
+          ) >= 0 &&
+          contentOf(byTestId('optimization-readonly-note')).indexOf('carried forward') >= 0 &&
+          contentOf(byTestId('optimization-readonly-note')).indexOf(
+            'proposal controls (approve, reject, defer, test, disable, roll back)',
+          ) >= 0 &&
+          contentOf(byTestId('optimization-readonly-note')).indexOf(
+            'WP14 evaluation and regression backend',
+          ) >= 0 &&
+          contentOf(byTestId('optimization-readonly-note')).indexOf(
+            'WP14 is not implemented (fixture-only read model)',
+          ) >= 0 &&
+          contentOf(byTestId('optimization-readonly-note')).indexOf(
+            'no approve, reject, defer, test, disable, roll back, apply, edit, create or delete control exists',
+          ) >= 0 &&
+          contentOf(byTestId('optimization-readonly-note')).indexOf('Local simulation') >= 0,
+      );
+      byTestId('view-conversation').click();
+      await nextFrame();
+      check(
+        'optimization.backToConversation',
+        !!byTestId('thread') &&
+          byTestId('view-conversation').getAttribute('aria-pressed') === 'true',
+      );
+
       // --- Read-only activity office view (WP17) ---
       check(
         'office.switcherPresent',
