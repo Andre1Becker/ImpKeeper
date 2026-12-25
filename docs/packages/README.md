@@ -54,3 +54,5 @@ One link per slice result into the evidence file.
 ### Brief size rule
 
 Keep the brief to the current state: a one- or two-sentence status with the open remainder, objective, scope, acceptance tests, budget and the proposed or in-progress slice. When a slice is accepted, move its proposal section and its result block verbatim to [`evidence/WPxx-<slug>-slices.md`](evidence/) under unchanged headings (so anchors keep their slugs), add one line each to `## Slice history` and `## Result` in the brief, and point inbound links at the evidence file. Changes, tests actually run, measurements, unresolved risks and next steps stay recorded in the evidence file; separate fixtures from live evidence and estimates from measurements.
+
+Prepared working briefs for slices that are not yet proposed live in [batch 2 slices 3–5 planned briefs](../planned-slices/batch-2-slices-3-5.md); they are not accepted proposals or commitments until their own proposal commits land.
