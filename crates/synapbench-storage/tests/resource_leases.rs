@@ -1794,3 +1794,73 @@ fn tampered_stored_resource_name_fails_closed_on_task_lease_read() {
     assert_eq!(after_task.version, before_task.version);
     assert_eq!(event_count(&db, PROJECT, TASK_B), before_events);
 }
+
+#[test]
+fn tampered_stored_project_id_fails_closed_on_list() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("tampered_project.sqlite");
+    let clock = FixedClock::new(T);
+    let redactor = Redactor::empty();
+    let mut db = open_db(&path, &clock);
+    claim_tasks(&mut db, PROJECT, &[(TASK_A, "owner-a")], &clock);
+    let task_a = db.get_task(PROJECT, TASK_A).expect("task-a");
+    db.acquire_resource_lease(
+        &acquire_request(
+            PROJECT,
+            TASK_A,
+            task_a.version,
+            ResourceKind::Device,
+            DEVICE,
+            ResourceLeaseMode::Exclusive,
+            30,
+            10,
+        ),
+        LeaseProof {
+            owner: "owner-a",
+            lease_epoch: 1,
+        },
+        &clock,
+        &redactor,
+    )
+    .expect("acquire");
+
+    {
+        // A tampered row whose stored `project_id` is the invalid token
+        // "project-a " (trailing space) but still matches the project-scoped
+        // list query: the rebuilt ledger column uses the RTRIM collation so
+        // SQLite compares "project-a " equal to the valid request "project-a".
+        // `parse_lease_row` must reject the stored token before returning it.
+        let raw = Connection::open(&path).expect("raw sqlite");
+        raw.execute_batch(
+            "DROP TABLE resource_leases;
+             CREATE TABLE resource_leases (
+                 project_id TEXT NOT NULL COLLATE RTRIM,
+                 resource_kind TEXT NOT NULL,
+                 resource_name TEXT NOT NULL,
+                 lease_epoch INTEGER NOT NULL,
+                 task_id TEXT NOT NULL,
+                 task_lease_epoch INTEGER NOT NULL,
+                 mode TEXT NOT NULL,
+                 state TEXT NOT NULL,
+                 acquired_at INTEGER NOT NULL,
+                 heartbeat_at INTEGER NOT NULL,
+                 expires_at INTEGER NOT NULL,
+                 ended_at INTEGER
+             );",
+        )
+        .expect("rebuild tampered ledger");
+        raw.execute(
+            "INSERT INTO resource_leases
+                (project_id, resource_kind, resource_name, lease_epoch, task_id,
+                 task_lease_epoch, mode, state, acquired_at, heartbeat_at, expires_at, ended_at)
+             VALUES (?1, 'device', ?2, 1, ?3, 1, 'exclusive', 'active', ?4, ?4, ?5, NULL)",
+            rusqlite::params!["project-a ", DEVICE, TASK_A, T, T + 30],
+        )
+        .expect("insert tampered project id");
+    }
+    let refused = db.list_resource_leases(PROJECT, ResourceKind::Device, DEVICE);
+    match refused {
+        Err(StorageError::InvalidStoredValue(label)) => assert_eq!(label, "resource_project_id"),
+        other => panic!("expected invalid stored project id, got {other:?}"),
+    }
+}
