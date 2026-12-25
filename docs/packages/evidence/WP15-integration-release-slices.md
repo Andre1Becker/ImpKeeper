@@ -94,3 +94,16 @@ The owner reported in chat that all manual checks on the Linux desktop passed, n
 - **Extension steps:** the owner's command output and the extension audit show install, review, activate, load, deactivate and revoke. Activate to revoke ran within one second, so the data does not show a panel check between those steps.
 - **Task flow:** the instance database read after the report showed the task still waiting for approval, with no `effect_confirmed`; completion in the manual run is not confirmed by data.
 - **Not covered:** the optional second-device browser check by hand.
+
+## Live evidence — trace exports of earlier live runs, 2026-12-25
+
+Agent-executed without any provider call. Each run database was copied, the copy migrated, and `usage-report --export --canary` run with both project-B canaries; all four exports succeeded. The files stay outside the repository under `live-run/20261225T200807Z-traces`. This closes no package or gate.
+
+| Source run | Task | `task_outcome` | Export SHA-256 (prefix) |
+|---|---|---|---|
+| `20261224T152038Z-UBdW` (first provider A task) | `first-live-run` | `completed` | `ecc8c3200dff544a` |
+| `20261224T155733Z-quota-deny-bhqj` | `live-quota-deny` | unknown | `fd15f065442d5286` |
+| `20261224T155744Z-quota-handover-Opzy` | `live-quota-handover` | `completed` | `e5ec3a3483978d19` |
+| `20261225T185951Z-browser-live-EQncef` | `task-remote-browser` | `completed` | `44a5d81028bd9c58` |
+
+**Limit:** all four usage reports hold zero cost records, including runs with billed provider requests. The reports therefore do not show spend, and the zero in the denial run is not proof that nothing was spent; the broker audit (no `mistral-key` use) remains the evidence for that run.
