@@ -765,7 +765,7 @@ fn run_v2_route_fails_over_to_route_b_after_quota_error() {
         out.stdout, out.stderr
     );
     let value = out.json();
-    assert_eq!(value["contract_version"], 28);
+    assert_eq!(value["contract_version"], 29);
     assert_eq!(value["outcome"], "completed");
     assert_eq!(value["status"], "completed");
     assert_eq!(value["answer"], ANSWER);
@@ -840,7 +840,7 @@ fn run_v2_file_denial_caps_stored_authorization_without_route_b_request() {
         out.stdout, out.stderr
     );
     let value = out.json();
-    assert_eq!(value["contract_version"], 28);
+    assert_eq!(value["contract_version"], 29);
     assert_eq!(value["outcome"], "waiting");
     assert_eq!(value["status"], "waiting_for_quota");
     assert_eq!(value["reason"], "quota_exhausted");
@@ -1026,7 +1026,7 @@ fn run_v1_positional_route_keeps_waiting_without_failover() {
     let out = cli(&fixture.run_args(&route));
     assert!(out.success, "run failed: stderr={}", out.stderr);
     let value = out.json();
-    assert_eq!(value["contract_version"], 28);
+    assert_eq!(value["contract_version"], 29);
     assert_eq!(value["outcome"], "waiting");
     assert_eq!(value["wait_reason"], "quota");
     assert_eq!(fixture.server_a.count(), 2);
@@ -1064,9 +1064,9 @@ fn serve_v2_route_completes_seeded_task_through_failover_in_one_tick() {
     let lines = out.lines();
     assert_eq!(lines.len(), 2, "one tick and one summary: {lines:?}");
     let tick = &lines[0];
-    assert_eq!(tick["contract_version"], 28);
+    assert_eq!(tick["contract_version"], 29);
     assert_eq!(tick["kind"], "ran");
-    assert_eq!(tick["runner"]["contract_version"], 28);
+    assert_eq!(tick["runner"]["contract_version"], 29);
     assert_eq!(tick["runner"]["outcome"], "completed");
     assert_eq!(tick["runner"]["answer"], ANSWER);
     assert_eq!(tick["runner"]["provider_turns"], 3);
@@ -1130,7 +1130,7 @@ fn serve_v2_route_revalidates_due_quota_wait() {
     assert_eq!(lines[0]["task_id"], TASK);
     assert_eq!(lines[0]["reason"], "quota_wait_due");
     let runner = &lines[0]["runner"];
-    assert_eq!(runner["contract_version"], 28);
+    assert_eq!(runner["contract_version"], 29);
     assert_eq!(runner["outcome"], "waiting");
     assert_eq!(runner["status"], "waiting_for_quota");
     assert_eq!(runner["reason"], "quota_exhausted");
@@ -1164,7 +1164,7 @@ fn serve_v2_route_revalidates_due_quota_wait() {
     assert_eq!(lines[0]["kind"], "ran");
     assert_eq!(lines[0]["reason"], "quota_wait_due");
     let runner = &lines[0]["runner"];
-    assert_eq!(runner["contract_version"], 28);
+    assert_eq!(runner["contract_version"], 29);
     assert_eq!(runner["outcome"], "completed");
     assert_eq!(runner["answer"], ANSWER);
     assert_eq!(runner["tool_dispatched"], false);
@@ -1289,6 +1289,18 @@ fn serve_v2_denied_fallback_quota_wait_wakes_after_restart_and_completes_on_prim
     assert_eq!(fixture.event_count(TASK, "effect_confirmed"), 1);
     assert_eq!(fixture.journal_rows().len(), 1);
 
+    // Without a reported reset the default backoff starts at 10 s plus at most
+    // 25 % jitter.
+    let delay: i64 = rusqlite::Connection::open(&fixture.db)
+        .expect("open db")
+        .query_row(
+            "SELECT next_eligible_at - updated_at FROM tasks WHERE task_id = ?1",
+            [TASK],
+            |row| row.get(0),
+        )
+        .expect("planned delay");
+    assert!((10..=13).contains(&delay), "planned delay: {delay}");
+
     // The service process is gone; the wait becomes due and a fresh service
     // process starts without injection on the same database and denied route.
     fixture.make_quota_wait_due();
@@ -1304,7 +1316,7 @@ fn serve_v2_denied_fallback_quota_wait_wakes_after_restart_and_completes_on_prim
     assert_eq!(lines[0]["task_id"], TASK);
     assert_eq!(lines[0]["reason"], "quota_wait_due");
     let resumed = &lines[0]["runner"];
-    assert_eq!(resumed["contract_version"], 28);
+    assert_eq!(resumed["contract_version"], 29);
     assert_eq!(resumed["outcome"], "completed");
     assert_eq!(resumed["status"], "completed");
     assert_eq!(resumed["answer"], ANSWER);
@@ -1407,7 +1419,7 @@ fn run_v2_injected_continuation_quota_fails_over_without_contacting_provider_a()
         out.stdout, out.stderr
     );
     let value = out.json();
-    assert_eq!(value["contract_version"], 28);
+    assert_eq!(value["contract_version"], 29);
     assert_eq!(value["outcome"], "completed");
     assert_eq!(value["status"], "completed");
     assert_eq!(value["answer"], ANSWER);
@@ -1480,7 +1492,7 @@ fn run_v2_injected_quota_denied_fallback_waits_without_provider_b_or_cost() {
         out.stdout, out.stderr
     );
     let value = out.json();
-    assert_eq!(value["contract_version"], 28);
+    assert_eq!(value["contract_version"], 29);
     assert_eq!(value["outcome"], "waiting");
     assert_eq!(value["status"], "waiting_for_quota");
     assert_eq!(value["reason"], "quota_exhausted");
@@ -1534,7 +1546,7 @@ fn run_v1_route_injected_quota_waits_without_failover_or_spend() {
     let out = cli(&fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "2"]));
     assert!(out.success, "run failed: stderr={}", out.stderr);
     let value = out.json();
-    assert_eq!(value["contract_version"], 28);
+    assert_eq!(value["contract_version"], 29);
     assert_eq!(value["outcome"], "waiting");
     assert_eq!(value["status"], "waiting");
     assert_eq!(value["reason"], "quota_exhausted");
@@ -1571,7 +1583,7 @@ fn run_v2_injected_quota_beyond_requests_never_triggers_and_is_unlabelled() {
     let out = cli(&fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "3"]));
     assert!(out.success, "run failed: stderr={}", out.stderr);
     let value = out.json();
-    assert_eq!(value["contract_version"], 28);
+    assert_eq!(value["contract_version"], 29);
     assert_eq!(value["outcome"], "completed");
     assert_eq!(value["answer"], ANSWER);
     assert_eq!(value["provider_turns"], 2);
@@ -1642,7 +1654,7 @@ fn run_v2_injects_failover_handover_turn_at_third_request() {
     let out = cli(&fixture.run_args_with(Some(&route), &["--inject-quota-at-request", "3"]));
     assert!(out.success, "run failed: stderr={}", out.stderr);
     let value = out.json();
-    assert_eq!(value["contract_version"], 28);
+    assert_eq!(value["contract_version"], 29);
     assert_eq!(value["outcome"], "waiting");
     assert_eq!(value["status"], "waiting");
     assert_eq!(value["reason"], "quota_exhausted");
@@ -1696,9 +1708,9 @@ fn serve_v2_injected_quota_fails_over_in_one_tick() {
     let lines = out.lines();
     assert_eq!(lines.len(), 2, "one tick and one summary: {lines:?}");
     let tick = &lines[0];
-    assert_eq!(tick["contract_version"], 28);
+    assert_eq!(tick["contract_version"], 29);
     assert_eq!(tick["kind"], "ran");
-    assert_eq!(tick["runner"]["contract_version"], 28);
+    assert_eq!(tick["runner"]["contract_version"], 29);
     assert_eq!(tick["runner"]["outcome"], "completed");
     assert_eq!(tick["runner"]["answer"], ANSWER);
     assert_eq!(tick["runner"]["injected_quota"], true);

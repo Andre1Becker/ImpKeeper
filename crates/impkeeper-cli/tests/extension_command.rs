@@ -439,7 +439,7 @@ impl Service {
         let ready: Value =
             serde_json::from_str(&lines.recv_timeout(Duration::from_secs(30)).unwrap()).unwrap();
         assert_eq!(ready["kind"], "product_api_ready");
-        assert_eq!(ready["contract_version"], 28);
+        assert_eq!(ready["contract_version"], 29);
         let mut service = Self {
             child,
             lines,
