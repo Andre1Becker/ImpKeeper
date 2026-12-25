@@ -6,7 +6,7 @@
 | Interface contract | `UI_CONTRACT_VERSION = 36` |
 | Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 12` |
 | Owner | [WP12 Interface](../packages/WP12-interface.md) |
-| Latest change | Version 36, 2026-12-24, [ADR 0150](../adr/0150-wp12-optimization-management-view.md): optimization management read-only view (fixture-backed), accepted 2026-12-25 under the standing owner approval with passing implementation CI run [51697861207](https://github.com/Andre1Becker/SynapBench/actions/runs/51697861207) on `cf0c674`; the record commit adds the acceptance-commit CI run; Version 35 recorded 2026-12-24 under ADR 0148 |
+| Latest change | Version 36, 2026-12-24, [ADR 0150](../adr/0150-wp12-optimization-management-view.md): optimization management read-only view (fixture-backed), accepted 2026-12-25 under the standing owner approval with passing implementation CI run [51697861207](https://github.com/Andre1Becker/SynapBench/actions/runs/51697861207) on `cf0c674`; acceptance-commit CI run [51702541073](https://github.com/Andre1Becker/SynapBench/actions/runs/51702541073) on `af17a06` passed (commit-policy, ui, desktop and checks jobs all succeeded); Version 35 recorded 2026-12-24 under ADR 0148 |
 | History and evidence | [Version changelog](changelog/interface-contracts.md), [WP12 slice evidence](../packages/evidence/WP12-interface-slices.md), [WP13 brief](../packages/WP13-live-ui-dashboards.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
