@@ -1276,7 +1276,7 @@ checks["route scope read returns the owner project listing"] = (
     seq_rc == 0
     and rs.get("status") == 200
     and sorted(rb.keys()) == ["contract_version", "project_id", "settings", "truncated"]
-    and rb.get("contract_version") == 13
+    and rb.get("contract_version") == 14
     and rb.get("project_id") == project
     and rb.get("settings") == []
     and rb.get("truncated") is False
@@ -1323,7 +1323,7 @@ checks[
     and inbox.get("status") == 200
     and sorted(inbox.get("wrapper_keys") or [])
     == ["approvals", "contract_version", "project_id", "truncated"]
-    and inbox.get("contract_version") == 13
+    and inbox.get("contract_version") == 14
     and inbox.get("project_id") == project
     and inbox.get("truncated") is False
     and inbox.get("count") == 1
@@ -1342,7 +1342,7 @@ checks[
     and after_wrong.get("count") == 1
     and after_wrong_first.get("status") == "pending"
     and approve.get("status") == 200
-    and approve.get("contract_version") == 13
+    and approve.get("contract_version") == 14
     and approved.get("status") == "approved"
     and str(approved.get("decided_by") or "").startswith("remote:")
 )
@@ -1407,7 +1407,7 @@ checks[
 ] = (
     seq_rc == 0
     and stop_activate.get("status") == 200
-    and stop_activate.get("contract_version") == 13
+    and stop_activate.get("contract_version") == 14
     and stop_state.get("active") is True
     and stop_state.get("version") == 1
     and stop_state.get("stop_epoch") == 1
@@ -1456,7 +1456,7 @@ checks["emergency stop release refuses a stale version and keeps the unselected 
     and release_stale.get("status") == 409
     and release_stale.get("error") == "version_conflict"
     and release.get("status") == 200
-    and release.get("contract_version") == 13
+    and release.get("contract_version") == 14
     and release_state.get("active") is False
     and release_state.get("version") == 2
     and release_state.get("stop_epoch") == 1
@@ -1489,7 +1489,7 @@ checks[
 ] = (
     seq_rc == 0
     and approve_after.get("status") == 200
-    and approve_after.get("contract_version") == 13
+    and approve_after.get("contract_version") == 14
     and approved_after.get("status") == "approved"
     and str(approved_after.get("decided_by") or "").startswith("remote:")
     and resume_after.get("status") == 200
