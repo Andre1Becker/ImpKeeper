@@ -1,6 +1,6 @@
 # ADR 0159 — WP05 bounded quota-wake retry and non-fatal refused wake
 
-- Status: proposed 2026-12-25 under the standing owner approval.
+- Status: accepted 2026-12-25 under the standing owner approval with local fixture/real-process evidence and passing implementation CI run [51852250136](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51852250136) on `4a06b41` ([result](../packages/evidence/WP05-orchestrator-slices.md#accepted-slice--bounded-quota-wake-retry)).
 - Decision scope: the durable wait attempt of the runner failover path, what happens when the attempts are used up, and what the service loop does when a wake is refused ([runner contract](../contracts/runner-contracts.md) version 31). No migration, event type, route or dependency.
 
 ## Context
