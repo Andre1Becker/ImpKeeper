@@ -12,8 +12,10 @@
  * confirmation (one request per user action, never retried automatically).
  * The approval inbox loads pending approvals only on explicit request and
  * sends one confirmed approve or deny decision bound to the approval
- * summary's scope hash. Composer drafts are kept in local storage per project
- * and task and are never sent.
+ * summary's scope hash. The read-only Extensions section loads the project's
+ * live extension metadata only on explicit request and never offers install,
+ * review, activate, deactivate or revoke controls. Composer drafts are kept
+ * in local storage per project and task and are never sent.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
@@ -26,6 +28,7 @@ import {
   LIVE_EMERGENCY_MAX_SELECTED,
   LIVE_EMERGENCY_REPORT_LIMIT,
   LIVE_ERROR_FRESH_REAUTH,
+  LIVE_EXTENSIONS_LIMIT,
   LIVE_GOAL_MAX_CHARS,
   LIVE_NOTE_MAX_CHARS,
   LIVE_PAYLOAD_INVALID,
@@ -62,6 +65,7 @@ import {
   isLiveSteerNote,
   isLiveTaskToken,
   listLiveApprovals,
+  listLiveExtensions,
   listLiveRouteScope,
   liveApprovalDecisionErrorLabel,
   liveErrorLabel,
@@ -83,6 +87,7 @@ import {
   writeLiveGoalDraft,
   type LiveApprovalDecision,
   type LiveApprovalList,
+  type LiveExtensionsList,
   type LiveApprovalSummary,
   type LiveControlAction,
   type LiveDraftStorage,
@@ -513,6 +518,11 @@ export function LiveWorkspace({
   const approvalFocusReturnRef = useRef<HTMLButtonElement | null>(null);
   const approvalConfirmRef = useRef<HTMLButtonElement | null>(null);
   const approvalFallbackRef = useRef<HTMLButtonElement | null>(null);
+  const [extensionsList, setExtensionsList] = useState<LiveExtensionsList | null>(null);
+  const [extensionsStale, setExtensionsStale] = useState(false);
+  const [extensionsError, setExtensionsError] = useState<string | null>(null);
+  const [extensionsLoadBusy, setExtensionsLoadBusy] = useState(false);
+  const extensionsLoadBusyRef = useRef(false);
   const [routeScopeList, setRouteScopeList] = useState<LiveRouteScopeList | null>(null);
   const [routeScopeError, setRouteScopeError] = useState<string | null>(null);
   const [routeScopeStatus, setRouteScopeStatus] = useState<string | null>(null);
@@ -611,6 +621,11 @@ export function LiveWorkspace({
     setPendingApproval(null);
     setApprovalError(null);
     setApprovalStatus(null);
+    extensionsLoadBusyRef.current = false;
+    setExtensionsLoadBusy(false);
+    setExtensionsList(null);
+    setExtensionsStale(false);
+    setExtensionsError(null);
     routeScopeLoadBusyRef.current = false;
     setRouteScopeLoadBusy(false);
     routeScopeBusyRef.current = false;
@@ -1437,6 +1452,37 @@ export function LiveWorkspace({
     setApprovalList(result.value);
   };
 
+  const loadExtensions = async () => {
+    if (connectedProject === null || extensionsLoadBusyRef.current) {
+      return;
+    }
+    const project = connectedProject;
+    const epoch = sessionEpochRef.current;
+    const hadList = extensionsList !== null && extensionsList.extensions.length > 0;
+    extensionsLoadBusyRef.current = true;
+    setExtensionsLoadBusy(true);
+    setExtensionsError(null);
+    const result = await listLiveExtensions({
+      apiBase: base,
+      projectId: project,
+      fetchImpl,
+    });
+    if (sessionEpochRef.current !== epoch) {
+      return;
+    }
+    extensionsLoadBusyRef.current = false;
+    setExtensionsLoadBusy(false);
+    if (!result.ok) {
+      setExtensionsError(writeErrorText(result.label));
+      if (hadList) {
+        setExtensionsStale(true);
+      }
+      return;
+    }
+    setExtensionsList(result.value);
+    setExtensionsStale(false);
+  };
+
   const reviewApproval = (approval: LiveApprovalSummary, decision: LiveApprovalDecision) => {
     if (connectedProject === null || approvalBusyRef.current) {
       return;
@@ -2226,8 +2272,9 @@ export function LiveWorkspace({
           task, send a steering note with optional invalidated steps and approvals, load the pending
           approval inbox with confirmation-gated decisions, load or change stored route-scope
           settings with confirmation-gated set, clear and pin-approval requests and load, activate
-          or release the instance-global emergency stop with confirmation here; approval creation
-          and pause stay outside this view.
+          or release the instance-global emergency stop with confirmation here. The view also loads
+          the project's live extension metadata read-only on an explicit request without
+          confirmation; approval creation and pause stay outside this view.
         </p>
       </header>
 
@@ -3468,6 +3515,104 @@ export function LiveWorkspace({
               <p className="sb-live-status" role="status" data-testid="live-route-scope-status">
                 {routeScopeStatus}
               </p>
+            ) : null}
+          </section>
+
+          <section
+            className="sb-live-card"
+            aria-label="Extensions"
+            data-testid="live-extensions"
+            data-live-source="live"
+          >
+            <h2>Extensions</h2>
+            <p className="sb-live-hint" data-testid="live-extensions-note">
+              Live read-only extension metadata for the connected project, separate from the fixture
+              Extensions view. Loading is explicit and never polls. Installing, reviewing,
+              activating, deactivating and revoking run through the <code>impkeeper extension</code>{' '}
+              operator command.
+            </p>
+            <div className="sb-live-actions">
+              <button
+                type="button"
+                className="sb-live-button"
+                data-testid="live-extensions-load"
+                disabled={extensionsLoadBusy}
+                onClick={() => {
+                  void loadExtensions();
+                }}
+              >
+                Load extensions
+              </button>
+            </div>
+            {extensionsLoadBusy ? (
+              <p className="sb-live-empty" role="status" data-testid="live-extensions-loading">
+                Loading extensions…
+              </p>
+            ) : null}
+            {extensionsList === null ? (
+              <p className="sb-live-empty" data-testid="live-extensions-empty">
+                No extensions loaded.
+              </p>
+            ) : extensionsList.extensions.length === 0 ? (
+              <p className="sb-live-empty" data-testid="live-extensions-empty">
+                No extensions installed for this project.
+              </p>
+            ) : (
+              <ul className="sb-live-approvals" data-testid="live-extensions-list">
+                {extensionsList.extensions.map((extension) => (
+                  <li
+                    key={`${extension.extension_id}:${extension.version}:${extension.install_scope}`}
+                    className="sb-live-approval"
+                    data-testid={`live-extension-${extension.extension_id}-${extension.version}-${extension.install_scope}`}
+                  >
+                    <span className="sb-live-task-head">
+                      <code className="sb-live-task-id">
+                        {extension.extension_id}@{extension.version}
+                      </code>
+                      <span className="sb-live-conn-state">
+                        <span className="ph ph-puzzle-piece" aria-hidden="true" />
+                        {extension.extension_type}
+                      </span>
+                    </span>
+                    <span className="sb-live-task-meta">
+                      Name {extension.name} · Install scope {extension.install_scope} · Install
+                      state {extension.install_state} · Review {extension.review_state} · Project
+                      activation {extension.project_activation_state}
+                    </span>
+                    <span className="sb-live-task-meta">
+                      Permission digest <code>{extension.permission_digest}</code>
+                    </span>
+                    <span className="sb-live-task-meta">
+                      Credentials{' '}
+                      {extension.credential_names.length === 0
+                        ? 'None'
+                        : extension.credential_names.join(', ')}{' '}
+                      · Requested permissions{' '}
+                      {extension.requested_permissions.length === 0
+                        ? 'None'
+                        : extension.requested_permissions
+                            .map((permission) => `${permission.kind}: ${permission.target}`)
+                            .join(', ')}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {extensionsList?.truncated ? (
+              <p className="sb-live-hint" data-testid="live-extensions-truncated">
+                The extension listing is capped at {LIVE_EXTENSIONS_LIMIT} rows; more may exist.
+              </p>
+            ) : null}
+            {extensionsStale ? (
+              <p className="sb-live-hint" role="status" data-testid="live-extensions-stale">
+                The last refresh failed; the extension rows shown may be stale.
+              </p>
+            ) : null}
+            {extensionsError !== null ? (
+              <div className="sb-live-banner" role="alert" data-testid="live-extensions-error">
+                <span className="ph ph-warning-circle" aria-hidden="true" />
+                <span>{extensionsError}</span>
+              </div>
             ) : null}
           </section>
 

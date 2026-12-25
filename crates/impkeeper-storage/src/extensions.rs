@@ -812,6 +812,21 @@ pub struct ExtensionActivationRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionOverviewRecord {
+    pub extension_id: String,
+    pub version: String,
+    pub extension_type: ExtensionType,
+    pub name: String,
+    pub install_scope: InstallScope,
+    pub install_state: InstallState,
+    pub permissions: Vec<PermissionRequest>,
+    pub credential_names: Vec<String>,
+    pub permission_digest: String,
+    pub reviewed: bool,
+    pub project_activation: Availability,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtensionInstructions {
     pub extension_id: String,
     pub version: String,
@@ -3410,6 +3425,62 @@ impl Database {
         let mut installs = visible_installs(&self.conn, project_id)?;
         installs.truncate(limit as usize);
         Ok(installs.into_iter().map(|install| install.record).collect())
+    }
+
+    /// Bounded metadata-only overview (at most `MAX_EXTENSION_LIST` = 256
+    /// rows) of the installs visible to the project: its own project installs
+    /// and global installs in ascending install order. Each row carries the
+    /// stored manifest name, requested permissions sorted by kind order then
+    /// target, credential names sorted ascending, the permission digest,
+    /// whether this project has a review matching that digest, and the WP09
+    /// availability resolved for the project request context
+    /// (`ScopeContext::project(project_id)`). Refuses a missing or drifted
+    /// extension schema with `extension_schema`. Never reads or returns
+    /// instruction bodies, file contents, approval references or actors.
+    pub fn list_extension_overview_bounded(
+        &self,
+        project_id: &str,
+    ) -> Result<(Vec<ExtensionOverviewRecord>, bool), StorageError> {
+        require_extension_schema(&self.conn)?;
+        validate_project(project_id)?;
+        let limit = i64::from(MAX_EXTENSION_LIST);
+        let mut stmt = self.conn.prepare(&format!(
+            "{INSTALL_SELECT}
+             WHERE (install_scope = 'project' AND project_id = ?1) OR install_scope = 'global'
+             ORDER BY install_seq ASC LIMIT ?2"
+        ))?;
+        let raws = stmt
+            .query_map(params![project_id, limit + 1], raw_install)?
+            .collect::<Result<Vec<_>, _>>()?;
+        let truncated = raws.len() > MAX_EXTENSION_LIST as usize;
+        let context = ScopeContext::project(project_id);
+        let mut rows = Vec::new();
+        for raw in raws.into_iter().take(MAX_EXTENSION_LIST as usize) {
+            let install = decode_install(raw)?;
+            let mut permissions = install.record.manifest.permissions.clone();
+            permissions
+                .sort_by(|a, b| (a.kind, a.target.as_str()).cmp(&(b.kind, b.target.as_str())));
+            let mut credential_names = install.record.manifest.credentials.clone();
+            credential_names.sort();
+            let rules = install_rules(&self.conn, project_id, install.install_seq)?;
+            let project_activation = resolve_availability(&rules, &context);
+            let reviewed = load_review(&self.conn, project_id, &install)?
+                .is_some_and(|review| review.permission_digest == install.record.permission_digest);
+            rows.push(ExtensionOverviewRecord {
+                extension_id: install.record.extension_id,
+                version: install.record.version,
+                extension_type: install.record.extension_type,
+                name: install.record.manifest.name,
+                install_scope: install.record.install_scope,
+                install_state: install.record.state,
+                permissions,
+                credential_names,
+                permission_digest: install.record.permission_digest,
+                reviewed,
+                project_activation,
+            });
+        }
+        Ok((rows, truncated))
     }
 
     /// Inventory metadata of one visible install (never file content).

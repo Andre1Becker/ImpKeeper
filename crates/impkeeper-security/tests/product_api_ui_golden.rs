@@ -34,6 +34,7 @@ use impkeeper_security::remote::{
 };
 use impkeeper_storage::{Database, Transition};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const PROJECT: &str = "golden-project";
 const TASK: &str = "task-alpha";
@@ -278,6 +279,92 @@ fn enroll_with_token(addr: SocketAddr, token: &str) -> (String, String) {
     (cookie, csrf)
 }
 
+const EXTENSION_MANIFEST: &str =
+    include_str!("../../../fixtures/extensions/local_skill/manifest.json");
+
+fn golden_permission_digest() -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"synapbench-extension-permissions-v1\n");
+    for line in [
+        "credential\0docs-token",
+        "permission\0file_read\0reports/test-report.json",
+        "tool\0read_test_report",
+    ] {
+        hasher.update(line.as_bytes());
+        hasher.update(b"\n");
+    }
+    hex::encode(hasher.finalize())
+}
+
+/// Seeds one reviewed and project-activated extension install plus one global
+/// metadata-only install for the contract-version-13 extensions listing. The
+/// instruction bodies carry canaries that must never appear in the wire
+/// response.
+fn seed_golden_extensions(db_path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    let conn = rusqlite::Connection::open(db_path)?;
+    let digest = golden_permission_digest();
+    let insert = |scope: &str,
+                  project: &str,
+                  id: &str,
+                  version: &str,
+                  manifest: &str,
+                  body: &str|
+     -> Result<i64, rusqlite::Error> {
+        conn.execute(
+            "INSERT INTO extension_installs
+                (install_scope, project_id, extension_id, version, extension_type,
+                 integrity_digest, permission_digest, origin_kind, state, manifest_json,
+                 instruction_body, file_count, installed_by, installed_at)
+             VALUES (?1, ?2, ?3, ?4, 'skill', ?5, ?6, 'local_directory', 'installed_disabled',
+                     ?7, ?8, 1, 'operator', ?9)",
+            rusqlite::params![
+                scope,
+                project,
+                id,
+                version,
+                "b".repeat(64),
+                digest,
+                manifest,
+                body,
+                NOW,
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    };
+    let project_seq = insert(
+        "project",
+        PROJECT,
+        "release-notes",
+        "1.0.0",
+        EXTENSION_MANIFEST,
+        "GOLDEN_BODY_CANARY_DO_NOT_SHIP",
+    )?;
+    let global_manifest = EXTENSION_MANIFEST.replace("\"1.0.0\"", "\"2.0.0\"");
+    insert(
+        "global",
+        "",
+        "release-notes",
+        "2.0.0",
+        &global_manifest,
+        "GOLDEN_GLOBAL_CANARY_DO_NOT_SHIP",
+    )?;
+    conn.execute(
+        "INSERT INTO extension_reviews
+            (project_id, install_seq, permission_digest, approval_ref, reviewed_by, reviewed_at)
+         VALUES (?1, ?2, ?3, 'approval-golden-extension-ref', 'owner', ?4)",
+        rusqlite::params![PROJECT, project_seq, digest, NOW],
+    )?;
+    conn.execute(
+        "INSERT INTO extension_activations
+            (project_id, install_seq, scope_kind, scope_id, state, approval_ref,
+             updated_by, created_at, updated_at)
+         VALUES (?1, ?2, 'project', ?1, 'active', 'approval-golden-extension-ref',
+                 'owner', ?3, ?3)",
+        rusqlite::params![PROJECT, project_seq, NOW],
+    )?;
+    Ok(())
+}
+
 /// Real write-route wire responses from a durable WP02 loopback product server
 /// with both the product data and product control sources.
 fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::Error>> {
@@ -287,6 +374,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
     let redactor = Redactor::empty();
     let mut writer = Database::open_migrated(&db_path, clock.as_ref(), &mut random)?;
     writer.create_task(PROJECT, TASK, clock.as_ref(), &redactor)?;
+    seed_golden_extensions(&db_path)?;
     let read_db = Database::open_migrated(&db_path, clock.as_ref(), &mut random)?;
     let control_db = Database::open_migrated(&db_path, clock.as_ref(), &mut random)?;
     let clock_dyn: Arc<dyn Clock> = Arc::new(SharedClock(Arc::clone(clock)));
@@ -1452,6 +1540,25 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         "emergency stop get after release reports inactive"
     );
 
+    let extensions_list = get(
+        addr,
+        &format!("/api/v1/projects/{PROJECT}/extensions"),
+        Some(&cookie),
+        None,
+    );
+    assert_eq!(extensions_list.status, 200, "extensions list");
+    let extensions_list_value = json_body(&extensions_list);
+    assert_eq!(extensions_list_value["contract_version"], 13);
+    assert_eq!(
+        extensions_list_value["extensions"].as_array().map(Vec::len),
+        Some(2),
+        "golden extensions list"
+    );
+    assert!(
+        !extensions_list_value.to_string().contains("CANARY"),
+        "no body canary in extensions golden"
+    );
+
     server.shutdown();
     Ok(json!({
         "reauth_success": response_record(&reauth_success),
@@ -1529,6 +1636,7 @@ fn generate_write(clock: &Arc<FixedClock>) -> Result<Value, Box<dyn std::error::
         "route_scope_pin_denied": response_record(&route_scope_pin_denied),
         "route_scope_pin_mismatch": response_record(&route_scope_pin_mismatch),
         "route_scope_pin_consumed": response_record(&route_scope_pin_consumed),
+        "extensions_list": response_record(&extensions_list),
         "route_scope_set_approved": response_record(&route_scope_set_approved),
     }))
 }

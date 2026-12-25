@@ -19,6 +19,7 @@ use impkeeper_storage::{
     TriggerControl, TriggerDraft, TriggerKind, WaitRequest, migrations,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const NOW: i64 = 1_767_225_600;
 
@@ -2780,4 +2781,264 @@ fn schema_33_quota_snapshots_fail_closed_on_window_label_and_upgrade_preserves_r
     assert_eq!(listed[0].used_value, Some(303));
     assert_eq!(listed[0].window_label.as_deref(), Some("5h"));
     assert!(!truncated);
+}
+
+#[test]
+fn list_extension_overview_bounded_filters_orders_truncates_and_reports_state() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("extensions-overview.sqlite");
+    let clock = FixedClock::new(NOW);
+    let mut random = DeterministicRandom::new(9);
+    drop(Database::open_migrated(&path, &clock, &mut random).expect("migrate"));
+
+    const MANIFEST: &str = include_str!("../../../fixtures/extensions/local_skill/manifest.json");
+    let digest = {
+        let mut hasher = Sha256::new();
+        hasher.update(b"synapbench-extension-permissions-v1\n");
+        for line in [
+            "credential\0docs-token",
+            "permission\0file_read\0reports/test-report.json",
+            "tool\0read_test_report",
+        ] {
+            hasher.update(line.as_bytes());
+            hasher.update(b"\n");
+        }
+        hex::encode(hasher.finalize())
+    };
+    let integrity = "b".repeat(64);
+    let insert_install = |conn: &rusqlite::Connection,
+                          scope: &str,
+                          project_id: &str,
+                          id: &str,
+                          version: &str,
+                          manifest: &str,
+                          body: &str|
+     -> i64 {
+        conn.execute(
+            "INSERT INTO extension_installs
+                (install_scope, project_id, extension_id, version, extension_type,
+                 integrity_digest, permission_digest, origin_kind, state, manifest_json,
+                 instruction_body, file_count, installed_by, installed_at)
+             VALUES (?1, ?2, ?3, ?4, 'skill', ?5, ?6, 'local_directory', 'installed_disabled',
+                     ?7, ?8, 1, 'operator', ?9)",
+            rusqlite::params![
+                scope, project_id, id, version, integrity, digest, manifest, body, NOW
+            ],
+        )
+        .expect("insert fixture install");
+        conn.last_insert_rowid()
+    };
+
+    let project_manifest = MANIFEST.to_string();
+    let global_manifest = MANIFEST.replace("\"1.0.0\"", "\"2.0.0\"");
+    let restricted_manifest = MANIFEST
+        .replace("\"release-notes\"", "\"restricted-skill\"")
+        .replace("\"Release notes\"", "\"Restricted skill\"");
+    let foreign_manifest = MANIFEST
+        .replace("\"release-notes\"", "\"foreign-ext\"")
+        .replace("\"Release notes\"", "\"Foreign extension\"");
+
+    let (project_seq, global_seq, restricted_seq, foreign_seq) = {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let project_seq = insert_install(
+            &conn,
+            "project",
+            "project-a",
+            "release-notes",
+            "1.0.0",
+            &project_manifest,
+            "PROJECT-A-BODY-CANARY-0001",
+        );
+        let global_seq = insert_install(
+            &conn,
+            "global",
+            "",
+            "release-notes",
+            "2.0.0",
+            &global_manifest,
+            "GLOBAL-BODY-CANARY-0002",
+        );
+        let restricted_seq = insert_install(
+            &conn,
+            "project",
+            "project-a",
+            "restricted-skill",
+            "1.0.0",
+            &restricted_manifest,
+            "RESTRICTED-BODY-CANARY-0003",
+        );
+        let foreign_seq = insert_install(
+            &conn,
+            "project",
+            "project-b",
+            "foreign-ext",
+            "1.0.0",
+            &foreign_manifest,
+            "FOREIGN-BODY-CANARY-0004",
+        );
+        conn.execute(
+            "INSERT INTO extension_reviews
+                (project_id, install_seq, permission_digest, approval_ref, reviewed_by, reviewed_at)
+             VALUES ('project-a', ?1, ?2, 'approval-overview-1', 'owner', ?3)",
+            rusqlite::params![project_seq, digest, NOW],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO extension_reviews
+                (project_id, install_seq, permission_digest, approval_ref, reviewed_by, reviewed_at)
+             VALUES ('project-a', ?1, ?2, 'approval-overview-2', 'owner', ?3)",
+            rusqlite::params![restricted_seq, digest, NOW],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO extension_activations
+                (project_id, install_seq, scope_kind, scope_id, state, approval_ref,
+                 updated_by, created_at, updated_at)
+             VALUES ('project-a', ?1, 'project', 'project-a', 'active', 'approval-overview-1',
+                     'owner', ?2, ?2)",
+            rusqlite::params![project_seq, NOW],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO extension_activations
+                (project_id, install_seq, scope_kind, scope_id, state, approval_ref,
+                 updated_by, created_at, updated_at)
+             VALUES ('project-a', ?1, 'project', 'project-a', 'revoked', NULL,
+                     'owner', ?2, ?2)",
+            rusqlite::params![restricted_seq, NOW],
+        )
+        .unwrap();
+        (project_seq, global_seq, restricted_seq, foreign_seq)
+    };
+    assert!(project_seq > 0 && global_seq > project_seq);
+    assert!(restricted_seq > global_seq && foreign_seq > restricted_seq);
+
+    let db = Database::open(&path).expect("open migrated");
+    let (rows, truncated) = db
+        .list_extension_overview_bounded("project-a")
+        .expect("bounded overview");
+    assert!(!truncated);
+    assert_eq!(rows.len(), 3, "own project installs and the global install");
+    let order: Vec<(&str, &str, &str)> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.extension_id.as_str(),
+                row.version.as_str(),
+                row.install_scope.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        order,
+        vec![
+            ("release-notes", "1.0.0", "project"),
+            ("release-notes", "2.0.0", "global"),
+            ("restricted-skill", "1.0.0", "project"),
+        ]
+    );
+    assert!(
+        rows.iter()
+            .all(|row| row.install_state.as_str() == "installed_disabled")
+    );
+
+    let project = &rows[0];
+    assert_eq!(project.name, "Release notes");
+    assert_eq!(project.extension_type.as_str(), "skill");
+    assert_eq!(project.permission_digest, digest);
+    assert_eq!(project.permissions.len(), 1);
+    assert_eq!(project.permissions[0].kind.as_str(), "file_read");
+    assert_eq!(project.permissions[0].target, "reports/test-report.json");
+    assert_eq!(project.credential_names, vec!["docs-token".to_string()]);
+    assert!(project.reviewed);
+    assert_eq!(project.project_activation.as_str(), "active");
+
+    let global = &rows[1];
+    assert!(!global.reviewed, "no review row for the global install");
+    assert_eq!(
+        global.project_activation.as_str(),
+        "inactive",
+        "a global install stays metadata-only without this project's activation"
+    );
+
+    let restricted = &rows[2];
+    assert!(restricted.reviewed);
+    assert_eq!(restricted.project_activation.as_str(), "denied");
+
+    let foreign_rows = db
+        .list_extension_overview_bounded("project-b")
+        .expect("project-b overview");
+    assert!(
+        foreign_rows
+            .0
+            .iter()
+            .all(|row| row.extension_id != "restricted-skill")
+    );
+    assert!(
+        foreign_rows
+            .0
+            .iter()
+            .any(|row| row.extension_id == "foreign-ext")
+    );
+    assert!(
+        !foreign_rows
+            .0
+            .iter()
+            .any(|row| row.name == "Release notes" && row.install_scope.as_str() == "project")
+    );
+
+    // Grow the visible listing to the 256-row bound, then past it.
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        for index in 0..253 {
+            let id = format!("bulk-{index:03}");
+            let manifest = MANIFEST.replace("\"release-notes\"", &format!("\"{id}\""));
+            insert_install(
+                &conn,
+                "project",
+                "project-a",
+                &id,
+                "1.0.0",
+                &manifest,
+                "BULK-BODY",
+            );
+        }
+    }
+    let (capped, truncated) = db
+        .list_extension_overview_bounded("project-a")
+        .expect("overview at bound");
+    assert_eq!(capped.len(), 256);
+    assert!(!truncated, "exactly 256 visible rows is not truncated");
+    assert_eq!(capped[0].extension_id, "release-notes");
+    assert_eq!(capped[255].extension_id, "bulk-252");
+
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let manifest = MANIFEST.replace("\"release-notes\"", "\"bulk-253\"");
+        insert_install(
+            &conn,
+            "project",
+            "project-a",
+            "bulk-253",
+            "1.0.0",
+            &manifest,
+            "BULK-BODY",
+        );
+    }
+    let (truncated_rows, truncated) = db
+        .list_extension_overview_bounded("project-a")
+        .expect("overview past bound");
+    assert_eq!(truncated_rows.len(), 256);
+    assert!(truncated, "a 257th visible row sets the truncation flag");
+    assert_eq!(truncated_rows[255].extension_id, "bulk-252");
+    assert!(
+        truncated_rows
+            .iter()
+            .all(|row| row.extension_id != "bulk-253")
+    );
+    assert!(
+        !truncated_rows
+            .iter()
+            .any(|row| row.extension_id == "foreign-ext")
+    );
 }

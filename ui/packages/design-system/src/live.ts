@@ -1,7 +1,7 @@
 /**
  * WP12 live product API connection: fail-closed parsers, an incremental SSE
  * decoder, a read-only stream state machine and same-origin fetch helpers for
- * the accepted WP13 product API contract version 12.
+ * the accepted WP13 product API contract version 13.
  *
  * The client submits one task id and its required bounded goal, sends
  * explicit stop, cancel and resume control actions and steering with an
@@ -30,7 +30,7 @@ import {
 } from './events';
 import { legacyStorageKey, readWithLegacyTakeover, removeLegacyStorageKey } from './storage';
 
-export const LIVE_PRODUCT_API_CONTRACT_VERSION = 12;
+export const LIVE_PRODUCT_API_CONTRACT_VERSION = 13;
 export const LIVE_TASK_LIST_LIMIT = 256;
 export const LIVE_TASK_KEYS = [
   'task_id',
@@ -240,6 +240,67 @@ export const LIVE_EMERGENCY_RELEASE_BODY_KEYS = ['expected_version', 'selected']
 export const LIVE_EMERGENCY_REPORT_LIMIT = 256;
 export const LIVE_EMERGENCY_MAX_SELECTED = 64;
 export const LIVE_EMERGENCY_TOKEN_CHARS = 128;
+
+export const LIVE_EXTENSIONS_LIMIT = 256;
+export const LIVE_EXTENSIONS_RESPONSE_KEYS = [
+  'contract_version',
+  'project_id',
+  'extensions',
+  'truncated',
+] as const;
+export const LIVE_EXTENSION_KEYS = [
+  'extension_id',
+  'version',
+  'extension_type',
+  'name',
+  'install_scope',
+  'install_state',
+  'requested_permissions',
+  'credential_names',
+  'permission_digest',
+  'review_state',
+  'project_activation_state',
+] as const;
+export const LIVE_EXTENSION_PERMISSION_KEYS = ['kind', 'target'] as const;
+export const LIVE_EXTENSION_TYPES = [
+  'skill',
+  'tool',
+  'plugin',
+  'mcp_server',
+  'hook',
+  'agent_template',
+  'workflow_template',
+  'provider_adapter',
+  'context_processor',
+  'output_filter',
+  'knowledge_connector',
+  'notification_connector',
+  'evaluator',
+  'ui_extension',
+  'theme',
+] as const;
+export const LIVE_EXTENSION_PERMISSION_KINDS = [
+  'file_read',
+  'file_write',
+  'network',
+  'credential',
+  'shell',
+  'process',
+  'mcp',
+  'browser',
+  'env',
+] as const;
+export const LIVE_EXTENSION_INSTALL_SCOPES = ['global', 'project'] as const;
+export const LIVE_EXTENSION_INSTALL_STATES = ['installed_disabled', 'disabled'] as const;
+export const LIVE_EXTENSION_REVIEW_STATES = ['unreviewed', 'reviewed'] as const;
+export const LIVE_EXTENSION_ACTIVATION_STATES = ['active', 'inactive', 'denied'] as const;
+export const LIVE_EXTENSION_ID_MAX_CHARS = 64;
+export const LIVE_EXTENSION_NAME_MAX_CHARS = 80;
+export const LIVE_EXTENSION_PERMISSION_LIMIT = 32;
+export const LIVE_EXTENSION_TARGET_MAX_CHARS = 256;
+export const LIVE_EXTENSION_CREDENTIAL_LIMIT = 16;
+export const LIVE_EXTENSION_CREDENTIAL_MAX_CHARS = 64;
+export const LIVE_EXTENSION_DIGEST_CHARS = 64;
 
 export const LIVE_SOURCE_LABEL = 'Live product API';
 export const LIVE_ERROR_RESYNC_REQUIRED = 'resync_required';
@@ -1898,6 +1959,294 @@ export async function listLiveApprovals(input: {
     return { ok: false, label: LIVE_PAYLOAD_INVALID };
   }
   return parseLiveApprovalList(body.value, input.projectId);
+}
+
+export interface LiveExtensionPermission {
+  kind: string;
+  target: string;
+}
+
+export interface LiveExtension {
+  extension_id: string;
+  version: string;
+  extension_type: string;
+  name: string;
+  install_scope: string;
+  install_state: string;
+  requested_permissions: LiveExtensionPermission[];
+  credential_names: string[];
+  permission_digest: string;
+  review_state: string;
+  project_activation_state: string;
+}
+
+export interface LiveExtensionsList {
+  project_id: string;
+  extensions: LiveExtension[];
+  truncated: boolean;
+}
+
+const EXTENSION_ID_TOKEN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const EXTENSION_TARGET_TOKEN = /^[A-Za-z0-9._:/*@%=,+~-]{1,256}$/;
+const EXTENSION_CREDENTIAL_TOKEN = /^[A-Za-z0-9_][A-Za-z0-9._:-]{0,63}$/;
+const EXTENSION_DIGEST_TOKEN = /^[0-9a-f]{64}$/;
+const EXTENSION_SEMVER_PART = /^(0|[1-9][0-9]{0,8})$/;
+
+function isValidLiveSemver(value: unknown): value is string {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const parts = value.split('.');
+  return (
+    parts.length === 3 &&
+    parts.every((part) => EXTENSION_SEMVER_PART.test(part) && Number(part) <= 999_999_999)
+  );
+}
+
+function hasControlCharacters(value: string): boolean {
+  for (const character of value) {
+    const code = character.codePointAt(0)!;
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isExtensionText(value: unknown, maxChars: number): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    [...value].length <= maxChars &&
+    !hasControlCharacters(value) &&
+    value.trim() === value
+  );
+}
+
+/**
+ * Parses the exact eleven-key contract-version-13 extension overview row.
+ * Mirrors the Rust route gate: extension id grammar, `major.minor.patch`
+ * semantic version, the fifteen WP09 extension types, a bounded trimmed
+ * control-free name, install scope and state enums, at most 32 requested
+ * permissions strictly sorted by permission-kind order then target, at most
+ * 16 strictly ascending credential names, a 64-lowercase-hex permission
+ * digest, and the review and project activation state enums.
+ */
+export function parseLiveExtension(input: unknown): ParseResult<LiveExtension> {
+  if (!isRecord(input) || !hasExactKeys(input, LIVE_EXTENSION_KEYS)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (typeof input.extension_id !== 'string' || !EXTENSION_ID_TOKEN.test(input.extension_id)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (!isValidLiveSemver(input.version)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (
+    typeof input.extension_type !== 'string' ||
+    !(LIVE_EXTENSION_TYPES as readonly string[]).includes(input.extension_type)
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (!isExtensionText(input.name, LIVE_EXTENSION_NAME_MAX_CHARS)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (
+    typeof input.install_scope !== 'string' ||
+    !(LIVE_EXTENSION_INSTALL_SCOPES as readonly string[]).includes(input.install_scope)
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (
+    typeof input.install_state !== 'string' ||
+    !(LIVE_EXTENSION_INSTALL_STATES as readonly string[]).includes(input.install_state)
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (
+    !Array.isArray(input.requested_permissions) ||
+    input.requested_permissions.length > LIVE_EXTENSION_PERMISSION_LIMIT
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const permissions: LiveExtensionPermission[] = [];
+  let previousPermission: [number, string] | null = null;
+  for (const raw of input.requested_permissions) {
+    if (!isRecord(raw) || !hasExactKeys(raw, LIVE_EXTENSION_PERMISSION_KEYS)) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    if (typeof raw.kind !== 'string' || typeof raw.target !== 'string') {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    const rank = (LIVE_EXTENSION_PERMISSION_KINDS as readonly string[]).indexOf(raw.kind);
+    if (rank < 0) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    if (raw.target.length === 0 || !EXTENSION_TARGET_TOKEN.test(raw.target)) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    if (
+      previousPermission !== null &&
+      (rank < previousPermission[0] ||
+        (rank === previousPermission[0] && raw.target <= previousPermission[1]))
+    ) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    previousPermission = [rank, raw.target];
+    permissions.push({ kind: raw.kind, target: raw.target });
+  }
+  if (
+    !Array.isArray(input.credential_names) ||
+    input.credential_names.length > LIVE_EXTENSION_CREDENTIAL_LIMIT
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const credentialNames: string[] = [];
+  let previousCredential: string | null = null;
+  for (const raw of input.credential_names) {
+    if (typeof raw !== 'string' || !EXTENSION_CREDENTIAL_TOKEN.test(raw)) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    if (previousCredential !== null && raw <= previousCredential) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    previousCredential = raw;
+    credentialNames.push(raw);
+  }
+  if (
+    typeof input.permission_digest !== 'string' ||
+    input.permission_digest.length !== LIVE_EXTENSION_DIGEST_CHARS ||
+    !EXTENSION_DIGEST_TOKEN.test(input.permission_digest)
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (
+    typeof input.review_state !== 'string' ||
+    !(LIVE_EXTENSION_REVIEW_STATES as readonly string[]).includes(input.review_state)
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (
+    typeof input.project_activation_state !== 'string' ||
+    !(LIVE_EXTENSION_ACTIVATION_STATES as readonly string[]).includes(
+      input.project_activation_state,
+    )
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return {
+    ok: true,
+    value: {
+      extension_id: input.extension_id,
+      version: input.version,
+      extension_type: input.extension_type,
+      name: input.name,
+      install_scope: input.install_scope,
+      install_state: input.install_state,
+      requested_permissions: permissions,
+      credential_names: credentialNames,
+      permission_digest: input.permission_digest,
+      review_state: input.review_state,
+      project_activation_state: input.project_activation_state,
+    },
+  };
+}
+
+/**
+ * Parses the `200` extensions listing response (`{contract_version, project_id,
+ * extensions, truncated}`): exact keys, the project echo must equal the
+ * requested project, at most 256 rows with no duplicate
+ * `(extension_id, version, install_scope)` identity and `truncated: true` only
+ * at 256 rows.
+ */
+export function parseLiveExtensionsList(
+  input: unknown,
+  expectedProjectId: string,
+): ParseResult<LiveExtensionsList> {
+  if (!isRecord(input) || !hasExactKeys(input, LIVE_EXTENSIONS_RESPONSE_KEYS)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.contract_version !== LIVE_PRODUCT_API_CONTRACT_VERSION) {
+    return { ok: false, label: LIVE_CONTRACT_VERSION };
+  }
+  if (input.project_id !== expectedProjectId || !isLiveProjectToken(input.project_id)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (typeof input.truncated !== 'boolean' || !Array.isArray(input.extensions)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.extensions.length > LIVE_EXTENSIONS_LIMIT) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (input.truncated && input.extensions.length !== LIVE_EXTENSIONS_LIMIT) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const extensions: LiveExtension[] = [];
+  const seen = new Set<string>();
+  for (const raw of input.extensions) {
+    const parsed = parseLiveExtension(raw);
+    if (!parsed.ok) {
+      return parsed;
+    }
+    const identity = `${parsed.value.extension_id}\u0000${parsed.value.version}\u0000${parsed.value.install_scope}`;
+    if (seen.has(identity)) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    seen.add(identity);
+    extensions.push(parsed.value);
+  }
+  return {
+    ok: true,
+    value: { project_id: input.project_id, extensions, truncated: input.truncated },
+  };
+}
+
+/**
+ * Reads the project's live extension overview (`GET
+ * /api/v1/projects/{project}/extensions`) with same-origin credentials,
+ * `Accept: application/json` and no request parameters. The project token is
+ * validated before any request; the helper performs exactly one request per
+ * explicit call and never retries automatically.
+ */
+export async function listLiveExtensions(input: {
+  apiBase: string;
+  projectId: string;
+  fetchImpl?: typeof fetch;
+}): Promise<ParseResult<LiveExtensionsList>> {
+  const base = validateLiveApiBase(input.apiBase);
+  if (!base.ok) {
+    return base;
+  }
+  if (!isLiveProjectToken(input.projectId)) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  let response: Response;
+  try {
+    response = await (input.fetchImpl ?? fetch)(
+      apiPath(base.value, `/api/v1/projects/${input.projectId}/extensions`),
+      { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' } },
+    );
+  } catch {
+    return { ok: false, label: 'network_error' };
+  }
+  const body = await readJsonBody(response);
+  if (!response.ok) {
+    if (!body.ok) {
+      return { ok: false, label: LIVE_PAYLOAD_INVALID };
+    }
+    const mapped = parseLiveErrorResponse(response.status, body.value);
+    if (!mapped.ok) {
+      return mapped;
+    }
+    return {
+      ok: false,
+      label: mapped.value.kind === 'resync' ? LIVE_PAYLOAD_INVALID : mapped.value.error,
+    };
+  }
+  if (response.status !== 200 || !body.ok) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  return parseLiveExtensionsList(body.value, input.projectId);
 }
 
 /**

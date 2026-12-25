@@ -87,6 +87,23 @@ import {
   LIVE_EMERGENCY_TOKEN_CHARS,
   LIVE_EMERGENCY_TRIGGER_KEYS,
   LIVE_EMERGENCY_WRITE_RESPONSE_KEYS,
+  LIVE_EXTENSIONS_LIMIT,
+  LIVE_EXTENSIONS_RESPONSE_KEYS,
+  LIVE_EXTENSION_ACTIVATION_STATES,
+  LIVE_EXTENSION_CREDENTIAL_LIMIT,
+  LIVE_EXTENSION_CREDENTIAL_MAX_CHARS,
+  LIVE_EXTENSION_DIGEST_CHARS,
+  LIVE_EXTENSION_ID_MAX_CHARS,
+  LIVE_EXTENSION_INSTALL_SCOPES,
+  LIVE_EXTENSION_INSTALL_STATES,
+  LIVE_EXTENSION_KEYS,
+  LIVE_EXTENSION_NAME_MAX_CHARS,
+  LIVE_EXTENSION_PERMISSION_KEYS,
+  LIVE_EXTENSION_PERMISSION_KINDS,
+  LIVE_EXTENSION_PERMISSION_LIMIT,
+  LIVE_EXTENSION_REVIEW_STATES,
+  LIVE_EXTENSION_TARGET_MAX_CHARS,
+  LIVE_EXTENSION_TYPES,
   activityItem,
   activateLiveEmergencyStop,
   clearLiveCursor,
@@ -118,6 +135,7 @@ import {
   isLiveSteerNote,
   isLiveSteerStep,
   listLiveApprovals,
+  listLiveExtensions,
   listLiveRouteScope,
   liveApprovalDecisionErrorLabel,
   liveCursorKey,
@@ -143,6 +161,8 @@ import {
   parseLiveEmergencyStopWriteResponse,
   parseLiveErrorResponse,
   parseLiveEventFrame,
+  parseLiveExtension,
+  parseLiveExtensionsList,
   parseLivePinApprovalResponse,
   parseLiveReauthResponse,
   parseLiveResyncFrame,
@@ -189,6 +209,18 @@ const policySource = readFileSync(
   path.join(repoRoot, 'crates/impkeeper-security/src/policy.rs'),
   'utf8',
 );
+const manifestSource = readFileSync(
+  path.join(repoRoot, 'crates/impkeeper-extensions/src/manifest.rs'),
+  'utf8',
+);
+const catalogSource = readFileSync(
+  path.join(repoRoot, 'crates/impkeeper-extensions/src/catalog.rs'),
+  'utf8',
+);
+const scopeSource = readFileSync(
+  path.join(repoRoot, 'crates/impkeeper-extensions/src/scope.rs'),
+  'utf8',
+);
 const goldenPath = path.join(here, 'fixtures/live-api-rust-golden.json');
 const golden = JSON.parse(readFileSync(goldenPath, 'utf8')) as {
   project_id: string;
@@ -227,6 +259,16 @@ function rustStringArrayOptionalPub(source: string, name: string): string[] {
     throw new Error(`missing Rust array ${name}`);
   }
   return [...match![1]!.matchAll(/"([a-z_]+)"/g)].map((item) => item[1]!);
+}
+
+function rustAsStrLabels(source: string, implName: string): string[] {
+  const start = source.indexOf(`impl ${implName} {`);
+  if (start < 0) {
+    throw new Error(`missing Rust impl ${implName}`);
+  }
+  const end = source.indexOf('\n}', start);
+  const block = source.slice(start, end);
+  return [...block.matchAll(/Self::[A-Za-z0-9_]+ => "([a-z_]+)"/g)].map((item) => item[1]!);
 }
 
 function bytesOf(text: string): string[] {
@@ -320,7 +362,7 @@ describe('live product API contract binding', () => {
     expect(LIVE_ERROR_FRESH_REAUTH).toBe('fresh_reauth_required');
     expect(LIVE_ERROR_ALREADY_EXISTS).toBe('task_already_exists');
     expect(LIVE_ERROR_INVALID_BODY).toBe('invalid_body');
-    expect(LIVE_PRODUCT_API_CONTRACT_VERSION).toBe(12);
+    expect(LIVE_PRODUCT_API_CONTRACT_VERSION).toBe(13);
     expect(rustNumberConst(productApiSource, 'PRODUCT_MAX_GOAL_CHARS')).toBe(
       String(LIVE_GOAL_MAX_CHARS),
     );
@@ -423,7 +465,7 @@ describe('live product API contract binding', () => {
       'task_created',
       'task_status_changed',
     ]);
-    expect(frames.every((frame) => frame.contract_version === 12)).toBe(true);
+    expect(frames.every((frame) => frame.contract_version === 13)).toBe(true);
     expect(frames.every((frame) => frame.cursor.startsWith('v1.'))).toBe(true);
     let state = liveStreamOpen(liveStreamConnecting(initialLiveStreamState()));
     for (const frame of frames) {
@@ -442,7 +484,7 @@ describe('live product API contract binding', () => {
     const resyncFrame = parseLiveResyncFrame(JSON.parse(resyncFrames[0]!.data));
     expect(resyncFrame).toEqual({
       ok: true,
-      value: { contract_version: 12, error: 'resync_required', min_seq: 4 },
+      value: { contract_version: 13, error: 'resync_required', min_seq: 4 },
     });
     if (resyncFrame.ok) {
       const resynced = liveStreamResync(state, resyncFrame.value.min_seq);
@@ -564,7 +606,7 @@ describe('live product API contract binding', () => {
         LIVE_CONTRACT_VERSION,
       ],
       [
-        { contract_version: 12, task: { task_id: 'task-gamma' } },
+        { contract_version: 13, task: { task_id: 'task-gamma' } },
         'task-gamma',
         LIVE_PAYLOAD_INVALID,
       ],
@@ -679,7 +721,7 @@ describe('live product API contract binding', () => {
         LIVE_CONTRACT_VERSION,
       ],
       [
-        { contract_version: 12, task: { task_id: 'task-gamma' } },
+        { contract_version: 13, task: { task_id: 'task-gamma' } },
         'task-gamma',
         LIVE_PAYLOAD_INVALID,
       ],
@@ -758,7 +800,7 @@ describe('live product API contract binding', () => {
         LIVE_CONTRACT_VERSION,
       ],
       [
-        { contract_version: 12, task: { task_id: 'task-omega' } },
+        { contract_version: 13, task: { task_id: 'task-omega' } },
         'task-omega',
         LIVE_PAYLOAD_INVALID,
       ],
@@ -980,7 +1022,7 @@ describe('live product API contract binding', () => {
       ],
       [
         {
-          contract_version: 12,
+          contract_version: 13,
           approval: {
             ...approveBody.approval,
             status: 'pending',
@@ -1564,7 +1606,7 @@ describe('live task control client helpers', () => {
         ...input,
         fetchImpl: (async () =>
           fakeJsonResponse(200, {
-            contract_version: 12,
+            contract_version: 13,
             task: {
               ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
               task_id: 'task-other',
@@ -1887,7 +1929,7 @@ describe('live steering client helpers', () => {
         ...input,
         fetchImpl: (async () =>
           fakeJsonResponse(200, {
-            contract_version: 12,
+            contract_version: 13,
             task: {
               ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
               task_id: 'task-other',
@@ -2205,7 +2247,7 @@ describe('live steering client helpers', () => {
         ...validInput,
         fetchImpl: (async () =>
           fakeJsonResponse(200, {
-            contract_version: 12,
+            contract_version: 13,
             approval: { ...approveBody.approval, approval_id: 'approval-000002' },
           })) as unknown as typeof fetch,
       }),
@@ -2686,7 +2728,7 @@ describe('live payload validation', () => {
 
   it('validates list and detail wrappers, contract version, order and truncation', () => {
     const list = {
-      contract_version: 12,
+      contract_version: 13,
       project_id: 'project-a',
       tasks: [validTask, { ...validTask, task_id: 'task-beta' }],
       truncated: false,
@@ -2732,19 +2774,19 @@ describe('live payload validation', () => {
 
     expect(
       parseLiveTaskDetail(
-        { contract_version: 12, task: validTask },
+        { contract_version: 13, task: validTask },
         { projectId: 'project-a', taskId: 'task-alpha' },
       ).ok,
     ).toBe(true);
     expect(
       parseLiveTaskDetail(
-        { contract_version: 12, task: { ...validTask, task_id: 'task-beta' } },
+        { contract_version: 13, task: { ...validTask, task_id: 'task-beta' } },
         { projectId: 'project-a', taskId: 'task-alpha' },
       ),
     ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
     expect(
       parseLiveTaskDetail(
-        { contract_version: 12, task: validTask, extra: 1 },
+        { contract_version: 13, task: validTask, extra: 1 },
         { projectId: 'project-a', taskId: 'task-alpha' },
       ),
     ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
@@ -2756,7 +2798,7 @@ describe('live payload validation', () => {
     };
     const validApproval = approvalBodies.approvals[0]!;
     const validList = {
-      contract_version: 12,
+      contract_version: 13,
       project_id: golden.project_id,
       approvals: approvalBodies.approvals,
       truncated: false,
@@ -2968,7 +3010,7 @@ describe('live payload validation', () => {
       ],
       [
         {
-          contract_version: 12,
+          contract_version: 13,
           approval: {
             ...approveBody.approval,
             status: 'pending',
@@ -2980,7 +3022,7 @@ describe('live payload validation', () => {
         LIVE_PAYLOAD_INVALID,
       ],
       [
-        { contract_version: 12, approval: approveBody.approval },
+        { contract_version: 13, approval: approveBody.approval },
         { projectId: golden.project_id, approvalId: 'bad id' },
         LIVE_PAYLOAD_INVALID,
       ],
@@ -3067,15 +3109,15 @@ describe('live payload validation', () => {
     ).toEqual({ ok: false, label: 'interface_unknown_event_type' });
 
     expect(
-      parseLiveResyncFrame({ contract_version: 12, error: 'resync_required', min_seq: 5 }),
+      parseLiveResyncFrame({ contract_version: 13, error: 'resync_required', min_seq: 5 }),
     ).toEqual({
       ok: true,
-      value: { contract_version: 12, error: 'resync_required', min_seq: 5 },
+      value: { contract_version: 13, error: 'resync_required', min_seq: 5 },
     });
     expect(
-      parseLiveResyncFrame({ contract_version: 12, error: 'resync_required', min_seq: 0 }),
+      parseLiveResyncFrame({ contract_version: 13, error: 'resync_required', min_seq: 0 }),
     ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
-    expect(parseLiveResyncFrame({ contract_version: 12, error: 'other', min_seq: 5 })).toEqual({
+    expect(parseLiveResyncFrame({ contract_version: 13, error: 'other', min_seq: 5 })).toEqual({
       ok: false,
       label: LIVE_PAYLOAD_INVALID,
     });
@@ -3148,7 +3190,7 @@ describe('SSE decoder', () => {
     const frames = decodeAll(golden.event_stream.body);
     expect(frames.map((frame) => frame.event)).toEqual(['task_event', 'task_event']);
     expect(frames[0]!.id).toBe('1');
-    expect(JSON.parse(frames[0]!.data).contract_version).toBe(12);
+    expect(JSON.parse(frames[0]!.data).contract_version).toBe(13);
 
     const resyncFrames = decodeAll(
       'event: resync\ndata: {"contract_version":5,"error":"resync_required","min_seq":3}\n\n',
@@ -3366,11 +3408,11 @@ describe('live API base, enrollment, task list and stream transport', () => {
       gapCalls += 1;
       return fakeStreamResponse([
         `id: 1\nevent: task_event\ndata: ${JSON.stringify({
-          contract_version: 12,
+          contract_version: 13,
           cursor: frames[0]!.cursor,
           event: frames[0]!.event,
         })}\n\nid: 1\nevent: task_event\ndata: ${JSON.stringify({
-          contract_version: 12,
+          contract_version: 13,
           cursor: frames[0]!.cursor,
           event: frames[0]!.event,
         })}\n\n`,
@@ -3404,7 +3446,7 @@ describe('live API base, enrollment, task list and stream transport', () => {
         fakeStreamResponse(
           [
             `id: 7\nevent: task_event\ndata: ${JSON.stringify({
-              contract_version: 12,
+              contract_version: 13,
               cursor: 'v1.sparse-cursor',
               event: { ...frames[0]!.event, seq: 7 },
             })}\n\n`,
@@ -4179,7 +4221,7 @@ describe('live route-scope contract binding and parsers', () => {
 
     const validClear = golden.write.route_scope_clear!.body as Record<string, unknown>;
     const resolvedClear: Record<string, unknown> = {
-      contract_version: 12,
+      contract_version: 13,
       action: 'clear',
       setting: null,
     };
@@ -4760,7 +4802,7 @@ describe('live route-scope client helpers', () => {
       fetchImpl: (async (url: string, init: RequestInit) => {
         omitted.push({ url, init });
         return fakeJsonResponse(200, {
-          contract_version: 12,
+          contract_version: 13,
           action: 'clear',
           setting: null,
         });
@@ -4917,7 +4959,7 @@ describe('live route-scope client helpers', () => {
         nullPins.push({ url, init });
         const body = pinBody() as { contract_version: number; approval: Record<string, unknown> };
         return fakeJsonResponse(200, {
-          contract_version: 12,
+          contract_version: 13,
           approval: {
             ...body.approval,
             parameters: {
@@ -4947,7 +4989,7 @@ describe('live route-scope client helpers', () => {
         clearCalls.push({ url, init });
         const body = pinBody() as { contract_version: number; approval: Record<string, unknown> };
         return fakeJsonResponse(200, {
-          contract_version: 12,
+          contract_version: 13,
           approval: {
             ...body.approval,
             parameters: {
@@ -5336,7 +5378,7 @@ describe('live cursor retention store', () => {
         if (calls === 1) {
           return fakeStreamResponse([
             `id: 3\nevent: task_event\ndata: ${JSON.stringify({
-              contract_version: 12,
+              contract_version: 13,
               cursor: 'v1.resumed-cursor-3',
               event: { ...frames[1]!.event, seq: 3, state_version: 3 },
             })}\n\n`,
@@ -5377,5 +5419,339 @@ describe('live cursor retention store', () => {
     const invalidLast = invalidStates[invalidStates.length - 1]!;
     expect(invalidLast.phase).toBe('failed');
     expect(invalidLast.failure).toBe(LIVE_PAYLOAD_INVALID);
+  });
+});
+
+describe('live extensions read-only client', () => {
+  const goldenList = golden.write.extensions_list!.body as {
+    contract_version: number;
+    project_id: string;
+    extensions: Array<Record<string, unknown>>;
+    truncated: boolean;
+  };
+  const singleRow = () =>
+    JSON.parse(JSON.stringify(goldenList.extensions[0])) as Record<string, unknown>;
+
+  it('binds the extension key sets, bounds and value lists to the Rust sources', () => {
+    expect(rustStringArray(productApiSource, 'PRODUCT_EXTENSIONS_RESPONSE_KEYS')).toEqual([
+      ...LIVE_EXTENSIONS_RESPONSE_KEYS,
+    ]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_EXTENSION_KEYS')).toEqual([
+      ...LIVE_EXTENSION_KEYS,
+    ]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_EXTENSION_PERMISSION_KEYS')).toEqual([
+      ...LIVE_EXTENSION_PERMISSION_KEYS,
+    ]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_EXTENSION_TYPES')).toEqual([
+      ...LIVE_EXTENSION_TYPES,
+    ]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_EXTENSION_PERMISSION_KINDS')).toEqual([
+      ...LIVE_EXTENSION_PERMISSION_KINDS,
+    ]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_EXTENSION_INSTALL_SCOPES')).toEqual([
+      ...LIVE_EXTENSION_INSTALL_SCOPES,
+    ]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_EXTENSION_INSTALL_STATES')).toEqual([
+      ...LIVE_EXTENSION_INSTALL_STATES,
+    ]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_EXTENSION_REVIEW_STATES')).toEqual([
+      ...LIVE_EXTENSION_REVIEW_STATES,
+    ]);
+    expect(rustStringArray(productApiSource, 'PRODUCT_EXTENSION_ACTIVATION_STATES')).toEqual([
+      ...LIVE_EXTENSION_ACTIVATION_STATES,
+    ]);
+    for (const [name, value] of [
+      ['PRODUCT_EXTENSIONS_LIMIT', LIVE_EXTENSIONS_LIMIT],
+      ['PRODUCT_EXTENSION_ID_MAX_CHARS', LIVE_EXTENSION_ID_MAX_CHARS],
+      ['PRODUCT_EXTENSION_NAME_MAX_CHARS', LIVE_EXTENSION_NAME_MAX_CHARS],
+      ['PRODUCT_EXTENSION_PERMISSION_LIMIT', LIVE_EXTENSION_PERMISSION_LIMIT],
+      ['PRODUCT_EXTENSION_TARGET_MAX_CHARS', LIVE_EXTENSION_TARGET_MAX_CHARS],
+      ['PRODUCT_EXTENSION_CREDENTIAL_LIMIT', LIVE_EXTENSION_CREDENTIAL_LIMIT],
+      ['PRODUCT_EXTENSION_CREDENTIAL_MAX_CHARS', LIVE_EXTENSION_CREDENTIAL_MAX_CHARS],
+      ['PRODUCT_EXTENSION_DIGEST_CHARS', LIVE_EXTENSION_DIGEST_CHARS],
+    ] as const) {
+      expect(rustNumberConst(productApiSource, name), name).toBe(String(value));
+    }
+    // The value lists are identical to the accepted WP09 crate vocabularies.
+    expect(rustAsStrLabels(manifestSource, 'ExtensionType')).toEqual([...LIVE_EXTENSION_TYPES]);
+    expect(rustAsStrLabels(manifestSource, 'PermissionKind')).toEqual([
+      ...LIVE_EXTENSION_PERMISSION_KINDS,
+    ]);
+    expect(rustAsStrLabels(catalogSource, 'InstallScope')).toEqual([
+      ...LIVE_EXTENSION_INSTALL_SCOPES,
+    ]);
+    expect(rustAsStrLabels(catalogSource, 'InstallState')).toEqual([
+      ...LIVE_EXTENSION_INSTALL_STATES,
+    ]);
+    expect(rustAsStrLabels(scopeSource, 'Availability')).toEqual([
+      ...LIVE_EXTENSION_ACTIVATION_STATES,
+    ]);
+    expect(LIVE_EXTENSIONS_LIMIT).toBe(256);
+    expect(LIVE_EXTENSIONS_RESPONSE_KEYS).toHaveLength(4);
+    expect(LIVE_EXTENSION_KEYS).toHaveLength(11);
+    expect(LIVE_EXTENSION_PERMISSION_KEYS).toHaveLength(2);
+    expect(LIVE_EXTENSION_TYPES).toHaveLength(15);
+    expect(LIVE_EXTENSION_PERMISSION_KINDS).toHaveLength(9);
+    expect(LIVE_EXTENSION_REVIEW_STATES).toEqual(['unreviewed', 'reviewed']);
+    expect(remoteSource).toContain('segments[4] == "extensions"');
+    expect(remoteSource).toContain('fn handle_product_extensions');
+    expect(remoteSource).toContain('fn product_extension_shape_ok');
+    expect(remoteSource).toContain('["api", "v1", "projects", _, "extensions"]');
+  });
+
+  it('parses the Rust golden extensions listing and refuses malformed variants', () => {
+    expect(golden.write.extensions_list!.status).toBe(200);
+    expect(goldenList.contract_version).toBe(13);
+    const list = parseLiveExtensionsList(goldenList, golden.project_id);
+    expect(list.ok).toBe(true);
+    if (!list.ok) {
+      throw new Error(list.label);
+    }
+    expect(list.value.project_id).toBe(golden.project_id);
+    expect(list.value.truncated).toBe(false);
+    expect(list.value.extensions).toHaveLength(2);
+    const first = list.value.extensions[0]!;
+    expect(first.extension_id).toBe('release-notes');
+    expect(first.version).toBe('1.0.0');
+    expect(first.extension_type).toBe('skill');
+    expect(first.name).toBe('Release notes');
+    expect(first.install_scope).toBe('project');
+    expect(first.install_state).toBe('installed_disabled');
+    expect(first.requested_permissions).toEqual([
+      { kind: 'file_read', target: 'reports/test-report.json' },
+    ]);
+    expect(first.credential_names).toEqual(['docs-token']);
+    expect(first.permission_digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(first.review_state).toBe('reviewed');
+    expect(first.project_activation_state).toBe('active');
+    expect(list.value.extensions[1]!.install_scope).toBe('global');
+    expect(list.value.extensions[1]!.project_activation_state).toBe('inactive');
+
+    const badRows: Array<Record<string, unknown>> = [
+      { ...singleRow(), extra: 1 },
+      { ...singleRow(), install_state: 'enabled' },
+      { ...singleRow(), extension_type: 'binary' },
+      { ...singleRow(), install_scope: 'user' },
+      { ...singleRow(), version: '1.0' },
+      { ...singleRow(), version: '01.0.0' },
+      { ...singleRow(), extension_id: 'Release-notes' },
+      { ...singleRow(), name: ' Release notes' },
+      { ...singleRow(), name: 'Release\u0007notes' },
+      { ...singleRow(), name: 'x'.repeat(LIVE_EXTENSION_NAME_MAX_CHARS + 1) },
+      { ...singleRow(), permission_digest: 'A'.repeat(64) },
+      { ...singleRow(), permission_digest: 'a'.repeat(63) },
+      { ...singleRow(), review_state: 'approved' },
+      { ...singleRow(), project_activation_state: 'enabled' },
+      { ...singleRow(), requested_permissions: 'file_read' },
+      { ...singleRow(), credential_names: 'docs-token' },
+      {
+        ...singleRow(),
+        requested_permissions: [
+          { kind: 'network', target: 'api.example.test' },
+          { kind: 'file_read', target: 'reports/test-report.json' },
+        ],
+      },
+      {
+        ...singleRow(),
+        requested_permissions: [
+          { kind: 'file_read', target: 'reports/test-report.json' },
+          { kind: 'file_read', target: 'reports/test-report.json' },
+        ],
+      },
+      {
+        ...singleRow(),
+        requested_permissions: [{ kind: 'file_read', target: 'bad target' }],
+      },
+      {
+        ...singleRow(),
+        requested_permissions: [{ kind: 'file_read', target: 'x', extra: 1 }],
+      },
+      { ...singleRow(), credential_names: ['docs-token', 'alpha-token'] },
+      { ...singleRow(), credential_names: ['docs-token', 'docs-token'] },
+      { ...singleRow(), credential_names: ['bad credential'] },
+      {
+        ...singleRow(),
+        requested_permissions: Array.from(
+          { length: LIVE_EXTENSION_PERMISSION_LIMIT + 1 },
+          (_, i) => ({
+            kind: 'file_read',
+            target: `reports/file-${i}.json`,
+          }),
+        ),
+      },
+      {
+        ...singleRow(),
+        credential_names: Array.from(
+          { length: LIVE_EXTENSION_CREDENTIAL_LIMIT + 1 },
+          (_, i) => `token-${i}`,
+        ),
+      },
+    ];
+    for (const row of badRows) {
+      expect(parseLiveExtension(row), JSON.stringify(row).slice(0, 120)).toEqual({
+        ok: false,
+        label: LIVE_PAYLOAD_INVALID,
+      });
+    }
+    const sortedRow = {
+      ...singleRow(),
+      requested_permissions: [
+        { kind: 'file_read', target: 'reports/test-report.json' },
+        { kind: 'network', target: 'api.example.test' },
+      ],
+      credential_names: ['alpha-token', 'docs-token'],
+    };
+    expect(parseLiveExtension(sortedRow).ok).toBe(true);
+
+    expect(
+      parseLiveExtensionsList({ ...goldenList, contract_version: 10 }, golden.project_id),
+    ).toEqual({
+      ok: false,
+      label: LIVE_CONTRACT_VERSION,
+    });
+    expect(parseLiveExtensionsList(goldenList, 'project-other')).toEqual({
+      ok: false,
+      label: LIVE_PAYLOAD_INVALID,
+    });
+    expect(parseLiveExtensionsList({ ...goldenList, extra: 1 }, golden.project_id)).toEqual({
+      ok: false,
+      label: LIVE_PAYLOAD_INVALID,
+    });
+    expect(parseLiveExtensionsList({ ...goldenList, truncated: true }, golden.project_id)).toEqual({
+      ok: false,
+      label: LIVE_PAYLOAD_INVALID,
+    });
+    expect(
+      parseLiveExtensionsList(
+        { ...goldenList, extensions: [goldenList.extensions[0], goldenList.extensions[0]] },
+        golden.project_id,
+      ),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      parseLiveExtensionsList(
+        {
+          ...goldenList,
+          extensions: Array.from({ length: LIVE_EXTENSIONS_LIMIT + 1 }, () => singleRow()),
+          truncated: true,
+        },
+        golden.project_id,
+      ),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    // A 256-row listing is accepted, with truncated true only at the cap.
+    const capped = Array.from({ length: LIVE_EXTENSIONS_LIMIT }, (_, index) => ({
+      ...singleRow(),
+      extension_id: `ext-${index}`,
+      version: '1.0.0',
+    }));
+    expect(
+      parseLiveExtensionsList(
+        { ...goldenList, extensions: capped, truncated: true },
+        golden.project_id,
+      ).ok,
+    ).toBe(true);
+    expect(
+      parseLiveExtensionsList(
+        { ...goldenList, extensions: capped, truncated: false },
+        golden.project_id,
+      ).ok,
+    ).toBe(true);
+  });
+
+  it('reads extensions with one same-origin GET and no request parameters', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return fakeJsonResponse(200, goldenList);
+    }) as unknown as typeof fetch;
+    const result = await listLiveExtensions({
+      apiBase: '/proxy',
+      projectId: golden.project_id,
+      fetchImpl,
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.project_id).toBe(golden.project_id);
+      expect(result.value.extensions).toHaveLength(2);
+      expect(result.value.truncated).toBe(false);
+    }
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe(`/proxy/api/v1/projects/${golden.project_id}/extensions`);
+    expect(calls[0]!.url).not.toContain('?');
+    expect(calls[0]!.init.method).toBe('GET');
+    expect(calls[0]!.init.credentials).toBe('same-origin');
+    expect(calls[0]!.init.headers).toEqual({ Accept: 'application/json' });
+    expect(calls[0]!.init.body).toBeUndefined();
+
+    for (const [status, goldenBody, label] of [
+      [400, { error: 'invalid_query' }, 'invalid_query'],
+      [403, golden.errors.project_not_allowed!.body, 'project not allowed'],
+      [401, golden.errors.unauthorized!.body, 'authentication required'],
+      [503, golden.errors.source_unavailable!.body, 'source_unavailable'],
+      [403, { error: 'route_not_allowed' }, 'route_not_allowed'],
+    ] as const) {
+      let callsForLabel = 0;
+      expect(
+        await listLiveExtensions({
+          apiBase: '',
+          projectId: golden.project_id,
+          fetchImpl: (async () => {
+            callsForLabel += 1;
+            return fakeJsonResponse(status, goldenBody);
+          }) as unknown as typeof fetch,
+        }),
+        JSON.stringify(goldenBody),
+      ).toEqual({ ok: false, label });
+      expect(callsForLabel, JSON.stringify(goldenBody)).toBe(1);
+    }
+
+    expect(
+      await listLiveExtensions({
+        apiBase: '',
+        projectId: golden.project_id,
+        fetchImpl: (async () => fakeJsonResponse(201, goldenList)) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      await listLiveExtensions({
+        apiBase: '',
+        projectId: golden.project_id,
+        fetchImpl: (async () =>
+          fakeJsonResponse(200, {
+            ...goldenList,
+            contract_version: 10,
+          })) as unknown as typeof fetch,
+      }),
+    ).toEqual({ ok: false, label: LIVE_CONTRACT_VERSION });
+
+    let invalidCalls = 0;
+    const noNetwork = (async () => {
+      invalidCalls += 1;
+      return fakeJsonResponse(200, goldenList);
+    }) as unknown as typeof fetch;
+    expect(
+      await listLiveExtensions({ apiBase: '', projectId: 'bad id', fetchImpl: noNetwork }),
+    ).toEqual({ ok: false, label: LIVE_PAYLOAD_INVALID });
+    expect(
+      await listLiveExtensions({
+        apiBase: 'https://example.test',
+        projectId: golden.project_id,
+        fetchImpl: noNetwork,
+      }),
+    ).toEqual({ ok: false, label: LIVE_API_BASE_INVALID });
+    expect(invalidCalls).toBe(0);
+
+    let networkCalls = 0;
+    const offline = (async () => {
+      networkCalls += 1;
+      throw new Error('offline');
+    }) as unknown as typeof fetch;
+    expect(
+      await listLiveExtensions({
+        apiBase: '',
+        projectId: golden.project_id,
+        fetchImpl: offline,
+      }),
+    ).toEqual({ ok: false, label: 'network_error' });
+    expect(networkCalls).toBe(1);
   });
 });

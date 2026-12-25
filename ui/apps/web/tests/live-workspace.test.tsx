@@ -99,7 +99,7 @@ function goldenFrameBlocks(): { first: string; second: string; third: string } {
   ) as { contract_version: number; cursor: string; event: Record<string, unknown> };
   const thirdEvent = { ...payload.event, seq: 3, state_version: 3 };
   const third = `id: 3\nevent: task_event\ndata: ${JSON.stringify({
-    contract_version: 12,
+    contract_version: 13,
     cursor: 'v1.synthetic-cursor-frame-3',
     event: thirdEvent,
   })}\n\n`;
@@ -946,14 +946,14 @@ describe('live product API workspace', () => {
       updated_at: 1767225600,
     });
     const fullList = {
-      contract_version: 12,
+      contract_version: 13,
       project_id: golden.project_id,
       truncated: false,
       tasks: Array.from({ length: 256 }, (_, index) =>
         task(`task-${String(index).padStart(3, '0')}`),
       ),
     };
-    const created = { contract_version: 12, task: task('task-zzz') };
+    const created = { contract_version: 13, task: task('task-zzz') };
     const fetchImpl = (async (url: string, init: RequestInit = {}) => {
       calls.push({ url, init });
       if (url.endsWith('/api/v1/auth/enroll')) {
@@ -1115,7 +1115,7 @@ describe('live product API workspace', () => {
     let controlCalls = 0;
     let controlResponse: () => ReturnType<typeof jsonResponse> = () =>
       jsonResponse(200, {
-        contract_version: 12,
+        contract_version: 13,
         task: {
           ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
           task_id: 'task-alpha',
@@ -1235,7 +1235,7 @@ describe('live product API workspace', () => {
     // The next gate takes the updated version from the merged summary.
     controlResponse = () =>
       jsonResponse(200, {
-        contract_version: 12,
+        contract_version: 13,
         task: {
           ...(golden.write.control_resume!.body as { task: Record<string, unknown> }).task,
           task_id: 'task-alpha',
@@ -1357,7 +1357,7 @@ describe('live product API workspace', () => {
           });
         }
         return jsonResponse(200, {
-          contract_version: 12,
+          contract_version: 13,
           task: {
             ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
             task_id: 'task-alpha',
@@ -1390,7 +1390,7 @@ describe('live product API workspace', () => {
     await settle();
     controlPending!(
       jsonResponse(200, {
-        contract_version: 12,
+        contract_version: 13,
         task: {
           ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
           task_id: 'task-alpha',
@@ -1443,7 +1443,7 @@ describe('live product API workspace', () => {
     expect(pendingCount).toBe(1);
     resolveDouble!(
       jsonResponse(200, {
-        contract_version: 12,
+        contract_version: 13,
         task: {
           ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
           task_id: 'task-alpha',
@@ -1461,7 +1461,7 @@ describe('live product API workspace', () => {
     let controlCalls = 0;
     let enrollCount = 0;
     const stopBody = {
-      contract_version: 12,
+      contract_version: 13,
       task: {
         ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
         task_id: 'task-alpha',
@@ -1556,7 +1556,7 @@ describe('live product API workspace', () => {
     let steerCalls = 0;
     let steerResponse: () => ReturnType<typeof jsonResponse> = () =>
       jsonResponse(200, {
-        contract_version: 12,
+        contract_version: 13,
         task: {
           ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
           task_id: 'task-alpha',
@@ -1818,7 +1818,7 @@ describe('live product API workspace', () => {
       if (/\/tasks\/[^/]+\/steer$/.test(url)) {
         steerCalls += 1;
         return jsonResponse(200, {
-          contract_version: 12,
+          contract_version: 13,
           task: {
             ...(golden.write.steer_invalidated!.body as { task: Record<string, unknown> }).task,
             task_id: 'task-alpha',
@@ -1956,7 +1956,7 @@ describe('live product API workspace', () => {
           });
         }
         return jsonResponse(200, {
-          contract_version: 12,
+          contract_version: 13,
           task: {
             ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
             task_id: 'task-alpha',
@@ -1992,7 +1992,7 @@ describe('live product API workspace', () => {
     await settle();
     steerPending!(
       jsonResponse(200, {
-        contract_version: 12,
+        contract_version: 13,
         task: {
           ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
           task_id: 'task-alpha',
@@ -2048,7 +2048,7 @@ describe('live product API workspace', () => {
     expect(pendingCount).toBe(1);
     resolveDouble!(
       jsonResponse(200, {
-        contract_version: 12,
+        contract_version: 13,
         task: {
           ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
           task_id: 'task-alpha',
@@ -2067,7 +2067,7 @@ describe('live product API workspace', () => {
     let steerCalls = 0;
     let enrollCount = 0;
     const steeredBody = {
-      contract_version: 12,
+      contract_version: 13,
       task: {
         ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
         task_id: 'task-alpha',
@@ -3113,7 +3113,7 @@ describe('live product API workspace', () => {
     fireEvent.click(screen.getByTestId('live-route-scope-load'));
     await settle();
     clearResponse = () =>
-      jsonResponse(200, { contract_version: 12, action: 'clear', setting: null });
+      jsonResponse(200, { contract_version: 13, action: 'clear', setting: null });
     fireEvent.click(screen.getByTestId('live-route-scope-clear-review'));
     fireEvent.click(screen.getByTestId('live-route-scope-clear-confirm'));
     await settle();
@@ -3180,7 +3180,7 @@ describe('live product API workspace', () => {
     pinResponse = () => {
       const body = pinBody as { contract_version: number; approval: Record<string, unknown> };
       return jsonResponse(200, {
-        contract_version: 12,
+        contract_version: 13,
         approval: {
           ...body.approval,
           parameters: {
@@ -3328,7 +3328,7 @@ describe('live product API workspace', () => {
           return jsonResponse(200, setBody);
         }
         return jsonResponse(200, {
-          contract_version: 12,
+          contract_version: 13,
           project_id: golden.project_id,
           settings: [],
           truncated: false,
@@ -3388,7 +3388,7 @@ describe('live product API workspace', () => {
           });
         }
         return jsonResponse(200, {
-          contract_version: 12,
+          contract_version: 13,
           project_id: golden.project_id,
           settings: [],
           truncated: false,
@@ -3461,7 +3461,7 @@ describe('live product API workspace', () => {
           });
         }
         return jsonResponse(200, {
-          contract_version: 12,
+          contract_version: 13,
           project_id: golden.project_id,
           settings: [],
           truncated: false,
@@ -3833,6 +3833,289 @@ describe('live product API workspace', () => {
       'Emergency stop activated (version 1).',
     );
   });
+
+  it('loads the read-only live extensions panel only on demand with every state', async () => {
+    const storage = memoryStorage();
+    const calls: Call[] = [];
+    const extensionBody = golden.write.extensions_list!.body as {
+      contract_version: number;
+      project_id: string;
+      extensions: Array<Record<string, unknown>>;
+      truncated: boolean;
+    };
+    const emptyBody = { ...extensionBody, extensions: [], truncated: false };
+    let extensionCalls = 0;
+    let extensionResponse: () => ReturnType<typeof jsonResponse> = () =>
+      jsonResponse(200, extensionBody);
+    let pendingExtension: ((value: ReturnType<typeof jsonResponse>) => void) | null = null;
+    let deferNextExtension = false;
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        return jsonResponse(200, {
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        });
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        return jsonResponse(200, golden.task_list);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/extensions`)) {
+        extensionCalls += 1;
+        const response = extensionResponse();
+        if (deferNextExtension) {
+          deferNextExtension = false;
+          return new Promise<ReturnType<typeof jsonResponse>>((resolve) => {
+            pendingExtension = resolve;
+          });
+        }
+        return response;
+      }
+      return jsonResponse(404, { error: 'not_found' });
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    expect(screen.queryByTestId('live-extensions')).toBeNull();
+    connectForm();
+    await settle();
+
+    // Project-level read-only panel: visible while connected without a task,
+    // labelled live, separate from the fixture Extensions view and without any
+    // install, review, activate, deactivate or revoke control.
+    const region = screen.getByRole('region', { name: 'Extensions' });
+    expect(region.getAttribute('data-testid')).toBe('live-extensions');
+    expect(region.getAttribute('data-live-source')).toBe('live');
+    expect(screen.getByTestId('live-extensions-note').textContent).toContain('impkeeper extension');
+    expect(screen.getByTestId('live-extensions-note').textContent).toContain('read-only');
+    const buttons = Array.from(region.querySelectorAll('button')).map(
+      (button) => button.textContent ?? '',
+    );
+    expect(buttons).toEqual(['Load extensions']);
+    for (const forbidden of ['install', 'review', 'activate', 'deactivate', 'revoke']) {
+      expect(
+        buttons.some((label) => new RegExp(forbidden, 'i').test(label)),
+        forbidden,
+      ).toBe(false);
+    }
+    expect(screen.getByTestId('live-extensions-empty').textContent).toBe('No extensions loaded.');
+    // No extension request on connect, mount, task-list reload or draft edit.
+    expect(extensionCalls).toBe(0);
+    fireEvent.click(screen.getByTestId('live-reload-tasks'));
+    fireEvent.change(screen.getByTestId('live-draft'), { target: { value: 'draft text' } });
+    await settle();
+    expect(extensionCalls).toBe(0);
+
+    // Explicit load: one same-origin GET with no parameters and a visible
+    // loading state while the request is in flight.
+    deferNextExtension = true;
+    fireEvent.click(screen.getByTestId('live-extensions-load'));
+    await settle();
+    expect(extensionCalls).toBe(1);
+    expect(screen.getByTestId('live-extensions-loading').textContent).toContain(
+      'Loading extensions',
+    );
+    expect((screen.getByTestId('live-extensions-load') as HTMLButtonElement).disabled).toBe(true);
+    // A second click while busy never starts another request.
+    fireEvent.click(screen.getByTestId('live-extensions-load'));
+    await settle();
+    expect(extensionCalls).toBe(1);
+    pendingExtension!(jsonResponse(200, extensionBody));
+    await settle();
+    expect(screen.queryByTestId('live-extensions-loading')).toBeNull();
+    const extensionUrl = `/api/v1/projects/${golden.project_id}/extensions`;
+    const extensionCallsLogged = calls.filter((call) => call.url.endsWith(extensionUrl));
+    expect(extensionCallsLogged).toHaveLength(1);
+    expect(extensionCallsLogged[0]!.url).not.toContain('?');
+    expect(extensionCallsLogged[0]!.init.method).toBe('GET');
+    expect(extensionCallsLogged[0]!.init.credentials).toBe('same-origin');
+    expect(extensionCallsLogged[0]!.init.headers).toEqual({ Accept: 'application/json' });
+    expect(extensionCallsLogged[0]!.init.body).toBeUndefined();
+    expect(screen.getAllByTestId(/^live-extension-release-notes-/)).toHaveLength(2);
+    const row = screen.getByTestId('live-extension-release-notes-1.0.0-project');
+    expect(row.textContent).toContain('release-notes@1.0.0');
+    expect(row.textContent).toContain('Release notes');
+    expect(row.textContent).toContain('skill');
+    expect(row.textContent).toContain('Install scope project');
+    expect(row.textContent).toContain('Install state installed_disabled');
+    expect(row.textContent).toContain('Review reviewed');
+    expect(row.textContent).toContain('Project activation active');
+    expect(row.textContent).toContain('file_read: reports/test-report.json');
+    expect(row.textContent).toContain('docs-token');
+    const digest = extensionBody.extensions[0]!.permission_digest as string;
+    expect(row.textContent).toContain(digest);
+    // The global install stays metadata-only and inactive.
+    const globalRow = screen.getByTestId('live-extension-release-notes-2.0.0-global');
+    expect(globalRow.textContent).toContain('Install scope global');
+    expect(globalRow.textContent).toContain('Project activation inactive');
+
+    // Empty state after a reload with no installed extensions.
+    extensionResponse = () => jsonResponse(200, emptyBody);
+    fireEvent.click(screen.getByTestId('live-extensions-load'));
+    await settle();
+    expect(extensionCalls).toBe(2);
+    expect(screen.getByTestId('live-extensions-empty').textContent).toBe(
+      'No extensions installed for this project.',
+    );
+
+    // Error state with no rows loaded.
+    extensionResponse = () => jsonResponse(503, { error: 'source_unavailable' });
+    fireEvent.click(screen.getByTestId('live-extensions-load'));
+    await settle();
+    expect(extensionCalls).toBe(3);
+    expect(screen.getByTestId('live-extensions-error').textContent).not.toBe('');
+    expect(screen.queryByTestId('live-extensions-stale')).toBeNull();
+
+    // Load rows, then fail a refresh: rows stay visible and are marked stale.
+    extensionResponse = () => jsonResponse(200, extensionBody);
+    fireEvent.click(screen.getByTestId('live-extensions-load'));
+    await settle();
+    expect(extensionCalls).toBe(4);
+    expect(screen.getAllByTestId(/^live-extension-release-notes-/)).toHaveLength(2);
+    extensionResponse = () => jsonResponse(503, { error: 'source_unavailable' });
+    fireEvent.click(screen.getByTestId('live-extensions-load'));
+    await settle();
+    expect(extensionCalls).toBe(5);
+    expect(screen.getAllByTestId(/^live-extension-release-notes-/)).toHaveLength(2);
+    expect(screen.getByTestId('live-extensions-stale').textContent).toContain('stale');
+    expect(screen.getByTestId('live-extensions-error')).toBeTruthy();
+
+    // A truncated listing at the 256-row cap shows the truncation note and
+    // clears the stale marker.
+    const capped = Array.from({ length: 256 }, (_, index) => ({
+      ...extensionBody.extensions[0]!,
+      extension_id: `ext-${index}`,
+    }));
+    extensionResponse = () =>
+      jsonResponse(200, { ...extensionBody, extensions: capped, truncated: true });
+    fireEvent.click(screen.getByTestId('live-extensions-load'));
+    await settle();
+    expect(extensionCalls).toBe(6);
+    expect(screen.getByTestId('live-extensions-truncated').textContent).toContain('256');
+    expect(screen.queryByTestId('live-extensions-stale')).toBeNull();
+    expect(screen.queryByTestId('live-extensions-error')).toBeNull();
+
+    // Disconnect clears the loaded rows.
+    fireEvent.click(screen.getByTestId('live-disconnect'));
+    expect(screen.queryByTestId('live-extensions')).toBeNull();
+  });
+
+  it('renders and decides a pending extension approval in the existing approval inbox', async () => {
+    const storage = memoryStorage();
+    const calls: Call[] = [];
+    const approvalBody = golden.write.approvals_list!.body as {
+      contract_version: number;
+      project_id: string;
+      approvals: Array<Record<string, unknown>>;
+      truncated: boolean;
+    };
+    const extensionApproval = {
+      approval_id: 'approval-000101',
+      project_id: golden.project_id,
+      task_id: 'task-alpha',
+      tool: 'extension',
+      operation: 'extension.review_permissions',
+      target: 'release-notes@1.0.0',
+      parameters: { extension_id: 'release-notes', version: '1.0.0' },
+      credential_scope: [],
+      risk: 'R3_sensitive',
+      scope_hash: 'c'.repeat(64),
+      status: 'pending',
+      created_at: 1767225600,
+      expires_at: 1767226500,
+      one_time: false,
+      decided_at: null,
+      decided_by: null,
+    };
+    const decidedExtensionApproval = {
+      ...extensionApproval,
+      status: 'approved',
+      decided_at: 1767225700,
+      decided_by: 'owner',
+    };
+    let approvalListCalls = 0;
+    let decisionCalls = 0;
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      if (url.endsWith('/api/v1/auth/enroll')) {
+        return jsonResponse(200, {
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        });
+      }
+      if (url.includes('/events')) {
+        return streamResponse([], true);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+        return jsonResponse(200, golden.task_list);
+      }
+      if (url.endsWith(`/projects/${golden.project_id}/approvals`)) {
+        approvalListCalls += 1;
+        return jsonResponse(200, {
+          ...approvalBody,
+          approvals: [extensionApproval],
+        });
+      }
+      if (url.endsWith('/approvals/approval-000101/decision')) {
+        decisionCalls += 1;
+        return jsonResponse(200, {
+          contract_version: 13,
+          approval: decidedExtensionApproval,
+        });
+      }
+      return jsonResponse(404, { error: 'not_found' });
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    fireEvent.click(screen.getByTestId('live-approval-load'));
+    await settle();
+    expect(approvalListCalls).toBe(1);
+    const row = screen.getByTestId('live-approval-approval-000101');
+    expect(row.textContent).toContain('extension');
+    expect(row.textContent).toContain('extension.review_permissions');
+    expect(row.textContent).toContain('release-notes@1.0.0');
+    expect(row.textContent).toContain('R3_sensitive');
+    expect(row.textContent).toContain('task-alpha');
+    expect(row.textContent).toContain('c'.repeat(64));
+    expect(row.textContent).toContain('pending');
+
+    // The existing confirmation gate decides the extension approval with the
+    // exact scope hash and no retry.
+    fireEvent.click(screen.getByTestId('live-approval-approve-approval-000101'));
+    const gateText = screen.getByTestId('live-approval-confirm-text').textContent ?? '';
+    expect(gateText).toContain('approval-000101');
+    expect(gateText).toContain('c'.repeat(64));
+    expect(decisionCalls).toBe(0);
+    fireEvent.click(screen.getByTestId('live-approval-confirm'));
+    await settle();
+    expect(decisionCalls).toBe(1);
+    const decisionCall = calls.find((call) => call.url.endsWith('/decision'));
+    expect(decisionCall?.init.method).toBe('POST');
+    expect(JSON.parse(String(decisionCall?.init.body))).toEqual({
+      decision: 'approve',
+      expected_scope_hash: 'c'.repeat(64),
+    });
+    expect(screen.queryByTestId('live-approval-approval-000101')).toBeNull();
+    expect(screen.getByTestId('live-approval-status').textContent).toContain('approval-000101');
+  });
 });
 
 describe('live cursor retention across reload', () => {
@@ -4153,7 +4436,7 @@ describe('live cursor retention across reload', () => {
     const blocks = goldenFrameBlocks();
     storage.map.set(BETA_KEY, storedCursor('v1.beta-cursor'));
     const betaFrame = `id: 1\nevent: task_event\ndata: ${JSON.stringify({
-      contract_version: 12,
+      contract_version: 13,
       cursor: 'v1.beta-frame-1',
       event: {
         seq: 1,
@@ -4220,7 +4503,7 @@ describe('live cursor retention across reload', () => {
     storage.map.set(FIRST_KEY, storedCursor('v1.first-project-cursor'));
     storage.map.set(SECOND_KEY, storedCursor('v1.second-project-cursor'));
     const betaFrame = `id: 1\nevent: task_event\ndata: ${JSON.stringify({
-      contract_version: 12,
+      contract_version: 13,
       cursor: 'v1.beta-project-frame-1',
       event: {
         seq: 1,

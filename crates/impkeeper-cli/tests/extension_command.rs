@@ -1326,3 +1326,113 @@ fn an_active_emergency_stop_does_not_gate_extension_commands() {
     assert_eq!(report["emergency_stop"]["active"], true);
     service.stop();
 }
+
+#[test]
+fn extensions_route_shows_real_extension_state_without_exposing_body() {
+    let site = Site::empty();
+    let provider = report_provider();
+    let service = site.serve(&provider.base_url());
+    let path = format!("/api/v1/projects/{A}/extensions");
+    let (status, body) = service.get(&path);
+    assert_eq!(status, 200, "{body}");
+    assert_keys(
+        &body,
+        &["contract_version", "project_id", "extensions", "truncated"],
+    );
+    assert_eq!(body["contract_version"], 13);
+    assert_eq!(body["project_id"], A);
+    assert_eq!(body["extensions"], json!([]));
+    assert_eq!(body["truncated"], false);
+
+    let installed = site.install(A);
+    // Positive control: the instruction body really is stored in the database
+    // before the route response is checked for its absence.
+    let stored_installs = site.rows("extension_installs");
+    assert!(
+        stored_installs.iter().any(|row| row.contains(BODY_CONTROL)),
+        "positive control: instruction body must be stored in extension_installs"
+    );
+    let (status, body) = service.get(&path);
+    assert_eq!(status, 200, "{body}");
+    let rows = body["extensions"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_keys(
+        &rows[0],
+        &[
+            "extension_id",
+            "version",
+            "extension_type",
+            "name",
+            "install_scope",
+            "install_state",
+            "requested_permissions",
+            "credential_names",
+            "permission_digest",
+            "review_state",
+            "project_activation_state",
+        ],
+    );
+    assert_eq!(rows[0]["extension_id"], SKILL);
+    assert_eq!(rows[0]["version"], VERSION);
+    assert_eq!(rows[0]["extension_type"], "skill");
+    assert_eq!(rows[0]["name"], "Release notes");
+    assert_eq!(rows[0]["install_scope"], "project");
+    assert_eq!(rows[0]["install_state"], "installed_disabled");
+    assert_eq!(
+        rows[0]["requested_permissions"],
+        json!([{"kind": "file_read", "target": "reports/test-report.json"}])
+    );
+    assert_eq!(rows[0]["credential_names"], json!(["docs-token"]));
+    assert_eq!(rows[0]["permission_digest"], installed["permission_digest"]);
+    assert_eq!(rows[0]["review_state"], "unreviewed");
+    assert_eq!(rows[0]["project_activation_state"], "inactive");
+    let raw = body.to_string();
+    for absent in [
+        BODY_CONTROL,
+        SCRIPT_CANARY,
+        "SKILL.md",
+        "scripts/collect.sh",
+        "installed_by",
+        "approval",
+        "operator",
+    ] {
+        assert!(!raw.contains(absent), "extension route leaks {absent}");
+    }
+
+    // The live route follows the real service state without a restart.
+    let (review_id, review_hash) = site.request(A, "review");
+    service.reauth();
+    let (status, decided) = service.decide(&review_id, &review_hash, "approve");
+    assert_eq!(status, 200, "{decided}");
+    site.ok(A, "review", &acting(&["--approval", &review_id]));
+    let (activate_id, activate_hash) = site.request(A, "activate");
+    let (_, body) = service.get(&path);
+    assert_eq!(body["extensions"][0]["review_state"], "reviewed");
+    assert_eq!(
+        body["extensions"][0]["project_activation_state"],
+        "inactive"
+    );
+    let (status, decided) = service.decide(&activate_id, &activate_hash, "approve");
+    assert_eq!(status, 200, "{decided}");
+    site.ok(A, "activate", &acting(&["--approval", &activate_id]));
+    let (_, body) = service.get(&path);
+    assert_eq!(body["extensions"][0]["project_activation_state"], "active");
+    assert!(!body.to_string().contains(BODY_CONTROL));
+    site.ok(A, "deactivate", &acting(&[]));
+    let (_, body) = service.get(&path);
+    assert_eq!(
+        body["extensions"][0]["project_activation_state"],
+        "inactive"
+    );
+    site.ok(A, "revoke", &acting(&[]));
+    let (_, body) = service.get(&path);
+    assert_eq!(body["extensions"][0]["project_activation_state"], "denied");
+
+    let (status, body) = service.get("/api/v1/projects/project-b/extensions");
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["error"], "project not allowed");
+    let (status, body) = service.get(&format!("{path}?scope=all"));
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"], "invalid_query");
+    service.stop();
+}

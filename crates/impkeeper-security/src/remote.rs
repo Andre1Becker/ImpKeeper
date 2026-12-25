@@ -33,9 +33,17 @@ use crate::product_api::{
     PRODUCT_ERROR_FRESH_REAUTH_REQUIRED, PRODUCT_ERROR_INVALID_BODY, PRODUCT_ERROR_INVALID_CURSOR,
     PRODUCT_ERROR_INVALID_QUERY, PRODUCT_ERROR_NOT_FOUND, PRODUCT_ERROR_OWNER_REQUIRED,
     PRODUCT_ERROR_RESYNC_REQUIRED, PRODUCT_ERROR_SOURCE_UNAVAILABLE, PRODUCT_EVENT_KEYS,
-    PRODUCT_FRAME_KEYS, PRODUCT_MAX_EMERGENCY_SELECTION, PRODUCT_MAX_EXPECTED_VERSION,
-    PRODUCT_MAX_GOAL_CHARS, PRODUCT_MAX_NOTE_CHARS, PRODUCT_MAX_STEER_ITEMS, PRODUCT_MAX_STEP,
-    PRODUCT_PIN_APPROVAL_ID_CHARS, PRODUCT_QUOTA_USAGE_LIMIT, PRODUCT_QUOTA_USAGE_RESPONSE_KEYS,
+    PRODUCT_EXTENSION_ACTIVATION_STATES, PRODUCT_EXTENSION_CREDENTIAL_LIMIT,
+    PRODUCT_EXTENSION_CREDENTIAL_MAX_CHARS, PRODUCT_EXTENSION_DIGEST_CHARS,
+    PRODUCT_EXTENSION_ID_MAX_CHARS, PRODUCT_EXTENSION_INSTALL_SCOPES,
+    PRODUCT_EXTENSION_INSTALL_STATES, PRODUCT_EXTENSION_KEYS, PRODUCT_EXTENSION_NAME_MAX_CHARS,
+    PRODUCT_EXTENSION_PERMISSION_KEYS, PRODUCT_EXTENSION_PERMISSION_KINDS,
+    PRODUCT_EXTENSION_PERMISSION_LIMIT, PRODUCT_EXTENSION_REVIEW_STATES,
+    PRODUCT_EXTENSION_TARGET_MAX_CHARS, PRODUCT_EXTENSION_TYPES, PRODUCT_EXTENSIONS_LIMIT,
+    PRODUCT_EXTENSIONS_RESPONSE_KEYS, PRODUCT_FRAME_KEYS, PRODUCT_MAX_EMERGENCY_SELECTION,
+    PRODUCT_MAX_EXPECTED_VERSION, PRODUCT_MAX_GOAL_CHARS, PRODUCT_MAX_NOTE_CHARS,
+    PRODUCT_MAX_STEER_ITEMS, PRODUCT_MAX_STEP, PRODUCT_PIN_APPROVAL_ID_CHARS,
+    PRODUCT_QUOTA_USAGE_LIMIT, PRODUCT_QUOTA_USAGE_RESPONSE_KEYS,
     PRODUCT_QUOTA_USAGE_SNAPSHOT_KEYS, PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS,
     PRODUCT_ROUTE_SCOPE_LIST_LIMIT, PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS,
     PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS,
@@ -48,10 +56,10 @@ use crate::product_api::{
     PRODUCT_WRITE_RESPONSE_KEYS, ProductApproval, ProductApprovalDecision,
     ProductApprovalDecisionRequest, ProductApprovalError, ProductApprovalSource,
     ProductControlAction, ProductControlError, ProductControlSource, ProductDataError,
-    ProductDataSource, ProductEmergencyReport, ProductEvent, ProductPauseCheckpoint,
-    ProductPinChangeApprovalDraft, ProductQuotaUsageList, ProductReplay, ProductRouteScopeList,
-    ProductRouteScopeSetDraft, ProductRouteScopeSetting, ProductSteerUpdate, ProductTask,
-    has_exact_keys, pin_change_approval_scope,
+    ProductDataSource, ProductEmergencyReport, ProductEvent, ProductExtensionsList,
+    ProductPauseCheckpoint, ProductPinChangeApprovalDraft, ProductQuotaUsageList, ProductReplay,
+    ProductRouteScopeList, ProductRouteScopeSetDraft, ProductRouteScopeSetting, ProductSteerUpdate,
+    ProductTask, has_exact_keys, pin_change_approval_scope,
 };
 
 pub const API_VERSION: &str = "v1";
@@ -999,6 +1007,7 @@ fn is_product_read_path(path: &str) -> bool {
             | ["api", "v1", "projects", _, "tasks", _, "events"]
             | ["api", "v1", "projects", _, "route-scope"]
             | ["api", "v1", "projects", _, "quota-usage"]
+            | ["api", "v1", "projects", _, "extensions"]
             | ["api", "v1", "emergency-stop"]
     )
 }
@@ -1620,6 +1629,13 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome, _peer: &str
         && request.method == "GET"
     {
         return handle_product_quota_usage(shared, request, auth, project_id, path);
+    }
+    if durable_product_mode(shared)
+        && segments.len() == 5
+        && segments[4] == "extensions"
+        && request.method == "GET"
+    {
+        return handle_product_extensions(shared, request, auth, project_id, path);
     }
     if segments[4] == "tasks" && segments.len() >= 6 {
         let task_id = segments[5];
@@ -3128,6 +3144,271 @@ fn product_quota_usage_response(
                         .get("snapshots")
                         .and_then(Value::as_array)
                         .is_some_and(|items| items.len() == PRODUCT_QUOTA_USAGE_LIMIT)
+            });
+    if !shapes_ok
+        || !shared
+            .redactor
+            .redact_json(&body)
+            .is_ok_and(|redacted| redacted == body)
+    {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    }
+    HttpResponse::json(200, body)
+}
+
+fn product_extension_semver_ok(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('.').collect();
+    parts.len() == 3
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part.len() <= 9
+                && part.bytes().all(|b| b.is_ascii_digit())
+                && !(part.len() > 1 && part.starts_with('0'))
+                && part
+                    .parse::<u32>()
+                    .is_ok_and(|number| number <= 999_999_999)
+        })
+}
+
+fn product_extension_id_ok(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= PRODUCT_EXTENSION_ID_MAX_CHARS
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes.iter().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+}
+
+fn product_extension_text_ok(value: &str, max_chars: usize) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= max_chars
+        && !value.chars().any(char::is_control)
+        && value.trim() == value
+}
+
+fn product_extension_target_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= PRODUCT_EXTENSION_TARGET_MAX_CHARS
+        && value.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'.' | b'_'
+                        | b':'
+                        | b'/'
+                        | b'*'
+                        | b'@'
+                        | b'%'
+                        | b'='
+                        | b','
+                        | b'+'
+                        | b'~'
+                        | b'-'
+                )
+        })
+}
+
+fn product_extension_credential_ok(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= PRODUCT_EXTENSION_CREDENTIAL_MAX_CHARS
+        && (bytes[0].is_ascii_alphanumeric() || bytes[0] == b'_')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+fn product_extension_permission_rank(permission: &Value) -> Option<(usize, &str)> {
+    if !has_exact_keys(permission, &PRODUCT_EXTENSION_PERMISSION_KEYS) {
+        return None;
+    }
+    let kind = permission.get("kind").and_then(Value::as_str)?;
+    let target = permission.get("target").and_then(Value::as_str)?;
+    if !PRODUCT_EXTENSION_PERMISSION_KINDS.contains(&kind) || !product_extension_target_ok(target) {
+        return None;
+    }
+    let rank = PRODUCT_EXTENSION_PERMISSION_KINDS
+        .iter()
+        .position(|candidate| *candidate == kind)?;
+    Some((rank, target))
+}
+
+fn product_extension_permissions_ok(value: &Value) -> bool {
+    let Some(items) = value.as_array() else {
+        return false;
+    };
+    if items.len() > PRODUCT_EXTENSION_PERMISSION_LIMIT {
+        return false;
+    }
+    let mut previous: Option<(usize, &str)> = None;
+    for item in items {
+        let Some(current) = product_extension_permission_rank(item) else {
+            return false;
+        };
+        if previous.is_some_and(|previous| current <= previous) {
+            return false;
+        }
+        previous = Some(current);
+    }
+    true
+}
+
+fn product_extension_credentials_ok(value: &Value) -> bool {
+    let Some(items) = value.as_array() else {
+        return false;
+    };
+    if items.len() > PRODUCT_EXTENSION_CREDENTIAL_LIMIT {
+        return false;
+    }
+    let mut previous: Option<&str> = None;
+    for item in items {
+        let Some(current) = item.as_str() else {
+            return false;
+        };
+        if !product_extension_credential_ok(current) {
+            return false;
+        }
+        if previous.is_some_and(|previous| current <= previous) {
+            return false;
+        }
+        previous = Some(current);
+    }
+    true
+}
+
+/// Exact-shape gate of one eleven-key contract-version-13 extension row:
+/// enum values, extension id and semantic version grammar, bounded trimmed
+/// control-free name, permissions strictly sorted by kind order then target,
+/// sorted unique credential names, and a 64-lowercase-hex permission digest.
+fn product_extension_shape_ok(row: &Value) -> bool {
+    if !has_exact_keys(row, &PRODUCT_EXTENSION_KEYS) {
+        return false;
+    }
+    let enum_ok = |key: &str, allowed: &[&str]| {
+        row.get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|value| allowed.contains(&value))
+    };
+    let extension_id_ok = row
+        .get("extension_id")
+        .and_then(Value::as_str)
+        .is_some_and(product_extension_id_ok);
+    let version_ok = row
+        .get("version")
+        .and_then(Value::as_str)
+        .is_some_and(product_extension_semver_ok);
+    let name_ok = row
+        .get("name")
+        .and_then(Value::as_str)
+        .is_some_and(|value| product_extension_text_ok(value, PRODUCT_EXTENSION_NAME_MAX_CHARS));
+    let digest_ok = row
+        .get("permission_digest")
+        .and_then(Value::as_str)
+        .is_some_and(|value| {
+            value.len() == PRODUCT_EXTENSION_DIGEST_CHARS
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        });
+    extension_id_ok
+        && version_ok
+        && enum_ok("extension_type", &PRODUCT_EXTENSION_TYPES)
+        && name_ok
+        && enum_ok("install_scope", &PRODUCT_EXTENSION_INSTALL_SCOPES)
+        && enum_ok("install_state", &PRODUCT_EXTENSION_INSTALL_STATES)
+        && row
+            .get("requested_permissions")
+            .is_some_and(product_extension_permissions_ok)
+        && row
+            .get("credential_names")
+            .is_some_and(product_extension_credentials_ok)
+        && digest_ok
+        && enum_ok("review_state", &PRODUCT_EXTENSION_REVIEW_STATES)
+        && enum_ok(
+            "project_activation_state",
+            &PRODUCT_EXTENSION_ACTIVATION_STATES,
+        )
+}
+
+/// Contract-version-13 project extensions read: authenticated project session
+/// (allowed_projects scope checked by the dispatcher; no fresh reauthentication
+/// and no owner-role gate), empty query, bounded metadata-only extension
+/// overview for the session's allowed project. Allowed reads are not audited.
+fn handle_product_extensions(
+    shared: &Shared,
+    request: &HttpRequest,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+) -> HttpResponse {
+    if !request.query.is_empty() {
+        shared.audit(
+            Some(project_id),
+            &auth.session.device_id,
+            AuditAction::BlockedAction,
+            path,
+            "denied",
+            json!({"reason": PRODUCT_ERROR_INVALID_QUERY}),
+        );
+        return HttpResponse::json(400, json!({"error": PRODUCT_ERROR_INVALID_QUERY}));
+    }
+    let Some(product) = shared.product.as_ref() else {
+        return product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        );
+    };
+    match product.extensions(project_id) {
+        Ok(list) => product_extensions_response(shared, auth, project_id, path, list),
+        Err(_) => product_write_denial(
+            shared,
+            auth,
+            Some(project_id),
+            path,
+            503,
+            PRODUCT_ERROR_SOURCE_UNAVAILABLE,
+        ),
+    }
+}
+
+fn product_extensions_response(
+    shared: &Shared,
+    auth: &AuthOutcome,
+    project_id: &str,
+    path: &str,
+    list: ProductExtensionsList,
+) -> HttpResponse {
+    let body = list.to_json(project_id);
+    let shapes_ok = has_exact_keys(&body, &PRODUCT_EXTENSIONS_RESPONSE_KEYS)
+        && body.get("project_id").and_then(Value::as_str) == Some(project_id)
+        && body
+            .get("extensions")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items.len() <= PRODUCT_EXTENSIONS_LIMIT
+                    && items.iter().all(product_extension_shape_ok)
+            })
+        && body
+            .get("truncated")
+            .and_then(Value::as_bool)
+            .is_some_and(|truncated| {
+                !truncated
+                    || body
+                        .get("extensions")
+                        .and_then(Value::as_array)
+                        .is_some_and(|items| items.len() == PRODUCT_EXTENSIONS_LIMIT)
             });
     if !shapes_ok
         || !shared
@@ -8968,6 +9249,813 @@ mod tests {
                 .unwrap();
             assert!(blocked >= 1);
             canary_server.shutdown();
+        }
+
+        use crate::product_api::{ProductExtension, ProductExtensionPermission};
+
+        const EXTENSION_MANIFEST: &str =
+            include_str!("../../../fixtures/extensions/local_skill/manifest.json");
+
+        fn fixture_permission_digest() -> String {
+            let mut hasher = Sha256::new();
+            hasher.update(b"synapbench-extension-permissions-v1\n");
+            for line in [
+                "credential\0docs-token",
+                "permission\0file_read\0reports/test-report.json",
+                "tool\0read_test_report",
+            ] {
+                hasher.update(line.as_bytes());
+                hasher.update(b"\n");
+            }
+            hex::encode(hasher.finalize())
+        }
+
+        fn insert_fixture_install(
+            conn: &rusqlite::Connection,
+            scope: &str,
+            project_id: &str,
+            extension_id: &str,
+            version: &str,
+            manifest_json: &str,
+            body: &str,
+        ) -> i64 {
+            conn.execute(
+                "INSERT INTO extension_installs
+                    (install_scope, project_id, extension_id, version, extension_type,
+                     integrity_digest, permission_digest, origin_kind, state, manifest_json,
+                     instruction_body, file_count, installed_by, installed_at)
+                 VALUES (?1, ?2, ?3, ?4, 'skill', ?5, ?6, 'local_directory', 'installed_disabled',
+                         ?7, ?8, 1, 'operator', ?9)",
+                rusqlite::params![
+                    scope,
+                    project_id,
+                    extension_id,
+                    version,
+                    "b".repeat(64),
+                    fixture_permission_digest(),
+                    manifest_json,
+                    body,
+                    NOW,
+                ],
+            )
+            .expect("insert fixture install");
+            conn.last_insert_rowid()
+        }
+
+        #[test]
+        fn product_api_extensions_route_reads_bounded_metadata_rows_and_enforces_boundaries() {
+            const BODY_CANARY: &str = "BODY_CANARY_EXTENSION_ROUTE_5F1A";
+            const SCRIPT_CANARY: &str = "SCRIPT_CANARY_EXTENSION_ROUTE_9C2B";
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("extensions.sqlite");
+            let writer = open_writer(&clock, &db_path, 141);
+            drop(writer);
+            let digest = fixture_permission_digest();
+            let project_manifest = EXTENSION_MANIFEST.to_string();
+            let global_manifest = EXTENSION_MANIFEST.replace("\"1.0.0\"", "\"2.0.0\"");
+            let foreign_manifest = EXTENSION_MANIFEST
+                .replace("\"release-notes\"", "\"foreign-ext\"")
+                .replace("\"Release notes\"", "\"Foreign extension\"");
+            let project_seq = {
+                let conn = rusqlite::Connection::open(&db_path).unwrap();
+                let project_seq = insert_fixture_install(
+                    &conn,
+                    "project",
+                    "project-a",
+                    "release-notes",
+                    "1.0.0",
+                    &project_manifest,
+                    &format!("{BODY_CANARY}\n{SCRIPT_CANARY}"),
+                );
+                let global_seq = insert_fixture_install(
+                    &conn,
+                    "global",
+                    "",
+                    "release-notes",
+                    "2.0.0",
+                    &global_manifest,
+                    "global body",
+                );
+                let foreign_seq = insert_fixture_install(
+                    &conn,
+                    "project",
+                    "project-b",
+                    "foreign-ext",
+                    "1.0.0",
+                    &foreign_manifest,
+                    "foreign body",
+                );
+                conn.execute(
+                    "INSERT INTO extension_reviews
+                        (project_id, install_seq, permission_digest, approval_ref, reviewed_by, reviewed_at)
+                     VALUES ('project-a', ?1, ?2, 'approval-route-ref-1', 'owner', ?3)",
+                    rusqlite::params![project_seq, digest, NOW],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO extension_activations
+                        (project_id, install_seq, scope_kind, scope_id, state, approval_ref,
+                         updated_by, created_at, updated_at)
+                     VALUES ('project-a', ?1, 'project', 'project-a', 'active', 'approval-route-ref-1',
+                             'owner', ?2, ?2)",
+                    rusqlite::params![project_seq, NOW],
+                )
+                .unwrap();
+                // A review of the global install never activates it in the
+                // project overview: it stays metadata-only and inactive.
+                conn.execute(
+                    "INSERT INTO extension_reviews
+                        (project_id, install_seq, permission_digest, approval_ref, reviewed_by, reviewed_at)
+                     VALUES ('project-a', ?1, ?2, 'approval-route-ref-2', 'owner', ?3)",
+                    rusqlite::params![global_seq, digest, NOW],
+                )
+                .unwrap();
+                let _ = foreign_seq;
+                project_seq
+            };
+            assert!(project_seq > 0);
+
+            let (server, cert_dir, audit_dir) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &[]);
+            let audit_path = audit_dir.path().join("audit.db");
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let allowed_before = allowed_audit_rows(&audit_path);
+            let blocked_count = |reason: &str| -> i64 {
+                let conn = rusqlite::Connection::open_with_flags(
+                    &audit_path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
+                .expect("open audit db");
+                conn.query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE ?1",
+                    [format!("%\"reason\":\"{reason}\"%")],
+                    |row| row.get(0),
+                )
+                .expect("count blocked rows")
+            };
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/extensions", &[], b"");
+            assert_eq!(
+                status,
+                200,
+                "extensions: {}",
+                String::from_utf8_lossy(&response)
+            );
+            let text = String::from_utf8(response.clone()).unwrap();
+            assert!(!text.contains(BODY_CANARY));
+            assert!(!text.contains(SCRIPT_CANARY));
+            assert!(!text.contains("approval-route-ref-1"));
+            assert!(!text.contains("foreign-ext"));
+            assert!(!text.contains("installed_by"));
+            let value: Value = serde_json::from_slice(&response).unwrap();
+            assert_keys(&value, &PRODUCT_EXTENSIONS_RESPONSE_KEYS);
+            assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
+            assert_eq!(value["contract_version"], 13);
+            assert_eq!(value["project_id"], "project-a");
+            assert_eq!(value["truncated"], false);
+            let rows = value["extensions"].as_array().unwrap();
+            assert_eq!(rows.len(), 2, "project-a and global install visible only");
+            for row in rows {
+                assert_keys(row, &PRODUCT_EXTENSION_KEYS);
+                assert_eq!(row["extension_id"], "release-notes");
+                assert_eq!(row["extension_type"], "skill");
+                assert_eq!(row["name"], "Release notes");
+                assert_eq!(row["install_state"], "installed_disabled");
+                assert_eq!(
+                    row["requested_permissions"],
+                    json!([{"kind": "file_read", "target": "reports/test-report.json"}])
+                );
+                assert_eq!(row["credential_names"], json!(["docs-token"]));
+                assert_eq!(row["permission_digest"], digest);
+            }
+            assert_eq!(rows[0]["version"], "1.0.0");
+            assert_eq!(rows[0]["install_scope"], "project");
+            assert_eq!(rows[0]["review_state"], "reviewed");
+            assert_eq!(rows[0]["project_activation_state"], "active");
+            assert_eq!(rows[1]["version"], "2.0.0");
+            assert_eq!(rows[1]["install_scope"], "global");
+            assert_eq!(
+                rows[1]["project_activation_state"], "inactive",
+                "a global install is never active without a project activation"
+            );
+
+            // Project-b sees only its own install.
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .allowed_projects = vec!["project-a".into(), "project-b".into()];
+            }
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-b/extensions", &[], b"");
+            assert_eq!(status, 200);
+            let foreign: Value = serde_json::from_slice(&response).unwrap();
+            let foreign_rows = foreign["extensions"].as_array().unwrap();
+            assert_eq!(foreign_rows.len(), 2, "project-b own and global");
+            assert!(String::from_utf8_lossy(&response).contains("foreign-ext"));
+            assert!(!String::from_utf8_lossy(&response).contains("approval-route-ref"));
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .allowed_projects = vec!["project-a".into()];
+            }
+
+            // Non-empty query is refused and audited.
+            let (status, _, response) = owner.send_raw(
+                "GET",
+                "/api/v1/projects/project-a/extensions?scope=all",
+                &[],
+                b"",
+            );
+            assert_eq!(status, 400);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "invalid_query"})
+            );
+            assert_eq!(blocked_count("invalid_query"), 1);
+
+            // No owner-role gate: a non-owner session of the allowed project
+            // reads the same metadata-only listing.
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions.get_mut(&owner.session_id).expect("session").role = Role::Member;
+            }
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/extensions", &[], b"");
+            assert_eq!(
+                status,
+                200,
+                "non-owner extensions: {}",
+                String::from_utf8_lossy(&response)
+            );
+            let member: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(member["contract_version"], 13);
+            assert_eq!(member["project_id"], "project-a");
+            assert_eq!(member["extensions"].as_array().unwrap().len(), 2);
+            assert_eq!(blocked_count("owner_required"), 0);
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions.get_mut(&owner.session_id).expect("session").role = Role::Owner;
+            }
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .allowed_projects = vec!["project-b".into()];
+            }
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/extensions", &[], b"");
+            assert_eq!(status, 403);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "project not allowed"})
+            );
+            assert_eq!(blocked_count("project_not_allowed"), 1);
+
+            // Revoked session and anonymous requests are the inherited 401.
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                let session = sessions.get_mut(&owner.session_id).expect("session");
+                session.allowed_projects = vec!["project-a".into()];
+                session.revoked = true;
+            }
+            let (status, _, _) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/extensions", &[], b"");
+            assert_eq!(status, 401);
+            {
+                let mut sessions = server.shared.sessions.lock().expect("sessions lock");
+                sessions
+                    .get_mut(&owner.session_id)
+                    .expect("session")
+                    .revoked = false;
+            }
+            let mut anonymous = connect_tls(&server, cert_dir.path(), "localhost");
+            let (status, _, _) =
+                anonymous.send_raw("GET", "/api/v1/projects/project-a/extensions", &[], b"");
+            assert_eq!(status, 401);
+            assert_eq!(
+                allowed_audit_rows(&audit_path),
+                allowed_before,
+                "allowed extension reads add no audit row"
+            );
+            assert_eq!(blocked_count("owner_required"), 0);
+            server.shutdown();
+
+            // The route is served on a product_read_only instance.
+            let read_only_db = open_writer(&clock, &db_path, 142);
+            let (read_only_server, read_only_certs, _read_only_audit) =
+                start_product_server_with_scope(
+                    Arc::clone(&clock),
+                    Arc::new(StorageProductData::new(read_only_db)),
+                    &[],
+                    vec!["project-a".into()],
+                    true,
+                );
+            let mut read_only_owner =
+                connect_tls(&read_only_server, read_only_certs.path(), "localhost");
+            read_only_owner.enroll();
+            let (status, _, response) =
+                read_only_owner.send_raw("GET", "/api/v1/projects/project-a/extensions", &[], b"");
+            assert_eq!(
+                status,
+                200,
+                "read-only extensions: {}",
+                String::from_utf8_lossy(&response)
+            );
+            read_only_server.shutdown();
+
+            // A redactor matching a stored row token fails the response closed
+            // (positive control for the exact-shape and redaction gate).
+            let (canary_server, canary_certs, canary_audit) =
+                start_product_control_server(Arc::clone(&clock), &db_path, &["docs-token"]);
+            let mut canary_owner = connect_tls(&canary_server, canary_certs.path(), "localhost");
+            canary_owner.enroll();
+            let (status, _, response) =
+                canary_owner.send_raw("GET", "/api/v1/projects/project-a/extensions", &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            assert!(!String::from_utf8_lossy(&response).contains("docs-token"));
+            canary_server.shutdown();
+            let conn = rusqlite::Connection::open_with_flags(
+                canary_audit.path().join("audit.db"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            let blocked: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(blocked >= 1);
+        }
+
+        struct DefaultExtensionsSource;
+
+        impl ProductDataSource for DefaultExtensionsSource {
+            fn list_tasks(&self, _project_id: &str) -> Result<Vec<ProductTask>, ProductDataError> {
+                Err(ProductDataError::Unavailable)
+            }
+
+            fn get_task(
+                &self,
+                _project_id: &str,
+                _task_id: &str,
+            ) -> Result<ProductTask, ProductDataError> {
+                Err(ProductDataError::Unavailable)
+            }
+
+            fn replay_events(
+                &self,
+                _project_id: &str,
+                _task_id: &str,
+                _cursor: Option<&str>,
+            ) -> Result<ProductReplay, ProductDataError> {
+                Err(ProductDataError::Unavailable)
+            }
+        }
+
+        struct ScriptedExtensionsSource {
+            list: ProductExtensionsList,
+        }
+
+        impl ProductDataSource for ScriptedExtensionsSource {
+            fn list_tasks(&self, _project_id: &str) -> Result<Vec<ProductTask>, ProductDataError> {
+                Err(ProductDataError::Unavailable)
+            }
+
+            fn get_task(
+                &self,
+                _project_id: &str,
+                _task_id: &str,
+            ) -> Result<ProductTask, ProductDataError> {
+                Err(ProductDataError::Unavailable)
+            }
+
+            fn replay_events(
+                &self,
+                _project_id: &str,
+                _task_id: &str,
+                _cursor: Option<&str>,
+            ) -> Result<ProductReplay, ProductDataError> {
+                Err(ProductDataError::Unavailable)
+            }
+
+            fn extensions(
+                &self,
+                _project_id: &str,
+            ) -> Result<ProductExtensionsList, ProductDataError> {
+                Ok(self.list.clone())
+            }
+        }
+
+        fn valid_product_extension() -> ProductExtension {
+            ProductExtension {
+                extension_id: "release-notes".into(),
+                version: "1.0.0".into(),
+                extension_type: "skill".into(),
+                name: "Release notes".into(),
+                install_scope: "project".into(),
+                install_state: "installed_disabled".into(),
+                requested_permissions: vec![
+                    ProductExtensionPermission {
+                        kind: "file_read".into(),
+                        target: "reports/test-report.json".into(),
+                    },
+                    ProductExtensionPermission {
+                        kind: "network".into(),
+                        target: "api.example.test".into(),
+                    },
+                ],
+                credential_names: vec!["alpha-token".into(), "docs-token".into()],
+                permission_digest: "a".repeat(64),
+                review_state: "reviewed".into(),
+                project_activation_state: "inactive".into(),
+            }
+        }
+
+        #[test]
+        fn product_api_extensions_default_drift_and_over_bound_sources_fail_closed() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let request_source = |source: Arc<dyn ProductDataSource>| -> (u16, Value) {
+                let (server, cert_dir, _audit_dir) =
+                    start_product_server(Arc::clone(&clock), source, &[]);
+                let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+                owner.enroll();
+                let (status, _, response) =
+                    owner.send_raw("GET", "/api/v1/projects/project-a/extensions", &[], b"");
+                server.shutdown();
+                (status, serde_json::from_slice::<Value>(&response).unwrap())
+            };
+            let fails_closed = |source: Arc<dyn ProductDataSource>| {
+                assert_eq!(
+                    request_source(source),
+                    (503, json!({"error": "source_unavailable"}))
+                );
+            };
+
+            // Default source without extension data.
+            fails_closed(Arc::new(DefaultExtensionsSource));
+            // Empty list is accepted.
+            assert_eq!(
+                request_source(Arc::new(ScriptedExtensionsSource {
+                    list: ProductExtensionsList {
+                        extensions: vec![],
+                        truncated: false,
+                    },
+                })),
+                (
+                    200,
+                    json!({
+                        "contract_version": 13,
+                        "project_id": "project-a",
+                        "extensions": [],
+                        "truncated": false,
+                    })
+                )
+            );
+            // Valid row is accepted with its exact key set.
+            let (status, body) = request_source(Arc::new(ScriptedExtensionsSource {
+                list: ProductExtensionsList {
+                    extensions: vec![valid_product_extension()],
+                    truncated: false,
+                },
+            }));
+            assert_eq!(status, 200);
+            assert_keys(&body, &PRODUCT_EXTENSIONS_RESPONSE_KEYS);
+            assert_keys(&body["extensions"][0], &PRODUCT_EXTENSION_KEYS);
+
+            let mut bad_state = valid_product_extension();
+            bad_state.install_state = "enabled".into();
+            fails_closed(Arc::new(ScriptedExtensionsSource {
+                list: ProductExtensionsList {
+                    extensions: vec![bad_state],
+                    truncated: false,
+                },
+            }));
+            let mut bad_type = valid_product_extension();
+            bad_type.extension_type = "binary".into();
+            fails_closed(Arc::new(ScriptedExtensionsSource {
+                list: ProductExtensionsList {
+                    extensions: vec![bad_type],
+                    truncated: false,
+                },
+            }));
+            let mut bad_token = valid_product_extension();
+            bad_token.extension_id = "Release Notes".into();
+            fails_closed(Arc::new(ScriptedExtensionsSource {
+                list: ProductExtensionsList {
+                    extensions: vec![bad_token],
+                    truncated: false,
+                },
+            }));
+            let mut bad_version = valid_product_extension();
+            bad_version.version = "1.0".into();
+            fails_closed(Arc::new(ScriptedExtensionsSource {
+                list: ProductExtensionsList {
+                    extensions: vec![bad_version],
+                    truncated: false,
+                },
+            }));
+            let mut control_name = valid_product_extension();
+            control_name.name = "Release\u{0007}notes".into();
+            fails_closed(Arc::new(ScriptedExtensionsSource {
+                list: ProductExtensionsList {
+                    extensions: vec![control_name],
+                    truncated: false,
+                },
+            }));
+            let mut unsorted_permissions = valid_product_extension();
+            unsorted_permissions.requested_permissions.reverse();
+            fails_closed(Arc::new(ScriptedExtensionsSource {
+                list: ProductExtensionsList {
+                    extensions: vec![unsorted_permissions],
+                    truncated: false,
+                },
+            }));
+            let mut duplicate_permission = valid_product_extension();
+            let duplicate = duplicate_permission.requested_permissions[1].clone();
+            duplicate_permission
+                .requested_permissions
+                .insert(1, duplicate);
+            fails_closed(Arc::new(ScriptedExtensionsSource {
+                list: ProductExtensionsList {
+                    extensions: vec![duplicate_permission],
+                    truncated: false,
+                },
+            }));
+            let mut bad_target = valid_product_extension();
+            bad_target.requested_permissions[0].target = "reports/with space.json".into();
+            fails_closed(Arc::new(ScriptedExtensionsSource {
+                list: ProductExtensionsList {
+                    extensions: vec![bad_target],
+                    truncated: false,
+                },
+            }));
+            let mut unsorted_credentials = valid_product_extension();
+            unsorted_credentials.credential_names.reverse();
+            fails_closed(Arc::new(ScriptedExtensionsSource {
+                list: ProductExtensionsList {
+                    extensions: vec![unsorted_credentials],
+                    truncated: false,
+                },
+            }));
+            let mut duplicate_credentials = valid_product_extension();
+            duplicate_credentials
+                .credential_names
+                .push("docs-token".into());
+            fails_closed(Arc::new(ScriptedExtensionsSource {
+                list: ProductExtensionsList {
+                    extensions: vec![duplicate_credentials],
+                    truncated: false,
+                },
+            }));
+            let mut bad_digest = valid_product_extension();
+            bad_digest.permission_digest = "A".repeat(64);
+            fails_closed(Arc::new(ScriptedExtensionsSource {
+                list: ProductExtensionsList {
+                    extensions: vec![bad_digest],
+                    truncated: false,
+                },
+            }));
+            let mut bad_review = valid_product_extension();
+            bad_review.review_state = "approved".into();
+            fails_closed(Arc::new(ScriptedExtensionsSource {
+                list: ProductExtensionsList {
+                    extensions: vec![bad_review],
+                    truncated: false,
+                },
+            }));
+            let mut bad_activation = valid_product_extension();
+            bad_activation.project_activation_state = "enabled".into();
+            fails_closed(Arc::new(ScriptedExtensionsSource {
+                list: ProductExtensionsList {
+                    extensions: vec![bad_activation],
+                    truncated: false,
+                },
+            }));
+            let mut over_permissions = valid_product_extension();
+            over_permissions.requested_permissions = (0..=PRODUCT_EXTENSION_PERMISSION_LIMIT)
+                .map(|index| ProductExtensionPermission {
+                    kind: "file_read".into(),
+                    target: format!("reports/file-{index}.json"),
+                })
+                .collect();
+            fails_closed(Arc::new(ScriptedExtensionsSource {
+                list: ProductExtensionsList {
+                    extensions: vec![over_permissions],
+                    truncated: false,
+                },
+            }));
+            let mut over_credentials = valid_product_extension();
+            over_credentials.credential_names = (0..=PRODUCT_EXTENSION_CREDENTIAL_LIMIT)
+                .map(|index| format!("token-{index}"))
+                .collect();
+            fails_closed(Arc::new(ScriptedExtensionsSource {
+                list: ProductExtensionsList {
+                    extensions: vec![over_credentials],
+                    truncated: false,
+                },
+            }));
+            // Over-bound list and a truncated claim below the cap fail closed.
+            fails_closed(Arc::new(ScriptedExtensionsSource {
+                list: ProductExtensionsList {
+                    extensions: vec![valid_product_extension(); PRODUCT_EXTENSIONS_LIMIT + 1],
+                    truncated: true,
+                },
+            }));
+            fails_closed(Arc::new(ScriptedExtensionsSource {
+                list: ProductExtensionsList {
+                    extensions: vec![valid_product_extension(); 2],
+                    truncated: true,
+                },
+            }));
+            // Exactly the cap with truncated true is accepted.
+            let (status, body) = request_source(Arc::new(ScriptedExtensionsSource {
+                list: ProductExtensionsList {
+                    extensions: vec![valid_product_extension(); PRODUCT_EXTENSIONS_LIMIT],
+                    truncated: true,
+                },
+            }));
+            assert_eq!(status, 200);
+            assert_eq!(body["truncated"], true);
+            assert_eq!(
+                body["extensions"].as_array().unwrap().len(),
+                PRODUCT_EXTENSIONS_LIMIT
+            );
+        }
+
+        #[test]
+        fn product_api_extensions_limit_matches_the_storage_bound() {
+            assert_eq!(
+                PRODUCT_EXTENSIONS_LIMIT,
+                usize::try_from(impkeeper_storage::MAX_EXTENSION_LIST).unwrap()
+            );
+        }
+
+        #[test]
+        fn product_api_extensions_route_fails_closed_on_missing_or_drifted_schema_and_missing_source()
+         {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let request_db = |db_path: &Path| -> (u16, Value, i64) {
+                let db = Database::open(db_path).unwrap();
+                let (server, cert_dir, audit_dir) = start_product_server(
+                    Arc::clone(&clock),
+                    Arc::new(StorageProductData::new(db)),
+                    &[],
+                );
+                let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+                owner.enroll();
+                let (status, _, response) =
+                    owner.send_raw("GET", "/api/v1/projects/project-a/extensions", &[], b"");
+                let body = serde_json::from_slice::<Value>(&response).unwrap();
+                let conn = rusqlite::Connection::open_with_flags(
+                    audit_dir.path().join("audit.db"),
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
+                .unwrap();
+                let blocked: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                         AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                server.shutdown();
+                (status, body, blocked)
+            };
+
+            // Missing extension schema: a schema-25 database has no extension tables.
+            let missing_path = dir.path().join("missing-extension-schema.sqlite");
+            {
+                let raw = rusqlite::Connection::open(&missing_path).unwrap();
+                raw.execute_batch(
+                    "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)",
+                )
+                .unwrap();
+                for migration in impkeeper_storage::MIGRATIONS
+                    .iter()
+                    .take_while(|entry| entry.version <= 25)
+                {
+                    raw.execute_batch(migration.sql).unwrap();
+                    raw.execute(
+                        "INSERT INTO schema_migrations VALUES (?1, ?2, 100)",
+                        rusqlite::params![migration.version, migration.name],
+                    )
+                    .unwrap();
+                }
+            }
+            {
+                let db = Database::open(&missing_path).unwrap();
+                assert_eq!(db.schema_version().unwrap(), 25);
+                assert!(!db.has_extension_schema().unwrap());
+            }
+            let (status, body, blocked) = request_db(&missing_path);
+            assert_eq!(status, 503);
+            assert_eq!(body, json!({"error": "source_unavailable"}));
+            assert!(blocked >= 1);
+
+            // Drifted extension schema: a fully migrated database missing the
+            // append-only audit trigger fails closed.
+            let drifted_path = dir.path().join("drifted-extension-schema.sqlite");
+            {
+                let writer = open_writer(&clock, &drifted_path, 143);
+                assert!(writer.has_extension_schema().unwrap());
+            }
+            {
+                let raw = rusqlite::Connection::open(&drifted_path).unwrap();
+                raw.execute("DROP TRIGGER extension_audit_no_update", [])
+                    .unwrap();
+            }
+            {
+                let db = Database::open(&drifted_path).unwrap();
+                assert!(db.has_extension_schema().is_err());
+            }
+            let (status, body, blocked) = request_db(&drifted_path);
+            assert_eq!(status, 503);
+            assert_eq!(body, json!({"error": "source_unavailable"}));
+            assert!(blocked >= 1);
+
+            // Durable product mode (control source attached) without a product
+            // data source fails closed on the extensions route.
+            let control_path = dir.path().join("control-only.sqlite");
+            let cert_dir = tempfile::tempdir().unwrap();
+            let audit_dir = tempfile::tempdir().unwrap();
+            let clock_dyn = dyn_clock(&clock);
+            let control_db = open_writer(&clock, &control_path, 145);
+            let control_clock = dyn_clock(&clock);
+            let audit = Arc::new(
+                AuditLog::open(&audit_dir.path().join("audit.db"), clock_dyn.clone()).unwrap(),
+            );
+            let tls = gen_cert(cert_dir.path(), false);
+            let config = RemoteConfig {
+                mode: Some(BindMode::Lan),
+                bind_addr: Some("127.0.0.1:0".parse().unwrap()),
+                tls: Some(tls),
+                trusted_proxies: vec![],
+                allowed_hosts: vec!["localhost".into()],
+                allowed_origins: vec!["https://localhost".into()],
+                allowed_projects: vec!["project-a".into()],
+                product_read_only: false,
+                socket_path: None,
+                allow_wildcard_with_tls: false,
+            };
+            let redactor = Redactor::new(Vec::<String>::new()).unwrap();
+            let server = super::start_server_with_product(
+                config,
+                clock_dyn,
+                audit,
+                redactor.clone(),
+                OWNER_REAUTH.into(),
+                ENROLL_TOKEN.into(),
+                None,
+                Some(Arc::new(StorageProductControl::new(
+                    control_db,
+                    control_clock,
+                    redactor,
+                ))),
+                None,
+                None,
+            )
+            .unwrap();
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let (status, _, response) =
+                owner.send_raw("GET", "/api/v1/projects/project-a/extensions", &[], b"");
+            assert_eq!(status, 503);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({"error": "source_unavailable"})
+            );
+            let conn = rusqlite::Connection::open_with_flags(
+                audit_dir.path().join("audit.db"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            let blocked: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE '%\"reason\":\"source_unavailable\"%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(blocked >= 1);
+            server.shutdown();
         }
 
         #[test]

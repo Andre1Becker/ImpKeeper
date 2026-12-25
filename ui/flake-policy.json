@@ -64,6 +64,7 @@
     "live approval inbox loads on demand and decides only after confirmation and passes accessibility",
     "live route scope loads on demand and changes only after confirmation and passes accessibility",
     "live cursor retention resumes the stored cursor on reload without duplicates and passes accessibility",
+    "live extensions panel loads on demand, stays read-only and passes accessibility at 200 % zoom in dark and light",
     "vault view renders the lock state and credential metadata read-only",
     "vault view supports keyboard switching, zoom and status not colour alone",
     "vault view passes automated accessibility in every palette and appearance",

@@ -1,5 +1,5 @@
 //! WP13 product API read model and write/control boundary, contract versions
-//! 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 and 12.
+//! 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 and 13.
 //!
 //! Durable task listing/detail and stored-event replay behind the WP02 remote
 //! boundary, plus the contract-version-2 task submission and stop/cancel/resume
@@ -16,7 +16,9 @@
 //! route exposing the latest recorded plan-quota usage snapshots and the
 //! contract-version-11 required bounded task-submission goal. Contract version
 //! 12 adds the admin device-enrollment token status and reissue routes over
-//! the optional durable token store. The
+//! the optional durable token store, and contract version 13 adds the
+//! read-only project extensions route over the bounded metadata-only overview
+//! read of the accepted WP09 extension storage. The
 //! traits keep the HTTP/auth boundary independent from storage; `StorageProductData`
 //! maps the existing `Database::list_tasks`, `Database::get_task` and
 //! `Database::replay` read paths, `StorageProductControl` maps the existing
@@ -35,6 +37,7 @@ use impkeeper_core::cursor::{CursorError, encode_cursor};
 use impkeeper_core::quota::{ProjectPolicy, RouteMode, RouteScopeKind};
 use impkeeper_core::redaction::Redactor;
 use impkeeper_storage::Database;
+use impkeeper_storage::ExtensionOverviewRecord;
 use impkeeper_storage::RouteScopeSettingDraft;
 use impkeeper_storage::db::{ReplayOutcome, Task};
 use impkeeper_storage::emergency_stop::{EmergencyStopState, EmergencyTaskRef};
@@ -53,7 +56,7 @@ use crate::approvals::{
 };
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 12;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 13;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -594,6 +597,172 @@ impl ProductQuotaUsageList {
     }
 }
 
+/// Contract-version-13 project extensions listing bounds and exact key sets.
+/// The listing is capped at `PRODUCT_EXTENSIONS_LIMIT = 256` visible installs
+/// in ascending storage install order.
+pub const PRODUCT_EXTENSIONS_LIMIT: usize = 256;
+pub const PRODUCT_EXTENSIONS_RESPONSE_KEYS: [&str; 4] =
+    ["contract_version", "project_id", "extensions", "truncated"];
+pub const PRODUCT_EXTENSION_KEYS: [&str; 11] = [
+    "extension_id",
+    "version",
+    "extension_type",
+    "name",
+    "install_scope",
+    "install_state",
+    "requested_permissions",
+    "credential_names",
+    "permission_digest",
+    "review_state",
+    "project_activation_state",
+];
+pub const PRODUCT_EXTENSION_PERMISSION_KEYS: [&str; 2] = ["kind", "target"];
+/// WP09 extension vocabulary mirrored as fixed value lists over the wire.
+pub const PRODUCT_EXTENSION_TYPES: [&str; 15] = [
+    "skill",
+    "tool",
+    "plugin",
+    "mcp_server",
+    "hook",
+    "agent_template",
+    "workflow_template",
+    "provider_adapter",
+    "context_processor",
+    "output_filter",
+    "knowledge_connector",
+    "notification_connector",
+    "evaluator",
+    "ui_extension",
+    "theme",
+];
+pub const PRODUCT_EXTENSION_PERMISSION_KINDS: [&str; 9] = [
+    "file_read",
+    "file_write",
+    "network",
+    "credential",
+    "shell",
+    "process",
+    "mcp",
+    "browser",
+    "env",
+];
+pub const PRODUCT_EXTENSION_INSTALL_SCOPES: [&str; 2] = ["global", "project"];
+pub const PRODUCT_EXTENSION_INSTALL_STATES: [&str; 2] = ["installed_disabled", "disabled"];
+pub const PRODUCT_EXTENSION_REVIEW_STATES: [&str; 2] = ["unreviewed", "reviewed"];
+pub const PRODUCT_EXTENSION_ACTIVATION_STATES: [&str; 3] = ["active", "inactive", "denied"];
+pub const PRODUCT_EXTENSION_ID_MAX_CHARS: usize = 64;
+pub const PRODUCT_EXTENSION_NAME_MAX_CHARS: usize = 80;
+pub const PRODUCT_EXTENSION_PERMISSION_LIMIT: usize = 32;
+pub const PRODUCT_EXTENSION_TARGET_MAX_CHARS: usize = 256;
+pub const PRODUCT_EXTENSION_CREDENTIAL_LIMIT: usize = 16;
+pub const PRODUCT_EXTENSION_CREDENTIAL_MAX_CHARS: usize = 64;
+pub const PRODUCT_EXTENSION_DIGEST_CHARS: usize = 64;
+
+/// Contract-version-13 requested permission entry with the exact two-key
+/// shape (`kind` in `PERMISSION_KIND_ORDER`, `target` a WP09 permission
+/// target).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductExtensionPermission {
+    pub kind: String,
+    pub target: String,
+}
+
+impl ProductExtensionPermission {
+    pub fn to_json(&self) -> Value {
+        json!({ "kind": self.kind, "target": self.target })
+    }
+}
+
+/// Contract-version-13 metadata-only extension overview row with the fixed
+/// eleven-key shape. Never carries an instruction body, file content, file
+/// path, approval reference, actor or credential value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductExtension {
+    pub extension_id: String,
+    pub version: String,
+    pub extension_type: String,
+    pub name: String,
+    pub install_scope: String,
+    pub install_state: String,
+    pub requested_permissions: Vec<ProductExtensionPermission>,
+    pub credential_names: Vec<String>,
+    pub permission_digest: String,
+    pub review_state: String,
+    pub project_activation_state: String,
+}
+
+impl ProductExtension {
+    fn from_storage(row: ExtensionOverviewRecord) -> Self {
+        Self {
+            extension_id: row.extension_id,
+            version: row.version,
+            extension_type: row.extension_type.as_str().to_string(),
+            name: row.name,
+            install_scope: row.install_scope.as_str().to_string(),
+            install_state: row.install_state.as_str().to_string(),
+            requested_permissions: row
+                .permissions
+                .into_iter()
+                .map(|permission| ProductExtensionPermission {
+                    kind: permission.kind.as_str().to_string(),
+                    target: permission.target,
+                })
+                .collect(),
+            credential_names: row.credential_names,
+            permission_digest: row.permission_digest,
+            review_state: if row.reviewed {
+                "reviewed"
+            } else {
+                "unreviewed"
+            }
+            .to_string(),
+            project_activation_state: row.project_activation.as_str().to_string(),
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "extension_id": self.extension_id,
+            "version": self.version,
+            "extension_type": self.extension_type,
+            "name": self.name,
+            "install_scope": self.install_scope,
+            "install_state": self.install_state,
+            "requested_permissions": self
+                .requested_permissions
+                .iter()
+                .map(ProductExtensionPermission::to_json)
+                .collect::<Vec<_>>(),
+            "credential_names": self.credential_names,
+            "permission_digest": self.permission_digest,
+            "review_state": self.review_state,
+            "project_activation_state": self.project_activation_state,
+        })
+    }
+}
+
+/// Contract-version-13 bounded extension overview listing for one project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductExtensionsList {
+    pub extensions: Vec<ProductExtension>,
+    pub truncated: bool,
+}
+
+impl ProductExtensionsList {
+    pub fn to_json(&self, project_id: &str) -> Value {
+        json!({
+            "contract_version": PRODUCT_API_CONTRACT_VERSION,
+            "project_id": project_id,
+            "extensions": self
+                .extensions
+                .iter()
+                .map(ProductExtension::to_json)
+                .collect::<Vec<_>>(),
+            "truncated": self.truncated,
+        })
+    }
+}
+
 pub trait ProductDataSource: Send + Sync {
     /// Returns at most `PRODUCT_TASK_LIST_LIMIT + 1` tasks in ascending
     /// `task_id` order (the caller derives the truncation flag and the cap).
@@ -627,6 +796,12 @@ pub trait ProductDataSource: Send + Sync {
     /// for one project. A source without quota-usage data answers
     /// `Unavailable`.
     fn quota_usage(&self, _project_id: &str) -> Result<ProductQuotaUsageList, ProductDataError> {
+        Err(ProductDataError::Unavailable)
+    }
+    /// Contract-version-13 bounded metadata-only extension overview listing
+    /// for one project in ascending storage install order. A source without
+    /// extension data answers `Unavailable`.
+    fn extensions(&self, _project_id: &str) -> Result<ProductExtensionsList, ProductDataError> {
         Err(ProductDataError::Unavailable)
     }
 }
@@ -786,6 +961,20 @@ impl ProductDataSource for StorageProductData {
             snapshots: snapshots
                 .into_iter()
                 .map(ProductQuotaSnapshot::from_storage)
+                .collect(),
+            truncated,
+        })
+    }
+
+    fn extensions(&self, project_id: &str) -> Result<ProductExtensionsList, ProductDataError> {
+        let db = self.db.lock().map_err(|_| ProductDataError::Unavailable)?;
+        let (rows, truncated) = db
+            .list_extension_overview_bounded(project_id)
+            .map_err(map_storage_error)?;
+        Ok(ProductExtensionsList {
+            extensions: rows
+                .into_iter()
+                .map(ProductExtension::from_storage)
                 .collect(),
             truncated,
         })

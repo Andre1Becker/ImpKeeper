@@ -14,12 +14,12 @@
   "artifacts": {
     "binary": {
       "label": "ui/apps/desktop/src-tauri/target/release/impkeeper-desktop",
-      "bytes": 13665784,
+      "bytes": 13667264,
       "mib": 13.03
     },
     "webDist": {
       "label": "ui/dist/web",
-      "bytes": 5153895,
+      "bytes": 5161297,
       "mib": 4.92
     }
   },
@@ -33,12 +33,12 @@
         "width": 1005,
         "height": 1098
       },
-      "spawnToReadyMs": 813.3,
+      "spawnToReadyMs": 1005,
       "boot": {
-        "shellRootMs": 201,
+        "shellRootMs": 196,
         "readyMs": 438,
         "readySignal": {
-          "shellRootMs": 201,
+          "shellRootMs": 196,
           "readyMs": 438
         },
         "readySignalMatchesReport": true
@@ -46,38 +46,38 @@
       "memory": {
         "startupKiB": {
           "processCount": 3,
-          "rssKiB": 702752,
-          "pssKiB": 419285,
-          "hwmKiB": 702752,
-          "rootRssKiB": 257668,
-          "rootPssKiB": 147856,
-          "rootHwmKiB": 257668
+          "rssKiB": 725424,
+          "pssKiB": 432366,
+          "hwmKiB": 725424,
+          "rootRssKiB": 282836,
+          "rootPssKiB": 160927,
+          "rootHwmKiB": 282836
         },
         "atReportKiB": {
           "processCount": 3,
-          "rssKiB": 850564,
-          "pssKiB": 562572,
-          "hwmKiB": 851420,
-          "rootRssKiB": 259528,
-          "rootPssKiB": 148628,
-          "rootHwmKiB": 259528
+          "rssKiB": 1031548,
+          "pssKiB": 728399,
+          "hwmKiB": 1032952,
+          "rootRssKiB": 285464,
+          "rootPssKiB": 161445,
+          "rootHwmKiB": 285464
         },
         "afterIdleKiB": {
           "processCount": 3,
-          "rssKiB": 797172,
-          "pssKiB": 509176,
-          "hwmKiB": 851368,
-          "rootRssKiB": 259476,
-          "rootPssKiB": 148576,
-          "rootHwmKiB": 259476
+          "rssKiB": 1022128,
+          "pssKiB": 718979,
+          "hwmKiB": 1032900,
+          "rootRssKiB": 285412,
+          "rootPssKiB": 161393,
+          "rootHwmKiB": 285412
         }
       },
       "timings": {
-        "scenarioSwitchMs": 27,
-        "scenarioSwitchGoalMs": 26,
-        "layoutSwitchMs": 32.666666666666664,
-        "paletteOpenMs": 32,
-        "replayProbeMs": 31
+        "scenarioSwitchMs": 29,
+        "scenarioSwitchGoalMs": 21,
+        "layoutSwitchMs": 31,
+        "paletteOpenMs": 31,
+        "replayProbeMs": 30
       },
       "checks": {
         "total": 192,
@@ -152,51 +152,51 @@
         "width": 1005,
         "height": 1098
       },
-      "spawnToReadyMs": 787.9,
+      "spawnToReadyMs": 808.1,
       "boot": {
-        "shellRootMs": 176,
-        "readyMs": 408,
+        "shellRootMs": 189,
+        "readyMs": 422,
         "readySignal": {
-          "shellRootMs": 176,
-          "readyMs": 408
+          "shellRootMs": 189,
+          "readyMs": 422
         },
         "readySignalMatchesReport": true
       },
       "memory": {
         "startupKiB": {
           "processCount": 3,
-          "rssKiB": 699580,
-          "pssKiB": 416358,
-          "hwmKiB": 699580,
-          "rootRssKiB": 257604,
-          "rootPssKiB": 147915,
-          "rootHwmKiB": 257604
+          "rssKiB": 724312,
+          "pssKiB": 430567,
+          "hwmKiB": 724312,
+          "rootRssKiB": 284772,
+          "rootPssKiB": 162425,
+          "rootHwmKiB": 284772
         },
         "atReportKiB": {
           "processCount": 3,
-          "rssKiB": 964880,
-          "pssKiB": 673182,
-          "hwmKiB": 965608,
-          "rootRssKiB": 259484,
-          "rootPssKiB": 148707,
-          "rootHwmKiB": 259484
+          "rssKiB": 1027016,
+          "pssKiB": 727911,
+          "hwmKiB": 1030344,
+          "rootRssKiB": 288672,
+          "rootPssKiB": 164213,
+          "rootHwmKiB": 288672
         },
         "afterIdleKiB": {
           "processCount": 3,
-          "rssKiB": 955612,
-          "pssKiB": 663902,
-          "hwmKiB": 965560,
-          "rootRssKiB": 259436,
-          "rootPssKiB": 148659,
-          "rootHwmKiB": 259436
+          "rssKiB": 1015504,
+          "pssKiB": 716011,
+          "hwmKiB": 1030292,
+          "rootRssKiB": 288620,
+          "rootPssKiB": 164161,
+          "rootHwmKiB": 288620
         }
       },
       "timings": {
         "scenarioSwitchMs": 26,
-        "scenarioSwitchGoalMs": 24,
-        "layoutSwitchMs": 30.666666666666668,
+        "scenarioSwitchGoalMs": 19,
+        "layoutSwitchMs": 33,
         "paletteOpenMs": 31,
-        "replayProbeMs": 30
+        "replayProbeMs": 31
       },
       "checks": {
         "total": 192,
@@ -271,51 +271,51 @@
         "width": 1005,
         "height": 1098
       },
-      "spawnToReadyMs": 798.3,
+      "spawnToReadyMs": 818.9,
       "boot": {
-        "shellRootMs": 176,
-        "readyMs": 407,
+        "shellRootMs": 191,
+        "readyMs": 423,
         "readySignal": {
-          "shellRootMs": 176,
-          "readyMs": 407
+          "shellRootMs": 191,
+          "readyMs": 423
         },
         "readySignalMatchesReport": true
       },
       "memory": {
         "startupKiB": {
           "processCount": 3,
-          "rssKiB": 699736,
-          "pssKiB": 416220,
-          "hwmKiB": 699736,
-          "rootRssKiB": 257584,
-          "rootPssKiB": 147802,
-          "rootHwmKiB": 257584
+          "rssKiB": 727140,
+          "pssKiB": 433336,
+          "hwmKiB": 727140,
+          "rootRssKiB": 284344,
+          "rootPssKiB": 162265,
+          "rootHwmKiB": 284344
         },
         "atReportKiB": {
           "processCount": 3,
-          "rssKiB": 966148,
-          "pssKiB": 674200,
-          "hwmKiB": 966148,
-          "rootRssKiB": 259440,
-          "rootPssKiB": 148570,
-          "rootHwmKiB": 259440
+          "rssKiB": 985056,
+          "pssKiB": 686231,
+          "hwmKiB": 985056,
+          "rootRssKiB": 288244,
+          "rootPssKiB": 164053,
+          "rootHwmKiB": 288244
         },
         "afterIdleKiB": {
           "processCount": 3,
-          "rssKiB": 956812,
-          "pssKiB": 664864,
-          "hwmKiB": 965140,
-          "rootRssKiB": 259412,
-          "rootPssKiB": 148542,
-          "rootHwmKiB": 259412
+          "rssKiB": 975604,
+          "pssKiB": 676387,
+          "hwmKiB": 984160,
+          "rootRssKiB": 288192,
+          "rootPssKiB": 164001,
+          "rootHwmKiB": 288192
         }
       },
       "timings": {
         "scenarioSwitchMs": 26,
-        "scenarioSwitchGoalMs": 23,
-        "layoutSwitchMs": 29,
+        "scenarioSwitchGoalMs": 24,
+        "layoutSwitchMs": 32.666666666666664,
         "paletteOpenMs": 31,
-        "replayProbeMs": 31
+        "replayProbeMs": 30
       },
       "checks": {
         "total": 192,
@@ -383,22 +383,22 @@
     }
   ],
   "medians": {
-    "spawnToReadyMs": 798.3,
-    "inPageReadyMs": 408,
-    "startupTotalRssKiB": 699736,
-    "startupRootRssKiB": 257604,
-    "idleTotalRssKiB": 955612,
-    "idleTotalPssKiB": 663902,
-    "idleRootRssKiB": 259436,
-    "idleRootPssKiB": 148576,
-    "idleMedianSummedPerProcessHwmKiB": 965140,
-    "idleMaxRecordedSummedPerProcessHwmKiB": 965560,
+    "spawnToReadyMs": 818.9,
+    "inPageReadyMs": 423,
+    "startupTotalRssKiB": 725424,
+    "startupRootRssKiB": 284344,
+    "idleTotalRssKiB": 1015504,
+    "idleTotalPssKiB": 716011,
+    "idleRootRssKiB": 288192,
+    "idleRootPssKiB": 164001,
+    "idleMedianSummedPerProcessHwmKiB": 1030292,
+    "idleMaxRecordedSummedPerProcessHwmKiB": 1032900,
     "idleProcessCount": 3,
     "scenarioSwitchMs": 26,
-    "scenarioSwitchGoalMs": 24,
-    "layoutSwitchMs": 30.666666666666668,
+    "scenarioSwitchGoalMs": 21,
+    "layoutSwitchMs": 32.666666666666664,
     "paletteOpenMs": 31,
-    "replayProbeMs": 31
+    "replayProbeMs": 30
   },
   "ok": true
 }

@@ -117,14 +117,14 @@ pub use extensions::{
     ExtensionMcpAccessRequest, ExtensionMcpCallCompletion, ExtensionMcpCallRecord,
     ExtensionMcpCallRequest, ExtensionMcpHealthCompletion, ExtensionMcpHealthRecord,
     ExtensionMcpPlan, ExtensionMcpRegisterRequest, ExtensionMcpServerRecord,
-    ExtensionProjectDeletion, ExtensionReproduceOutcome, ExtensionReproduceRequest,
-    ExtensionReviewRecord, ExtensionReviewRequest, ExtensionRollbackOutcome,
-    ExtensionRollbackRequest, ExtensionScopeChange, ExtensionUpdateCheckOutcome,
-    ExtensionUpdateCheckRequest, ExtensionUpdateNotificationRecord, ExtensionUpdatePreview,
-    ExtensionUpdatePreviewRequest, ExtensionWorkerCompletion, ExtensionWorkerPlan,
-    ExtensionWorkerRequest, ExtensionWorkerRunRecord, InstallTarget, MAX_EXTENSION_ACTOR_CHARS,
-    MAX_EXTENSION_APPROVAL_REF_CHARS, MAX_EXTENSION_LIST, MAX_EXTENSION_PROJECT_CHARS,
-    MAX_EXTENSION_REASON_CHARS,
+    ExtensionOverviewRecord, ExtensionProjectDeletion, ExtensionReproduceOutcome,
+    ExtensionReproduceRequest, ExtensionReviewRecord, ExtensionReviewRequest,
+    ExtensionRollbackOutcome, ExtensionRollbackRequest, ExtensionScopeChange,
+    ExtensionUpdateCheckOutcome, ExtensionUpdateCheckRequest, ExtensionUpdateNotificationRecord,
+    ExtensionUpdatePreview, ExtensionUpdatePreviewRequest, ExtensionWorkerCompletion,
+    ExtensionWorkerPlan, ExtensionWorkerRequest, ExtensionWorkerRunRecord, InstallTarget,
+    MAX_EXTENSION_ACTOR_CHARS, MAX_EXTENSION_APPROVAL_REF_CHARS, MAX_EXTENSION_LIST,
+    MAX_EXTENSION_PROJECT_CHARS, MAX_EXTENSION_REASON_CHARS,
 };
 
 pub use extensions_provenance::{

@@ -91,7 +91,7 @@ function goldenBlocks(): { first: string; second: string; third: string } {
       .slice('data: '.length),
   ) as { event: { payload: Record<string, unknown> } };
   const third = `id: 3\nevent: task_event\ndata: ${JSON.stringify({
-    contract_version: 12,
+    contract_version: 13,
     cursor: 'v1.browser-cursor-frame-3',
     event: { ...payload.event, seq: 3, state_version: 3 },
   })}\n\n`;
@@ -115,7 +115,7 @@ function writeBody(key: string): unknown {
 
 function createdTaskFrame(): string {
   return `id: 1\nevent: task_event\ndata: ${JSON.stringify({
-    contract_version: 12,
+    contract_version: 13,
     cursor: 'v1.browser-cursor-task-gamma-1',
     event: {
       seq: 1,
@@ -182,7 +182,7 @@ async function installLiveRoutes(page: Page): Promise<LiveRequests> {
           status: 200,
           headers: { 'content-type': 'text/event-stream' },
           body: `event: resync\ndata: ${JSON.stringify({
-            contract_version: 12,
+            contract_version: 13,
             error: 'resync_required',
             min_seq: 6,
           })}\n\n`,
@@ -324,7 +324,7 @@ test('live workspace passes accessibility, keyboard selection and reduced-motion
           status: 200,
           headers: { 'content-type': 'text/event-stream' },
           body: `event: resync\ndata: ${JSON.stringify({
-            contract_version: 12,
+            contract_version: 13,
             error: 'resync_required',
             min_seq: 6,
           })}\n\n`,
@@ -426,7 +426,7 @@ test('live writer submits a task after owner reauthentication and explicit confi
           status: 200,
           headers: { 'content-type': 'text/event-stream' },
           body: `event: resync\ndata: ${JSON.stringify({
-            contract_version: 12,
+            contract_version: 13,
             error: 'resync_required',
             min_seq: 2,
           })}\n\n`,
@@ -439,7 +439,7 @@ test('live writer submits a task after owner reauthentication and explicit confi
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 12,
+          contract_version: 13,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -597,7 +597,7 @@ test('live writer keeps refusals visible, never retries and passes accessibility
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 12,
+          contract_version: 13,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -780,7 +780,7 @@ test('live task controls stop, cancel and resume only after confirmation and pas
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 12,
+          contract_version: 13,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -1039,7 +1039,7 @@ test('live steering sends note-only steering only after confirmation and passes 
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 12,
+          contract_version: 13,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -1278,7 +1278,7 @@ test('live steering sends invalidation-only steering only after confirmation and
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 12,
+          contract_version: 13,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -1468,7 +1468,7 @@ test('live emergency stop loads on demand and activates or releases only after c
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 12,
+          contract_version: 13,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -1736,7 +1736,7 @@ test('live approval inbox loads on demand and decides only after confirmation an
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 12,
+          contract_version: 13,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -2153,7 +2153,7 @@ test('live route scope loads on demand and changes only after confirmation and p
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 12,
+          contract_version: 13,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -2739,4 +2739,230 @@ test('live cursor retention resumes the stored cursor on reload without duplicat
     ),
   ).toBe(true);
   expect(streamCalls).toBeGreaterThanOrEqual(3);
+});
+
+test('live extensions panel loads on demand, stays read-only and passes accessibility at 200 % zoom in dark and light', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
+  expectedConsoleErrors = [
+    'Failed to load resource: the server responded with a status of 503 (Service Unavailable)',
+  ];
+  const extensionBody = golden.write.extensions_list!.body as {
+    contract_version: number;
+    project_id: string;
+    extensions: Array<Record<string, unknown>>;
+    truncated: boolean;
+  };
+  const extensionLog: Array<{
+    path: string;
+    method: string;
+    headers: Record<string, string>;
+    body: string | null;
+  }> = [];
+  let extensionMode: 'success' | 'loading' | 'empty' | 'error' | 'truncated' = 'success';
+  let releaseExtension: (() => void) | null = null;
+  const paths: string[] = [];
+  await page.route(/\/api\/v1\//, async (route: Route) => {
+    const request = route.request();
+    const url = request.url();
+    const pathname = new URL(url).pathname;
+    paths.push(pathname);
+    if (url.endsWith('/api/v1/auth/enroll')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          session_id: 'session-2',
+          cookie_value: 'tok-2',
+          csrf_token: CSRF,
+        }),
+      });
+      return;
+    }
+    if (url.includes('/events')) {
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+        body: `event: resync\ndata: ${JSON.stringify({
+          contract_version: 13,
+          error: 'resync_required',
+          min_seq: 2,
+        })}\n\n`,
+      });
+      return;
+    }
+    if (url.endsWith(`/projects/${golden.project_id}/tasks`)) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(golden.task_list),
+      });
+      return;
+    }
+    if (url.endsWith(`/projects/${golden.project_id}/extensions`)) {
+      extensionLog.push({
+        path: pathname,
+        method: request.method(),
+        headers: request.headers(),
+        body: request.postData(),
+      });
+      if (extensionMode === 'loading') {
+        await new Promise<void>((resolve) => {
+          releaseExtension = resolve;
+        });
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(extensionBody),
+        });
+        return;
+      }
+      if (extensionMode === 'empty') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ ...extensionBody, extensions: [], truncated: false }),
+        });
+        return;
+      }
+      if (extensionMode === 'error') {
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'source_unavailable' }),
+        });
+        return;
+      }
+      const body =
+        extensionMode === 'truncated'
+          ? {
+              ...extensionBody,
+              extensions: Array.from({ length: 256 }, (_, index) => ({
+                ...extensionBody.extensions[0]!,
+                extension_id: `ext-${index}`,
+              })),
+              truncated: true,
+            }
+          : extensionBody;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(body),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'not_found' }),
+    });
+  });
+
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await connect(page);
+  const region = page.getByRole('region', { name: 'Extensions' });
+  await expect(region).toBeVisible();
+  await expect(page.getByTestId('live-extensions')).toHaveAttribute('data-live-source', 'live');
+  await expect(page.getByTestId('live-extensions-note')).toContainText('impkeeper extension');
+  // Read-only boundary: the only control in the panel is the explicit load action.
+  await expect(region.getByRole('button')).toHaveCount(1);
+  await expect(region.getByRole('button', { name: 'Load extensions', exact: true })).toBeVisible();
+  await expect(page.getByTestId('live-extensions-empty')).toHaveText('No extensions loaded.');
+  expect(extensionLog).toHaveLength(0);
+  await page.getByTestId('live-reload-tasks').click();
+  await expect(page.getByTestId('live-extensions-empty')).toHaveText('No extensions loaded.');
+  expect(extensionLog).toHaveLength(0);
+  expect(paths.filter((pathname) => pathname.endsWith('/extensions'))).toHaveLength(0);
+
+  // Keyboard operation: Enter on the focused Load button sends one GET with no
+  // parameters or CSRF header and renders the golden rows.
+  await page.getByTestId('live-extensions-load').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('live-extensions-list')).toBeVisible();
+  expect(extensionLog).toHaveLength(1);
+  expect(extensionLog[0]!.path).toBe(`/api/v1/projects/${golden.project_id}/extensions`);
+  expect(extensionLog[0]!.method).toBe('GET');
+  expect(extensionLog[0]!.headers['accept']).toContain('application/json');
+  expect(extensionLog[0]!.headers['x-csrf-token']).toBeUndefined();
+  expect(extensionLog[0]!.body).toBeNull();
+  await expect(page.locator('[data-testid^="live-extension-release-notes-"]')).toHaveCount(2);
+  const projectRow = page.getByTestId('live-extension-release-notes-1.0.0-project');
+  await expect(projectRow).toContainText('release-notes@1.0.0');
+  await expect(projectRow).toContainText('Release notes');
+  await expect(projectRow).toContainText('skill');
+  await expect(projectRow).toContainText('Install scope project');
+  await expect(projectRow).toContainText('Install state installed_disabled');
+  await expect(projectRow).toContainText('Review reviewed');
+  await expect(projectRow).toContainText('Project activation active');
+  await expect(projectRow).toContainText('file_read: reports/test-report.json');
+  await expect(projectRow).toContainText('docs-token');
+  await expect(projectRow).toContainText(extensionBody.extensions[0]!.permission_digest as string);
+  const globalRow = page.getByTestId('live-extension-release-notes-2.0.0-global');
+  await expect(globalRow).toContainText('Install scope global');
+  await expect(globalRow).toContainText('Project activation inactive');
+  await expect(page.locator('body')).not.toContainText('GOLDEN_BODY_CANARY_DO_NOT_SHIP');
+
+  const axe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(axe.violations).toEqual([]);
+  await page.setViewportSize({ width: 640, height: 450 });
+  const zoomMetrics = await page.evaluate(() => ({
+    horizontalOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  }));
+  expect(zoomMetrics.horizontalOverflow).toBeLessThanOrEqual(1);
+  const zoomAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(zoomAxe.violations).toEqual([]);
+
+  // Loading state: an explicit load shows the busy indicator and disables the button.
+  extensionMode = 'loading';
+  await page.getByTestId('live-extensions-load').click();
+  await expect(page.getByTestId('live-extensions-loading')).toHaveText('Loading extensions…');
+  await expect(page.getByTestId('live-extensions-load')).toBeDisabled();
+  await expect.poll(() => releaseExtension !== null).toBe(true);
+  releaseExtension!();
+  await expect(page.getByTestId('live-extensions-list')).toBeVisible();
+  expect(extensionLog).toHaveLength(2);
+
+  // Stale state: a failed refresh keeps the rows and marks them stale.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  extensionMode = 'error';
+  await page.getByTestId('live-extensions-load').click();
+  await expect(page.getByTestId('live-extensions-stale')).toBeVisible();
+  await expect(page.getByTestId('live-extensions-error')).toBeVisible();
+  await expect(page.locator('[data-testid^="live-extension-release-notes-"]')).toHaveCount(2);
+  expect(extensionLog).toHaveLength(3);
+
+  // Truncated listing at the 256-row cap shows the note and clears stale.
+  extensionMode = 'truncated';
+  await page.getByTestId('live-extensions-load').click();
+  await expect(page.getByTestId('live-extensions-truncated')).toContainText('256');
+  await expect(page.getByTestId('live-extensions-stale')).toHaveCount(0);
+  expect(extensionLog).toHaveLength(4);
+
+  // Loaded-empty state after a successful empty listing clears rows, stale and truncation.
+  extensionMode = 'empty';
+  await page.getByTestId('live-extensions-load').click();
+  await expect(page.getByTestId('live-extensions-empty')).toHaveText(
+    'No extensions installed for this project.',
+  );
+  await expect(page.getByTestId('live-extensions-stale')).toHaveCount(0);
+  await expect(page.getByTestId('live-extensions-truncated')).toHaveCount(0);
+  expect(extensionLog).toHaveLength(5);
+
+  // Light appearance passes axe with the live extensions rows rendered.
+  extensionMode = 'success';
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'light' });
+  await page.reload();
+  await connect(page);
+  await expect(page.locator('html')).toHaveAttribute('data-resolved', 'light');
+  await page.getByTestId('live-extensions-load').click();
+  await expect(page.getByTestId('live-extensions-list')).toBeVisible();
+  const lightAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(lightAxe.violations).toEqual([]);
 });
