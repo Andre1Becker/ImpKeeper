@@ -1,6 +1,6 @@
 # ADR 0156 — WP13 same-origin web UI hosting by `impkeeper serve`
 
-- Status: proposed 2026-12-25 under the standing owner approval
+- Status: accepted 2026-12-25 under the standing owner approval with local fixture/gate evidence and passing implementation CI run [51818753015](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51818753015) on `1d2f465` ([result](../packages/evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--same-origin-web-ui-hosting-by-impkeeper-serve))
 - Decision scope: an opt-in `impkeeper serve --api-ui-dir <DIR>` flag, the in-memory bundle loader and the unauthenticated static `GET` routes on the WP02 remote boundary, [runner contract](../contracts/runner-contracts.md#web-ui-hosting-version-28) version 28 and the [security contract remote boundary](../contracts/security-contracts.md#remote-boundary-contract); the product API, interface contract, schema and dependencies are unchanged
 
 ## Context
@@ -19,7 +19,7 @@ The live web UI only talks to a same-origin API ([ADR 0105](0105-wp12-live-produ
 ## Consequences
 
 - Anyone who can reach the listener can read the bundle and learn that an ImpKeeper UI runs there. The bundle is public project code and holds no secret or project data. The operator must not place private files in the directory; the extension allowlist refuses databases, keys and token files.
-- The unauthenticated surface grows from `/health` and enrollment to the bundle files. Every accepted TCP socket, with or without the flag, now has a 30 second timeout per read and per write (set before the TLS wrap), so a silent or non-reading client is dropped. The timeout is per operation, not per request: a very slow client can still hold a thread, and there is no connection cap. The cap stays open.
+- The unauthenticated surface grows from `/health` and enrollment to the bundle files. Every accepted TCP socket, with or without the flag, now has a 30 second timeout per read and per write (set before the TLS wrap), so a silent client is dropped. The timeout is per operation, not per request: it restarts whenever a send makes progress, so a non-reading client is not necessarily dropped after 30 seconds (one TLS sample in review closed after about 150 to 160 seconds), and a very slow client can still hold a thread. There is no connection cap. The cap stays open, and an overall response deadline belongs to that open item.
 - A refused anonymous bundle request in reverse-proxy mode is audited with the bundle path as target, not the client's `Host` value.
 - Files are opened with `O_NOFOLLOW | O_NONBLOCK`, but directories are walked by path. The bundle directory must therefore be trusted: whoever can write it controls the served script.
 - A browser over LAN TLS has not been exercised. The real-browser check ran over plain loopback HTTP; TLS was tested with a Rust client only.
