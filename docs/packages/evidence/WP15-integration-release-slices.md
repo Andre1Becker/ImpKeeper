@@ -84,3 +84,13 @@ Agent-executed with explicit owner authorization for this live provider test, us
 - **Replay without a provider call:** a new remote browser on a copy of the live database showed `14 recorded events · last sequence 14` within 1 s. A fixed wait that was too short is the likely cause of the failed check; this is not proven. The script now waits up to 20 s for the count.
 - **Fixture run of the filed script** (SHA-256 prefix `b6f7aa36bfc8e1ac`, run directory `20261225T190124Z-browser-fixture-XPiKt4`): 27 `ok`. The live run was not repeated with this version.
 - **Not covered:** pause, cursor resume in a browser with a retained profile (each phase used a new profile), trust-store installation, accessibility, OS keyboard and native zoom.
+
+## Owner-reported evidence — manual desktop checks, 2026-12-25
+
+The owner reported in chat that all manual checks on the Linux desktop passed, naming zoom and screen reader ("Alles, zoom Screenreader usw"). The checks asked for were: the task flow with the keyboard only, the extension operator steps with the live panel, 200 % and 400 % zoom, a screen reader and, if used, an on-screen keyboard, against the loopback fixture provider (no live provider call). This records the owner's report; no per-check notes, tool versions or screenshots were retained. This closes no package or gate.
+
+- **Build:** the instance started for the check served `master` at `ad01a94`; it did not include the pause control or the three UI fixes that came out of this session.
+- **Findings reported during the check:** the refused-token text said "already used" for a wrong token; the task list sat below all control sections, so the task status was not found; a cursor stored from an earlier run produced an unexplained stream failure. A fix exists on a branch and is not on `master`.
+- **Extension steps:** the owner's command output and the extension audit show install, review, activate, load, deactivate and revoke. Activate to revoke ran within one second, so the data does not show a panel check between those steps.
+- **Task flow:** the instance database read after the report showed the task still waiting for approval, with no `effect_confirmed`; completion in the manual run is not confirmed by data.
+- **Not covered:** the optional second-device browser check by hand.
