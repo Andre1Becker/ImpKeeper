@@ -1,7 +1,7 @@
 # ADR 0102 — Production HTTPS route configuration for the WP05 runner
 
 - Status: accepted under standing owner approval; local and remote evidence recorded in the [WP05 brief](../packages/WP05-orchestrator.md).
-- Scope: [runner contract version 11](../contracts/runner-contracts.md#production-https-route-version-11); no new production dependency, event type or storage migration.
+- Scope: [runner contract version 11](../contracts/runner-provider-contracts.md#production-https-route); no new production dependency, event type or storage migration.
 
 ## Context
 

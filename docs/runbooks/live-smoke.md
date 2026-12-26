@@ -239,7 +239,7 @@ Seed both providers into **one shared set of stores** for a version-2 `run`/`ser
    impkeeper broker-grant --store "$G" --audit-db "$A" --list
    ```
 
-5. Write the [version-2 route file](../contracts/runner-contracts.md#cli-operator-failover-route-version-17). The fallback inherits the primary vault, passphrase, registry, grant store and broker audit DB. Catalog, consent and grants do **not** authorize billed fallback: keep `paid_fallback_authorized: false` unless the owner separately authorizes paid fallback under the applicable policy and budget.
+5. Write the [version-2 route file](../contracts/runner-failover-contracts.md#cli-operator-failover-route). The fallback inherits the primary vault, passphrase, registry, grant store and broker audit DB. Catalog, consent and grants do **not** authorize billed fallback: keep `paid_fallback_authorized: false` unless the owner separately authorizes paid fallback under the applicable policy and budget.
 
    ```bash
    jq -n --arg v "$V" --arg p "$P" --arg a "$A" --arg c "$C" --arg g "$G" \

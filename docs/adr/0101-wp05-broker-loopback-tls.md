@@ -1,7 +1,7 @@
 # ADR 0101 — Brokered loopback HTTPS for the WP05 runner
 
 - Status: accepted under standing owner approval; local and remote evidence recorded in the [WP05 brief](../packages/WP05-orchestrator.md).
-- Scope: [runner contract version 10](../contracts/runner-contracts.md#brokered-loopback-https-version-10); no new production dependency, event type or storage migration.
+- Scope: [runner contract version 10](../contracts/runner-provider-contracts.md#brokered-loopback-https); no new production dependency, event type or storage migration.
 
 ## Context
 

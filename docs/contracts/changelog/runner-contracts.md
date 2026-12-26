@@ -1,0 +1,42 @@
+# Runner contract changelog
+
+Version history of the [runner contract](../runner-contracts.md). The contract documents state only the current version; each slice that changes them adds one row here and updates the affected topic section. ADRs record the decisions and the [WP05 slice evidence](../../packages/evidence/WP05-orchestrator-slices.md) records tests and CI runs.
+
+The pre-restructure text, with per-version status prose, is kept in Git at [`31508bf4:docs/contracts/runner-contracts.md`](https://github.com/Andre1Becker/ImpKeeper/blob/31508bf46a46b03f7836f6e727f5dbc653c52491/docs/contracts/runner-contracts.md).
+
+Schema is the SQLite schema version at the implementing commit.
+
+| Version | Date | ADR | Change | Schema | New migration | New event type |
+|---|---|---|---|---|---|---|
+| 1 | 2026-12-21 | [0090](../../adr/0090-wp05-headless-task-runner.md) | Add the headless single-task runner with a durable dispatch gate (`d28b9ab`) | 32 | — | — |
+| 2 | 2026-12-21 | [0091](../../adr/0091-wp05-runner-restart-recovery.md) | Add the durable two-phase execution boundary and restart recovery (`a83f484`) | 32 | — | — |
+| 3 | 2026-12-21 | [0092](../../adr/0092-wp05-service-loop.md) | Add the single-project service loop over the durable queue (`99271b9`) | 32 | — | — |
+| 4 | 2026-12-21 | [0093](../../adr/0093-wp05-service-product-api.md) | Expose the read-only product API from `impkeeper serve` on loopback (`e2d14e8`) | 32 | — | — |
+| 5 | 2026-12-21 | [0094](../../adr/0094-wp05-waiting-wake.md) | Wake due quota waiting tasks in the service (`2d68c63`) | 32 | — | — |
+| 6 | 2026-12-21 | [0095](../../adr/0095-wp05-verified-report-citation.md) | Verify report citations against the project source in the report worker (`6534d44`) | 32 | — | — |
+| 7 | 2026-12-21 | [0096](../../adr/0096-wp05-runner-broker-credential.md) | Resolve the provider credential through the WP02 broker and WP03 consent gate (`212b415`) | 32 | — | — |
+| 8 | 2026-12-22 | [0099](../../adr/0099-wp05-runner-failover.md) | Fail over quota failures after a confirmed read to an alternative route (`08776e9`) | 32 | — | — |
+| 9 | 2026-12-22 | [0100](../../adr/0100-wp05-quota-wait-wake.md) | Wake due `waiting_for_quota` tasks in the service (`52d6ed2`) | 32 | — | — |
+| 10 | 2026-12-22 | [0101](../../adr/0101-wp05-broker-loopback-tls.md) | Add brokered loopback HTTPS (`a9633a1`) | 32 | — | — |
+| 11 | 2026-12-22 | [0102](../../adr/0102-wp05-production-https-route.md) | Add the production HTTPS route and HTTPS failover targets (`67042c7`) | 32 | — | — |
+| 12 | 2026-12-22 | [0108](../../adr/0108-wp05-service-write-api.md) | Add the opt-in write-capable product API (`--api-write`) (`bbd1170`) | 32 | — | — |
+| 13 | 2026-12-22 | [0110](../../adr/0110-wp05-service-shared-approval-source.md) | Share one approval store between the service loop and the product API (`9d4ac4f`) | 32 | — | — |
+| 14 | 2026-12-22 | [0111](../../adr/0111-wp05-service-lan-tls.md) | Add the LAN TLS product API boundary (`d66d2c1`) | 32 | — | — |
+| 15 | 2026-12-22 | [0112](../../adr/0112-wp05-cli-provider-route.md) | Add the operator provider route file, vault unlock source and durable broker grants (`955657c`) | 32 | — | — |
+| 16 | 2026-12-23 | [0118](../../adr/0118-wp02-durable-approval-store.md) | Persist approvals durably across service restart (`5d8eb74`) | 33 | `0033_approval_store.sql` | — |
+| 17 | 2026-12-23 | [0126](../../adr/0126-wp05-cli-failover-route.md) | Add provider route file version 2 with operator failover routes (`09a8373`) | 34 | — | — |
+| 18 | 2026-12-23 | [0129](../../adr/0129-wp05-service-transport-modes.md) | Add Unix-socket and reverse-proxy service modes (`39f99ea`) | 34 | — | — |
+| 19 | 2026-12-23 | [0130](../../adr/0130-wp05-enrollment-token-command.md) | Add `impkeeper enrollment` issue, show and reissue (`0a68287`) | 34 | — | — |
+| 20 | 2026-12-23 | [0131](../../adr/0131-wp05-certificate-generation-command.md), [0132](../../adr/0132-wp05-enrollment-token-store.md) | Add certificate generation and the durable enrollment-token store (`f3b824e`) | 34 | — | — |
+| 21 | 2026-12-24 | [0139](../../adr/0139-wp02-operator-vault-consent-seeding.md) | Add `impkeeper vault` and `impkeeper provider-consent` (`a82e8b9`) | 35 | — | — |
+| 22 | 2026-12-24 | [0140](../../adr/0140-wp05-runner-dispatch-authority-safe-points.md) | Add dispatch-authority safe points between execution phases (`aca1ea8`) | 35 | — | — |
+| 23 | 2026-12-24 | [0141](../../adr/0141-wp05-lease-fenced-continuation-and-wait-mutation.md) | Lease-fence continuation dispatch and wait and failover mutation (`4c4bf5e`) | 35 | — | — |
+| 24 | 2026-12-24 | [0143](../../adr/0143-wp05-provider-compatible-tool-loop.md) | Make the report tool loop provider-compatible (`8f64311`) | 35 | — | — |
+| 25 | 2026-12-24 | [0144](../../adr/0144-wp05-documented-live-quota-injection.md) | Add documented quota injection at the adapter boundary (`824a227`) | 35 | — | — |
+| 26 | 2026-12-24 | [0146](../../adr/0146-wp05-quota-wake-primary-retry.md) | Retry the primary route on the due quota wake (`053d30b`) | 35 | — | — |
+| 27 | 2026-12-25 | [0154](../../adr/0154-wp09-operator-extension-commands.md) | Add the operator extension commands (`4dcdead`) | 37 | — | — |
+| 28 | 2026-12-25 | [0156](../../adr/0156-wp13-serve-web-ui.md) | Serve the web UI with `--api-ui-dir` (`1d2f465`) | 37 | — | — |
+| 29 | 2026-12-25 | [0157](../../adr/0157-wp05-quota-wait-default-base-10s.md) | Raise the default failover wait `base_ms` from 1,000 to 10,000 ms (`ad59e23`) | 37 | — | — |
+| 30 | 2026-12-25 | [0158](../../adr/0158-wp13-pause-at-retained-checkpoint.md) | Keep the service running when a task control releases the claim (`b4c196e`) | 37 | — | — |
+| 31 | 2026-12-25 | [0159](../../adr/0159-wp05-quota-wake-retry.md) | Bound the quota-wake retry and keep serving after refused wakes (`4a06b41`) | 37 | — | — |
+| 32 | 2026-12-26 | [0163](../../adr/0163-wp10-provider-token-usage-evidence.md) | Record provider-reported token usage of runner turns (`1d24bfd`) | 37 | — | — |

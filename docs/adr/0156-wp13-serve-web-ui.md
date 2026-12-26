@@ -1,7 +1,7 @@
 # ADR 0156 — WP13 same-origin web UI hosting by `impkeeper serve`
 
 - Status: accepted 2026-12-25 under the standing owner approval with local fixture/gate evidence and passing implementation CI run [51818753015](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51818753015) on `1d2f465` ([result](../packages/evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--same-origin-web-ui-hosting-by-impkeeper-serve))
-- Decision scope: an opt-in `impkeeper serve --api-ui-dir <DIR>` flag, the in-memory bundle loader and the unauthenticated static `GET` routes on the WP02 remote boundary, [runner contract](../contracts/runner-contracts.md#web-ui-hosting-version-28) version 28 and the [security contract remote boundary](../contracts/security-contracts.md#remote-boundary-contract); the product API, interface contract, schema and dependencies are unchanged
+- Decision scope: an opt-in `impkeeper serve --api-ui-dir <DIR>` flag, the in-memory bundle loader and the unauthenticated static `GET` routes on the WP02 remote boundary, [runner contract](../contracts/runner-service-contracts.md#web-ui-hosting) version 28 and the [security contract remote boundary](../contracts/security-contracts.md#remote-boundary-contract); the product API, interface contract, schema and dependencies are unchanged
 
 ## Context
 

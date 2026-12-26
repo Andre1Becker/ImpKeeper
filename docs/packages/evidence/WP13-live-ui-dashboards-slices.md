@@ -45,7 +45,7 @@ Archived 2026-12-26 (brief status before the cleanup):
 
 - **Objective:** let `impkeeper serve` serve the built web bundle, so the live controls work in a real browser on the same origin without a hand-built proxy.
 - **Gap verified:** no code in `crates/impkeeper-security` or `crates/impkeeper-cli` serves a UI file.
-- **Proposed contract:** [runner contract](../../contracts/runner-contracts.md#web-ui-hosting-version-28) version 28 (`--api-ui-dir`) and the [security contract remote boundary](../../contracts/security-contracts.md#remote-boundary-contract). Product API 13, interface contract 37, schema 37 and dependencies unchanged.
+- **Proposed contract:** [runner contract](../../contracts/runner-service-contracts.md#web-ui-hosting) version 28 (`--api-ui-dir`) and the [security contract remote boundary](../../contracts/security-contracts.md#remote-boundary-contract). Product API 13, interface contract 37, schema 37 and dependencies unchanged.
 - **Allowed paths:** `crates/impkeeper-security/src/`, `crates/impkeeper-cli/`, `scripts/live-browser-check.mjs`, `ui/` only for a real defect, and the related documentation. No migration, no new dependency.
 - **Acceptance:**
   1. Rust tests: every startup refusal; served bytes equal the files; content types and headers; traversal attempts serve nothing; non-`GET` unchanged; API routes still require authentication; reverse-proxy host refusal; read-only and write mode; unchanged behaviour without the flag.

@@ -12,5 +12,6 @@ Contracts already in this format:
 - [Orchestrator](orchestrator-contracts.md) ([changelog](changelog/orchestrator-contracts.md)).
 - [Interface](interface-contracts.md) ([changelog](changelog/interface-contracts.md)).
 - [Telemetry](telemetry-contracts.md) ([changelog](changelog/telemetry-contracts.md)).
+- [Runner](runner-contracts.md) ([changelog](changelog/runner-contracts.md)), with topic files [provider credentials and routes](runner-provider-contracts.md), [failover, quota wake and quota injection](runner-failover-contracts.md), [tool loop, safe points and usage evidence](runner-execution-contracts.md), [service product API, transports and web UI](runner-service-contracts.md), [operator commands](runner-operator-contracts.md).
 
 The other contracts still use the earlier append-only format and move over in separate slices.

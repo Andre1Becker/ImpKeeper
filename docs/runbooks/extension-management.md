@@ -1,6 +1,6 @@
 # Local skill management runbook
 
-Install, review, activate, load and disable a local skill on a running service. Command reference: [runner contract](../contracts/runner-contracts.md#operator-extension-commands-version-27); decisions: [ADR 0154](../adr/0154-wp09-operator-extension-commands.md).
+Install, review, activate, load and disable a local skill on a running service. Command reference: [runner contract](../contracts/runner-operator-contracts.md#operator-extension-commands); decisions: [ADR 0154](../adr/0154-wp09-operator-extension-commands.md).
 
 **Evidence boundary.** Real-process tests over loopback cover this flow (`crates/impkeeper-cli/tests/extension_command.rs`). The owner's manual run is open. An active skill is available to the operator through `load`; the runner does not add it to model requests.
 

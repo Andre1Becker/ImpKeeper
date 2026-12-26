@@ -1,7 +1,7 @@
 # ADR 0163 — WP10 provider-reported token usage as cost evidence
 
 - Status: proposed 2026-12-26 under the standing owner approval; local fixture evidence only, no CI run yet; one independent review, findings fixed, not re-reviewed ([brief](../packages/WP10-telemetry-analytics.md#current-slice--provider-reported-token-usage-evidence))
-- Decision scope: recording the token usage of the headless runner's provider turns ([runner contract](../contracts/runner-contracts.md#provider-token-usage-evidence-version-32) version 32, [provider contract](../contracts/provider-contracts.md) version 6). No migration, event type, route or dependency.
+- Decision scope: recording the token usage of the headless runner's provider turns ([runner contract](../contracts/runner-execution-contracts.md#provider-token-usage-evidence) version 32, [provider contract](../contracts/provider-contracts.md) version 6). No migration, event type, route or dependency.
 
 ## Context
 
