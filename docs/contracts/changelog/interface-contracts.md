@@ -4,6 +4,8 @@ Version history of the [interface contract](../interface-contracts.md). See [WP1
 
 [Pre-restructure text](https://github.com/Andre1Becker/SynapBench/blob/1bd13a13a34ac90e3295cfa407adfc61a948998f/docs/contracts/interface-contracts.md).
 
+[Text before the topic split](https://github.com/Andre1Becker/ImpKeeper/blob/14aab9eca6af222faba3bb8b54fe192d60967ce4/docs/contracts/interface-contracts.md). On 2026-12-26 the contract was split into topic files ([topic index](../interface-contracts.md#topic-index)); no contract version or behaviour changed. The former status line in the field table is covered by the rows and notes below, and the test and golden-capture records moved to the [verification inventory](../../packages/evidence/WP12-interface-slices.md#interface-contract-verification-inventory).
+
 | Version | Date | ADR | Change | Implementing commit |
 |---|---|---|---|---|
 | 1 | 2026-12-18 | [0059](../../adr/0059-wp12-design-system-shell.md) | Add shared design system and shell structure | `9e27068` |

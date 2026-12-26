@@ -10,7 +10,7 @@ Public contracts between ImpKeeper packages. The format is decided in [ADR 0116]
 Contracts already in this format:
 
 - [Orchestrator](orchestrator-contracts.md) ([changelog](changelog/orchestrator-contracts.md)).
-- [Interface](interface-contracts.md) ([changelog](changelog/interface-contracts.md)).
+- [Interface](interface-contracts.md) ([changelog](changelog/interface-contracts.md)), with topic files [desktop wrapper, accessibility and scenarios](interface-platform-contracts.md), [task views, ETA and quota display](interface-task-view-contracts.md), [read-only management views](interface-management-view-contracts.md), [Activity office and achievements](interface-activity-contracts.md), [live connection, submission, task controls and steering](interface-live-contracts.md), [live approvals, route scope, emergency stop and extensions](interface-live-governance-contracts.md).
 - [Telemetry](telemetry-contracts.md) ([changelog](changelog/telemetry-contracts.md)).
 - [Runner](runner-contracts.md) ([changelog](changelog/runner-contracts.md)), with topic files [provider credentials and routes](runner-provider-contracts.md), [failover, quota wake and quota injection](runner-failover-contracts.md), [tool loop, safe points and usage evidence](runner-execution-contracts.md), [service product API, transports and web UI](runner-service-contracts.md), [operator commands](runner-operator-contracts.md).
 
