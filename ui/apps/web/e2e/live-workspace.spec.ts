@@ -91,7 +91,7 @@ function goldenBlocks(): { first: string; second: string; third: string } {
       .slice('data: '.length),
   ) as { event: { payload: Record<string, unknown> } };
   const third = `id: 3\nevent: task_event\ndata: ${JSON.stringify({
-    contract_version: 16,
+    contract_version: 17,
     cursor: 'v1.browser-cursor-frame-3',
     event: { ...payload.event, seq: 3, state_version: 3 },
   })}\n\n`;
@@ -115,7 +115,7 @@ function writeBody(key: string): unknown {
 
 function createdTaskFrame(): string {
   return `id: 1\nevent: task_event\ndata: ${JSON.stringify({
-    contract_version: 16,
+    contract_version: 17,
     cursor: 'v1.browser-cursor-task-gamma-1',
     event: {
       seq: 1,
@@ -182,7 +182,7 @@ async function installLiveRoutes(page: Page): Promise<LiveRequests> {
           status: 200,
           headers: { 'content-type': 'text/event-stream' },
           body: `event: resync\ndata: ${JSON.stringify({
-            contract_version: 16,
+            contract_version: 17,
             error: 'resync_required',
             min_seq: 6,
           })}\n\n`,
@@ -325,7 +325,7 @@ test('live workspace passes accessibility, keyboard selection and reduced-motion
           status: 200,
           headers: { 'content-type': 'text/event-stream' },
           body: `event: resync\ndata: ${JSON.stringify({
-            contract_version: 16,
+            contract_version: 17,
             error: 'resync_required',
             min_seq: 6,
           })}\n\n`,
@@ -427,7 +427,7 @@ test('live writer submits a task after owner reauthentication and explicit confi
           status: 200,
           headers: { 'content-type': 'text/event-stream' },
           body: `event: resync\ndata: ${JSON.stringify({
-            contract_version: 16,
+            contract_version: 17,
             error: 'resync_required',
             min_seq: 2,
           })}\n\n`,
@@ -440,7 +440,7 @@ test('live writer submits a task after owner reauthentication and explicit confi
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 16,
+          contract_version: 17,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -598,7 +598,7 @@ test('live writer keeps refusals visible, never retries and passes accessibility
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 16,
+          contract_version: 17,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -781,7 +781,7 @@ test('live task controls stop, cancel and resume only after confirmation and pas
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 16,
+          contract_version: 17,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -1080,7 +1080,7 @@ test('live steering sends note-only steering only after confirmation and passes 
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 16,
+          contract_version: 17,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -1319,7 +1319,7 @@ test('live steering sends invalidation-only steering only after confirmation and
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 16,
+          contract_version: 17,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -1509,7 +1509,7 @@ test('live emergency stop loads on demand and activates or releases only after c
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 16,
+          contract_version: 17,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -1777,7 +1777,7 @@ test('live approval inbox loads on demand and decides only after confirmation an
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 16,
+          contract_version: 17,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -2194,7 +2194,7 @@ test('live route scope loads on demand and changes only after confirmation and p
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 16,
+          contract_version: 17,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -2826,7 +2826,7 @@ test('live extensions panel loads on demand, stays read-only and passes accessib
         status: 200,
         headers: { 'content-type': 'text/event-stream' },
         body: `event: resync\ndata: ${JSON.stringify({
-          contract_version: 16,
+          contract_version: 17,
           error: 'resync_required',
           min_seq: 2,
         })}\n\n`,
@@ -3234,6 +3234,17 @@ async function installOpenStream(
   eventFor?: (seq: number) => { type: string; payload: Record<string, unknown> } | undefined,
 ): Promise<(seqs: number[]) => Promise<void>> {
   await installLiveRoutes(page);
+  await page.route(/\/results\/\d+$/, (route) =>
+    route.fulfill({
+      json: {
+        contract_version: 17,
+        project_id: golden.project_id,
+        task_id: golden.task_id,
+        seq: Number(route.request().url().split('/').at(-1)),
+        report: { test: 'tests::parses', file: 'src/lib.rs', line: 7 },
+      },
+    }),
+  );
   await page.addInitScript(() => {
     const realFetch = window.fetch.bind(window);
     const target = window as unknown as { pushFrames?: (text: string) => void };
@@ -3259,7 +3270,7 @@ async function installOpenStream(
       .map(
         (seq) =>
           `id: ${seq}\nevent: task_event\ndata: ${JSON.stringify({
-            contract_version: 16,
+            contract_version: 17,
             cursor: `v1.anchor-${taskId}-${seq}`,
             event: {
               seq,
@@ -3513,6 +3524,72 @@ test('live task stream groups effect activity and keeps the reader anchored on e
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
     ),
   ).toBeLessThanOrEqual(1);
+  expect(await list.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  expect(await axeViolations(page)).toEqual([]);
+});
+
+test('live task stream shows a confirmed tool result without moving the reader', async ({
+  page,
+}) => {
+  const push = await installOpenStream(page, (seq) =>
+    seq === 11 || seq === 12
+      ? {
+          type: seq === 11 ? 'effect_prepared' : 'effect_confirmed',
+          payload: { idem_key: 'key-a', effect_id: 'key-a' },
+        }
+      : undefined,
+  );
+  const requests: string[] = [];
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(/\/results\/\d+$/, async (route) => {
+    requests.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`);
+    await held;
+    await route.fulfill({
+      json: {
+        contract_version: 17,
+        project_id: golden.project_id,
+        task_id: golden.task_id,
+        seq: 12,
+        report: {
+          test: `tests::${'long_name_'.repeat(12)}`,
+          file: `crates/${'deep/'.repeat(20)}lib.rs`,
+          line: 7,
+        },
+      },
+    });
+  });
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await connect(page);
+  const list = page.getByTestId('live-events');
+  const toggle = page.getByRole('button', { name: /^#11 ?Effect confirmed/ });
+  const offset = () =>
+    toggle.evaluate(
+      (node) =>
+        node.getBoundingClientRect().top -
+        node.closest('[data-testid="live-events"]')!.getBoundingClientRect().top,
+    );
+
+  await push(Array.from({ length: 40 }, (_, index) => index + 1));
+  await toggle.evaluate((node) => {
+    const view = node.closest('[data-testid="live-events"]')!;
+    view.scrollTop += node.getBoundingClientRect().top - view.getBoundingClientRect().top - 100;
+  });
+  expect(requests).toEqual([]);
+  await toggle.focus();
+  const before = await offset();
+  await page.keyboard.press('Enter');
+  const result = page.getByTestId('live-effect-result');
+  await expect(result).toHaveText('Loading result…');
+  release();
+  await expect(result).toContainText('crates/deep/');
+  expect(Math.abs((await offset()) - before)).toBeLessThanOrEqual(1);
+  await expect(toggle).toBeFocused();
+  expect(requests).toEqual([
+    `GET /api/v1/projects/${golden.project_id}/tasks/${golden.task_id}/results/12`,
+  ]);
+
+  await page.setViewportSize({ width: 390, height: 844 });
   expect(await list.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
   expect(await axeViolations(page)).toEqual([]);
 });

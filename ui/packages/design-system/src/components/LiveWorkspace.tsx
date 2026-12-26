@@ -56,6 +56,7 @@ import {
   enrollLiveDevice,
   fetchLiveEmergencyStopReport,
   fetchLiveTaskList,
+  fetchLiveToolResult,
   formatLiveTimestamp,
   initialLiveStreamState,
   isLiveApprovalToken,
@@ -2559,7 +2560,19 @@ export function LiveWorkspace({
                         No recorded events yet.
                       </p>
                     ) : (
-                      <LiveEventList key={selectedTask.task_id} entries={entries} />
+                      <LiveEventList
+                        key={selectedTask.task_id}
+                        entries={entries}
+                        loadResult={(seq) =>
+                          fetchLiveToolResult({
+                            apiBase: base,
+                            projectId: connectedProject ?? '',
+                            taskId: selectedTask.task_id,
+                            seq,
+                            fetchImpl,
+                          })
+                        }
+                      />
                     )}
                     <div className="sb-live-draft">
                       <label className="sb-live-field" htmlFor="live-draft-input">

@@ -623,6 +623,35 @@ impl Database {
         })
     }
 
+    /// The stored receipt of the effect behind one `effect_confirmed` event of
+    /// this task, if the journal row still is `confirmed`. `None`: there is no
+    /// such result. `Some(None)`: the receipt is absent or over `max_bytes`.
+    pub fn confirmed_receipt_json(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        seq: i64,
+        max_bytes: usize,
+    ) -> Result<Option<Option<String>>, StorageError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT CASE WHEN length(CAST(j.receipt_json AS BLOB)) <= ?4
+                             THEN j.receipt_json END
+                 FROM events e
+                 JOIN journal j
+                   ON j.idem_key = json_extract(e.payload_json, '$.idem_key')
+                  AND j.effect_id = json_extract(e.payload_json, '$.effect_id')
+                  AND j.project_id = e.project_id
+                  AND j.task_id = e.task_id
+                 WHERE e.seq = ?3 AND e.project_id = ?1 AND e.task_id = ?2
+                   AND e.type = 'effect_confirmed' AND j.state = 'confirmed'",
+                params![project_id, task_id, seq, max_bytes as i64],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn prepare_effect(
         &mut self,
         effect: &NewEffect<'_>,

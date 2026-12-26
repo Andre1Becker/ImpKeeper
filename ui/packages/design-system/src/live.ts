@@ -1,7 +1,7 @@
 /**
  * WP12 live product API connection: fail-closed parsers, an incremental SSE
  * decoder, a read-only stream state machine and same-origin fetch helpers for
- * the WP13 product API contract version 16.
+ * the WP13 product API contract version 17.
  *
  * The client submits one task id and its required bounded goal, sends
  * explicit stop, cancel and resume control actions and steering with an
@@ -30,7 +30,7 @@ import {
 } from './events';
 import { legacyStorageKey, readWithLegacyTakeover, removeLegacyStorageKey } from './storage';
 
-export const LIVE_PRODUCT_API_CONTRACT_VERSION = 16;
+export const LIVE_PRODUCT_API_CONTRACT_VERSION = 17;
 export const LIVE_TASK_LIST_LIMIT = 256;
 export const LIVE_TASK_KEYS = [
   'task_id',
@@ -389,6 +389,7 @@ const ERROR_LABELS: Record<string, { status: number; kind: LiveErrorKind }> = {
   control_blocked: { status: 409, kind: 'protocol' },
   scope_mismatch: { status: 409, kind: 'protocol' },
   approval_expired: { status: 409, kind: 'protocol' },
+  result_unsupported: { status: 409, kind: 'protocol' },
   emergency_stop_authority: { status: 409, kind: 'protocol' },
   pin_approval_required: { status: 409, kind: 'protocol' },
   pin_approval_missing: { status: 409, kind: 'protocol' },
@@ -1224,6 +1225,90 @@ export async function enrollLiveDevice(input: {
 }
 
 type JsonBodyResult = { ok: true; value: unknown } | { ok: false; label: string };
+
+export interface LiveToolReport {
+  test: string;
+  file: string;
+  line: number;
+}
+
+const LIVE_TOOL_RESULT_KEYS = ['contract_version', 'project_id', 'task_id', 'seq', 'report'];
+const LIVE_TOOL_REPORT_KEYS = ['test', 'file', 'line'];
+
+/** The report citation rules of the product API contract. */
+function parseLiveToolReport(value: unknown): LiveToolReport | null {
+  if (!isRecord(value) || !hasExactKeys(value, LIVE_TOOL_REPORT_KEYS)) {
+    return null;
+  }
+  const { test, file, line } = value;
+  if (
+    typeof test !== 'string' ||
+    !/^[A-Za-z0-9_:]{1,160}$/.test(test) ||
+    typeof file !== 'string' ||
+    !/^[A-Za-z0-9_./-]{1,160}$/.test(file) ||
+    file.split('/').some((part) => part === '' || part === '.' || part === '..') ||
+    !isSafeNonNegativeInteger(line) ||
+    line < 1 ||
+    line > 4_294_967_295
+  ) {
+    return null;
+  }
+  return { test, file, line };
+}
+
+/** Reads the result of the effect confirmed by event `seq`. Never retried. */
+export async function fetchLiveToolResult(input: {
+  apiBase: string;
+  projectId: string;
+  taskId: string;
+  seq: number;
+  fetchImpl?: typeof fetch;
+}): Promise<ParseResult<LiveToolReport>> {
+  const base = validateLiveApiBase(input.apiBase);
+  if (!base.ok) {
+    return base;
+  }
+  if (
+    !isLiveProjectToken(input.projectId) ||
+    !isLiveTaskToken(input.taskId) ||
+    !isSafeNonNegativeInteger(input.seq)
+  ) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  let response: Response;
+  try {
+    response = await (input.fetchImpl ?? fetch)(
+      apiPath(
+        base.value,
+        `/api/v1/projects/${input.projectId}/tasks/${input.taskId}/results/${input.seq}`,
+      ),
+      { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' } },
+    );
+  } catch {
+    return { ok: false, label: 'network_error' };
+  }
+  const body = await readJsonBody(response);
+  if (!body.ok) {
+    return { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  if (!response.ok) {
+    const mapped = parseLiveErrorResponse(response.status, body.value);
+    return mapped.ok && mapped.value.kind !== 'resync'
+      ? { ok: false, label: mapped.value.error }
+      : { ok: false, label: LIVE_PAYLOAD_INVALID };
+  }
+  const value = body.value;
+  const report =
+    isRecord(value) &&
+    hasExactKeys(value, LIVE_TOOL_RESULT_KEYS) &&
+    value.contract_version === LIVE_PRODUCT_API_CONTRACT_VERSION &&
+    value.project_id === input.projectId &&
+    value.task_id === input.taskId &&
+    value.seq === input.seq
+      ? parseLiveToolReport(value.report)
+      : null;
+  return report ? { ok: true, value: report } : { ok: false, label: LIVE_PAYLOAD_INVALID };
+}
 
 async function readJsonBody(response: Response): Promise<JsonBodyResult> {
   let text: string;

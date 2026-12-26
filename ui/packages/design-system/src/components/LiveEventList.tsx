@@ -1,5 +1,7 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ActivityItem, LiveEntry } from '../activity';
+import type { ParseResult } from '../events';
+import { liveErrorLabel, type LiveToolReport } from '../live';
 
 // Sub-pixel rounding under zoom must still count as the end of the list.
 const END_SLACK_PX = 2;
@@ -23,15 +25,55 @@ function EventRow({ item }: { item: ActivityItem }) {
   );
 }
 
+type ResultState = 'loading' | ParseResult<LiveToolReport>;
+
+export type LoadLiveResult = (seq: number) => Promise<ParseResult<LiveToolReport>>;
+
+function confirmedSeq(items: readonly ActivityItem[]): number | undefined {
+  return items.find((item) => item.type === 'effect_confirmed')?.seq;
+}
+
+/** Recorded tool output is untrusted and is rendered as text only. */
+function EffectResult({ result }: { result: ResultState | null }) {
+  if (result !== null && result !== 'loading' && result.ok) {
+    return (
+      <dl className="sb-live-effect-result" data-testid="live-effect-result">
+        <dt>Test</dt>
+        <dd>{result.value.test}</dd>
+        <dt>File</dt>
+        <dd>{result.value.file}</dd>
+        <dt>Line</dt>
+        <dd>{result.value.line}</dd>
+      </dl>
+    );
+  }
+  let message = 'Loading result…';
+  if (result === null) {
+    message = 'No confirmed result.';
+  } else if (result !== 'loading' && !result.ok) {
+    message =
+      result.label === 'result_unsupported'
+        ? 'This result cannot be shown here.'
+        : `Result not loaded: ${liveErrorLabel(result.label)}. Close and open the entry to try again.`;
+  }
+  return (
+    <p className="sb-live-effect-result" role="status" data-testid="live-effect-result">
+      {message}
+    </p>
+  );
+}
+
 function EffectRow({
   seq,
   items,
   open,
+  result,
   onToggle,
 }: {
   seq: number;
   items: readonly ActivityItem[];
   open: boolean;
+  result: ResultState | null;
   onToggle: () => void;
 }) {
   const eventsId = useId();
@@ -56,6 +98,7 @@ function EffectRow({
           <EventRow key={item.seq} item={item} />
         ))}
       </ol>
+      {open ? <EffectResult result={result} /> : null}
     </li>
   );
 }
@@ -64,17 +107,38 @@ function EffectRow({
  * Bounded event list that follows the latest entry until the reader scrolls up.
  * The follow state is view-local: remount it (`key`) to start at the latest again.
  */
-export function LiveEventList({ entries }: { entries: readonly LiveEntry[] }) {
+export function LiveEventList({
+  entries,
+  loadResult,
+}: {
+  entries: readonly LiveEntry[];
+  loadResult: LoadLiveResult;
+}) {
   const listRef = useRef<HTMLOListElement>(null);
   const followRef = useRef(true);
   const lastTopRef = useRef(0);
   const [following, setFollowing] = useState(true);
   // Expanded effect entries, by the sequence of their first event.
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
-  const toggle = (seq: number) => {
+  // Tool results by the sequence of their confirmation, loaded when first opened.
+  const [results, setResults] = useState<ReadonlyMap<number, ResultState>>(new Map());
+  // True from the reader opening or closing an entry until the list changes otherwise.
+  const heldRef = useRef(false);
+  const setResult = (seq: number, result: ResultState) =>
+    setResults((current) => new Map(current).set(seq, result));
+  const toggle = (seq: number, resultSeq: number | undefined) => {
+    heldRef.current = true;
     const next = new Set(open);
     if (!next.delete(seq)) {
       next.add(seq);
+    } else if (resultSeq !== undefined) {
+      // A failed load is dropped on close, so opening again retries it.
+      const known = results.get(resultSeq);
+      if (known !== undefined && known !== 'loading' && !known.ok) {
+        const kept = new Map(results);
+        kept.delete(resultSeq);
+        setResults(kept);
+      }
     }
     setOpen(next);
   };
@@ -107,7 +171,10 @@ export function LiveEventList({ entries }: { entries: readonly LiveEntry[] }) {
     toEnd(list);
   };
 
-  useLayoutEffect(keepPinned, [entries]);
+  useLayoutEffect(() => {
+    heldRef.current = false;
+    keepPinned();
+  }, [entries]);
 
   // Opening or closing an entry never scrolls; it only decides whether the list still
   // follows. This runs before the resize observer, which would otherwise pin a grown list.
@@ -118,6 +185,33 @@ export function LiveEventList({ entries }: { entries: readonly LiveEntry[] }) {
       follow(atEnd(list));
     }
   }, [open]);
+
+  // A result belongs to the reader's opening, unless the list changed since.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (list === null) {
+      return;
+    }
+    if (heldRef.current) {
+      lastTopRef.current = list.scrollTop;
+      follow(atEnd(list));
+    } else {
+      keepPinned();
+    }
+  }, [results]);
+
+  useEffect(() => {
+    for (const entry of entries) {
+      if (entry.kind !== 'effect' || !open.has(entry.seq)) {
+        continue;
+      }
+      const seq = confirmedSeq(entry.items);
+      if (seq !== undefined && !results.has(seq)) {
+        setResult(seq, 'loading');
+        void loadResult(seq).then((result) => setResult(seq, result));
+      }
+    }
+  }, [entries, open, results]);
 
   // A resize rewraps rows without new events. The callback reads only refs.
   useLayoutEffect(() => {
@@ -158,7 +252,12 @@ export function LiveEventList({ entries }: { entries: readonly LiveEntry[] }) {
               seq={entry.seq}
               items={entry.items}
               open={open.has(entry.seq)}
-              onToggle={() => toggle(entry.seq)}
+              result={
+                confirmedSeq(entry.items) === undefined
+                  ? null
+                  : (results.get(confirmedSeq(entry.items)!) ?? 'loading')
+              }
+              onToggle={() => toggle(entry.seq, confirmedSeq(entry.items))}
             />
           ),
         )}
@@ -172,6 +271,7 @@ export function LiveEventList({ entries }: { entries: readonly LiveEntry[] }) {
           aria-disabled={following}
           onClick={() => {
             if (listRef.current !== null) {
+              heldRef.current = false;
               follow(true);
               toEnd(listRef.current);
             }

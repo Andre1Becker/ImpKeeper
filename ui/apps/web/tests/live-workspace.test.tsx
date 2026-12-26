@@ -106,7 +106,7 @@ function goldenFrameBlocks(): { first: string; second: string; third: string } {
   ) as { contract_version: number; cursor: string; event: Record<string, unknown> };
   const thirdEvent = { ...payload.event, seq: 3, state_version: 3 };
   const third = `id: 3\nevent: task_event\ndata: ${JSON.stringify({
-    contract_version: 16,
+    contract_version: 17,
     cursor: 'v1.synthetic-cursor-frame-3',
     event: thirdEvent,
   })}\n\n`;
@@ -142,7 +142,10 @@ function memoryStorage() {
   };
 }
 
-function apiHarness(streamFactory: (call: Call, streamCalls: number) => unknown) {
+function apiHarness(
+  streamFactory: (call: Call, streamCalls: number) => unknown,
+  resultFactory?: (seq: number) => unknown,
+) {
   const calls: Call[] = [];
   let streamCalls = 0;
   const fetchImpl = (async (url: string, init: RequestInit = {}) => {
@@ -165,6 +168,10 @@ function apiHarness(streamFactory: (call: Call, streamCalls: number) => unknown)
         ...(golden.task_list as Record<string, unknown>),
         project_id: tasks[1]!,
       });
+    }
+    const result = url.match(/\/results\/(\d+)$/);
+    if (result && resultFactory) {
+      return resultFactory(Number(result[1]));
     }
     return jsonResponse(404, { error: 'not_found' });
   }) as unknown as typeof fetch;
@@ -1096,14 +1103,14 @@ describe('live product API workspace', () => {
       updated_at: 1767225600,
     });
     const fullList = {
-      contract_version: 16,
+      contract_version: 17,
       project_id: golden.project_id,
       truncated: false,
       tasks: Array.from({ length: 256 }, (_, index) =>
         task(`task-${String(index).padStart(3, '0')}`),
       ),
     };
-    const created = { contract_version: 16, task: task('task-zzz') };
+    const created = { contract_version: 17, task: task('task-zzz') };
     const fetchImpl = (async (url: string, init: RequestInit = {}) => {
       calls.push({ url, init });
       if (url.endsWith('/api/v1/auth/enroll')) {
@@ -1328,7 +1335,7 @@ describe('live product API workspace', () => {
     let controlCalls = 0;
     let controlResponse: () => ReturnType<typeof jsonResponse> = () =>
       jsonResponse(200, {
-        contract_version: 16,
+        contract_version: 17,
         task: {
           ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
           task_id: 'task-alpha',
@@ -1448,7 +1455,7 @@ describe('live product API workspace', () => {
     // The next gate takes the updated version from the merged summary.
     controlResponse = () =>
       jsonResponse(200, {
-        contract_version: 16,
+        contract_version: 17,
         task: {
           ...(golden.write.control_resume!.body as { task: Record<string, unknown> }).task,
           task_id: 'task-alpha',
@@ -1570,7 +1577,7 @@ describe('live product API workspace', () => {
           });
         }
         return jsonResponse(200, {
-          contract_version: 16,
+          contract_version: 17,
           task: {
             ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
             task_id: 'task-alpha',
@@ -1603,7 +1610,7 @@ describe('live product API workspace', () => {
     await settle();
     controlPending!(
       jsonResponse(200, {
-        contract_version: 16,
+        contract_version: 17,
         task: {
           ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
           task_id: 'task-alpha',
@@ -1656,7 +1663,7 @@ describe('live product API workspace', () => {
     expect(pendingCount).toBe(1);
     resolveDouble!(
       jsonResponse(200, {
-        contract_version: 16,
+        contract_version: 17,
         task: {
           ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
           task_id: 'task-alpha',
@@ -1674,7 +1681,7 @@ describe('live product API workspace', () => {
     let controlCalls = 0;
     let enrollCount = 0;
     const stopBody = {
-      contract_version: 16,
+      contract_version: 17,
       task: {
         ...(golden.write.control_stop!.body as { task: Record<string, unknown> }).task,
         task_id: 'task-alpha',
@@ -1769,7 +1776,7 @@ describe('live product API workspace', () => {
     let steerCalls = 0;
     let steerResponse: () => ReturnType<typeof jsonResponse> = () =>
       jsonResponse(200, {
-        contract_version: 16,
+        contract_version: 17,
         task: {
           ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
           task_id: 'task-alpha',
@@ -2031,7 +2038,7 @@ describe('live product API workspace', () => {
       if (/\/tasks\/[^/]+\/steer$/.test(url)) {
         steerCalls += 1;
         return jsonResponse(200, {
-          contract_version: 16,
+          contract_version: 17,
           task: {
             ...(golden.write.steer_invalidated!.body as { task: Record<string, unknown> }).task,
             task_id: 'task-alpha',
@@ -2169,7 +2176,7 @@ describe('live product API workspace', () => {
           });
         }
         return jsonResponse(200, {
-          contract_version: 16,
+          contract_version: 17,
           task: {
             ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
             task_id: 'task-alpha',
@@ -2205,7 +2212,7 @@ describe('live product API workspace', () => {
     await settle();
     steerPending!(
       jsonResponse(200, {
-        contract_version: 16,
+        contract_version: 17,
         task: {
           ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
           task_id: 'task-alpha',
@@ -2261,7 +2268,7 @@ describe('live product API workspace', () => {
     expect(pendingCount).toBe(1);
     resolveDouble!(
       jsonResponse(200, {
-        contract_version: 16,
+        contract_version: 17,
         task: {
           ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
           task_id: 'task-alpha',
@@ -2280,7 +2287,7 @@ describe('live product API workspace', () => {
     let steerCalls = 0;
     let enrollCount = 0;
     const steeredBody = {
-      contract_version: 16,
+      contract_version: 17,
       task: {
         ...(golden.write.steer_success!.body as { task: Record<string, unknown> }).task,
         task_id: 'task-alpha',
@@ -3326,7 +3333,7 @@ describe('live product API workspace', () => {
     fireEvent.click(screen.getByTestId('live-route-scope-load'));
     await settle();
     clearResponse = () =>
-      jsonResponse(200, { contract_version: 16, action: 'clear', setting: null });
+      jsonResponse(200, { contract_version: 17, action: 'clear', setting: null });
     fireEvent.click(screen.getByTestId('live-route-scope-clear-review'));
     fireEvent.click(screen.getByTestId('live-route-scope-clear-confirm'));
     await settle();
@@ -3393,7 +3400,7 @@ describe('live product API workspace', () => {
     pinResponse = () => {
       const body = pinBody as { contract_version: number; approval: Record<string, unknown> };
       return jsonResponse(200, {
-        contract_version: 16,
+        contract_version: 17,
         approval: {
           ...body.approval,
           parameters: {
@@ -3541,7 +3548,7 @@ describe('live product API workspace', () => {
           return jsonResponse(200, setBody);
         }
         return jsonResponse(200, {
-          contract_version: 16,
+          contract_version: 17,
           project_id: golden.project_id,
           settings: [],
           truncated: false,
@@ -3601,7 +3608,7 @@ describe('live product API workspace', () => {
           });
         }
         return jsonResponse(200, {
-          contract_version: 16,
+          contract_version: 17,
           project_id: golden.project_id,
           settings: [],
           truncated: false,
@@ -3674,7 +3681,7 @@ describe('live product API workspace', () => {
           });
         }
         return jsonResponse(200, {
-          contract_version: 16,
+          contract_version: 17,
           project_id: golden.project_id,
           settings: [],
           truncated: false,
@@ -4282,7 +4289,7 @@ describe('live product API workspace', () => {
       if (url.endsWith('/approvals/approval-000101/decision')) {
         decisionCalls += 1;
         return jsonResponse(200, {
-          contract_version: 16,
+          contract_version: 17,
           approval: decidedExtensionApproval,
         });
       }
@@ -4705,7 +4712,7 @@ describe('live cursor retention across reload', () => {
     const blocks = goldenFrameBlocks();
     storage.map.set(BETA_KEY, storedCursor('v1.beta-cursor'));
     const betaFrame = `id: 1\nevent: task_event\ndata: ${JSON.stringify({
-      contract_version: 16,
+      contract_version: 17,
       cursor: 'v1.beta-frame-1',
       event: {
         seq: 1,
@@ -4772,7 +4779,7 @@ describe('live cursor retention across reload', () => {
     storage.map.set(FIRST_KEY, storedCursor('v1.first-project-cursor'));
     storage.map.set(SECOND_KEY, storedCursor('v1.second-project-cursor'));
     const betaFrame = `id: 1\nevent: task_event\ndata: ${JSON.stringify({
-      contract_version: 16,
+      contract_version: 17,
       cursor: 'v1.beta-project-frame-1',
       event: {
         seq: 1,
@@ -4868,7 +4875,7 @@ describe('live stream anchoring', () => {
     payload: Record<string, unknown> = { project_id: golden.project_id, task_id: taskId },
   ): string {
     return `id: ${seq}\nevent: task_event\ndata: ${JSON.stringify({
-      contract_version: 16,
+      contract_version: 17,
       cursor: `v1.anchor-${taskId}-${seq}`,
       event: {
         seq,
@@ -4918,13 +4925,13 @@ describe('live stream anchoring', () => {
     return { response, push, drop };
   }
 
-  async function renderStream() {
+  async function renderStream(resultFactory?: (seq: number) => unknown) {
     const streams: Array<ReturnType<typeof openStream>> = [];
     const { calls, fetchImpl } = apiHarness(() => {
       const stream = openStream();
       streams.push(stream);
       return stream.response;
-    });
+    }, resultFactory);
     render(
       <LiveWorkspace
         storage={memoryStorage()}
@@ -5087,6 +5094,80 @@ describe('live stream anchoring', () => {
     expect(toggleOf(4)).toBe(toggle);
     expect(toggle.textContent).toBe('#4Effect confirmed2 events');
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  const toolResult = (seq: number, report: unknown) =>
+    jsonResponse(200, {
+      contract_version: 17,
+      project_id: golden.project_id,
+      task_id: golden.task_id,
+      seq,
+      report,
+    });
+  const resultOf = (seq: number) => within(entry(seq)).getByTestId('live-effect-result');
+
+  it('loads a confirmed result only when the entry is opened and renders it as text', async () => {
+    let finish: (response: unknown) => void = () => {};
+    const streams = await renderStream(() => new Promise((resolve) => (finish = resolve)));
+    const requests = () => streams.calls.filter((call) => call.url.includes('/results/'));
+    await streams[0]!.push(effect(4, 'prepared', 'key-a') + effect(5, 'confirmed', 'key-a'));
+    expect(requests()).toHaveLength(0);
+
+    const before = streams.calls.length;
+    fireEvent.click(toggleOf(4));
+    await settle();
+    expect(resultOf(4).textContent).toBe('Loading result…');
+    finish(toolResult(5, { test: 'tests::parses', file: 'src/lib.rs', line: 7 }));
+    await settle();
+    expect(resultOf(4).textContent).toBe('Testtests::parsesFilesrc/lib.rsLine7');
+    expect(streams.calls.slice(before).map((call) => [call.init.method, call.url])).toEqual([
+      ['GET', `/api/v1/projects/${golden.project_id}/tasks/${golden.task_id}/results/5`],
+    ]);
+
+    fireEvent.click(toggleOf(4));
+    fireEvent.click(toggleOf(4));
+    await settle();
+    expect(requests()).toHaveLength(1);
+  });
+
+  it('loads the result when the confirmation reaches an entry that is already open', async () => {
+    const streams = await renderStream((seq) =>
+      toolResult(seq, { test: 't', file: 'f.rs', line: 1 }),
+    );
+    await streams[0]!.push(effect(4, 'prepared', 'key-a'));
+    fireEvent.click(toggleOf(4));
+    expect(resultOf(4).textContent).toBe('No confirmed result.');
+    await streams[0]!.push(effect(5, 'confirmed', 'key-a'));
+    await settle();
+    expect(resultOf(4).textContent).toBe('TesttFilef.rsLine1');
+  });
+
+  it('shows refused and failed result loads and retries only after reopening', async () => {
+    let failures = 0;
+    const streams = await renderStream((seq) => {
+      if (seq === 4) {
+        return jsonResponse(409, { error: 'result_unsupported' });
+      }
+      failures += 1;
+      return failures === 1
+        ? jsonResponse(503, { error: 'source_unavailable' })
+        : toolResult(seq, { test: 't', file: '<img src=x>', line: 1 });
+    });
+    await streams[0]!.push(effect(4, 'confirmed', 'key-a') + effect(5, 'confirmed', 'key-b'));
+    fireEvent.click(toggleOf(4));
+    fireEvent.click(toggleOf(5));
+    await settle();
+    expect(resultOf(4).textContent).toBe('This result cannot be shown here.');
+    expect(resultOf(5).textContent).toMatch(/^Result not loaded: .*open the entry to try again\.$/);
+    expect(failures).toBe(1);
+
+    fireEvent.click(toggleOf(5));
+    fireEvent.click(toggleOf(5));
+    await settle();
+    expect(failures).toBe(2);
+    // A response outside the contract is never rendered.
+    expect(resultOf(5).textContent).toMatch(/^Result not loaded:/);
+    expect(list().querySelector('img')).toBeNull();
   });
 
   it('keeps effects with different ids apart and does not duplicate entries on replay', async () => {

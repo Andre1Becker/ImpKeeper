@@ -545,7 +545,7 @@ fn cli_certificate_generate_pair_serves_real_lan_tls_api() {
     let (status, body) = tls_roundtrip(addr, std::sync::Arc::clone(&config), &list_request);
     assert_eq!(status, 200, "tls task list failed: {body}");
     let list: Value = serde_json::from_str(&body).expect("task list JSON");
-    assert_eq!(list["contract_version"], 16);
+    assert_eq!(list["contract_version"], 17);
     assert_eq!(list["project_id"], "project-a");
 
     fs::write(&stop_file, "").expect("stop file");

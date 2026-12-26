@@ -35,6 +35,7 @@
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
+use impkeeper_core::citation::valid_citation;
 use impkeeper_core::clock::Clock;
 use impkeeper_core::cursor::{CursorError, encode_cursor};
 use impkeeper_core::quota::{ProjectPolicy, RouteMode, RouteScopeKind};
@@ -60,11 +61,30 @@ use crate::approvals::{
 use crate::broker::Broker;
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 16;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 17;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
 pub const PRODUCT_TASK_LIST_LIMIT: usize = 256;
+
+/// Stored receipt bytes beyond which a tool result is refused, never cut.
+pub const PRODUCT_RESULT_MAX_BYTES: usize = 4096;
+pub const PRODUCT_ERROR_RESULT_UNSUPPORTED: &str = "result_unsupported";
+
+/// The report citation of one confirmed read-tool call.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProductToolReport {
+    pub test: String,
+    pub file: String,
+    pub line: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReportReceipt {
+    report: ProductToolReport,
+}
 
 pub const PRODUCT_ERROR_INVALID_CURSOR: &str = "invalid_cursor";
 pub const PRODUCT_ERROR_CURSOR_BINDING_MISMATCH: &str = "cursor_binding_mismatch";
@@ -321,6 +341,7 @@ pub enum ProductDataError {
     InvalidCursor,
     CursorBindingMismatch,
     ResyncRequired { min_seq: i64 },
+    ResultUnsupported,
     Unavailable,
 }
 
@@ -328,6 +349,7 @@ impl ProductDataError {
     pub fn label(&self) -> &'static str {
         match self {
             Self::NotFound => PRODUCT_ERROR_NOT_FOUND,
+            Self::ResultUnsupported => PRODUCT_ERROR_RESULT_UNSUPPORTED,
             Self::InvalidCursor => PRODUCT_ERROR_INVALID_CURSOR,
             Self::CursorBindingMismatch => PRODUCT_ERROR_CURSOR_BINDING_MISMATCH,
             Self::ResyncRequired { .. } => PRODUCT_ERROR_RESYNC_REQUIRED,
@@ -792,6 +814,16 @@ pub trait ProductDataSource: Send + Sync {
     ) -> Result<ProductEmergencyReport, ProductDataError> {
         Err(ProductDataError::Unavailable)
     }
+    /// Contract-version-17 report citation behind one `effect_confirmed` event.
+    /// A source without journal data answers `Unavailable`.
+    fn tool_result(
+        &self,
+        _project_id: &str,
+        _task_id: &str,
+        _seq: i64,
+    ) -> Result<ProductToolReport, ProductDataError> {
+        Err(ProductDataError::Unavailable)
+    }
     /// Contract-version-8 bounded project route-scope listing in ascending
     /// `scope`/`scope_ref` order. A source without route-scope data answers
     /// `Unavailable`.
@@ -898,6 +930,24 @@ impl ProductDataSource for StorageProductData {
             }
             Err(error) => Err(map_storage_error(error)),
         }
+    }
+
+    fn tool_result(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        seq: i64,
+    ) -> Result<ProductToolReport, ProductDataError> {
+        let db = self.db.lock().map_err(|_| ProductDataError::Unavailable)?;
+        let receipt = db
+            .confirmed_receipt_json(project_id, task_id, seq, PRODUCT_RESULT_MAX_BYTES)
+            .map_err(map_storage_error)?
+            .ok_or(ProductDataError::NotFound)?;
+        receipt
+            .and_then(|json| serde_json::from_str::<ReportReceipt>(&json).ok())
+            .map(|receipt| receipt.report)
+            .filter(|report| valid_citation(&report.test, &report.file, report.line))
+            .ok_or(ProductDataError::ResultUnsupported)
     }
 
     fn emergency_stop_report(

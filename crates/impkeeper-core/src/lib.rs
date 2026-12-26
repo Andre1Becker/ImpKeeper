@@ -5,6 +5,7 @@
 //! network calls.
 
 pub mod activity_achievements;
+pub mod citation;
 pub mod clock;
 pub mod cursor;
 pub mod event;

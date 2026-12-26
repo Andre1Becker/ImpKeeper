@@ -32,18 +32,18 @@ use crate::product_api::{
     PRODUCT_EMERGENCY_TRIGGER_KEYS, PRODUCT_ERROR_CURSOR_BINDING_MISMATCH,
     PRODUCT_ERROR_FRESH_REAUTH_REQUIRED, PRODUCT_ERROR_INVALID_BODY, PRODUCT_ERROR_INVALID_CURSOR,
     PRODUCT_ERROR_INVALID_QUERY, PRODUCT_ERROR_NOT_FOUND, PRODUCT_ERROR_OWNER_REQUIRED,
-    PRODUCT_ERROR_RESYNC_REQUIRED, PRODUCT_ERROR_SOURCE_UNAVAILABLE, PRODUCT_EVENT_KEYS,
-    PRODUCT_EXTENSION_ACTIVATION_STATES, PRODUCT_EXTENSION_CREDENTIAL_LIMIT,
-    PRODUCT_EXTENSION_CREDENTIAL_MAX_CHARS, PRODUCT_EXTENSION_DIGEST_CHARS,
-    PRODUCT_EXTENSION_ID_MAX_CHARS, PRODUCT_EXTENSION_INSTALL_SCOPES,
-    PRODUCT_EXTENSION_INSTALL_STATES, PRODUCT_EXTENSION_KEYS, PRODUCT_EXTENSION_NAME_MAX_CHARS,
-    PRODUCT_EXTENSION_PERMISSION_KEYS, PRODUCT_EXTENSION_PERMISSION_KINDS,
-    PRODUCT_EXTENSION_PERMISSION_LIMIT, PRODUCT_EXTENSION_REVIEW_STATES,
-    PRODUCT_EXTENSION_TARGET_MAX_CHARS, PRODUCT_EXTENSION_TYPES, PRODUCT_EXTENSIONS_LIMIT,
-    PRODUCT_EXTENSIONS_RESPONSE_KEYS, PRODUCT_FRAME_KEYS, PRODUCT_MAX_EMERGENCY_SELECTION,
-    PRODUCT_MAX_EXPECTED_VERSION, PRODUCT_MAX_GOAL_CHARS, PRODUCT_MAX_NOTE_CHARS,
-    PRODUCT_MAX_STEER_ITEMS, PRODUCT_MAX_STEP, PRODUCT_PIN_APPROVAL_ID_CHARS,
-    PRODUCT_QUOTA_USAGE_LIMIT, PRODUCT_QUOTA_USAGE_RESPONSE_KEYS,
+    PRODUCT_ERROR_RESULT_UNSUPPORTED, PRODUCT_ERROR_RESYNC_REQUIRED,
+    PRODUCT_ERROR_SOURCE_UNAVAILABLE, PRODUCT_EVENT_KEYS, PRODUCT_EXTENSION_ACTIVATION_STATES,
+    PRODUCT_EXTENSION_CREDENTIAL_LIMIT, PRODUCT_EXTENSION_CREDENTIAL_MAX_CHARS,
+    PRODUCT_EXTENSION_DIGEST_CHARS, PRODUCT_EXTENSION_ID_MAX_CHARS,
+    PRODUCT_EXTENSION_INSTALL_SCOPES, PRODUCT_EXTENSION_INSTALL_STATES, PRODUCT_EXTENSION_KEYS,
+    PRODUCT_EXTENSION_NAME_MAX_CHARS, PRODUCT_EXTENSION_PERMISSION_KEYS,
+    PRODUCT_EXTENSION_PERMISSION_KINDS, PRODUCT_EXTENSION_PERMISSION_LIMIT,
+    PRODUCT_EXTENSION_REVIEW_STATES, PRODUCT_EXTENSION_TARGET_MAX_CHARS, PRODUCT_EXTENSION_TYPES,
+    PRODUCT_EXTENSIONS_LIMIT, PRODUCT_EXTENSIONS_RESPONSE_KEYS, PRODUCT_FRAME_KEYS,
+    PRODUCT_MAX_EMERGENCY_SELECTION, PRODUCT_MAX_EXPECTED_VERSION, PRODUCT_MAX_GOAL_CHARS,
+    PRODUCT_MAX_NOTE_CHARS, PRODUCT_MAX_STEER_ITEMS, PRODUCT_MAX_STEP,
+    PRODUCT_PIN_APPROVAL_ID_CHARS, PRODUCT_QUOTA_USAGE_LIMIT, PRODUCT_QUOTA_USAGE_RESPONSE_KEYS,
     PRODUCT_QUOTA_USAGE_SNAPSHOT_KEYS, PRODUCT_ROUTE_SCOPE_CLEAR_BODY_KEYS,
     PRODUCT_ROUTE_SCOPE_LIST_LIMIT, PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS,
     PRODUCT_ROUTE_SCOPE_PIN_APPROVAL_CLEAR_BODY_KEYS,
@@ -1124,6 +1124,7 @@ fn is_product_read_path(path: &str) -> bool {
         ["api", "v1", "projects", _, "tasks"]
             | ["api", "v1", "projects", _, "tasks", _]
             | ["api", "v1", "projects", _, "tasks", _, "events"]
+            | ["api", "v1", "projects", _, "tasks", _, "results", _]
             | ["api", "v1", "projects", _, "route-scope"]
             | ["api", "v1", "projects", _, "quota-usage"]
             | ["api", "v1", "projects", _, "extensions"]
@@ -1747,6 +1748,31 @@ fn route(shared: &Shared, request: &HttpRequest, auth: &AuthOutcome, peer: &str)
         }
         return handle_product_get_task(shared, auth, project_id, segments[5], path);
     }
+    if shared.product.is_some()
+        && request.method == "GET"
+        && segments.len() == 8
+        && segments[4] == "tasks"
+        && segments[6] == "results"
+    {
+        if !request.query.is_empty() {
+            return product_write_denial(
+                shared,
+                auth,
+                Some(project_id),
+                path,
+                400,
+                PRODUCT_ERROR_INVALID_QUERY,
+            );
+        }
+        return handle_product_tool_result(
+            shared,
+            auth,
+            project_id,
+            segments[5],
+            segments[7],
+            path,
+        );
+    }
     if durable_product_mode(shared)
         && request.method == "POST"
         && segments.len() == 5
@@ -1925,6 +1951,9 @@ fn product_error_response(
         ProductDataError::NotFound => {
             HttpResponse::json(404, json!({"error": PRODUCT_ERROR_NOT_FOUND}))
         }
+        ProductDataError::ResultUnsupported => {
+            HttpResponse::json(409, json!({"error": PRODUCT_ERROR_RESULT_UNSUPPORTED}))
+        }
         ProductDataError::InvalidCursor => {
             HttpResponse::json(400, json!({"error": PRODUCT_ERROR_INVALID_CURSOR}))
         }
@@ -1991,6 +2020,52 @@ fn handle_product_get_task(
         ),
         Err(error) => product_error_response(shared, auth, project_id, path, &error),
     }
+}
+
+/// Contract-version-17 read of one confirmed tool result. The whole response
+/// must pass the redactor unchanged. Allowed reads are not audited.
+fn handle_product_tool_result(
+    shared: &Shared,
+    auth: &AuthOutcome,
+    project_id: &str,
+    task_id: &str,
+    seq: &str,
+    path: &str,
+) -> HttpResponse {
+    let Some(product) = shared.product.as_ref() else {
+        return HttpResponse::json(404, json!({"error": PRODUCT_ERROR_NOT_FOUND}));
+    };
+    let seq = Some(seq)
+        .filter(|seq| seq.len() <= 18 && seq.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|seq| seq.parse::<i64>().ok());
+    let result = seq
+        .ok_or(ProductDataError::NotFound)
+        .and_then(|seq| Ok((seq, product.tool_result(project_id, task_id, seq)?)));
+    let (seq, report) = match result {
+        Ok(found) => found,
+        Err(error) => return product_error_response(shared, auth, project_id, path, &error),
+    };
+    let body = json!({
+        "contract_version": PRODUCT_API_CONTRACT_VERSION,
+        "project_id": project_id,
+        "task_id": task_id,
+        "seq": seq,
+        "report": {"test": report.test, "file": report.file, "line": report.line},
+    });
+    if !shared
+        .redactor
+        .redact_json(&body)
+        .is_ok_and(|redacted| redacted == body)
+    {
+        return product_error_response(
+            shared,
+            auth,
+            project_id,
+            path,
+            &ProductDataError::Unavailable,
+        );
+    }
+    HttpResponse::json(200, body)
 }
 
 fn product_cursor_from_query(query: &str) -> Result<Option<String>, ()> {
@@ -6538,17 +6613,17 @@ mod tests {
             PRODUCT_PAUSE_MAX_LIST_ITEMS, PRODUCT_PAUSE_MAX_TEXT_CHARS,
             PRODUCT_PAUSE_MAX_TOKEN_CHARS, PRODUCT_PIN_APPROVAL_PENDING_LIMIT,
             PRODUCT_QUOTA_USAGE_LIMIT, PRODUCT_QUOTA_USAGE_RESPONSE_KEYS,
-            PRODUCT_QUOTA_USAGE_SNAPSHOT_KEYS, PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS,
-            PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT, PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS,
-            PRODUCT_ROUTE_SCOPE_REF_CHARS, PRODUCT_ROUTE_SCOPE_SETTING_KEYS,
-            PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS, PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT,
-            PRODUCT_WRITE_RESPONSE_KEYS, ProductApproval, ProductApprovalDecisionRequest,
-            ProductApprovalError, ProductApprovalPage, ProductApprovalSource,
-            ProductEmergencyHaltedTask, ProductEmergencyReport, ProductEmergencyStopState,
-            ProductEmergencyTriggerRef, ProductPinChangeApproval, ProductPinChangeApprovalDraft,
-            ProductQuotaSnapshot, ProductQuotaUsageList, ProductRouteScopeList,
-            ProductRouteScopeSetting, ProductTask, StorageProductControl, StorageProductData,
-            pin_change_approval_scope,
+            PRODUCT_QUOTA_USAGE_SNAPSHOT_KEYS, PRODUCT_RESULT_MAX_BYTES,
+            PRODUCT_ROUTE_SCOPE_LIST_RESPONSE_KEYS, PRODUCT_ROUTE_SCOPE_PROVIDER_LIMIT,
+            PRODUCT_ROUTE_SCOPE_PROVIDER_TOKEN_CHARS, PRODUCT_ROUTE_SCOPE_REF_CHARS,
+            PRODUCT_ROUTE_SCOPE_SETTING_KEYS, PRODUCT_ROUTE_SCOPE_WRITE_RESPONSE_KEYS,
+            PRODUCT_TASK_KEYS, PRODUCT_TASK_LIST_LIMIT, PRODUCT_WRITE_RESPONSE_KEYS,
+            ProductApproval, ProductApprovalDecisionRequest, ProductApprovalError,
+            ProductApprovalPage, ProductApprovalSource, ProductEmergencyHaltedTask,
+            ProductEmergencyReport, ProductEmergencyStopState, ProductEmergencyTriggerRef,
+            ProductPinChangeApproval, ProductPinChangeApprovalDraft, ProductQuotaSnapshot,
+            ProductQuotaUsageList, ProductRouteScopeList, ProductRouteScopeSetting, ProductTask,
+            StorageProductControl, StorageProductData, pin_change_approval_scope,
         };
         use crate::remote::{product_event_frame, product_resync_frame};
         use impkeeper_core::cursor::encode_cursor;
@@ -6558,6 +6633,7 @@ mod tests {
             LimitScope, ProjectPolicy, QuotaLabel, QuotaWindow, RouteMode, RouteScopeKind,
         };
         use impkeeper_core::task::TaskStatus;
+        use impkeeper_storage::NewEffect;
         use impkeeper_storage::eta::MAX_AGENT_ESTIMATE_SECONDS;
         use impkeeper_storage::{Database, QuotaSnapshotDraft, RouteScopeSettingDraft, Transition};
         use impkeeper_storage::{MissedPolicy, TriggerControl, TriggerDraft, TriggerKind};
@@ -9872,6 +9948,205 @@ mod tests {
         }
 
         #[test]
+        fn product_api_tool_result_reads_only_confirmed_report_receipts() {
+            let clock = Arc::new(FixedClock::new(NOW));
+            let dir = tempfile::tempdir().unwrap();
+            let db_path = dir.path().join("tool-result.sqlite");
+            let mut writer = open_writer(&clock, &db_path, 169);
+            seed_task(
+                &mut writer,
+                &clock,
+                "project-a",
+                "task-a",
+                json!({"ok": true}),
+            );
+            seed_task(
+                &mut writer,
+                &clock,
+                "project-b",
+                "task-b",
+                json!({"ok": true}),
+            );
+            // The writer does not know the server's canary, so it stores it.
+            let storing = Redactor::new(["unrelated-secret"]).unwrap();
+            let citation =
+                |test: &str| json!({"report": {"test": test, "file": "src/lib.rs", "line": 7}});
+            let oversized = json!({"report": {"test": "t".repeat(PRODUCT_RESULT_MAX_BYTES), "file": "src/lib.rs", "line": 7}});
+            for (key, receipt) in [
+                ("ok", Some(citation("tests::parses"))),
+                ("canary", Some(citation(CANARY))),
+                ("other", Some(json!({"ok": true}))),
+                (
+                    "extra",
+                    Some(json!({"report": {"test": "t", "file": "f", "line": 1}, "note": "n"})),
+                ),
+                (
+                    "invalid",
+                    Some(json!({"report": {"test": "t", "file": "../f", "line": 1}})),
+                ),
+                ("oversized", Some(oversized)),
+                ("pending", None),
+            ] {
+                let effect = NewEffect {
+                    project_id: "project-a",
+                    task_id: "task-a",
+                    idem_key: key,
+                    effect_id: key,
+                    payload: &json!({}),
+                };
+                writer
+                    .prepare_effect(&effect, clock.as_ref(), &storing)
+                    .unwrap();
+                writer
+                    .mark_dispatched(key, clock.as_ref(), &storing)
+                    .unwrap();
+                if let Some(receipt) = receipt {
+                    writer
+                        .confirm_effect(key, &receipt, clock.as_ref(), &storing)
+                        .unwrap();
+                }
+            }
+            // Sequence numbers in the order the events were stored.
+            let sequences = |event_type: &str| -> Vec<i64> {
+                let conn = rusqlite::Connection::open(&db_path).unwrap();
+                let mut stmt = conn
+                    .prepare("SELECT seq FROM events WHERE type = ?1 ORDER BY seq")
+                    .unwrap();
+                let rows = stmt.query_map([event_type], |row| row.get(0)).unwrap();
+                rows.map(Result::unwrap).collect()
+            };
+            let confirmed = sequences("effect_confirmed");
+            let prepared = sequences("effect_prepared");
+            assert_eq!(confirmed.len(), 6);
+            assert_eq!(
+                writer
+                    .confirmed_receipt_json("project-a", "task-a", confirmed[0], 8)
+                    .unwrap(),
+                Some(None),
+                "a receipt over the bound is withheld whole"
+            );
+
+            let route = |project: &str, task: &str, seq: &str| {
+                format!("/api/v1/projects/{project}/tasks/{task}/results/{seq}")
+            };
+            let (server, cert_dir, audit_dir) = start_product_server_with_scope(
+                Arc::clone(&clock),
+                Arc::new(StorageProductData::new(open_writer(&clock, &db_path, 170))),
+                &[CANARY],
+                vec!["project-a".into()],
+                true,
+            );
+            let audit_path = audit_dir.path().join("audit.db");
+            let mut owner = connect_tls(&server, cert_dir.path(), "localhost");
+            owner.enroll();
+            let allowed_before = allowed_audit_rows(&audit_path);
+            let ok = route("project-a", "task-a", &confirmed[0].to_string());
+            let (status, _, response) = owner.send_raw("GET", &ok, &[], b"");
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&response));
+            assert_eq!(
+                serde_json::from_slice::<Value>(&response).unwrap(),
+                json!({
+                    "contract_version": PRODUCT_API_CONTRACT_VERSION,
+                    "project_id": "project-a",
+                    "task_id": "task-a",
+                    "seq": confirmed[0],
+                    "report": {"test": "tests::parses", "file": "src/lib.rs", "line": 7},
+                })
+            );
+            assert_eq!(allowed_audit_rows(&audit_path), allowed_before);
+
+            let seq = |value: i64| value.to_string();
+            for (path, expected_status, expected_error) in [
+                (
+                    route("project-a", "task-a", &seq(confirmed[1])),
+                    503,
+                    "source_unavailable",
+                ),
+                (
+                    route("project-a", "task-a", &seq(confirmed[2])),
+                    409,
+                    "result_unsupported",
+                ),
+                (
+                    route("project-a", "task-a", &seq(confirmed[3])),
+                    409,
+                    "result_unsupported",
+                ),
+                (
+                    route("project-a", "task-a", &seq(confirmed[4])),
+                    409,
+                    "result_unsupported",
+                ),
+                (
+                    route("project-a", "task-a", &seq(confirmed[5])),
+                    409,
+                    "result_unsupported",
+                ),
+                // Another event type of a confirmed effect, and an unconfirmed effect.
+                (
+                    route("project-a", "task-a", &seq(prepared[0])),
+                    404,
+                    "not_found",
+                ),
+                (
+                    route("project-a", "task-a", &seq(prepared[6])),
+                    404,
+                    "not_found",
+                ),
+                (route("project-a", "task-a", "999999"), 404, "not_found"),
+                (route("project-a", "task-a", "-1"), 404, "not_found"),
+                (route("project-a", "task-a", "x"), 404, "not_found"),
+                (
+                    route("project-a", "task-missing", &seq(confirmed[0])),
+                    404,
+                    "not_found",
+                ),
+                (
+                    route("project-b", "task-a", &seq(confirmed[0])),
+                    403,
+                    "project not allowed",
+                ),
+                (format!("{ok}?full=1"), 400, "invalid_query"),
+            ] {
+                let (status, _, response) = owner.send_raw("GET", &path, &[], b"");
+                assert_eq!(status, expected_status, "{path}");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response).unwrap(),
+                    json!({"error": expected_error}),
+                    "{path}"
+                );
+            }
+
+            let refusals: i64 = rusqlite::Connection::open(&audit_path)
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = 'blocked_action'
+                     AND detail_json LIKE '%result_unsupported%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(refusals, 4);
+
+            let (status, _, _) = owner.send_raw("POST", &ok, &[], b"{}");
+            assert_eq!(status, 403, "a read-only instance takes no write");
+            let mut anonymous = connect_tls(&server, cert_dir.path(), "localhost");
+            let (status, _, _) = anonymous.send_raw("GET", &ok, &[], b"");
+            assert_eq!(status, 401);
+            server
+                .shared
+                .sessions
+                .lock()
+                .expect("sessions lock")
+                .get_mut(&owner.session_id)
+                .expect("session")
+                .revoked = true;
+            let (status, _, _) = owner.send_raw("GET", &ok, &[], b"");
+            assert_eq!(status, 401);
+            server.shutdown();
+        }
+
+        #[test]
         fn product_api_quota_usage_owner_reads_latest_snapshots_scoped_and_redaction_checked() {
             let clock = Arc::new(FixedClock::new(NOW));
             let dir = tempfile::tempdir().unwrap();
@@ -10338,7 +10613,7 @@ mod tests {
             let value: Value = serde_json::from_slice(&response).unwrap();
             assert_keys(&value, &PRODUCT_EXTENSIONS_RESPONSE_KEYS);
             assert_eq!(value["contract_version"], PRODUCT_API_CONTRACT_VERSION);
-            assert_eq!(value["contract_version"], 16);
+            assert_eq!(value["contract_version"], 17);
             assert_eq!(value["project_id"], "project-a");
             assert_eq!(value["truncated"], false);
             let rows = value["extensions"].as_array().unwrap();
@@ -10420,7 +10695,7 @@ mod tests {
                 String::from_utf8_lossy(&response)
             );
             let member: Value = serde_json::from_slice(&response).unwrap();
-            assert_eq!(member["contract_version"], 16);
+            assert_eq!(member["contract_version"], 17);
             assert_eq!(member["project_id"], "project-a");
             assert_eq!(member["extensions"].as_array().unwrap().len(), 2);
             assert_eq!(blocked_count("owner_required"), 0);
@@ -10644,7 +10919,7 @@ mod tests {
                 (
                     200,
                     json!({
-                        "contract_version": 16,
+                        "contract_version": 17,
                         "project_id": "project-a",
                         "extensions": [],
                         "truncated": false,

@@ -3291,6 +3291,23 @@ pre {
 .sb-live-effect-events[hidden] {
   display: none;
 }
+.sb-live-effect-result {
+  margin: 0;
+  padding: 0 8px 8px 24px;
+  overflow-wrap: anywhere;
+}
+dl.sb-live-effect-result {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px 8px;
+}
+dl.sb-live-effect-result dt {
+  color: var(--muted);
+}
+dl.sb-live-effect-result dd {
+  margin: 0;
+  font-family: var(--font-mono, monospace);
+}
 .sb-live-event-seq {
   font-family: var(--font-mono, monospace);
   color: var(--muted);

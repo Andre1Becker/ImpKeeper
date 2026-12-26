@@ -565,22 +565,8 @@ impl Citation {
             return None;
         }
         let citation: Self = serde_json::from_slice(bytes).ok()?;
-        let file_ok = citation.file.len() <= 160
-            && citation.file.split('/').all(|segment| {
-                !segment.is_empty()
-                    && segment != "."
-                    && segment != ".."
-                    && segment
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-            });
-        let test_ok = !citation.test.is_empty()
-            && citation.test.len() <= 160
-            && citation
-                .test
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_:".contains(&b));
-        (file_ok && test_ok && citation.line > 0).then_some(citation)
+        impkeeper_core::citation::valid_citation(&citation.test, &citation.file, citation.line)
+            .then_some(citation)
     }
 }
 

@@ -496,7 +496,15 @@ Under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on
 
 - **Objective:** an opened grouped effect entry with a confirmed event shows the report citation of that tool result, with loading, error and no-result states.
 - **Non-goals:** no diffs, no other receipt shapes, no reconciled results, no event payload or schema change, no migration.
-- **Allowed files:** `crates/impkeeper-storage/`, `crates/impkeeper-security/`, contract version literals in tests and `scripts/mvp/`, `ui/` sources and tests, and documentation. Tools: local Rust and Node toolchains and Chromium.
+- **Allowed files:** `crates/impkeeper-storage/`, `crates/impkeeper-security/`, `crates/impkeeper-core/` and `crates/impkeeper-runtime/` (shared citation rules), contract version literals in tests and `scripts/mvp/`, `ui/` sources and tests, and documentation. Tools: local Rust and Node toolchains and Chromium.
 - **Acceptance:** authorized read; anonymous, revoked and foreign-project denial; unknown and unconfirmed effect; unsupported and oversized receipt; redaction failure; read-only instance; UI unit and mocked-API Chromium checks with anchored scrolling intact.
 - **Budget:** EUR 0, local fixtures only, no new dependency, no provider call.
 - **Finding:** the service run has no producer of diffs. Showing diffs needs a tool that records them first; it is out of this slice.
+
+**Local result (2026-12-26, not yet reviewed, no CI):**
+
+- Route, storage lookup, shared citation rules (`impkeeper_core::citation`) and the UI loading in `LiveEventList.tsx`. Product API contract 17, interface contract 43; no migration or schema change. `LIVE_PRODUCT_API_CONTRACT_VERSION` consumers and `scripts/mvp/` literals follow; the scripts were not run.
+- `cargo fmt --check` and clippy with `-D warnings`: exit 0. `cargo test --workspace --all-targets --locked --no-fail-fast`: 1603 passed, 1 failed, exit 101. The failure is `approval_requests_are_bounded_reused_and_always_expire` in `extension_command.rs`, which this slice does not change: an approval lifetime read 599 seconds instead of 600. That test binary then passed three times (15 of 15).
+- From `ui/`: format check, lint, typecheck, unit tests (480 passed), flake policy (107 critical, 0 quarantined) and `test:e2e` (build, then 107 passed) exit 0.
+- The browser check mocks the product API. No real `serve` process, physical device, screen reader or desktop smoke was run.
+

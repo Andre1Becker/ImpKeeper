@@ -57,6 +57,7 @@
     "live workspace passes accessibility, keyboard selection and reduced-motion checks",
     "live task stream follows the latest event, holds a scrolled position and jumps back",
     "live task stream groups effect activity and keeps the reader anchored on expansion",
+    "live task stream shows a confirmed tool result without moving the reader",
     "live task stream keeps a short list in place when an entry overflows it",
     "live writer submits a task after owner reauthentication and explicit confirmation",
     "live writer keeps refusals visible, never retries and passes accessibility",
