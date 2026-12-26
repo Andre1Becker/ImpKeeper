@@ -88,6 +88,9 @@ fn consume_pin_approval(
             Err(OrchestratorError::Failover("pin_approval_consumed"))
         }
         Err(ApprovalError::Expired) => Err(OrchestratorError::Failover("pin_approval_expired")),
+        Err(ApprovalError::EmergencyStop) => {
+            Err(OrchestratorError::Failover("pin_approval_emergency_stop"))
+        }
         Err(ApprovalError::MaterialChange) => {
             Err(OrchestratorError::Failover("pin_approval_mismatch"))
         }

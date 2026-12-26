@@ -1302,26 +1302,45 @@ fn approval_requests_are_bounded_reused_and_always_expire() {
     assert_eq!(site.state(), full);
 }
 
-/// Documents the current boundary: the extension APIs do not read the
-/// emergency-stop state. A later gate must change this test and the contract.
+/// ADR 0160: an approval created at or before the latest emergency-stop
+/// activation is stale; the extension command path refuses it with
+/// `extension_approval_invalidated` and a fresh post-stop approval works.
 #[test]
-fn an_active_emergency_stop_does_not_gate_extension_commands() {
+fn an_active_emergency_stop_gates_pre_stop_extension_approvals() {
     let site = Site::empty();
     let service = site.serve("http://127.0.0.1:9");
     site.install(A);
-    // Decided before the stop: its watermark does not apply to extensions.
+    // Decided before the stop: still usable only while no later stop exists.
     let (early_id, early_hash) = site.request(A, "activate");
     service.reauth();
     assert_eq!(service.decide(&early_id, &early_hash, "approve").0, 200);
+    // Requested before the stop but still pending when the stop activates.
+    let (stale_id, stale_hash) = site.request(A, "review");
     let (status, body) = service.post("/api/v1/emergency-stop", &json!({}));
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["emergency_stop"]["active"], true);
+    // The pre-stop pending approval is stale against the watermark: the
+    // decision route refuses it with the fixed 409 label, no state change.
+    let (status, body) = service.decide(&stale_id, &stale_hash, "approve");
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"], "emergency_stop_authority");
+    // A request created after the activation is decidable and works. The
+    // watermark is the activation second on the system clock, so the fresh
+    // request must land in a later second to be strictly after it.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     let (id, hash) = site.request(A, "review");
+    service.reauth();
     let (status, body) = service.decide(&id, &hash, "approve");
     assert_eq!(status, 200, "{body}");
     site.ok(A, "review", &acting(&["--approval", &id]));
-    site.ok(A, "activate", &acting(&["--approval", &early_id]));
-    site.ok(A, "load", &acting(&[]));
+    // The pre-stop approval can no longer authorize an extension command.
+    site.refused(
+        A,
+        "activate",
+        &acting(&["--approval", &early_id]),
+        "extension_approval_invalidated",
+    );
+    site.refused(A, "load", &acting(&[]), "extension_not_active");
     let (_, report) = service.get("/api/v1/emergency-stop");
     assert_eq!(report["emergency_stop"]["active"], true);
     service.stop();
@@ -1339,7 +1358,7 @@ fn extensions_route_shows_real_extension_state_without_exposing_body() {
         &body,
         &["contract_version", "project_id", "extensions", "truncated"],
     );
-    assert_eq!(body["contract_version"], 15);
+    assert_eq!(body["contract_version"], 16);
     assert_eq!(body["project_id"], A);
     assert_eq!(body["extensions"], json!([]));
     assert_eq!(body["truncated"], false);

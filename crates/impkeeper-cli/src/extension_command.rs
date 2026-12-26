@@ -471,12 +471,19 @@ fn request_approval(args: &RequestApprovalArgs) -> Labelled<Value> {
     let now = store.now_unix_seconds();
     let latest = now + args.expires_in_seconds;
     // Reuse keeps the original expiry: it is never extended, and a request
-    // about to expire is replaced instead of returned.
+    // about to expire is replaced instead of returned. A request from before
+    // an emergency stop is dead (ADR 0160): its expiry is not carried over
+    // to the replacement.
     let reusable = store
         .try_list_pending()
         .map_err(approval_label)?
         .into_iter()
         .filter(|approval| approval.scope_hash == scope_hash && !approval.one_time)
+        .filter(|approval| {
+            !store
+                .is_stale_against_emergency_stop(approval.created_at)
+                .unwrap_or(true)
+        })
         .filter_map(|approval| approval.expires_at)
         .filter(|expires_at| (now + MIN_EXPIRY_SECONDS..=latest).contains(expires_at))
         .max();

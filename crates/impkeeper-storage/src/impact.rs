@@ -843,6 +843,8 @@ impl Database {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         crate::emergency_stop::require_emergency_not_active(&tx)?;
+        // ADR 0160: approvals created at or before this timestamp are dead.
+        let watermark = crate::emergency_stop::authority_watermark_conn(&tx)?;
         let task = load_task(&tx, request.project_id, request.task_id)?;
         crate::emergency_stop::require_task_emergency_clear(
             &tx,
@@ -980,6 +982,13 @@ impl Database {
             {
                 return Err(impact_error("impact_approval_scope_mismatch"));
             }
+            if matches!(
+                record.status,
+                ApprovalRecordStatus::Pending | ApprovalRecordStatus::Approved { .. }
+            ) && watermark.is_some_and(|watermark| record.created_at <= watermark)
+            {
+                return Err(impact_error("impact_approval_invalidated"));
+            }
             match &record.status {
                 ApprovalRecordStatus::Pending => {
                     return Err(impact_error("impact_approval_pending"));
@@ -1090,7 +1099,7 @@ impl Database {
                 "SELECT id FROM approvals
                  WHERE scope_hash = ?1 AND status = 'pending' AND tool = ?2
                    AND operation = ?3 AND project_id = ?4 AND task_id = ?5
-                   AND target = ?6
+                   AND target = ?6 AND (?7 IS NULL OR created_at > ?7)
                  ORDER BY seq DESC LIMIT 1",
                 params![
                     pending.scope_hash,
@@ -1098,7 +1107,8 @@ impl Database {
                     IMPACT_APPROVAL_OPERATION,
                     request.project_id,
                     request.task_id,
-                    request.action_id
+                    request.action_id,
+                    watermark
                 ],
                 |row| row.get(0),
             )

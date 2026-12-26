@@ -768,6 +768,12 @@ impl DurableApprovalStore {
         }
     }
 
+    /// Emergency-stop activation watermark of the database that holds these
+    /// approvals (ADR 0160); `None` before any stop.
+    pub fn emergency_authority_watermark(&self) -> Result<Option<i64>, StorageError> {
+        crate::emergency_stop::authority_watermark_conn(&self.conn)
+    }
+
     /// Next store-generated approval id (`approval-NNNNNN`) continuing after
     /// the highest persisted creation sequence.
     pub fn next_approval_id(&mut self) -> Result<String, StorageError> {

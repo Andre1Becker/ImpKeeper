@@ -157,17 +157,21 @@ fn live_controls_script_runs_the_write_control_flow_against_the_loopback_fixture
         "expected {EXPECTED_OK_CHECKS} ok checks:\n{stderr}"
     );
     assert!(!stderr.contains("FAIL"), "script reported FAIL:\n{stderr}");
-    let open_lines: Vec<&str> = stderr
+    let fixed_lines: Vec<&str> = stderr
         .lines()
-        .filter(|line| line.starts_with("open "))
+        .filter(|line| line.starts_with("fixed "))
         .collect();
-    assert_eq!(open_lines.len(), 1, "expected one open line:\n{stderr}");
+    assert_eq!(fixed_lines.len(), 1, "expected one fixed line:\n{stderr}");
     assert!(
-        open_lines[0].contains("open finding:")
-            && open_lines[0].contains("not invalidated by activation or release")
-            && open_lines[0].contains("product gap, not fixed"),
-        "open finding line missing expected wording:\n{}",
-        open_lines[0]
+        fixed_lines[0].contains("fixed (ADR 0160):")
+            && fixed_lines[0].contains("409 emergency_stop_authority")
+            && fixed_lines[0].contains("fresh approval created after the watermark"),
+        "fixed finding line missing expected wording:\n{}",
+        fixed_lines[0]
+    );
+    assert!(
+        !stderr.contains("open finding:"),
+        "the former open finding line must be gone:\n{stderr}"
     );
     for label in ["stdout", "stderr"] {
         let text = if label == "stdout" { &stdout } else { &stderr };
@@ -182,18 +186,25 @@ fn live_controls_script_runs_the_write_control_flow_against_the_loopback_fixture
         );
     }
 
-    // Two goal-bearing tasks each make three primary-route requests: the
-    // initial tool turn, the resumed tool turn and the citation turn.
+    // The control task makes three primary-route requests (initial tool turn,
+    // resumed tool turn, citation turn); the finding task makes four because
+    // it waits for approval again after a resume with the refused pre-stop
+    // approval pending (initial tool turn, that second initial tool turn,
+    // resumed tool turn, citation turn).
     let seen = primary.finish();
     let seen_fallback = fallback.finish();
     assert_eq!(refusals(&seen), Vec::<&str>::new());
     assert_eq!(refusals(&seen_fallback), Vec::<&str>::new());
-    assert_eq!(seen.len(), 6, "three requests per completed task");
+    assert_eq!(
+        seen.len(),
+        7,
+        "three requests for the control task and four for the finding task"
+    );
     assert_eq!(seen_fallback.len(), 0, "no failover route-B request");
     for exchange in &seen {
         assert_eq!(exchange.body["model"], Profile::DeepSeek.model());
     }
-    for index in [2, 5] {
+    for index in [2, 6] {
         let body = seen[index].body.to_string();
         assert!(
             body.contains("rejects_empty_name"),
@@ -263,7 +274,7 @@ fn live_controls_script_exits_non_zero_when_the_cited_answer_check_fails() {
     );
     assert!(
         stderr.contains(
-            "FAIL pre-stop approval remains usable after emergency stop release (known finding)"
+            "FAIL pre-stop approval is refused after emergency stop release and a fresh approval completes the task (ADR 0160)"
         ),
         "expected the second cited-answer check to fail:\n{stderr}"
     );
@@ -274,7 +285,7 @@ fn live_controls_script_exits_non_zero_when_the_cited_answer_check_fails() {
     );
     let seen = primary.finish();
     assert_eq!(refusals(&seen), Vec::<&str>::new());
-    assert_eq!(seen.len(), 6, "the flow still made its six requests");
+    assert_eq!(seen.len(), 7, "the flow still made its seven requests");
 }
 
 #[test]

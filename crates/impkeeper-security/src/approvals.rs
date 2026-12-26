@@ -45,6 +45,8 @@ pub enum ApprovalError {
     RedactionFailed,
     #[error("approval store unavailable")]
     StoreUnavailable,
+    #[error("approval predates an emergency stop")]
+    EmergencyStop,
 }
 
 impl ApprovalError {
@@ -64,6 +66,7 @@ impl ApprovalError {
             Self::SchemaMismatch => APPROVALS_SCHEMA_REASON,
             Self::RedactionFailed => APPROVALS_REDACTION_LABEL,
             Self::StoreUnavailable => "approval_store_unavailable",
+            Self::EmergencyStop => "emergency_stop_authority",
         }
     }
 }
@@ -219,9 +222,29 @@ trait ApprovalBackend {
         expected: &ApprovalStatus,
         approval: &Approval,
     ) -> Result<(), ApprovalError>;
+    /// Emergency-stop activation watermark (ADR 0160). Only the durable
+    /// backing has one; in-memory records never outlive their process.
+    fn emergency_watermark(&mut self) -> Result<Option<i64>, ApprovalError>;
+}
+
+/// ADR 0160: a record created at or before the watermark predates the stop.
+fn predates_stop(watermark: Option<i64>, created_at: i64) -> bool {
+    watermark.is_some_and(|watermark| created_at <= watermark)
+}
+
+/// Only a pending or approved record can still turn into authority.
+fn can_grant_authority(status: &ApprovalStatus) -> bool {
+    matches!(
+        status,
+        ApprovalStatus::Pending | ApprovalStatus::Approved { .. }
+    )
 }
 
 impl ApprovalBackend for StoreState {
+    fn emergency_watermark(&mut self) -> Result<Option<i64>, ApprovalError> {
+        Ok(None)
+    }
+
     fn next_id(&mut self) -> Result<String, ApprovalError> {
         self.counter += 1;
         Ok(format!("approval-{:06}", self.counter))
@@ -362,6 +385,12 @@ fn approval_from_record(record: ApprovalRecord) -> Result<Approval, ApprovalErro
 }
 
 impl ApprovalBackend for DurableBackend {
+    fn emergency_watermark(&mut self) -> Result<Option<i64>, ApprovalError> {
+        self.store
+            .emergency_authority_watermark()
+            .map_err(map_store_error)
+    }
+
     fn next_id(&mut self) -> Result<String, ApprovalError> {
         self.store.next_approval_id().map_err(map_store_error)
     }
@@ -419,6 +448,13 @@ impl ApprovalBackend for DurableBackend {
 }
 
 impl ApprovalBackend for StoreBackend {
+    fn emergency_watermark(&mut self) -> Result<Option<i64>, ApprovalError> {
+        match self {
+            StoreBackend::Memory(state) => state.emergency_watermark(),
+            StoreBackend::Durable(backend) => backend.emergency_watermark(),
+        }
+    }
+
     fn next_id(&mut self) -> Result<String, ApprovalError> {
         match self {
             StoreBackend::Memory(state) => state.next_id(),
@@ -545,7 +581,9 @@ impl ApprovalStore {
     /// presented scope hash, whatever its status, and submit a new pending
     /// request only when none exists. A later invocation for the exact same
     /// scope therefore reuses the owner's recorded decision instead of
-    /// creating a duplicate request.
+    /// creating a duplicate request. A pending or approved record that
+    /// predates the latest emergency stop (ADR 0160) is left unchanged and a
+    /// new pending request is submitted.
     pub fn resolve_or_submit(
         &self,
         scope: ApprovalScope,
@@ -555,11 +593,14 @@ impl ApprovalStore {
         let now = self.clock.now_unix_seconds();
         let scope_hash = scope.request_hash();
         let mut backend = self.inner.lock().expect("approval store lock");
+        let watermark = backend.emergency_watermark()?;
         if let Some(existing) = backend
             .list()?
             .into_iter()
             .filter(|approval| approval.scope_hash == scope_hash)
             .max_by_key(|approval| approval_counter(&approval.id))
+            && !(can_grant_authority(&existing.status)
+                && predates_stop(watermark, existing.created_at))
         {
             return Ok(existing.id);
         }
@@ -586,6 +627,8 @@ impl ApprovalStore {
     /// tool and operation (globally, across projects), a new scope is refused
     /// with `ApprovalError::LimitReached`. Returns `(approval_snapshot, created)`
     /// taken under the same lock, so callers never need a second lookup.
+    /// Pending records that predate the latest emergency stop (ADR 0160) can
+    /// never be decided, so they are neither reused nor counted.
     pub fn submit_reusing_pending(
         &self,
         scope: ApprovalScope,
@@ -607,6 +650,8 @@ impl ApprovalStore {
                 backend.update(&ApprovalStatus::Pending, approval)?;
             }
         }
+        let watermark = backend.emergency_watermark()?;
+        approvals.retain(|approval| !predates_stop(watermark, approval.created_at));
         if let Some(existing) = approvals
             .iter()
             .filter(|approval| {
@@ -694,6 +739,9 @@ impl ApprovalStore {
             backend.update(&ApprovalStatus::Pending, &approval)?;
             return Err(ApprovalError::MaterialChange);
         }
+        if predates_stop(backend.emergency_watermark()?, approval.created_at) {
+            return Err(ApprovalError::EmergencyStop);
+        }
         let needs_high_assurance = matches!(
             approval.scope.risk,
             RiskTier::R3Sensitive | RiskTier::R4Critical
@@ -714,7 +762,9 @@ impl ApprovalStore {
     }
 
     /// Denies a pending approval. A pending approval past its `expires_at`
-    /// becomes `Expired` and is refused instead of being denied.
+    /// becomes `Expired` and is refused instead of being denied. A request
+    /// from before an emergency stop can still be denied (ADR 0160): denial
+    /// grants nothing and clears the inbox.
     pub fn deny(&self, id: &str) -> Result<(), ApprovalError> {
         let now = self.clock.now_unix_seconds();
         let mut backend = self.inner.lock().expect("approval store lock");
@@ -827,6 +877,13 @@ impl ApprovalStore {
             backend.update(&expected, &approval)?;
             return Err(ApprovalError::MaterialChange);
         }
+        // Expiry and material change keep their precedence; a record that can
+        // no longer grant authority keeps its own fixed outcome below.
+        if can_grant_authority(&approval.status)
+            && predates_stop(backend.emergency_watermark()?, approval.created_at)
+        {
+            return Err(ApprovalError::EmergencyStop);
+        }
         match &approval.status {
             ApprovalStatus::Approved { high_assurance, .. } => {
                 let high_assurance = *high_assurance;
@@ -851,6 +908,16 @@ impl ApprovalStore {
     /// Current time of the store's injected clock (read-only).
     pub fn now_unix_seconds(&self) -> i64 {
         self.clock.now_unix_seconds()
+    }
+
+    /// ADR 0160 rule for callers that read an approval's status directly: a
+    /// record created at or before the latest emergency-stop activation is
+    /// stale (equality included, as in the orchestrator authority evaluation).
+    /// Never stale before any stop or with the in-memory backing; a read
+    /// failure is an error.
+    pub fn is_stale_against_emergency_stop(&self, created_at: i64) -> Result<bool, ApprovalError> {
+        let mut backend = self.inner.lock().expect("approval store lock");
+        Ok(predates_stop(backend.emergency_watermark()?, created_at))
     }
 
     pub fn get(&self, id: &str) -> Option<Approval> {
@@ -1853,5 +1920,133 @@ mod tests {
             second.try_get(&id).expect("get").expect("record").status,
             ApprovalStatus::Approved { .. }
         ));
+    }
+
+    /// ADR 0160 watermark gate: a pre-stop pending approval is refused at
+    /// approve and revalidate time with the fixed `emergency_stop_authority`
+    /// label and no state change (deny stays allowed, it grants nothing), a
+    /// later stop advances the watermark, and an approval created after the
+    /// watermark keeps working; durable across a restart.
+    #[test]
+    fn durable_store_gates_pre_stop_approvals_by_the_emergency_watermark() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("watermark-gate.sqlite");
+        let clock = Arc::new(FixedClock::new(1000));
+        migrate_database(&path, &FixedClock::new(1000));
+        let open = |clock: Arc<FixedClock>| {
+            ApprovalStore::open_durable(&path, Box::new(SharedClock(clock)), Redactor::empty())
+                .expect("open durable store")
+        };
+        let store = open(clock.clone());
+        let s = scope(RiskTier::R2Modify);
+        let pre_stop = store
+            .submit(s.clone(), None, true)
+            .expect("pre-stop submit");
+
+        // No stop yet: no watermark, no gate.
+        assert_eq!(
+            store.is_stale_against_emergency_stop(1000),
+            Ok(false),
+            "no watermark before any stop"
+        );
+
+        // Activate the stop at 2000: the watermark is 2000.
+        {
+            let mut db = Database::open(&path).expect("open db");
+            db.migrate(&FixedClock::new(1000)).expect("migrate");
+            db.activate_emergency_stop("owner", &FixedClock::new(2000))
+                .expect("activate stop");
+        }
+        assert_eq!(
+            store.is_stale_against_emergency_stop(2000),
+            Ok(true),
+            "boundary equality is stale"
+        );
+        assert_eq!(
+            store.is_stale_against_emergency_stop(2001),
+            Ok(false),
+            "created after the watermark is not stale"
+        );
+        // The pre-stop pending approval cannot be approved; the fixed label
+        // and no state change.
+        let fresh = owner_reauth(2000);
+        assert_eq!(
+            store.approve(&pre_stop, &s, "owner", Some(&fresh)),
+            Err(ApprovalError::EmergencyStop)
+        );
+        assert_eq!(
+            ApprovalError::EmergencyStop.label(),
+            "emergency_stop_authority"
+        );
+        assert!(matches!(
+            store
+                .try_get(&pre_stop)
+                .expect("get")
+                .expect("record")
+                .status,
+            ApprovalStatus::Pending
+        ));
+        // Consumption (revalidate) of the stale pending record is refused too.
+        assert_eq!(
+            store.revalidate(&pre_stop, &s),
+            Err(ApprovalError::EmergencyStop)
+        );
+        // Deny is allowed on a pre-stop approval (denial grants nothing).
+        store.deny(&pre_stop).expect("deny pre-stop allowed");
+        assert!(matches!(
+            store
+                .try_get(&pre_stop)
+                .expect("get")
+                .expect("record")
+                .status,
+            ApprovalStatus::Denied { .. }
+        ));
+
+        // A fresh approval created after the watermark works end to end.
+        clock.set(2001);
+        let post_stop = store
+            .submit(s.clone(), None, true)
+            .expect("post-stop submit");
+        let fresh = owner_reauth(2000);
+        store
+            .approve(&post_stop, &s, "owner", Some(&fresh))
+            .expect("approve post-stop");
+        assert_eq!(
+            store.revalidate(&post_stop, &s),
+            Ok(ApprovalOutcome::Approved {
+                high_assurance: false
+            })
+        );
+
+        // Durable across restart plus a later stop: reopen, activate again at
+        // 3000; an approval created between the two stops (at 2001) dies
+        // against the advanced watermark, one created after it survives.
+        clock.set(2500);
+        let between = store
+            .submit(s.clone(), None, false)
+            .expect("between submit");
+        {
+            let mut db = Database::open(&path).expect("open db");
+            db.release_emergency_stop("owner", 1, &[], &FixedClock::new(2500))
+                .ok();
+            db.activate_emergency_stop("owner", &FixedClock::new(3000))
+                .expect("second stop advances the watermark");
+        }
+        clock.set(3001);
+        let store = open(clock.clone());
+        assert_eq!(
+            store.is_stale_against_emergency_stop(3000),
+            Ok(true),
+            "a later activation advances the watermark"
+        );
+        assert_eq!(
+            store.approve(&between, &s, "owner", Some(&owner_reauth(3000))),
+            Err(ApprovalError::EmergencyStop),
+            "approvals created between the two activations die against the later stop"
+        );
+        let fresh_id = store.submit(s.clone(), None, true).expect("fresh submit");
+        store
+            .approve(&fresh_id, &s, "owner", Some(&owner_reauth(3000)))
+            .expect("approve after the latest stop");
     }
 }

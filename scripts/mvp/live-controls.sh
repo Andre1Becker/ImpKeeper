@@ -22,25 +22,30 @@
 # - an emergency stop is activated, a task submitted while it is active makes
 #   no provider request and no effect, control resume is refused while stopped,
 #   and the release keeps every unselected halted task halted;
-# - the approval requested before the emergency stop is approved after release
-#   and the released task resumes and completes (known finding, reported open);
+# - the approval requested before the emergency stop is refused after release
+#   with 409 emergency_stop_authority (ADR 0160), stays pending, and a fresh
+#   approval requested after the watermark lets the released task resume and
+#   complete;
 # - the source route file and its store files are unchanged, including an
 #   initially absent source broker_audit_db path and any new -wal/-shm sidecar
 #   beside the source route or its stores;
 # - no unexpected quota or rate-limit wait tick occurred;
-# - the broker audit log records more than zero and at most six
+# - the broker audit log records more than zero and at most seven
 #   credential_use rows for this run (the documented request bound), and its
 #   database is readable; an unreadable or missing audit database fails;
 # - no secret value appears in the service output, observations, service
 #   database, product API audit database or broker audit database (required
 #   target files must exist).
 #
-# Running it authorizes the provider calls: at most six short chat-completion
-# requests to the route file's primary provider (route A). Two goal-bearing
-# tasks each reach the one-time read approval (one initial tool turn), are
-# approved and resumed (resumed tool turn and citation turn), which is three
-# requests each; the task submitted during the active emergency stop makes no
-# provider request. Each request is bounded by --max-output-tokens 256, so the
+# Running it authorizes the provider calls: at most seven short chat-completion
+# requests to the route file's primary provider (route A). The control task
+# reaches the one-time read approval (one initial tool turn), is approved and
+# resumed (resumed tool turn and citation turn), which is three requests. The
+# finding task reaches the one-time read approval, resumes once with the refused
+# pre-stop approval still pending (one more initial tool turn and wait), then a
+# fresh post-stop approval is decided and the task completes (resumed tool turn
+# and citation turn), which is four requests; the task submitted during the
+# active emergency stop makes no provider request. Each request is bounded by --max-output-tokens 256, so the
 # total is roughly a few thousand tokens on route A. No failover route-B
 # request is authorized or made: the run-local route copy is primary-only
 # (version 1, failover object removed) even when the source route file is a
@@ -54,9 +59,9 @@
 # and owner re-authentication secret files (generated in the run directory,
 # mode 0600, never printed), the service database, logs and observations.
 #
-# `open` line: the known finding that approvals created before an emergency
-# stop stay usable after release is reported as an open product gap (the
-# product does not invalidate them on activation or release).
+# `fixed` line: the former known finding that approvals created before an
+# emergency stop stay usable after release is fixed by the watermark gate
+# (ADR 0160): the pre-stop approval is refused 409 emergency_stop_authority.
 set -euo pipefail
 umask 077
 REPO=${REPO:-/mnt/daten-4/Sourcecode/ImpKeeper}
@@ -1090,8 +1095,9 @@ try:
         "task_stopped_effects": task_effects("task-stopped"),
     }
 
-    # Known finding: the approval requested before the stop is still usable
-    # after release; approving it lets the released task resume and complete.
+    # Fixed by ADR 0160: the approval requested before the stop is stale
+    # against the durable watermark; deciding it after release is refused
+    # 409 emergency_stop_authority and changes no state.
     reauth()
     status, body, _, _ = client.raw(
         "POST",
@@ -1103,7 +1109,97 @@ try:
     )
     finding_flow["approve_after_release"] = sanitize_decision(body)
     finding_flow["approve_after_release"]["status"] = status
-    expect(status == 200, f"post-release approval failed: {status}")
+    finding_flow["approve_after_release"]["error"] = (
+        body.get("error") if isinstance(body, dict) else None
+    )
+    expect(
+        status == 409 and finding_flow["approve_after_release"]["error"]
+        == "emergency_stop_authority",
+        f"post-release pre-stop approval must be refused 409 emergency_stop_authority: {status} {body}",
+    )
+    # A fresh approval requested after the watermark is decidable; approving
+    # it lets the released task resume and complete with one confirmed effect.
+    status, body, _, _ = client.raw(
+        "GET", f"/api/v1/projects/{project}/approvals"
+    )
+    still_pending = body.get("approvals") if isinstance(body, dict) else None
+    finding_flow["inbox_after_refusal"] = sanitize_inbox(status, body)
+    expect(
+        status == 200
+        and isinstance(still_pending, list)
+        and len(still_pending) == 1
+        and still_pending[0].get("approval_id") == finding_approval_id
+        and still_pending[0].get("status") == "pending",
+        "the refused pre-stop approval stays pending and listed",
+    )
+    finding_flow["resume_while_pending"] = {}
+    # The watermark is the activation second on the wall clock and equality is
+    # stale: a fresh approval created in the activation second would be refused
+    # too. Wait for the next second before the post-stop approval flow.
+    activated_at = (stop_state or {}).get("activated_at")
+    if isinstance(activated_at, int):
+        while int(time.time()) <= activated_at:
+            time.sleep(0.05)
+    reauth()
+    status, body, _, _ = client.raw(
+        "POST",
+        f"/api/v1/projects/{project}/tasks/task-finding/control",
+        body={"action": "resume", "expected_version": finding_version},
+    )
+    finding_flow["resume_while_pending"]["status"] = status
+    finding_flow["resume_while_pending"]["task"] = task_summary(body)
+    expect(status == 200, f"post-release resume failed: {status}")
+    tick = ticks.wait_next(
+        lambda value: value.get("kind") == "ran"
+        and value.get("task_id") == "task-finding"
+        and (value.get("runner") or {}).get("outcome") == "waiting",
+        "task-finding re-wait tick after resume without a valid approval",
+    )
+    finding_flow["rewait_tick"] = ran_summary(tick)
+    status, body, _, _ = client.raw(
+        "GET", f"/api/v1/projects/{project}/approvals"
+    )
+    finding_flow["inbox_after_resume"] = sanitize_inbox(status, body)
+    # The task re-submitted its approval request after the resume; the fresh
+    # pending record (created after the watermark) replaces the stale one in
+    # the flow: decide the newest pending approval for task-finding.
+    approvals = body.get("approvals") if isinstance(body, dict) else None
+    fresh = None
+    if isinstance(approvals, list):
+        fresh = next(
+            (
+                approval
+                for approval in approvals
+                if approval.get("task_id") == "task-finding"
+                and approval.get("approval_id") != finding_approval_id
+                and approval.get("status") == "pending"
+            ),
+            None,
+        )
+    expect(fresh is not None, "no fresh post-stop approval for task-finding")
+    fresh_id = fresh["approval_id"]
+    fresh_hash = fresh["scope_hash"]
+    reauth()
+    status, body, _, _ = client.raw(
+        "POST",
+        f"/api/v1/projects/{project}/approvals/{fresh_id}/decision",
+        body={
+            "decision": "approve",
+            "expected_scope_hash": fresh_hash,
+        },
+    )
+    finding_flow["approve_fresh"] = sanitize_decision(body)
+    finding_flow["approve_fresh"]["status"] = status
+    expect(status == 200, f"post-release fresh approval failed: {status}")
+    status, body, _, _ = client.raw(
+        "GET", f"/api/v1/projects/{project}/tasks/task-finding"
+    )
+    finding_current = task_summary(body) or {}
+    finding_version = finding_current.get("version")
+    expect(
+        isinstance(finding_version, int),
+        "task-finding version after the re-wait is missing",
+    )
     reauth()
     status, body, _, _ = client.raw(
         "POST",
@@ -1276,7 +1372,7 @@ checks["route scope read returns the owner project listing"] = (
     seq_rc == 0
     and rs.get("status") == 200
     and sorted(rb.keys()) == ["contract_version", "project_id", "settings", "truncated"]
-    and rb.get("contract_version") == 15
+    and rb.get("contract_version") == 16
     and rb.get("project_id") == project
     and rb.get("settings") == []
     and rb.get("truncated") is False
@@ -1323,7 +1419,7 @@ checks[
     and inbox.get("status") == 200
     and sorted(inbox.get("wrapper_keys") or [])
     == ["approvals", "contract_version", "project_id", "truncated"]
-    and inbox.get("contract_version") == 15
+    and inbox.get("contract_version") == 16
     and inbox.get("project_id") == project
     and inbox.get("truncated") is False
     and inbox.get("count") == 1
@@ -1342,7 +1438,7 @@ checks[
     and after_wrong.get("count") == 1
     and after_wrong_first.get("status") == "pending"
     and approve.get("status") == 200
-    and approve.get("contract_version") == 15
+    and approve.get("contract_version") == 16
     and approved.get("status") == "approved"
     and str(approved.get("decided_by") or "").startswith("remote:")
 )
@@ -1407,7 +1503,7 @@ checks[
 ] = (
     seq_rc == 0
     and stop_activate.get("status") == 200
-    and stop_activate.get("contract_version") == 15
+    and stop_activate.get("contract_version") == 16
     and stop_state.get("active") is True
     and stop_state.get("version") == 1
     and stop_state.get("stop_epoch") == 1
@@ -1456,7 +1552,7 @@ checks["emergency stop release refuses a stale version and keeps the unselected 
     and release_stale.get("status") == 409
     and release_stale.get("error") == "version_conflict"
     and release.get("status") == 200
-    and release.get("contract_version") == 15
+    and release.get("contract_version") == 16
     and release_state.get("active") is False
     and release_state.get("version") == 2
     and release_state.get("stop_epoch") == 1
@@ -1479,19 +1575,25 @@ checks["emergency stop release refuses a stale version and keeps the unselected 
 )
 
 approve_after = ff.get("approve_after_release", {})
+approve_after_error = approve_after.get("error")
 approved_after = approve_after.get("approval") or {}
+approve_fresh = ff.get("approve_fresh", {})
+approved_fresh = approve_fresh.get("approval") or {}
 resume_after = ff.get("resume_after_release", {})
 resumed_after = resume_after.get("task") or {}
 completed_finding = ff.get("completed_tick", {})
 completed_finding_runner = completed_finding.get("runner") or {}
 checks[
-    "pre-stop approval remains usable after emergency stop release (known finding)"
+    "pre-stop approval is refused after emergency stop release and a fresh approval completes the task (ADR 0160)"
 ] = (
     seq_rc == 0
-    and approve_after.get("status") == 200
-    and approve_after.get("contract_version") == 15
-    and approved_after.get("status") == "approved"
-    and str(approved_after.get("decided_by") or "").startswith("remote:")
+    and approve_after.get("status") == 409
+    and approve_after_error == "emergency_stop_authority"
+    and approve_after.get("approval") is None
+    and approve_fresh.get("status") == 200
+    and approve_fresh.get("contract_version") == 16
+    and approved_fresh.get("status") == "approved"
+    and str(approved_fresh.get("decided_by") or "").startswith("remote:")
     and resume_after.get("status") == 200
     and resumed_after.get("status") == "queued"
     and completed_finding.get("kind") == "ran"
@@ -1574,11 +1676,11 @@ try:
     )
     credential_total = rows[0][0] if rows else None
     checks[
-        "broker audit log is readable and records at most six credential uses for this run"
-    ] = isinstance(credential_total, int) and 0 < credential_total <= 6
+        "broker audit log is readable and records at most seven credential uses for this run"
+    ] = isinstance(credential_total, int) and 0 < credential_total <= 7
 except (OSError, ValueError, KeyError, sqlite3.Error):
     checks[
-        "broker audit log is readable and records at most six credential uses for this run"
+        "broker audit log is readable and records at most seven credential uses for this run"
     ] = False
 
 try:
@@ -1644,10 +1746,9 @@ except (OSError, ValueError, KeyError):
 for name, ok in checks.items():
     print(f"{'ok  ' if ok else 'FAIL'} {name}", file=sys.stderr)
 print(
-    "open finding: an approval requested before an emergency stop is not "
-    "invalidated by activation or release; it stays pending and its "
-    "exact-hash approval and resume completed the task after release "
-    "(product gap, not fixed here)",
+    "fixed (ADR 0160): an approval requested before an emergency stop is "
+    "refused 409 emergency_stop_authority after release; a fresh approval "
+    "created after the watermark completes the task with one confirmed effect",
     file=sys.stderr,
 )
 if not all(checks.values()):

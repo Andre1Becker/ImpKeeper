@@ -65,6 +65,14 @@ impl ExtensionApprovalVerifier for ExtensionAuthority<'_> {
             ApprovalStatus::Approved { .. } => {
                 if expired {
                     Err("extension_approval_expired")
+                } else if self
+                    .approvals
+                    .is_stale_against_emergency_stop(approval.created_at)
+                    // A watermark that cannot be read fails closed.
+                    .unwrap_or(true)
+                {
+                    // ADR 0160: authority from before the latest stop.
+                    Err("extension_approval_invalidated")
                 } else {
                     Ok(())
                 }

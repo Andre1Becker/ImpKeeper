@@ -2083,3 +2083,84 @@ fn product_api_pin_change_approval_scope_matches_orchestrator_scope() {
         );
     }
 }
+
+/// ADR 0160: a pre-stop approved pin approval is refused after release with
+/// the fixed `pin_approval_emergency_stop` label, consumes nothing, and a
+/// fresh post-stop approval still authorizes the pin change.
+#[test]
+fn pin_change_refuses_pre_stop_approval_after_emergency_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("pin-watermark.sqlite");
+    let registry_path = dir.path().join("registry-watermark.sqlite");
+    let clock = FixedClock::new(NOW);
+    let shared = Arc::new(FixedClock::new(NOW));
+    let mut orch = open_orch(&db_path, &clock);
+    let _registry = open_registry(&registry_path, &shared);
+    create_task(&mut orch, &clock, "pin-task");
+    let approvals = ApprovalStore::open_durable(
+        &db_path,
+        Box::new(SharedClock(shared.clone())),
+        Redactor::empty(),
+    )
+    .expect("open durable approvals");
+
+    let mut pin = draft(PROJECT, RouteScopeKind::Task, "pin-task");
+    pin.pinned_model = Some("gpt".into());
+    let stale_scope =
+        pin_change_approval_scope(PROJECT, RouteScopeKind::Task, "pin-task", None, Some("gpt"));
+    let stale_id = approvals
+        .submit(stale_scope.clone(), None, true)
+        .expect("submit pre-stop");
+    approvals
+        .approve(&stale_id, &stale_scope, "owner", None)
+        .expect("approve pre-stop");
+
+    // Emergency stop at NOW + 2, released at NOW + 3: the watermark stays.
+    shared.set(NOW + 2);
+    orch.database_mut()
+        .activate_emergency_stop("owner", &FixedClock::new(NOW + 2))
+        .expect("activate stop");
+    shared.set(NOW + 3);
+    orch.database_mut()
+        .release_emergency_stop("owner", 1, &[], &FixedClock::new(NOW + 3))
+        .expect("release stop");
+    assert_eq!(
+        label(orch.set_route_scope_setting(
+            pin.clone(),
+            Some(PinChangeApproval {
+                approvals: &approvals,
+                approval_id: &stale_id,
+            }),
+            &FixedClock::new(NOW + 4)
+        )),
+        "pin_approval_emergency_stop"
+    );
+    assert!(
+        orch.database()
+            .route_scope_setting(PROJECT, RouteScopeKind::Task, "pin-task")
+            .unwrap()
+            .is_none()
+    );
+
+    // A fresh approval created after the watermark works.
+    shared.set(NOW + 5);
+    let fresh_scope =
+        pin_change_approval_scope(PROJECT, RouteScopeKind::Task, "pin-task", None, Some("gpt"));
+    let fresh_id = approvals
+        .submit(fresh_scope.clone(), None, true)
+        .expect("submit post-stop");
+    approvals
+        .approve(&fresh_id, &fresh_scope, "owner", None)
+        .expect("approve post-stop");
+    let stored = orch
+        .set_route_scope_setting(
+            pin,
+            Some(PinChangeApproval {
+                approvals: &approvals,
+                approval_id: &fresh_id,
+            }),
+            &FixedClock::new(NOW + 6),
+        )
+        .expect("fresh post-stop pin change");
+    assert_eq!(stored.pinned_model.as_deref(), Some("gpt"));
+}

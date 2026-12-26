@@ -45,7 +45,7 @@ Proposed cap: up to 12 agent-hours for the first durable-lifecycle/recovery slic
 
 ## Slice history
 
-- [Current slice — emergency-stop watermark gate on pre-stop approvals](evidence/WP05-orchestrator-slices.md#current-slice--emergency-stop-watermark-gate-on-pre-stop-approvals) (ADR 0160, product API contract 16, interface contract 40, proposed 2026-12-25 under the standing owner approval)
+- [Current slice — emergency-stop watermark gate on pre-stop approvals](evidence/WP05-orchestrator-slices.md#current-slice--emergency-stop-watermark-gate-on-pre-stop-approvals) (ADR 0160, product API contract 16, interface contract 40, implemented 2026-12-25, acceptance pending)
 - [Accepted slice — per-task impact budget](evidence/WP05-orchestrator-slices.md#accepted-slice--per-task-impact-budget-fixture-backed)
 - [Accepted slice — resource arbitration: fenced leases on named resources](evidence/WP05-orchestrator-slices.md#accepted-slice--resource-arbitration-fenced-leases-on-named-resources-fixture-backed)
 - [Accepted slice — quota-wait primary-route retry](evidence/WP05-orchestrator-slices.md#accepted-slice--quota-wait-primary-route-retry-fixture-backed)

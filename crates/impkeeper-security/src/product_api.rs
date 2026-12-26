@@ -60,7 +60,7 @@ use crate::approvals::{
 use crate::broker::Broker;
 use crate::policy::RiskTier;
 
-pub const PRODUCT_API_CONTRACT_VERSION: u32 = 15;
+pub const PRODUCT_API_CONTRACT_VERSION: u32 = 16;
 /// Bounded task listing cap; a larger project returns the first
 /// `PRODUCT_TASK_LIST_LIMIT` tasks in ascending `task_id` order with
 /// `truncated: true`.
@@ -84,6 +84,9 @@ pub const PRODUCT_ERROR_FRESH_REAUTH_REQUIRED: &str = "fresh_reauth_required";
 pub const PRODUCT_ERROR_OWNER_REQUIRED: &str = "owner_required";
 pub const PRODUCT_ERROR_SCOPE_MISMATCH: &str = "scope_mismatch";
 pub const PRODUCT_ERROR_APPROVAL_EXPIRED: &str = "approval_expired";
+/// ADR 0160: the approval was created at or before the current emergency-stop
+/// watermark and is stale; it is refused at decision and pin-consumption time.
+pub const PRODUCT_ERROR_EMERGENCY_STOP_AUTHORITY: &str = "emergency_stop_authority";
 pub const PRODUCT_ERROR_PIN_APPROVAL_REQUIRED: &str = "pin_approval_required";
 pub const PRODUCT_ERROR_PIN_APPROVAL_MISSING: &str = "pin_approval_missing";
 pub const PRODUCT_ERROR_PIN_APPROVAL_PENDING: &str = "pin_approval_pending";
@@ -1043,6 +1046,9 @@ pub enum ProductControlError {
     /// The emergency stop is committed but temporary broker grants could not
     /// all be revoked (ADR 0162).
     GrantRevokeFailed,
+    /// ADR 0160: the presented pin approval was created at or before the
+    /// current emergency-stop watermark and is stale.
+    PinApprovalEmergencyStop,
     Unavailable,
 }
 
@@ -1067,6 +1073,7 @@ impl ProductControlError {
             Self::PinApprovalNotOneTime => PRODUCT_ERROR_PIN_APPROVAL_NOT_ONE_TIME,
             Self::PinApprovalLimit => PRODUCT_ERROR_PIN_APPROVAL_LIMIT,
             Self::GrantRevokeFailed => PRODUCT_ERROR_GRANT_REVOKE_FAILED,
+            Self::PinApprovalEmergencyStop => PRODUCT_ERROR_EMERGENCY_STOP_AUTHORITY,
             Self::Unavailable => PRODUCT_ERROR_SOURCE_UNAVAILABLE,
         }
     }
@@ -1090,6 +1097,7 @@ impl ProductControlError {
             | Self::PinApprovalReauth
             | Self::PinApprovalNotOneTime
             | Self::PinApprovalLimit => 409,
+            Self::PinApprovalEmergencyStop => 409,
             Self::GrantRevokeFailed | Self::Unavailable => 503,
         }
     }
@@ -1615,6 +1623,7 @@ fn pin_approval_error(error: &ApprovalError) -> ProductControlError {
         | ApprovalError::NotApproved
         | ApprovalError::ModelAuthorityDenied => ProductControlError::PinApprovalDenied,
         ApprovalError::LimitReached => ProductControlError::PinApprovalLimit,
+        ApprovalError::EmergencyStop => ProductControlError::PinApprovalEmergencyStop,
         ApprovalError::SchemaMismatch
         | ApprovalError::RedactionFailed
         | ApprovalError::StoreUnavailable => ProductControlError::Unavailable,
@@ -1998,6 +2007,9 @@ pub enum ProductApprovalError {
     ScopeMismatch,
     InvalidTransition,
     Expired,
+    /// ADR 0160: the approval was created at or before the current
+    /// emergency-stop watermark; it is refused and left unchanged.
+    EmergencyStopAuthority,
     FreshReauthRequired,
     Limit,
     Unavailable,
@@ -2010,6 +2022,7 @@ impl ProductApprovalError {
             Self::ScopeMismatch => PRODUCT_ERROR_SCOPE_MISMATCH,
             Self::InvalidTransition => PRODUCT_ERROR_INVALID_TRANSITION,
             Self::Expired => PRODUCT_ERROR_APPROVAL_EXPIRED,
+            Self::EmergencyStopAuthority => PRODUCT_ERROR_EMERGENCY_STOP_AUTHORITY,
             Self::FreshReauthRequired => PRODUCT_ERROR_FRESH_REAUTH_REQUIRED,
             Self::Limit => PRODUCT_ERROR_PIN_APPROVAL_LIMIT,
             Self::Unavailable => PRODUCT_ERROR_SOURCE_UNAVAILABLE,
@@ -2021,6 +2034,7 @@ impl ProductApprovalError {
             Self::NotFound => 404,
             Self::FreshReauthRequired => 403,
             Self::ScopeMismatch | Self::InvalidTransition | Self::Expired | Self::Limit => 409,
+            Self::EmergencyStopAuthority => 409,
             Self::Unavailable => 503,
         }
     }
@@ -2183,6 +2197,7 @@ fn map_approval_error(error: ApprovalError) -> ProductApprovalError {
         | ApprovalError::RedactionFailed
         | ApprovalError::StoreUnavailable => ProductApprovalError::Unavailable,
         ApprovalError::LimitReached => ProductApprovalError::Limit,
+        ApprovalError::EmergencyStop => ProductApprovalError::EmergencyStopAuthority,
     }
 }
 
@@ -2507,6 +2522,7 @@ mod tests {
             (ApprovalError::NotApproved, "pin_approval_denied"),
             (ApprovalError::ModelAuthorityDenied, "pin_approval_denied"),
             (ApprovalError::LimitReached, "pin_approval_limit"),
+            (ApprovalError::EmergencyStop, "emergency_stop_authority"),
         ];
         for (error, label) in expected {
             let mapped = pin_approval_error(&error);

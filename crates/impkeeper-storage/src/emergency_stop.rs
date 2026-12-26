@@ -121,6 +121,20 @@ fn schema_present(conn: &Connection) -> Result<bool, StorageError> {
     Ok(true)
 }
 
+/// Latest activation timestamp over any connection to the migrated database,
+/// shared by the public watermark API and the approval consumers that read it
+/// on their own connection (ADR 0160). Fails closed without the schema.
+pub(crate) fn authority_watermark_conn(conn: &Connection) -> Result<Option<i64>, StorageError> {
+    require_emergency_schema(conn)?;
+    let Some(state) = load_state_conn(conn)? else {
+        return Ok(None);
+    };
+    if state.stop_epoch == 0 {
+        return Ok(None);
+    }
+    Ok(state.activated_at)
+}
+
 type EmergencyStateRow = (i64, i64, i64, String, Option<i64>, Option<i64>, i64);
 
 fn load_state_conn(conn: &Connection) -> Result<Option<EmergencyStopState>, StorageError> {
@@ -343,14 +357,7 @@ impl Database {
     /// Latest activation timestamp used to fail authority created at or before
     /// the stop closed (durable watermark, independent of WP02 stores).
     pub fn emergency_authority_watermark(&self) -> Result<Option<i64>, StorageError> {
-        require_emergency_schema(&self.conn)?;
-        let Some(state) = load_state_conn(&self.conn)? else {
-            return Ok(None);
-        };
-        if state.stop_epoch == 0 {
-            return Ok(None);
-        }
-        Ok(state.activated_at)
+        authority_watermark_conn(&self.conn)
     }
 
     /// Skip-safe start gate for existing paths: `Some(label)` while the stop is

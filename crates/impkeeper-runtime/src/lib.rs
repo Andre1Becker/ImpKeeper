@@ -875,6 +875,11 @@ pub fn run_report<I: IntoIterator<Item = NormalizedEvent>>(
                 Err(ApprovalError::AlreadyConsumed) => {
                     return Err(Failure::deny("approval_consumed"));
                 }
+                // A stop landed after the request was bound (ADR 0160); the
+                // host turns this into its safe-point block, not a failure.
+                Err(ApprovalError::EmergencyStop) => {
+                    return Err(Failure::deny("emergency_stop_authority"));
+                }
                 Err(_) => return Err(Failure::deny("approval_invalid")),
             }
         }

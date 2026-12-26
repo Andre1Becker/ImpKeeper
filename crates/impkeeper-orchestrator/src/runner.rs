@@ -1856,7 +1856,9 @@ fn run_fresh(
             // the pending read and the decision: revalidation below decides
             // the outcome (approved reuse, waiting, denial or consumption)
             // instead of aborting the tick with an approval error.
-            Err(ApprovalError::NotPending | ApprovalError::Expired) => {}
+            Err(
+                ApprovalError::NotPending | ApprovalError::Expired | ApprovalError::EmergencyStop,
+            ) => {}
             Err(_) => return Err(RunnerError::Approval),
         }
     }
@@ -2175,10 +2177,19 @@ fn run_fresh(
     }
 
     if result.outcome == Outcome::ToolDenied {
-        let label = gate_failure
+        let mut label = gate_failure
             .get()
             .or(result.denial_reason)
             .unwrap_or("tool_denied");
+        // ADR 0160: the approval predates a stop that landed during the
+        // provider turn. Block with the live stop label, or as an invalidated
+        // approval when the task was already released again.
+        if label == "emergency_stop_authority" {
+            label = orch
+                .database()
+                .emergency_start_block(request.project_id, request.task_id)?
+                .unwrap_or("approval_invalidated");
+        }
         if is_safe_point_refusal(label) && !dispatched.get() {
             return block_at_safe_point(
                 orch,

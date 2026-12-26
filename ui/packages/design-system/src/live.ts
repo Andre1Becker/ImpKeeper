@@ -30,7 +30,7 @@ import {
 } from './events';
 import { legacyStorageKey, readWithLegacyTakeover, removeLegacyStorageKey } from './storage';
 
-export const LIVE_PRODUCT_API_CONTRACT_VERSION = 15;
+export const LIVE_PRODUCT_API_CONTRACT_VERSION = 16;
 export const LIVE_TASK_LIST_LIMIT = 256;
 export const LIVE_TASK_KEYS = [
   'task_id',
@@ -389,6 +389,7 @@ const ERROR_LABELS: Record<string, { status: number; kind: LiveErrorKind }> = {
   control_blocked: { status: 409, kind: 'protocol' },
   scope_mismatch: { status: 409, kind: 'protocol' },
   approval_expired: { status: 409, kind: 'protocol' },
+  emergency_stop_authority: { status: 409, kind: 'protocol' },
   pin_approval_required: { status: 409, kind: 'protocol' },
   pin_approval_missing: { status: 409, kind: 'protocol' },
   pin_approval_pending: { status: 409, kind: 'protocol' },
@@ -848,6 +849,8 @@ export function liveErrorLabel(error: string): string {
       return 'Approval scope changed; reload required';
     case 'approval_expired':
       return 'Approval expired';
+    case 'emergency_stop_authority':
+      return 'Approval predates the active emergency stop; request a fresh approval after release';
     case 'pin_approval_required':
       return 'Pin change requires an approval';
     case 'pin_approval_missing':
