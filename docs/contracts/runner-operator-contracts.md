@@ -36,7 +36,7 @@ Operator command groups shipped under the [runner contract](runner-contracts.md)
 
 ## Vault and provider-consent seeding commands
 
-- **Purpose.** A `--provider-route` file names a sealed vault holding the provider credential and a WP03 capability registry whose stored consent for the route's `(openai_compatible, account_id, model, model_version)` is `enabled` (`ProviderRuntimeGate::is_model_enabled`). Two operator command groups create both without test code; `impkeeper broker-grant` stays the grant command. Route files, `run`/`serve` flags, outcomes, ticks, summaries and the ready line are unchanged by these commands apart from the reported `contract_version` (ADR 0139).
+- **Purpose.** A `--provider-route` file names a sealed vault holding the provider credential and a WP03 capability registry whose stored consent for the route's `(openai_compatible, account_id, model, model_version)` is `enabled` (`ProviderRuntimeGate::is_model_enabled`). Two operator command groups create both without test code; `impkeeper broker-grant` stays the grant command. Route files, `run`/`serve` flags, outcomes, ticks, summaries and the ready line are unchanged by these commands (ADR 0139).
 - **`impkeeper vault init --vault-file <PATH> --passphrase-file <PATH> --audit-db <PATH> --actor <ID>`.** Builds a sealed vault with production Argon2id defaults and `manual` unlock mode, syncs a private mode-0600 temp file, publishes without replacing any existing path, and syncs the pinned parent directory. Successful JSON keys are exactly `initialized` (`true`), `format_version` (`1`) and `unlock_mode` (`manual`).
 - **`impkeeper vault put`** (the `init` flags plus `--project <ID> --credential-ref <REF> [--kind <KIND>] [--label <TEXT>] [--replace]`).
   - Reads only noninteractive stdin to EOF; direct terminal input is refused before reading, without altering the terminal.
@@ -74,7 +74,7 @@ Operator command groups shipped under the [runner contract](runner-contracts.md)
 
 ## Operator extension commands
 
-`impkeeper extension <command>` manages local skills in an existing service database through the accepted [extension contract](extension-contracts.md) APIs (ADR 0154). `serve`, `run` and their outputs are unaffected apart from the reported version.
+`impkeeper extension <command>` manages local skills in an existing service database through the accepted [extension contract](extension-contracts.md) APIs (ADR 0154). `serve`, `run` and their outputs are unaffected.
 
 - **Common flags.** Every command takes `--db <PATH>` and `--project <ID>`. Commands on one extension take `--extension <ID>` and `--extension-version <X.Y.Z>` and address only the project's own install. Commands that write an extension row or its audit take `--actor <ID>`.
 - **Database.** The file must exist, be a regular file and not a symlink (`extension_database`) and carry exactly the current schema (`extension_schema`). Both checks use a read-only connection before any writable open. No command creates or migrates a database. The service may run on the same database; a writer that cannot get the SQLite lock within five seconds fails with `extension_database_busy`, or with `extension_approval_store` when `request-approval` waits on the approval store.
