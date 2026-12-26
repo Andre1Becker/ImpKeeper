@@ -556,6 +556,8 @@ export function LiveWorkspace({
   const [routeScopeClearApprovalInput, setRouteScopeClearApprovalInput] = useState('');
   const [emergencyState, setEmergencyState] = useState<LiveEmergencyStopState | null>(null);
   const [emergencyReport, setEmergencyReport] = useState<LiveEmergencyStopReport | null>(null);
+  // Display only (top bar): a failed write may still have changed the server state.
+  const [emergencyUnconfirmed, setEmergencyUnconfirmed] = useState(false);
   const [emergencyError, setEmergencyError] = useState<string | null>(null);
   const [emergencyStatus, setEmergencyStatus] = useState<string | null>(null);
   const [emergencyLoadBusy, setEmergencyLoadBusy] = useState(false);
@@ -649,6 +651,7 @@ export function LiveWorkspace({
     setEmergencyBusy(false);
     setEmergencyState(null);
     setEmergencyReport(null);
+    setEmergencyUnconfirmed(false);
     setPendingEmergencyActivate(false);
     setPendingEmergencyRelease(null);
     setEmergencySelectedKeys([]);
@@ -2066,6 +2069,7 @@ export function LiveWorkspace({
       setEmergencyError(writeErrorText(result.label));
       return;
     }
+    setEmergencyUnconfirmed(false);
     setEmergencyState(result.value.emergency_stop);
     setEmergencyReport(result.value);
     setEmergencySelectedKeys([]);
@@ -2139,9 +2143,11 @@ export function LiveWorkspace({
         setReauthActive(false);
         setReauthSecret('');
       }
+      setEmergencyUnconfirmed(true);
       setEmergencyError(writeErrorText(result.label));
       return;
     }
+    setEmergencyUnconfirmed(false);
     setEmergencyState(result.value.emergency_stop);
     setEmergencyReport(null);
     setEmergencySelectedKeys([]);
@@ -2183,9 +2189,11 @@ export function LiveWorkspace({
         setReauthActive(false);
         setReauthSecret('');
       }
+      setEmergencyUnconfirmed(true);
       setEmergencyError(writeErrorText(result.label));
       return;
     }
+    setEmergencyUnconfirmed(false);
     setEmergencyState(result.value.emergency_stop);
     setEmergencyReport(null);
     setEmergencySelectedKeys([]);
@@ -2374,14 +2382,29 @@ export function LiveWorkspace({
           approvalStatus={
             approvalList === null
               ? 'Approvals: not loaded'
-              : `Approvals: ${approvalList.approvals.length}${approvalList.truncated ? '+' : ''} pending`
+              : `Approvals: ${approvalList.approvals.length}${approvalList.truncated ? '+' : ''} pending (last read)`
           }
           approvalsPending={(approvalList?.approvals.length ?? 0) > 0}
           emergencyStatus={
-            emergencyState === null
-              ? 'Emergency stop: not loaded'
-              : `Emergency stop: ${emergencyState.active ? 'active' : 'inactive'}`
+            emergencyUnconfirmed
+              ? 'Emergency stop: unconfirmed'
+              : emergencyState === null
+                ? 'Emergency stop: not loaded'
+                : `Emergency stop: ${emergencyState.active ? 'active' : 'inactive'} (last read)`
           }
+          inspectorMessages={[
+            controlError,
+            controlStatus,
+            steerError,
+            steerStatus,
+            approvalError,
+            approvalStatus,
+            routeScopeError,
+            routeScopeStatus,
+            extensionsError,
+            emergencyError,
+            emergencyStatus,
+          ]}
           emergencyActive={emergencyState?.active === true}
           banner={
             error !== null ? (

@@ -3468,12 +3468,16 @@ pre {
   }
 }
 @media (max-width: 860px) and (min-height: 600px) {
+  .sb-live--app {
+    /* Keeps focused and scrolled-to elements below the sticky bar. */
+    scroll-padding-top: 190px;
+  }
   .sb-live-topbar {
     position: sticky;
     top: 0;
     z-index: 30;
   }
   .sb-live-card h2 {
-    scroll-margin-top: 150px;
+    scroll-margin-top: 0;
   }
 }

@@ -24,6 +24,8 @@ import { Resizer } from './Resizer';
 
 export const LIVE_APPROVAL_HEADING_ID = 'live-approval-heading';
 export const LIVE_EMERGENCY_HEADING_ID = 'live-emergency-heading';
+/** Matches the centre track minimum of `.sb-live-main`. */
+const CENTRE_MIN_WIDTH = 320;
 
 const PANES: Record<PanelSide, { id: string; name: string; label: string; icon: string }> = {
   left: {
@@ -54,6 +56,8 @@ export interface LiveWorkbenchProps {
   approvalsPending: boolean;
   emergencyStatus: string;
   emergencyActive: boolean;
+  /** Errors and outcomes shown in the inspector, in fixed slots. */
+  inspectorMessages: readonly (string | null)[];
   banner: ReactNode;
   left: ReactNode;
   centre: ReactNode;
@@ -67,6 +71,7 @@ export function LiveWorkbench({
   approvalsPending,
   emergencyStatus,
   emergencyActive,
+  inspectorMessages,
   banner,
   left,
   centre,
@@ -107,6 +112,47 @@ export function LiveWorkbench({
   const collapsed = { left: layout.panels.leftCollapsed, right: layout.panels.rightCollapsed };
   const widths = { left: layout.panels.leftWidth, right: layout.panels.rightWidth };
 
+  // A collapsed inspector is hidden, so its live regions stay silent: mirror
+  // messages that arrive meanwhile into a region outside the panes.
+  const seenMessages = useRef(inspectorMessages);
+  const [announcement, setAnnouncement] = useState('');
+  useEffect(() => {
+    const seen = seenMessages.current;
+    seenMessages.current = inspectorMessages;
+    if (!collapsed.right) {
+      setAnnouncement('');
+    } else if (inspectorMessages.some((message, index) => message !== seen[index])) {
+      setAnnouncement(
+        inspectorMessages
+          .filter((message, index) => message !== null && message !== seen[index])
+          .join(' '),
+      );
+    }
+  });
+
+  const [gridWidth, setGridWidth] = useState(0);
+  useEffect(() => {
+    const grid = gridRef.current;
+    if (grid === null || typeof ResizeObserver === 'undefined') {
+      return;
+    }
+    const observer = new ResizeObserver(() => setGridWidth(grid.clientWidth));
+    observer.observe(grid);
+    return () => observer.disconnect();
+  }, []);
+
+  // Widest a side track can render: the grid keeps the centre at its minimum
+  // and grows both side tracks evenly up to their stored widths.
+  const availableWidth = (side: PanelSide): number | undefined => {
+    if (gridWidth === 0) {
+      return undefined;
+    }
+    const other = side === 'left' ? 'right' : 'left';
+    const free = gridWidth - CENTRE_MIN_WIDTH;
+    const otherWidth = collapsed[other] ? 0 : widths[other];
+    return Math.floor(Math.max(free / 2, free - otherWidth));
+  };
+
   const toggle = (side: PanelSide) => (
     <button
       type="button"
@@ -125,7 +171,7 @@ export function LiveWorkbench({
     <div
       id={PANES[side].id}
       className={`sb-live-pane sb-live-pane--${side}`}
-      role="group"
+      role={side === 'right' ? 'complementary' : 'group'}
       aria-label={PANES[side].label}
       hidden={collapsed[side]}
     >
@@ -134,6 +180,7 @@ export function LiveWorkbench({
         side={side}
         edge={side === 'left' ? 'right' : 'left'}
         width={widths[side]}
+        availableWidth={availableWidth(side)}
         label={`Resize ${PANES[side].name} panel`}
         containerRef={gridRef}
         onResize={(width) => update(resizePanel(layout, side, width))}
@@ -175,6 +222,9 @@ export function LiveWorkbench({
         </div>
       ) : null}
       {banner}
+      <div className="sb-sr-only" role="status" data-testid="live-inspector-announcer">
+        {announcement}
+      </div>
       <div
         className="sb-live-main"
         data-testid="live-main"

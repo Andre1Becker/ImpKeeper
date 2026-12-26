@@ -7,6 +7,8 @@ export interface ResizerProps {
   side: PanelSide;
   edge: ResizerEdge;
   width: number;
+  /** Widest the layout can currently render this panel, when it can be less than the bounds. */
+  availableWidth?: number | undefined;
   label: string;
   containerRef: RefObject<HTMLElement | null>;
   onResize: (width: number) => void;
@@ -17,8 +19,19 @@ export interface ResizerProps {
  * separator sits on so drag direction works for every layout preset.
  * Keyboard: ArrowLeft/ArrowRight step by 16 px, Home/End jump to bounds.
  */
-export function Resizer({ side, edge, width, label, containerRef, onResize }: ResizerProps) {
+export function Resizer({
+  side,
+  edge,
+  width,
+  availableWidth,
+  label,
+  containerRef,
+  onResize,
+}: ResizerProps) {
   const bounds = PANEL_BOUNDS[side];
+  // Report and step from the rendered width, not a wider stored preference.
+  const max = Math.min(bounds.max, availableWidth ?? bounds.max);
+  const now = Math.min(width, max);
   const cleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -67,9 +80,9 @@ export function Resizer({ side, edge, width, label, containerRef, onResize }: Re
     }
     event.preventDefault();
     if (event.key === 'ArrowLeft') {
-      onResize(width - PANEL_KEYBOARD_STEP);
+      onResize(now - PANEL_KEYBOARD_STEP);
     } else if (event.key === 'ArrowRight') {
-      onResize(width + PANEL_KEYBOARD_STEP);
+      onResize(now + PANEL_KEYBOARD_STEP);
     } else if (event.key === 'Home') {
       onResize(bounds.min);
     } else {
@@ -83,9 +96,9 @@ export function Resizer({ side, edge, width, label, containerRef, onResize }: Re
       role="separator"
       aria-orientation="vertical"
       aria-label={label}
-      aria-valuemin={bounds.min}
-      aria-valuemax={bounds.max}
-      aria-valuenow={width}
+      aria-valuemin={Math.min(bounds.min, now)}
+      aria-valuemax={max}
+      aria-valuenow={now}
       tabIndex={0}
       onPointerDown={handlePointerDown}
       onKeyDown={handleKeyDown}

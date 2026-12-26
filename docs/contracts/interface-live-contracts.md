@@ -34,15 +34,16 @@ The layout changes presentation only: it adds no request, route, stored data or 
 - **Connected:** a top bar above three labelled groups.
   - `Connection and tasks` (left): connection, task list and the live note under `About this view`.
   - `Task workspace` (centre): selected task stream with the composer draft, then owner task submission.
-  - `Inspector` (right): task controls, steering, approval inbox, route scope, extensions and emergency stop, in that order.
+  - `Inspector` (right, a `complementary` landmark): task controls, steering, approval inbox, route scope, extensions and emergency stop, in that order.
   - The connection error banner sits under the top bar, outside the collapsible panes.
 - **Top bar:** `Toggle tasks panel` and `Toggle inspector panel` buttons with `aria-controls` and `aria-expanded`, the title with the live source tag, and two affordances that stay visible when the inspector is collapsed.
-  - `Approvals: …` shows `not loaded` or the number of pending approvals in the last explicit inbox read (with `+` when truncated).
-  - `Emergency stop: …` shows `not loaded`, `active` or `inactive` from the last explicit read or write.
+  - `Approvals: …` shows `not loaded` or the number of pending approvals in the last explicit inbox read (with `+` when truncated), marked `(last read)`.
+  - `Emergency stop: …` shows `not loaded`, or `active` or `inactive` marked `(last read)` from the last explicit read or successful write. After a failed or unknown-outcome activate or release it shows `unconfirmed` until the next successful read or write. This changes the display only, not any control's state.
   - Each opens the inspector when needed and moves focus to the section heading. Neither sends a request, so both can be stale and `not loaded` says nothing about the stored state.
-- **Collapse and resize:** panes are hidden, never unmounted, so input, confirmation gates and the event stream are kept. Side panes resize with the shared separator (pointer, arrow keys, Home and End) within `PANEL_BOUNDS`; in a narrow window the side tracks shrink below the stored width before the centre goes under 320 px.
+- **Collapse and resize:** panes are hidden, never unmounted, so input, confirmation gates and the event stream are kept. Side panes resize with the shared separator (pointer, arrow keys, Home and End) within `PANEL_BOUNDS`; in a narrow window the side tracks shrink below the stored width before the centre goes under 320 px, and the separator then reports and steps from the rendered width.
+- **Announcements:** an inspector error or outcome that arrives while the inspector is collapsed is repeated in a visually hidden status region outside the panes; the pane stays collapsed.
 - **Persistence:** only the panel widths and collapsed flags of the shared `impkeeper.shell.layout.v1` state change, and only on an explicit layout action; its other fields are preserved. An invalid stored value shows `interface_layout_state`, uses default panels and is left unchanged until a layout action; a refused write keeps the layout in memory.
-- **Narrow windows (860 px and below):** one column in the order left, centre, inspector, with no resizers and no horizontal scroll. The toggles still apply. The top bar stays in view while scrolling when the window is at least 600 px high.
+- **Narrow windows (860 px and below):** one column in the order left, centre, inspector, with no resizers and no horizontal scroll. The toggles still apply. The top bar stays in view while scrolling when the window is at least 600 px high, and the view reserves scroll padding for it so that focused controls are not hidden beneath it.
 
 ## Live write-enabled composer (task submission)
 

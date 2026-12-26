@@ -184,7 +184,8 @@ describe('live product API workspace', () => {
     );
     connectForm();
     await settle();
-    const pane = (name: string) => screen.getByRole('group', { name });
+    const pane = (name: string) =>
+      screen.getByRole(name === 'Inspector' ? 'complementary' : 'group', { name });
     const inPane = (name: string, region: string) =>
       pane(name).contains(screen.getByRole('region', { name: region }));
     for (const region of ['Connection', 'Live task list']) {
@@ -203,6 +204,114 @@ describe('live product API workspace', () => {
     ]) {
       expect(inPane('Inspector', region)).toBe(true);
     }
+  });
+
+  it('marks the emergency-stop indicator unconfirmed after a failed write until the next read', async () => {
+    let loadStatus = 200;
+    let activate = () => jsonResponse(503, { error: 'source_unavailable' });
+    const base = apiHarness(() => streamResponse([], true));
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith('/api/v1/auth/reauth')) {
+        return jsonResponse(200, golden.write.reauth!.body);
+      }
+      if (url.endsWith('/api/v1/emergency-stop/release')) {
+        throw new TypeError('network lost');
+      }
+      if (url.endsWith('/api/v1/emergency-stop')) {
+        if (init.method === 'POST') {
+          return activate();
+        }
+        return loadStatus === 200
+          ? jsonResponse(200, golden.write.emergency_stop_get!.body)
+          : jsonResponse(loadStatus, { error: 'source_unavailable' });
+      }
+      return base.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={memoryStorage()}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    const indicator = () => screen.getByTestId('live-goto-emergency').textContent;
+    const click = async (testId: string) => {
+      fireEvent.click(screen.getByTestId(testId));
+      await settle();
+    };
+    expect(indicator()).toBe('Emergency stop: not loaded');
+    await click('live-emergency-load');
+    expect(indicator()).toBe('Emergency stop: active (last read)');
+
+    await click('live-emergency-review-release');
+    await click('live-emergency-release-confirm');
+    expect(indicator()).toBe('Emergency stop: unconfirmed');
+    // Display only: the section and its controls still follow the last read.
+    expect(screen.getByTestId('live-emergency-active').textContent).toBe('Active');
+    expect(
+      (screen.getByTestId('live-emergency-review-release') as HTMLButtonElement).disabled,
+    ).toBe(false);
+
+    loadStatus = 503;
+    await click('live-emergency-load');
+    expect(indicator()).toBe('Emergency stop: unconfirmed');
+    loadStatus = 200;
+    await click('live-emergency-load');
+    expect(indicator()).toBe('Emergency stop: active (last read)');
+
+    await click('live-emergency-activate');
+    await click('live-emergency-activate-confirm');
+    expect(indicator()).toBe('Emergency stop: unconfirmed');
+    activate = () => jsonResponse(200, golden.write.emergency_stop_activate!.body);
+    await click('live-emergency-activate');
+    await click('live-emergency-activate-confirm');
+    expect(indicator()).toBe('Emergency stop: active (last read)');
+  });
+
+  it('announces an inspector outcome that arrives while the inspector is collapsed', async () => {
+    let resolveLoad: (value: unknown) => void = () => {};
+    const base = apiHarness(() => streamResponse([], true));
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith('/api/v1/emergency-stop')) {
+        return new Promise((resolve) => {
+          resolveLoad = resolve;
+        });
+      }
+      return base.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace
+        storage={memoryStorage()}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    const announcer = screen.getByTestId('live-inspector-announcer');
+    expect(announcer.getAttribute('role')).toBe('status');
+    expect(announcer.closest('[hidden]')).toBeNull();
+    const toggle = screen.getByRole('button', { name: 'Toggle inspector panel' });
+
+    fireEvent.click(screen.getByTestId('live-emergency-load'));
+    fireEvent.click(toggle);
+    expect(announcer.textContent).toBe('');
+    await act(async () => {
+      resolveLoad(jsonResponse(503, { error: 'source_unavailable' }));
+    });
+    await settle();
+    expect(announcer.textContent).toBe(screen.getByTestId('live-emergency-error').textContent);
+    expect(announcer.textContent).not.toBe('');
+
+    // Reopening hands the message back to the pane; collapsing does not repeat it.
+    fireEvent.click(toggle);
+    expect(announcer.textContent).toBe('');
+    fireEvent.click(toggle);
+    expect(announcer.textContent).toBe('');
   });
 
   it('connects with the one-time token in a header only and labels the live source', async () => {

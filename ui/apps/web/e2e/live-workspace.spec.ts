@@ -3137,3 +3137,93 @@ test('live Workbench stays reachable without horizontal scroll on a tablet width
 }) => {
   await expectReachable(page, 900, 700);
 });
+
+async function expectUnobscuredShiftTab(page: Page, width: number, height: number): Promise<void> {
+  await page.setViewportSize({ width, height });
+  await installLiveRoutes(page);
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await connect(page);
+  await expect(page.getByTestId('live-resync')).toBeVisible();
+
+  await page.locator('#live-right-pane button:not([disabled])').last().focus();
+  const obscured: string[] = [];
+  let stops = 0;
+  for (; stops < 200; stops += 1) {
+    await page.keyboard.press('Shift+Tab');
+    const stop = await page.evaluate(() => {
+      const element = document.activeElement as HTMLElement | null;
+      const bar = document.querySelector('.sb-live-topbar')!;
+      if (element === null || element === document.body || bar.contains(element)) {
+        return null;
+      }
+      const top = element.getBoundingClientRect().top;
+      const limit = bar.getBoundingClientRect().bottom;
+      const name = element.getAttribute('data-testid') ?? element.textContent?.slice(0, 40);
+      return { hidden: top < limit - 1 ? `${name} ${top} < ${limit}` : null };
+    });
+    if (stop === null) {
+      break;
+    }
+    if (stop.hidden !== null) {
+      obscured.push(stop.hidden);
+    }
+  }
+  expect(stops).toBeGreaterThan(10);
+  expect(obscured).toEqual([]);
+
+  // The reserved scroll space covers the bar with its longest status texts.
+  const reserved = await page.evaluate(() => {
+    for (const [testId, text] of [
+      ['live-goto-approvals', 'Approvals: 256+ pending (last read)'],
+      ['live-goto-emergency', 'Emergency stop: inactive (last read)'],
+    ]) {
+      document.querySelector(`[data-testid="${testId}"]`)!.lastChild!.textContent = text!;
+    }
+    const root = document.querySelector('.sb-live--app')!;
+    return {
+      padding: Number.parseFloat(getComputedStyle(root).scrollPaddingTop) || 0,
+      bar: document.querySelector('.sb-live-topbar')!.getBoundingClientRect().height,
+    };
+  });
+  expect(reserved.padding).toBeGreaterThanOrEqual(reserved.bar);
+}
+
+test('live Workbench sticky bar leaves focus visible on Shift+Tab at 390x844', async ({ page }) => {
+  await expectUnobscuredShiftTab(page, 390, 844);
+});
+
+test('live Workbench sticky bar leaves focus visible on Shift+Tab at 320x640', async ({ page }) => {
+  await expectUnobscuredShiftTab(page, 320, 640);
+});
+
+test('live Workbench sticky bar leaves focus visible on Shift+Tab at 640x600', async ({ page }) => {
+  await expectUnobscuredShiftTab(page, 640, 600);
+});
+
+test('live Workbench separators report the rendered pane width just above 860 px', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 861, height: 700 });
+  await installLiveRoutes(page);
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await connect(page);
+  await expect(page.getByTestId('live-resync')).toBeVisible();
+
+  const expectReported = async (name: string, side: string) => {
+    const separator = page.getByRole('separator', { name: `Resize ${name} panel` });
+    const width = (await page.locator(`#live-${side}-pane`).boundingBox())!.width;
+    const value = async (attribute: string) => Number(await separator.getAttribute(attribute));
+    expect(Math.abs((await value('aria-valuenow')) - width)).toBeLessThanOrEqual(1);
+    expect(await value('aria-valuemin')).toBeLessThanOrEqual(await value('aria-valuenow'));
+    expect(await value('aria-valuenow')).toBeLessThanOrEqual(await value('aria-valuemax'));
+  };
+  await expectReported('tasks', 'left');
+  await expectReported('inspector', 'right');
+  await page.getByRole('separator', { name: 'Resize tasks panel' }).focus();
+  await page.keyboard.press('ArrowRight');
+  await expectReported('tasks', 'left');
+  await page.keyboard.press('End');
+  await expectReported('tasks', 'left');
+  await expectReported('inspector', 'right');
+  expect(await axeViolations(page)).toEqual([]);
+});

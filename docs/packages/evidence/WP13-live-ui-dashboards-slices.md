@@ -32,7 +32,14 @@ Archived 2026-12-26 (brief status before the cleanup):
 - **Not tested:** a physical phone or tablet, the second device over LAN TLS, native browser zoom (200 % is emulated by viewport size), touch input, screen readers, the live view in WebKitGTK or Firefox.
 - **Risks:** the top-bar affordances reflect the last explicit read and can be stale; pane widths and collapsed flags are shared with the fixture shell on one origin.
 - **Usage:** about half an hour of wall-clock after the proposal commit, EUR 0; token usage is not exposed.
-- **Independent review:** pending.
+- **Independent review:** verdict CHANGES REQUIRED on `a10d222`; one blocking, one important and three minor findings, fixed as listed below, each with a regression test seen failing first.
+  1. Blocking (WCAG 2.4.11): the sticky top bar hid focused controls on Shift+Tab at 390x844, 320x640 and 640x600. The view now reserves `scroll-padding-top` for the bar; Playwright walks every focus stop at those sizes.
+  2. Important: after a failed or unknown-outcome emergency activate or release the top bar could keep the old state. It now shows `Emergency stop: unconfirmed` until the next successful read or write (display only, no gating change), and both indicators are marked `(last read)`.
+  3. Minor: outcomes arriving in a collapsed inspector were not announced. A status region outside the panes repeats them.
+  4. Minor: just above 860 px the separators reported the stored width. Value and maximum now follow the available width.
+  5. Minor: the inspector is now a named `complementary` landmark; the left pane stays a named group.
+- **Gates after the fixes, exit 0:** from `ui/`: `format:check`, `lint`, `typecheck`, `test` (29 files, 467 tests), `policy:check` (103 critical, 0 quarantined), `build`, `test:e2e` (103 passed), `desktop:build`, `desktop:smoke` (local Wayland session, fixture shell only; regenerated measurements not committed); the `docs_links` test; `gitleaks dir` on a copy of the tracked and non-ignored files. Rust sources are unchanged, so the workspace Rust gates were not rerun. Interface contract stays 41.
+- **Re-review:** pending.
 - **Remote CI:** pending (not pushed).
 
 ## Accepted slice — pause in the live UI
