@@ -26,6 +26,24 @@ Topic file of the [interface contract](interface-contracts.md). The [field table
   - the only additional requests are explicit owner reauthentication, confirmation-gated task submission, confirmation-gated task controls, confirmation-gated steering (optional note plus optional invalidated steps and approvals), the explicit emergency-stop report read and confirmation-gated activation and release requests, the explicit approval inbox read and confirmation-gated approval decisions, the explicit route-scope listing read, the confirmation-gated route-scope set, clear and pin-approval requests and the explicit extensions read as described below and in the [approval, route-scope and emergency-stop topics](interface-live-governance-contracts.md).
   - The same-origin browser stream acceptance in the WP02 boundary is [ADR 0106](../adr/0106-wp02-same-origin-browser-streams.md).
 
+## Live Workbench layout
+
+The layout changes presentation only: it adds no request, route, stored data or write action ([ADR 0165](../adr/0165-wp13-live-workbench-layout.md)).
+
+- **Before connecting:** header, live note and connect form in one column, without panes or top-bar affordances.
+- **Connected:** a top bar above three labelled groups.
+  - `Connection and tasks` (left): connection, task list and the live note under `About this view`.
+  - `Task workspace` (centre): selected task stream with the composer draft, then owner task submission.
+  - `Inspector` (right): task controls, steering, approval inbox, route scope, extensions and emergency stop, in that order.
+  - The connection error banner sits under the top bar, outside the collapsible panes.
+- **Top bar:** `Toggle tasks panel` and `Toggle inspector panel` buttons with `aria-controls` and `aria-expanded`, the title with the live source tag, and two affordances that stay visible when the inspector is collapsed.
+  - `Approvals: …` shows `not loaded` or the number of pending approvals in the last explicit inbox read (with `+` when truncated).
+  - `Emergency stop: …` shows `not loaded`, `active` or `inactive` from the last explicit read or write.
+  - Each opens the inspector when needed and moves focus to the section heading. Neither sends a request, so both can be stale and `not loaded` says nothing about the stored state.
+- **Collapse and resize:** panes are hidden, never unmounted, so input, confirmation gates and the event stream are kept. Side panes resize with the shared separator (pointer, arrow keys, Home and End) within `PANEL_BOUNDS`; in a narrow window the side tracks shrink below the stored width before the centre goes under 320 px.
+- **Persistence:** only the panel widths and collapsed flags of the shared `impkeeper.shell.layout.v1` state change, and only on an explicit layout action; its other fields are preserved. An invalid stored value shows `interface_layout_state`, uses default panels and is left unchanged until a layout action; a refused write keeps the layout in memory.
+- **Narrow windows (860 px and below):** one column in the order left, centre, inspector, with no resizers and no horizontal scroll. The toggles still apply. The top bar stays in view while scrolling when the window is at least 600 px high.
+
 ## Live write-enabled composer (task submission)
 
 - **Write client:** `ui/packages/design-system/src/live.ts` mirrors the product API contract and adds fail-closed parsers for the product API task-submission response (`LIVE_WRITE_RESPONSE_KEYS = ['contract_version', 'task']`, the nine-key task summary and a task id echo that must equal the submitted id, `interface_live_contract_version` on a wrong `contract_version`) and for the owner reauthentication response (`LIVE_REAUTH_KEYS = ['reauthenticated']`, only `true`).
@@ -102,7 +120,7 @@ Topic file of the [interface contract](interface-contracts.md). The [field table
   - The stored cursor for the scoped task is cleared when the stream enters the visible resync state (retention floor moved), on `fresh_reauth_required`, on session revocation or expiry and on any other terminal stream refusal or protocol failure (the stream `failed` state, which stops the stream), and when a stored cursor is rejected as `invalid_cursor` or `cursor_binding_mismatch` (both end in the failed state).
   - A plain transport disconnect (`reconnecting`) and the page reload keep the stored cursor so progress resumes on the next explicit connect, `Disconnect` keeps it, and `Restart stream` resumes from it.
   - Project and task switches read and write only the key of the active project and task, so a cursor never leaks to another task or project; no cursor is copied into a request body or sent to another route.
-- **Placement and refusal texts:** the task list and task stream sit directly below owner task submission.
+- **Refusal texts and list bounds:** placement of the sections is defined by the [live Workbench layout](#live-workbench-layout).
   - Both lists are bounded to 420 px, scroll, are labelled (`Tasks`, `Recorded events`) and keyboard focusable, so the sections after them stay reachable.
   - A stream refused with `invalid_cursor` or `cursor_binding_mismatch` says that the stored position no longer matches the service; it says it was cleared and to choose `Restart stream` only when the clear succeeded, otherwise that it could not be cleared.
   - A refused enrollment token reads `Enrollment token not accepted (wrong or already used)`, because the server does not tell the two cases apart.

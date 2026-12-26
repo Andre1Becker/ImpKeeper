@@ -3,7 +3,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { LiveWorkspace } from '@impkeeper/design-system';
+import {
+  defaultLayoutState,
+  LAYOUT_STORAGE_KEY,
+  LiveWorkspace,
+  PANEL_BOUNDS,
+  parseLayoutState,
+  serializeLayoutState,
+} from '@impkeeper/design-system';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const golden = JSON.parse(
@@ -165,7 +172,7 @@ function apiHarness(streamFactory: (call: Call, streamCalls: number) => unknown)
 }
 
 describe('live product API workspace', () => {
-  it('places the task list and stream right below task submission', async () => {
+  it('places connection and tasks left, stream and submission centre, inspector right', async () => {
     const { fetchImpl } = apiHarness(() => streamResponse([], true));
     render(
       <LiveWorkspace
@@ -177,10 +184,25 @@ describe('live product API workspace', () => {
     );
     connectForm();
     await settle();
-    const list = screen.getByRole('region', { name: 'Live task list' });
-    expect(list.parentElement!.previousElementSibling).toBe(
-      screen.getByRole('region', { name: 'Owner task submission' }),
-    );
+    const pane = (name: string) => screen.getByRole('group', { name });
+    const inPane = (name: string, region: string) =>
+      pane(name).contains(screen.getByRole('region', { name: region }));
+    for (const region of ['Connection', 'Live task list']) {
+      expect(inPane('Connection and tasks', region)).toBe(true);
+    }
+    for (const region of ['Live task stream', 'Owner task submission']) {
+      expect(inPane('Task workspace', region)).toBe(true);
+    }
+    for (const region of [
+      'Task controls',
+      'Steering',
+      'Approval inbox',
+      'Route scope',
+      'Extensions',
+      'Emergency stop',
+    ]) {
+      expect(inPane('Inspector', region)).toBe(true);
+    }
   });
 
   it('connects with the one-time token in a header only and labels the live source', async () => {
@@ -4694,5 +4716,139 @@ describe('live cursor retention across reload', () => {
     );
     expect(storage.map.get(SECOND_KEY)).toBe(storedCursor('v1.beta-project-frame-1'));
     expect(storage.map.get(FIRST_KEY)).toBe(storedCursor(secondFrameCursor(blocks.first)));
+  });
+});
+
+describe('live Workbench layout', () => {
+  async function connected(storage = memoryStorage()) {
+    const harness = apiHarness(() => streamResponse([], true));
+    const view = render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={harness.fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    return { ...harness, ...view, storage };
+  }
+  const toggle = (name: string) => screen.getByRole('button', { name: `Toggle ${name} panel` });
+  const left = () => document.getElementById('live-left-pane')!;
+  const right = () => document.getElementById('live-right-pane')!;
+
+  it('shows a plain connect form without panes before connecting', () => {
+    render(<LiveWorkspace storage={memoryStorage()} initialProject={golden.project_id} />);
+    expect(screen.getByTestId('live-connect-form')).toBeTruthy();
+    expect(left()).toBeNull();
+    expect(screen.queryByTestId('live-goto-emergency')).toBeNull();
+  });
+
+  it('collapses panes without losing input or restarting the stream', async () => {
+    const { calls } = await connected();
+    fireEvent.change(screen.getByTestId('live-draft'), { target: { value: 'kept draft' } });
+    fireEvent.change(screen.getByTestId('live-steer-note-input'), {
+      target: { value: 'kept note' },
+    });
+    const requests = calls.length;
+    for (const [name, pane, id] of [
+      ['tasks', left, 'live-left-pane'],
+      ['inspector', right, 'live-right-pane'],
+    ] as const) {
+      expect(toggle(name).getAttribute('aria-controls')).toBe(id);
+      expect(toggle(name).getAttribute('aria-expanded')).toBe('true');
+      fireEvent.click(toggle(name));
+      expect(toggle(name).getAttribute('aria-expanded')).toBe('false');
+      expect(pane().hidden).toBe(true);
+      fireEvent.click(toggle(name));
+      expect(pane().hidden).toBe(false);
+    }
+    await settle();
+    expect(screen.getByTestId<HTMLTextAreaElement>('live-draft').value).toBe('kept draft');
+    expect(screen.getByTestId<HTMLInputElement>('live-steer-note-input').value).toBe('kept note');
+    expect(calls).toHaveLength(requests);
+  });
+
+  it('keeps approvals and emergency stop visible and reopens the inspector on request', async () => {
+    const { calls } = await connected();
+    const requests = calls.length;
+    for (const [testId, heading, label] of [
+      ['live-goto-approvals', 'Approval inbox', 'Approvals: not loaded'],
+      ['live-goto-emergency', 'Emergency stop', 'Emergency stop: not loaded'],
+    ] as const) {
+      fireEvent.click(toggle('inspector'));
+      const goto = screen.getByTestId(testId);
+      expect(right().contains(goto)).toBe(false);
+      expect(goto.textContent).toBe(label);
+      fireEvent.click(goto);
+      expect(right().hidden).toBe(false);
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: heading }));
+    }
+    expect(calls).toHaveLength(requests);
+  });
+
+  it('resizes by keyboard, persists only panel fields and restores them', async () => {
+    const storage = memoryStorage();
+    storage.setItem(
+      LAYOUT_STORAGE_KEY,
+      serializeLayoutState({ ...defaultLayoutState(), family: 'ion' }),
+    );
+    const first = await connected(storage);
+    fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize tasks panel' }), {
+      key: 'End',
+    });
+    fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize inspector panel' }), {
+      key: 'Home',
+    });
+    fireEvent.click(toggle('tasks'));
+    const stored = parseLayoutState(storage.getItem(LAYOUT_STORAGE_KEY));
+    expect(stored.error).toBeNull();
+    expect(stored.state.family).toBe('ion');
+    expect(stored.state.panels).toEqual({
+      leftWidth: PANEL_BOUNDS.left.max,
+      rightWidth: PANEL_BOUNDS.right.min,
+      leftCollapsed: true,
+      rightCollapsed: false,
+    });
+    first.unmount();
+    await connected(storage);
+    expect(left().hidden).toBe(true);
+    expect(
+      screen
+        .getByRole('separator', { name: 'Resize inspector panel' })
+        .getAttribute('aria-valuenow'),
+    ).toBe(String(PANEL_BOUNDS.right.min));
+  });
+
+  it('falls back to the default panels and reports an invalid stored layout', async () => {
+    const storage = memoryStorage();
+    storage.setItem(LAYOUT_STORAGE_KEY, '{');
+    await connected(storage);
+    expect(screen.getByTestId('live-layout-error').textContent).toContain('interface_layout_state');
+    expect(left().hidden).toBe(false);
+    expect(storage.getItem(LAYOUT_STORAGE_KEY)).toBe('{');
+  });
+
+  it('keeps errors outside the panes and the layout usable when storage refuses writes', async () => {
+    const storage = memoryStorage();
+    const refusing = {
+      ...storage,
+      setItem: () => {
+        throw new Error('quota');
+      },
+    };
+    const denied = (async (input: unknown) =>
+      String(input).endsWith('/api/v1/auth/enroll')
+        ? jsonResponse(200, { session_id: 's', cookie_value: 'c', csrf_token: CSRF })
+        : jsonResponse(403, { error: 'project not allowed' })) as unknown as typeof fetch;
+    render(
+      <LiveWorkspace storage={refusing} fetchImpl={denied} initialProject={golden.project_id} />,
+    );
+    connectForm();
+    await settle();
+    fireEvent.click(toggle('tasks'));
+    expect(left().hidden).toBe(true);
+    expect(left().contains(screen.getByTestId('live-error'))).toBe(false);
   });
 });

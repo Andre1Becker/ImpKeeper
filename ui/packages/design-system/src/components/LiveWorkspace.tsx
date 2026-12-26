@@ -101,11 +101,14 @@ import {
   type LiveRouteScopeScope,
   type LiveStreamSnapshot,
   type LiveTaskList,
-  type LiveTaskSummary,
 } from '../live';
 import { groupActivity, groupAnnouncement } from '../activity';
-import { waitReasonLabel } from '../events';
-import { StatusPill } from './StatusPill';
+import { LiveTaskListSection } from './LiveTaskListSection';
+import {
+  LIVE_APPROVAL_HEADING_ID,
+  LIVE_EMERGENCY_HEADING_ID,
+  LiveWorkbench,
+} from './LiveWorkbench';
 import { resolveAppearance, resolveTheme, THEME_ATTRIBUTES, themeStyle } from '../theme';
 
 export interface LiveWorkspaceProps {
@@ -416,24 +419,6 @@ function routeScopeBooleanText(value: boolean | null | undefined): string {
     return 'null';
   }
   return value ? 'true' : 'false';
-}
-
-function taskMeta(task: LiveTaskSummary): string[] {
-  const parts = [
-    `Step ${task.step}`,
-    `Version ${task.version}`,
-    `Attempt ${task.attempt}`,
-    task.resume_policy === 'auto' ? 'Auto resume' : 'Manual resume',
-    `Updated ${formatLiveTimestamp(task.updated_at)}`,
-  ];
-  if (task.wait_reason !== null) {
-    const reason = waitReasonLabel(task.wait_reason);
-    parts.push(`Wait reason: ${reason ?? 'Unknown wait reason'}`);
-  }
-  if (task.next_eligible_at !== null) {
-    parts.push(`Next eligible ${formatLiveTimestamp(task.next_eligible_at)}`);
-  }
-  return parts;
 }
 
 export function LiveWorkspace({
@@ -2252,9 +2237,43 @@ export function LiveWorkspace({
     );
   }
 
+  const selectTask = (taskId: string) => {
+    setSelectedTaskId(taskId);
+    if (connectedProject !== null) {
+      const stored = readLiveDraft(storage, connectedProject, taskId);
+      setDraft(stored.ok ? stored.value : '');
+      setDraftLabel(stored.ok ? null : stored.label);
+    }
+  };
+
+  const title = (
+    <div className="sb-live-title">
+      <span className="sb-live-brand" aria-hidden="true">
+        <span className="ph ph-plugs-connected" aria-hidden="true" />
+      </span>
+      <h1>ImpKeeper Workbench</h1>
+      <span className="sb-live-tag" data-testid="live-tag">
+        <span className="ph ph-broadcast" aria-hidden="true" />
+        {LIVE_SOURCE_LABEL}
+      </span>
+    </div>
+  );
+  const note = (
+    <p className="sb-live-note" data-testid="live-note">
+      Live view: the task list and stored task events arrive from the product API. An owner can
+      re-authenticate, submit a task id and required goal, stop, cancel or resume the selected task,
+      send a steering note with optional invalidated steps and approvals, load the pending approval
+      inbox with confirmation-gated decisions, load or change stored route-scope settings with
+      confirmation-gated set, clear and pin-approval requests and load, activate or release the
+      instance-global emergency stop with confirmation here. The view also loads the project's live
+      extension metadata read-only on an explicit request without confirmation; approval creation
+      stays outside this view.
+    </p>
+  );
+
   return (
     <main
-      className="sb-live"
+      className={csrfToken === null ? 'sb-live' : 'sb-live sb-live--app'}
       data-testid="live-workspace"
       data-live-source="live"
       data-live-phase={activeStream.phase}
@@ -2267,144 +2286,79 @@ export function LiveWorkspace({
       }}
       style={rootStyle}
     >
-      <header className="sb-live-header">
-        <div className="sb-live-title">
-          <span className="sb-live-brand" aria-hidden="true">
-            <span className="ph ph-plugs-connected" aria-hidden="true" />
-          </span>
-          <h1>ImpKeeper Workbench</h1>
-          <span className="sb-live-tag" data-testid="live-tag">
-            <span className="ph ph-broadcast" aria-hidden="true" />
-            {LIVE_SOURCE_LABEL}
-          </span>
-        </div>
-        <p className="sb-live-note" data-testid="live-note">
-          Live view: the task list and stored task events arrive from the product API. An owner can
-          re-authenticate, submit a task id and required goal, stop, cancel or resume the selected
-          task, send a steering note with optional invalidated steps and approvals, load the pending
-          approval inbox with confirmation-gated decisions, load or change stored route-scope
-          settings with confirmation-gated set, clear and pin-approval requests and load, activate
-          or release the instance-global emergency stop with confirmation here. The view also loads
-          the project's live extension metadata read-only on an explicit request without
-          confirmation; approval creation stays outside this view.
-        </p>
-      </header>
-
       {csrfToken === null ? (
-        <section className="sb-live-card" aria-label="Connect to the product API">
-          <h2>Connect</h2>
-          <form
-            className="sb-live-form"
-            data-testid="live-connect-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (busyRef.current) {
-                return;
-              }
-              busyRef.current = true;
-              void connect().finally(() => {
-                busyRef.current = false;
-              });
-            }}
-          >
-            <label className="sb-live-field">
-              <span>Project</span>
-              <input
-                type="text"
-                name="project"
-                data-testid="live-project-input"
-                value={projectInput}
-                autoComplete="off"
-                spellCheck={false}
-                onChange={(event) => setProjectInput(event.target.value)}
-              />
-            </label>
-            <label className="sb-live-field">
-              <span>One-time enrollment token</span>
-              <input
-                type="password"
-                name="enrollment-token"
-                data-testid="live-token-input"
-                value={tokenInput}
-                autoComplete="off"
-                spellCheck={false}
-                onChange={(event) => setTokenInput(event.target.value)}
-              />
-            </label>
-            <label className="sb-live-field">
-              <span>Device name (optional)</span>
-              <input
-                type="text"
-                name="device-name"
-                data-testid="live-device-input"
-                value={deviceName}
-                autoComplete="off"
-                spellCheck={false}
-                onChange={(event) => setDeviceName(event.target.value)}
-              />
-            </label>
-            <div className="sb-live-actions">
-              <button
-                type="submit"
-                className="sb-live-primary"
-                data-testid="live-connect"
-                disabled={busy}
-              >
-                Connect
-              </button>
-            </div>
-          </form>
-          <p className="sb-live-hint">
-            The enrollment token is sent once in the request header and is never stored; the session
-            cookie stays with the browser and the CSRF token stays in memory.
-          </p>
-          {error !== null ? (
-            <div className="sb-live-banner" role="alert" data-testid="live-error">
-              <span className="ph ph-warning-circle" aria-hidden="true" />
-              <span>{error}</span>
-            </div>
-          ) : null}
-        </section>
-      ) : (
         <>
-          <section className="sb-live-card" aria-label="Connection">
-            <div className="sb-live-connbar">
-              <span className="sb-live-conn-item">
-                <span className="ph ph-folder" aria-hidden="true" /> Project{' '}
-                <code data-testid="live-project">{connectedProject}</code>
-              </span>
-              <span
-                className="sb-live-conn-state"
-                data-testid="live-phase"
-                data-phase={activeStream.phase}
-              >
-                <span className={`ph ${PHASE_ICONS[activeStream.phase]}`} aria-hidden="true" />
-                {phaseLabel(activeStream)}
-              </span>
+          <header className="sb-live-header">
+            {title}
+            {note}
+          </header>
+          <section className="sb-live-card" aria-label="Connect to the product API">
+            <h2>Connect</h2>
+            <form
+              className="sb-live-form"
+              data-testid="live-connect-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (busyRef.current) {
+                  return;
+                }
+                busyRef.current = true;
+                void connect().finally(() => {
+                  busyRef.current = false;
+                });
+              }}
+            >
+              <label className="sb-live-field">
+                <span>Project</span>
+                <input
+                  type="text"
+                  name="project"
+                  data-testid="live-project-input"
+                  value={projectInput}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(event) => setProjectInput(event.target.value)}
+                />
+              </label>
+              <label className="sb-live-field">
+                <span>One-time enrollment token</span>
+                <input
+                  type="password"
+                  name="enrollment-token"
+                  data-testid="live-token-input"
+                  value={tokenInput}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(event) => setTokenInput(event.target.value)}
+                />
+              </label>
+              <label className="sb-live-field">
+                <span>Device name (optional)</span>
+                <input
+                  type="text"
+                  name="device-name"
+                  data-testid="live-device-input"
+                  value={deviceName}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(event) => setDeviceName(event.target.value)}
+                />
+              </label>
               <div className="sb-live-actions">
                 <button
-                  type="button"
-                  className="sb-live-button"
-                  data-testid="live-reload-tasks"
-                  disabled={busy || connectedProject === null}
-                  onClick={() => {
-                    if (connectedProject !== null) {
-                      void loadTasks(connectedProject);
-                    }
-                  }}
+                  type="submit"
+                  className="sb-live-primary"
+                  data-testid="live-connect"
+                  disabled={busy}
                 >
-                  Reload tasks
-                </button>
-                <button
-                  type="button"
-                  className="sb-live-button"
-                  data-testid="live-disconnect"
-                  onClick={disconnect}
-                >
-                  Disconnect
+                  Connect
                 </button>
               </div>
-            </div>
+            </form>
+            <p className="sb-live-hint">
+              The enrollment token is sent once in the request header and is never stored; the
+              session cookie stays with the browser and the CSRF token stays in memory.
+            </p>
             {error !== null ? (
               <div className="sb-live-banner" role="alert" data-testid="live-error">
                 <span className="ph ph-warning-circle" aria-hidden="true" />
@@ -2412,1693 +2366,1756 @@ export function LiveWorkspace({
               </div>
             ) : null}
           </section>
-
-          <section className="sb-live-card" aria-label="Owner task submission">
-            <h2>Submit a task (owner)</h2>
-            <p className="sb-live-hint" data-testid="live-write-note">
-              Writing requires an owner session and fresh reauthentication within the server window.
-              The task id and a bounded goal (1-{LIVE_GOAL_MAX_CHARS} characters, non-blank on one
-              line, without control characters or line/paragraph separators) are sent after
-              confirmation; the per-task free-text draft stays on this device.
-            </p>
-            <form
-              className="sb-live-form"
-              data-testid="live-reauth-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void reauthenticate();
-              }}
-            >
-              <label className="sb-live-field">
-                <span>Owner reauthentication secret</span>
-                <input
-                  type="password"
-                  name="owner-reauth-secret"
-                  data-testid="live-reauth-secret-input"
-                  value={reauthSecret}
-                  autoComplete="off"
-                  spellCheck={false}
-                  onChange={(event) => setReauthSecret(event.target.value)}
-                />
-              </label>
-              <div className="sb-live-actions">
-                <button
-                  type="submit"
-                  className="sb-live-button"
-                  data-testid="live-reauth-button"
-                  disabled={writeBusy}
-                >
-                  Re-authenticate owner
-                </button>
-                <span
-                  className="sb-live-conn-state"
-                  data-testid="live-reauth-state"
-                  data-reauth={reauthActive ? 'fresh' : 'none'}
-                >
-                  <span
-                    className={`ph ${reauthActive ? 'ph-check-circle' : 'ph-lock-simple'}`}
-                    aria-hidden="true"
-                  />
-                  {reauthActive ? 'Fresh reauthentication recorded' : 'Not reauthenticated'}
-                </span>
-              </div>
-            </form>
-            <form
-              className="sb-live-form"
-              data-testid="live-submit-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                reviewSubmit();
-              }}
-            >
-              <label className="sb-live-field">
-                <span>Task id</span>
-                <input
-                  type="text"
-                  name="task-id"
-                  data-testid="live-task-id-input"
-                  value={taskIdInput}
-                  autoComplete="off"
-                  spellCheck={false}
-                  onChange={(event) => setTaskIdInput(event.target.value)}
-                />
-              </label>
-              <label className="sb-live-field">
-                <span>Goal</span>
-                <input
-                  type="text"
-                  name="goal"
-                  data-testid="live-goal-input"
-                  value={goalInput}
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-describedby="live-goal-note"
-                  onChange={(event) => changeGoal(event.target.value)}
-                />
-              </label>
-              <p className="sb-live-hint" id="live-goal-note" data-testid="live-goal-note">
-                Required free-text goal: 1-{LIVE_GOAL_MAX_CHARS} characters with non-whitespace
-                text, without control characters or U+2028/U+2029 line/paragraph separators. Stored
-                as a draft on this device per project and sent only after confirmation.
-              </p>
-              {goalDraftLabel !== null ? (
-                <div className="sb-live-banner" role="alert" data-testid="live-goal-draft-error">
-                  <span className="ph ph-warning-circle" aria-hidden="true" />
-                  <span>Goal draft storage rejected: {goalDraftLabel}</span>
-                </div>
-              ) : null}
-              <div className="sb-live-actions">
-                <button
-                  type="submit"
-                  className="sb-live-primary"
-                  data-testid="live-submit-review"
-                  disabled={writeBusy}
-                >
-                  Review submission
-                </button>
-              </div>
-            </form>
-            {pendingSubmit !== null ? (
-              <div
-                className="sb-live-confirm"
-                role="group"
-                aria-label="Confirm task submission"
-                data-testid="live-submit-confirm-panel"
-              >
-                <p data-testid="live-submit-confirm-text">
-                  Submit task <code>{pendingSubmit.taskId}</code> to project{' '}
-                  <code>{connectedProject}</code>? This creates a queued task in the product API
-                  with the goal <code>{pendingSubmit.goal}</code>.
-                </p>
-                <div className="sb-live-actions">
-                  <button
-                    type="button"
-                    className="sb-live-primary"
-                    data-testid="live-submit-confirm"
-                    disabled={writeBusy}
-                    onClick={() => {
-                      void confirmSubmit();
-                    }}
-                  >
-                    Confirm submit task
-                  </button>
-                  <button
-                    type="button"
-                    className="sb-live-button"
-                    data-testid="live-submit-close"
-                    disabled={writeBusy}
-                    onClick={() => {
-                      setPendingSubmit(null);
-                      setWriteError(null);
-                    }}
-                  >
-                    Close confirmation
-                  </button>
-                </div>
-              </div>
-            ) : null}
-            {writeError !== null ? (
-              <div className="sb-live-banner" role="alert" data-testid="live-write-error">
+        </>
+      ) : (
+        <LiveWorkbench
+          storage={storage}
+          title={title}
+          approvalStatus={
+            approvalList === null
+              ? 'Approvals: not loaded'
+              : `Approvals: ${approvalList.approvals.length}${approvalList.truncated ? '+' : ''} pending`
+          }
+          approvalsPending={(approvalList?.approvals.length ?? 0) > 0}
+          emergencyStatus={
+            emergencyState === null
+              ? 'Emergency stop: not loaded'
+              : `Emergency stop: ${emergencyState.active ? 'active' : 'inactive'}`
+          }
+          emergencyActive={emergencyState?.active === true}
+          banner={
+            error !== null ? (
+              <div className="sb-live-banner" role="alert" data-testid="live-error">
                 <span className="ph ph-warning-circle" aria-hidden="true" />
-                <span>{writeError}</span>
+                <span>{error}</span>
               </div>
-            ) : null}
-            {writeStatus !== null ? (
-              <p className="sb-live-status" role="status" data-testid="live-write-status">
-                {writeStatus}
-              </p>
-            ) : null}
-          </section>
-
-          <div className="sb-live-grid">
-            <section className="sb-live-card" aria-label="Live task list">
-              <h2>Tasks</h2>
-              {taskList === null ? (
-                <p className="sb-live-empty" data-testid="live-task-list-empty">
-                  No task list loaded.
-                </p>
-              ) : taskList.tasks.length === 0 ? (
-                <p className="sb-live-empty" data-testid="live-task-list-empty">
-                  No tasks in this project.
-                </p>
-              ) : (
-                <ul
-                  className="sb-live-tasks"
-                  data-testid="live-task-list"
-                  aria-label="Tasks"
-                  tabIndex={0}
-                >
-                  {taskList.tasks.map((task) => {
-                    const selected = task.task_id === selectedTaskId;
-                    return (
-                      <li key={task.task_id}>
-                        <button
-                          type="button"
-                          className={`sb-live-task${selected ? ' sb-live-task--selected' : ''}`}
-                          data-testid={`live-task-${task.task_id}`}
-                          aria-pressed={selected}
-                          aria-current={selected ? 'true' : undefined}
-                          onClick={() => {
-                            setSelectedTaskId(task.task_id);
-                            if (connectedProject !== null) {
-                              const stored = readLiveDraft(storage, connectedProject, task.task_id);
-                              setDraft(stored.ok ? stored.value : '');
-                              setDraftLabel(stored.ok ? null : stored.label);
-                            }
-                          }}
-                        >
-                          <span className="sb-live-task-head">
-                            <code className="sb-live-task-id">{task.task_id}</code>
-                            <StatusPill status={task.status} waitReason={task.wait_reason} />
-                          </span>
-                          <span className="sb-live-task-meta">{taskMeta(task).join(' · ')}</span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-              {taskList?.truncated ? (
-                <p className="sb-live-hint" data-testid="live-task-list-truncated">
-                  The list is capped at 256 tasks; older tasks are not shown.
-                </p>
-              ) : null}
-            </section>
-
-            <section className="sb-live-card" aria-label="Live task stream">
-              {selectedTask === null ? (
-                <p className="sb-live-empty" data-testid="live-stream-empty">
-                  Select a task to follow its recorded events.
-                </p>
-              ) : (
-                <>
-                  <div className="sb-live-stream-head">
-                    <h2>
-                      Stream <code>{selectedTask.task_id}</code>
-                    </h2>
-                    <span
-                      className="sb-live-conn-state"
-                      data-testid="live-stream-phase"
-                      data-phase={activeStream.phase}
-                    >
-                      <span
-                        className={`ph ${PHASE_ICONS[activeStream.phase]}`}
-                        aria-hidden="true"
-                      />
-                      {phaseLabel(activeStream)}
-                    </span>
-                  </div>
-                  <p className="sb-live-hint" data-testid="live-stream-count">
-                    {events.length} recorded events · last sequence {activeStream.lastSeq}
-                    {cursorStored ? ' · cursor retained on this device' : ''}
-                  </p>
-                  <p
-                    className="sb-live-hint"
-                    data-testid="live-cursor-state"
-                    data-cursor-state={cursorState}
+            ) : null
+          }
+          left={
+            <>
+              <section className="sb-live-card" aria-label="Connection">
+                <div className="sb-live-connbar">
+                  <span className="sb-live-conn-item">
+                    <span className="ph ph-folder" aria-hidden="true" /> Project{' '}
+                    <code data-testid="live-project">{connectedProject}</code>
+                  </span>
+                  <span
+                    className="sb-live-conn-state"
+                    data-testid="live-phase"
+                    data-phase={activeStream.phase}
                   >
-                    {cursorState === 'restored'
-                      ? 'Resumed from the stored cursor for this task.'
-                      : cursorState === 'cleared'
-                        ? 'Stored cursor cleared; the next stream will start fresh.'
-                        : 'Fresh stream start; no stored cursor was restored.'}
-                  </p>
-                  {cursorLabel !== null ? (
-                    <div className="sb-live-banner" role="alert" data-testid="live-cursor-error">
-                      <span className="ph ph-warning-circle" aria-hidden="true" />
-                      <span>Cursor storage rejected: {cursorLabel}</span>
-                    </div>
-                  ) : null}
-                  <p
-                    className="sb-live-status"
-                    role="status"
-                    data-testid="live-stream-announcement"
-                  >
-                    {events.length === 0 ? 'No recorded events yet.' : groupAnnouncement(groups)}
-                  </p>
-                  {activeStream.phase === 'resync' ? (
-                    <div className="sb-live-banner" role="alert" data-testid="live-resync">
-                      <span className="ph ph-warning-circle" aria-hidden="true" />
-                      <span>
-                        Resync required: events before sequence {activeStream.resyncMinSeq ?? '?'}{' '}
-                        were pruned and are not shown. The stream never skips events silently.
-                      </span>
-                    </div>
-                  ) : null}
-                  {activeStream.phase === 'failed' ? (
-                    <div className="sb-live-banner" role="alert" data-testid="live-stream-failed">
-                      <span className="ph ph-x-circle" aria-hidden="true" />
-                      <span>
-                        Stream failed: {failureText(activeStream.failure)}
-                        {activeStream.failure === 'invalid_cursor' ||
-                        activeStream.failure === 'cursor_binding_mismatch'
-                          ? cursorState === 'cleared'
-                            ? ' It was cleared. Choose Restart stream to load the events from the start.'
-                            : ' It could not be cleared, so Restart stream will be refused again. Allow this site to change its stored data and retry.'
-                          : null}
-                      </span>
-                    </div>
-                  ) : null}
+                    <span className={`ph ${PHASE_ICONS[activeStream.phase]}`} aria-hidden="true" />
+                    {phaseLabel(activeStream)}
+                  </span>
                   <div className="sb-live-actions">
                     <button
                       type="button"
                       className="sb-live-button"
-                      data-testid="live-restart-stream"
-                      onClick={restartStream}
+                      data-testid="live-reload-tasks"
+                      disabled={busy || connectedProject === null}
+                      onClick={() => {
+                        if (connectedProject !== null) {
+                          void loadTasks(connectedProject);
+                        }
+                      }}
                     >
-                      Restart stream
+                      Reload tasks
+                    </button>
+                    <button
+                      type="button"
+                      className="sb-live-button"
+                      data-testid="live-disconnect"
+                      onClick={disconnect}
+                    >
+                      Disconnect
                     </button>
                   </div>
-                  {events.length === 0 ? (
-                    <p className="sb-live-empty" data-testid="live-events-empty">
-                      No recorded events yet.
+                </div>
+              </section>
+
+              <LiveTaskListSection
+                taskList={taskList}
+                selectedTaskId={selectedTaskId}
+                onSelect={selectTask}
+              />
+              <details className="sb-live-about">
+                <summary>About this view</summary>
+                {note}
+              </details>
+            </>
+          }
+          centre={
+            <>
+              <section className="sb-live-card" aria-label="Live task stream">
+                {selectedTask === null ? (
+                  <p className="sb-live-empty" data-testid="live-stream-empty">
+                    Select a task to follow its recorded events.
+                  </p>
+                ) : (
+                  <>
+                    <div className="sb-live-stream-head">
+                      <h2>
+                        Stream <code>{selectedTask.task_id}</code>
+                      </h2>
+                      <span
+                        className="sb-live-conn-state"
+                        data-testid="live-stream-phase"
+                        data-phase={activeStream.phase}
+                      >
+                        <span
+                          className={`ph ${PHASE_ICONS[activeStream.phase]}`}
+                          aria-hidden="true"
+                        />
+                        {phaseLabel(activeStream)}
+                      </span>
+                    </div>
+                    <p className="sb-live-hint" data-testid="live-stream-count">
+                      {events.length} recorded events · last sequence {activeStream.lastSeq}
+                      {cursorStored ? ' · cursor retained on this device' : ''}
                     </p>
-                  ) : (
-                    <ol
-                      className="sb-live-events"
-                      data-testid="live-events"
-                      aria-label="Recorded events"
-                      tabIndex={0}
+                    <p
+                      className="sb-live-hint"
+                      data-testid="live-cursor-state"
+                      data-cursor-state={cursorState}
                     >
-                      {items.map((item) => (
-                        <li key={item.seq} data-testid={`live-event-${item.seq}`}>
-                          <span className="sb-live-event-seq">#{item.seq}</span>
-                          <span className={`ph ${item.icon}`} aria-hidden="true" />
-                          <span className="sb-live-event-label">{item.label}</span>
-                          {item.detail !== null ? (
-                            <span className="sb-live-event-detail">{item.detail}</span>
-                          ) : null}
-                        </li>
-                      ))}
-                    </ol>
-                  )}
-                  <div className="sb-live-draft">
-                    <label className="sb-live-field" htmlFor="live-draft-input">
-                      <span>Composer draft (not sent)</span>
-                    </label>
-                    <textarea
-                      id="live-draft-input"
-                      data-testid="live-draft"
-                      value={draft}
-                      rows={4}
-                      maxLength={4000}
-                      onChange={(event) => changeDraft(event.target.value)}
-                    />
-                    <p className="sb-live-hint" data-testid="live-draft-note">
-                      Drafts stay on this device per project and task and are never sent
-                      automatically. Use the goal field in the owner task submission section to send
-                      a goal; this per-task draft is not transmitted.
+                      {cursorState === 'restored'
+                        ? 'Resumed from the stored cursor for this task.'
+                        : cursorState === 'cleared'
+                          ? 'Stored cursor cleared; the next stream will start fresh.'
+                          : 'Fresh stream start; no stored cursor was restored.'}
                     </p>
-                    {draftLabel !== null ? (
-                      <div className="sb-live-banner" role="alert" data-testid="live-draft-error">
+                    {cursorLabel !== null ? (
+                      <div className="sb-live-banner" role="alert" data-testid="live-cursor-error">
                         <span className="ph ph-warning-circle" aria-hidden="true" />
-                        <span>Draft storage rejected: {draftLabel}</span>
+                        <span>Cursor storage rejected: {cursorLabel}</span>
                       </div>
                     ) : null}
-                  </div>
-                </>
-              )}
-            </section>
-          </div>
-
-          {selectedTask !== null ? (
-            <section
-              className="sb-live-card"
-              aria-label="Task controls"
-              data-testid="live-task-controls"
-            >
-              <h2 ref={controlHeadingRef} tabIndex={-1}>
-                Task controls
-              </h2>
-              <p className="sb-live-hint" data-testid="live-controls-note">
-                Pause, stop, cancel or resume the selected task <code>{selectedTask.task_id}</code>{' '}
-                through the product API control route. Pause is offered only while the task status
-                allows it. Each action needs fresh owner reauthentication and an explicit
-                confirmation; approval creation and configuration stay outside this view.
-              </p>
-              <div className="sb-live-actions">
-                {LIVE_CONTROL_ACTIONS.filter(
-                  (action) =>
-                    action !== 'pause' || LIVE_PAUSABLE_STATUSES.includes(selectedTask.status),
-                ).map((action) => (
-                  <button
-                    key={action}
-                    type="button"
-                    className="sb-live-button"
-                    data-testid={`live-control-${action}`}
-                    disabled={controlBusy}
-                    onClick={(event) => {
-                      controlTriggerRef.current = event.currentTarget;
-                      reviewControl(action);
-                    }}
-                  >
-                    {CONTROL_BUTTON_LABELS[action]}
-                  </button>
-                ))}
-              </div>
-              {pendingControl !== null ? (
-                <div
-                  className="sb-live-confirm"
-                  role="group"
-                  aria-label="Confirm task control"
-                  data-testid="live-control-confirm-panel"
-                >
-                  <p data-testid="live-control-confirm-text">
-                    {CONTROL_ACTION_VERBS[pendingControl.action]} task <code>{selectedTaskId}</code>{' '}
-                    in project <code>{connectedProject}</code> at expected version{' '}
-                    <code>{pendingControl.expectedVersion}</code>? This sends one control request to
-                    the product API.
-                    {pendingControl.action === 'pause'
-                      ? ' The task keeps its last saved checkpoint; later unsaved work is not captured. A provider call already in flight is not cancelled; its answer may be discarded and the call repeated after resume, at extra cost.'
-                      : ''}
-                  </p>
-                  <div className="sb-live-actions">
-                    <button
-                      type="button"
-                      className="sb-live-primary"
-                      data-testid="live-control-confirm"
-                      ref={controlConfirmRef}
-                      aria-disabled={controlBusy}
-                      onClick={() => {
-                        void confirmControl();
-                      }}
+                    <p
+                      className="sb-live-status"
+                      role="status"
+                      data-testid="live-stream-announcement"
                     >
-                      Confirm {pendingControl.action} task
-                    </button>
-                    <button
-                      type="button"
-                      className="sb-live-button"
-                      data-testid="live-control-close"
-                      aria-disabled={controlBusy}
-                      onClick={closeControlConfirm}
-                    >
-                      Close confirmation
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-              {controlError !== null ? (
-                <div className="sb-live-banner" role="alert" data-testid="live-control-error">
-                  <span className="ph ph-warning-circle" aria-hidden="true" />
-                  <span>{controlError}</span>
-                </div>
-              ) : null}
-              {controlStatus !== null ? (
-                <p className="sb-live-status" role="status" data-testid="live-control-status">
-                  {controlStatus}
-                </p>
-              ) : null}
-            </section>
-          ) : null}
-
-          {selectedTask !== null ? (
-            <section className="sb-live-card" aria-label="Steering" data-testid="live-steering">
-              <h2>Steering</h2>
-              <p className="sb-live-hint" data-testid="live-steering-note">
-                Send a steering request for the selected task <code>{selectedTask.task_id}</code>{' '}
-                through the product API steering route. At least one of an optional note,
-                invalidated steps or invalidated approvals is required; approval creation and
-                configuration stay outside this view.
-              </p>
-              <form
-                className="sb-live-form"
-                data-testid="live-steer-form"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  steerTriggerRef.current = steerReviewRef.current;
-                  reviewSteer();
-                }}
-              >
-                <label className="sb-live-field">
-                  <span>Steering note (optional)</span>
-                  <input
-                    type="text"
-                    name="steer-note"
-                    data-testid="live-steer-note-input"
-                    value={steerNote}
-                    autoComplete="off"
-                    spellCheck={false}
-                    aria-describedby={
-                      steerNoteInvalid
-                        ? 'live-steer-note-hint live-steer-note-error'
-                        : 'live-steer-note-hint'
-                    }
-                    aria-invalid={steerNoteInvalid ? true : undefined}
-                    onChange={(event) => setSteerNote(event.target.value)}
-                  />
-                </label>
-                <p
-                  className="sb-live-hint"
-                  id="live-steer-note-hint"
-                  data-testid="live-steer-note-hint"
-                >
-                  Optional steering note: when present 1-{LIVE_NOTE_MAX_CHARS} characters without
-                  control characters. The note is sent only after confirmation with the expected
-                  version, from step and any invalidated steps or approvals of the selected task.
-                </p>
-                <label className="sb-live-field">
-                  <span>Invalidated steps (optional)</span>
-                  <input
-                    type="text"
-                    name="steer-invalidated-steps"
-                    data-testid="live-steer-steps-input"
-                    value={steerStepsInput}
-                    autoComplete="off"
-                    spellCheck={false}
-                    aria-describedby={
-                      steerStepsInvalid
-                        ? 'live-steer-steps-hint live-steer-steps-error'
-                        : 'live-steer-steps-hint'
-                    }
-                    aria-invalid={steerStepsInvalid ? true : undefined}
-                    onChange={(event) => setSteerStepsInput(event.target.value)}
-                  />
-                </label>
-                <p
-                  className="sb-live-hint"
-                  id="live-steer-steps-hint"
-                  data-testid="live-steer-steps-hint"
-                >
-                  Optional comma-separated whole step numbers, each at least the from step
-                  (currently {selectedTask.step}); at most {LIVE_STEER_MAX_ITEMS} unique steps up to{' '}
-                  {LIVE_STEP_MAX}.
-                </p>
-                <label className="sb-live-field">
-                  <span>Invalidated approvals (optional)</span>
-                  <input
-                    type="text"
-                    name="steer-invalidated-approvals"
-                    data-testid="live-steer-approvals-input"
-                    value={steerApprovalsInput}
-                    autoComplete="off"
-                    spellCheck={false}
-                    aria-describedby={
-                      steerApprovalsInvalid
-                        ? 'live-steer-approvals-hint live-steer-approvals-error'
-                        : 'live-steer-approvals-hint'
-                    }
-                    aria-invalid={steerApprovalsInvalid ? true : undefined}
-                    onChange={(event) => setSteerApprovalsInput(event.target.value)}
-                  />
-                </label>
-                <p
-                  className="sb-live-hint"
-                  id="live-steer-approvals-hint"
-                  data-testid="live-steer-approvals-hint"
-                >
-                  Optional comma-separated approval ids of 1-64 characters (letters, digits, _, -,
-                  ., :); at most {LIVE_STEER_MAX_ITEMS}.
-                </p>
-                <div className="sb-live-actions">
-                  <button
-                    type="submit"
-                    className="sb-live-primary"
-                    data-testid="live-steer-review"
-                    ref={steerReviewRef}
-                    disabled={steerBusy}
-                  >
-                    Review steering
-                  </button>
-                </div>
-              </form>
-              {pendingSteer !== null ? (
-                <div
-                  className="sb-live-confirm"
-                  role="group"
-                  aria-label="Confirm steering"
-                  data-testid="live-steer-confirm-panel"
-                >
-                  <p data-testid="live-steer-confirm-text">
-                    Steer task <code>{selectedTaskId}</code> in project{' '}
-                    <code>{connectedProject}</code> from step <code>{pendingSteer.fromStep}</code>{' '}
-                    at expected version <code>{pendingSteer.expectedVersion}</code> with the note{' '}
-                    <code>{pendingSteer.note ?? 'none'}</code>, invalidated steps{' '}
-                    <code>
-                      {pendingSteer.invalidatedSteps.length === 0
-                        ? 'none'
-                        : pendingSteer.invalidatedSteps.join(', ')}
-                    </code>{' '}
-                    and invalidated approvals{' '}
-                    <code>
-                      {pendingSteer.invalidatedApprovals.length === 0
-                        ? 'none'
-                        : pendingSteer.invalidatedApprovals.join(', ')}
-                    </code>
-                    ? This sends one steering request to the product API.
-                  </p>
-                  <div className="sb-live-actions">
-                    <button
-                      type="button"
-                      className="sb-live-primary"
-                      data-testid="live-steer-confirm"
-                      ref={steerConfirmRef}
-                      aria-disabled={steerBusy}
-                      onClick={() => {
-                        void confirmSteer();
-                      }}
-                    >
-                      Confirm steering
-                    </button>
-                    <button
-                      type="button"
-                      className="sb-live-button"
-                      data-testid="live-steer-close"
-                      aria-disabled={steerBusy}
-                      onClick={closeSteerConfirm}
-                    >
-                      Close confirmation
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-              {steerError !== null ? (
-                <div
-                  className="sb-live-banner"
-                  role="alert"
-                  data-testid="live-steer-error"
-                  id={
-                    steerNoteInvalid
-                      ? 'live-steer-note-error'
-                      : steerStepsInvalid
-                        ? 'live-steer-steps-error'
-                        : steerApprovalsInvalid
-                          ? 'live-steer-approvals-error'
-                          : undefined
-                  }
-                >
-                  <span className="ph ph-warning-circle" aria-hidden="true" />
-                  <span>{steerError}</span>
-                </div>
-              ) : null}
-              {steerStatus !== null ? (
-                <p className="sb-live-status" role="status" data-testid="live-steer-status">
-                  {steerStatus}
-                </p>
-              ) : null}
-            </section>
-          ) : null}
-
-          <section
-            className="sb-live-card"
-            aria-label="Approval inbox"
-            data-testid="live-approval-inbox"
-          >
-            <h2>Approval inbox</h2>
-            <p className="sb-live-hint" data-testid="live-approval-note">
-              Pending approvals for the connected project. Reading the inbox never authorizes
-              anything; approving or denying needs fresh owner reauthentication and an explicit
-              confirmation with the expected scope hash.
-            </p>
-            <div className="sb-live-actions">
-              <button
-                type="button"
-                className="sb-live-button"
-                data-testid="live-approval-load"
-                ref={approvalFallbackRef}
-                disabled={approvalLoadBusy}
-                onClick={() => {
-                  void loadApprovals();
-                }}
-              >
-                Load pending approvals
-              </button>
-            </div>
-            {approvalList === null ? (
-              <p className="sb-live-empty" data-testid="live-approval-empty">
-                No pending approvals loaded.
-              </p>
-            ) : approvalList.approvals.length === 0 ? (
-              <p className="sb-live-empty" data-testid="live-approval-empty">
-                No pending approvals in this project.
-              </p>
-            ) : (
-              <ul className="sb-live-approvals" data-testid="live-approval-list">
-                {approvalList.approvals.map((approval) => (
-                  <li
-                    key={approval.approval_id}
-                    className="sb-live-approval"
-                    data-testid={`live-approval-${approval.approval_id}`}
-                  >
-                    <span className="sb-live-task-head">
-                      <code className="sb-live-task-id">{approval.approval_id}</code>
-                      <span className="sb-live-conn-state">
-                        <span className="ph ph-shield-check" aria-hidden="true" />
-                        {approval.status}
-                      </span>
-                    </span>
-                    <span className="sb-live-task-meta">
-                      Project {approval.project_id} · Task{' '}
-                      {approval.task_id.length > 0 ? approval.task_id : 'project scope'} · Tool{' '}
-                      {approval.tool} · Operation {approval.operation} · Target {approval.target} ·
-                      Risk {approval.risk}
-                    </span>
-                    <span className="sb-live-task-meta">
-                      Credential scope:{' '}
-                      {approval.credential_scope.length === 0
-                        ? 'none'
-                        : approval.credential_scope.join(', ')}{' '}
-                      · One-time: {approval.one_time ? 'yes' : 'no'} · Created{' '}
-                      {formatLiveTimestamp(approval.created_at)} ·{' '}
-                      {approval.expires_at === null
-                        ? 'No expiry'
-                        : `Expires ${formatLiveTimestamp(approval.expires_at)}`}
-                    </span>
-                    <span className="sb-live-task-meta">
-                      Scope hash <code>{approval.scope_hash}</code> · Decided{' '}
-                      {approval.decided_at === null
-                        ? 'None'
-                        : formatLiveTimestamp(approval.decided_at)}{' '}
-                      · Decided by {approval.decided_by === null ? 'None' : approval.decided_by}
-                    </span>
-                    <pre
-                      className="sb-live-approval-parameters"
-                      data-testid={`live-approval-parameters-${approval.approval_id}`}
-                    >
-                      {formatApprovalParameters(approval.parameters)}
-                    </pre>
+                      {events.length === 0 ? 'No recorded events yet.' : groupAnnouncement(groups)}
+                    </p>
+                    {activeStream.phase === 'resync' ? (
+                      <div className="sb-live-banner" role="alert" data-testid="live-resync">
+                        <span className="ph ph-warning-circle" aria-hidden="true" />
+                        <span>
+                          Resync required: events before sequence {activeStream.resyncMinSeq ?? '?'}{' '}
+                          were pruned and are not shown. The stream never skips events silently.
+                        </span>
+                      </div>
+                    ) : null}
+                    {activeStream.phase === 'failed' ? (
+                      <div className="sb-live-banner" role="alert" data-testid="live-stream-failed">
+                        <span className="ph ph-x-circle" aria-hidden="true" />
+                        <span>
+                          Stream failed: {failureText(activeStream.failure)}
+                          {activeStream.failure === 'invalid_cursor' ||
+                          activeStream.failure === 'cursor_binding_mismatch'
+                            ? cursorState === 'cleared'
+                              ? ' It was cleared. Choose Restart stream to load the events from the start.'
+                              : ' It could not be cleared, so Restart stream will be refused again. Allow this site to change its stored data and retry.'
+                            : null}
+                        </span>
+                      </div>
+                    ) : null}
                     <div className="sb-live-actions">
                       <button
                         type="button"
                         className="sb-live-button"
-                        data-testid={`live-approval-approve-${approval.approval_id}`}
-                        disabled={approvalBusy}
-                        onClick={(event) => {
-                          approvalTriggerRef.current = event.currentTarget;
-                          reviewApproval(approval, 'approve');
+                        data-testid="live-restart-stream"
+                        onClick={restartStream}
+                      >
+                        Restart stream
+                      </button>
+                    </div>
+                    {events.length === 0 ? (
+                      <p className="sb-live-empty" data-testid="live-events-empty">
+                        No recorded events yet.
+                      </p>
+                    ) : (
+                      <ol
+                        className="sb-live-events"
+                        data-testid="live-events"
+                        aria-label="Recorded events"
+                        tabIndex={0}
+                      >
+                        {items.map((item) => (
+                          <li key={item.seq} data-testid={`live-event-${item.seq}`}>
+                            <span className="sb-live-event-seq">#{item.seq}</span>
+                            <span className={`ph ${item.icon}`} aria-hidden="true" />
+                            <span className="sb-live-event-label">{item.label}</span>
+                            {item.detail !== null ? (
+                              <span className="sb-live-event-detail">{item.detail}</span>
+                            ) : null}
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                    <div className="sb-live-draft">
+                      <label className="sb-live-field" htmlFor="live-draft-input">
+                        <span>Composer draft (not sent)</span>
+                      </label>
+                      <textarea
+                        id="live-draft-input"
+                        data-testid="live-draft"
+                        value={draft}
+                        rows={4}
+                        maxLength={4000}
+                        onChange={(event) => changeDraft(event.target.value)}
+                      />
+                      <p className="sb-live-hint" data-testid="live-draft-note">
+                        Drafts stay on this device per project and task and are never sent
+                        automatically. Use the goal field in the owner task submission section to
+                        send a goal; this per-task draft is not transmitted.
+                      </p>
+                      {draftLabel !== null ? (
+                        <div className="sb-live-banner" role="alert" data-testid="live-draft-error">
+                          <span className="ph ph-warning-circle" aria-hidden="true" />
+                          <span>Draft storage rejected: {draftLabel}</span>
+                        </div>
+                      ) : null}
+                    </div>
+                  </>
+                )}
+              </section>
+              <section className="sb-live-card" aria-label="Owner task submission">
+                <h2>Submit a task (owner)</h2>
+                <p className="sb-live-hint" data-testid="live-write-note">
+                  Writing requires an owner session and fresh reauthentication within the server
+                  window. The task id and a bounded goal (1-{LIVE_GOAL_MAX_CHARS} characters,
+                  non-blank on one line, without control characters or line/paragraph separators)
+                  are sent after confirmation; the per-task free-text draft stays on this device.
+                </p>
+                <form
+                  className="sb-live-form"
+                  data-testid="live-reauth-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void reauthenticate();
+                  }}
+                >
+                  <label className="sb-live-field">
+                    <span>Owner reauthentication secret</span>
+                    <input
+                      type="password"
+                      name="owner-reauth-secret"
+                      data-testid="live-reauth-secret-input"
+                      value={reauthSecret}
+                      autoComplete="off"
+                      spellCheck={false}
+                      onChange={(event) => setReauthSecret(event.target.value)}
+                    />
+                  </label>
+                  <div className="sb-live-actions">
+                    <button
+                      type="submit"
+                      className="sb-live-button"
+                      data-testid="live-reauth-button"
+                      disabled={writeBusy}
+                    >
+                      Re-authenticate owner
+                    </button>
+                    <span
+                      className="sb-live-conn-state"
+                      data-testid="live-reauth-state"
+                      data-reauth={reauthActive ? 'fresh' : 'none'}
+                    >
+                      <span
+                        className={`ph ${reauthActive ? 'ph-check-circle' : 'ph-lock-simple'}`}
+                        aria-hidden="true"
+                      />
+                      {reauthActive ? 'Fresh reauthentication recorded' : 'Not reauthenticated'}
+                    </span>
+                  </div>
+                </form>
+                <form
+                  className="sb-live-form"
+                  data-testid="live-submit-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    reviewSubmit();
+                  }}
+                >
+                  <label className="sb-live-field">
+                    <span>Task id</span>
+                    <input
+                      type="text"
+                      name="task-id"
+                      data-testid="live-task-id-input"
+                      value={taskIdInput}
+                      autoComplete="off"
+                      spellCheck={false}
+                      onChange={(event) => setTaskIdInput(event.target.value)}
+                    />
+                  </label>
+                  <label className="sb-live-field">
+                    <span>Goal</span>
+                    <input
+                      type="text"
+                      name="goal"
+                      data-testid="live-goal-input"
+                      value={goalInput}
+                      autoComplete="off"
+                      spellCheck={false}
+                      aria-describedby="live-goal-note"
+                      onChange={(event) => changeGoal(event.target.value)}
+                    />
+                  </label>
+                  <p className="sb-live-hint" id="live-goal-note" data-testid="live-goal-note">
+                    Required free-text goal: 1-{LIVE_GOAL_MAX_CHARS} characters with non-whitespace
+                    text, without control characters or U+2028/U+2029 line/paragraph separators.
+                    Stored as a draft on this device per project and sent only after confirmation.
+                  </p>
+                  {goalDraftLabel !== null ? (
+                    <div
+                      className="sb-live-banner"
+                      role="alert"
+                      data-testid="live-goal-draft-error"
+                    >
+                      <span className="ph ph-warning-circle" aria-hidden="true" />
+                      <span>Goal draft storage rejected: {goalDraftLabel}</span>
+                    </div>
+                  ) : null}
+                  <div className="sb-live-actions">
+                    <button
+                      type="submit"
+                      className="sb-live-primary"
+                      data-testid="live-submit-review"
+                      disabled={writeBusy}
+                    >
+                      Review submission
+                    </button>
+                  </div>
+                </form>
+                {pendingSubmit !== null ? (
+                  <div
+                    className="sb-live-confirm"
+                    role="group"
+                    aria-label="Confirm task submission"
+                    data-testid="live-submit-confirm-panel"
+                  >
+                    <p data-testid="live-submit-confirm-text">
+                      Submit task <code>{pendingSubmit.taskId}</code> to project{' '}
+                      <code>{connectedProject}</code>? This creates a queued task in the product API
+                      with the goal <code>{pendingSubmit.goal}</code>.
+                    </p>
+                    <div className="sb-live-actions">
+                      <button
+                        type="button"
+                        className="sb-live-primary"
+                        data-testid="live-submit-confirm"
+                        disabled={writeBusy}
+                        onClick={() => {
+                          void confirmSubmit();
                         }}
                       >
-                        Approve approval
+                        Confirm submit task
                       </button>
                       <button
                         type="button"
                         className="sb-live-button"
-                        data-testid={`live-approval-deny-${approval.approval_id}`}
-                        disabled={approvalBusy}
-                        onClick={(event) => {
-                          approvalTriggerRef.current = event.currentTarget;
-                          reviewApproval(approval, 'deny');
+                        data-testid="live-submit-close"
+                        disabled={writeBusy}
+                        onClick={() => {
+                          setPendingSubmit(null);
+                          setWriteError(null);
                         }}
                       >
-                        Deny approval
+                        Close confirmation
                       </button>
                     </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {approvalList?.truncated ? (
-              <p className="sb-live-hint" data-testid="live-approval-list-truncated">
-                The inbox is capped at {LIVE_APPROVAL_LIST_LIMIT} pending approvals; more may exist.
-              </p>
-            ) : null}
-            {pendingApproval !== null ? (
-              <div
-                className="sb-live-confirm"
-                role="group"
-                aria-label="Confirm approval decision"
-                data-testid="live-approval-confirm-panel"
-              >
-                <p data-testid="live-approval-confirm-text">
-                  {pendingApproval.decision === 'approve' ? 'Approve' : 'Deny'} approval{' '}
-                  <code>{pendingApproval.approvalId}</code> in project{' '}
-                  <code>{connectedProject}</code> with expected scope hash{' '}
-                  <code>{pendingApproval.scopeHash}</code>? This sends one decision request to the
-                  product API.
-                </p>
-                <div className="sb-live-actions">
-                  <button
-                    type="button"
-                    className="sb-live-primary"
-                    data-testid="live-approval-confirm"
-                    ref={approvalConfirmRef}
-                    aria-disabled={approvalBusy}
-                    onClick={() => {
-                      void confirmApproval();
-                    }}
-                  >
-                    Confirm approval decision
-                  </button>
-                  <button
-                    type="button"
-                    className="sb-live-button"
-                    data-testid="live-approval-close"
-                    aria-disabled={approvalBusy}
-                    onClick={closeApprovalConfirm}
-                  >
-                    Close confirmation
-                  </button>
-                </div>
-              </div>
-            ) : null}
-            {approvalError !== null ? (
-              <div className="sb-live-banner" role="alert" data-testid="live-approval-error">
-                <span className="ph ph-warning-circle" aria-hidden="true" />
-                <span>{approvalError}</span>
-              </div>
-            ) : null}
-            {approvalStatus !== null ? (
-              <p className="sb-live-status" role="status" data-testid="live-approval-status">
-                {approvalStatus}
-              </p>
-            ) : null}
-          </section>
-
-          <section className="sb-live-card" aria-label="Route scope" data-testid="live-route-scope">
-            <h2>Route scope</h2>
-            <p className="sb-live-hint" data-testid="live-route-scope-note">
-              Stored model/effort route-scope settings for the connected project. Loading, setting,
-              clearing and pin-approval requests are explicit; each write needs fresh owner
-              reauthentication and an explicit confirmation.
-            </p>
-            <div className="sb-live-actions">
-              <button
-                type="button"
-                className="sb-live-button"
-                data-testid="live-route-scope-load"
-                ref={routeScopeFallbackRef}
-                disabled={routeScopeLoadBusy}
-                onClick={() => {
-                  void loadRouteScope();
-                }}
-              >
-                Load route scope
-              </button>
-            </div>
-            {routeScopeList === null ? (
-              <p className="sb-live-empty" data-testid="live-route-scope-empty">
-                No route scope loaded.
-              </p>
-            ) : routeScopeList.settings.length === 0 ? (
-              <p className="sb-live-empty" data-testid="live-route-scope-empty">
-                No route scope settings in this project.
-              </p>
-            ) : (
-              <ul className="sb-live-approvals" data-testid="live-route-scope-list">
-                {routeScopeList.settings.map((setting) => (
-                  <li
-                    key={`${setting.scope}:${setting.scope_ref}`}
-                    className="sb-live-approval"
-                    data-testid={`live-route-scope-setting-${setting.scope}-${setting.scope_ref}`}
-                  >
-                    <span className="sb-live-task-head">
-                      <code className="sb-live-task-id">
-                        {setting.scope}:{setting.scope_ref}
-                      </code>
-                      <span className="sb-live-conn-state">
-                        <span className="ph ph-shield-check" aria-hidden="true" />
-                        {setting.route_mode}
-                      </span>
-                    </span>
-                    <span className="sb-live-task-meta">
-                      Scope {setting.scope} · Scope ref {setting.scope_ref} · Route mode{' '}
-                      {setting.route_mode} · Policy {setting.policy} · Local only{' '}
-                      {setting.local_only ? 'true' : 'false'}
-                    </span>
-                    <span className="sb-live-task-meta">
-                      Allowed providers{' '}
-                      {setting.allowed_providers === null
-                        ? 'None'
-                        : setting.allowed_providers.length === 0
-                          ? 'Empty list'
-                          : setting.allowed_providers.join(', ')}{' '}
-                      · Pinned provider {setting.pinned_provider ?? 'None'} · Pinned model{' '}
-                      {setting.pinned_model ?? 'None'} · Paid fallback authorized{' '}
-                      {setting.paid_fallback_authorized === null
-                        ? 'None'
-                        : setting.paid_fallback_authorized
-                          ? 'true'
-                          : 'false'}{' '}
-                      · Updated {formatLiveTimestamp(setting.updated_at)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {routeScopeList?.truncated ? (
-              <p className="sb-live-hint" data-testid="live-route-scope-list-truncated">
-                The route-scope listing is capped at {LIVE_ROUTE_SCOPE_LIST_LIMIT} settings; more
-                may exist.
-              </p>
-            ) : null}
-
-            <h3>Set route scope</h3>
-            <form
-              className="sb-live-form"
-              data-testid="live-route-scope-set-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                routeScopeTriggerRef.current = routeScopeSetTriggerRef.current;
-                reviewRouteScopeSet();
-              }}
-            >
-              <label className="sb-live-field">
-                <span>Scope</span>
-                <select
-                  name="route-scope-set-scope"
-                  data-testid="live-route-scope-set-scope"
-                  value={routeScopeSetScope}
-                  onChange={(event) =>
-                    setRouteScopeSetScope(event.target.value as LiveRouteScopeScope)
-                  }
+                  </div>
+                ) : null}
+                {writeError !== null ? (
+                  <div className="sb-live-banner" role="alert" data-testid="live-write-error">
+                    <span className="ph ph-warning-circle" aria-hidden="true" />
+                    <span>{writeError}</span>
+                  </div>
+                ) : null}
+                {writeStatus !== null ? (
+                  <p className="sb-live-status" role="status" data-testid="live-write-status">
+                    {writeStatus}
+                  </p>
+                ) : null}
+              </section>
+            </>
+          }
+          right={
+            <>
+              {selectedTask !== null ? (
+                <section
+                  className="sb-live-card"
+                  aria-label="Task controls"
+                  data-testid="live-task-controls"
                 >
-                  {LIVE_ROUTE_SCOPES.map((scope) => (
-                    <option key={scope} value={scope}>
-                      {scope}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="sb-live-field">
-                <span>Scope reference</span>
-                <input
-                  type="text"
-                  name="route-scope-set-scope-ref"
-                  data-testid="live-route-scope-set-scope-ref"
-                  value={routeScopeSetRefInput}
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-invalid={routeScopeInvalidField === 'set-scope-ref' ? true : undefined}
-                  aria-describedby={
-                    routeScopeInvalidField === 'set-scope-ref'
-                      ? 'live-route-scope-error'
-                      : undefined
-                  }
-                  onChange={(event) => setRouteScopeSetRefInput(event.target.value)}
-                />
-              </label>
-              <label className="sb-live-field">
-                <span>Route mode</span>
-                <select
-                  name="route-scope-set-mode"
-                  data-testid="live-route-scope-set-mode"
-                  value={routeScopeSetMode}
-                  onChange={(event) =>
-                    setRouteScopeSetMode(event.target.value as LiveRouteScopeMode)
-                  }
-                >
-                  {LIVE_ROUTE_MODES.map((mode) => (
-                    <option key={mode} value={mode}>
-                      {mode}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="sb-live-field">
-                <span>Policy</span>
-                <select
-                  name="route-scope-set-policy"
-                  data-testid="live-route-scope-set-policy"
-                  value={routeScopeSetPolicy}
-                  onChange={(event) =>
-                    setRouteScopeSetPolicy(event.target.value as LiveRouteScopePolicy)
-                  }
-                >
-                  {LIVE_ROUTE_POLICIES.map((policy) => (
-                    <option key={policy} value={policy}>
-                      {policy}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="sb-live-field">
-                <span>Local only</span>
-                <input
-                  type="checkbox"
-                  name="route-scope-set-local-only"
-                  data-testid="live-route-scope-set-local-only"
-                  checked={routeScopeSetLocalOnly}
-                  onChange={(event) => setRouteScopeSetLocalOnly(event.target.checked)}
-                />
-              </label>
-              <label className="sb-live-field">
-                <span>Allowed providers (optional, comma-separated)</span>
-                <input
-                  type="text"
-                  name="route-scope-set-allowed-providers"
-                  data-testid="live-route-scope-set-allowed-providers"
-                  value={routeScopeSetAllowedInput}
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-invalid={
-                    routeScopeInvalidField === 'set-allowed-providers' ? true : undefined
-                  }
-                  aria-describedby={
-                    routeScopeInvalidField === 'set-allowed-providers'
-                      ? 'live-route-scope-error'
-                      : undefined
-                  }
-                  onChange={(event) => setRouteScopeSetAllowedInput(event.target.value)}
-                />
-              </label>
-              <label className="sb-live-field">
-                <span>Pinned provider (optional)</span>
-                <input
-                  type="text"
-                  name="route-scope-set-pinned-provider"
-                  data-testid="live-route-scope-set-pinned-provider"
-                  value={routeScopeSetPinnedProviderInput}
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-invalid={routeScopeInvalidField === 'set-pinned-provider' ? true : undefined}
-                  aria-describedby={
-                    routeScopeInvalidField === 'set-pinned-provider'
-                      ? 'live-route-scope-error'
-                      : undefined
-                  }
-                  onChange={(event) => setRouteScopeSetPinnedProviderInput(event.target.value)}
-                />
-              </label>
-              <label className="sb-live-field">
-                <span>Pinned model (optional)</span>
-                <input
-                  type="text"
-                  name="route-scope-set-pinned-model"
-                  data-testid="live-route-scope-set-pinned-model"
-                  value={routeScopeSetPinnedModelInput}
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-invalid={routeScopeInvalidField === 'set-pinned-model' ? true : undefined}
-                  aria-describedby={
-                    routeScopeInvalidField === 'set-pinned-model'
-                      ? 'live-route-scope-error'
-                      : undefined
-                  }
-                  onChange={(event) => setRouteScopeSetPinnedModelInput(event.target.value)}
-                />
-              </label>
-              <label className="sb-live-field">
-                <span>Paid fallback authorized (optional)</span>
-                <select
-                  name="route-scope-set-paid-fallback"
-                  data-testid="live-route-scope-set-paid-fallback"
-                  value={routeScopeSetPaidFallback}
-                  onChange={(event) =>
-                    setRouteScopeSetPaidFallback(event.target.value as RouteScopePaidFallbackOption)
-                  }
-                >
-                  <option value="absent">Absent</option>
-                  <option value="true">true</option>
-                  <option value="false">false</option>
-                </select>
-              </label>
-              <label className="sb-live-field">
-                <span>Approval id (optional)</span>
-                <input
-                  type="text"
-                  name="route-scope-set-approval-id"
-                  data-testid="live-route-scope-set-approval-id"
-                  value={routeScopeSetApprovalInput}
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-invalid={routeScopeInvalidField === 'set-approval-id' ? true : undefined}
-                  aria-describedby={
-                    routeScopeInvalidField === 'set-approval-id'
-                      ? 'live-route-scope-error'
-                      : undefined
-                  }
-                  onChange={(event) => setRouteScopeSetApprovalInput(event.target.value)}
-                />
-              </label>
-              <div className="sb-live-actions">
-                <button
-                  type="submit"
-                  className="sb-live-primary"
-                  data-testid="live-route-scope-set-review"
-                  ref={routeScopeSetTriggerRef}
-                  disabled={routeScopeBusy}
-                >
-                  Review set route scope
-                </button>
-                <button
-                  type="button"
-                  className="sb-live-button"
-                  data-testid="live-route-scope-pin-request-set"
-                  disabled={routeScopeBusy}
-                  onClick={(event) => {
-                    routeScopeTriggerRef.current = event.currentTarget;
-                    reviewPinApproval('set');
-                  }}
-                >
-                  Request pin approval
-                </button>
-              </div>
-            </form>
-            {pendingRouteScopeSet !== null ? (
-              <div
-                className="sb-live-confirm"
-                role="group"
-                aria-label="Confirm route scope set"
-                data-testid="live-route-scope-set-confirm-panel"
-              >
-                <p data-testid="live-route-scope-set-confirm-text">
-                  Set route scope in project <code>{connectedProject}</code>: scope{' '}
-                  <code>{pendingRouteScopeSet.scope}</code>, scope_ref{' '}
-                  <code>{pendingRouteScopeSet.scopeRef}</code>, route_mode{' '}
-                  <code>{pendingRouteScopeSet.routeMode}</code>, policy{' '}
-                  <code>{pendingRouteScopeSet.policy}</code>, local_only{' '}
-                  <code>{pendingRouteScopeSet.localOnly ? 'true' : 'false'}</code>,
-                  allowed_providers{' '}
-                  <code>{routeScopeProvidersText(pendingRouteScopeSet.allowedProviders)}</code>,
-                  pinned_provider{' '}
-                  <code>{routeScopeTokenText(pendingRouteScopeSet.pinnedProvider)}</code>,
-                  pinned_model <code>{routeScopeTokenText(pendingRouteScopeSet.pinnedModel)}</code>,
-                  paid_fallback_authorized{' '}
-                  <code>{routeScopeBooleanText(pendingRouteScopeSet.paidFallbackAuthorized)}</code>,
-                  approval_id <code>{pendingRouteScopeSet.approvalId ?? 'Not sent (omitted)'}</code>
-                  ? This sends one route-scope set request to the product API.
-                </p>
-                <div className="sb-live-actions">
-                  <button
-                    type="button"
-                    className="sb-live-primary"
-                    data-testid="live-route-scope-set-confirm"
-                    ref={routeScopeConfirmRef}
-                    aria-disabled={routeScopeBusy}
-                    onClick={() => {
-                      void confirmRouteScopeSet();
-                    }}
-                  >
-                    Confirm set route scope
-                  </button>
-                  <button
-                    type="button"
-                    className="sb-live-button"
-                    data-testid="live-route-scope-set-close"
-                    aria-disabled={routeScopeBusy}
-                    onClick={closeRouteScopeGate}
-                  >
-                    Close confirmation
-                  </button>
-                </div>
-              </div>
-            ) : null}
-
-            <h3>Clear route scope</h3>
-            <form
-              className="sb-live-form"
-              data-testid="live-route-scope-clear-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                routeScopeTriggerRef.current = routeScopeClearTriggerRef.current;
-                reviewRouteScopeClear();
-              }}
-            >
-              <label className="sb-live-field">
-                <span>Scope</span>
-                <select
-                  name="route-scope-clear-scope"
-                  data-testid="live-route-scope-clear-scope"
-                  value={routeScopeClearScope}
-                  onChange={(event) =>
-                    setRouteScopeClearScope(event.target.value as LiveRouteScopeScope)
-                  }
-                >
-                  {LIVE_ROUTE_SCOPES.map((scope) => (
-                    <option key={scope} value={scope}>
-                      {scope}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="sb-live-field">
-                <span>Scope reference</span>
-                <input
-                  type="text"
-                  name="route-scope-clear-scope-ref"
-                  data-testid="live-route-scope-clear-scope-ref"
-                  value={routeScopeClearRefInput}
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-invalid={routeScopeInvalidField === 'clear-scope-ref' ? true : undefined}
-                  aria-describedby={
-                    routeScopeInvalidField === 'clear-scope-ref'
-                      ? 'live-route-scope-error'
-                      : undefined
-                  }
-                  onChange={(event) => setRouteScopeClearRefInput(event.target.value)}
-                />
-              </label>
-              <label className="sb-live-field">
-                <span>Approval id (optional)</span>
-                <input
-                  type="text"
-                  name="route-scope-clear-approval-id"
-                  data-testid="live-route-scope-clear-approval-id"
-                  value={routeScopeClearApprovalInput}
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-invalid={routeScopeInvalidField === 'clear-approval-id' ? true : undefined}
-                  aria-describedby={
-                    routeScopeInvalidField === 'clear-approval-id'
-                      ? 'live-route-scope-error'
-                      : undefined
-                  }
-                  onChange={(event) => setRouteScopeClearApprovalInput(event.target.value)}
-                />
-              </label>
-              <div className="sb-live-actions">
-                <button
-                  type="submit"
-                  className="sb-live-primary"
-                  data-testid="live-route-scope-clear-review"
-                  ref={routeScopeClearTriggerRef}
-                  disabled={routeScopeBusy}
-                >
-                  Review clear route scope
-                </button>
-                <button
-                  type="button"
-                  className="sb-live-button"
-                  data-testid="live-route-scope-pin-request-clear"
-                  disabled={routeScopeBusy}
-                  onClick={(event) => {
-                    routeScopeTriggerRef.current = event.currentTarget;
-                    reviewPinApproval('clear');
-                  }}
-                >
-                  Request pin approval
-                </button>
-              </div>
-            </form>
-            {pendingRouteScopeClear !== null ? (
-              <div
-                className="sb-live-confirm"
-                role="group"
-                aria-label="Confirm route scope clear"
-                data-testid="live-route-scope-clear-confirm-panel"
-              >
-                <p data-testid="live-route-scope-clear-confirm-text">
-                  Clear route scope in project <code>{connectedProject}</code>: scope{' '}
-                  <code>{pendingRouteScopeClear.scope}</code>, scope_ref{' '}
-                  <code>{pendingRouteScopeClear.scopeRef}</code>, approval_id{' '}
-                  <code>{pendingRouteScopeClear.approvalId ?? 'Not sent (omitted)'}</code>? This
-                  sends one route-scope clear request to the product API.
-                </p>
-                <div className="sb-live-actions">
-                  <button
-                    type="button"
-                    className="sb-live-primary"
-                    data-testid="live-route-scope-clear-confirm"
-                    ref={routeScopeConfirmRef}
-                    aria-disabled={routeScopeBusy}
-                    onClick={() => {
-                      void confirmRouteScopeClear();
-                    }}
-                  >
-                    Confirm clear route scope
-                  </button>
-                  <button
-                    type="button"
-                    className="sb-live-button"
-                    data-testid="live-route-scope-clear-close"
-                    aria-disabled={routeScopeBusy}
-                    onClick={closeRouteScopeGate}
-                  >
-                    Close confirmation
-                  </button>
-                </div>
-              </div>
-            ) : null}
-
-            {pendingPinApproval !== null ? (
-              <div
-                className="sb-live-confirm"
-                role="group"
-                aria-label="Confirm pin approval request"
-                data-testid="live-route-scope-pin-confirm-panel"
-              >
-                <p data-testid="live-route-scope-pin-confirm-text">
-                  Request pin approval in project <code>{connectedProject}</code>: action{' '}
-                  <code>{pendingPinApproval.action}</code>, scope{' '}
-                  <code>{pendingPinApproval.scope}</code>, scope_ref{' '}
-                  <code>{pendingPinApproval.scopeRef}</code>
-                  {pendingPinApproval.action === 'set' ? (
-                    <>
-                      , pinned_provider <code>{pendingPinApproval.pinnedProvider ?? 'null'}</code>,
-                      pinned_model <code>{pendingPinApproval.pinnedModel ?? 'null'}</code>
-                    </>
+                  <h2 ref={controlHeadingRef} tabIndex={-1}>
+                    Task controls
+                  </h2>
+                  <p className="sb-live-hint" data-testid="live-controls-note">
+                    Pause, stop, cancel or resume the selected task{' '}
+                    <code>{selectedTask.task_id}</code> through the product API control route. Pause
+                    is offered only while the task status allows it. Each action needs fresh owner
+                    reauthentication and an explicit confirmation; approval creation and
+                    configuration stay outside this view.
+                  </p>
+                  <div className="sb-live-actions">
+                    {LIVE_CONTROL_ACTIONS.filter(
+                      (action) =>
+                        action !== 'pause' || LIVE_PAUSABLE_STATUSES.includes(selectedTask.status),
+                    ).map((action) => (
+                      <button
+                        key={action}
+                        type="button"
+                        className="sb-live-button"
+                        data-testid={`live-control-${action}`}
+                        disabled={controlBusy}
+                        onClick={(event) => {
+                          controlTriggerRef.current = event.currentTarget;
+                          reviewControl(action);
+                        }}
+                      >
+                        {CONTROL_BUTTON_LABELS[action]}
+                      </button>
+                    ))}
+                  </div>
+                  {pendingControl !== null ? (
+                    <div
+                      className="sb-live-confirm"
+                      role="group"
+                      aria-label="Confirm task control"
+                      data-testid="live-control-confirm-panel"
+                    >
+                      <p data-testid="live-control-confirm-text">
+                        {CONTROL_ACTION_VERBS[pendingControl.action]} task{' '}
+                        <code>{selectedTaskId}</code> in project <code>{connectedProject}</code> at
+                        expected version <code>{pendingControl.expectedVersion}</code>? This sends
+                        one control request to the product API.
+                        {pendingControl.action === 'pause'
+                          ? ' The task keeps its last saved checkpoint; later unsaved work is not captured. A provider call already in flight is not cancelled; its answer may be discarded and the call repeated after resume, at extra cost.'
+                          : ''}
+                      </p>
+                      <div className="sb-live-actions">
+                        <button
+                          type="button"
+                          className="sb-live-primary"
+                          data-testid="live-control-confirm"
+                          ref={controlConfirmRef}
+                          aria-disabled={controlBusy}
+                          onClick={() => {
+                            void confirmControl();
+                          }}
+                        >
+                          Confirm {pendingControl.action} task
+                        </button>
+                        <button
+                          type="button"
+                          className="sb-live-button"
+                          data-testid="live-control-close"
+                          aria-disabled={controlBusy}
+                          onClick={closeControlConfirm}
+                        >
+                          Close confirmation
+                        </button>
+                      </div>
+                    </div>
                   ) : null}
-                  ? This sends one route-scope pin-approval request to the product API.
-                </p>
-                <div className="sb-live-actions">
-                  <button
-                    type="button"
-                    className="sb-live-primary"
-                    data-testid="live-route-scope-pin-confirm"
-                    ref={routeScopeConfirmRef}
-                    aria-disabled={routeScopeBusy}
-                    onClick={() => {
-                      void confirmPinApproval();
+                  {controlError !== null ? (
+                    <div className="sb-live-banner" role="alert" data-testid="live-control-error">
+                      <span className="ph ph-warning-circle" aria-hidden="true" />
+                      <span>{controlError}</span>
+                    </div>
+                  ) : null}
+                  {controlStatus !== null ? (
+                    <p className="sb-live-status" role="status" data-testid="live-control-status">
+                      {controlStatus}
+                    </p>
+                  ) : null}
+                </section>
+              ) : null}
+
+              {selectedTask !== null ? (
+                <section className="sb-live-card" aria-label="Steering" data-testid="live-steering">
+                  <h2>Steering</h2>
+                  <p className="sb-live-hint" data-testid="live-steering-note">
+                    Send a steering request for the selected task{' '}
+                    <code>{selectedTask.task_id}</code> through the product API steering route. At
+                    least one of an optional note, invalidated steps or invalidated approvals is
+                    required; approval creation and configuration stay outside this view.
+                  </p>
+                  <form
+                    className="sb-live-form"
+                    data-testid="live-steer-form"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      steerTriggerRef.current = steerReviewRef.current;
+                      reviewSteer();
                     }}
                   >
-                    Confirm pin approval request
-                  </button>
-                  <button
-                    type="button"
-                    className="sb-live-button"
-                    data-testid="live-route-scope-pin-close"
-                    aria-disabled={routeScopeBusy}
-                    onClick={closeRouteScopeGate}
-                  >
-                    Close confirmation
-                  </button>
-                </div>
-              </div>
-            ) : null}
-
-            {routeScopePendingApprovalId !== null ? (
-              <p className="sb-live-hint" data-testid="live-route-scope-pin-approval-id">
-                Pending approval id <code>{routeScopePendingApprovalId}</code>
-              </p>
-            ) : null}
-            {routeScopeError !== null ? (
-              <div
-                className="sb-live-banner"
-                role="alert"
-                data-testid="live-route-scope-error"
-                id={routeScopeInvalidField !== null ? 'live-route-scope-error' : undefined}
-              >
-                <span className="ph ph-warning-circle" aria-hidden="true" />
-                <span>{routeScopeError}</span>
-              </div>
-            ) : null}
-            {routeScopeStatus !== null ? (
-              <p className="sb-live-status" role="status" data-testid="live-route-scope-status">
-                {routeScopeStatus}
-              </p>
-            ) : null}
-          </section>
-
-          <section
-            className="sb-live-card"
-            aria-label="Extensions"
-            data-testid="live-extensions"
-            data-live-source="live"
-          >
-            <h2>Extensions</h2>
-            <p className="sb-live-hint" data-testid="live-extensions-note">
-              Live read-only extension metadata for the connected project, separate from the fixture
-              Extensions view. Loading is explicit and never polls. Installing, reviewing,
-              activating, deactivating and revoking run through the <code>impkeeper extension</code>{' '}
-              operator command.
-            </p>
-            <div className="sb-live-actions">
-              <button
-                type="button"
-                className="sb-live-button"
-                data-testid="live-extensions-load"
-                disabled={extensionsLoadBusy}
-                onClick={() => {
-                  void loadExtensions();
-                }}
-              >
-                Load extensions
-              </button>
-            </div>
-            {extensionsLoadBusy ? (
-              <p className="sb-live-empty" role="status" data-testid="live-extensions-loading">
-                Loading extensions…
-              </p>
-            ) : null}
-            {extensionsList === null ? (
-              <p className="sb-live-empty" data-testid="live-extensions-empty">
-                No extensions loaded.
-              </p>
-            ) : extensionsList.extensions.length === 0 ? (
-              <p className="sb-live-empty" data-testid="live-extensions-empty">
-                No extensions installed for this project.
-              </p>
-            ) : (
-              <ul className="sb-live-approvals" data-testid="live-extensions-list">
-                {extensionsList.extensions.map((extension) => (
-                  <li
-                    key={`${extension.extension_id}:${extension.version}:${extension.install_scope}`}
-                    className="sb-live-approval"
-                    data-testid={`live-extension-${extension.extension_id}-${extension.version}-${extension.install_scope}`}
-                  >
-                    <span className="sb-live-task-head">
-                      <code className="sb-live-task-id">
-                        {extension.extension_id}@{extension.version}
-                      </code>
-                      <span className="sb-live-conn-state">
-                        <span className="ph ph-puzzle-piece" aria-hidden="true" />
-                        {extension.extension_type}
-                      </span>
-                    </span>
-                    <span className="sb-live-task-meta">
-                      Name {extension.name} · Install scope {extension.install_scope} · Install
-                      state {extension.install_state} · Review {extension.review_state} · Project
-                      activation {extension.project_activation_state}
-                    </span>
-                    <span className="sb-live-task-meta">
-                      Permission digest <code>{extension.permission_digest}</code>
-                    </span>
-                    <span className="sb-live-task-meta">
-                      Credentials{' '}
-                      {extension.credential_names.length === 0
-                        ? 'None'
-                        : extension.credential_names.join(', ')}{' '}
-                      · Requested permissions{' '}
-                      {extension.requested_permissions.length === 0
-                        ? 'None'
-                        : extension.requested_permissions
-                            .map((permission) => `${permission.kind}: ${permission.target}`)
-                            .join(', ')}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {extensionsList?.truncated ? (
-              <p className="sb-live-hint" data-testid="live-extensions-truncated">
-                The extension listing is capped at {LIVE_EXTENSIONS_LIMIT} rows; more may exist.
-              </p>
-            ) : null}
-            {extensionsStale ? (
-              <p className="sb-live-hint" role="status" data-testid="live-extensions-stale">
-                The last refresh failed; the extension rows shown may be stale.
-              </p>
-            ) : null}
-            {extensionsError !== null ? (
-              <div className="sb-live-banner" role="alert" data-testid="live-extensions-error">
-                <span className="ph ph-warning-circle" aria-hidden="true" />
-                <span>{extensionsError}</span>
-              </div>
-            ) : null}
-          </section>
-
-          <section
-            className="sb-live-card"
-            aria-label="Emergency stop"
-            data-testid="live-emergency-stop"
-          >
-            <h2>Emergency stop</h2>
-            <p className="sb-live-hint" data-testid="live-emergency-note">
-              Instance-global emergency stop and its project-filtered report. Reading the state and
-              report needs only the connected owner session; activating or releasing needs fresh
-              owner reauthentication and an explicit confirmation.
-            </p>
-            <div className="sb-live-actions">
-              <button
-                type="button"
-                className="sb-live-button"
-                data-testid="live-emergency-load"
-                ref={emergencyFallbackRef}
-                disabled={emergencyLoadBusy || emergencyBusy}
-                onClick={() => {
-                  void loadEmergencyStop();
-                }}
-              >
-                Load emergency stop
-              </button>
-            </div>
-            {emergencyState === null ? (
-              <p className="sb-live-empty" data-testid="live-emergency-empty">
-                No emergency stop loaded.
-              </p>
-            ) : (
-              <dl className="sb-live-facts" data-testid="live-emergency-state">
-                <dt>Active</dt>
-                <dd data-testid="live-emergency-active">
-                  {emergencyState.active ? 'Active' : 'Inactive'}
-                </dd>
-                <dt>Version</dt>
-                <dd data-testid="live-emergency-version">{emergencyState.version}</dd>
-                <dt>Stop epoch</dt>
-                <dd data-testid="live-emergency-epoch">{emergencyState.stop_epoch}</dd>
-                <dt>Last actor</dt>
-                <dd data-testid="live-emergency-actor">
-                  {emergencyState.last_actor === '' ? 'None' : emergencyState.last_actor}
-                </dd>
-                <dt>Activated</dt>
-                <dd data-testid="live-emergency-activated">
-                  {emergencyState.activated_at === null
-                    ? 'None'
-                    : formatLiveTimestamp(emergencyState.activated_at)}
-                </dd>
-                <dt>Released</dt>
-                <dd data-testid="live-emergency-released">
-                  {emergencyState.released_at === null
-                    ? 'None'
-                    : formatLiveTimestamp(emergencyState.released_at)}
-                </dd>
-                <dt>Updated</dt>
-                <dd data-testid="live-emergency-updated">
-                  {formatLiveTimestamp(emergencyState.updated_at)}
-                </dd>
-              </dl>
-            )}
-            {emergencyReport !== null ? (
-              <div data-testid="live-emergency-report">
-                <h3>Halted tasks</h3>
-                {emergencyReport.report.halted_tasks.length === 0 ? (
-                  <p className="sb-live-empty" data-testid="live-emergency-halted-tasks-empty">
-                    No halted tasks in this report.
-                  </p>
-                ) : (
-                  <ul data-testid="live-emergency-halted-tasks">
-                    {emergencyReport.report.halted_tasks.map((task) => (
-                      <li
-                        key={emergencyTaskKey(task)}
-                        data-testid={`live-emergency-task-${task.project_id}-${task.task_id}`}
-                      >
-                        <code>{emergencyTaskLabel(task)}</code> status {task.status}, wait reason{' '}
-                        {task.wait_reason ?? 'None'}, released {task.released ? 'Yes' : 'No'},
-                        uncertain effect {task.uncertain_effect ? 'Yes' : 'No'}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                <h3>Halted triggers</h3>
-                {emergencyReport.report.halted_triggers.length === 0 ? (
-                  <p className="sb-live-empty" data-testid="live-emergency-halted-triggers-empty">
-                    No halted triggers in this report.
-                  </p>
-                ) : (
-                  <ul data-testid="live-emergency-halted-triggers">
-                    {emergencyReport.report.halted_triggers.map((trigger) => (
-                      <li key={`${trigger.project_id}-${trigger.trigger_id}`}>
-                        <code>
-                          {trigger.project_id}/{trigger.trigger_id}
-                        </code>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                <h3>Uncertain effects</h3>
-                {emergencyReport.report.uncertain_effects.length === 0 ? (
-                  <p className="sb-live-empty" data-testid="live-emergency-uncertain-effects-empty">
-                    No uncertain effects in this report.
-                  </p>
-                ) : (
-                  <ul data-testid="live-emergency-uncertain-effects">
-                    {emergencyReport.report.uncertain_effects.map((effect) => (
-                      <li
-                        key={`${effect.project_id}-${effect.task_id}-${effect.idem_key}-${effect.effect_id}`}
-                      >
-                        <code>
-                          {effect.project_id}/{effect.task_id}
-                        </code>{' '}
-                        idem key {effect.idem_key}, effect {effect.effect_id}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {emergencyReport.report.truncated ? (
-                  <p className="sb-live-hint" data-testid="live-emergency-truncated">
-                    Report truncated at {LIVE_EMERGENCY_REPORT_LIMIT} entries per list.
-                  </p>
-                ) : null}
-              </div>
-            ) : null}
-            {emergencyState !== null ? (
-              <div className="sb-live-actions">
-                <button
-                  type="button"
-                  className="sb-live-button"
-                  data-testid="live-emergency-activate"
-                  ref={emergencyTriggerRef}
-                  disabled={emergencyBusy}
-                  onClick={reviewEmergencyActivate}
-                >
-                  Activate emergency stop
-                </button>
-                {emergencyState.active ? (
-                  <button
-                    type="button"
-                    className="sb-live-button"
-                    data-testid="live-emergency-review-release"
-                    ref={emergencyReleaseTriggerRef}
-                    disabled={emergencyBusy}
-                    onClick={reviewEmergencyRelease}
-                  >
-                    Review release
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
-            {emergencyState !== null && emergencyState.active && emergencyReport !== null ? (
-              <fieldset className="sb-live-fieldset" data-testid="live-emergency-selection">
-                <legend>Halted tasks to release (optional)</legend>
-                <p className="sb-live-hint" data-testid="live-emergency-selection-hint">
-                  Select up to {LIVE_EMERGENCY_MAX_SELECTED} halted tasks from the loaded report.
-                  With no selection only the global state is released and every halted task stays
-                  halted.
-                </p>
-                {emergencyReport.report.halted_tasks
-                  .filter((task) => !task.released)
-                  .map((task) => (
-                    <label key={emergencyTaskKey(task)} className="sb-live-check">
+                    <label className="sb-live-field">
+                      <span>Steering note (optional)</span>
                       <input
-                        type="checkbox"
-                        data-testid={`live-emergency-select-${task.project_id}-${task.task_id}`}
-                        checked={emergencySelectedKeys.includes(emergencyTaskKey(task))}
-                        onChange={() => toggleEmergencyTask(emergencyTaskKey(task))}
+                        type="text"
+                        name="steer-note"
+                        data-testid="live-steer-note-input"
+                        value={steerNote}
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-describedby={
+                          steerNoteInvalid
+                            ? 'live-steer-note-hint live-steer-note-error'
+                            : 'live-steer-note-hint'
+                        }
+                        aria-invalid={steerNoteInvalid ? true : undefined}
+                        onChange={(event) => setSteerNote(event.target.value)}
                       />
-                      <span>{emergencyTaskLabel(task)}</span>
                     </label>
-                  ))}
-              </fieldset>
-            ) : null}
-            {pendingEmergencyActivate ? (
-              <div
-                className="sb-live-confirm"
-                role="group"
-                aria-label="Confirm emergency stop activation"
-                data-testid="live-emergency-activate-panel"
+                    <p
+                      className="sb-live-hint"
+                      id="live-steer-note-hint"
+                      data-testid="live-steer-note-hint"
+                    >
+                      Optional steering note: when present 1-{LIVE_NOTE_MAX_CHARS} characters
+                      without control characters. The note is sent only after confirmation with the
+                      expected version, from step and any invalidated steps or approvals of the
+                      selected task.
+                    </p>
+                    <label className="sb-live-field">
+                      <span>Invalidated steps (optional)</span>
+                      <input
+                        type="text"
+                        name="steer-invalidated-steps"
+                        data-testid="live-steer-steps-input"
+                        value={steerStepsInput}
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-describedby={
+                          steerStepsInvalid
+                            ? 'live-steer-steps-hint live-steer-steps-error'
+                            : 'live-steer-steps-hint'
+                        }
+                        aria-invalid={steerStepsInvalid ? true : undefined}
+                        onChange={(event) => setSteerStepsInput(event.target.value)}
+                      />
+                    </label>
+                    <p
+                      className="sb-live-hint"
+                      id="live-steer-steps-hint"
+                      data-testid="live-steer-steps-hint"
+                    >
+                      Optional comma-separated whole step numbers, each at least the from step
+                      (currently {selectedTask.step}); at most {LIVE_STEER_MAX_ITEMS} unique steps
+                      up to {LIVE_STEP_MAX}.
+                    </p>
+                    <label className="sb-live-field">
+                      <span>Invalidated approvals (optional)</span>
+                      <input
+                        type="text"
+                        name="steer-invalidated-approvals"
+                        data-testid="live-steer-approvals-input"
+                        value={steerApprovalsInput}
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-describedby={
+                          steerApprovalsInvalid
+                            ? 'live-steer-approvals-hint live-steer-approvals-error'
+                            : 'live-steer-approvals-hint'
+                        }
+                        aria-invalid={steerApprovalsInvalid ? true : undefined}
+                        onChange={(event) => setSteerApprovalsInput(event.target.value)}
+                      />
+                    </label>
+                    <p
+                      className="sb-live-hint"
+                      id="live-steer-approvals-hint"
+                      data-testid="live-steer-approvals-hint"
+                    >
+                      Optional comma-separated approval ids of 1-64 characters (letters, digits, _,
+                      -, ., :); at most {LIVE_STEER_MAX_ITEMS}.
+                    </p>
+                    <div className="sb-live-actions">
+                      <button
+                        type="submit"
+                        className="sb-live-primary"
+                        data-testid="live-steer-review"
+                        ref={steerReviewRef}
+                        disabled={steerBusy}
+                      >
+                        Review steering
+                      </button>
+                    </div>
+                  </form>
+                  {pendingSteer !== null ? (
+                    <div
+                      className="sb-live-confirm"
+                      role="group"
+                      aria-label="Confirm steering"
+                      data-testid="live-steer-confirm-panel"
+                    >
+                      <p data-testid="live-steer-confirm-text">
+                        Steer task <code>{selectedTaskId}</code> in project{' '}
+                        <code>{connectedProject}</code> from step{' '}
+                        <code>{pendingSteer.fromStep}</code> at expected version{' '}
+                        <code>{pendingSteer.expectedVersion}</code> with the note{' '}
+                        <code>{pendingSteer.note ?? 'none'}</code>, invalidated steps{' '}
+                        <code>
+                          {pendingSteer.invalidatedSteps.length === 0
+                            ? 'none'
+                            : pendingSteer.invalidatedSteps.join(', ')}
+                        </code>{' '}
+                        and invalidated approvals{' '}
+                        <code>
+                          {pendingSteer.invalidatedApprovals.length === 0
+                            ? 'none'
+                            : pendingSteer.invalidatedApprovals.join(', ')}
+                        </code>
+                        ? This sends one steering request to the product API.
+                      </p>
+                      <div className="sb-live-actions">
+                        <button
+                          type="button"
+                          className="sb-live-primary"
+                          data-testid="live-steer-confirm"
+                          ref={steerConfirmRef}
+                          aria-disabled={steerBusy}
+                          onClick={() => {
+                            void confirmSteer();
+                          }}
+                        >
+                          Confirm steering
+                        </button>
+                        <button
+                          type="button"
+                          className="sb-live-button"
+                          data-testid="live-steer-close"
+                          aria-disabled={steerBusy}
+                          onClick={closeSteerConfirm}
+                        >
+                          Close confirmation
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                  {steerError !== null ? (
+                    <div
+                      className="sb-live-banner"
+                      role="alert"
+                      data-testid="live-steer-error"
+                      id={
+                        steerNoteInvalid
+                          ? 'live-steer-note-error'
+                          : steerStepsInvalid
+                            ? 'live-steer-steps-error'
+                            : steerApprovalsInvalid
+                              ? 'live-steer-approvals-error'
+                              : undefined
+                      }
+                    >
+                      <span className="ph ph-warning-circle" aria-hidden="true" />
+                      <span>{steerError}</span>
+                    </div>
+                  ) : null}
+                  {steerStatus !== null ? (
+                    <p className="sb-live-status" role="status" data-testid="live-steer-status">
+                      {steerStatus}
+                    </p>
+                  ) : null}
+                </section>
+              ) : null}
+
+              <section
+                className="sb-live-card"
+                aria-label="Approval inbox"
+                data-testid="live-approval-inbox"
               >
-                <p data-testid="live-emergency-activate-text">
-                  Activate the instance-global emergency stop? This halts tasks across the instance
-                  for the connected session in project <code>{connectedProject}</code> and sends one
-                  activation request to the product API.
+                <h2 id={LIVE_APPROVAL_HEADING_ID} tabIndex={-1}>
+                  Approval inbox
+                </h2>
+                <p className="sb-live-hint" data-testid="live-approval-note">
+                  Pending approvals for the connected project. Reading the inbox never authorizes
+                  anything; approving or denying needs fresh owner reauthentication and an explicit
+                  confirmation with the expected scope hash.
                 </p>
                 <div className="sb-live-actions">
                   <button
                     type="button"
-                    className="sb-live-primary"
-                    data-testid="live-emergency-activate-confirm"
-                    ref={emergencyConfirmRef}
-                    aria-disabled={emergencyBusy}
+                    className="sb-live-button"
+                    data-testid="live-approval-load"
+                    ref={approvalFallbackRef}
+                    disabled={approvalLoadBusy}
                     onClick={() => {
-                      void confirmEmergencyActivate();
+                      void loadApprovals();
                     }}
                   >
-                    Confirm activate emergency stop
-                  </button>
-                  <button
-                    type="button"
-                    className="sb-live-button"
-                    data-testid="live-emergency-activate-close"
-                    aria-disabled={emergencyBusy}
-                    onClick={closeEmergencyConfirm}
-                  >
-                    Close confirmation
+                    Load pending approvals
                   </button>
                 </div>
-              </div>
-            ) : null}
-            {pendingEmergencyRelease !== null ? (
-              <div
-                className="sb-live-confirm"
-                role="group"
-                aria-label="Confirm emergency stop release"
-                data-testid="live-emergency-release-panel"
+                {approvalList === null ? (
+                  <p className="sb-live-empty" data-testid="live-approval-empty">
+                    No pending approvals loaded.
+                  </p>
+                ) : approvalList.approvals.length === 0 ? (
+                  <p className="sb-live-empty" data-testid="live-approval-empty">
+                    No pending approvals in this project.
+                  </p>
+                ) : (
+                  <ul className="sb-live-approvals" data-testid="live-approval-list">
+                    {approvalList.approvals.map((approval) => (
+                      <li
+                        key={approval.approval_id}
+                        className="sb-live-approval"
+                        data-testid={`live-approval-${approval.approval_id}`}
+                      >
+                        <span className="sb-live-task-head">
+                          <code className="sb-live-task-id">{approval.approval_id}</code>
+                          <span className="sb-live-conn-state">
+                            <span className="ph ph-shield-check" aria-hidden="true" />
+                            {approval.status}
+                          </span>
+                        </span>
+                        <span className="sb-live-task-meta">
+                          Project {approval.project_id} · Task{' '}
+                          {approval.task_id.length > 0 ? approval.task_id : 'project scope'} · Tool{' '}
+                          {approval.tool} · Operation {approval.operation} · Target{' '}
+                          {approval.target} · Risk {approval.risk}
+                        </span>
+                        <span className="sb-live-task-meta">
+                          Credential scope:{' '}
+                          {approval.credential_scope.length === 0
+                            ? 'none'
+                            : approval.credential_scope.join(', ')}{' '}
+                          · One-time: {approval.one_time ? 'yes' : 'no'} · Created{' '}
+                          {formatLiveTimestamp(approval.created_at)} ·{' '}
+                          {approval.expires_at === null
+                            ? 'No expiry'
+                            : `Expires ${formatLiveTimestamp(approval.expires_at)}`}
+                        </span>
+                        <span className="sb-live-task-meta">
+                          Scope hash <code>{approval.scope_hash}</code> · Decided{' '}
+                          {approval.decided_at === null
+                            ? 'None'
+                            : formatLiveTimestamp(approval.decided_at)}{' '}
+                          · Decided by {approval.decided_by === null ? 'None' : approval.decided_by}
+                        </span>
+                        <pre
+                          className="sb-live-approval-parameters"
+                          data-testid={`live-approval-parameters-${approval.approval_id}`}
+                        >
+                          {formatApprovalParameters(approval.parameters)}
+                        </pre>
+                        <div className="sb-live-actions">
+                          <button
+                            type="button"
+                            className="sb-live-button"
+                            data-testid={`live-approval-approve-${approval.approval_id}`}
+                            disabled={approvalBusy}
+                            onClick={(event) => {
+                              approvalTriggerRef.current = event.currentTarget;
+                              reviewApproval(approval, 'approve');
+                            }}
+                          >
+                            Approve approval
+                          </button>
+                          <button
+                            type="button"
+                            className="sb-live-button"
+                            data-testid={`live-approval-deny-${approval.approval_id}`}
+                            disabled={approvalBusy}
+                            onClick={(event) => {
+                              approvalTriggerRef.current = event.currentTarget;
+                              reviewApproval(approval, 'deny');
+                            }}
+                          >
+                            Deny approval
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {approvalList?.truncated ? (
+                  <p className="sb-live-hint" data-testid="live-approval-list-truncated">
+                    The inbox is capped at {LIVE_APPROVAL_LIST_LIMIT} pending approvals; more may
+                    exist.
+                  </p>
+                ) : null}
+                {pendingApproval !== null ? (
+                  <div
+                    className="sb-live-confirm"
+                    role="group"
+                    aria-label="Confirm approval decision"
+                    data-testid="live-approval-confirm-panel"
+                  >
+                    <p data-testid="live-approval-confirm-text">
+                      {pendingApproval.decision === 'approve' ? 'Approve' : 'Deny'} approval{' '}
+                      <code>{pendingApproval.approvalId}</code> in project{' '}
+                      <code>{connectedProject}</code> with expected scope hash{' '}
+                      <code>{pendingApproval.scopeHash}</code>? This sends one decision request to
+                      the product API.
+                    </p>
+                    <div className="sb-live-actions">
+                      <button
+                        type="button"
+                        className="sb-live-primary"
+                        data-testid="live-approval-confirm"
+                        ref={approvalConfirmRef}
+                        aria-disabled={approvalBusy}
+                        onClick={() => {
+                          void confirmApproval();
+                        }}
+                      >
+                        Confirm approval decision
+                      </button>
+                      <button
+                        type="button"
+                        className="sb-live-button"
+                        data-testid="live-approval-close"
+                        aria-disabled={approvalBusy}
+                        onClick={closeApprovalConfirm}
+                      >
+                        Close confirmation
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+                {approvalError !== null ? (
+                  <div className="sb-live-banner" role="alert" data-testid="live-approval-error">
+                    <span className="ph ph-warning-circle" aria-hidden="true" />
+                    <span>{approvalError}</span>
+                  </div>
+                ) : null}
+                {approvalStatus !== null ? (
+                  <p className="sb-live-status" role="status" data-testid="live-approval-status">
+                    {approvalStatus}
+                  </p>
+                ) : null}
+              </section>
+
+              <section
+                className="sb-live-card"
+                aria-label="Route scope"
+                data-testid="live-route-scope"
               >
-                <p data-testid="live-emergency-release-text">
-                  Release the instance-global emergency stop in project{' '}
-                  <code>{connectedProject}</code> at expected version{' '}
-                  <code>{pendingEmergencyRelease.expectedVersion}</code> with selected tasks{' '}
-                  <code>
-                    {pendingEmergencyRelease.selected.length === 0
-                      ? 'none'
-                      : pendingEmergencyRelease.selected
-                          .map((item) => `${item.project_id}/${item.task_id}`)
-                          .join(', ')}
-                  </code>
-                  ?{' '}
-                  {pendingEmergencyRelease.selected.length === 0
-                    ? 'Every halted task stays halted.'
-                    : 'Only the selected halted tasks become eligible.'}{' '}
-                  This sends one release request to the product API.
+                <h2>Route scope</h2>
+                <p className="sb-live-hint" data-testid="live-route-scope-note">
+                  Stored model/effort route-scope settings for the connected project. Loading,
+                  setting, clearing and pin-approval requests are explicit; each write needs fresh
+                  owner reauthentication and an explicit confirmation.
                 </p>
                 <div className="sb-live-actions">
                   <button
                     type="button"
-                    className="sb-live-primary"
-                    data-testid="live-emergency-release-confirm"
-                    ref={emergencyConfirmRef}
-                    aria-disabled={emergencyBusy}
+                    className="sb-live-button"
+                    data-testid="live-route-scope-load"
+                    ref={routeScopeFallbackRef}
+                    disabled={routeScopeLoadBusy}
                     onClick={() => {
-                      void confirmEmergencyRelease();
+                      void loadRouteScope();
                     }}
                   >
-                    Confirm release emergency stop
+                    Load route scope
                   </button>
+                </div>
+                {routeScopeList === null ? (
+                  <p className="sb-live-empty" data-testid="live-route-scope-empty">
+                    No route scope loaded.
+                  </p>
+                ) : routeScopeList.settings.length === 0 ? (
+                  <p className="sb-live-empty" data-testid="live-route-scope-empty">
+                    No route scope settings in this project.
+                  </p>
+                ) : (
+                  <ul className="sb-live-approvals" data-testid="live-route-scope-list">
+                    {routeScopeList.settings.map((setting) => (
+                      <li
+                        key={`${setting.scope}:${setting.scope_ref}`}
+                        className="sb-live-approval"
+                        data-testid={`live-route-scope-setting-${setting.scope}-${setting.scope_ref}`}
+                      >
+                        <span className="sb-live-task-head">
+                          <code className="sb-live-task-id">
+                            {setting.scope}:{setting.scope_ref}
+                          </code>
+                          <span className="sb-live-conn-state">
+                            <span className="ph ph-shield-check" aria-hidden="true" />
+                            {setting.route_mode}
+                          </span>
+                        </span>
+                        <span className="sb-live-task-meta">
+                          Scope {setting.scope} · Scope ref {setting.scope_ref} · Route mode{' '}
+                          {setting.route_mode} · Policy {setting.policy} · Local only{' '}
+                          {setting.local_only ? 'true' : 'false'}
+                        </span>
+                        <span className="sb-live-task-meta">
+                          Allowed providers{' '}
+                          {setting.allowed_providers === null
+                            ? 'None'
+                            : setting.allowed_providers.length === 0
+                              ? 'Empty list'
+                              : setting.allowed_providers.join(', ')}{' '}
+                          · Pinned provider {setting.pinned_provider ?? 'None'} · Pinned model{' '}
+                          {setting.pinned_model ?? 'None'} · Paid fallback authorized{' '}
+                          {setting.paid_fallback_authorized === null
+                            ? 'None'
+                            : setting.paid_fallback_authorized
+                              ? 'true'
+                              : 'false'}{' '}
+                          · Updated {formatLiveTimestamp(setting.updated_at)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {routeScopeList?.truncated ? (
+                  <p className="sb-live-hint" data-testid="live-route-scope-list-truncated">
+                    The route-scope listing is capped at {LIVE_ROUTE_SCOPE_LIST_LIMIT} settings;
+                    more may exist.
+                  </p>
+                ) : null}
+
+                <h3>Set route scope</h3>
+                <form
+                  className="sb-live-form"
+                  data-testid="live-route-scope-set-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    routeScopeTriggerRef.current = routeScopeSetTriggerRef.current;
+                    reviewRouteScopeSet();
+                  }}
+                >
+                  <label className="sb-live-field">
+                    <span>Scope</span>
+                    <select
+                      name="route-scope-set-scope"
+                      data-testid="live-route-scope-set-scope"
+                      value={routeScopeSetScope}
+                      onChange={(event) =>
+                        setRouteScopeSetScope(event.target.value as LiveRouteScopeScope)
+                      }
+                    >
+                      {LIVE_ROUTE_SCOPES.map((scope) => (
+                        <option key={scope} value={scope}>
+                          {scope}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="sb-live-field">
+                    <span>Scope reference</span>
+                    <input
+                      type="text"
+                      name="route-scope-set-scope-ref"
+                      data-testid="live-route-scope-set-scope-ref"
+                      value={routeScopeSetRefInput}
+                      autoComplete="off"
+                      spellCheck={false}
+                      aria-invalid={routeScopeInvalidField === 'set-scope-ref' ? true : undefined}
+                      aria-describedby={
+                        routeScopeInvalidField === 'set-scope-ref'
+                          ? 'live-route-scope-error'
+                          : undefined
+                      }
+                      onChange={(event) => setRouteScopeSetRefInput(event.target.value)}
+                    />
+                  </label>
+                  <label className="sb-live-field">
+                    <span>Route mode</span>
+                    <select
+                      name="route-scope-set-mode"
+                      data-testid="live-route-scope-set-mode"
+                      value={routeScopeSetMode}
+                      onChange={(event) =>
+                        setRouteScopeSetMode(event.target.value as LiveRouteScopeMode)
+                      }
+                    >
+                      {LIVE_ROUTE_MODES.map((mode) => (
+                        <option key={mode} value={mode}>
+                          {mode}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="sb-live-field">
+                    <span>Policy</span>
+                    <select
+                      name="route-scope-set-policy"
+                      data-testid="live-route-scope-set-policy"
+                      value={routeScopeSetPolicy}
+                      onChange={(event) =>
+                        setRouteScopeSetPolicy(event.target.value as LiveRouteScopePolicy)
+                      }
+                    >
+                      {LIVE_ROUTE_POLICIES.map((policy) => (
+                        <option key={policy} value={policy}>
+                          {policy}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="sb-live-field">
+                    <span>Local only</span>
+                    <input
+                      type="checkbox"
+                      name="route-scope-set-local-only"
+                      data-testid="live-route-scope-set-local-only"
+                      checked={routeScopeSetLocalOnly}
+                      onChange={(event) => setRouteScopeSetLocalOnly(event.target.checked)}
+                    />
+                  </label>
+                  <label className="sb-live-field">
+                    <span>Allowed providers (optional, comma-separated)</span>
+                    <input
+                      type="text"
+                      name="route-scope-set-allowed-providers"
+                      data-testid="live-route-scope-set-allowed-providers"
+                      value={routeScopeSetAllowedInput}
+                      autoComplete="off"
+                      spellCheck={false}
+                      aria-invalid={
+                        routeScopeInvalidField === 'set-allowed-providers' ? true : undefined
+                      }
+                      aria-describedby={
+                        routeScopeInvalidField === 'set-allowed-providers'
+                          ? 'live-route-scope-error'
+                          : undefined
+                      }
+                      onChange={(event) => setRouteScopeSetAllowedInput(event.target.value)}
+                    />
+                  </label>
+                  <label className="sb-live-field">
+                    <span>Pinned provider (optional)</span>
+                    <input
+                      type="text"
+                      name="route-scope-set-pinned-provider"
+                      data-testid="live-route-scope-set-pinned-provider"
+                      value={routeScopeSetPinnedProviderInput}
+                      autoComplete="off"
+                      spellCheck={false}
+                      aria-invalid={
+                        routeScopeInvalidField === 'set-pinned-provider' ? true : undefined
+                      }
+                      aria-describedby={
+                        routeScopeInvalidField === 'set-pinned-provider'
+                          ? 'live-route-scope-error'
+                          : undefined
+                      }
+                      onChange={(event) => setRouteScopeSetPinnedProviderInput(event.target.value)}
+                    />
+                  </label>
+                  <label className="sb-live-field">
+                    <span>Pinned model (optional)</span>
+                    <input
+                      type="text"
+                      name="route-scope-set-pinned-model"
+                      data-testid="live-route-scope-set-pinned-model"
+                      value={routeScopeSetPinnedModelInput}
+                      autoComplete="off"
+                      spellCheck={false}
+                      aria-invalid={
+                        routeScopeInvalidField === 'set-pinned-model' ? true : undefined
+                      }
+                      aria-describedby={
+                        routeScopeInvalidField === 'set-pinned-model'
+                          ? 'live-route-scope-error'
+                          : undefined
+                      }
+                      onChange={(event) => setRouteScopeSetPinnedModelInput(event.target.value)}
+                    />
+                  </label>
+                  <label className="sb-live-field">
+                    <span>Paid fallback authorized (optional)</span>
+                    <select
+                      name="route-scope-set-paid-fallback"
+                      data-testid="live-route-scope-set-paid-fallback"
+                      value={routeScopeSetPaidFallback}
+                      onChange={(event) =>
+                        setRouteScopeSetPaidFallback(
+                          event.target.value as RouteScopePaidFallbackOption,
+                        )
+                      }
+                    >
+                      <option value="absent">Absent</option>
+                      <option value="true">true</option>
+                      <option value="false">false</option>
+                    </select>
+                  </label>
+                  <label className="sb-live-field">
+                    <span>Approval id (optional)</span>
+                    <input
+                      type="text"
+                      name="route-scope-set-approval-id"
+                      data-testid="live-route-scope-set-approval-id"
+                      value={routeScopeSetApprovalInput}
+                      autoComplete="off"
+                      spellCheck={false}
+                      aria-invalid={routeScopeInvalidField === 'set-approval-id' ? true : undefined}
+                      aria-describedby={
+                        routeScopeInvalidField === 'set-approval-id'
+                          ? 'live-route-scope-error'
+                          : undefined
+                      }
+                      onChange={(event) => setRouteScopeSetApprovalInput(event.target.value)}
+                    />
+                  </label>
+                  <div className="sb-live-actions">
+                    <button
+                      type="submit"
+                      className="sb-live-primary"
+                      data-testid="live-route-scope-set-review"
+                      ref={routeScopeSetTriggerRef}
+                      disabled={routeScopeBusy}
+                    >
+                      Review set route scope
+                    </button>
+                    <button
+                      type="button"
+                      className="sb-live-button"
+                      data-testid="live-route-scope-pin-request-set"
+                      disabled={routeScopeBusy}
+                      onClick={(event) => {
+                        routeScopeTriggerRef.current = event.currentTarget;
+                        reviewPinApproval('set');
+                      }}
+                    >
+                      Request pin approval
+                    </button>
+                  </div>
+                </form>
+                {pendingRouteScopeSet !== null ? (
+                  <div
+                    className="sb-live-confirm"
+                    role="group"
+                    aria-label="Confirm route scope set"
+                    data-testid="live-route-scope-set-confirm-panel"
+                  >
+                    <p data-testid="live-route-scope-set-confirm-text">
+                      Set route scope in project <code>{connectedProject}</code>: scope{' '}
+                      <code>{pendingRouteScopeSet.scope}</code>, scope_ref{' '}
+                      <code>{pendingRouteScopeSet.scopeRef}</code>, route_mode{' '}
+                      <code>{pendingRouteScopeSet.routeMode}</code>, policy{' '}
+                      <code>{pendingRouteScopeSet.policy}</code>, local_only{' '}
+                      <code>{pendingRouteScopeSet.localOnly ? 'true' : 'false'}</code>,
+                      allowed_providers{' '}
+                      <code>{routeScopeProvidersText(pendingRouteScopeSet.allowedProviders)}</code>,
+                      pinned_provider{' '}
+                      <code>{routeScopeTokenText(pendingRouteScopeSet.pinnedProvider)}</code>,
+                      pinned_model{' '}
+                      <code>{routeScopeTokenText(pendingRouteScopeSet.pinnedModel)}</code>,
+                      paid_fallback_authorized{' '}
+                      <code>
+                        {routeScopeBooleanText(pendingRouteScopeSet.paidFallbackAuthorized)}
+                      </code>
+                      , approval_id{' '}
+                      <code>{pendingRouteScopeSet.approvalId ?? 'Not sent (omitted)'}</code>? This
+                      sends one route-scope set request to the product API.
+                    </p>
+                    <div className="sb-live-actions">
+                      <button
+                        type="button"
+                        className="sb-live-primary"
+                        data-testid="live-route-scope-set-confirm"
+                        ref={routeScopeConfirmRef}
+                        aria-disabled={routeScopeBusy}
+                        onClick={() => {
+                          void confirmRouteScopeSet();
+                        }}
+                      >
+                        Confirm set route scope
+                      </button>
+                      <button
+                        type="button"
+                        className="sb-live-button"
+                        data-testid="live-route-scope-set-close"
+                        aria-disabled={routeScopeBusy}
+                        onClick={closeRouteScopeGate}
+                      >
+                        Close confirmation
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
+                <h3>Clear route scope</h3>
+                <form
+                  className="sb-live-form"
+                  data-testid="live-route-scope-clear-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    routeScopeTriggerRef.current = routeScopeClearTriggerRef.current;
+                    reviewRouteScopeClear();
+                  }}
+                >
+                  <label className="sb-live-field">
+                    <span>Scope</span>
+                    <select
+                      name="route-scope-clear-scope"
+                      data-testid="live-route-scope-clear-scope"
+                      value={routeScopeClearScope}
+                      onChange={(event) =>
+                        setRouteScopeClearScope(event.target.value as LiveRouteScopeScope)
+                      }
+                    >
+                      {LIVE_ROUTE_SCOPES.map((scope) => (
+                        <option key={scope} value={scope}>
+                          {scope}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="sb-live-field">
+                    <span>Scope reference</span>
+                    <input
+                      type="text"
+                      name="route-scope-clear-scope-ref"
+                      data-testid="live-route-scope-clear-scope-ref"
+                      value={routeScopeClearRefInput}
+                      autoComplete="off"
+                      spellCheck={false}
+                      aria-invalid={routeScopeInvalidField === 'clear-scope-ref' ? true : undefined}
+                      aria-describedby={
+                        routeScopeInvalidField === 'clear-scope-ref'
+                          ? 'live-route-scope-error'
+                          : undefined
+                      }
+                      onChange={(event) => setRouteScopeClearRefInput(event.target.value)}
+                    />
+                  </label>
+                  <label className="sb-live-field">
+                    <span>Approval id (optional)</span>
+                    <input
+                      type="text"
+                      name="route-scope-clear-approval-id"
+                      data-testid="live-route-scope-clear-approval-id"
+                      value={routeScopeClearApprovalInput}
+                      autoComplete="off"
+                      spellCheck={false}
+                      aria-invalid={
+                        routeScopeInvalidField === 'clear-approval-id' ? true : undefined
+                      }
+                      aria-describedby={
+                        routeScopeInvalidField === 'clear-approval-id'
+                          ? 'live-route-scope-error'
+                          : undefined
+                      }
+                      onChange={(event) => setRouteScopeClearApprovalInput(event.target.value)}
+                    />
+                  </label>
+                  <div className="sb-live-actions">
+                    <button
+                      type="submit"
+                      className="sb-live-primary"
+                      data-testid="live-route-scope-clear-review"
+                      ref={routeScopeClearTriggerRef}
+                      disabled={routeScopeBusy}
+                    >
+                      Review clear route scope
+                    </button>
+                    <button
+                      type="button"
+                      className="sb-live-button"
+                      data-testid="live-route-scope-pin-request-clear"
+                      disabled={routeScopeBusy}
+                      onClick={(event) => {
+                        routeScopeTriggerRef.current = event.currentTarget;
+                        reviewPinApproval('clear');
+                      }}
+                    >
+                      Request pin approval
+                    </button>
+                  </div>
+                </form>
+                {pendingRouteScopeClear !== null ? (
+                  <div
+                    className="sb-live-confirm"
+                    role="group"
+                    aria-label="Confirm route scope clear"
+                    data-testid="live-route-scope-clear-confirm-panel"
+                  >
+                    <p data-testid="live-route-scope-clear-confirm-text">
+                      Clear route scope in project <code>{connectedProject}</code>: scope{' '}
+                      <code>{pendingRouteScopeClear.scope}</code>, scope_ref{' '}
+                      <code>{pendingRouteScopeClear.scopeRef}</code>, approval_id{' '}
+                      <code>{pendingRouteScopeClear.approvalId ?? 'Not sent (omitted)'}</code>? This
+                      sends one route-scope clear request to the product API.
+                    </p>
+                    <div className="sb-live-actions">
+                      <button
+                        type="button"
+                        className="sb-live-primary"
+                        data-testid="live-route-scope-clear-confirm"
+                        ref={routeScopeConfirmRef}
+                        aria-disabled={routeScopeBusy}
+                        onClick={() => {
+                          void confirmRouteScopeClear();
+                        }}
+                      >
+                        Confirm clear route scope
+                      </button>
+                      <button
+                        type="button"
+                        className="sb-live-button"
+                        data-testid="live-route-scope-clear-close"
+                        aria-disabled={routeScopeBusy}
+                        onClick={closeRouteScopeGate}
+                      >
+                        Close confirmation
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
+                {pendingPinApproval !== null ? (
+                  <div
+                    className="sb-live-confirm"
+                    role="group"
+                    aria-label="Confirm pin approval request"
+                    data-testid="live-route-scope-pin-confirm-panel"
+                  >
+                    <p data-testid="live-route-scope-pin-confirm-text">
+                      Request pin approval in project <code>{connectedProject}</code>: action{' '}
+                      <code>{pendingPinApproval.action}</code>, scope{' '}
+                      <code>{pendingPinApproval.scope}</code>, scope_ref{' '}
+                      <code>{pendingPinApproval.scopeRef}</code>
+                      {pendingPinApproval.action === 'set' ? (
+                        <>
+                          , pinned_provider{' '}
+                          <code>{pendingPinApproval.pinnedProvider ?? 'null'}</code>, pinned_model{' '}
+                          <code>{pendingPinApproval.pinnedModel ?? 'null'}</code>
+                        </>
+                      ) : null}
+                      ? This sends one route-scope pin-approval request to the product API.
+                    </p>
+                    <div className="sb-live-actions">
+                      <button
+                        type="button"
+                        className="sb-live-primary"
+                        data-testid="live-route-scope-pin-confirm"
+                        ref={routeScopeConfirmRef}
+                        aria-disabled={routeScopeBusy}
+                        onClick={() => {
+                          void confirmPinApproval();
+                        }}
+                      >
+                        Confirm pin approval request
+                      </button>
+                      <button
+                        type="button"
+                        className="sb-live-button"
+                        data-testid="live-route-scope-pin-close"
+                        aria-disabled={routeScopeBusy}
+                        onClick={closeRouteScopeGate}
+                      >
+                        Close confirmation
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
+                {routeScopePendingApprovalId !== null ? (
+                  <p className="sb-live-hint" data-testid="live-route-scope-pin-approval-id">
+                    Pending approval id <code>{routeScopePendingApprovalId}</code>
+                  </p>
+                ) : null}
+                {routeScopeError !== null ? (
+                  <div
+                    className="sb-live-banner"
+                    role="alert"
+                    data-testid="live-route-scope-error"
+                    id={routeScopeInvalidField !== null ? 'live-route-scope-error' : undefined}
+                  >
+                    <span className="ph ph-warning-circle" aria-hidden="true" />
+                    <span>{routeScopeError}</span>
+                  </div>
+                ) : null}
+                {routeScopeStatus !== null ? (
+                  <p className="sb-live-status" role="status" data-testid="live-route-scope-status">
+                    {routeScopeStatus}
+                  </p>
+                ) : null}
+              </section>
+
+              <section
+                className="sb-live-card"
+                aria-label="Extensions"
+                data-testid="live-extensions"
+                data-live-source="live"
+              >
+                <h2>Extensions</h2>
+                <p className="sb-live-hint" data-testid="live-extensions-note">
+                  Live read-only extension metadata for the connected project, separate from the
+                  fixture Extensions view. Loading is explicit and never polls. Installing,
+                  reviewing, activating, deactivating and revoking run through the{' '}
+                  <code>impkeeper extension</code> operator command.
+                </p>
+                <div className="sb-live-actions">
                   <button
                     type="button"
                     className="sb-live-button"
-                    data-testid="live-emergency-release-close"
-                    aria-disabled={emergencyBusy}
-                    onClick={closeEmergencyConfirm}
+                    data-testid="live-extensions-load"
+                    disabled={extensionsLoadBusy}
+                    onClick={() => {
+                      void loadExtensions();
+                    }}
                   >
-                    Close confirmation
+                    Load extensions
                   </button>
                 </div>
-              </div>
-            ) : null}
-            {emergencyError !== null ? (
-              <div className="sb-live-banner" role="alert" data-testid="live-emergency-error">
-                <span className="ph ph-warning-circle" aria-hidden="true" />
-                <span>{emergencyError}</span>
-              </div>
-            ) : null}
-            {emergencyStatus !== null ? (
-              <p className="sb-live-status" role="status" data-testid="live-emergency-status">
-                {emergencyStatus}
-              </p>
-            ) : null}
-          </section>
-        </>
+                {extensionsLoadBusy ? (
+                  <p className="sb-live-empty" role="status" data-testid="live-extensions-loading">
+                    Loading extensions…
+                  </p>
+                ) : null}
+                {extensionsList === null ? (
+                  <p className="sb-live-empty" data-testid="live-extensions-empty">
+                    No extensions loaded.
+                  </p>
+                ) : extensionsList.extensions.length === 0 ? (
+                  <p className="sb-live-empty" data-testid="live-extensions-empty">
+                    No extensions installed for this project.
+                  </p>
+                ) : (
+                  <ul className="sb-live-approvals" data-testid="live-extensions-list">
+                    {extensionsList.extensions.map((extension) => (
+                      <li
+                        key={`${extension.extension_id}:${extension.version}:${extension.install_scope}`}
+                        className="sb-live-approval"
+                        data-testid={`live-extension-${extension.extension_id}-${extension.version}-${extension.install_scope}`}
+                      >
+                        <span className="sb-live-task-head">
+                          <code className="sb-live-task-id">
+                            {extension.extension_id}@{extension.version}
+                          </code>
+                          <span className="sb-live-conn-state">
+                            <span className="ph ph-puzzle-piece" aria-hidden="true" />
+                            {extension.extension_type}
+                          </span>
+                        </span>
+                        <span className="sb-live-task-meta">
+                          Name {extension.name} · Install scope {extension.install_scope} · Install
+                          state {extension.install_state} · Review {extension.review_state} ·
+                          Project activation {extension.project_activation_state}
+                        </span>
+                        <span className="sb-live-task-meta">
+                          Permission digest <code>{extension.permission_digest}</code>
+                        </span>
+                        <span className="sb-live-task-meta">
+                          Credentials{' '}
+                          {extension.credential_names.length === 0
+                            ? 'None'
+                            : extension.credential_names.join(', ')}{' '}
+                          · Requested permissions{' '}
+                          {extension.requested_permissions.length === 0
+                            ? 'None'
+                            : extension.requested_permissions
+                                .map((permission) => `${permission.kind}: ${permission.target}`)
+                                .join(', ')}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {extensionsList?.truncated ? (
+                  <p className="sb-live-hint" data-testid="live-extensions-truncated">
+                    The extension listing is capped at {LIVE_EXTENSIONS_LIMIT} rows; more may exist.
+                  </p>
+                ) : null}
+                {extensionsStale ? (
+                  <p className="sb-live-hint" role="status" data-testid="live-extensions-stale">
+                    The last refresh failed; the extension rows shown may be stale.
+                  </p>
+                ) : null}
+                {extensionsError !== null ? (
+                  <div className="sb-live-banner" role="alert" data-testid="live-extensions-error">
+                    <span className="ph ph-warning-circle" aria-hidden="true" />
+                    <span>{extensionsError}</span>
+                  </div>
+                ) : null}
+              </section>
+
+              <section
+                className="sb-live-card"
+                aria-label="Emergency stop"
+                data-testid="live-emergency-stop"
+              >
+                <h2 id={LIVE_EMERGENCY_HEADING_ID} tabIndex={-1}>
+                  Emergency stop
+                </h2>
+                <p className="sb-live-hint" data-testid="live-emergency-note">
+                  Instance-global emergency stop and its project-filtered report. Reading the state
+                  and report needs only the connected owner session; activating or releasing needs
+                  fresh owner reauthentication and an explicit confirmation.
+                </p>
+                <div className="sb-live-actions">
+                  <button
+                    type="button"
+                    className="sb-live-button"
+                    data-testid="live-emergency-load"
+                    ref={emergencyFallbackRef}
+                    disabled={emergencyLoadBusy || emergencyBusy}
+                    onClick={() => {
+                      void loadEmergencyStop();
+                    }}
+                  >
+                    Load emergency stop
+                  </button>
+                </div>
+                {emergencyState === null ? (
+                  <p className="sb-live-empty" data-testid="live-emergency-empty">
+                    No emergency stop loaded.
+                  </p>
+                ) : (
+                  <dl className="sb-live-facts" data-testid="live-emergency-state">
+                    <dt>Active</dt>
+                    <dd data-testid="live-emergency-active">
+                      {emergencyState.active ? 'Active' : 'Inactive'}
+                    </dd>
+                    <dt>Version</dt>
+                    <dd data-testid="live-emergency-version">{emergencyState.version}</dd>
+                    <dt>Stop epoch</dt>
+                    <dd data-testid="live-emergency-epoch">{emergencyState.stop_epoch}</dd>
+                    <dt>Last actor</dt>
+                    <dd data-testid="live-emergency-actor">
+                      {emergencyState.last_actor === '' ? 'None' : emergencyState.last_actor}
+                    </dd>
+                    <dt>Activated</dt>
+                    <dd data-testid="live-emergency-activated">
+                      {emergencyState.activated_at === null
+                        ? 'None'
+                        : formatLiveTimestamp(emergencyState.activated_at)}
+                    </dd>
+                    <dt>Released</dt>
+                    <dd data-testid="live-emergency-released">
+                      {emergencyState.released_at === null
+                        ? 'None'
+                        : formatLiveTimestamp(emergencyState.released_at)}
+                    </dd>
+                    <dt>Updated</dt>
+                    <dd data-testid="live-emergency-updated">
+                      {formatLiveTimestamp(emergencyState.updated_at)}
+                    </dd>
+                  </dl>
+                )}
+                {emergencyReport !== null ? (
+                  <div data-testid="live-emergency-report">
+                    <h3>Halted tasks</h3>
+                    {emergencyReport.report.halted_tasks.length === 0 ? (
+                      <p className="sb-live-empty" data-testid="live-emergency-halted-tasks-empty">
+                        No halted tasks in this report.
+                      </p>
+                    ) : (
+                      <ul data-testid="live-emergency-halted-tasks">
+                        {emergencyReport.report.halted_tasks.map((task) => (
+                          <li
+                            key={emergencyTaskKey(task)}
+                            data-testid={`live-emergency-task-${task.project_id}-${task.task_id}`}
+                          >
+                            <code>{emergencyTaskLabel(task)}</code> status {task.status}, wait
+                            reason {task.wait_reason ?? 'None'}, released{' '}
+                            {task.released ? 'Yes' : 'No'}, uncertain effect{' '}
+                            {task.uncertain_effect ? 'Yes' : 'No'}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <h3>Halted triggers</h3>
+                    {emergencyReport.report.halted_triggers.length === 0 ? (
+                      <p
+                        className="sb-live-empty"
+                        data-testid="live-emergency-halted-triggers-empty"
+                      >
+                        No halted triggers in this report.
+                      </p>
+                    ) : (
+                      <ul data-testid="live-emergency-halted-triggers">
+                        {emergencyReport.report.halted_triggers.map((trigger) => (
+                          <li key={`${trigger.project_id}-${trigger.trigger_id}`}>
+                            <code>
+                              {trigger.project_id}/{trigger.trigger_id}
+                            </code>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <h3>Uncertain effects</h3>
+                    {emergencyReport.report.uncertain_effects.length === 0 ? (
+                      <p
+                        className="sb-live-empty"
+                        data-testid="live-emergency-uncertain-effects-empty"
+                      >
+                        No uncertain effects in this report.
+                      </p>
+                    ) : (
+                      <ul data-testid="live-emergency-uncertain-effects">
+                        {emergencyReport.report.uncertain_effects.map((effect) => (
+                          <li
+                            key={`${effect.project_id}-${effect.task_id}-${effect.idem_key}-${effect.effect_id}`}
+                          >
+                            <code>
+                              {effect.project_id}/{effect.task_id}
+                            </code>{' '}
+                            idem key {effect.idem_key}, effect {effect.effect_id}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {emergencyReport.report.truncated ? (
+                      <p className="sb-live-hint" data-testid="live-emergency-truncated">
+                        Report truncated at {LIVE_EMERGENCY_REPORT_LIMIT} entries per list.
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+                {emergencyState !== null ? (
+                  <div className="sb-live-actions">
+                    <button
+                      type="button"
+                      className="sb-live-button"
+                      data-testid="live-emergency-activate"
+                      ref={emergencyTriggerRef}
+                      disabled={emergencyBusy}
+                      onClick={reviewEmergencyActivate}
+                    >
+                      Activate emergency stop
+                    </button>
+                    {emergencyState.active ? (
+                      <button
+                        type="button"
+                        className="sb-live-button"
+                        data-testid="live-emergency-review-release"
+                        ref={emergencyReleaseTriggerRef}
+                        disabled={emergencyBusy}
+                        onClick={reviewEmergencyRelease}
+                      >
+                        Review release
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+                {emergencyState !== null && emergencyState.active && emergencyReport !== null ? (
+                  <fieldset className="sb-live-fieldset" data-testid="live-emergency-selection">
+                    <legend>Halted tasks to release (optional)</legend>
+                    <p className="sb-live-hint" data-testid="live-emergency-selection-hint">
+                      Select up to {LIVE_EMERGENCY_MAX_SELECTED} halted tasks from the loaded
+                      report. With no selection only the global state is released and every halted
+                      task stays halted.
+                    </p>
+                    {emergencyReport.report.halted_tasks
+                      .filter((task) => !task.released)
+                      .map((task) => (
+                        <label key={emergencyTaskKey(task)} className="sb-live-check">
+                          <input
+                            type="checkbox"
+                            data-testid={`live-emergency-select-${task.project_id}-${task.task_id}`}
+                            checked={emergencySelectedKeys.includes(emergencyTaskKey(task))}
+                            onChange={() => toggleEmergencyTask(emergencyTaskKey(task))}
+                          />
+                          <span>{emergencyTaskLabel(task)}</span>
+                        </label>
+                      ))}
+                  </fieldset>
+                ) : null}
+                {pendingEmergencyActivate ? (
+                  <div
+                    className="sb-live-confirm"
+                    role="group"
+                    aria-label="Confirm emergency stop activation"
+                    data-testid="live-emergency-activate-panel"
+                  >
+                    <p data-testid="live-emergency-activate-text">
+                      Activate the instance-global emergency stop? This halts tasks across the
+                      instance for the connected session in project <code>{connectedProject}</code>{' '}
+                      and sends one activation request to the product API.
+                    </p>
+                    <div className="sb-live-actions">
+                      <button
+                        type="button"
+                        className="sb-live-primary"
+                        data-testid="live-emergency-activate-confirm"
+                        ref={emergencyConfirmRef}
+                        aria-disabled={emergencyBusy}
+                        onClick={() => {
+                          void confirmEmergencyActivate();
+                        }}
+                      >
+                        Confirm activate emergency stop
+                      </button>
+                      <button
+                        type="button"
+                        className="sb-live-button"
+                        data-testid="live-emergency-activate-close"
+                        aria-disabled={emergencyBusy}
+                        onClick={closeEmergencyConfirm}
+                      >
+                        Close confirmation
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+                {pendingEmergencyRelease !== null ? (
+                  <div
+                    className="sb-live-confirm"
+                    role="group"
+                    aria-label="Confirm emergency stop release"
+                    data-testid="live-emergency-release-panel"
+                  >
+                    <p data-testid="live-emergency-release-text">
+                      Release the instance-global emergency stop in project{' '}
+                      <code>{connectedProject}</code> at expected version{' '}
+                      <code>{pendingEmergencyRelease.expectedVersion}</code> with selected tasks{' '}
+                      <code>
+                        {pendingEmergencyRelease.selected.length === 0
+                          ? 'none'
+                          : pendingEmergencyRelease.selected
+                              .map((item) => `${item.project_id}/${item.task_id}`)
+                              .join(', ')}
+                      </code>
+                      ?{' '}
+                      {pendingEmergencyRelease.selected.length === 0
+                        ? 'Every halted task stays halted.'
+                        : 'Only the selected halted tasks become eligible.'}{' '}
+                      This sends one release request to the product API.
+                    </p>
+                    <div className="sb-live-actions">
+                      <button
+                        type="button"
+                        className="sb-live-primary"
+                        data-testid="live-emergency-release-confirm"
+                        ref={emergencyConfirmRef}
+                        aria-disabled={emergencyBusy}
+                        onClick={() => {
+                          void confirmEmergencyRelease();
+                        }}
+                      >
+                        Confirm release emergency stop
+                      </button>
+                      <button
+                        type="button"
+                        className="sb-live-button"
+                        data-testid="live-emergency-release-close"
+                        aria-disabled={emergencyBusy}
+                        onClick={closeEmergencyConfirm}
+                      >
+                        Close confirmation
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+                {emergencyError !== null ? (
+                  <div className="sb-live-banner" role="alert" data-testid="live-emergency-error">
+                    <span className="ph ph-warning-circle" aria-hidden="true" />
+                    <span>{emergencyError}</span>
+                  </div>
+                ) : null}
+                {emergencyStatus !== null ? (
+                  <p className="sb-live-status" role="status" data-testid="live-emergency-status">
+                    {emergencyStatus}
+                  </p>
+                ) : null}
+              </section>
+            </>
+          }
+        />
       )}
     </main>
   );

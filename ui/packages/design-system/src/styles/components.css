@@ -3148,12 +3148,6 @@ pre {
   border-radius: var(--r-control, 6px);
   background: var(--panel-2);
 }
-.sb-live-grid {
-  display: grid;
-  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
-  gap: 14px;
-  align-items: start;
-}
 .sb-live-tasks {
   list-style: none;
   margin: 0;
@@ -3289,12 +3283,197 @@ pre {
   border-radius: 8px;
   background: var(--panel-2);
 }
+
+/* ---------- live Workbench layout ---------- */
+.sb-live--app {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+.sb-live--app > * {
+  min-width: 0;
+}
+.sb-live--app > .sb-live-banner {
+  margin: 8px 12px 0;
+}
+.sb-live-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.sb-live-topbar .sb-live-title {
+  flex: 1 1 0;
+  min-width: min(200px, 100%);
+}
+.sb-live-topbar-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.sb-live-topbar .sb-live-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+}
+.sb-live-button--attention {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.sb-live-button--danger {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  font-weight: 600;
+}
+.sb-live-main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  /* The side tracks shrink below their stored width before the centre does. */
+  grid-template-columns:
+    minmax(0, var(--live-left-track)) minmax(320px, 1fr)
+    minmax(0, var(--live-right-track));
+  grid-template-rows: minmax(0, 1fr);
+}
+.sb-live-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--panel);
+}
+.sb-live-pane--left {
+  grid-column: 1;
+  padding-right: 8px;
+  border-right: 1px solid var(--line);
+}
+.sb-live-pane--right {
+  grid-column: 3;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+.sb-live-centre {
+  grid-column: 2;
+}
+.sb-live-pane-scroll,
+.sb-live-centre {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px;
+  overflow: auto;
+}
+.sb-live-pane-scroll {
+  flex: 1;
+}
+.sb-live-pane-scroll > *,
+.sb-live-centre > * {
+  flex: none;
+}
+.sb-live-main .sb-live-card {
+  overflow-wrap: anywhere;
+}
+.sb-live-main .sb-live-field {
+  max-width: 100%;
+}
+.sb-live-main .sb-live-field input,
+.sb-live-main .sb-live-field select {
+  max-width: 100%;
+  min-width: min(220px, 100%);
+}
+.sb-live-main .sb-live-field input[type='checkbox'] {
+  min-width: 0;
+}
+.sb-live-card h2 {
+  scroll-margin-top: 27px;
+}
+.sb-live-draft textarea {
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--control, var(--line-strong));
+  border-radius: var(--r-control, 6px);
+  padding: 6px 8px;
+  resize: vertical;
+}
+.sb-live-card h2:focus-visible,
+.sb-live-about summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.sb-live-about summary {
+  cursor: pointer;
+  font-size: 12.5px;
+}
+.sb-live-about p {
+  margin-top: 8px;
+}
 @media (max-width: 860px) {
-  .sb-live-grid {
-    grid-template-columns: minmax(0, 1fr);
+  .sb-live--app {
+    overflow-y: auto;
+  }
+  .sb-live-main {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+  }
+  .sb-live-pane--left,
+  .sb-live-pane--right {
+    border: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .sb-live-pane-scroll,
+  .sb-live-centre {
+    overflow: visible;
+  }
+  .sb-live-topbar {
+    gap: 6px;
+  }
+  .sb-live-topbar .sb-live-title {
+    flex-basis: calc(100% - 48px);
+    gap: 6px;
+  }
+  .sb-live-topbar .sb-live-title h1 {
+    font-size: 15px;
+  }
+  .sb-live-topbar-end .sb-live-button {
+    gap: 4px;
+    padding: 4px 8px;
+    font-size: 11.5px;
+  }
+  .sb-live-pane--left,
+  .sb-live-pane--right {
+    padding: 0;
+  }
+  .sb-live-main .sb-resizer {
+    display: none;
   }
   .sb-live-field input {
     min-width: 0;
     width: 100%;
+  }
+  .sb-live-main .sb-live-field input[type='checkbox'] {
+    width: auto;
+  }
+}
+@media (max-width: 860px) and (min-height: 600px) {
+  .sb-live-topbar {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+  }
+  .sb-live-card h2 {
+    scroll-margin-top: 150px;
   }
 }

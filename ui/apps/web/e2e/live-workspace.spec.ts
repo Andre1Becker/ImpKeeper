@@ -3007,3 +3007,133 @@ test('live extensions panel loads on demand, stays read-only and passes accessib
     .analyze();
   expect(lightAxe.violations).toEqual([]);
 });
+
+async function horizontalOverflow(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const width = document.documentElement.clientWidth;
+    const found: string[] = [];
+    for (const element of [
+      document.documentElement,
+      ...document.querySelectorAll<HTMLElement>(
+        '.sb-live, .sb-live-pane-scroll, .sb-live-centre, .sb-live-card',
+      ),
+    ]) {
+      if (element.scrollWidth > element.clientWidth + 1) {
+        found.push(`${element.tagName}.${element.className} scrolls`);
+      }
+    }
+    for (const element of document.querySelectorAll<HTMLElement>('button, input, textarea, h2')) {
+      const box = element.getBoundingClientRect();
+      if (box.width > 0 && (box.left < -1 || box.right > width + 1)) {
+        found.push(element.getAttribute('data-testid') ?? element.textContent ?? element.tagName);
+      }
+    }
+    return found;
+  });
+}
+
+async function axeViolations(page: Page) {
+  const axe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  return axe.violations;
+}
+
+test('live Workbench panes collapse and resize by keyboard without losing state', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const log = await installLiveRoutes(page);
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await connect(page);
+  await expect(page.getByTestId('live-resync')).toBeVisible();
+
+  const box = async (selector: string) => (await page.locator(selector).boundingBox())!;
+  const left = await box('#live-left-pane');
+  const centre = await box('.sb-live-centre');
+  const right = await box('#live-right-pane');
+  expect([left.x, left.width]).toEqual([0, 264]);
+  expect(centre.x).toBe(264);
+  expect([right.x + right.width, right.width]).toEqual([1280, 388]);
+  expect(await horizontalOverflow(page)).toEqual([]);
+
+  await page.getByTestId('live-draft').fill('draft survives collapse');
+  await page.getByTestId('live-steer-note-input').fill('note survives collapse');
+  const streams = log.streamUrls.length;
+  for (const name of ['tasks', 'inspector']) {
+    const toggle = page.getByRole('button', { name: `Toggle ${name} panel` });
+    await toggle.focus();
+    await page.keyboard.press('Enter');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(toggle).toBeFocused();
+  }
+  await expect(page.locator('#live-left-pane')).toBeHidden();
+  await expect(page.locator('#live-right-pane')).toBeHidden();
+  expect((await box('.sb-live-centre')).width).toBe(1280);
+  await expect(page.getByTestId('live-goto-approvals')).toBeVisible();
+  await expect(page.getByTestId('live-goto-emergency')).toBeVisible();
+  expect(await axeViolations(page)).toEqual([]);
+
+  await page.getByRole('button', { name: 'Toggle tasks panel' }).click();
+  await page.getByTestId('live-goto-emergency').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Emergency stop' })).toBeFocused();
+  await expect(page.getByTestId('live-emergency-stop')).toBeInViewport();
+  await expect(page.getByTestId('live-steer-note-input')).toHaveValue('note survives collapse');
+  await expect(page.getByTestId('live-draft')).toHaveValue('draft survives collapse');
+  expect(log.streamUrls.length).toBe(streams);
+
+  await page.getByRole('separator', { name: 'Resize tasks panel' }).focus();
+  await page.keyboard.press('End');
+  expect((await box('#live-left-pane')).width).toBe(420);
+  const separator = await box('.sb-live-pane--right .sb-resizer');
+  await page.mouse.move(separator.x + 4, separator.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(1280 - 480, separator.y + 100);
+  await page.mouse.up();
+  await expect(page.getByRole('separator', { name: 'Resize inspector panel' })).toHaveAttribute(
+    'aria-valuenow',
+    '480',
+  );
+  expect(await horizontalOverflow(page)).toEqual([]);
+  expect(await axeViolations(page)).toEqual([]);
+});
+
+async function expectReachable(page: Page, width: number, height: number): Promise<void> {
+  await page.setViewportSize({ width, height });
+  await installLiveRoutes(page);
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  expect(await horizontalOverflow(page)).toEqual([]);
+  await connect(page);
+  await expect(page.getByTestId('live-resync')).toBeVisible();
+  expect(await horizontalOverflow(page)).toEqual([]);
+
+  for (const [goto, heading] of [
+    ['live-goto-approvals', 'Approval inbox'],
+    ['live-goto-emergency', 'Emergency stop'],
+  ] as const) {
+    await page.getByTestId(goto).click();
+    await expect(page.getByRole('heading', { name: heading })).toBeFocused();
+    await expect(page.getByRole('heading', { name: heading })).toBeInViewport();
+  }
+  await expect(page.getByTestId('live-emergency-load')).toBeVisible();
+  expect(await horizontalOverflow(page)).toEqual([]);
+  expect(await axeViolations(page)).toEqual([]);
+}
+
+test('live Workbench is one column without horizontal scroll on a phone width', async ({
+  page,
+}) => {
+  await expectReachable(page, 390, 844);
+});
+
+// 640x360 is the CSS viewport of a 1280x720 window at 200 % zoom.
+test('live Workbench stays reachable at the 200 percent zoom equivalent', async ({ page }) => {
+  await expectReachable(page, 640, 360);
+});
+
+test('live Workbench stays reachable without horizontal scroll on a tablet width', async ({
+  page,
+}) => {
+  await expectReachable(page, 900, 700);
+});

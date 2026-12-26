@@ -24,6 +24,17 @@ Archived 2026-12-26 (brief status before the cleanup):
   3. All UI gates, WebKitGTK smoke, Rust format/clippy/workspace tests, docs links and gitleaks.
 - **Budget:** maximum six agent-hours, EUR 0, mocked product API only, no live provider call.
 
+### Result (local fixture evidence, 2026-12-26; review and CI pending)
+
+- **Delivered:** the live Workbench layout as proposed: `LiveWorkbench.tsx` (frame), `LiveTaskListSection.tsx` (extracted list) and styles; interface contract 41 ([ADR 0165](../../adr/0165-wp13-live-workbench-layout.md)). The live note moved under `About this view` once connected, and the connection error banner moved under the top bar. `LiveWorkspace.tsx` is still about 4,100 lines; only the frame and the task list left it.
+- **Gates, exit 0:** from `ui/`: `npm ci`, `format:check`, `lint`, `typecheck`, `test` (29 files, 465 tests), `policy:check` (99 critical, 0 quarantined), `build`, `test:e2e` (99 passed), `desktop:build`, `desktop:smoke` (3 runs, 192/192 checks, 0 axe violations; fixture shell only, on the local Wayland session); `cargo fmt --check`; `cargo clippy --all-targets --locked -- -D warnings`; `cargo test --workspace --all-targets --locked --no-fail-fast` (120 binaries, 1586 passed, 0 failed); `gitleaks dir` on a copy of the tracked and non-ignored files; `node scripts/live-browser-check.mjs` (22 checks, real Chromium against a real `serve` process with the loopback fixture provider).
+- **Fixture boundary:** layout tests and screenshots use a mocked product API. The regenerated desktop measurements were not committed.
+- **Not tested:** a physical phone or tablet, the second device over LAN TLS, native browser zoom (200 % is emulated by viewport size), touch input, screen readers, the live view in WebKitGTK or Firefox.
+- **Risks:** the top-bar affordances reflect the last explicit read and can be stale; pane widths and collapsed flags are shared with the fixture shell on one origin.
+- **Usage:** about half an hour of wall-clock after the proposal commit, EUR 0; token usage is not exposed.
+- **Independent review:** pending.
+- **Remote CI:** pending (not pushed).
+
 ## Accepted slice — pause in the live UI
 
 **Status: accepted 2026-12-25 under the standing owner approval with local fixture/gate evidence below and passing implementation remote CI run [51841726516](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51841726516) on `86ae89d`; WP13 closure remains proposed.** This is [MVP task list](../../mvp-task-list.md) item 6 (pause in the UI). Decisions are in [ADR 0158](../../adr/0158-wp13-pause-at-retained-checkpoint.md). Reviewer: owner for scope and budget (standing approval); independent data-integrity and accessibility review before acceptance.
