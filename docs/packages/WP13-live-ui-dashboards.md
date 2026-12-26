@@ -51,34 +51,11 @@ Every row is exercised on recorded fixtures unless labelled build or live; fixtu
 - Later slices are budgeted separately before work starts; record actual wall-clock time, token use if the runtime exposes it (otherwise say so, do not estimate), cost and untested checks with each Result.
 - Later slices are not authorized; only the first slice is owner-approved under the standing owner approval.
 
-## Current slice — anchored scrolling in the live task stream
-
-**Status: proposed 2026-12-26 under the standing owner approval; implementation follows directly.** Part of [MVP task list](../mvp-task-list.md) item 6. Reviewer: independent accessibility review by the coordinator before acceptance.
-
-- **Objective:** the bounded `Recorded events` list of the connected live view follows the latest event, keeps the reader's position while they are scrolled up, and offers an explicit `Jump to latest` button that restores following. The state is view-local and starts fresh for each project, task and restarted stream. Incoming events never move focus.
-- **Non-goals:** no API, Rust, request, stored data or contract shape change; no free text, grouping, group identifiers, diff or activity schema; no change to replay or refusal handling or the fixture `Shell`; no second-device, provider, cancellation or packaging work.
-- **Allowed files:** `ui/packages/design-system/src/components/` and `src/styles/`, `ui/apps/web/tests/`, `ui/apps/web/e2e/`, `ui/flake-policy.json` (new critical e2e title) and this file. Tools: local Node toolchain and Chromium.
-- **Acceptance:** jsdom and real Chromium with events appended to an open stream: follows at the bottom; holds position when scrolled up; `Jump to latest` works by keyboard and restores following; a task switch starts at the latest; the list keeps its accessible name and keyboard focusability; 390 px without horizontal overflow and axe clean; UI format, lint, typecheck, unit, policy, build and e2e gates and docs links pass.
-- **Budget:** maximum 45 minutes wall-clock, EUR 0, local only, mocked product API.
-
-**Local result (2026-12-26; independent review and remote CI pending):**
-
-- `LiveEventList.tsx` holds the view-local follow state; no contract version change, as no request, payload, route or stored data changes.
-- jsdom (simulated layout): 4 of the 5 new tests failed before the component existed; the focus test is a regression guard and already passed.
-- From `ui/`, exit 0: `npm run format:check`, `lint`, `typecheck`, `test` (472 passed), `policy:check` (104 critical, 0 quarantined), `test:e2e` (builds, then 104 passed). The new Chromium test appends to an in-page open stream with the other routes mocked.
-- Not run: desktop smoke (fixture shell unchanged), Rust workspace gates (no Rust change), a real `serve` process, a physical phone, screen readers, touch input.
-
-**Resize regression fix (2026-12-26; independent re-review and remote CI pending):**
-
-- Review finding: narrowing the list from about 700 to 300 px rewrapped rows, native scroll anchoring moved the list, and following switched off for good.
-- Fix: native anchoring is off while following and stays on for a reader away from the end; a `ResizeObserver` re-pins a following list; only a move up from the last followed position ends following, so a late scroll event after a layout change does not.
-- The existing Chromium test now uses mixed row heights and resizes between 700 and 300 px viewport widths, following and reading away from the end, with appends. It failed on the previous component (107 px from the end after a resize) and passes with the fix. Test title unchanged.
-- Known limit: if widening shrinks the content until a reader near the end is at the end, following resumes.
-- From `ui/`, exit 0: `npm run format:check`, `lint`, `typecheck`, `test` (472 passed), `policy:check` (104 critical, 0 quarantined), `test:e2e` (builds, then 104 passed).
-
 ## Slice history
 
 Accepted slice proposals and their results are recorded verbatim in the [WP13 slice evidence](evidence/WP13-live-ui-dashboards-slices.md). New accepted slices add one line here and their detail there.
+
+- [Anchored scrolling in the live task stream](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--anchored-scrolling-in-the-live-task-stream): accepted with mocked API and Chromium evidence.
 
 - [Accepted slice — live Workbench shell layout](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--live-workbench-shell-layout)
 - [Accepted slice — pause in the live UI](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--pause-in-the-live-ui)

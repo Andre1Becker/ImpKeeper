@@ -443,3 +443,29 @@ Under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on
 - **Budget/usage:** approximately 20 minutes wall-clock since the approval commit for implementation, review fixes and gates; €0 external spend, local toolchain and pinned packages only; token usage is not exposed by this runtime and was not estimated.
 - **Risks/carry-forward:** idle-stream polling load and missing stream caps; WP12 shell live binding and reconnect UX, approval/steering/control routes, context monitor/provider limits/subagent status, management views and WP10 analytics; shared TypeScript API/event types (Round 14 Q219); live second-device MVP demonstration, packaged installers, WP13 closure and Gate D remain carried forward and evidence-gated.
 - **Owner acceptance (2026-12-20):** accepted as the WP13 first slice under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on 2026-12-18; local fixture/gate evidence recorded above; remote CI run [50631331091](https://github.com/Andre1Becker/SynapBench/actions/runs/50631331091) on `f05b92d` passed all jobs (checks, ui, desktop, commit-policy); later slices remain proposed and unauthorized. WP13 closure and Gate D remain open.
+
+## Accepted slice — anchored scrolling in the live task stream
+
+**Status: accepted 2026-12-26 under the standing owner approval**, with independent re-review and passing [CI 51943812640](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51943812640) (`1e6b1eac378e98f7192f2a56c6933b6ec583924f`; checks, UI, commit policy and desktop passed). Part of [MVP task list](../../mvp-task-list.md) item 6; WP13 and the MVP demonstration gate remain open.
+
+- **Objective:** the bounded `Recorded events` list of the connected live view follows the latest event, keeps the reader's position while they are scrolled up, and offers an explicit `Jump to latest` button that restores following. The state is view-local and starts fresh for each project, task and restarted stream. Incoming events never move focus.
+- **Non-goals:** no API, Rust, request, stored data or contract shape change; no free text, grouping, group identifiers, diff or activity schema; no change to replay or refusal handling or the fixture `Shell`; no second-device, provider, cancellation or packaging work.
+- **Allowed files:** `ui/packages/design-system/src/components/` and `src/styles/`, `ui/apps/web/tests/`, `ui/apps/web/e2e/`, `ui/flake-policy.json` (new critical e2e title) and this file. Tools: local Node toolchain and Chromium.
+- **Acceptance:** jsdom and real Chromium with events appended to an open stream: follows at the bottom; holds position when scrolled up; `Jump to latest` works by keyboard and restores following; a task switch starts at the latest; the list keeps its accessible name and keyboard focusability; 390 px without horizontal overflow and axe clean; UI format, lint, typecheck, unit, policy, build and e2e gates and docs links pass.
+- **Budget:** maximum 45 minutes wall-clock, EUR 0, local only, mocked product API.
+
+**Local result (2026-12-26):**
+
+- `LiveEventList.tsx` holds the view-local follow state; no contract version change, as no request, payload, route or stored data changes.
+- jsdom (simulated layout): 4 of the 5 new tests failed before the component existed; the focus test is a regression guard and already passed.
+- From `ui/`, exit 0: `npm run format:check`, `lint`, `typecheck`, `test` (472 passed), `policy:check` (104 critical, 0 quarantined), `test:e2e` (builds, then 104 passed). The new Chromium test appends to an in-page open stream with the other routes mocked.
+- Not run locally: desktop smoke or full Rust workspace gates; both ran in remote CI. Browser evidence is against a mocked API, not a real `serve` process, physical phone, screen reader or touch device.
+
+**Independent review and resize regression fix (2026-12-26):**
+
+- Review finding: narrowing the list from about 700 to 300 px rewrapped rows, native scroll anchoring moved the list, and following switched off for good.
+- Fix: native anchoring is off while following and stays on for a reader away from the end; a `ResizeObserver` re-pins a following list; only a move up from the last followed position ends following, so a late scroll event after a layout change does not.
+- The existing Chromium test now uses mixed row heights and resizes between 700 and 300 px viewport widths, following and reading away from the end, with appends. It failed on the previous component (107 px from the end after a resize) and passes with the fix. Test title unchanged.
+- Known limit: if widening shrinks the content until a reader near the end is at the end, following resumes.
+- From `ui/`, exit 0: `npm run format:check`, `lint`, `typecheck`, `test` (472 passed), `policy:check` (104 critical, 0 quarantined), `test:e2e` (builds, then 104 passed).
+- Independent re-review accepted the fix. In remote CI the desktop smoke exercises the fixture shell, not the live event list. The docs-link check passed locally (1 test); commit policy passed on both implementation commits. No paid services or provider calls; implementation and review fit the 45-minute budget. Token usage was not recorded.
