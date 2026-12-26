@@ -1,6 +1,6 @@
 # ADR 0168 — WP05 cancel an in-flight provider call on a task control or emergency stop
 
-- Status: proposed 2026-12-26 under the standing owner approval.
+- Status: accepted 2026-12-26 under the standing owner approval; independently reviewed, implementation CI passed ([slice](../packages/evidence/WP05-orchestrator-slices.md#accepted-slice--cancel-an-in-flight-provider-call)).
 - Decision scope: the runner and service provider call ([runner contract](../contracts/runner-contracts.md)), the transport cancellation signal ([provider contract](../contracts/provider-contracts.md)) and the live pause confirmation text ([interface contract](../contracts/interface-contracts.md)). Replaces the first consequence of [ADR 0158](0158-wp13-pause-at-retained-checkpoint.md). No migration, event type, route or dependency.
 
 ## Context

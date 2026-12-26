@@ -46,6 +46,7 @@ Proposed cap: up to 12 agent-hours for the first durable-lifecycle/recovery slic
 ## Slice history
 
 - [Investigation slice — failover target quota wait](#investigation-slice--failover-target-quota-wait) (WP15 live-path finding 2; not reproduced on `b573803` in the tested scope)
+- [Accepted slice — cancel an in-flight provider call](evidence/WP05-orchestrator-slices.md#accepted-slice--cancel-an-in-flight-provider-call) (ADR 0168, runner contract 33, provider contract 7, interface contract 42, accepted 2026-12-26 under the standing owner approval, implementation [CI 51962523333](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51962523333) on `5db30ef` passed all four jobs)
 - [Accepted slice — emergency-stop watermark gate on pre-stop approvals](evidence/WP05-orchestrator-slices.md#accepted-slice--emergency-stop-watermark-gate-on-pre-stop-approvals) (ADR 0160, product API contract 16, interface contract 40, accepted 2026-12-26 under the standing owner approval, implementation CI [51883264313](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51883264313) on `eae5e58` passed all four jobs)
 - [Accepted slice — per-task impact budget](evidence/WP05-orchestrator-slices.md#accepted-slice--per-task-impact-budget-fixture-backed)
 - [Accepted slice — resource arbitration: fenced leases on named resources](evidence/WP05-orchestrator-slices.md#accepted-slice--resource-arbitration-fenced-leases-on-named-resources-fixture-backed)

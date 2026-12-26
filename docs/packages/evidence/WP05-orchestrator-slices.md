@@ -1182,13 +1182,13 @@ The owner approved the [source-labelled ETA values slice](#accepted-slice--sourc
 
 - **Objective:** when the owner pauses, stops or cancels a task, or activates the emergency stop, while a runner provider request of `impkeeper run`/`serve` is in flight, the request is cancelled instead of running to completion, including a stalled stream.
 - **Required behaviour:** no provider failure handling (no breaker, quota or failover effect), no retry, no paid fallback, the owner's task status is kept, the partial answer is never stored, confirmed and uncertain effects are untouched, usage of the cancelled call stays unknown; lease-fenced; redaction unchanged.
-- **Proposed contract:** runner contract 33, provider contract 7 (transport cancellation signal), interface contract 42 (pause confirmation text). Schema, event types, routes, response keys and dependencies unchanged.
+- **Contract:** runner contract 33, provider contract 7 (transport cancellation signal), interface contract 42 (pause confirmation text). Schema, event types, routes, response keys and dependencies unchanged.
 - **Touched paths:** `crates/impkeeper-providers/`, `crates/impkeeper-orchestrator/src/runner.rs`, `crates/impkeeper-cli/tests/`, the pause confirmation text and version constant in `ui/`, and the matching contract documents.
 - **Non-goals:** cancelling running tools or shell processes, delegation workers, steering invalidations mid-call, connection setup interruption, live provider calls, schema migration.
 - **Acceptance (fixture-backed, local, no live call):** test-first loopback tests for pause, stop, cancel and emergency stop during a slow provider stream; the same stream completes without a control action; a stalled response is cancelled before its request timeout on both transports; resume works without repeating a confirmed effect. All Rust, documentation and UI gates pass.
 - **Budget:** maximum three agent-hours, EUR 0.
 
-### Implementation result (local, 2026-12-26)
+### Implementation result (2026-12-26)
 
 - **Delivered:** `Transport::send_cancellable` on both socket transports (poll slices inside blocked reads), a latched `cancelled` result in `ProviderClient`, and a per-claim signal in the runner over the durable lease and emergency stop. Runner contract 33, provider contract 7, interface contract 42.
 - **Test-first:** on unchanged code six of the new `service_product_api` control cases failed (`the in-flight provider call was not cancelled`); the control-free case passed.
@@ -1196,6 +1196,7 @@ The owner approved the [source-labelled ETA values slice](#accepted-slice--sourc
 - **Adapted tests:** `control_races.rs` now serves its delayed continuation from a local script instead of a fixed delay, which the cancellation would cut short; the usage-of-a-dropped-answer case keeps the pause uncommitted until the answer is sent. Three `provider_contracts` abort cases count one more signal consultation.
 - **Review:** independent review verdict approve with minor findings (DNS bound wording, check before the request write, idle clock beneath TLS, lease fence of the emergency block, comment, test gaps, broker audit note); all addressed on the corrected tree.
 - **Gates (corrected tree):** `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --all-targets --locked --no-fail-fast` (1603 passed, 0 failed, 120 targets), `docs_links`, `cargo deny check`, `gitleaks dir .`; UI `format:check`, `lint`, `typecheck`, `test` (477), `policy:check`, `test:e2e` (106).
+- **CI:** [51960799531](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51960799531) on `620161b` failed `checks` only: the new resume after an emergency release parked on approval, because authority created in the activation second counts as older than the stop. The test now waits that second out (25 of 25 local repeats); no product code changed. [CI 51962523333](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51962523333) on `5db30ef` passed all four jobs.
 - **Limits:** connection setup and the request write are not interrupted, and name resolution is not bounded by the request timeout; a broker audits a cancelled exchange as credential use `worker_failed`; a provider may keep generating and charging; no live provider call was made. Open: no runner-level test of a control landing between the emergency-stop signal and its block (storage-level test only).
 
 ## Runner contract verification and version record
