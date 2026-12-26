@@ -22,7 +22,7 @@
 
 - A provider request that already passed its grant check when the stop committed can still finish; every later request reloads the grant view from the store and is refused. One-time consumption stays atomic with revocation in the store.
 - A repeated activation revokes every temporary grant present at that moment, including one added during the active stop.
-- After a `503` the owner has to repeat the activation before releasing. Release does not check or repeat the revocation; that stays open.
+- After a `503` the owner has to repeat the activation before releasing. Release did not check or repeat the revocation; [ADR 0166](0166-wp02-emergency-release-grant-check.md) adds that check.
 - A revocation failure on one grant stops the loop, leaving later temporary grants active until a successful retry.
 - The broker keeps its existing audit-before-write rule, so a failed durable write leaves a `grant_revoked` audit row for a grant that is still active; the `emergency_stop_grant_revoke_failed` blocked-action row marks that attempt.
 

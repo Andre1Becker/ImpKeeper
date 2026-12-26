@@ -1863,6 +1863,20 @@ impl ProductControlSource for StorageProductControl {
                 task_id: task_id.clone(),
             })
             .collect();
+        // ADR 0166: a release repeats the activation's revocation and refuses
+        // while it fails. A request the storage call will refuse (inactive
+        // stop, stale version) changes no grant.
+        if let Some(broker) = &self.broker {
+            let state = db.emergency_stop_state().map_err(map_control_error)?;
+            if state.active && state.version == expected_version {
+                broker
+                    .revoke_temporary_grants_for_release(
+                        state.activated_at.unwrap_or(i64::MAX),
+                        self.clock.now_unix_seconds(),
+                    )
+                    .map_err(|_| ProductControlError::GrantRevokeFailed)?;
+            }
+        }
         let report = db
             .release_emergency_stop(actor, expected_version, &refs, self.clock.as_ref())
             .map_err(map_control_error)?;

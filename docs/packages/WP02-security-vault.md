@@ -94,6 +94,7 @@ Proposed 2026-12-16, accepted by the owner 2026-12-16 before execution:
 
 Accepted slice proposals and their results are recorded verbatim in the [WP02 slice evidence](evidence/WP02-security-vault-slices.md). New accepted slices add one line here and their detail there.
 
+- [Proposed slice — emergency-stop release repeats the grant revocation](evidence/WP02-security-vault-slices.md#proposed-slice--emergency-stop-release-repeats-the-grant-revocation)
 - [Accepted slice — operator vault and provider-consent seeding commands (fixture-backed)](evidence/WP02-security-vault-slices.md#accepted-slice--operator-vault-and-provider-consent-seeding-commands-fixture-backed)
 
 ## Result

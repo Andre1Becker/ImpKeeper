@@ -30,6 +30,17 @@ Post-closure evidence for the [WP02 brief](../WP02-security-vault.md). The packa
 - **Remote CI:** proposal run [51848142627](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51848142627) on `298c3d9` passed; implementation run [51857053680](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51857053680) on `986762a` passed all four jobs (commit-policy, checks, ui and desktop); acceptance-commit run [51858805900](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51858805900) on `9d48f53` passed all four jobs (commit-policy, checks, ui and desktop).
 - **Owner acceptance:** under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on 2026-12-18 this slice is accepted 2026-12-25 based on the recorded local fixture/real-process evidence and passing implementation CI; the owner live demonstration stays open.
 
+## Proposed slice — emergency-stop release repeats the grant revocation
+
+**Status: proposed 2026-12-26 under the standing owner approval; independent review and remote CI pending.** Decisions are in [ADR 0166](../../adr/0166-wp02-emergency-release-grant-check.md).
+
+- **Objective:** with a provider route and `--api-write`, `POST /api/v1/emergency-stop/release` cannot release while temporary grants issued up to the activation are still active.
+- **Allowed paths:** `crates/impkeeper-security/src/` (`broker.rs`, `product_api.rs`), `crates/impkeeper-cli/tests/provider_route.rs`, the product API contract, ADR 0162/0166 and index, this file, the WP02 brief, the MVP task list and the WP02 roadmap row.
+- **Named test:** `serve_product_api_emergency_stop_release_checks_grant_revocation`: a failed activation revocation, then a refused release with unchanged stop state, then a successful release that leaves a later grant usable.
+- **Red before green (local):** the test failed without the release check (`200` instead of `503`) and with a mutation that revokes every temporary grant at release (the later grant was revoked). Independent review found no blocker and two important points (future-dated grants survived; the boundary and the stale-version guard were untested), both fixed.
+- **Budget:** maximum two agent-hours, EUR 0, local fixtures and disposable SQLite only.
+- **Open:** the trusted-host release path, live evidence, approvals surviving a stop outside the decision and pin routes.
+
 ## Accepted slice — product API emergency stop revokes temporary broker grants
 
 **Status: accepted 2026-12-25 under the standing owner approval with local fixture/real-process evidence and passing implementation remote CI run [51859552204](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51859552204) on `551b4b4` (commit-policy, checks, ui and desktop); WP02 closure, live evidence and Gate E remain open.** This fixes finding 4 of the [WP15 live-path review](WP15-integration-release-slices.md). Decisions are in [ADR 0162](../../adr/0162-wp02-emergency-stop-broker-grants.md). Reviewer: owner for scope and budget (standing approval); independent review before acceptance.

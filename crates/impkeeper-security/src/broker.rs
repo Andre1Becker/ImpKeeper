@@ -553,8 +553,28 @@ impl Broker {
     /// Persistent grants stay active. The first failure is returned; calling
     /// again continues with the grants still active.
     pub fn revoke_temporary_grants(&self) -> Result<(), BrokerError> {
+        self.revoke_temporary_grants_where(|_| true)
+    }
+
+    /// The release check of a stop (ADR 0166): the same rule, sparing only
+    /// grants declared as issued after `stopped_at` and not after `now`. A
+    /// future-dated `created_at` is not proof of a later grant.
+    pub fn revoke_temporary_grants_for_release(
+        &self,
+        stopped_at: i64,
+        now: i64,
+    ) -> Result<(), BrokerError> {
+        self.revoke_temporary_grants_where(|grant| {
+            grant.created_at <= stopped_at || grant.created_at > now
+        })
+    }
+
+    fn revoke_temporary_grants_where(
+        &self,
+        applies: impl Fn(&Grant) -> bool,
+    ) -> Result<(), BrokerError> {
         for grant in self.list_grants()? {
-            if grant.revoked || grant.consumed {
+            if grant.revoked || grant.consumed || !applies(&grant) {
                 continue;
             }
             if grant.one_time || grant.expires_at.is_some() {

@@ -1755,3 +1755,121 @@ fn serve_product_api_emergency_stop_revokes_temporary_broker_grants() {
         assert!(!contains(bytes, GRANT_STORE_CANARY), "{label} leaked");
     }
 }
+
+/// ADR 0166: release repeats the revocation of temporary grants issued up to
+/// the activation and refuses while it fails; later grants stay usable.
+#[test]
+fn serve_product_api_emergency_stop_release_checks_grant_revocation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (server, cert_pem) = start_tls_server(vec![]);
+    let fixture = prepare_route_fixture(dir.path(), server.port, &cert_pem, Consent::Enabled, None);
+    let store = GrantStore::open(&fixture.grant_store_file).expect("grant store");
+    let port = server.port;
+    let temporary = |id: &str, created_at: i64| Grant {
+        task_id: Some(id.to_string()),
+        expires_at: Some(4_000_000_000),
+        created_at,
+        ..grant(port, id, false)
+    };
+    store
+        .insert(&temporary("grant-before", 1_000))
+        .expect("insert grant");
+    let stop_file = dir.path().join("service.stop");
+    let api_audit_db = dir.path().join("api-audit.sqlite");
+    let peer = peer_broker(dir.path(), &fixture);
+    let serve = ApiServe::start(
+        dir.path(),
+        &fixture.route_file,
+        &stop_file,
+        &api_audit_db,
+        true,
+    );
+    let session = serve.enroll();
+    let (status, body) = serve.request(
+        "POST",
+        "/api/v1/auth/reauth",
+        &session,
+        &format!(r#"{{"password":"{API_REAUTH}"}}"#),
+    );
+    assert_eq!(status, 200, "reauth: {body}");
+
+    let raw = rusqlite::Connection::open(&fixture.grant_store_file).expect("open grant store");
+    raw.execute_batch(
+        "CREATE TRIGGER refuse_revoke BEFORE UPDATE OF revoked ON broker_grants
+         BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    )
+    .expect("inject the failure");
+    let (status, failed) = serve.request("POST", "/api/v1/emergency-stop", &session, "{}");
+    assert_eq!(status, 503, "activate: {failed}");
+    let report = || {
+        let (status, body) = serve.request("GET", "/api/v1/emergency-stop", &session, "");
+        assert_eq!(status, 200, "report: {body}");
+        let body: Value = serde_json::from_str(&body).expect("report JSON");
+        body["emergency_stop"].clone()
+    };
+    let stopped = report();
+    assert_eq!(stopped["active"], true);
+    let release = |version: u64| {
+        serve.request(
+            "POST",
+            "/api/v1/emergency-stop/release",
+            &session,
+            &format!(r#"{{"expected_version":{version},"selected":[]}}"#),
+        )
+    };
+    let version = stopped["version"].as_u64().expect("version");
+    let activated_at = stopped["activated_at"].as_i64().expect("activated_at");
+    let (status, refused) = release(version);
+    assert_eq!(
+        (status, refused.as_str()),
+        (503, r#"{"error":"emergency_stop_grant_revoke_failed"}"#)
+    );
+    assert_eq!(report(), stopped, "a refused release changes no stop state");
+
+    // The boundary second belongs to the stop, a later second does not, and a
+    // future date proves nothing.
+    for (id, created_at) in [
+        ("grant-boundary", activated_at),
+        ("grant-after", activated_at + 1),
+        ("grant-future", 3_000_000_000),
+    ] {
+        store
+            .insert(&temporary(id, created_at))
+            .expect("insert grant");
+    }
+    raw.execute_batch("DROP TRIGGER refuse_revoke")
+        .expect("clear the failure");
+    let untouched = revoked_flags(&fixture.grant_store_file);
+    let (status, stale) = release(version + 1);
+    assert_eq!(status, 409, "stale release: {stale}");
+    assert_eq!(revoked_flags(&fixture.grant_store_file), untouched);
+    // `grant-after` must not be future-dated when the release runs.
+    while std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs()
+        <= activated_at as u64 + 1
+    {
+        thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let (status, released) = release(version);
+    assert_eq!(status, 200, "release: {released}");
+    for id in ["grant-before", "grant-boundary", "grant-future"] {
+        let refused = peer_use(&peer, port, id);
+        assert!(
+            matches!(refused, Err(BrokerError::GrantRevoked)),
+            "{id}: {refused:?}"
+        );
+    }
+    peer_use(&peer, port, "grant-after").expect("later grant stays usable");
+    serve.finish(&stop_file);
+    assert!(server.finish().is_empty(), "no provider request");
+    assert_eq!(
+        route_audit_rows(&api_audit_db, "/api/v1/emergency-stop/release")[0],
+        (
+            "blocked_action".to_string(),
+            "denied".to_string(),
+            serde_json::json!({"reason": "emergency_stop_grant_revoke_failed"}),
+        )
+    );
+}
