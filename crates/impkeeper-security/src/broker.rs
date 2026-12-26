@@ -7,7 +7,7 @@ use impkeeper_core::redaction::Redactor;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, ZeroizeOnDrop, Zeroizing};
 
 use crate::approvals::{ApprovalError, ApprovalOutcome, ApprovalScope, ApprovalStore};
 use crate::audit::{AuditAction, AuditInput, AuditLog};
@@ -306,6 +306,16 @@ pub fn record_grant_revoked(audit: &AuditLog, grant: &Grant) -> Result<(), Broke
 
 type WorkerFn<'a> = &'a mut dyn FnMut(&[u8]) -> Result<Vec<u8>, String>;
 
+/// HTTP envelope built by the trusted provider adapter, not parsed from the
+/// response body. Only its text payload (including header names) is redacted.
+#[derive(ZeroizeOnDrop)]
+pub struct BrokerHttpResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    pub truncated: bool,
+}
+
 pub struct Broker {
     vault: Mutex<Vault>,
     grants: Mutex<GrantState>,
@@ -375,8 +385,8 @@ fn unicode_escape(tail: &str) -> Option<(char, usize)> {
 }
 
 fn contains_credential_echo(scoped: &Redactor, input: &str) -> bool {
-    // The provider path can have an HTTP response envelope, provider JSON,
-    // and JSON inside a provider field. Never forward a decoded probe value.
+    // Keep the bounded probes for JSON and nested escapes. Never forward a
+    // decoded probe value.
     const JSON_ESCAPE_LAYERS: usize = 3;
     let mut decoded;
     let mut text = input;
@@ -654,6 +664,54 @@ impl Broker {
         req: &CredentialRequest,
         worker: WorkerFn<'_>,
     ) -> Result<BrokerResponse, BrokerError> {
+        let (mut output, credential_version) =
+            self.request_credential_with(req, worker, |scoped, output| {
+                let output = Zeroizing::new(output);
+                with_lossy_text(&output, |text| self.sanitize_worker_text(scoped, text))
+            })?;
+        Ok(BrokerResponse {
+            sanitized_output: std::mem::take(&mut *output),
+            credential_version,
+            target_host: req.target.host.clone(),
+        })
+    }
+
+    /// Use the same admission and audit path for a typed provider response.
+    /// A generic worker cannot opt into this path by returning HTTP-like JSON.
+    pub fn request_http_credential(
+        &self,
+        req: &CredentialRequest,
+        worker: impl FnMut(&[u8]) -> Result<BrokerHttpResponse, String>,
+    ) -> Result<BrokerHttpResponse, BrokerError> {
+        let (response, _) = self.request_credential_with(req, worker, |scoped, mut response| {
+            for (name, value) in &mut response.headers {
+                for field in [name, value] {
+                    let mut sanitized = self.sanitize_worker_text(scoped, field)?;
+                    field.zeroize();
+                    *field = std::mem::take(&mut *sanitized);
+                }
+            }
+            let mut sanitized = with_lossy_text(&response.body, |text| {
+                self.sanitize_worker_text(scoped, text)
+            })?;
+            response.body.zeroize();
+            response.body = std::mem::take(&mut *sanitized).into_bytes();
+            Some(response)
+        })?;
+        Ok(response)
+    }
+
+    fn sanitize_worker_text(&self, scoped: &Redactor, text: &str) -> Option<Zeroizing<String>> {
+        let sanitized = Zeroizing::new(self.redactor.redact_str_with(scoped, text));
+        (!contains_credential_echo(scoped, &sanitized)).then_some(sanitized)
+    }
+
+    fn request_credential_with<Raw, Sanitized>(
+        &self,
+        req: &CredentialRequest,
+        mut worker: impl FnMut(&[u8]) -> Result<Raw, String>,
+        sanitize: impl FnOnce(&Redactor, Raw) -> Option<Sanitized>,
+    ) -> Result<(Sanitized, u32), BrokerError> {
         let now = self.clock.now_unix_seconds();
 
         // 1. Credential reference must belong to the calling project. Foreign
@@ -808,7 +866,7 @@ impl Broker {
 
         // 7. Inject into the authorized worker call only. The worker receives
         //    a temporary slice; its output is sanitized before returning.
-        let output = Zeroizing::new(worker(secret.expose()).map_err(|error| {
+        let output = worker(secret.expose()).map_err(|error| {
             drop(Zeroizing::new(error));
             let _ = append_audit(
                 AuditAction::CredentialUse,
@@ -818,18 +876,15 @@ impl Broker {
                 }),
             );
             BrokerError::WorkerFailed
-        })?);
-        let mut sanitized = Zeroizing::new(with_lossy_text(&output, |text| {
-            self.redactor.redact_str_with(&scoped, text)
-        }));
-        if contains_credential_echo(&scoped, &sanitized) {
+        })?;
+        let Some(sanitized) = sanitize(&scoped, output) else {
             let _ = append_audit(
                 AuditAction::CredentialDenied,
                 "redaction_failed",
                 serde_json::json!({"reason": "redaction_failed", "credential_ref": req.credential_ref}),
             );
             return Err(BrokerError::RedactionFailed);
-        }
+        };
 
         append_audit(
             AuditAction::CredentialUse,
@@ -844,11 +899,7 @@ impl Broker {
             }),
         )
         .map_err(audit_fail)?;
-        Ok(BrokerResponse {
-            sanitized_output: std::mem::take(&mut *sanitized),
-            credential_version,
-            target_host: req.target.host.clone(),
-        })
+        Ok((sanitized, credential_version))
     }
 
     /// Rotate a credential value; the next use reports the new version and
@@ -1147,6 +1198,42 @@ mod tests {
         let export = std::str::from_utf8(&export).unwrap();
         assert!(!export.contains(CANARY_A) && !export.contains(&encoded));
         assert!(export.contains("credential_use") && export.contains("api.allowed.test"));
+    }
+
+    #[test]
+    fn http_credential_redacts_untrusted_header_names_values_and_body_keys() {
+        let configured = "WP02_CONFIGURED_REDACTION_CONTROL";
+        let f = fixture_with_redactor(Redactor::new([configured]).unwrap());
+        f.broker.unlock_vault(b"owner-pass").unwrap();
+        f.broker
+            .store_grant(grant("provider-key", "project-a", "grant-a"))
+            .unwrap();
+        let encoded = CANARY_A
+            .bytes()
+            .map(|byte| format!("%{byte:02X}"))
+            .collect::<String>();
+        let response = f
+            .broker
+            .request_http_credential(&request("project-a", "provider-key"), |_| {
+                Ok(BrokerHttpResponse {
+                    status: 429,
+                    truncated: true,
+                    headers: vec![
+                        (format!("x-{CANARY_A}"), encoded.clone()),
+                        ("retry-after".into(), "9".into()),
+                    ],
+                    body: format!(r#"{{"{CANARY_A}":"{configured}","keep":42}}"#).into_bytes(),
+                })
+            })
+            .unwrap();
+        assert_eq!(response.status, 429);
+        assert!(response.truncated);
+        assert_eq!(
+            response.headers[0],
+            ("x-[REDACTED]".into(), "[REDACTED]".into())
+        );
+        assert_eq!(response.headers[1], ("retry-after".into(), "9".into()));
+        assert_eq!(response.body, br#"{"[REDACTED]":"[REDACTED]","keep":42}"#);
     }
 
     #[test]

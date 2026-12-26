@@ -8,8 +8,9 @@ use crate::contract::{
     ErrorKind, NormalizedEvent, ProviderKind, ProviderRequest, RequestValidationError, RouteClass,
 };
 use crate::transport::{HttpRequest, HttpResponse, Transport, TransportError};
-use impkeeper_security::broker::{Broker, BrokerError, BrokerTarget, CredentialRequest};
-use serde::{Deserialize, Serialize};
+use impkeeper_security::broker::{
+    Broker, BrokerError, BrokerHttpResponse, BrokerTarget, CredentialRequest,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CredentialState {
@@ -139,39 +140,6 @@ fn map_broker_error(error: BrokerError) -> CredentialError {
     }
 }
 
-/// Transportable HTTP response shape used across the broker closure. The body
-/// is carried as text so the broker redactor can scan and redact secret echoes
-/// before the response is parsed back into normalized events.
-#[derive(Debug, Deserialize, Serialize)]
-struct BrokerHttpResponse {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body_text: String,
-    truncated: bool,
-}
-
-impl From<&HttpResponse> for BrokerHttpResponse {
-    fn from(response: &HttpResponse) -> Self {
-        Self {
-            status: response.status,
-            headers: response.headers.clone(),
-            body_text: response.body_text_lossy(),
-            truncated: response.truncated,
-        }
-    }
-}
-
-impl From<BrokerHttpResponse> for HttpResponse {
-    fn from(response: BrokerHttpResponse) -> Self {
-        Self {
-            status: response.status,
-            headers: response.headers,
-            body: response.body_text.into_bytes(),
-            truncated: response.truncated,
-        }
-    }
-}
-
 impl CredentialSource for BrokerCredentialSource {
     fn execute(
         &self,
@@ -190,19 +158,26 @@ impl CredentialSource for BrokerCredentialSource {
             redirect_to: None,
             approval_scope: None,
         };
-        let response = self
+        let mut response = self
             .broker
-            .request_credential(&request, &mut |secret| {
+            .request_http_credential(&request, |secret| {
                 let secret =
                     std::str::from_utf8(secret).map_err(|_| "secret not utf8".to_string())?;
-                let http_response = build(secret).map_err(|err| err.to_string())?;
-                let broker_response = BrokerHttpResponse::from(&http_response);
-                serde_json::to_vec(&broker_response).map_err(|err| err.to_string())
+                let response = build(secret).map_err(|err| err.to_string())?;
+                Ok(BrokerHttpResponse {
+                    status: response.status,
+                    headers: response.headers,
+                    body: response.body,
+                    truncated: response.truncated,
+                })
             })
             .map_err(map_broker_error)?;
-        let decoded: BrokerHttpResponse = serde_json::from_str(&response.sanitized_output)
-            .map_err(|_| CredentialError::Denied)?;
-        Ok(decoded.into())
+        Ok(HttpResponse {
+            status: response.status,
+            headers: std::mem::take(&mut response.headers),
+            body: std::mem::take(&mut response.body),
+            truncated: response.truncated,
+        })
     }
 }
 

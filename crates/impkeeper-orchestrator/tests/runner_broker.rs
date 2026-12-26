@@ -973,6 +973,46 @@ fn missing_vault_credential_fails_with_credential_unavailable() {
 }
 
 #[test]
+fn broker_route_preserves_clean_http_metadata_collisions() {
+    for synthetic_key in ["body_text", "200"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = project_root(dir.path());
+        let (fixed, clock) = fixed_clock();
+        let mut orch = open_orchestrator(&dir.path().join("runner.sqlite"), clock.as_ref());
+        let server = FixtureServer::start(vec![
+            FixtureResponse::sse(TOOL_TURN.to_vec()),
+            FixtureResponse::sse(CITATION_TURN.to_vec()),
+        ]);
+        let fixture = broker_fixture(dir.path(), &fixed, Some(synthetic_key), Redactor::empty());
+        fixture
+            .broker
+            .store_grant(grant(server.port(), false))
+            .expect("store grant");
+        let registry = registry_fixture(dir.path(), &fixed, true);
+        let base_url = server.base_url();
+        let req = request(
+            &root,
+            &base_url,
+            TASK,
+            broker_auth(&fixture.broker, dyn_gate(&registry)),
+        );
+
+        let outcome = run_next_task(&mut orch, &req, file_job(&root), clock, &Redactor::empty())
+            .expect("run task");
+
+        assert_eq!(outcome.outcome, "completed", "collision: {synthetic_key}");
+        assert_eq!(outcome.answer.as_deref(), Some(ANSWER));
+        assert_eq!(server.request_count(), 2);
+        for captured in server.requests() {
+            assert!(
+                captured.header("authorization")
+                    == Some(format!("Bearer {synthetic_key}").as_str())
+            );
+        }
+    }
+}
+
+#[test]
 fn broker_response_with_json_escaped_key_fails_closed() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("runner.sqlite");
@@ -1034,6 +1074,22 @@ fn broker_response_with_json_escaped_key_fails_closed() {
     }
     assert_absent(&db_path, SECRET);
     assert_absent(&fixture.audit_path, SECRET);
+    let audit = AuditLog::open(&fixture.audit_path, clock).expect("reopen audit");
+    let bytes = audit.export_verified().expect("verified audit export");
+    assert!(!String::from_utf8_lossy(&bytes).contains(SECRET));
+    let export: Value = serde_json::from_slice(&bytes).expect("audit export JSON");
+    assert!(
+        export["entries"]
+            .as_array()
+            .expect("audit entries")
+            .iter()
+            .any(|entry| {
+                entry["action"] == "credential_denied"
+                    && entry["outcome"] == "redaction_failed"
+                    && entry["detail"]["reason"] == "redaction_failed"
+                    && entry["detail"]["credential_ref"] == CREDENTIAL_REF
+            })
+    );
 }
 
 #[test]
