@@ -18,7 +18,7 @@ use std::sync::Arc;
 use impkeeper_context::{MAX_CONTEXT_RESOURCE_TOKENS, RotationReason, RotationResource};
 use impkeeper_core::clock::Clock;
 use impkeeper_core::ids::DeterministicRandom;
-use impkeeper_core::quota::FailureClass;
+use impkeeper_core::quota::{FailureClass, TelemetryLabel, TelemetryTokens};
 use impkeeper_core::redaction::PayloadRedactor;
 use impkeeper_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use impkeeper_providers::adapters::ProviderAdapter;
@@ -32,7 +32,7 @@ use impkeeper_providers::client::{
 };
 use impkeeper_providers::contract::{
     ErrorKind, Message, Modality, NormalizedEvent, ProviderKind, ProviderRequest, ResponseFormat,
-    Role,
+    Role, UsageSource,
 };
 use impkeeper_providers::live_transport::LiveHttpsTransport;
 use impkeeper_providers::quota_failover::{RouteCandidate, RouteRequirements};
@@ -48,8 +48,9 @@ use impkeeper_security::approvals::{
 use impkeeper_security::broker::Broker;
 use impkeeper_security::policy::{PolicyEngine, RiskTier};
 use impkeeper_storage::{
-    AttemptMode, ClaimedTask, ContextEntryDraft, DelegationFence, FinishOutcome, HandoverKind,
-    JournalEntry, JournalState, LeaseProof, NewEffect, StorageError, Task, TaskHandover,
+    AttemptMode, ClaimedTask, ContextEntryDraft, CostEvidenceDraft, DelegationFence, FinishOutcome,
+    HandoverKind, JournalEntry, JournalState, LeaseProof, NewEffect, StorageError, Task,
+    TaskHandover,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -63,7 +64,7 @@ use crate::{
 };
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 31;
+pub const RUNNER_CONTRACT_VERSION: u32 = 32;
 /// Synthetic account id used by the loopback fixture route.
 pub const RUNNER_LOOPBACK_ACCOUNT: &str = "loopback-fixture";
 /// Static candidate fields shared by the CLI failover candidates and the
@@ -291,6 +292,15 @@ pub struct RunnerOutcome {
     pub injected_quota: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub injected_quota_request: Option<u32>,
+    /// Provider turns whose reported token usage could not be stored as cost
+    /// evidence. The turn is never repeated; a non-zero value means
+    /// `usage-report` is short by that many records.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub usage_unrecorded: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 fn is_false(value: &bool) -> bool {
@@ -317,6 +327,7 @@ impl RunnerOutcome {
             tool_dispatched: false,
             injected_quota: false,
             injected_quota_request: None,
+            usage_unrecorded: 0,
         }
     }
 }
@@ -1212,6 +1223,58 @@ fn provider_call(
     }
 }
 
+/// Stores the token usage one provider turn reported as cost evidence, with
+/// no price and therefore an `unknown` cost. Returns `false` when the provider
+/// reported usage that could not be stored; a turn without reported usage
+/// stores nothing and returns `true`.
+///
+/// Not lease-fenced: the append changes no task state or authority, and the
+/// tokens of a claim released during the call were still spent.
+fn record_usage(
+    orch: &mut Orchestrator,
+    request: &RunnerRequest<'_>,
+    events: &[NormalizedEvent],
+    clock: &dyn Clock,
+    redactor: &dyn PayloadRedactor,
+) -> bool {
+    let Some(tokens) = events.iter().find_map(|event| match *event {
+        NormalizedEvent::Usage {
+            input_tokens,
+            output_tokens,
+            cache_read_tokens,
+            cache_write_tokens,
+            reasoning_tokens,
+            source,
+            ..
+        } if source != UsageSource::Unknown => Some(TelemetryTokens {
+            input_tokens,
+            output_tokens,
+            reasoning_tokens,
+            cache_read_tokens,
+            cache_write_tokens,
+            uncached_tokens: None,
+        }),
+        _ => None,
+    }) else {
+        return true;
+    };
+    orch.record_cost_evidence(
+        CostEvidenceDraft {
+            project_id: request.project_id,
+            task_id: request.task_id,
+            token_label: TelemetryLabel::ProviderReported,
+            tokens,
+            cost_label: TelemetryLabel::Unknown,
+            cost_micros: None,
+            pricing: None,
+            note: None,
+        },
+        clock,
+        redactor,
+    )
+    .is_ok()
+}
+
 fn provider_request(
     request: &RunnerRequest<'_>,
     active: &ActiveRoute,
@@ -1578,6 +1641,7 @@ fn run_invocation(
     let mut accumulated_turns = 0u32;
     let mut accumulated_checkpoints = 0u32;
     let mut accumulated_tool = false;
+    let mut accumulated_unrecorded = 0u32;
     loop {
         let Some(mut claimed) = orch.claim_next_if_queued(
             request.project_id,
@@ -1595,6 +1659,7 @@ fn run_invocation(
                 out.task_version = Some(task.version);
                 out.journal_state = outcome_journal_state(orch, request, &task);
             }
+            out.usage_unrecorded = accumulated_unrecorded;
             out.provider_turns = accumulated_turns;
             out.checkpoints = accumulated_checkpoints;
             out.tool_dispatched = accumulated_tool;
@@ -1612,6 +1677,7 @@ fn run_invocation(
             let mut out = RunnerOutcome::base(request);
             out.reason = Some("queue_head_mismatch".to_string());
             out.status = outcome_status(orch, request.project_id, request.task_id);
+            out.usage_unrecorded = accumulated_unrecorded;
             out.provider_turns = accumulated_turns;
             out.checkpoints = accumulated_checkpoints;
             out.tool_dispatched = accumulated_tool;
@@ -1650,6 +1716,7 @@ fn run_invocation(
         let mut out = result?;
         if failover_scheduled.get() {
             accumulated_turns += out.provider_turns;
+            accumulated_unrecorded += out.usage_unrecorded;
             accumulated_checkpoints += out.checkpoints;
             accumulated_tool |= out.tool_dispatched;
             let task = current_task(orch, request.project_id, request.task_id)?;
@@ -1657,6 +1724,7 @@ fn run_invocation(
                 ResumeCheck::Phase(resolved) => resolved,
                 ResumeCheck::Outcome(mut refused) => {
                     refused.provider_turns += accumulated_turns;
+                    refused.usage_unrecorded += accumulated_unrecorded;
                     refused.checkpoints += accumulated_checkpoints;
                     refused.tool_dispatched |= accumulated_tool;
                     return Ok(refused);
@@ -1665,6 +1733,7 @@ fn run_invocation(
             continue;
         }
         out.provider_turns += accumulated_turns;
+        out.usage_unrecorded += accumulated_unrecorded;
         out.checkpoints += accumulated_checkpoints;
         out.tool_dispatched |= accumulated_tool;
         if out.journal_state.is_none()
@@ -1930,6 +1999,7 @@ fn run_fresh(
     let gate_failure: Cell<Option<&'static str>> = Cell::new(None);
     let provider_failure_label: Cell<Option<&'static str>> = Cell::new(None);
     let provider_turns = Cell::new(0u32);
+    let usage_unrecorded = Cell::new(0u32);
     let payload = json!({"project": request.project_id, "report": request.report});
     let deadline = request
         .tool_deadline_seconds
@@ -1957,6 +2027,15 @@ fn run_fresh(
             &provider_turns,
             &provider_failure_label,
         );
+        if !record_usage(
+            &mut orch_cell.borrow_mut(),
+            request,
+            &events,
+            gate_clock.as_ref(),
+            redactor,
+        ) {
+            usage_unrecorded.set(usage_unrecorded.get() + 1);
+        }
         let released = orch_cell
             .borrow()
             .database()
@@ -2139,6 +2218,7 @@ fn run_fresh(
     let result = run_report(initial_request, &policy, controls, provider, job, || false);
 
     out.provider_turns = provider_turns.get();
+    out.usage_unrecorded = usage_unrecorded.get();
     out.tool_dispatched = dispatched.get();
     out.checkpoints = saved_checkpoints.get();
     out.checkpoint_version = saved_checkpoint_version.get();
@@ -2366,14 +2446,19 @@ fn run_continue(
     let (client, context) = runner_client(request, active);
     let provider_failure_label: Cell<Option<&'static str>> = Cell::new(None);
     let provider_turns = Cell::new(0u32);
+    let usage_unrecorded = Cell::new(0u32);
     let provider = |provider_request: &ProviderRequest| {
-        provider_call(
+        let events = provider_call(
             &client,
             &context,
             provider_request,
             &provider_turns,
             &provider_failure_label,
-        )
+        );
+        if !record_usage(orch, request, &events, clock.as_ref(), redactor) {
+            usage_unrecorded.set(usage_unrecorded.get() + 1);
+        }
+        events
     };
     let request_message = provider_request(
         request,
@@ -2382,6 +2467,7 @@ fn run_continue(
     );
     let result = run_report_continuation(request_message, &citation, provider, || false);
     out.provider_turns = provider_turns.get();
+    out.usage_unrecorded = usage_unrecorded.get();
     out.tool_dispatched = false;
     finish_continuation(
         orch,

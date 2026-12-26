@@ -1032,14 +1032,25 @@ impl Collector {
         if self.failed || self.terminal {
             return;
         }
-        self.events.push(NormalizedEvent::error(kind, None, None));
-        self.failed = true;
-        self.terminal = true;
+        self.fail_with(NormalizedEvent::error(kind, None, None));
     }
 
     fn fail_with(&mut self, event: NormalizedEvent) {
         if self.failed || self.terminal {
             return;
+        }
+        // Tokens the provider reported before failing were still spent.
+        // A cancelled response never carries usage (ADR 0085).
+        let cancelled = matches!(
+            event,
+            NormalizedEvent::Error {
+                kind: ErrorKind::Cancelled,
+                ..
+            }
+        );
+        if self.usage_reported && !cancelled {
+            let usage = self.usage_event();
+            self.events.push(usage);
         }
         self.events.push(event);
         self.failed = true;
@@ -1217,6 +1228,9 @@ impl Collector {
                 ..
             }) => {
                 self.events.pop();
+                if matches!(self.events.last(), Some(NormalizedEvent::Usage { .. })) {
+                    self.events.pop();
+                }
                 self.events
                     .push(NormalizedEvent::error(ErrorKind::Cancelled, None, None));
                 self.terminal = true;

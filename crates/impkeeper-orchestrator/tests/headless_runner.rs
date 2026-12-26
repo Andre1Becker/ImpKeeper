@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use impkeeper_core::clock::{Clock, FixedClock};
 use impkeeper_core::ids::DeterministicRandom;
+use impkeeper_core::quota::TelemetryLabel;
 use impkeeper_core::redaction::Redactor;
 use impkeeper_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use impkeeper_orchestrator::runner::{
@@ -232,6 +233,7 @@ fn completes_claimed_task_with_confirmed_journal_checkpoints_and_evidence() {
             tool_dispatched: true,
             injected_quota: false,
             injected_quota_request: None,
+            usage_unrecorded: 0,
         }
     );
 
@@ -1966,4 +1968,293 @@ fn journal_payload_redaction_change_fails_closed_before_prepare() {
     assert!(orch.database().get_journal(&idem_key).is_err());
     let task = orch.database().get_task(PROJECT, TASK).expect("task");
     assert_eq!(task.status, TaskStatus::Failed);
+}
+
+/// The fixture turn plus the usage chunk an OpenAI-compatible provider sends.
+fn with_usage(turn: &[u8], input: u64, output: u64) -> FixtureResponse {
+    let chunk = json!({"choices": [], "usage": {
+        "prompt_tokens": input,
+        "completion_tokens": output,
+        "total_tokens": input + output,
+    }});
+    let body = String::from_utf8_lossy(turn)
+        .replace("data: [DONE]", &format!("data: {chunk}\n\ndata: [DONE]"));
+    FixtureResponse::sse(body.into_bytes())
+}
+
+/// `(input, output)` of every stored record, asserting the fixed labels and
+/// that no cost or price is invented.
+fn recorded_usage(orch: &Orchestrator) -> Vec<(u64, u64)> {
+    orch.list_cost_evidence(PROJECT, 0, 256)
+        .expect("cost evidence")
+        .into_iter()
+        .map(|record| {
+            assert_eq!(record.token_label, TelemetryLabel::ProviderReported);
+            assert_eq!(record.cost_label, TelemetryLabel::Unknown);
+            assert_eq!(record.cost_micros, None);
+            assert_eq!(record.pricing_snapshot_version, None);
+            (
+                record.input_tokens.expect("input"),
+                record.output_tokens.expect("output"),
+            )
+        })
+        .collect()
+}
+
+/// One runner invocation against a fresh fixture provider.
+fn invoke(
+    orch: &mut Orchestrator,
+    root: &Path,
+    clock: &Arc<dyn Clock>,
+    approve: bool,
+    replies: Vec<FixtureResponse>,
+) -> (RunnerOutcome, usize) {
+    let server = FixtureServer::start(replies);
+    let base_url = server.base_url();
+    let req = request(root, TASK, &base_url, approve);
+    let outcome = run_next_task(
+        orch,
+        &req,
+        file_job(root, None),
+        clock.clone(),
+        &Redactor::empty(),
+    )
+    .expect("run");
+    let requests = server.request_count();
+    (outcome, requests)
+}
+
+fn usage_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, Arc<dyn Clock>) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner.sqlite");
+    let root = project_root(dir.path(), Some(REPORT));
+    let (_fixed, clock) = fixed_clock(1_000);
+    (dir, db_path, root, clock)
+}
+
+#[test]
+fn each_provider_turn_with_usage_is_recorded_exactly_once() {
+    let (_dir, db_path, root, clock) = usage_fixture();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let (outcome, _) = invoke(
+        &mut orch,
+        &root,
+        &clock,
+        true,
+        vec![
+            with_usage(TOOL_TURN, 11, 7),
+            with_usage(CITATION_TURN, 23, 5),
+        ],
+    );
+    assert_eq!(outcome.outcome, "completed");
+    assert_eq!(outcome.usage_unrecorded, 0);
+    assert_eq!(recorded_usage(&orch), vec![(11, 7), (23, 5)]);
+
+    // A replayed invocation and a reopened store add nothing.
+    drop(orch);
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let (again, requests) = invoke(&mut orch, &root, &clock, true, vec![]);
+    assert_eq!(again.outcome, "no_eligible_task");
+    assert_eq!(requests, 0);
+    assert_eq!(recorded_usage(&orch), vec![(11, 7), (23, 5)]);
+}
+
+#[test]
+fn missing_usage_records_nothing() {
+    let (_dir, db_path, root, clock) = usage_fixture();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let (outcome, _) = invoke(
+        &mut orch,
+        &root,
+        &clock,
+        true,
+        vec![
+            FixtureResponse::sse(TOOL_TURN.to_vec()),
+            FixtureResponse::sse(CITATION_TURN.to_vec()),
+        ],
+    );
+    assert_eq!(outcome.outcome, "completed");
+    assert_eq!(outcome.usage_unrecorded, 0);
+    assert_eq!(recorded_usage(&orch), vec![]);
+}
+
+#[test]
+fn usage_of_a_failing_turn_is_kept() {
+    let (_dir, db_path, root, clock) = usage_fixture();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let (outcome, _) = invoke(
+        &mut orch,
+        &root,
+        &clock,
+        true,
+        vec![
+            with_usage(TOOL_TURN, 11, 7),
+            with_usage(&mismatch_turn(), 23, 5),
+        ],
+    );
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(recorded_usage(&orch), vec![(11, 7), (23, 5)]);
+}
+
+#[test]
+fn approval_resume_records_only_the_turns_actually_made() {
+    let (_dir, db_path, root, clock) = usage_fixture();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let (waiting, _) = invoke(
+        &mut orch,
+        &root,
+        &clock,
+        false,
+        vec![with_usage(TOOL_TURN, 11, 7)],
+    );
+    assert_eq!(waiting.outcome, "waiting");
+    assert_eq!(recorded_usage(&orch), vec![(11, 7)]);
+
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    orch.resume(
+        PROJECT,
+        TASK,
+        task.version,
+        clock.as_ref(),
+        &Redactor::empty(),
+    )
+    .expect("resume");
+    let (done, _) = invoke(
+        &mut orch,
+        &root,
+        &clock,
+        true,
+        vec![
+            with_usage(TOOL_TURN, 13, 3),
+            with_usage(CITATION_TURN, 23, 5),
+        ],
+    );
+    assert_eq!(done.outcome, "completed");
+    assert_eq!(recorded_usage(&orch), vec![(11, 7), (13, 3), (23, 5)]);
+}
+
+#[test]
+fn resumed_continuation_adds_one_record_to_the_retained_one() {
+    let (_dir, db_path, root, clock) = usage_fixture();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let (waiting, _) = invoke(
+        &mut orch,
+        &root,
+        &clock,
+        true,
+        vec![
+            with_usage(TOOL_TURN, 11, 7),
+            FixtureResponse::json(
+                429,
+                &json!({"error": {"code": "rate_limit_exceeded", "message": "slow down"}}),
+            )
+            .with_header("Retry-After", "12"),
+        ],
+    );
+    assert_eq!(waiting.outcome, "waiting");
+    assert_eq!(recorded_usage(&orch), vec![(11, 7)]);
+
+    drop(orch);
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    orch.resume(
+        PROJECT,
+        TASK,
+        task.version,
+        clock.as_ref(),
+        &Redactor::empty(),
+    )
+    .expect("resume");
+    let (done, _) = invoke(
+        &mut orch,
+        &root,
+        &clock,
+        false,
+        vec![with_usage(CITATION_TURN, 23, 5)],
+    );
+    assert_eq!(done.outcome, "completed");
+    assert_eq!(recorded_usage(&orch), vec![(11, 7), (23, 5)]);
+}
+
+#[test]
+fn refused_usage_write_is_reported_and_repeats_nothing() {
+    let (_dir, db_path, root, clock) = usage_fixture();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    rusqlite::Connection::open(&db_path)
+        .expect("fault connection")
+        .execute_batch(
+            "CREATE TRIGGER reject_usage BEFORE INSERT ON events
+             WHEN NEW.type = 'cost_evidence_recorded'
+             BEGIN SELECT RAISE(ABORT, 'fixture usage failure'); END;",
+        )
+        .expect("inject usage write failure");
+    let (outcome, requests) = invoke(
+        &mut orch,
+        &root,
+        &clock,
+        true,
+        vec![
+            with_usage(TOOL_TURN, 11, 7),
+            with_usage(CITATION_TURN, 23, 5),
+        ],
+    );
+    assert_eq!(outcome.outcome, "completed");
+    assert_eq!(outcome.usage_unrecorded, 2);
+    assert_eq!(
+        serde_json::to_value(&outcome).expect("json")["usage_unrecorded"],
+        2
+    );
+    assert_eq!(requests, 2);
+    assert_eq!(recorded_usage(&orch), vec![]);
+    let effects = replay_events(&orch, TASK)
+        .iter()
+        .filter(|(kind, _)| kind == "effect_dispatched")
+        .count();
+    assert_eq!(effects, 1);
+}
+
+/// Counts the storage contract refuses (reasoning above output) are never
+/// reshaped into a stored record.
+#[test]
+fn inconsistent_provider_counts_are_reported_as_unrecorded() {
+    let (_dir, db_path, root, clock) = usage_fixture();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let body = String::from_utf8_lossy(TOOL_TURN).replace(
+        "data: [DONE]",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\
+         \"completion_tokens_details\":{\"reasoning_tokens\":9}}}\n\ndata: [DONE]",
+    );
+    let (outcome, _) = invoke(
+        &mut orch,
+        &root,
+        &clock,
+        true,
+        vec![
+            FixtureResponse::sse(body.into_bytes()),
+            with_usage(CITATION_TURN, 23, 5),
+        ],
+    );
+    assert_eq!(outcome.outcome, "completed");
+    assert_eq!(outcome.usage_unrecorded, 1);
+    assert_eq!(recorded_usage(&orch), vec![(23, 5)]);
+}
+
+#[test]
+fn usage_reported_before_a_broken_stream_is_kept() {
+    let (_dir, db_path, root, clock) = usage_fixture();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let cut = String::from_utf8_lossy(TOOL_TURN).replace(
+        "data: [DONE]",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":7}}",
+    );
+    let (outcome, requests) = invoke(
+        &mut orch,
+        &root,
+        &clock,
+        true,
+        vec![FixtureResponse::sse(cut.into_bytes())],
+    );
+    assert_eq!(outcome.outcome, "failed");
+    assert_eq!(requests, 1);
+    assert_eq!(recorded_usage(&orch), vec![(11, 7)]);
 }

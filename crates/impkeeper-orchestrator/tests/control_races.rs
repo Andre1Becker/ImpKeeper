@@ -174,7 +174,10 @@ fn a_pause_before_a_successful_finish_is_not_a_service_error() {
 /// Runs a resumed continuation whose provider answer is delayed, applies
 /// `actions` while the call is in flight and returns the tick.
 fn resumed_continuation(answer: FixtureResponse, actions: &[&str]) -> ServeTick {
-    let mut fx = fixture();
+    continuation_on(&mut fixture(), answer, actions)
+}
+
+fn continuation_on(fx: &mut Fixture, answer: FixtureResponse, actions: &[&str]) -> ServeTick {
     let limited = json!({"error": {"message": "rate limited"}});
     let server = FixtureServer::start(vec![
         FixtureResponse::sse(TOOL_TURN.to_vec()),
@@ -240,4 +243,27 @@ fn a_task_that_left_the_queue_after_discovery_is_an_idle_tick() {
     assert_eq!(server.request_count(), 0);
     let task = fx.orch.database().get_task("project-a", "t").expect("task");
     assert_eq!(task.status, TaskStatus::Paused);
+}
+
+#[test]
+fn usage_of_a_call_whose_claim_was_released_is_still_recorded() {
+    let body = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"late\"},\"finish_reason\":\"stop\"}],",
+        "\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":7}}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let mut fx = fixture();
+    let ran = continuation_on(
+        &mut fx,
+        FixtureResponse::sse(body.as_bytes().to_vec()),
+        &["pause"],
+    );
+    assert_released(&ran, "paused", "lease_lost");
+    let records = fx
+        .orch
+        .list_cost_evidence("project-a", 0, 256)
+        .expect("cost evidence");
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].input_tokens, Some(11));
+    assert_eq!(records[0].output_tokens, Some(7));
 }

@@ -773,6 +773,7 @@ mod tests {
             tool_dispatched: false,
             injected_quota: false,
             injected_quota_request: None,
+            usage_unrecorded: 0,
         }
     }
 

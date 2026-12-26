@@ -218,3 +218,126 @@ fn live_restart_script_runs_unchanged_against_the_loopback_fixture() {
             .contains("rejects_empty_name")
     );
 }
+
+/// `usage-report --json` over the database a fixture run or service wrote.
+fn usage_report(dir: &Path) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_impkeeper"))
+        .args([
+            "usage-report",
+            "--project",
+            PROJECT,
+            "--task",
+            TASK,
+            "--json",
+        ])
+        .arg("--db")
+        .arg(dir.join("orchestrator.sqlite"))
+        .output()
+        .expect("launch usage-report");
+    assert!(
+        output.status.success(),
+        "usage-report failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("report JSON")
+}
+
+/// The loopback provider reports 40 input and 60 output tokens per answered
+/// turn; a refused turn reports none.
+fn assert_token_totals(report: &Value, turns: u64) {
+    let totals = report["token_totals"].as_array().expect("token totals");
+    let reported = totals
+        .iter()
+        .find(|row| row["label"] == "provider_reported")
+        .unwrap_or_else(|| panic!("no provider_reported totals: {report}"));
+    assert_eq!(reported["records"], turns, "{report}");
+    assert_eq!(reported["input_tokens"], 40 * turns, "{report}");
+    assert_eq!(reported["output_tokens"], 60 * turns, "{report}");
+    for row in totals
+        .iter()
+        .filter(|row| row["label"] != "provider_reported")
+    {
+        assert_eq!(row["records"], 0, "{report}");
+        assert_eq!(row["input_tokens"], Value::Null, "{report}");
+    }
+    assert_eq!(report["cost"]["buckets"], json!([]), "{report}");
+}
+
+#[test]
+fn run_records_provider_usage_for_the_usage_report() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tls = tls();
+    let provider = start(&tls, Profile::DeepSeek, false);
+    let route = route_file(dir.path(), &tls, &[(Profile::DeepSeek, provider.port)]);
+    let outcome = run(dir.path(), &route);
+    provider.finish();
+    assert_eq!(outcome["outcome"], "completed", "outcome {outcome}");
+    assert!(outcome.get("usage_unrecorded").is_none());
+    assert_token_totals(&usage_report(dir.path()), 2);
+}
+
+#[test]
+fn failover_to_route_b_records_the_usage_of_both_routes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tls = tls();
+    let primary = start(&tls, Profile::DeepSeek, true);
+    let fallback = start(&tls, Profile::Mistral, false);
+    let route = route_file(
+        dir.path(),
+        &tls,
+        &[
+            (Profile::DeepSeek, primary.port),
+            (Profile::Mistral, fallback.port),
+        ],
+    );
+    let outcome = run(dir.path(), &route);
+    assert_eq!(primary.finish().len(), 2);
+    assert_eq!(fallback.finish().len(), 1);
+    assert_eq!(outcome["outcome"], "completed", "outcome {outcome}");
+    // Route A's answered tool turn and route B's continuation; the quota
+    // refusal reports no usage.
+    assert_token_totals(&usage_report(dir.path()), 2);
+}
+
+#[test]
+fn serve_records_provider_usage_for_the_usage_report() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tls = tls();
+    let provider = start(&tls, Profile::Mistral, false);
+    let route = route_file(dir.path(), &tls, &[(Profile::Mistral, provider.port)]);
+    let root = dir.path().join(PROJECT);
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/mvp/project-a");
+    for file in ["reports/test-report.json", "src/validation.rs"] {
+        let target = root.join(file);
+        fs::create_dir_all(target.parent().expect("parent")).expect("project dir");
+        fs::copy(fixture.join(file), target).expect("project file");
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_impkeeper"))
+        .args([
+            "serve",
+            "--project",
+            PROJECT,
+            "--task",
+            TASK,
+            "--goal",
+            GOAL,
+        ])
+        .args(["--report", "reports/test-report.json", "--approve-read"])
+        .args(["--max-output-tokens", "1024", "--max-ticks", "1"])
+        .args(["--owner", "cli-serve"])
+        .arg("--db")
+        .arg(dir.path().join("orchestrator.sqlite"))
+        .arg("--project-root")
+        .arg(&root)
+        .arg("--provider-route")
+        .arg(&route)
+        .output()
+        .expect("launch impkeeper serve");
+    provider.finish();
+    assert!(
+        output.status.success(),
+        "serve failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_token_totals(&usage_report(dir.path()), 2);
+}

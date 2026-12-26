@@ -140,7 +140,7 @@ fetching or owner legal review in this slice.
 
 ## Recorded contract direction (verify every Rust detail in your worktree)
 
-- Contracts: bump `PROVIDER_CONTRACT_VERSION` (currently 5) by one for the
+- Contracts: bump `PROVIDER_CONTRACT_VERSION` (currently 6) by one for the
   disclosure profile in the capability registry, and bump or extend the security
   policy contract/section for data-class evaluation (check whether
   `docs/contracts/security-contracts.md` carries a versioned constant; if it does,

@@ -2177,7 +2177,7 @@ fn normalized_event_metadata_fields_are_stable() {
         metadata: BTreeMap::from([("trace".into(), "value".into())]),
     };
     assert!(request.metadata.contains_key("trace"));
-    assert_eq!(impkeeper_providers::PROVIDER_CONTRACT_VERSION, 5);
+    assert_eq!(impkeeper_providers::PROVIDER_CONTRACT_VERSION, 6);
 }
 
 fn b64url_no_pad(bytes: &[u8]) -> String {
@@ -3722,4 +3722,36 @@ fn replayed_tool_history_is_refused_outside_the_chat_wire_family() {
             .build_http_request(&request, Some("synthetic"))
             .is_ok()
     );
+}
+
+#[test]
+fn reported_usage_precedes_the_error_of_a_failed_turn() {
+    let usage = r#"{"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":7}}"#;
+    let adapter = ProviderAdapter::openai_compatible("http://127.0.0.1:1");
+    for tail in [
+        "",
+        "data: not-json\n\n",
+        "data: {\"error\":{\"code\":\"insufficient_quota\",\"message\":\"x\"}}\n\n",
+    ] {
+        let events = adapter.parse_response(&HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: format!("data: {usage}\n\n{tail}").into_bytes(),
+            truncated: false,
+        });
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    NormalizedEvent::Usage {
+                        input_tokens: Some(11),
+                        output_tokens: Some(7),
+                        ..
+                    },
+                    NormalizedEvent::Error { .. },
+                ]
+            ),
+            "{tail:?}: {events:?}"
+        );
+    }
 }

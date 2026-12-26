@@ -37,7 +37,7 @@ impkeeper serve \
   --api-unix-socket ~/.local/share/impkeeper/api.sock
 ```
 
-- The first stdout line is the ready line: `{"contract_version":31,"kind":"product_api_ready","address":"<socket-path>"}`; in socket mode `address` is the socket path, not a `host:port`.
+- The first stdout line is the ready line: `{"contract_version":32,"kind":"product_api_ready","address":"<socket-path>"}`; in socket mode `address` is the socket path, not a `host:port`.
 - The socket file is created owner-only (mode `0600`) and the accepted boundary removes an existing path at startup.
 - Example requests (the `Host` header is a plain placeholder; no TCP port is opened):
 
