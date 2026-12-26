@@ -172,3 +172,12 @@ A named bundle of presentation settings — workspace preset, activity density, 
 
 **Contextual surfacing**:
 Showing an interface element only while its backing state exists (for example the session list when two or more sessions are active), in a reserved edge zone that never reflows the reading area, takes focus or opens the inspector; users can pin or mute each element. Appearance uses the "plop" spring motion on real state changes only.
+
+**Worker node**:
+A second machine paired with one ImpKeeper server to execute agent and tool runs for it. It holds no task authority, approvals or vault access. Not the same as a local worker process or a paired owner device.
+
+**Pairing**:
+Giving a phone or worker node its own revocable identity on a server, started by the owner with a QR code or a pairing code.
+
+**Pairing code**:
+A short-lived, single-use, eight-character code typed on the device to be paired.

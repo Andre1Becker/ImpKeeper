@@ -15,3 +15,10 @@ Apply [Round 4](../round-4-decisions.md) across the entire execution path. These
 - WP01/WP09 (Round 23 Q287–Q289): Run the installation doctor against a fixture installation containing a synthetic secret, token and canary; verify none of the values appear in human or JSON output, that the doctor is read-only (no file, database, permission or network mutation), and that installed extension manifests and lockfiles are validated as data without executing extension-supplied check code.
 - WP01/WP02 (Round 25 Q297, Q300), planned: Verify that a setup manifest containing a literal secret value is rejected, that only secret references are accepted, that no setup step makes a provider live call unless the owner explicitly tests a route under the live-call policy, and that setup enables no telemetry, registration or external channel.
 - WP02/WP05 (Round 25 Q306, Q308–Q311), planned: Verify the Autonomous default for new projects and profiles, R0–R3 on declared targets without per-action prompts under wizard-confirmed target-scoped grants, R4 approval, one R4 confirmation per security/autonomy/grant override with audit of the previous value, loosening applied to running tasks at the next authority revalidation and tightening immediately, and that no level overrides the Q310 invariants (no secrets to models, no self-expansion, fail-closed isolation, audit, emergency stop, no paid spend without explicit budget).
+
+## Pairing acceptance checks (Round 31, planned — not results)
+
+- WP02 (Q343, Q344): a code is refused after use, after 10 minutes, after 5 wrong attempts across peers and when a newer code replaced it; a correct code yields no identity before owner confirmation.
+- WP02/WP13 (Q342): the QR token leaves the address bar before enrollment, is sent only in `X-Enrollment-Token` and appears in no server log or audit row.
+- WP02 (Q345): a worker-node identity is refused on every owner route, including approvals, task control and vault; revocation takes effect.
+- WP02/WP05 (Q346): a worker node refuses a server whose certificate differs from the pinned fingerprint.
