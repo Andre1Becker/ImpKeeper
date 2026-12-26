@@ -45,7 +45,7 @@ Version history of the [interface contract](../interface-contracts.md). See [WP1
 | 37 | 2026-12-25 | [0155](../../adr/0155-wp13-extensions-live-route-view.md) | Add the read-only live extensions panel over product API contract 13 (`GET /api/v1/projects/{project}/extensions`) | pending (filled by the acceptance commit) |
 | 38 | 2026-12-25 | [0158](../../adr/0158-wp13-pause-at-retained-checkpoint.md) | Add the live `Pause task` control (checkpoint-less `pause`) over product API contract 14 | `b4c196e` |
 | 39 | 2026-12-25 | [0162](../../adr/0162-wp02-emergency-stop-broker-grants.md) | Mirror product API contract 15 and label the `emergency_stop_grant_revoke_failed` emergency-stop refusal | `551b4b4` |
-| 40 | 2026-12-26 | [0160](../../adr/0160-wp05-emergency-stop-watermark-approval-gate.md) | Mirror product API contract 16 and label the `emergency_stop_authority` approval refusal | pending (filled by the acceptance commit) |
+| 40 | 2026-12-26 | [0160](../../adr/0160-wp05-emergency-stop-watermark-approval-gate.md) | Mirror product API contract 16 and label the `emergency_stop_authority` approval refusal | `eae5e58` |
 
 The WP17 achievements change (version 11) passed [CI run 50599273171](https://github.com/Andre1Becker/SynapBench/actions/runs/50599273171).
 
