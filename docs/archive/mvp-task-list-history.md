@@ -123,3 +123,9 @@ Both recorded in the [WP15 slice evidence](../packages/evidence/WP15-integration
 
 2. **Second LAN device over TLS with a live provider route.** Session and CSRF tokens come from OS randomness since the live-evidence preparation; run the second-device step only with a binary built from that change or later.
 5. **WP13 write/control routes** used in the scenario, on a live route.
+
+## Item 3 — UI-attached restart and reconnect (closed 2026-12-26)
+
+3. **UI-attached close and service restart** on the live route. A [browser run on the second device with the live provider](../packages/evidence/WP15-integration-release-slices.md#live-evidence--browser-on-the-second-device-2026-12-25) covered close, restart and completion, but stopped at its final reconnect check. The API and event-stream path across a restart from a second device is recorded ([live evidence 2026-12-25](../packages/evidence/WP15-integration-release-slices.md#live-evidence--owner-run-scripts-2026-12-25)).
+
+Completion: [passing second-device live run](../packages/evidence/WP15-integration-release-slices.md#live-evidence--browser-reconnect-passed-2026-12-26).

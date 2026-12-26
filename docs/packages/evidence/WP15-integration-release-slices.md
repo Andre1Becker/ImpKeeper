@@ -85,6 +85,14 @@ Agent-executed with explicit owner authorization for this live provider test, us
 - **Fixture run of the filed script** (SHA-256 prefix `b6f7aa36bfc8e1ac`, run directory `20261225T190124Z-browser-fixture-XPiKt4`): 27 `ok`. The live run was not repeated with this version.
 - **Not covered:** pause, cursor resume in a browser with a retained profile (each phase used a new profile), trust-store installation, accessibility, OS keyboard and native zoom.
 
+## Live evidence — browser reconnect passed, 2026-12-26
+
+Agent-executed once with explicit owner authorization: `node scripts/mvp/live-browser-remote.mjs --live`, built from `646dfdd`, script SHA-256 prefix `b6f7aa36bfc8e1ac`, run directory `20261226T051641Z-browser-live-GJeq54` outside the repository. The test used Chromium on `agentrunner` over LAN TLS with the browser SPKI pin and a run-local primary-only copy of the `deepseek-flash` route.
+
+- **29 checks passed.** The browser closed at the approval checkpoint; the restarted service replayed 5 events and accepted the approval and resume. The browser then exited with the task unfinished (6 stored events). The task finished without a client; after another service restart a fresh browser showed all 14 events. The database independently confirms 14 events and one `effect_confirmed`; the answer cited `rejects_empty_name` at `src/validation.rs:27`.
+- The runner recorded 3 new primary credential uses, no configured fallback, unchanged source stores and no checked secret in the databases or output. The run-local route copy was independently confirmed to have no fallback. Cost was not measured. Run artifact SHA-256 prefixes: `service.sqlite` `a0069cffb4b438f1e`, `service.log` `2b6a484b10e847f0c`, `final.png` `fa2543eb2cc4c861b`.
+- This completes MVP task-list item 3, not the two-provider demonstration, retained-browser-profile cursor resume, manual second-device checks, a package or a gate exit.
+
 ## Owner-reported evidence — manual desktop checks, 2026-12-25
 
 The owner reported in chat that all manual checks on the Linux desktop passed, naming zoom and screen reader ("Alles, zoom Screenreader usw"). The checks asked for were: the task flow with the keyboard only, the extension operator steps with the live panel, 200 % and 400 % zoom, a screen reader and, if used, an on-screen keyboard, against the loopback fixture provider (no live provider call). This records the owner's report; no per-check notes, tool versions or screenshots were retained. This closes no package or gate.
