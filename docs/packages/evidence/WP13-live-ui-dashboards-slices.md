@@ -511,3 +511,24 @@ Under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on
 - **Independent review:** no blocking finding, two important (untested project/task SQL scoping; stale versions in `ui/README.md`) and minor ones; fixed in `95aec9c`. A pre-existing approval-lifetime test race was fixed in `bac0600`. These results supersede the first-run counts above.
 - **Final local gates on `bac0600`:** fmt, clippy `-D warnings`, docs links and commit policy exit 0; `cargo test --workspace --all-targets --locked --no-fail-fast` 1604 passed, 0 failed; UI format, lint, typecheck exit 0, unit tests 484 passed, flake policy 107 critical and 0 quarantined, `test:e2e` 107 passed.
 - **Not run:** `scripts/mvp/` against real providers, a manual real-`serve` check, physical device and screen-reader checks. Diffs remain open: the service run has no producer.
+
+## Proposed slice — second-device view: ended session in the live UI
+
+**Status: proposed 2026-12-26; implementation starts under the standing owner approval.** Part of [MVP task list](../../mvp-task-list.md) item 6; WP13 and the MVP demonstration gate remain open.
+
+**What the second-device view already has** (paths relative to the repository root, lines at `0d17603`):
+
+- Enrollment with a one-time token, project and device name: `ui/packages/design-system/src/components/LiveWorkspace.tsx:724-768` and `:2300-2385`; host and token procedure in the [second-device runbook](../../runbooks/lan-tls.md).
+- Fresh reauthentication, task selection, cursor replay and stored-cursor resume: `LiveWorkspace.tsx:785-830` and `:976-1055`, `ui/packages/design-system/src/live.ts:3726-3860`.
+- Denial of anonymous and revoked clients and stream closure on revocation: `crates/impkeeper-security/src/remote.rs:1040-1085` and `:1412-1451`.
+- One column without horizontal scroll on a phone width: `ui/apps/web/e2e/live-workspace.spec.ts:3124`.
+- Recorded headless browser runs over LAN TLS: [WP15 evidence](WP15-integration-release-slices.md#live-evidence--browser-reconnect-passed-2026-12-26).
+
+**Gap:** sessions live in service memory for one hour (`remote.rs:362`, `:1315`), so expiry, revocation and a service restart all end a second device's session. The UI has no state for that: a `401` only marks the stream `failed` or one section's error, the CSRF token is kept, the task list and events already loaded stay on screen, and the way back is the `Disconnect` button, which also empties the stored goal draft (`LiveWorkspace.tsx:770-800`).
+
+- **Objective:** when any authorized request of the connected live view answers `401 authentication required` or `401 session expired or revoked`, the view ends the session: it drops the CSRF token, secrets, pending confirmations and loaded data, returns to the connect form with the project kept and a visible explanation that a new one-time token is needed, and moves focus there. Stored composer and goal drafts stay; the stored cursor of the followed task is cleared as before; nothing is retried or resubmitted.
+- **Non-goals:** no API, Rust, stored data or product API contract change; no session resume after a page reload (the CSRF token stays memory-only, so a reload still needs a new token); no token issuance in the UI; no polling, so an idle view with no followed task notices on its next request; no diffs, packaging or the owner's manual check. `403` refusals and `Disconnect` keep their behaviour.
+- **Allowed files:** `ui/packages/design-system/src/`, `ui/apps/web/tests/`, `ui/apps/web/e2e/`, `ui/flake-policy.json`, `ui/README.md`, `scripts/live-browser-check.mjs`, interface contract documents and this package's documentation. Tools: local Rust and Node toolchains and Chromium.
+- **Acceptance:** jsdom: stream, read and write `401` answers end the session; drafts survive re-enrollment and replay is complete; a stale `401` from an earlier connection is ignored. Chromium at 390 px with a mocked API: ended state, focus, no horizontal overflow, axe clean. Real `impkeeper serve` over loopback at phone width: restart ends the session visibly, a reissued token reconnects and replays all events. UI format, lint, typecheck, unit, policy, build and e2e gates and docs links pass. New tests fail without the change.
+- **Budget:** maximum 4 agent-hours, EUR 0, local fixtures only, no provider call.
+
