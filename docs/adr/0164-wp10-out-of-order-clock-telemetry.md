@@ -1,6 +1,6 @@
 # ADR 0164 — WP10 out-of-order effective-clock telemetry stays readable
 
-- Status: proposed 2026-12-26 under the standing owner approval; fixture evidence only, no CI run yet; review pending ([brief](../packages/WP10-telemetry-analytics.md#accepted-slice--out-of-order-effective-clock-telemetry))
+- Status: accepted 2026-12-26 under the standing owner approval with local fixture evidence, two independent review rounds (findings fixed) and passing implementation CI run [51928678084](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51928678084) on `04fdb00` ([result](../packages/WP10-telemetry-analytics.md#accepted-slice--out-of-order-effective-clock-telemetry)).
 - Decision scope: the WP10 telemetry readers (`impkeeper-storage::task_telemetry`, the CLI read commands and the orchestrator wrappers). No migration, event type, writer clock, route, dependency or contract-version change. Amends the reader strictness recorded in [ADR 0163](0163-wp10-provider-token-usage-evidence.md) and the failover clock wording of [ADR 0047](0047-wp06-health-clock-gates.md) and the [quota/failover contract](../contracts/quota-failover-contracts.md), and the timestamp wording of the [telemetry contract](../contracts/telemetry-contracts.md).
 
 ## Context
