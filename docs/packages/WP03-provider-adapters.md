@@ -1,6 +1,6 @@
 # WP03 — Provider adapters, capability registry and model consent
 
-- Status: Complete (fixture scope; live smoke runs recorded). Open remainder: DeepSeek price snapshot confirmation; live evidence for changed routes; live plan-quota usage probe (Round 29); data classes (Q278, with WP02). Status history and per-slice evidence are in the [slice evidence](evidence/WP03-provider-adapters-slices.md#status-history).
+- Status: Complete (fixture scope; live smoke runs recorded). Open remainder: live evidence for changed routes; live plan-quota usage probe (Round 29); data classes (Q278, with WP02). Status history and per-slice evidence are in the [slice evidence](evidence/WP03-provider-adapters-slices.md#status-history).
 - Dependencies: WP00 (complete, accepted 2026-12-16; [provider matrix](../discovery/1a-provider-matrix.md), [2b prototype](../discovery/2-prototype-results.md)); WP01 (complete, accepted 2026-12-16; [foundation contracts](../contracts/foundation-contracts.md)); WP02 (complete, accepted 2026-12-16; [security contracts](../contracts/security-contracts.md) — vault, broker, audit and policy primitives)
 - Reviewer: owner (Andre1Becker) for gate B; independent review of the provider/auth boundary and credential handling remains a WP15 gate (Round 3, ADR 0009)
 
@@ -83,6 +83,7 @@ Accepted slice proposals and their results are recorded verbatim in the [WP03 sl
 
 Per-slice results are in the [slice evidence](evidence/WP03-provider-adapters-slices.md#result):
 
+- [Price snapshot confirmation — 2026-12-26 (owner-confirmed, `deepseek-flash` only)](evidence/WP03-provider-adapters-slices.md#price-snapshot-confirmation--2026-12-26-owner-confirmed-deepseek-flash-only)
 - [2026-12-16 — implementation and local acceptance checks complete (awaiting remote CI and owner review)](evidence/WP03-provider-adapters-slices.md#2026-12-16--implementation-and-local-acceptance-checks-complete-awaiting-remote-ci-and-owner-review)
 - [Live-smoke slice result — 2026-12-20 (local fixture and gate evidence and remote CI run 50618322461; accepted under the standing owner approval)](evidence/WP03-provider-adapters-slices.md#live-smoke-slice-result--2026-12-20-local-fixture-and-gate-evidence-and-remote-ci-run-50618322461-accepted-under-the-standing-owner-approval)
 - [Live-transport slice result — 2026-12-20 (local fixture/build and gate evidence and remote CI run 50626134578; accepted under the standing owner approval)](evidence/WP03-provider-adapters-slices.md#live-transport-slice-result--2026-12-20-local-fixturebuild-and-gate-evidence-and-remote-ci-run-50626134578-accepted-under-the-standing-owner-approval)

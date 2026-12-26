@@ -8,7 +8,7 @@ Accepted and delivered slice proposals, per-slice results and the full status hi
 
 Archived 2026-12-26 (brief status before the cleanup):
 
-- Status: Complete (fixture scope; live smoke runs recorded). Open remainder: DeepSeek price snapshot needs provider confirmation (model id `deepseek-flash` served a [live run 2026-12-24](#live-evidence--api-key-smoke-runs-2026-12-24)); refresh subscription smoke runs if needed; live evidence for any changed route; Round 29 subscription usage observation parser (Q334/Q335) accepted 2026-12-23 under the standing owner approval (fixture-only strict parser; implementation CI run 51238264002 on `f8d23066`) in the [WP13 slice](WP13-live-ui-dashboards-slices.md#accepted-slice--subscription-plan-quota-usage-adapter-reported-snapshot-and-product-api-read-route); Round 22 Q278 data classes and disclosure profiles (with WP02) not implemented. The operator catalog/consent seeding command `impkeeper provider-consent` over the WP03 capability registry is part of the [WP02 operator vault and provider-consent seeding commands slice](WP02-security-vault-slices.md#accepted-slice--operator-vault-and-provider-consent-seeding-commands-fixture-backed), accepted 2026-12-24 under the standing owner approval (implementation CI run [51551701887](https://github.com/Andre1Becker/SynapBench/actions/runs/51551701887) on `2426112` passed; acceptance-commit CI run [51553802592](https://github.com/Andre1Becker/SynapBench/actions/runs/51553802592) on `5fdcbf5` passed (commit-policy, ui, desktop and checks jobs all succeeded)). The full status history and per-slice evidence are in the [slice evidence](#status-history).
+- Status: Complete (fixture scope; live smoke runs recorded). Open remainder: the `deepseek-flash` [price snapshot is owner-confirmed](#price-snapshot-confirmation--2026-12-26-owner-confirmed-deepseek-flash-only) (2026-12-26), `deepseek-v4-pro` is not; refresh subscription smoke runs if needed; live evidence for any changed route; Round 29 subscription usage observation parser (Q334/Q335) accepted 2026-12-23 under the standing owner approval (fixture-only strict parser; implementation CI run 51238264002 on `f8d23066`) in the [WP13 slice](WP13-live-ui-dashboards-slices.md#accepted-slice--subscription-plan-quota-usage-adapter-reported-snapshot-and-product-api-read-route); Round 22 Q278 data classes and disclosure profiles (with WP02) not implemented. The operator catalog/consent seeding command `impkeeper provider-consent` over the WP03 capability registry is part of the [WP02 operator vault and provider-consent seeding commands slice](WP02-security-vault-slices.md#accepted-slice--operator-vault-and-provider-consent-seeding-commands-fixture-backed), accepted 2026-12-24 under the standing owner approval (implementation CI run [51551701887](https://github.com/Andre1Becker/SynapBench/actions/runs/51551701887) on `2426112` passed; acceptance-commit CI run [51553802592](https://github.com/Andre1Becker/SynapBench/actions/runs/51553802592) on `5fdcbf5` passed (commit-policy, ui, desktop and checks jobs all succeeded)). The full status history and per-slice evidence are in the [slice evidence](#status-history).
 
 ## Accepted slice — Mid-stream abort inside one streaming response (fixture-tested)
 
@@ -474,3 +474,19 @@ Owner-executed. Recorded on 2026-12-25 from the live smoke ledger outside the re
 | `mistral`/`mistral-api` | `mistral-small-2603` | `completed` | 22/2/24 | 0.000004 |
 
 Ledger `total_spent` after these runs: DeepSeek 0.00003 USD (including the 2026-12-20 run), Mistral 0.000004 USD.
+
+### Price snapshot confirmation — 2026-12-26 (owner-confirmed, `deepseek-flash` only)
+
+Source: the official [DeepSeek pricing page](https://api-docs.deepseek.com/quick_start/pricing/), retrieved 2026-12-26; the owner confirmed these prices for `deepseek-flash` (listed model version `DeepSeek-V4.1-Flash-1214`). USD per 1M tokens:
+
+| | Off-peak | Peak |
+|---|---|---|
+| Input, cache hit | 0.003 | 0.006 |
+| Input, cache miss | 0.15 | 0.30 |
+| Output | 0.60 | 1.20 |
+
+Peak hours: 01:00–04:00 and 06:00–10:00 UTC, Monday to Friday, excluding Chinese public holidays.
+
+- `live-smoke` takes one input and one output price: use the peak cache-miss values (`0.30` / `1.20` USD), which overstate rather than understate cost.
+- `deepseek-v4-pro` prices are **not** confirmed; confirm them before any live run with that model.
+- Costs recorded for earlier runs stay as recorded. This is a price confirmation, not new live evidence.
