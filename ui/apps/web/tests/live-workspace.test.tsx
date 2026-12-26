@@ -5170,6 +5170,48 @@ describe('live stream anchoring', () => {
     expect(list().querySelector('img')).toBeNull();
   });
 
+  const retryHint = 'Close and open the entry to try again.';
+
+  it.each([
+    [
+      'an unreachable API',
+      () => Promise.reject(new TypeError('offline')),
+      'The product API is not reachable',
+    ],
+    ['an invalid response', () => jsonResponse(200, {}), 'Unexpected product API response'],
+  ])('names %s when a result load fails', async (_name, respond, label) => {
+    const streams = await renderStream(respond);
+    await streams[0]!.push(effect(4, 'confirmed', 'key-a'));
+    fireEvent.click(toggleOf(4));
+    await settle();
+    expect(resultOf(4).textContent).toBe(`Result not loaded: ${label}. ${retryHint}`);
+  });
+
+  it('retries a load that failed while the entry was closed when it is opened again', async () => {
+    let attempts = 0;
+    let fail = () => {};
+    const streams = await renderStream((seq) => {
+      attempts += 1;
+      return attempts === 1
+        ? new Promise((_resolve, reject) => {
+            fail = () => reject(new TypeError('offline'));
+          })
+        : toolResult(seq, { test: 't', file: 'f.rs', line: 1 });
+    });
+    await streams[0]!.push(effect(4, 'confirmed', 'key-a'));
+    fireEvent.click(toggleOf(4));
+    await settle();
+    fireEvent.click(toggleOf(4));
+    fail();
+    await settle();
+    expect(attempts).toBe(1);
+
+    fireEvent.click(toggleOf(4));
+    await settle();
+    expect(attempts).toBe(2);
+    expect(resultOf(4).textContent).toBe('TesttFilef.rsLine1');
+  });
+
   it('keeps effects with different ids apart and does not duplicate entries on replay', async () => {
     const streams = await renderStream();
     const effects =

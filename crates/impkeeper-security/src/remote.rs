@@ -9960,6 +9960,15 @@ mod tests {
                 "task-a",
                 json!({"ok": true}),
             );
+            // Another task of the same project: only the lookup's own scope keeps
+            // `task-a` results out of it and out of `project-b`.
+            seed_task(
+                &mut writer,
+                &clock,
+                "project-a",
+                "task-a2",
+                json!({"ok": true}),
+            );
             seed_task(
                 &mut writer,
                 &clock,
@@ -9971,7 +9980,6 @@ mod tests {
             let storing = Redactor::new(["unrelated-secret"]).unwrap();
             let citation =
                 |test: &str| json!({"report": {"test": test, "file": "src/lib.rs", "line": 7}});
-            let oversized = json!({"report": {"test": "t".repeat(PRODUCT_RESULT_MAX_BYTES), "file": "src/lib.rs", "line": 7}});
             for (key, receipt) in [
                 ("ok", Some(citation("tests::parses"))),
                 ("canary", Some(citation(CANARY))),
@@ -9984,7 +9992,8 @@ mod tests {
                     "invalid",
                     Some(json!({"report": {"test": "t", "file": "../f", "line": 1}})),
                 ),
-                ("oversized", Some(oversized)),
+                ("at-bound", Some(citation("tests::parses"))),
+                ("oversized", Some(citation("tests::parses"))),
                 ("pending", None),
             ] {
                 let effect = NewEffect {
@@ -10006,6 +10015,22 @@ mod tests {
                         .unwrap();
                 }
             }
+            // A valid citation padded with JSON whitespace, so that only the byte
+            // bound separates the two receipts.
+            let pad = |key: &str, len: usize| {
+                let json = citation("tests::parses").to_string();
+                let padded = format!("{json}{}", " ".repeat(len - json.len()));
+                let changed = rusqlite::Connection::open(&db_path)
+                    .unwrap()
+                    .execute(
+                        "UPDATE journal SET receipt_json = ?1 WHERE idem_key = ?2",
+                        [padded.as_str(), key],
+                    )
+                    .unwrap();
+                assert_eq!(changed, 1);
+            };
+            pad("at-bound", PRODUCT_RESULT_MAX_BYTES);
+            pad("oversized", PRODUCT_RESULT_MAX_BYTES + 1);
             // Sequence numbers in the order the events were stored.
             let sequences = |event_type: &str| -> Vec<i64> {
                 let conn = rusqlite::Connection::open(&db_path).unwrap();
@@ -10017,7 +10042,7 @@ mod tests {
             };
             let confirmed = sequences("effect_confirmed");
             let prepared = sequences("effect_prepared");
-            assert_eq!(confirmed.len(), 6);
+            assert_eq!(confirmed.len(), 7);
             assert_eq!(
                 writer
                     .confirmed_receipt_json("project-a", "task-a", confirmed[0], 8)
@@ -10033,7 +10058,7 @@ mod tests {
                 Arc::clone(&clock),
                 Arc::new(StorageProductData::new(open_writer(&clock, &db_path, 170))),
                 &[CANARY],
-                vec!["project-a".into()],
+                vec!["project-a".into(), "project-b".into()],
                 true,
             );
             let audit_path = audit_dir.path().join("audit.db");
@@ -10054,6 +10079,10 @@ mod tests {
                 })
             );
             assert_eq!(allowed_audit_rows(&audit_path), allowed_before);
+
+            let at_bound = route("project-a", "task-a", &confirmed[5].to_string());
+            let (status, _, response) = owner.send_raw("GET", &at_bound, &[], b"");
+            assert_eq!(status, 200, "{}", String::from_utf8_lossy(&response));
 
             let seq = |value: i64| value.to_string();
             for (path, expected_status, expected_error) in [
@@ -10078,7 +10107,7 @@ mod tests {
                     "result_unsupported",
                 ),
                 (
-                    route("project-a", "task-a", &seq(confirmed[5])),
+                    route("project-a", "task-a", &seq(confirmed[6])),
                     409,
                     "result_unsupported",
                 ),
@@ -10089,7 +10118,7 @@ mod tests {
                     "not_found",
                 ),
                 (
-                    route("project-a", "task-a", &seq(prepared[6])),
+                    route("project-a", "task-a", &seq(prepared[7])),
                     404,
                     "not_found",
                 ),
@@ -10102,9 +10131,26 @@ mod tests {
                     "not_found",
                 ),
                 (
-                    route("project-b", "task-a", &seq(confirmed[0])),
+                    route("project-c", "task-a", &seq(confirmed[0])),
                     403,
                     "project not allowed",
+                ),
+                // A confirmed result of another task or project of this session.
+                (
+                    route("project-a", "task-a2", &seq(confirmed[0])),
+                    404,
+                    "not_found",
+                ),
+                (
+                    route("project-b", "task-b", &seq(confirmed[0])),
+                    404,
+                    "not_found",
+                ),
+                // Naming the foreign task under the session's other project.
+                (
+                    route("project-b", "task-a", &seq(confirmed[0])),
+                    404,
+                    "not_found",
                 ),
                 (format!("{ok}?full=1"), 400, "invalid_query"),
             ] {

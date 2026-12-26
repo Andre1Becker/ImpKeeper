@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   LIVE_APPROVAL_DECISION_BODY_KEYS,
   LIVE_APPROVAL_DECISIONS,
@@ -194,6 +194,8 @@ import {
   type LiveEventFrame,
   type LiveStreamSnapshot,
   type LiveSseFrame,
+  fetchLiveToolResult,
+  LIVE_TOOL_RESULT_TIMEOUT_MS,
 } from '../src/index';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -5826,5 +5828,33 @@ describe('live extensions read-only client', () => {
       }),
     ).toEqual({ ok: false, label: 'network_error' });
     expect(networkCalls).toBe(1);
+  });
+});
+
+describe('live tool result load', () => {
+  it('aborts a request without an answer and reports it as a network error', async () => {
+    vi.useFakeTimers();
+    try {
+      const hung = ((_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal!.addEventListener('abort', () => reject(new Error('aborted')));
+        })) as unknown as typeof fetch;
+      let result: unknown;
+      void fetchLiveToolResult({
+        apiBase: '',
+        projectId: golden.project_id,
+        taskId: golden.task_id,
+        seq: 1,
+        fetchImpl: hung,
+      }).then((value) => {
+        result = value;
+      });
+      await vi.advanceTimersByTimeAsync(LIVE_TOOL_RESULT_TIMEOUT_MS - 1);
+      expect(result).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(result).toEqual({ ok: false, label: 'network_error' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

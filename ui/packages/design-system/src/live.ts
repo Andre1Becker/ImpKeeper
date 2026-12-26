@@ -1256,7 +1256,12 @@ function parseLiveToolReport(value: unknown): LiveToolReport | null {
   return { test, file, line };
 }
 
-/** Reads the result of the effect confirmed by event `seq`. Never retried. */
+export const LIVE_TOOL_RESULT_TIMEOUT_MS = 15_000;
+
+/**
+ * Reads the result of the effect confirmed by event `seq`. Never retried. A
+ * request without an answer is aborted and reported as `network_error`.
+ */
 export async function fetchLiveToolResult(input: {
   apiBase: string;
   projectId: string;
@@ -1275,19 +1280,32 @@ export async function fetchLiveToolResult(input: {
   ) {
     return { ok: false, label: LIVE_PAYLOAD_INVALID };
   }
+  const abort = new AbortController();
+  const timeout = setTimeout(() => abort.abort(), LIVE_TOOL_RESULT_TIMEOUT_MS);
   let response: Response;
+  let body: JsonBodyResult;
   try {
     response = await (input.fetchImpl ?? fetch)(
       apiPath(
         base.value,
         `/api/v1/projects/${input.projectId}/tasks/${input.taskId}/results/${input.seq}`,
       ),
-      { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' } },
+      {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+        signal: abort.signal,
+      },
     );
+    body = await readJsonBody(response);
   } catch {
     return { ok: false, label: 'network_error' };
+  } finally {
+    clearTimeout(timeout);
   }
-  const body = await readJsonBody(response);
+  if (abort.signal.aborted) {
+    return { ok: false, label: 'network_error' };
+  }
   if (!body.ok) {
     return { ok: false, label: LIVE_PAYLOAD_INVALID };
   }

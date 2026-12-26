@@ -504,7 +504,8 @@ Under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on
 **Local result (2026-12-26, not yet reviewed, no CI):**
 
 - Route, storage lookup, shared citation rules (`impkeeper_core::citation`) and the UI loading in `LiveEventList.tsx`. Product API contract 17, interface contract 43; no migration or schema change. `LIVE_PRODUCT_API_CONTRACT_VERSION` consumers and `scripts/mvp/` literals follow; the scripts were not run.
-- `cargo fmt --check` and clippy with `-D warnings`: exit 0. `cargo test --workspace --all-targets --locked --no-fail-fast`: 1603 passed, 1 failed, exit 101. The failure is `approval_requests_are_bounded_reused_and_always_expire` in `extension_command.rs`, which this slice does not change: an approval lifetime read 599 seconds instead of 600. That test binary then passed three times (15 of 15).
+- `cargo fmt --check` and clippy with `-D warnings`: exit 0. `cargo test --workspace --all-targets --locked --no-fail-fast`: 1603 passed, 1 failed, exit 101. The failure is `approval_requests_are_bounded_reused_and_always_expire` in `extension_command.rs`: an approval lifetime read 599 seconds instead of 600. This slice changes only the product contract version literal in that file, not the failing test. That test binary then passed three times (15 of 15). The failing assertion raced a second boundary and is fixed in a separate test-only commit.
 - From `ui/`: format check, lint, typecheck, unit tests (480 passed), flake policy (107 critical, 0 quarantined) and `test:e2e` (build, then 107 passed) exit 0.
+- Review follow-up: route tests for foreign task and project results and for the 4096-byte bound (each fails under a matching mutant), a 15-second abort for a result request without an answer, fixed texts for client-side load failures and retry on reopening after a failure while closed.
 - The browser check mocks the product API. No real `serve` process, physical device, screen reader or desktop smoke was run.
 

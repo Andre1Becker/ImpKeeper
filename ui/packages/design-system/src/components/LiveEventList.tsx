@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ActivityItem, LiveEntry } from '../activity';
 import type { ParseResult } from '../events';
-import { liveErrorLabel, type LiveToolReport } from '../live';
+import { LIVE_PAYLOAD_INVALID, liveErrorLabel, type LiveToolReport } from '../live';
 
 // Sub-pixel rounding under zoom must still count as the end of the list.
 const END_SLACK_PX = 2;
@@ -33,6 +33,14 @@ function confirmedSeq(items: readonly ActivityItem[]): number | undefined {
   return items.find((item) => item.type === 'effect_confirmed')?.seq;
 }
 
+/** Failures of the client itself have no server error label. */
+function resultFailure(label: string): string {
+  if (label === 'network_error') {
+    return 'The product API is not reachable';
+  }
+  return label === LIVE_PAYLOAD_INVALID ? 'Unexpected product API response' : liveErrorLabel(label);
+}
+
 /** Recorded tool output is untrusted and is rendered as text only. */
 function EffectResult({ result }: { result: ResultState | null }) {
   if (result !== null && result !== 'loading' && result.ok) {
@@ -54,7 +62,7 @@ function EffectResult({ result }: { result: ResultState | null }) {
     message =
       result.label === 'result_unsupported'
         ? 'This result cannot be shown here.'
-        : `Result not loaded: ${liveErrorLabel(result.label)}. Close and open the entry to try again.`;
+        : `Result not loaded: ${resultFailure(result.label)}. Close and open the entry to try again.`;
   }
   return (
     <p className="sb-live-effect-result" role="status" data-testid="live-effect-result">
@@ -131,10 +139,9 @@ export function LiveEventList({
     const next = new Set(open);
     if (!next.delete(seq)) {
       next.add(seq);
-    } else if (resultSeq !== undefined) {
-      // A failed load is dropped on close, so opening again retries it.
-      const known = results.get(resultSeq);
-      if (known !== undefined && known !== 'loading' && !known.ok) {
+      // A failed load, also one that failed while closed, is retried on opening.
+      const known = resultSeq === undefined ? undefined : results.get(resultSeq);
+      if (resultSeq !== undefined && typeof known === 'object' && !known.ok) {
         const kept = new Map(results);
         kept.delete(resultSeq);
         setResults(kept);
