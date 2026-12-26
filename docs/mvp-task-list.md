@@ -17,7 +17,6 @@ Current-only working list for the path to the first MVP demonstration. It lists 
 - Finding 2 (failover target quota wait) did not reproduce and stays open ([investigation](packages/WP05-orchestrator.md#investigation-slice--failover-target-quota-wait)).
 - Emergency stop: a revocation check on release, approvals surviving a stop and live evidence.
 - Live evidence for scoped provider-key redaction and the usage-report stdout canary guard.
-- Other effective-clock events can make `usage-report` refuse a task while the clock watermark is ahead, reproduced on a route A to route B failover; this can affect the demonstration report ([ADR 0163](adr/0163-wp10-provider-token-usage-evidence.md)).
 
 Expect 1–3 fix slices from the first end-to-end run with real providers.
 

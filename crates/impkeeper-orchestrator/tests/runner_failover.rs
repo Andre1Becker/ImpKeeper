@@ -17,7 +17,7 @@ use std::time::Duration;
 use impkeeper_core::clock::{Clock, FixedClock};
 use impkeeper_core::event::EventType;
 use impkeeper_core::ids::DeterministicRandom;
-use impkeeper_core::quota::{LimitScope, ProjectPolicy, QuotaLabel, QuotaWindow};
+use impkeeper_core::quota::{LimitScope, ProjectPolicy, QuotaLabel, QuotaWindow, TelemetryLabel};
 use impkeeper_core::redaction::Redactor;
 use impkeeper_core::task::{ResumePolicy, TaskStatus, WaitReason};
 use impkeeper_orchestrator::runner::{
@@ -961,6 +961,105 @@ fn unrecorded_usage_is_summed_across_a_route_switch() {
     assert_eq!(server_b.request_count(), 1);
     assert_eq!(outcome.usage_unrecorded, 2);
     assert_eq!(outcome.usage_unrecorded_label, Some("storage_error"));
+}
+
+/// Route A to route B failover records its decision and handover events on the
+/// effective clock while the runner's later events use the raw clock. With the
+/// clock watermark 5 seconds ahead the stored event stream goes backwards, yet
+/// the usage report, trace and export must stay readable and the watermark
+/// (the quota/emergency gate clock) must stay ahead.
+#[test]
+fn failover_under_an_ahead_clock_watermark_keeps_the_task_reportable() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner-failover-watermark.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let redactor = Redactor::empty();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let watermark = NOW + 5;
+    rusqlite::Connection::open(&db_path)
+        .expect("watermark connection")
+        .execute(
+            "INSERT OR REPLACE INTO clock_watermark (name, high_water, updated_at)
+             VALUES ('wall_clock', ?1, ?1)",
+            [watermark],
+        )
+        .expect("advance watermark");
+    let server_a = FixtureServer::start(vec![with_usage(TOOL_TURN), quota_error_response()]);
+    let server_b = FixtureServer::start(vec![with_usage(CITATION_TURN)]);
+    let broker = broker_fixture(dir.path(), &fixed);
+    broker
+        .store_grant(grant("grant-a", CREDENTIAL_A, server_a.port()))
+        .expect("store grant A");
+    broker
+        .store_grant(grant("grant-b", CREDENTIAL_B, server_b.port()))
+        .expect("store grant B");
+    let registry = registry_fixture(dir.path(), &fixed);
+    let base_url_a = server_a.base_url();
+    let base_url_b = server_b.base_url();
+    let candidates = [candidate(ACCOUNT_B, MODEL_B, false)];
+    let requirements = RouteRequirements::default();
+    let routes = [route_entry(&base_url_b)];
+    let policy = BackoffPolicy::default();
+    let failover = failover_config(&candidates, &requirements, &routes, &policy);
+    let req = request(
+        &root,
+        &base_url_a,
+        broker_auth(&broker, dyn_gate(&registry)),
+        Some(failover),
+    );
+    let outcome = run_next_task(
+        &mut orch,
+        &req,
+        counting_job(&root, Arc::new(AtomicU32::new(0))),
+        clock.clone(),
+        &redactor,
+    )
+    .expect("run task");
+    assert_eq!(outcome.outcome, "completed");
+    assert_eq!(outcome.usage_unrecorded, 0);
+    assert_eq!(server_b.request_count(), 1);
+
+    // The stored stream really is non-monotonic: some earlier event carries
+    // the watermark-ahead effective stamp and a later one the raw clock.
+    let connection = rusqlite::Connection::open(&db_path).expect("inspect connection");
+    let mut stmt = connection
+        .prepare(
+            "SELECT created_at FROM events WHERE project_id = ?1 AND task_id = ?2 ORDER BY seq ASC",
+        )
+        .expect("events query");
+    let stamps: Vec<i64> = stmt
+        .query_map(rusqlite::params![PROJECT, TASK], |row| row.get(0))
+        .expect("events rows")
+        .collect::<Result<_, _>>()
+        .expect("event timestamps");
+    assert!(
+        stamps.windows(2).any(|pair| pair[1] < pair[0]),
+        "expected a backward event timestamp: {stamps:?}"
+    );
+    drop(stmt);
+    drop(connection);
+
+    let report = orch
+        .task_usage_report(PROJECT, TASK)
+        .expect("usage report stays readable");
+    assert_eq!(
+        report
+            .token_totals
+            .iter()
+            .find(|row| row.label == TelemetryLabel::ProviderReported)
+            .map(|row| row.records),
+        Some(2)
+    );
+    orch.task_trace(PROJECT, TASK, 256)
+        .expect("trace stays readable");
+    orch.export_task_telemetry(PROJECT, TASK, 256, &redactor)
+        .expect("export stays readable");
+    assert_eq!(
+        orch.clock_watermark().expect("watermark"),
+        watermark,
+        "the gate clock watermark must not move backwards"
+    );
 }
 
 #[test]

@@ -380,10 +380,10 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // The raw clock, as for the neighbouring task events: a timestamp taken
-        // from an ahead watermark would make the event stream non-monotonic for
-        // the telemetry report. Evidence gates nothing, so it does not advance
-        // the watermark either.
+        // The raw clock, as for the neighbouring task events; evidence gates
+        // nothing, so it neither reads nor advances the forward-only watermark.
+        // Readers tolerate out-of-order effective-clock events alongside it
+        // (ADR 0164).
         let now = clock.now_unix_seconds();
         let task = load_task(&tx, draft.project_id, draft.task_id)?;
 

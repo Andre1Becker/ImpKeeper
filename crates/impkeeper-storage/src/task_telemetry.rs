@@ -400,13 +400,17 @@ fn load_events(
         ))
     })?;
     let mut events = Vec::new();
-    let mut previous_at: Option<i64> = None;
     for row in rows {
         let (seq, type_text, payload_json, state_version, created_at) = row?;
-        if seq <= 0 || created_at < 0 || previous_at.is_some_and(|at| created_at < at) {
+        // Events are ordered by `seq`. The effective-clock writers (wait,
+        // failover, handover and quota-wait transitions) can stamp a later
+        // event ahead of the raw clock of the next event while the forward
+        // clock watermark is ahead, so a decreasing `created_at` is readable
+        // telemetry, not corruption (ADR 0164). Sequence positivity and
+        // non-negative timestamps stay fail-closed.
+        if seq <= 0 || created_at < 0 {
             return payload_error();
         }
-        previous_at = Some(created_at);
         let event_type = EventType::from_str(&type_text)
             .map_err(|_| StorageError::Quota("telemetry_payload"))?;
         let state_version =
@@ -451,7 +455,11 @@ fn load_attempts(
         {
             return payload_error();
         }
-        if created_at < 0 || ended_at.is_some_and(|ended| ended < created_at) {
+        // A handover attempt is opened on the effective clock (apply_failover)
+        // and closed on the raw clock (finish_task), so `ended_at` can precede
+        // `created_at` while the forward-only watermark is ahead (ADR 0164).
+        // Negative timestamps stay fail-closed.
+        if created_at < 0 || ended_at.is_some_and(|ended| ended < 0) {
             return payload_error();
         }
         attempts.push(RawAttempt {
@@ -843,11 +851,9 @@ fn build_transitions(data: &RawData) -> Result<Timeline, StorageError> {
             EventType::TaskStatusChanged => {
                 let (status, reason) = parse_status_payload(&event.payload_json)?;
                 let reason_index = wait_reason_index(status, reason.as_deref())?;
-                if let Some(last) = transitions.last()
-                    && event.created_at < last.at
-                {
-                    return payload_error();
-                }
+                // Sequence order is authoritative; a watermark-ahead effective
+                // stamp on an earlier transition can exceed the next one
+                // (ADR 0164). Negative timestamps were refused on load.
                 transitions.push(Transition {
                     seq: event.seq,
                     at: event.created_at,
@@ -1251,17 +1257,22 @@ fn build_report(
         let transitions = &timeline.transitions;
         let end = last_at.ok_or(StorageError::Quota("telemetry_payload"))?;
         let mut totals = [0u64; 10];
+        // Effective timeline: raise each transition to the running maximum
+        // timestamp in sequence order. An effective-clock stamp ahead of later
+        // raw-clock stamps would otherwise create overlapping waiting intervals
+        // (ADR 0164). Intervals never overlap and a transition below the
+        // running maximum closes its predecessor at zero seconds.
+        let mut envelope = transitions.first().map_or(end, |transition| transition.at);
         for (index, transition) in transitions.iter().enumerate() {
+            envelope = envelope.max(transition.at);
             let next_at = transitions.get(index + 1).map_or(end, |next| next.at);
-            if next_at < transition.at {
-                return payload_error();
-            }
+            let close = next_at.max(envelope);
+            let duration = close - envelope;
             if is_waiting_status(transition.status) {
                 let reason_index = transition
                     .reason_index
                     .ok_or(StorageError::Quota("telemetry_payload"))?;
-                let duration = (next_at - transition.at) as u64;
-                checked_add(&mut totals[reason_index], duration)?;
+                checked_add(&mut totals[reason_index], duration as u64)?;
             }
         }
         let mut total = 0u64;

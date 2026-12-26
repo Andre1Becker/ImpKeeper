@@ -1958,6 +1958,162 @@ fn cost_bucket_sums_may_exceed_the_per_record_bound() {
     assert_eq!(export.usage_report, report);
 }
 
+/// Effective-clock writers (wait, failover, quota wait) can stamp an event
+/// ahead of the raw clock of later events while the forward-only clock
+/// watermark is ahead. Already stored rows with a decreasing `created_at`, a
+/// status interval closed before it opened and a handover attempt whose close
+/// precedes its opening stay readable; the status timeline uses a running
+/// maximum timestamp so waiting intervals never overlap (ADR 0164).
+#[test]
+fn stored_out_of_order_event_timestamps_stay_readable_and_use_a_monotonic_timeline() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (db_path, db, _clock) = build_fixture(&dir);
+    let connection = rusqlite::Connection::open(&db_path).expect("second connection");
+    connection
+        .execute(
+            "UPDATE events SET created_at = ?1
+             WHERE project_id = ?2 AND task_id = ?3 AND type = 'failover_decision_recorded'",
+            rusqlite::params![T + 500, PROJECT, TASK],
+        )
+        .expect("stamp failover decision ahead");
+    connection
+        .execute(
+            "UPDATE events SET created_at = ?1
+             WHERE seq = (SELECT seq FROM events
+                 WHERE project_id = ?2 AND task_id = ?3 AND type = 'task_status_changed'
+                   AND payload_json LIKE '%\"to\":\"waiting\"%'
+                 ORDER BY seq ASC LIMIT 1)",
+            rusqlite::params![T + 300, PROJECT, TASK],
+        )
+        .expect("stamp waiting transition ahead of its successor");
+    connection
+        .execute(
+            "UPDATE task_attempts SET created_at = ?1
+             WHERE project_id = ?2 AND task_id = ?3 AND attempt_number = 2",
+            rusqlite::params![T + 500, PROJECT, TASK],
+        )
+        .expect("stamp handover attempt ahead of its close");
+
+    // Premises: the stored stream really decreases and the handover attempt
+    // closes before its opening stamp.
+    let stamps: Vec<i64> = connection
+        .prepare(
+            "SELECT created_at FROM events
+             WHERE project_id = ?1 AND task_id = ?2 ORDER BY seq ASC",
+        )
+        .expect("event query")
+        .query_map(rusqlite::params![PROJECT, TASK], |row| row.get(0))
+        .expect("event rows")
+        .collect::<Result<_, _>>()
+        .expect("event stamps");
+    assert!(
+        stamps.windows(2).any(|pair| pair[1] < pair[0]),
+        "expected a backward event timestamp: {stamps:?}"
+    );
+    let closed_before_open: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM task_attempts
+             WHERE project_id = ?1 AND task_id = ?2 AND attempt_number = 2
+               AND ended_at IS NOT NULL AND ended_at < created_at",
+            rusqlite::params![PROJECT, TASK],
+            |row| row.get(0),
+        )
+        .expect("attempt premise");
+    assert_eq!(closed_before_open, 1);
+    drop(connection);
+
+    let report = db
+        .task_usage_report(PROJECT, TASK)
+        .expect("report readable");
+    assert_eq!(report.elapsed_seconds.value, Some(500));
+    // The running maximum at T+300 holds for the later raw-clock transitions,
+    // so the waiting intervals collapse to zero instead of overlapping.
+    assert_eq!(report.waiting_seconds.value, Some(0));
+    let reason = |name: &str| {
+        report
+            .waiting_by_reason
+            .iter()
+            .find(|row| row.reason == name)
+            .expect("reason row")
+            .seconds
+            .value
+    };
+    assert_eq!(reason("approval"), Some(0));
+    assert_eq!(reason("paused"), Some(0));
+    assert!(
+        report.waiting_seconds.value <= report.elapsed_seconds.value,
+        "waiting must never exceed elapsed: {report:?}"
+    );
+
+    let trace = db.task_trace(PROJECT, TASK, 256).expect("trace readable");
+    // Attempt correlation keeps its documented timestamp rule: an event after
+    // the handover sequence but stamped before the ahead handover attempt
+    // correlates to attempt 1 (documented limitation).
+    let completion = trace
+        .entries
+        .iter()
+        .find(|entry| {
+            entry.source == TraceSource::Event
+                && entry.kind == "task_status_changed"
+                && entry.recorded_at == T + 200
+        })
+        .expect("completion event entry");
+    assert_eq!(completion.correlation.attempt, Some(1));
+    // A non-event entry uses the highest-sequence transition at or before its
+    // timestamp: the ahead-stamped attempt 2 entry opens at T+500 and sees the
+    // final completed transition.
+    let attempt_two = trace
+        .entries
+        .iter()
+        .find(|entry| entry.source_ref == "attempt:2:opened")
+        .expect("attempt 2 opened entry");
+    assert_eq!(attempt_two.recorded_at, T + 500);
+    assert_eq!(attempt_two.correlation.phase, TracePhase::Terminal);
+    db.export_task_telemetry(PROJECT, TASK, 256, &Redactor::empty())
+        .expect("export readable");
+}
+
+#[test]
+fn out_of_order_status_transition_does_not_overlap_waiting_intervals() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (db_path, db, _clock) = build_fixture(&dir);
+    let connection = rusqlite::Connection::open(&db_path).expect("second connection");
+    // Move the requeue (queued at T+90) after the pause (paused at T+110):
+    // approval runs T+70..T+120 (50 s) and paused T+120..T+180 (60 s) under
+    // the running maximum. A per-interval clamp would count paused from T+110
+    // and report 120 s waiting for the same span.
+    connection
+        .execute(
+            "UPDATE events SET created_at = ?1
+             WHERE project_id = ?2 AND task_id = ?3
+               AND type = 'task_status_changed' AND created_at = ?4",
+            rusqlite::params![T + 120, PROJECT, TASK, T + 90],
+        )
+        .expect("stamp requeue after pause");
+    drop(connection);
+
+    let report = db
+        .task_usage_report(PROJECT, TASK)
+        .expect("report readable");
+    assert_eq!(report.elapsed_seconds.value, Some(200));
+    assert_eq!(report.waiting_seconds.value, Some(110));
+    let reason = |name: &str| {
+        report
+            .waiting_by_reason
+            .iter()
+            .find(|row| row.reason == name)
+            .expect("reason row")
+            .seconds
+            .value
+    };
+    assert_eq!(reason("approval"), Some(50));
+    assert_eq!(reason("paused"), Some(60));
+    assert!(
+        report.waiting_seconds.value <= report.elapsed_seconds.value,
+        "waiting must never exceed elapsed: {report:?}"
+    );
+}
+
 #[test]
 fn stored_row_tampering_fails_closed_with_telemetry_payload() {
     fn tamper_cost_payload(conn: &rusqlite::Connection) {
@@ -2003,7 +2159,7 @@ fn stored_row_tampering_fails_closed_with_telemetry_payload() {
         )
         .expect("tamper cache row");
     }
-    fn tamper_decreasing_timestamps(conn: &rusqlite::Connection) {
+    fn tamper_negative_timestamp(conn: &rusqlite::Connection) {
         let seq: i64 = conn
             .query_row(
                 "SELECT MAX(seq) FROM events WHERE project_id = ?1 AND task_id = ?2",
@@ -2011,11 +2167,38 @@ fn stored_row_tampering_fails_closed_with_telemetry_payload() {
                 |row| row.get(0),
             )
             .expect("max seq");
+        conn.execute("UPDATE events SET created_at = -1 WHERE seq = ?1", [seq])
+            .expect("tamper timestamp");
+    }
+    fn tamper_negative_attempt_created(conn: &rusqlite::Connection) {
+        conn.execute("PRAGMA ignore_check_constraints = ON", [])
+            .expect("ignore checks");
         conn.execute(
-            "UPDATE events SET created_at = created_at - 1000 WHERE seq = ?1",
-            [seq],
+            "UPDATE task_attempts SET created_at = -1
+             WHERE project_id = ?1 AND task_id = ?2 AND attempt_number = 1",
+            rusqlite::params![PROJECT, TASK],
         )
-        .expect("tamper timestamps");
+        .expect("tamper attempt created_at");
+    }
+    fn tamper_negative_attempt_ended(conn: &rusqlite::Connection) {
+        conn.execute("PRAGMA ignore_check_constraints = ON", [])
+            .expect("ignore checks");
+        conn.execute(
+            "UPDATE task_attempts SET ended_at = -1
+             WHERE project_id = ?1 AND task_id = ?2 AND ended_at IS NOT NULL",
+            rusqlite::params![PROJECT, TASK],
+        )
+        .expect("tamper attempt ended_at");
+    }
+    fn tamper_delegation_order(conn: &rusqlite::Connection) {
+        conn.execute("PRAGMA ignore_check_constraints = ON", [])
+            .expect("ignore checks");
+        conn.execute(
+            "UPDATE task_delegations SET finished_at = started_at - 1
+             WHERE project_id = ?1 AND task_id = ?2 AND slot = 'slot-a'",
+            rusqlite::params![PROJECT, TASK],
+        )
+        .expect("tamper delegation order");
     }
     fn tamper_negative_seq(conn: &rusqlite::Connection) {
         let seq: i64 = conn
@@ -2044,7 +2227,22 @@ fn stored_row_tampering_fails_closed_with_telemetry_payload() {
         ("attempt mode", tamper_attempt_mode, true),
         ("step kind", tamper_step_kind, true),
         ("cache observation row", tamper_cache_row, true),
-        ("decreasing timestamps", tamper_decreasing_timestamps, true),
+        ("negative event timestamp", tamper_negative_timestamp, true),
+        (
+            "negative attempt timestamp",
+            tamper_negative_attempt_created,
+            true,
+        ),
+        (
+            "negative attempt end timestamp",
+            tamper_negative_attempt_ended,
+            true,
+        ),
+        (
+            "delegation finish before start",
+            tamper_delegation_order,
+            true,
+        ),
         ("negative event seq", tamper_negative_seq, true),
         ("selected effort", tamper_effort, false),
     ];
