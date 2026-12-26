@@ -28,7 +28,7 @@ Round 25 (2026-12-21) decides the first-run wizard, the non-interactive `impkeep
 Round 26 (2026-12-22) records the owner amendment for compression-compatibility detection and a per-action compression opt-out when a model reports compressed input or output as unusable; its planned checks are appended to the context acceptance section and are not results.
 Round 27 (2026-12-22) is parked: the owner amendment narrows it to source-code integrity between concurrent sessions and no implementation, slice scope or budget is authorized; its proposed acceptance checks remain in the round record and are not results.
 Round 28 (2026-12-22) decides interface levels (Chat, Focus, Workbench, Control Center, Custom), contextual surfacing with the "plop" appearance motion and records the owner amendment that the interface adapts to user habits (remaining recommendations accepted); its planned checks are appended to the interface acceptance section and are not results.
-Round 29 (2026-12-22) decides subscription plan quota usage display (Q332–Q337, all recommendations accepted); the fixture-backed data/API and WP12 display slices are accepted 2026-12-23 under the standing owner approval (implementation CI runs 51238264002 on `f8d23066` and 51255158488 on `2705eb4`); the remaining live probe stays planned and is not a result.
+Round 29 (2026-12-22) decides subscription plan quota usage display (Q332–Q337, all recommendations accepted); the fixture-backed data/API and WP12 display slices are accepted; the remaining live probe stays planned and is not a result.
 
 ## MVP acceptance scenario — recover a coding task remotely
 
