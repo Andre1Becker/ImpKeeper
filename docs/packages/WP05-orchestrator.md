@@ -45,6 +45,7 @@ Proposed cap: up to 12 agent-hours for the first durable-lifecycle/recovery slic
 
 ## Slice history
 
+- [Investigation slice — failover target quota wait](#investigation-slice--failover-target-quota-wait) (WP15 live-path finding 2; not reproduced on `b573803` in the tested scope)
 - [Accepted slice — emergency-stop watermark gate on pre-stop approvals](evidence/WP05-orchestrator-slices.md#accepted-slice--emergency-stop-watermark-gate-on-pre-stop-approvals) (ADR 0160, product API contract 16, interface contract 40, accepted 2026-12-26 under the standing owner approval, implementation CI [51883264313](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51883264313) on `eae5e58` passed all four jobs)
 - [Accepted slice — per-task impact budget](evidence/WP05-orchestrator-slices.md#accepted-slice--per-task-impact-budget-fixture-backed)
 - [Accepted slice — resource arbitration: fenced leases on named resources](evidence/WP05-orchestrator-slices.md#accepted-slice--resource-arbitration-fenced-leases-on-named-resources-fixture-backed)
@@ -86,6 +87,15 @@ Accepted slice proposals are recorded in the [WP05 slice evidence](evidence/WP05
 - [Accepted slice — competing-write conflict records and explicit promotion](evidence/WP05-orchestrator-slices.md#accepted-slice--competing-write-conflict-records-and-explicit-promotion)
 - [Accepted slice — durable verified receipts and checkpoint links](evidence/WP05-orchestrator-slices.md#accepted-slice--durable-verified-receipts-and-checkpoint-links)
 - [Accepted slice — nested durable delegation slots](evidence/WP05-orchestrator-slices.md#accepted-slice--nested-durable-delegation-slots)
+
+## Investigation slice — failover target quota wait
+
+- **Status:** Fixture coverage only; production change not justified. Independent review and CI are pending.
+- **Proposal:** Reproduce [WP15 finding 2](evidence/WP15-integration-release-slices.md#mvp-live-evidence-preparation-result-fixture-backed-2026-12-25) first. If a target quota response creates an invalid third attempt, prefer a fenced manual wait with the existing handover, checkpoint and confirmed effect intact. Keep [ADR 0159](../adr/0159-wp05-quota-wake-retry.md), the [runner's one-switch contract](../contracts/runner-contracts.md#runner-quota-failure-failover-version-8), and current dispatch-time authorization. Do not change general retry/restart or rate-limit semantics.
+- **Scope and budget:** Runner used by `impkeeper run`/`serve`, CLI loopback fixtures, this brief and any directly affected runner contract. Local Rust/Git, disposable SQLite and loopback TLS only; 20 minutes, zero provider spend. No credential changes, WP15 edits, remote writes or merge.
+- **Result:** The initial fixture was already green on `b573803`: the adapter ignores `Retry-After` for quota exhaustion, so the existing wait is manual. An authoritative `X-RateLimit-Reset-At` creates an automatic wait instead; the extended fixture verifies idle before the deadline, then forces the persisted time due and verifies `waiting_due`. Both the explicit and automatic resume preserve attempt 2 and its handover. The initial execution makes two A requests and one B request and keeps a single confirmed read, its checkpoint and no active lease while waiting. After restart, continued billing authorization allows exactly one B continuation request; withdrawn authorization blocks it with zero dispatches. Neither path adds an attempt, handover, decision or confirmed effect.
+- **Local gates:** `cargo fmt --all --check` and `git diff --check` exited 0. `cargo test --locked -p impkeeper-cli --test provider_route_failover` passed 25, `cargo test --locked -p impkeeper-orchestrator --test runner_failover` passed 33, and `cargo test --locked -p impkeeper-core --test docs_links` passed 1; each exited 0.
+- **Disposition:** Keep the fixture as regression coverage. No runner behavior or contract change. The wait/requeue paths keep the current attempt and the existing one-switch guard prevents another failover once a handover exists; the reported third attempt and `resume_binding_mismatch` did not occur. Leave the live-path finding open for review or a concrete reproduction; no live evidence or package/gate closure claimed.
 
 ## Result
 

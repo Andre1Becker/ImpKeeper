@@ -116,22 +116,22 @@ fn project_root(dir: &Path) -> PathBuf {
     root
 }
 
-/// One scripted reply: status line, content type and body.
-type Reply = (&'static str, &'static str, &'static [u8]);
+/// One scripted reply: status line, content type, extra headers and body.
+type Reply = (&'static str, &'static str, &'static str, &'static [u8]);
 
 const OK_SSE: &str = "HTTP/1.1 200 OK";
 const QUOTA_STATUS: &str = "HTTP/1.1 429 Too Many Requests";
 
 fn tool_reply() -> Reply {
-    (OK_SSE, "text/event-stream", TOOL_TURN)
+    (OK_SSE, "text/event-stream", "", TOOL_TURN)
 }
 
 fn citation_reply() -> Reply {
-    (OK_SSE, "text/event-stream", CITATION_TURN)
+    (OK_SSE, "text/event-stream", "", CITATION_TURN)
 }
 
 fn quota_reply() -> Reply {
-    (QUOTA_STATUS, "application/json", QUOTA_BODY)
+    (QUOTA_STATUS, "application/json", "", QUOTA_BODY)
 }
 
 /// Captured provider request: authorization header value and JSON body.
@@ -255,11 +255,11 @@ fn start_tls_server(material: &TlsMaterial, replies: Vec<Reply>) -> TlsFixtureSe
                     });
                     let tls = stream.get_mut();
                     match replies.get(next) {
-                        Some((status, content_type, reply)) => {
+                        Some((status, content_type, extra_headers, reply)) => {
                             next += 1;
                             let _ = write!(
                                 tls,
-                                "{status}\r\nContent-Type: {content_type}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                                "{status}\r\nContent-Type: {content_type}\r\n{extra_headers}Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
                             );
                             let mid = reply.len() / 2;
                             for chunk in [&reply[..mid], &reply[mid..]] {
@@ -819,6 +819,154 @@ fn run_v2_route_fails_over_to_route_b_after_quota_error() {
     fixture.assert_secrets_absent(&[&out]);
     fixture.server_a.finish();
     fixture.server_b.finish();
+}
+
+#[test]
+fn serve_v2_target_quota_wake_keeps_the_handover_binding_and_rechecks_billing() {
+    for (automatic, keep_paid_authority) in
+        [(false, true), (false, false), (true, true), (true, false)]
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut target_quota = quota_reply();
+        // Quota exhaustion ignores Retry-After; only the authoritative reset
+        // header makes this target wait eligible for automatic wake.
+        target_quota.2 = if automatic {
+            "X-RateLimit-Reset-At: 4102444800\r\n"
+        } else {
+            "Retry-After: 120\r\n"
+        };
+        let fixture = prepare(
+            dir.path(),
+            vec![tool_reply(), quota_reply()],
+            vec![target_quota, citation_reply()],
+            true,
+            true,
+            true,
+        );
+        fixture.set_stored_paid_authorization(true);
+        let route = fixture.write_route("route-v2.json", &fixture.base);
+        let first = cli(&fixture.serve_args(&route, true));
+        assert!(first.success, "{}", first.stderr);
+        let lines = first.lines();
+        let out = &lines[0]["runner"];
+        assert_eq!(out["outcome"], "waiting");
+        assert_eq!(out["status"], "waiting");
+        assert_eq!(out["wait_reason"], "quota");
+        assert_eq!(out["reason"], "quota_exhausted");
+        assert_eq!(out["provider_turns"], 3);
+        assert_eq!(out["journal_state"], "confirmed");
+        assert_eq!(fixture.server_a.count(), 2);
+        let requests_b = fixture.server_b.requests();
+        assert_eq!(requests_b.len(), 1);
+        assert_routed(&requests_b[0], MODEL_B, SECRET_B, SECRET_A);
+        assert!(
+            requests_b[0]
+                .body
+                .to_string()
+                .contains("rejects_empty_name")
+        );
+
+        let mut orch = fixture.orchestrator();
+        let task = orch.database().get_task(PROJECT, TASK).expect("task");
+        assert_eq!(task.attempt, 2);
+        assert_eq!(
+            task.resume_policy.as_str(),
+            if automatic { "auto" } else { "manual" }
+        );
+        assert_eq!(task.next_eligible_at, automatic.then_some(4_102_444_800));
+        assert!(
+            orch.database()
+                .get_lease(PROJECT, TASK)
+                .expect("lease")
+                .is_none()
+        );
+        let handovers = orch.list_handovers(PROJECT, TASK).expect("handovers");
+        assert_eq!(handovers.len(), 1);
+        assert_eq!(handovers[0].target_model, MODEL_B);
+        let checkpoint = orch
+            .database()
+            .latest_checkpoint_version(PROJECT, TASK)
+            .expect("load checkpoint")
+            .expect("retained checkpoint");
+        assert_eq!(checkpoint.version, handovers[0].checkpoint_version);
+        let journal = vec![(
+            format!("{PROJECT}:{TASK}:attempt1:read_test_report"),
+            "confirmed".to_string(),
+        )];
+        assert_eq!(fixture.journal_rows(), journal);
+
+        let restarted = cli(&fixture.serve_args(&route, false));
+        assert!(restarted.success, "{}", restarted.stderr);
+        assert_eq!(restarted.lines()[0]["kind"], "idle");
+        assert_eq!(
+            orch.database()
+                .get_task(PROJECT, TASK)
+                .expect("task")
+                .version,
+            task.version
+        );
+        assert_eq!(fixture.server_a.count(), 2);
+        assert_eq!(fixture.server_b.count(), 1);
+
+        if !keep_paid_authority {
+            fixture.set_stored_paid_authorization(false);
+        }
+        if automatic {
+            // Advance just the persisted scheduling deadline instead of
+            // sleeping or changing the wall clock of a real CLI process.
+            let conn = rusqlite::Connection::open(&fixture.db).expect("open db");
+            assert_eq!(conn.execute(
+                "UPDATE tasks SET next_eligible_at = 1 WHERE task_id = ?1
+                 AND status = 'waiting' AND resume_policy = 'auto' AND next_eligible_at = 4102444800",
+                [TASK],
+            ).expect("make target wait due"), 1);
+        } else {
+            orch.resume(
+                PROJECT,
+                TASK,
+                task.version,
+                &SystemClock,
+                &impkeeper_core::redaction::Redactor::empty(),
+            )
+            .expect("explicit resume");
+        }
+        let resumed = cli(&fixture.serve_args(&route, false));
+        let lines = resumed.lines();
+        if automatic {
+            assert_eq!(lines[0]["reason"], "waiting_due", "{}", resumed.stderr);
+        }
+        let out = &lines[0]["runner"];
+        assert_eq!(out["tool_dispatched"], false, "{}", resumed.stderr);
+        if keep_paid_authority {
+            assert!(resumed.success, "{}", resumed.stderr);
+            assert_eq!(out["outcome"], "completed");
+            assert_eq!(out["answer"], ANSWER);
+            assert_eq!(out["provider_turns"], 1);
+            let requests_b = fixture.server_b.requests();
+            assert_eq!(requests_b.len(), 2);
+            assert_routed(&requests_b[1], MODEL_B, SECRET_B, SECRET_A);
+        } else {
+            assert_eq!(out["status"], "blocked");
+            assert_eq!(out["reason"], "paid_fallback_not_authorized");
+            assert_eq!(out["provider_turns"], 0);
+            assert_eq!(fixture.server_b.count(), 1);
+        }
+        assert_eq!(fixture.server_a.count(), 2);
+        assert_eq!(fixture.journal_rows(), journal);
+        assert_eq!(fixture.event_count(TASK, "effect_confirmed"), 1);
+        let attempts = orch
+            .database()
+            .list_attempts(PROJECT, TASK)
+            .expect("attempts");
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts[1].handover_seq, Some(handovers[0].handover_seq));
+        assert_eq!(
+            orch.list_failover_decisions(PROJECT, TASK)
+                .expect("decisions")
+                .len(),
+            1
+        );
+    }
 }
 
 #[test]
