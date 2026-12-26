@@ -9,14 +9,15 @@ The runner observes pause, stop, cancel and the emergency stop only at safe poin
 
 ## Decision
 
-- The transport takes the cancellation signal itself. While a response is read, the socket read timeout is shortened to a poll slice; before each read the signal is consulted, and the unchanged request timeout still bounds the idle time of one read. This also ends a stalled stream and a response whose headers have not arrived. Without a signal the transports behave as before.
+- The transport takes the cancellation signal itself. While a response is read, the socket read timeout is shortened to a poll slice; the signal is consulted once per slice, and the unchanged request timeout still bounds the idle time of one read. The poll wraps the socket beneath TLS, so a slowly arriving record neither times out nor delays the check. The signal is consulted again after connection setup, before the request is written. This also ends a stalled stream and a response whose headers have not arrived. Without a signal the transports behave as before.
 - The signal is evaluated on the runner thread from durable state on its own database connection, at most once per slice: the lease of the claim is gone or has another epoch (pause, stop, cancel, pause and resume), or the emergency stop blocks the task.
 - A cancelled call ends with the existing `cancelled` error kind, also when a credential broker reports the abandoned exchange as a failure. The partial answer and its usage are discarded.
-- The runner ends the invocation without provider failure handling: a released claim gives the existing `failed`/`lease_lost` outcome and leaves the owner's status; an emergency stop blocks the task with its existing label, as at a safe point. Nothing is retried.
+- The runner ends the invocation without provider failure handling: a released claim gives the existing `failed`/`lease_lost` outcome and leaves the owner's status; an emergency stop blocks the task with its existing label. That block checks the claim's lease epoch in its own transaction, so a control that released the claim after the signal keeps its status. Nothing is retried.
 
 ## Consequences
 
-- Connection setup (name resolution, TCP connect, TLS handshake) and the request write are not interrupted; they stay bounded by the request timeout.
+- Connection setup (name resolution, TCP connect, TLS handshake) and the request write are not interrupted. Connect and each handshake or request read and write are bounded by the request timeout per operation, so their total is not; name resolution is not bounded by it.
+- A credential broker audits a cancelled exchange as credential use with outcome `worker_failed`.
 - Closing the connection does not prove that the provider stops generating or charging. The usage of a cancelled call is unknown and is not recorded.
 - Steering invalidations, running tools, delegation workers and calls outside the runner are not interrupted.
 

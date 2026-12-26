@@ -1,6 +1,8 @@
+use std::cell::Cell;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::time::Duration;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -92,7 +94,12 @@ pub enum TransportError {
     Tls(String),
     #[error("transport I/O error: {0}")]
     Io(String),
+    #[error("request cancelled")]
+    Cancelled,
 }
+
+/// Longest time a cancellable read blocks before it consults the signal again.
+const CANCEL_POLL: Duration = Duration::from_millis(100);
 
 /// Outcome of the incremental streaming path: `response.body` holds only the
 /// body bytes accepted from the chunk callback; `aborted` is true when the
@@ -133,6 +140,23 @@ pub trait Transport: Send + Sync {
                 aborted: true,
             })
         }
+    }
+
+    /// Like [`Self::send_streaming`], additionally ending the exchange with
+    /// [`TransportError::Cancelled`] once `cancel` returns `true` while a read
+    /// is blocked. The socket transports override it and consult the signal
+    /// after connection setup, before the request is written, and during reads;
+    /// this default consults it only before the request.
+    fn send_cancellable(
+        &self,
+        request: &HttpRequest,
+        on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<StreamedResponse, TransportError> {
+        if cancel() {
+            return Err(TransportError::Cancelled);
+        }
+        self.send_streaming(request, on_chunk)
     }
 }
 
@@ -208,6 +232,107 @@ impl Transport for FixtureHttpTransport {
         let (stream, max_bytes) = self.connect(request)?;
         exchange_http_streaming(stream, request, max_bytes, on_chunk)
     }
+
+    fn send_cancellable(
+        &self,
+        request: &HttpRequest,
+        on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<StreamedResponse, TransportError> {
+        let (stream, max_bytes) = self.connect(request)?;
+        let idle = stream
+            .read_timeout()
+            .map_err(|err| TransportError::Io(err.to_string()))?
+            .unwrap_or(Duration::from_millis(self.default_timeout_ms));
+        exchange_http_cancellable(
+            stream,
+            |socket| socket,
+            request,
+            idle,
+            max_bytes,
+            on_chunk,
+            cancel,
+        )
+    }
+}
+
+/// Socket whose reads return to the cancellation signal between poll slices.
+/// One read still fails once it has been idle for `idle`. It sits below TLS, so
+/// every received byte restarts the idle time.
+pub(crate) struct CancellableStream<'a, S> {
+    inner: S,
+    idle: Duration,
+    cancel: &'a dyn Fn() -> bool,
+    cancelled: Rc<Cell<bool>>,
+    checked: Instant,
+}
+
+impl<S: Read> Read for CancellableStream<'_, S> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let started = Instant::now();
+        loop {
+            // Only once per slice: a fast response is checked between its
+            // chunks alone.
+            if self.checked.elapsed() >= CANCEL_POLL {
+                self.checked = Instant::now();
+                if (self.cancel)() {
+                    self.cancelled.set(true);
+                    return Err(std::io::Error::other("cancelled"));
+                }
+            }
+            match self.inner.read(buffer) {
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) && started.elapsed() < self.idle => {}
+                other => return other,
+            }
+        }
+    }
+}
+
+impl<S: Write> Write for CancellableStream<'_, S> {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.inner.write(buffer)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// [`exchange_http_streaming`] over a connected socket, with `layer` putting the
+/// protocol above the cancellable reads. The signal is consulted once more here,
+/// so a cancellation during connection setup sends no request.
+pub(crate) fn exchange_http_cancellable<'a, S: Read + Write>(
+    socket: TcpStream,
+    layer: impl FnOnce(CancellableStream<'a, TcpStream>) -> S,
+    request: &HttpRequest,
+    idle: Duration,
+    max_bytes: usize,
+    on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+    cancel: &'a dyn Fn() -> bool,
+) -> Result<StreamedResponse, TransportError> {
+    if cancel() {
+        return Err(TransportError::Cancelled);
+    }
+    socket
+        .set_read_timeout(Some(idle.min(CANCEL_POLL)))
+        .map_err(|err| TransportError::Io(err.to_string()))?;
+    let cancelled = Rc::new(Cell::new(false));
+    let stream = layer(CancellableStream {
+        inner: socket,
+        idle,
+        cancel,
+        cancelled: Rc::clone(&cancelled),
+        checked: Instant::now(),
+    });
+    let result = exchange_http_streaming(stream, request, max_bytes, on_chunk);
+    if cancelled.get() {
+        return Err(TransportError::Cancelled);
+    }
+    result
 }
 
 fn is_token(name: &str) -> bool {
@@ -738,5 +863,26 @@ mod tests {
             validate_request_target(&value_long),
             Err(TransportError::InvalidBaseUrl)
         );
+    }
+}
+
+#[cfg(test)]
+mod cancel_tests {
+    use super::*;
+
+    #[test]
+    fn a_cancellation_during_connect_sends_no_request() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let result = FixtureHttpTransport::new(5_000).send_cancellable(
+            &HttpRequest::post("127.0.0.1", port, "/v1/chat/completions", b"{}".to_vec()),
+            &mut |_| true,
+            &|| true,
+        );
+        assert_eq!(result, Err(TransportError::Cancelled));
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut received = Vec::new();
+        stream.read_to_end(&mut received).expect("read");
+        assert!(received.is_empty(), "{received:?}");
     }
 }

@@ -1006,7 +1006,7 @@ test('live task pause keeps the last saved checkpoint and passes keyboard and ac
   const text = page.getByTestId('live-control-confirm-text');
   await expect(text).toContainText('keeps its last saved checkpoint');
   await expect(text).toContainText('later unsaved work is not captured');
-  await expect(text).toContainText('in flight is not cancelled');
+  await expect(text).toContainText('in flight is cancelled');
   await expect(text).toContainText('repeated after resume, at extra cost');
   const axe = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])

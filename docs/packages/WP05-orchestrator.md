@@ -1,6 +1,6 @@
 # WP05 — Orchestrator
 
-- Status: In progress. Open remainder: Checkpoint fork (Q275); agent arbitration (second Q277 sentence); automatic impact-budget admission in runner and tool loop; cancelling an in-flight provider call; ETA (Q252/Q253) and activity-office inspector; closure and Gate C. Status history and per-slice evidence are in the [slice evidence](evidence/WP05-orchestrator-slices.md#status-history).
+- Status: In progress. Open remainder: Checkpoint fork (Q275); agent arbitration (second Q277 sentence); automatic impact-budget admission in runner and tool loop; ETA (Q252/Q253) and activity-office inspector; closure and Gate C. Status history and per-slice evidence are in the [slice evidence](evidence/WP05-orchestrator-slices.md#status-history).
 - Dependencies: WP01 [foundation contracts](../contracts/foundation-contracts.md), WP02 [security contracts](../contracts/security-contracts.md), WP03 [provider contracts](../contracts/provider-contracts.md) and WP04 [runtime contract](../contracts/runtime-contracts.md) plus [handoff contract](../contracts/handover-contracts.md) (all complete)
 - Reviewer: owner for scope and close-out; independent review of the queue/lease boundary, recovery eligibility and control transitions before close-out
 

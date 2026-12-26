@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Contract | `RUNNER_CONTRACT_VERSION = 32` |
+| Contract | `RUNNER_CONTRACT_VERSION = 33` |
 | SQLite schema | 37 |
 | Owner | WP05 ([package brief](../packages/WP05-orchestrator.md)) |
-| Latest change | Version 32, 2026-12-26, [ADR 0163](../adr/0163-wp10-provider-token-usage-evidence.md): provider-reported token usage of runner turns |
+| Latest change | Version 33, 2026-12-26, [ADR 0168](../adr/0168-wp05-cancel-in-flight-provider-call.md): cancel an in-flight provider call on a task control or emergency stop |
 | History | [Version changelog](changelog/runner-contracts.md), [slice evidence](../packages/evidence/WP05-orchestrator-slices.md#runner-contract-verification-and-version-record) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -210,7 +210,7 @@ The package contract owns the records, API shapes, labels and validation order; 
 | Package contract | Current package version | Runner side |
 |---|---|---|
 | [Runtime](runtime-contracts.md) | — | `run_report_continuation`, `DispatchControls::continuation_gate` |
-| [Provider](provider-contracts.md) | `PROVIDER_CONTRACT_VERSION = 6` | `openai_compatible` adapter, `LiveHttpsTransport`, WP03 consent gate |
+| [Provider](provider-contracts.md) | `PROVIDER_CONTRACT_VERSION = 7` | `openai_compatible` adapter, `LiveHttpsTransport`, WP03 consent gate |
 | [Security](security-contracts.md) | — | WP02 broker, vault, `ApprovalStore`, remote boundary |
 | [Orchestrator](orchestrator-contracts.md) | `ORCHESTRATOR_CONTRACT_VERSION = 41` | `impkeeper_orchestrator::runner`, `impkeeper_orchestrator::service` |
 | [Quota/failover](quota-failover-contracts.md) | `QUOTA_FAILOVER_CONTRACT_VERSION = 8` | `Orchestrator::handle_provider_failure`, `Orchestrator::resume_quota_wait` |
@@ -219,7 +219,7 @@ The package contract owns the records, API shapes, labels and validation order; 
 
 ## Non-goals and carried forward
 
-No project-wide recovery pass, no live workspace binding of the subscription plan-quota usage display and no live usage probe, no consent store UI (the consent/catalog and vault-population operator commands exist), no vault credential removal, passphrase change or backup command, no CLI failover flags beyond provider route file version 2, no certificate renewal/rotation command, ACME/CA integration or trust-store installation, no live token-file reload or main-database token storage, no trusted-proxy header trust beyond the accepted WP02 handling, no CLI ingestion of product-API model/effort route scopes, no per-call budget admission, quota reservation, mid-run cancellation/stop/pause enforcement (the runner consults durable steering invalidations and the durable emergency stop at safe points before provider turns, tool dispatch and completion but does not cancel an in-flight provider call; the product-API pause route commits a caller-supplied safe-point checkpoint through the storage control API and is not a runner pause request), delegation or schedules; the due waiting wake-up and the quota-wait wake apply no WP02 authority context and never dispatch or route a provider call themselves, and a wake of `waiting_for_quota` in the restart-recovery pass stays carried forward.
+No project-wide recovery pass, no live workspace binding of the subscription plan-quota usage display and no live usage probe, no consent store UI (the consent/catalog and vault-population operator commands exist), no vault credential removal, passphrase change or backup command, no CLI failover flags beyond provider route file version 2, no certificate renewal/rotation command, ACME/CA integration or trust-store installation, no live token-file reload or main-database token storage, no trusted-proxy header trust beyond the accepted WP02 handling, no CLI ingestion of product-API model/effort route scopes, no per-call budget admission, quota reservation, mid-run cancellation/stop/pause enforcement (the runner consults durable steering invalidations and the durable emergency stop at safe points before provider turns, tool dispatch and completion and [cancels an in-flight provider call](runner-execution-contracts.md#cancelling-an-in-flight-provider-call) on a released claim or the emergency stop, not on steering; the product-API pause route commits a caller-supplied safe-point checkpoint through the storage control API and is not a runner pause request), delegation or schedules; the due waiting wake-up and the quota-wait wake apply no WP02 authority context and never dispatch or route a provider call themselves, and a wake of `waiting_for_quota` in the restart-recovery pass stays carried forward.
 
 - The existing report-worker sandbox profile is reused unchanged; the worker runs no compiler or test runner, the receipt carries no source-line digest and an unverified citation reuses the `report_unavailable` label.
 - A concurrent external claim between the read-only discovery and the runner's claim can still produce the runner's documented `queue_head_mismatch` block on the claimed head.

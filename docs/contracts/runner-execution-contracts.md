@@ -57,14 +57,26 @@ The `impkeeper-report-worker` verifies the citation before printing it.
 
 A task control (`pause`, `stop` or `cancel`) can release the lease while an invocation runs ([ADR 0158](../adr/0158-wp13-pause-at-retained-checkpoint.md)).
 
-- The in-flight provider call is not cancelled.
-- On the fresh path the runner checks the lease when the call returns and drops the answer of a released claim, so it consumes no approval and starts no tool step.
+- The in-flight provider call is cancelled ([Cancelling an in-flight provider call](#cancelling-an-in-flight-provider-call)).
+- A control that lands after the last signal check is caught when the call returns: the fresh path checks the lease and drops the answer of a released claim, so it consumes no approval and starts no tool step.
 - On a resumed continuation, which has neither, the next lease heartbeat refuses the answer and the outcome is `failed` with reason `invalid_transition`.
 - When a later `finish`, `wait`, fenced failover or safe-point block is refused (`invalid_transition`, `version_conflict`, a delegation fence, or `lease_not_found` on a task that is no longer active) and the invocation no longer holds its lease, the outcome is `failed` with reason `lease_lost`, the current `status` and `task_version`, and the counters of the work already done.
 - A heartbeat refusal before that keeps its own storage label.
 - The claim takes the task only while it is still `queued`, so a control landing just before it cannot hand the invocation the next task.
 - The service loop keeps running.
 - A task that a control moved out of the queue between discovery and the run (`task_not_queued`) is an `idle` tick.
+
+## Cancelling an in-flight provider call
+
+Decisions are in [ADR 0168](../adr/0168-wp05-cancel-in-flight-provider-call.md).
+
+- **Signal.** Every provider call of `run` and `serve` carries a cancellation signal read from durable state on the runner's connection, at most once per 100 ms: the claim's lease is gone or has another epoch (pause, stop, cancel, pause and resume), or the emergency stop blocks the task. A failed read cancels nothing.
+- **Reach.** It is consulted before the transport is called, again after connection setup and before the request is written, during blocked and stalled reads of the response (headers and body), between body chunks and between stream lines. Name resolution, TCP connect, TLS handshake and the request write are not interrupted: connect, handshake reads and writes and request writes are each bounded by the request timeout per operation, and name resolution is not bounded by it at all.
+- **Outcome.** A released claim ends as `failed`/`lease_lost` with the owner's current status. The emergency stop blocks the task with its safe-point label (`emergency_stop_active` or `emergency_stop_not_released`), only while the claim still holds the task, checked in the same transaction; a control that released the claim first wins and ends as `failed`/`lease_lost`.
+- **No failure handling.** A cancelled call records no breaker, quota or failover state, is not retried and stores no answer. Confirmed and uncertain effects are untouched.
+- **Usage.** A cancelled call records no usage, including usage it had already reported. The provider may still have charged for it.
+- **Broker audit.** A credential broker sees the abandoned exchange as a failed worker and audits it as credential use with outcome `worker_failed`.
+- **Scope.** Steering invalidations, running tools and delegation workers are not interrupted.
 
 ## Provider token usage evidence
 

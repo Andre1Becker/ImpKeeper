@@ -14,6 +14,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use impkeeper_context::{MAX_CONTEXT_RESOURCE_TOKENS, RotationReason, RotationResource};
 use impkeeper_core::clock::Clock;
@@ -64,7 +65,7 @@ use crate::{
 };
 
 /// Version of the headless runner contract.
-pub const RUNNER_CONTRACT_VERSION: u32 = 32;
+pub const RUNNER_CONTRACT_VERSION: u32 = 33;
 /// Synthetic account id used by the loopback fixture route.
 pub const RUNNER_LOOPBACK_ACCOUNT: &str = "loopback-fixture";
 /// Static candidate fields shared by the CLI failover candidates and the
@@ -1209,15 +1210,103 @@ fn runner_client(
     (client, context)
 }
 
+/// Shortest interval between two durable reads of [`ClaimCancel`].
+const CANCEL_CHECK_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Why an in-flight provider call of a claim was cancelled.
+#[derive(Clone, Copy)]
+enum ClaimStop {
+    /// A pause, stop or cancel released the claim.
+    Released,
+    /// The emergency stop blocks the task; holds its safe-point label.
+    Emergency(&'static str),
+}
+
+/// Cancellation signal of the provider calls of one claim (ADR 0168), read from
+/// durable state on the runner's connection. A failed read cancels nothing: the
+/// safe points still apply.
+#[derive(Default)]
+struct ClaimCancel {
+    stop: Cell<Option<ClaimStop>>,
+    checked: Cell<Option<Instant>>,
+}
+
+impl ClaimCancel {
+    fn poll(&self, orch: &Orchestrator, request: &RunnerRequest<'_>, lease_epoch: u32) -> bool {
+        if self.stop.get().is_some() {
+            return true;
+        }
+        if self
+            .checked
+            .get()
+            .is_some_and(|at| at.elapsed() < CANCEL_CHECK_INTERVAL)
+        {
+            return false;
+        }
+        self.checked.set(Some(Instant::now()));
+        let database = orch.database();
+        let released = database
+            .get_lease(request.project_id, request.task_id)
+            .is_ok_and(|lease| lease.is_none_or(|lease| lease.lease_epoch != lease_epoch));
+        self.stop.set(if released {
+            Some(ClaimStop::Released)
+        } else {
+            database
+                .emergency_start_block(request.project_id, request.task_id)
+                .ok()
+                .flatten()
+                .map(ClaimStop::Emergency)
+        });
+        self.stop.get().is_some()
+    }
+}
+
+/// Ends an invocation whose provider call was cancelled. It is no provider
+/// failure: the owner's status stays, and only the emergency stop blocks. A
+/// control that released the claim after the signal wins over that block.
+#[allow(clippy::too_many_arguments)]
+fn finish_cancelled(
+    orch: &mut Orchestrator,
+    request: &RunnerRequest<'_>,
+    stop: ClaimStop,
+    claimed: &ClaimedTask,
+    clock: Arc<dyn Clock>,
+    redactor: &dyn PayloadRedactor,
+    idem_key: &str,
+    mut out: RunnerOutcome,
+) -> Result<RunnerOutcome, RunnerError> {
+    let ClaimStop::Emergency(label) = stop else {
+        return released_outcome(orch, request, out, idem_key);
+    };
+    let Some(blocked) = orch.database_mut().block_claimed_task(
+        request.project_id,
+        request.task_id,
+        claimed.lease.lease_epoch,
+        label,
+        clock.as_ref(),
+        redactor,
+    )?
+    else {
+        return released_outcome(orch, request, out, idem_key);
+    };
+    out.outcome = "failed";
+    out.reason = Some(label.to_string());
+    out.status = Some(blocked.status.as_str().to_string());
+    out.task_version = Some(blocked.version);
+    out.journal_state = journal_state(orch, request.project_id, request.task_id, idem_key);
+    Ok(out)
+}
+
 fn provider_call(
     client: &ProviderClient,
     context: &CallContext,
     provider_request: &ProviderRequest,
     provider_turns: &Cell<u32>,
     provider_failure_label: &Cell<Option<&'static str>>,
+    cancel: &dyn Fn() -> bool,
 ) -> Vec<NormalizedEvent> {
     provider_turns.set(provider_turns.get() + 1);
-    match client.call_with_cancel(context, provider_request, &|| false) {
+    match client.call_with_cancel(context, provider_request, cancel) {
         Ok(events) => events,
         Err(err) => {
             let (kind, label) = provider_failure(&err);
@@ -2032,6 +2121,7 @@ fn run_fresh(
     // The answer of a claim that a control released while the call was in
     // flight is dropped before the runtime sees it, so it cannot consume the
     // one-time approval that the resumed task still needs.
+    let cancel = ClaimCancel::default();
     let provider = |provider_request: &ProviderRequest| {
         let events = provider_call(
             &client,
@@ -2039,6 +2129,7 @@ fn run_fresh(
             provider_request,
             &provider_turns,
             &provider_failure_label,
+            &|| cancel.poll(&orch_cell.borrow(), request, proof.lease_epoch),
         );
         if let Err(label) = record_usage(
             &mut orch_cell.borrow_mut(),
@@ -2237,6 +2328,12 @@ fn run_fresh(
     out.tool_dispatched = dispatched.get();
     out.checkpoints = saved_checkpoints.get();
     out.checkpoint_version = saved_checkpoint_version.get();
+
+    if let Some(stop) = cancel.stop.get() {
+        return finish_cancelled(
+            orch, request, stop, claimed, clock, redactor, &idem_key, out,
+        );
+    }
 
     if result.outcome == Outcome::HookFailed {
         let label = result.denial_reason.unwrap_or("hook_failed");
@@ -2463,6 +2560,7 @@ fn run_continue(
     let provider_turns = Cell::new(0u32);
     let usage_unrecorded = Cell::new(0u32);
     let usage_unrecorded_label: Cell<Option<&'static str>> = Cell::new(None);
+    let cancel = ClaimCancel::default();
     let provider = |provider_request: &ProviderRequest| {
         let events = provider_call(
             &client,
@@ -2470,6 +2568,7 @@ fn run_continue(
             provider_request,
             &provider_turns,
             &provider_failure_label,
+            &|| cancel.poll(orch, request, proof.lease_epoch),
         );
         if let Err(label) = record_usage(orch, request, &events, clock.as_ref(), redactor) {
             usage_unrecorded_label.set(usage_unrecorded_label.get().or(Some(label)));
@@ -2487,6 +2586,11 @@ fn run_continue(
     out.usage_unrecorded = usage_unrecorded.get();
     out.usage_unrecorded_label = usage_unrecorded_label.get();
     out.tool_dispatched = false;
+    if let Some(stop) = cancel.stop.get() {
+        return finish_cancelled(
+            orch, request, stop, claimed, clock, redactor, &idem_key, out,
+        );
+    }
     finish_continuation(
         orch,
         request,

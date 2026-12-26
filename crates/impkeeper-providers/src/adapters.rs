@@ -2721,6 +2721,7 @@ pub fn normalized_error_event(kind: ErrorKind) -> NormalizedEvent {
 
 pub fn classify_transport_error(error: &TransportError) -> Option<NormalizedEvent> {
     match error {
+        TransportError::Cancelled => Some(NormalizedEvent::error(ErrorKind::Cancelled, None, None)),
         TransportError::Timeout => Some(NormalizedEvent::error(ErrorKind::Timeout, None, None)),
         TransportError::Io(_) => Some(NormalizedEvent::error(ErrorKind::Disconnected, None, None)),
         TransportError::Tls(_) => Some(NormalizedEvent::error(ErrorKind::Disconnected, None, None)),

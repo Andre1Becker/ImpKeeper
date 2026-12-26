@@ -1297,7 +1297,7 @@ describe('live product API workspace', () => {
     const text = screen.getByTestId('live-control-confirm-text').textContent;
     expect(text).toContain('keeps its last saved checkpoint');
     expect(text).toContain('later unsaved work is not captured');
-    expect(text).toContain('in flight is not cancelled');
+    expect(text).toContain('in flight is cancelled');
     expect(text).toContain('repeated after resume, at extra cost');
     expect(document.activeElement).toBe(screen.getByTestId('live-control-confirm'));
     expect(bodies).toEqual([]);

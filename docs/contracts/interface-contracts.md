@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Event schema | `EVENT_SCHEMA_VERSION = 1` |
-| Interface contract | `UI_CONTRACT_VERSION = 41` |
+| Interface contract | `UI_CONTRACT_VERSION = 42` |
 | Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 16` |
 | Owner | [WP12 Interface](../packages/WP12-interface.md) |
-| Latest change | Version 41, 2026-12-26, [ADR 0165](../adr/0165-wp13-live-workbench-layout.md): lay out the connected live view in the Workbench shell panes |
+| Latest change | Version 42, 2026-12-26, [ADR 0168](../adr/0168-wp05-cancel-in-flight-provider-call.md): the pause confirmation states that an in-flight provider call is cancelled |
 | History and evidence | [Version changelog](changelog/interface-contracts.md), [WP12 slice evidence](../packages/evidence/WP12-interface-slices.md), [WP13 brief](../packages/WP13-live-ui-dashboards.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -30,7 +30,7 @@ The shared web and desktop interface extends the [foundation contracts](foundati
 
 ## Versions and boundary
 
-- `UI_CONTRACT_VERSION = 41` lives in `@impkeeper/design-system` and is verified against the Rust constants `EVENT_SCHEMA_VERSION`, `API_SCHEMA_VERSION` and `CURSOR_VERSION` in `crates/impkeeper-core/src/lib.rs` by `events.test.ts`;
+- `UI_CONTRACT_VERSION = 42` lives in `@impkeeper/design-system` and is verified against the Rust constants `EVENT_SCHEMA_VERSION`, `API_SCHEMA_VERSION` and `CURSOR_VERSION` in `crates/impkeeper-core/src/lib.rs` by `events.test.ts`;
   - the pure quota-usage formatter, Q30 threshold constants/stages, percent scale, window-label charset and storage validation rules, snapshot key set and wrapper shape in `src/quota-usage.ts` are verified against the WP06/WP13 Rust source (`crates/impkeeper-core/src/quota.rs`, `crates/impkeeper-storage/src/quota.rs`, `crates/impkeeper-security/src/product_api.rs`, `crates/impkeeper-security/src/remote.rs` and `crates/impkeeper-providers/src/quota_usage.rs`) by `quota-usage.test.ts`;
   - the pure scenario-simulation tokens, chunk split, transitions and fixed labels in `src/scenario.ts` are verified by `scenario.test.ts`;
   - the cursor crypto format and claims order are verified against `crates/impkeeper-core/src/cursor.rs` and a Rust-produced cursor vector by `replay.test.ts`.
@@ -171,7 +171,7 @@ The live workspace mirrors [WP13's product API contract](product-api-contracts.m
 | Task control route (`pause`, `stop`, `cancel`, `resume`) | The client sends `pause` (without a checkpoint), `stop`, `cancel` and `resume` for the selected task; see [live task controls](interface-live-contracts.md#live-task-controls-pause-stop-cancel-and-resume). The `pause` form with a runner-supplied checkpoint is not sent. |
 | Steering route (`POST /api/v1/projects/{project}/tasks/{task}/steer`) | The client sends confirmed steering with an optional note plus optional invalidated steps and approvals for the selected task; see [live steering](interface-live-contracts.md#live-steering) and [invalidation selection](interface-live-contracts.md#live-steering-invalidation-selection-ui); the `note` key is omitted when absent. |
 | Approval inbox and decision routes (`GET /api/v1/projects/{project}/approvals`, `POST /api/v1/projects/{project}/approvals/{approval}/decision`) | The client lists pending approvals on explicit request and decides `approve` or `deny` with the expected scope hash; see [live approval inbox and decision UI](interface-live-governance-contracts.md#live-approval-inbox-and-decision-ui); approval creation stays carried forward. |
-| Pause action | The client pauses at the retained checkpoint; the confirmation states that the last saved checkpoint is kept, later unsaved work is not captured and an in-flight provider call is not cancelled, so its answer may be discarded and the call repeated after resume at extra cost. |
+| Pause action | The client pauses at the retained checkpoint; the confirmation states that the last saved checkpoint is kept, later unsaved work is not captured and an in-flight provider call is cancelled and its partial answer discarded; the provider may still charge for it, and the call is repeated after resume, at extra cost. |
 | Emergency-stop report and activation/release (`GET /api/v1/emergency-stop`, `POST /api/v1/emergency-stop`, `POST /api/v1/emergency-stop/release`) | The client loads the instance-level report on explicit request and sends confirmed activation (`{}` body) and release (`{expected_version, selected}` body) requests; see [live emergency-stop UI](interface-live-governance-contracts.md#live-emergency-stop-ui). |
 | Project route-scope routes (`GET`/`POST /api/v1/projects/{project}/route-scope`) | The client loads stored settings on explicit request and sends confirmed `set`/`clear` requests with an optional approval id; see [live route-scope UI](interface-live-governance-contracts.md#live-route-scope-modeleffort-scope-ui). |
 | Pin-approval flow (`POST /api/v1/projects/{project}/route-scope/pin-approval`) | The client requests a pending one-time pin-change approval for the set or clear form's scope and pin pair; the owner decides it in the `Approval inbox` section and supplies the approval id in the set or clear form. |

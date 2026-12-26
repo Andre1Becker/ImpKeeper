@@ -319,6 +319,14 @@ impl ProviderClient {
         cancel: &dyn Fn() -> bool,
         http_status: &mut Option<u16>,
     ) -> Result<Vec<NormalizedEvent>, ProviderError> {
+        // Latched: an exchange abandoned on the signal stays `cancelled` even
+        // when the credential broker reports it as a worker failure.
+        let cancelled = std::cell::Cell::new(false);
+        let signal = cancel;
+        let cancel = &|| {
+            cancelled.set(cancelled.get() || signal());
+            cancelled.get()
+        };
         request.validate_bounds().map_err(map_validation_error)?;
         self.capabilities
             .validate_request(request)
@@ -379,17 +387,18 @@ impl ProviderClient {
         let aborted = std::cell::Cell::new(false);
         let transport = Arc::clone(&self.transport);
         let send_request = |http_request: &HttpRequest| -> Result<HttpResponse, TransportError> {
-            if !request.stream {
-                return transport.send(http_request);
-            }
             let mut first_chunk = true;
-            let streamed = transport.send_streaming(http_request, &mut |_chunk| {
-                if first_chunk {
-                    first_chunk = false;
-                    return true;
-                }
-                !cancel()
-            })?;
+            let streamed = transport.send_cancellable(
+                http_request,
+                &mut |_chunk| {
+                    if first_chunk || !request.stream {
+                        first_chunk = false;
+                        return true;
+                    }
+                    !cancel()
+                },
+                cancel,
+            )?;
             aborted.set(streamed.aborted);
             Ok(streamed.response)
         };
@@ -432,6 +441,15 @@ impl ProviderClient {
 
         let response = match response {
             Ok(response) => response,
+            // An aborted stream returns `Ok`; an error after the signal fired
+            // is the abandoned exchange.
+            Err(_) if cancelled.get() => {
+                return Ok(vec![NormalizedEvent::error(
+                    ErrorKind::Cancelled,
+                    None,
+                    None,
+                )]);
+            }
             Err(CredentialError::Transport(error)) => {
                 if let Some(event) = classify_transport_error(&error) {
                     return Ok(vec![event]);

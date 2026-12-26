@@ -867,7 +867,7 @@ fn cancellation_stops_stream_without_done_and_pre_call_cancel_makes_no_request()
         capabilities.clone(),
     );
     let calls = AtomicUsize::new(0);
-    let cancel = || calls.fetch_add(1, Ordering::SeqCst) >= 2;
+    let cancel = || calls.fetch_add(1, Ordering::SeqCst) >= 3;
     let events = client
         .call_with_cancel(
             &CallContext::fixture("project-a", "acct-1"),
@@ -1047,7 +1047,7 @@ fn midstream_abort_returns_partial_text_without_done_or_usage() {
         capabilities.clone(),
     );
     let calls = AtomicUsize::new(0);
-    let cancel = || calls.fetch_add(1, Ordering::SeqCst) >= 1;
+    let cancel = || calls.fetch_add(1, Ordering::SeqCst) >= 2;
     let events = client
         .call_with_cancel(
             &CallContext::fixture("project-a", "acct-1"),
@@ -1085,7 +1085,7 @@ fn midstream_abort_returns_partial_text_without_done_or_usage() {
         capabilities.clone(),
     );
     let calls = AtomicUsize::new(0);
-    let cancel = || calls.fetch_add(1, Ordering::SeqCst) >= 1;
+    let cancel = || calls.fetch_add(1, Ordering::SeqCst) >= 2;
     let events = client
         .call_with_cancel(
             &CallContext::fixture("project-a", "acct-1"),
@@ -1124,7 +1124,7 @@ fn midstream_abort_returns_partial_text_without_done_or_usage() {
         capabilities.clone(),
     );
     let calls = AtomicUsize::new(0);
-    let cancel = || calls.fetch_add(1, Ordering::SeqCst) >= 1;
+    let cancel = || calls.fetch_add(1, Ordering::SeqCst) >= 2;
     let events = client
         .call_with_cancel(
             &CallContext::fixture("project-a", "acct-1"),
@@ -1155,7 +1155,7 @@ fn midstream_abort_returns_partial_text_without_done_or_usage() {
         capabilities,
     );
     let calls = AtomicUsize::new(0);
-    let cancel = || calls.fetch_add(1, Ordering::SeqCst) >= 1;
+    let cancel = || calls.fetch_add(1, Ordering::SeqCst) >= 2;
     let events = client
         .call_with_cancel(
             &CallContext::fixture("project-a", "acct-1"),
@@ -1840,7 +1840,7 @@ fn broker_credential_source_midstream_abort_is_cancelled_without_leaking_the_can
     let request = fixture_request(ProviderKind::OpenAi, &model_id, &model_version);
     let context = CallContext::fixture("project-a", "acct-1");
     let calls = AtomicUsize::new(0);
-    let cancel = || calls.fetch_add(1, Ordering::SeqCst) >= 1;
+    let cancel = || calls.fetch_add(1, Ordering::SeqCst) >= 2;
     let events = client
         .call_with_cancel(&context, &request, &cancel)
         .unwrap();
@@ -2177,7 +2177,7 @@ fn normalized_event_metadata_fields_are_stable() {
         metadata: BTreeMap::from([("trace".into(), "value".into())]),
     };
     assert!(request.metadata.contains_key("trace"));
-    assert_eq!(impkeeper_providers::PROVIDER_CONTRACT_VERSION, 6);
+    assert_eq!(impkeeper_providers::PROVIDER_CONTRACT_VERSION, 7);
 }
 
 fn b64url_no_pad(bytes: &[u8]) -> String {
@@ -3754,4 +3754,106 @@ fn reported_usage_precedes_the_error_of_a_failed_turn() {
             "{tail:?}: {events:?}"
         );
     }
+}
+
+/// Accepts one request, writes `head` and then nothing until the client closes.
+fn stalled_server(head: &'static str) -> (u16, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0u8; 4096];
+        let _ = stream.read(&mut request);
+        stream.write_all(head.as_bytes()).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(20)))
+            .unwrap();
+        while matches!(stream.read(&mut request), Ok(read) if read > 0) {}
+    });
+    (port, handle)
+}
+
+/// Reports a failed exchange as the WP02 broker does: as a denied worker.
+struct OpaqueCredentialSource;
+
+impl impkeeper_providers::client::CredentialSource for OpaqueCredentialSource {
+    fn execute(
+        &self,
+        _access: &impkeeper_providers::client::CredentialAccess,
+        build: &mut impkeeper_providers::client::BuildCall<'_>,
+    ) -> Result<HttpResponse, impkeeper_providers::client::CredentialError> {
+        build("synthetic").map_err(|_| impkeeper_providers::client::CredentialError::Denied)
+    }
+}
+
+#[test]
+fn a_stalled_response_is_cancelled_before_its_timeout() {
+    let temp = TempDir::new().unwrap();
+    let (registry, model_id, model_version) = fixture_gate(
+        &temp,
+        ProviderKind::OpenAiCompatible,
+        Some(ModelCapabilities {
+            streaming: true,
+            ..ModelCapabilities::fixture_for(ProviderKind::OpenAiCompatible)
+        }),
+    );
+    let registry: Arc<dyn ProviderRuntimeGate> = registry;
+    let adapter = ProviderAdapter::openai_compatible("http://127.0.0.1:1");
+    let capabilities = ModelCapabilities {
+        streaming: true,
+        ..declared_capabilities(&adapter)
+    };
+    let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let sources: [(&str, Arc<dyn impkeeper_providers::client::CredentialSource>); 3] = [
+        ("", Arc::new(StaticCredentialSource::new("synthetic"))),
+        (chunked, Arc::new(StaticCredentialSource::new("synthetic"))),
+        (chunked, Arc::new(OpaqueCredentialSource)),
+    ];
+    for (head, source) in sources {
+        let (port, server) = stalled_server(head);
+        let client = client_for(
+            ProviderAdapter::openai_compatible(format!("http://127.0.0.1:{port}")),
+            Arc::new(FixtureHttpTransport::new(20_000)),
+            source,
+            Arc::clone(&registry),
+            capabilities.clone(),
+        );
+        let mut request = sample_request(&model_id, &model_version);
+        request.effort = None;
+        let context = CallContext::fixture("project-a", "acct-1");
+        let started = std::time::Instant::now();
+        let cancel = || started.elapsed() > std::time::Duration::from_millis(300);
+        let events = client
+            .call_with_cancel(&context, &request, &cancel)
+            .unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(matches!(
+            events[0],
+            NormalizedEvent::Error {
+                kind: ErrorKind::Cancelled,
+                ..
+            }
+        ));
+        drop(client);
+        server.join().unwrap();
+    }
+}
+
+/// A signal that never fires leaves the request timeout in place.
+#[test]
+fn an_idle_cancellable_response_still_times_out() {
+    let (port, server) = stalled_server("");
+    let mut request = HttpRequest::post("127.0.0.1", port, "/v1/x", b"{}".to_vec());
+    request.timeout_ms = 400;
+    let started = std::time::Instant::now();
+    let result =
+        FixtureHttpTransport::default().send_cancellable(&request, &mut |_| true, &|| false);
+    assert_eq!(
+        result,
+        Err(impkeeper_providers::transport::TransportError::Timeout)
+    );
+    assert!(started.elapsed() >= std::time::Duration::from_millis(400));
+    server.join().unwrap();
 }

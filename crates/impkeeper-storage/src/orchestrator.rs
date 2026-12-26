@@ -1663,6 +1663,30 @@ impl Database {
         Self::commit_block(tx, task, reason, clock.now_unix_seconds(), redactor)
     }
 
+    /// Like [`Self::block_task`], only while the claim of `lease_epoch` still
+    /// holds the task; `None` leaves a released task as its control left it.
+    /// No emergency fence applies: the emergency stop itself blocks this way.
+    #[allow(clippy::too_many_arguments)]
+    pub fn block_claimed_task(
+        &mut self,
+        project_id: &str,
+        task_id: &str,
+        lease_epoch: u32,
+        reason: &str,
+        clock: &dyn Clock,
+        redactor: &dyn PayloadRedactor,
+    ) -> Result<Option<Task>, StorageError> {
+        validate_label("block_reason", reason)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = load_task(&tx, project_id, task_id)?;
+        if load_lease_tx(&tx, task_id)?.is_none_or(|lease| lease.lease_epoch != lease_epoch) {
+            return Ok(None);
+        }
+        Self::commit_block(tx, task, reason, clock.now_unix_seconds(), redactor).map(Some)
+    }
+
     /// Check the dispatch owner's fence inside the write transaction.
     pub fn block_delegation_parent(
         &mut self,

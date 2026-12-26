@@ -2801,7 +2801,7 @@ export function LiveWorkspace({
                         expected version <code>{pendingControl.expectedVersion}</code>? This sends
                         one control request to the product API.
                         {pendingControl.action === 'pause'
-                          ? ' The task keeps its last saved checkpoint; later unsaved work is not captured. A provider call already in flight is not cancelled; its answer may be discarded and the call repeated after resume, at extra cost.'
+                          ? ' The task keeps its last saved checkpoint; later unsaved work is not captured. A provider call already in flight is cancelled and its partial answer discarded; the provider may still charge for it, and the call is repeated after resume, at extra cost.'
                           : ''}
                       </p>
                       <div className="sb-live-actions">

@@ -10,7 +10,7 @@ use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use crate::contract::MAX_RESPONSE_BYTES;
 use crate::transport::{
     HttpRequest, HttpResponse, StreamedResponse, Transport, TransportError, exchange_http,
-    exchange_http_streaming, validate_request_target,
+    exchange_http_cancellable, exchange_http_streaming, validate_request_target,
 };
 
 /// Upper bound of the 1-based provider request index accepted by the
@@ -163,7 +163,7 @@ impl Transport for LiveHttpsTransport {
         if let Some(response) = self.injected_response(request) {
             return Ok(response);
         }
-        let (tls, max_bytes) = self.connect(request)?;
+        let (tls, _, max_bytes) = self.connect(request)?;
         exchange_http(tls, request, max_bytes)
     }
 
@@ -174,24 +174,56 @@ impl Transport for LiveHttpsTransport {
     ) -> Result<StreamedResponse, TransportError> {
         validate_request(request)?;
         if let Some(response) = self.injected_response(request) {
-            let accepted = response.body.is_empty() || on_chunk(&response.body);
-            return Ok(if accepted {
-                StreamedResponse {
-                    response,
-                    aborted: false,
-                }
-            } else {
-                StreamedResponse {
-                    response: HttpResponse {
-                        body: Vec::new(),
-                        ..response
-                    },
-                    aborted: true,
-                }
-            });
+            return Ok(deliver_injected(response, on_chunk));
         }
-        let (tls, max_bytes) = self.connect(request)?;
+        let (tls, _, max_bytes) = self.connect(request)?;
         exchange_http_streaming(tls, request, max_bytes, on_chunk)
+    }
+
+    fn send_cancellable(
+        &self,
+        request: &HttpRequest,
+        on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<StreamedResponse, TransportError> {
+        validate_request(request)?;
+        if let Some(response) = self.injected_response(request) {
+            if cancel() {
+                return Err(TransportError::Cancelled);
+            }
+            return Ok(deliver_injected(response, on_chunk));
+        }
+        let (tls, idle, max_bytes) = self.connect(request)?;
+        let StreamOwned { conn, sock } = tls;
+        exchange_http_cancellable(
+            sock,
+            |socket| StreamOwned::new(conn, socket),
+            request,
+            idle,
+            max_bytes,
+            on_chunk,
+            cancel,
+        )
+    }
+}
+
+fn deliver_injected(
+    response: HttpResponse,
+    on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+) -> StreamedResponse {
+    if response.body.is_empty() || on_chunk(&response.body) {
+        StreamedResponse {
+            response,
+            aborted: false,
+        }
+    } else {
+        StreamedResponse {
+            response: HttpResponse {
+                body: Vec::new(),
+                ..response
+            },
+            aborted: true,
+        }
     }
 }
 
@@ -209,7 +241,7 @@ impl LiveHttpsTransport {
     fn connect(
         &self,
         request: &HttpRequest,
-    ) -> Result<(StreamOwned<ClientConnection, TcpStream>, usize), TransportError> {
+    ) -> Result<(StreamOwned<ClientConnection, TcpStream>, Duration, usize), TransportError> {
         let server_name_text = request
             .host
             .strip_prefix('[')
@@ -273,7 +305,7 @@ impl LiveHttpsTransport {
             }
         }
         let max_bytes = request.max_response_bytes.min(self.max_response_bytes);
-        Ok((tls, max_bytes))
+        Ok((tls, duration, max_bytes))
     }
 }
 
@@ -328,6 +360,12 @@ mod tests {
     enum Reply {
         Fixed(Vec<u8>),
         DelayThenFixed(Duration, Vec<u8>),
+        /// Sends the bytes, then keeps the connection open for the duration.
+        FixedThenStall(Vec<u8>, Duration),
+        /// Sends the encrypted response a few wire bytes at a time.
+        Trickle(Vec<u8>),
+        /// Fails the server thread if any request byte arrives.
+        ExpectNothing,
     }
 
     fn spawn_tls_server(cert: &CertMaterial, reply: Reply) -> (SocketAddr, JoinHandle<()>) {
@@ -347,12 +385,36 @@ mod tests {
             };
             let connection = ServerConnection::new(config).expect("server connection");
             let mut tls = ServerStream::new(connection, stream);
-            let _ = read_request(&mut tls);
+            let request = read_request(&mut tls);
             let bytes = match reply {
                 Reply::Fixed(bytes) => bytes,
                 Reply::DelayThenFixed(delay, bytes) => {
                     thread::sleep(delay);
                     bytes
+                }
+                Reply::FixedThenStall(bytes, stall) => {
+                    let _ = tls.write_all(&bytes);
+                    let _ = tls.flush();
+                    thread::sleep(stall);
+                    return;
+                }
+                Reply::Trickle(bytes) => {
+                    tls.conn.writer().write_all(&bytes).expect("buffer");
+                    let mut wire = Vec::new();
+                    while tls.conn.wants_write() {
+                        tls.conn.write_tls(&mut wire).expect("encrypt");
+                    }
+                    for piece in wire.chunks(16) {
+                        if tls.sock.write_all(piece).is_err() {
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(30));
+                    }
+                    return;
+                }
+                Reply::ExpectNothing => {
+                    assert!(request.map_or(true, |bytes| bytes.is_empty()));
+                    return;
                 }
             };
             let _ = tls.write_all(&bytes);
@@ -411,6 +473,107 @@ mod tests {
 
     const OK_RESPONSE: &[u8] =
         b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}";
+
+    #[test]
+    fn a_stalled_https_response_is_cancelled_before_its_timeout() {
+        let cert = self_signed(&["localhost"]);
+        let (addr, handle) = spawn_tls_server(
+            &cert,
+            Reply::DelayThenFixed(Duration::from_secs(2), Vec::new()),
+        );
+        let transport = https_transport(&cert, 20_000);
+        let started = std::time::Instant::now();
+        let result = transport.send_cancellable(
+            &https_request(addr, "/v1/chat/completions", b"{}"),
+            &mut |_| true,
+            &|| started.elapsed() > Duration::from_millis(300),
+        );
+        assert_eq!(result, Err(TransportError::Cancelled));
+        assert!(started.elapsed() < Duration::from_millis(1_500));
+        handle.join().expect("server");
+    }
+
+    #[test]
+    fn a_cancellation_during_https_connect_sends_no_request() {
+        let cert = self_signed(&["localhost"]);
+        let (addr, handle) = spawn_tls_server(&cert, Reply::ExpectNothing);
+        let result = https_transport(&cert, 5_000).send_cancellable(
+            &https_request(addr, "/v1/chat/completions", b"{}"),
+            &mut |_| true,
+            &|| true,
+        );
+        assert_eq!(result, Err(TransportError::Cancelled));
+        handle.join().expect("server");
+    }
+
+    #[test]
+    fn a_stalled_https_body_is_cancelled_mid_response() {
+        let cert = self_signed(&["localhost"]);
+        let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n".to_vec();
+        let (addr, handle) =
+            spawn_tls_server(&cert, Reply::FixedThenStall(head, Duration::from_secs(2)));
+        let received = std::cell::Cell::new(false);
+        let started = std::time::Instant::now();
+        let result = https_transport(&cert, 20_000).send_cancellable(
+            &https_request(addr, "/v1/chat/completions", b"{}"),
+            &mut |_| {
+                received.set(true);
+                true
+            },
+            &|| received.get(),
+        );
+        assert_eq!(result, Err(TransportError::Cancelled));
+        assert!(received.get());
+        assert!(started.elapsed() < Duration::from_millis(1_500));
+        handle.join().expect("server");
+    }
+
+    #[test]
+    fn a_trickled_tls_record_neither_times_out_nor_delays_a_cancel() {
+        let cert = self_signed(&["localhost"]);
+        // The record takes longer than the idle timeout, each piece does not.
+        let (addr, handle) = spawn_tls_server(&cert, Reply::Trickle(OK_RESPONSE.to_vec()));
+        let response = https_transport(&cert, 200)
+            .send_cancellable(
+                &https_request(addr, "/v1/chat/completions", b"{}"),
+                &mut |_| true,
+                &|| false,
+            )
+            .expect("response");
+        assert_eq!(response.response.status, 200);
+        handle.join().expect("server");
+
+        let mut long = OK_RESPONSE.to_vec();
+        long.resize(4_000, b' ');
+        let (addr, handle) = spawn_tls_server(&cert, Reply::Trickle(long));
+        let started = std::time::Instant::now();
+        let result = https_transport(&cert, 20_000).send_cancellable(
+            &https_request(addr, "/v1/chat/completions", b"{}"),
+            &mut |_| true,
+            &|| started.elapsed() > Duration::from_millis(300),
+        );
+        assert_eq!(result, Err(TransportError::Cancelled));
+        assert!(started.elapsed() < Duration::from_millis(1_500));
+        handle.join().expect("server");
+    }
+
+    #[test]
+    fn a_slow_https_response_survives_the_poll_slices() {
+        let cert = self_signed(&["localhost"]);
+        let (addr, handle) = spawn_tls_server(
+            &cert,
+            Reply::DelayThenFixed(Duration::from_millis(450), OK_RESPONSE.to_vec()),
+        );
+        let response = https_transport(&cert, 5_000)
+            .send_cancellable(
+                &https_request(addr, "/v1/chat/completions", b"{}"),
+                &mut |_| true,
+                &|| false,
+            )
+            .expect("response");
+        assert_eq!(response.response.status, 200);
+        handle.join().expect("server");
+    }
 
     #[test]
     fn live_https_roundtrip_and_chunked_response() {

@@ -1,10 +1,12 @@
 //! Task controls that land from a second connection while the service runs a
 //! task (ADR 0158). None of them may end the service loop.
 
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use impkeeper_core::clock::FixedClock;
 use impkeeper_core::ids::DeterministicRandom;
@@ -171,49 +173,108 @@ fn a_pause_before_a_successful_finish_is_not_a_service_error() {
     assert_eq!(server.request_count(), 2);
 }
 
-/// Runs a resumed continuation whose provider answer is delayed, applies
-/// `actions` while the call is in flight and returns the tick.
-fn resumed_continuation(answer: FixtureResponse, actions: &[&str]) -> ServeTick {
+/// Status line, content type and body of one scripted provider answer.
+type Answer = (&'static str, &'static str, Vec<u8>);
+
+fn sse(body: &[u8]) -> Answer {
+    ("200 OK", "text/event-stream", body.to_vec())
+}
+
+fn error_answer(status: &'static str, message: &str) -> Answer {
+    let body = json!({"error": {"message": message}});
+    (status, "application/json", body.to_string().into_bytes())
+}
+
+/// Runs a resumed continuation and applies `actions` while the call is in
+/// flight. The released claim ends the same way whether the cancellation signal
+/// sees it first or the answer arrives first. `uncommitted_pause` commits the
+/// pause only after the answer is sent, so it covers the post-return path alone;
+/// the other actions do not determine which path runs.
+fn resumed_continuation(answer: Answer, actions: &[&str]) -> ServeTick {
     continuation_on(&mut fixture(), answer, actions)
 }
 
-fn continuation_on(fx: &mut Fixture, answer: FixtureResponse, actions: &[&str]) -> ServeTick {
-    let limited = json!({"error": {"message": "rate limited"}});
-    let server = FixtureServer::start(vec![
-        FixtureResponse::sse(TOOL_TURN.to_vec()),
-        FixtureResponse::json(429, &limited),
-        answer.with_delay_ms(1500),
-    ]);
-    let url = server.base_url();
-    let first = tick(&mut fx.orch, &fx.root, &url, &Redactor::empty());
-    assert_eq!(first.runner.expect("runner").outcome, "waiting");
-    control(&fx.db, "resume");
+fn continuation_on(fx: &mut Fixture, answer: Answer, actions: &[&str]) -> ServeTick {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("addr"));
+    let answers = [
+        sse(TOOL_TURN),
+        error_answer("429 Too Many Requests", "rate limited"),
+        answer,
+    ];
     std::thread::scope(|scope| {
-        let (server, db) = (&server, &fx.db);
+        let db = &fx.db;
         scope.spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(30);
-            while server.requests().len() < 3 {
-                assert!(Instant::now() < deadline, "continuation never sent");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            for action in actions {
-                control(db, action);
+            for (index, (status, content_type, body)) in answers.into_iter().enumerate() {
+                let (mut stream, _) = listener.accept().expect("accept");
+                read_request(&mut stream);
+                let mut held = None;
+                if index == 2 && actions == ["uncommitted_pause"] {
+                    let raw = rusqlite::Connection::open(db).expect("raw");
+                    raw.execute_batch(
+                        "BEGIN IMMEDIATE;
+                         DELETE FROM task_leases WHERE task_id = 't';
+                         UPDATE tasks SET status = 'paused', version = version + 1
+                         WHERE task_id = 't';",
+                    )
+                    .expect("pause");
+                    held = Some(raw);
+                } else if index == 2 {
+                    for action in actions {
+                        control(db, action);
+                    }
+                }
+                let mut response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes();
+                response.extend(body);
+                stream.write_all(&response).expect("answer");
+                if let Some(raw) = held {
+                    std::thread::sleep(Duration::from_millis(300));
+                    raw.execute_batch("COMMIT").expect("commit");
+                }
             }
         });
+        let first = tick(&mut fx.orch, &fx.root, &url, &Redactor::empty());
+        assert_eq!(first.runner.expect("runner").outcome, "waiting");
+        control(&fx.db, "resume");
         tick(&mut fx.orch, &fx.root, &url, &Redactor::empty())
     })
 }
 
+fn read_request(stream: &mut std::net::TcpStream) {
+    let mut reader = BufReader::new(stream);
+    let mut length = 0usize;
+    loop {
+        let mut line = String::new();
+        assert!(reader.read_line(&mut line).expect("request line") > 0);
+        if line == "\r\n" {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse().expect("content length");
+        }
+    }
+    reader
+        .read_exact(&mut vec![0u8; length])
+        .expect("request body");
+}
+
 #[test]
 fn a_released_claim_on_a_wait_or_failure_is_not_a_service_error() {
-    let limited = json!({"error": {"message": "rate limited"}});
-    let broken = json!({"error": {"message": "broken"}});
-    for (status_code, body) in [(429, &limited), (500, &broken)] {
+    for (status_line, message) in [
+        ("429 Too Many Requests", "rate limited"),
+        ("500 Internal Server Error", "broken"),
+    ] {
         for (actions, status) in [
             (&["pause"][..], "paused"),
             (&["pause", "resume"][..], "queued"),
         ] {
-            let ran = resumed_continuation(FixtureResponse::json(status_code, body), actions);
+            let ran = resumed_continuation(error_answer(status_line, message), actions);
             assert_released(&ran, status, "lease_lost");
         }
     }
@@ -253,11 +314,7 @@ fn usage_of_a_call_whose_claim_was_released_is_still_recorded() {
         "data: [DONE]\n\n",
     );
     let mut fx = fixture();
-    let ran = continuation_on(
-        &mut fx,
-        FixtureResponse::sse(body.as_bytes().to_vec()),
-        &["pause"],
-    );
+    let ran = continuation_on(&mut fx, sse(body.as_bytes()), &["uncommitted_pause"]);
     assert_released(&ran, "paused", "lease_lost");
     let records = fx
         .orch

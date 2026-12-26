@@ -22,7 +22,7 @@ A control can land while the service runs the task. The API writes through its o
 
 ## Consequences
 
-- An in-flight provider call is not cancelled. Its result is discarded, and a resume asks the provider again, which can cost tokens twice.
+- Superseded by [ADR 0168](0168-wp05-cancel-in-flight-provider-call.md): an in-flight provider call was not cancelled. It is now; a resume still asks the provider again, which can cost tokens twice.
 - A confirmed tool effect is not repeated: resume continues from the step-2 checkpoint.
 - Work after the retained checkpoint that was not saved is not captured.
 - The claim check and each provider or tool step are separate transactions. A control that lands between them can still be followed by that one step. A dispatch in that window leaves a `dispatched` row, which resume turns into reconciliation instead of a repeat.

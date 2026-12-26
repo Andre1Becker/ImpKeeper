@@ -992,6 +992,39 @@ fn claim_skips_controls_and_resume_requires_checkpoint() {
 }
 
 #[test]
+fn a_claimed_block_leaves_a_released_task_alone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut db, clock, _) = open_db(&dir);
+    let redactor = Redactor::empty();
+    db.create_task("project-a", "c", &clock, &redactor)
+        .expect("create");
+    let claim = db
+        .claim_next_task("project-a", "worker-1", 30, &clock, &redactor)
+        .expect("claim")
+        .expect("queued");
+    let epoch = claim.lease.lease_epoch;
+    let paused = db
+        .pause_task("project-a", "c", claim.task.version, &clock, &redactor)
+        .expect("pause");
+    let blocked = db
+        .block_claimed_task(
+            "project-a",
+            "c",
+            epoch,
+            "emergency_stop_active",
+            &clock,
+            &redactor,
+        )
+        .expect("block");
+    assert_eq!(blocked, None);
+    let task = db.get_task("project-a", "c").expect("task");
+    assert_eq!(
+        (task.status, task.version),
+        (TaskStatus::Paused, paused.version)
+    );
+}
+
+#[test]
 fn checkpoint_controls_are_atomic_and_retry_later_enforces_preconditions() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (mut db, clock, _) = open_db(&dir);
