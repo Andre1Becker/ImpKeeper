@@ -1,6 +1,6 @@
 # ADR 0174 — WP13 packaged web UI bundle
 
-- Status: accepted 2026-12-26 under the standing owner approval with local fixture evidence ([result](../packages/evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--packaged-web-ui-bundle))
+- Status: accepted 2026-12-26 under the standing owner approval with local fixture evidence and passing CI run [51995863878](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51995863878) ([result](../packages/evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--packaged-web-ui-bundle))
 - Decision scope: `scripts/package-ui.py` and `scripts/check-ui-package.py`; no change to the service, its flags, any contract, the schema or dependencies
 
 ## Context

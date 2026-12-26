@@ -555,7 +555,7 @@ Under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on
 
 ## Accepted slice — packaged web UI bundle
 
-**Status: in progress — implementation under review and awaiting remote CI.** [MVP task list](../../mvp-task-list.md) item 6, "packaging the bundle"; decision [ADR 0174](../../adr/0174-wp13-web-ui-bundle-package.md).
+**Status: accepted 2026-12-26 under the standing owner approval; implementation CI run [51995863878](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51995863878) on `ff81b63` passed (all four jobs). WP13 and WP15 remain open.** [MVP task list](../../mvp-task-list.md) item 6, "packaging the bundle"; decision [ADR 0174](../../adr/0174-wp13-web-ui-bundle-package.md).
 
 - **Objective:** one archive with the built web bundle that a service host can unpack and serve without Node or a checkout.
 - **Allowed paths:** `scripts/package-ui.py`, `scripts/check-ui-package.py`, `.github/workflows/ci.yml`, `ui/THIRD_PARTY_NOTICES.md` and documentation. No crate, contract, schema or dependency change.
