@@ -20,7 +20,7 @@ Last reviewed: 2026-12-26. Accepted slices are fixture-backed unless a package r
 | [WP09 Extension manager](packages/WP09-extension-manager.md) | In progress — all five scope items delivered | Owner manual run on the real service (MVP item 7); real third-party execution, Git/registry fetching and SDKs; WP15 review; closure and Gate D |
 | [WP10 Telemetry and analytics](packages/WP10-telemetry-analytics.md) | In progress | Remaining event/trace instrumentation; Model Performance Registry; analytics aggregation; scheduled and automatic retention, deletion of non-event telemetry tables |
 | [WP11 Adaptive router](packages/WP11-adaptive-router.md) | Planned — brief drafted | Rule baseline, empirical scoring and benchmarks after WP03/06/07/10; per-task model recommendation (Round 24) |
-| [WP12 Interface](packages/WP12-interface.md) | In progress | Live Workbench binding remainder: tool result content and diffs in the live view; second-device view; live management-view binding and controls; live vault unlock/lock; manual accessibility, keyboard and zoom checks; packaged installers; interface levels and contextual surfacing (Round 28); closure and Gate D |
+| [WP12 Interface](packages/WP12-interface.md) | In progress | Live Workbench binding remainder: diffs in the live view; manual second-device check; live management-view binding and controls; live vault unlock/lock; manual accessibility, keyboard and zoom checks; packaged installers; interface levels and contextual surfacing (Round 28); closure and Gate D |
 | [WP13 Live UI and dashboards](packages/WP13-live-ui-dashboards.md) | In progress | Live streaming/replay UI, management views and dashboards beyond the accepted slices; closure and Gate D |
 | [WP14 Self-optimization](packages/WP14-self-optimization.md) | Planned — brief drafted | Proposals, regression detection, rollback; Suggest default |
 | [WP15 Integration and release](packages/WP15-integration-release.md) | In progress | Live MVP demonstration; end-to-end scenario suite; release contract and readiness matrix; independent security/architecture review; packaging, upgrade/restore; Hermes migration (Q135); disaster recovery and degraded modes (Q280) |
@@ -62,7 +62,7 @@ Not executed. The scenario is the [remote second-device recovery](work-plan.md#m
 Open items in the [MVP task list](mvp-task-list.md):
 
 - **4:** canary absence in model input is only observable with the loopback fixture.
-- **6:** tool result content and diffs in the live view, second-device view and its manual check, packaging the UI bundle.
+- **6:** diffs in the live view, the manual second-device check and packaging the UI bundle.
 - **7:** owner manual run of local extension management on the real service.
 - **9:** demonstration run with fresh smoke runs for both providers, comparison with an uninterrupted run, redacted trace and usage report.
 - **11:** fresh independent agent review, owner manual checks, documented acceptance.

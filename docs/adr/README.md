@@ -171,4 +171,4 @@
 | [0167](0167-wp13-live-grouped-effect-activity.md) | Group the effect events of one task and effect into one expandable live-stream entry at the position of its first event, with ids compared but never rendered | proposed |
 | [0168](0168-wp05-cancel-in-flight-provider-call.md) | Cancel an in-flight runner provider call from durable lease and emergency-stop state, polled inside the blocking transport reads, without provider failure handling or retry | accepted |
 | [0169](0169-wp13-live-confirmed-tool-result.md) | Read the report citation of a confirmed effect through a typed, read-only product route addressed by event sequence and show it in the grouped live entry | proposed |
-| [0170](0170-wp13-live-ended-session.md) | End the live view's session on a refused session, keep drafts, never resubmit and flag a write with an unknown outcome | proposed |
+| [0170](0170-wp13-live-ended-session.md) | End the live view's session on a refused session, keep drafts, never resubmit and flag a write with an unknown outcome | accepted |

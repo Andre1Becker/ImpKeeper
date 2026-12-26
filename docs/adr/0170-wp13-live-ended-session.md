@@ -1,6 +1,6 @@
 # ADR 0170: Ended session in the live view
 
-**Status: proposed** (2026-12-26, standing owner approval; independently reviewed).
+**Status: accepted** (2026-12-26, standing owner approval; independently reviewed, implementation CI passed on `50a0e92`).
 
 ## Context
 

@@ -58,6 +58,7 @@ Accepted slice proposals and their results are recorded verbatim in the [WP13 sl
 - [Anchored scrolling in the live task stream](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--anchored-scrolling-in-the-live-task-stream): accepted with mocked API and Chromium evidence.
 - [Grouped effect activity in the live task stream](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--grouped-effect-activity-in-the-live-task-stream): accepted with mocked API and Chromium evidence.
 - [Confirmed tool result in the live task stream](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--confirmed-tool-result-in-the-live-task-stream): accepted with fixture, mocked API and Chromium evidence.
+- [Second-device view: ended session in the live UI](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--second-device-view-ended-session-in-the-live-ui): accepted with mocked API, Chromium and loopback real-process evidence; the owner's manual second-device check is open.
 
 - [Accepted slice — live Workbench shell layout](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--live-workbench-shell-layout)
 - [Accepted slice — pause in the live UI](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--pause-in-the-live-ui)

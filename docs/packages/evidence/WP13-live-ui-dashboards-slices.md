@@ -516,9 +516,9 @@ Under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on
 
 - Final tree, exit 0: `npm run format:check`, `lint`, `typecheck`, `test` (494 passed), `policy:check` (108 critical, 0 quarantined), `build`, `test:e2e` (108 passed), `desktop:build`, `desktop:smoke`; `cargo fmt --check`, clippy with `-D warnings`, `cargo test --workspace --all-targets --locked` (1604 passed, 0 failed); `node scripts/live-browser-check.mjs` (26 checks); `gitleaks` on the staged change.
 
-## Proposed slice — second-device view: ended session in the live UI
+## Accepted slice — second-device view: ended session in the live UI
 
-**Status: proposed 2026-12-26; implementation starts under the standing owner approval.** Part of [MVP task list](../../mvp-task-list.md) item 6; WP13 and the MVP demonstration gate remain open.
+**Status: accepted 2026-12-26 under the standing owner approval**, with independent review and passing [implementation CI run 51979638996](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51979638996) on `50a0e92` (commit-policy, checks, ui, desktop); WP13 closure remains proposed. Decision: [ADR 0170](../../adr/0170-wp13-live-ended-session.md). The evidence is fixture, mocked API and loopback real-process evidence; the owner's manual second-device check is open. Part of [MVP task list](../../mvp-task-list.md) item 6; WP13 and the MVP demonstration gate remain open.
 
 **What the second-device view already has** (paths relative to the repository root, lines at `0d17603`):
 
