@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import {
   defaultLayoutState,
   LAYOUT_STORAGE_KEY,
@@ -4861,7 +4861,12 @@ describe('live stream anchoring', () => {
     }
   });
 
-  function frame(seq: number, taskId = golden.task_id): string {
+  function frame(
+    seq: number,
+    taskId = golden.task_id,
+    type = 'task_created',
+    payload: Record<string, unknown> = { project_id: golden.project_id, task_id: taskId },
+  ): string {
     return `id: ${seq}\nevent: task_event\ndata: ${JSON.stringify({
       contract_version: 16,
       cursor: `v1.anchor-${taskId}-${seq}`,
@@ -4869,8 +4874,8 @@ describe('live stream anchoring', () => {
         seq,
         project_id: golden.project_id,
         task_id: taskId,
-        type: 'task_created',
-        payload: { project_id: golden.project_id, task_id: taskId },
+        type,
+        payload,
         state_version: seq,
         created_at: 1767225600,
         schema_version: 1,
@@ -4904,12 +4909,18 @@ describe('live stream anchoring', () => {
       }
       await settle();
     };
-    return { response, push };
+    // Ends the pending read, as a dropped connection does.
+    const drop = async () => {
+      waiting!({ done: true, value: undefined });
+      waiting = null;
+      await settle(60);
+    };
+    return { response, push, drop };
   }
 
   async function renderStream() {
     const streams: Array<ReturnType<typeof openStream>> = [];
-    const { fetchImpl } = apiHarness(() => {
+    const { calls, fetchImpl } = apiHarness(() => {
       const stream = openStream();
       streams.push(stream);
       return stream.response;
@@ -4925,7 +4936,7 @@ describe('live stream anchoring', () => {
     connectForm();
     await settle();
     await streams[0]!.push(frame(1) + frame(2) + frame(3));
-    return streams;
+    return Object.assign(streams, { calls });
   }
 
   const list = () => screen.getByTestId('live-events');
@@ -4996,6 +5007,101 @@ describe('live stream anchoring', () => {
     await streams[2]!.push([1, 2, 3].map((seq) => frame(seq, 'task-beta')).join(''));
     expect(list().scrollTop).toBe(150);
     expect(jump().getAttribute('aria-disabled')).toBe('true');
+  });
+
+  const effect = (seq: number, state: string, idemKey: unknown, effectId: unknown = idemKey) =>
+    frame(seq, golden.task_id, `effect_${state}`, {
+      idem_key: idemKey,
+      effect_id: effectId,
+      reason: 'secret free text',
+    });
+  const entry = (seq: number) => screen.getByTestId(`live-effect-${seq}`);
+  const toggleOf = (seq: number) => within(entry(seq)).getByRole('button');
+  const rows = () => [...list().children].map((row) => row.getAttribute('data-testid'));
+
+  it('groups interleaved effect events into one entry each with the latest state', async () => {
+    const streams = await renderStream();
+    await streams[0]!.push(
+      effect(4, 'prepared', 'key-a') +
+        effect(5, 'prepared', 'key-b') +
+        effect(6, 'dispatched', 'key-a') +
+        effect(7, 'uncertain', 'key-b') +
+        effect(8, 'confirmed', 'key-a') +
+        effect(9, 'reconciled', 'key-b'),
+    );
+    expect(rows().slice(3)).toEqual(['live-effect-4', 'live-effect-5']);
+    expect(toggleOf(4).textContent).toBe('#4Effect confirmed3 events');
+    expect(toggleOf(5).textContent).toBe('#5Effect reconciled3 events');
+    expect(list().textContent).not.toMatch(/key-a|key-b|secret free text/);
+  });
+
+  it('expands an entry to its events in order and keeps it across new events', async () => {
+    const streams = await renderStream();
+    await streams[0]!.push(effect(4, 'prepared', 'key-a') + effect(5, 'dispatched', 'key-a'));
+    const toggle = toggleOf(4);
+    const events = () => document.getElementById(toggle.getAttribute('aria-controls')!)!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(events().hidden).toBe(true);
+
+    toggle.focus();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(events().hidden).toBe(false);
+    await streams[0]!.push(effect(6, 'compensated', 'key-a'));
+    expect(toggleOf(4)).toBe(toggle);
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect([...events().children].map((row) => row.textContent)).toEqual([
+      '#4Effect prepared',
+      '#5Effect dispatched',
+      '#6Effect compensated',
+    ]);
+    fireEvent.click(toggle);
+    expect(events().hidden).toBe(true);
+  });
+
+  it('leaves events with a missing or malformed id as ordinary rows', async () => {
+    const streams = await renderStream();
+    const bad: unknown[] = [null, '', 7, 'x'.repeat(1025), 'a\nb', 'key-[REDACTED]'];
+    await streams[0]!.push(
+      bad.map((id, index) => effect(4 + index, 'prepared', id, 'effect')).join('') +
+        bad.map((id, index) => effect(10 + index, 'prepared', 'key', id)).join(''),
+    );
+    expect(rows()).toEqual(Array.from({ length: 15 }, (_, index) => `live-event-${index + 1}`));
+    expect(within(list()).queryAllByRole('button')).toHaveLength(0);
+  });
+
+  it('keeps one open entry across a cursor reconnect', async () => {
+    const streams = await renderStream();
+    await streams[0]!.push(effect(4, 'prepared', 'key-a'));
+    const toggle = toggleOf(4);
+    fireEvent.click(toggle);
+
+    await streams[0]!.drop();
+    expect(streams).toHaveLength(2);
+    expect(streams.calls.filter((call) => call.url.includes('/events')).at(-1)!.url).toContain(
+      `cursor=${encodeURIComponent(`v1.anchor-${golden.task_id}-4`)}`,
+    );
+    await streams[1]!.push(effect(5, 'confirmed', 'key-a'));
+    expect(rows().slice(3)).toEqual(['live-effect-4']);
+    expect(toggleOf(4)).toBe(toggle);
+    expect(toggle.textContent).toBe('#4Effect confirmed2 events');
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('keeps effects with different ids apart and does not duplicate entries on replay', async () => {
+    const streams = await renderStream();
+    const effects =
+      effect(4, 'prepared', 'key-a', 'same') +
+      effect(5, 'rejected', 'key-b', 'same') +
+      effect(6, 'prepared', 'key-a', 'other');
+    await streams[0]!.push(effects);
+    expect(rows().slice(3)).toEqual(['live-effect-4', 'live-effect-5', 'live-effect-6']);
+
+    fireEvent.click(screen.getByTestId('live-restart-stream'));
+    await settle();
+    await streams[1]!.push(frame(1) + frame(2) + frame(3) + effects);
+    expect(rows().slice(3)).toEqual(['live-effect-4', 'live-effect-5', 'live-effect-6']);
   });
 });
 

@@ -102,7 +102,7 @@ import {
   type LiveStreamSnapshot,
   type LiveTaskList,
 } from '../live';
-import { groupActivity, groupAnnouncement } from '../activity';
+import { groupActivity, liveEntries, groupAnnouncement } from '../activity';
 import { LiveEventList } from './LiveEventList';
 import { LiveTaskListSection } from './LiveTaskListSection';
 import {
@@ -1197,7 +1197,7 @@ export function LiveWorkspace({
 
   const events = activeStream.events;
   const groups = useMemo(() => groupActivity(events.map((frame) => frame.event)), [events]);
-  const items = groups[0]?.items ?? [];
+  const entries = useMemo(() => liveEntries(events.map((frame) => frame.event)), [events]);
   const selectedTask = taskList?.tasks.find((task) => task.task_id === selectedTaskId) ?? null;
 
   const reviewControl = (action: LiveControlAction) => {
@@ -2559,7 +2559,7 @@ export function LiveWorkspace({
                         No recorded events yet.
                       </p>
                     ) : (
-                      <LiveEventList key={selectedTask.task_id} items={items} />
+                      <LiveEventList key={selectedTask.task_id} entries={entries} />
                     )}
                     <div className="sb-live-draft">
                       <label className="sb-live-field" htmlFor="live-draft-input">

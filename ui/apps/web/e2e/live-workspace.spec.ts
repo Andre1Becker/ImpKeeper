@@ -3229,7 +3229,10 @@ test('live Workbench separators report the rendered pane width just above 860 px
 });
 
 // route.fulfill cannot hold a stream open, so only the events request is replaced in the page.
-async function installOpenStream(page: Page): Promise<(seqs: number[]) => Promise<void>> {
+async function installOpenStream(
+  page: Page,
+  eventFor?: (seq: number) => { type: string; payload: Record<string, unknown> } | undefined,
+): Promise<(seqs: number[]) => Promise<void>> {
   await installLiveRoutes(page);
   await page.addInitScript(() => {
     const realFetch = window.fetch.bind(window);
@@ -3263,15 +3266,16 @@ async function installOpenStream(page: Page): Promise<(seqs: number[]) => Promis
               project_id: golden.project_id,
               task_id: taskId,
               // Long details wrap in a narrow pane, so row heights are mixed.
-              ...(seq % 3 === 0
-                ? {
-                    type: 'task_status_changed',
-                    payload: { from: 'running', to: 'waiting', reason: 'approval' },
-                  }
-                : {
-                    type: 'task_created',
-                    payload: { project_id: golden.project_id, task_id: taskId },
-                  }),
+              ...(eventFor?.(seq) ??
+                (seq % 3 === 0
+                  ? {
+                      type: 'task_status_changed',
+                      payload: { from: 'running', to: 'waiting', reason: 'approval' },
+                    }
+                  : {
+                      type: 'task_created',
+                      payload: { project_id: golden.project_id, task_id: taskId },
+                    })),
               state_version: seq,
               created_at: 1767225600,
               schema_version: 1,
@@ -3397,4 +3401,152 @@ test('live task stream follows the latest event, holds a scrolled position and j
   await push(range(1, 30));
   await expect.poll(fromEnd).toBeLessThanOrEqual(2);
   await expect(jump).toHaveAttribute('aria-disabled', 'true');
+});
+
+test('live task stream groups effect activity and keeps the reader anchored on expansion', async ({
+  page,
+}) => {
+  // Two interleaved effects start at 11 and 12; 41 to 44 finish them.
+  const effects: Record<number, [string, string]> = {
+    11: ['prepared', 'key-a'],
+    12: ['prepared', 'key-b'],
+    41: ['dispatched', 'key-a'],
+    42: ['dispatched', 'key-b'],
+    43: ['confirmed', 'key-a'],
+    44: ['uncertain', 'key-b'],
+    46: ['reconciled', 'key-b'],
+    48: ['reconciled', 'key-a'],
+  };
+  const push = await installOpenStream(page, (seq) => {
+    const found = effects[seq];
+    return (
+      found && { type: `effect_${found[0]}`, payload: { idem_key: found[1], effect_id: found[1] } }
+    );
+  });
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await connect(page);
+  const range = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, index) => from + index);
+  const list = page.getByTestId('live-events');
+  const jump = page.getByRole('button', { name: 'Jump to latest' });
+  const first = page.getByRole('button', { name: /^#11 ?Effect/ });
+  const fromEnd = () =>
+    list.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop);
+  const settle = () =>
+    page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+  const offset = () =>
+    first.evaluate(
+      (node) =>
+        node.getBoundingClientRect().top -
+        node.closest('[data-testid="live-events"]')!.getBoundingClientRect().top,
+    );
+
+  await push(range(1, 45));
+  await expect(first).toHaveAccessibleName(/Effect confirmed ?3 events/);
+  await expect(
+    page.getByRole('button', { name: /^#12 ?Effect uncertain ?3 events/ }),
+  ).toBeVisible();
+  await expect(list).not.toContainText('key-');
+  await expect.poll(fromEnd).toBeLessThanOrEqual(2);
+
+  // A reader away from the end opens and closes an entry by keyboard without moving.
+  await first.evaluate((node) => {
+    const view = node.closest('[data-testid="live-events"]')!;
+    view.scrollTop += node.getBoundingClientRect().top - view.getBoundingClientRect().top - 100;
+  });
+  await expect(jump).toHaveAttribute('aria-disabled', 'false');
+  await first.focus();
+  const before = await offset();
+  for (const [key, expanded] of [
+    ['Enter', 'true'],
+    ['Space', 'false'],
+    ['Enter', 'true'],
+  ] as const) {
+    await page.keyboard.press(key);
+    await expect(first).toHaveAttribute('aria-expanded', expanded);
+    await settle();
+    expect(Math.abs((await offset()) - before)).toBeLessThanOrEqual(1);
+    await expect(first).toBeFocused();
+  }
+  await expect(page.getByTestId('live-event-41')).toBeVisible();
+  await push([46, 47]);
+  await settle();
+  expect(Math.abs((await offset()) - before)).toBeLessThanOrEqual(1);
+  await expect(first).toBeFocused();
+
+  // A row added to the open entry above the reader leaves the rows in view in place.
+  const read = page.getByTestId('live-event-25');
+  const readOffset = () =>
+    read.evaluate(
+      (row) => row.getBoundingClientRect().top - row.parentElement!.getBoundingClientRect().top,
+    );
+  await read.evaluate((row) => {
+    const view = row.parentElement!;
+    view.scrollTop += row.getBoundingClientRect().top - view.getBoundingClientRect().top;
+  });
+  await settle();
+  expect(
+    await first.evaluate(
+      (node) =>
+        node.parentElement!.getBoundingClientRect().bottom -
+        node.closest('[data-testid="live-events"]')!.getBoundingClientRect().top,
+    ),
+  ).toBeLessThan(0);
+  expect(await fromEnd()).toBeGreaterThan(2);
+  const readBefore = await readOffset();
+  await push([48]);
+  await expect(first).toHaveAccessibleName(/Effect reconciled ?4 events/);
+  await settle();
+  expect(Math.abs((await readOffset()) - readBefore)).toBeLessThanOrEqual(1);
+
+  // Back at the end the list follows again, with the entry still open.
+  await jump.click();
+  await push(range(49, 60));
+  await expect.poll(fromEnd).toBeLessThanOrEqual(2);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(first).toHaveAttribute('aria-expanded', 'true');
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    ),
+  ).toBeLessThanOrEqual(1);
+  expect(await list.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  expect(await axeViolations(page)).toEqual([]);
+});
+
+// The list is short here: expanding it grows the box, which must not move the reader.
+test('live task stream keeps a short list in place when an entry overflows it', async ({
+  page,
+}) => {
+  const states = ['prepared', 'dispatched', 'confirmed'];
+  const push = await installOpenStream(page, (seq) =>
+    seq > 6
+      ? {
+          type: `effect_${states[(seq - 7) % 3]}`,
+          payload: { idem_key: 'key-a', effect_id: 'key-a' },
+        }
+      : undefined,
+  );
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await connect(page);
+  await push(Array.from({ length: 30 }, (_, index) => index + 1));
+  const list = page.getByTestId('live-events');
+  const toggle = page.getByRole('button', { name: /^#7 ?Effect confirmed ?24 events/ });
+  expect(await list.evaluate((node) => node.scrollHeight - node.clientHeight)).toBeLessThanOrEqual(
+    0,
+  );
+  await toggle.click();
+  await expect(page.getByRole('button', { name: 'Jump to latest' })).toHaveAttribute(
+    'aria-disabled',
+    'false',
+  );
+  expect(await list.evaluate((node) => node.scrollTop)).toBe(0);
+  await toggle.click();
+  await expect(page.getByRole('button', { name: 'Jump to latest' })).toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
 });

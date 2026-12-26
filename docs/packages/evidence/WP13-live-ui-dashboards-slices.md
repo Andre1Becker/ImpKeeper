@@ -479,3 +479,13 @@ Under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on
 - **Allowed files:** `ui/packages/design-system/src/`, `ui/apps/web/tests/`, `ui/apps/web/e2e/`, `ui/flake-policy.json`, `ui/README.md` and documentation. Tools: local Node toolchain and Chromium.
 - **Acceptance:** jsdom and real Chromium: grouping, latest state and expansion; opening and closing does not move the reader; follow and `Jump to latest` stay intact; keyboard operable with an accessible name; incoming events move no focus; 390 px without horizontal overflow and axe clean; UI format, lint, typecheck, unit, policy and e2e gates and docs links pass.
 - **Budget:** maximum 90 minutes wall-clock, EUR 0, local only, mocked product API.
+
+**Local result (2026-12-26):** independent review approved; its findings are fixed below.
+
+- `liveEntries` in `activity.ts` groups; `LiveEventList.tsx` holds the view-local expanded state. The six emitted effect event types carry both `idem_key` and `effect_id`; `effect_compensated` has no producer and is grouped if it has them. No contract version change.
+- jsdom: the 4 new tests failed before the implementation (472 others passed).
+- From `ui/`, exit 0: `npm run format:check`, `lint`, `typecheck`, `test` (477 passed), `policy:check` (106 critical, 0 quarantined), `test:e2e` (builds, then 106 passed).
+- Review fixes added a cursor-reconnect unit test (one open entry, two events), a Chromium case for a row added to an open entry above a non-following reader, and a short-list collapse that restores following.
+- Chromium keeps the reader in place there through native scroll anchoring; browsers without it may shift the rows. No `scrollTop` compensation was added. Collapsing near the end can also shift the toggle, because the browser clamps `scrollTop`.
+- With the follow update on toggle removed, the short-list Chromium test failed; with it restored, the full run passed.
+- Not run locally: desktop smoke and Rust workspace gates apart from the docs-link test. Browser evidence is against a mocked API, not a real `serve` process, physical phone, screen reader or touch device.

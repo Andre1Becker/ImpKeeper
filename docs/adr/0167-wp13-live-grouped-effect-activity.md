@@ -5,14 +5,15 @@
 
 ## Context
 
-One effect writes several events (`effect_prepared`, `effect_dispatched`, then an outcome), and effects can interleave. The list shows one row per event. Every effect event payload carries `idem_key` (the journal primary key) and `effect_id`.
+One effect writes several events (`effect_prepared`, `effect_dispatched`, then an outcome), and effects can interleave. The list shows one row per event. The six emitted effect types (prepared, dispatched, confirmed, rejected, uncertain, reconciled) carry `idem_key` (the journal primary key) and `effect_id` in their payload. `effect_compensated` has no producer; it is grouped if it carries both.
 
 ## Decision
 
 - The live view groups the `effect_*` events of one task that carry the same `idem_key` and `effect_id` into one entry showing the latest state, expandable to the events in `seq` order.
 - An entry stays at the position of its first event. Later events update it in place.
-- Both ids must be non-empty, bounded, free of control characters and not redacted. Otherwise the event stays an ordinary row. The ids are only compared, never rendered.
-- Opening or closing an entry does not scroll the list. If the end is then out of view, following stops until `Jump to latest` or a scroll to the end.
+- Both ids must be non-empty, at most 1024 characters, free of control characters and not redacted. Otherwise the event stays an ordinary row. The ids are only compared, never rendered.
+- Opening or closing an entry does not scroll the list. Following then matches whether the end is in view: it stops after an expansion that pushes the end out of view and resumes when a collapse brings the end back. Collapsing near the end can shorten the list below the current position; the browser then clamps `scrollTop`, so the toggle shifts.
+- A later event adds a row to an open entry. For a reader below that entry, native scroll anchoring keeps the rows in view in place; browsers without it may shift them.
 
 ## Alternatives
 

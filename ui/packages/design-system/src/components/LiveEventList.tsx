@@ -1,18 +1,83 @@
-import { useLayoutEffect, useRef, useState } from 'react';
-import type { ActivityItem } from '../activity';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
+import type { ActivityItem, LiveEntry } from '../activity';
 
 // Sub-pixel rounding under zoom must still count as the end of the list.
 const END_SLACK_PX = 2;
+
+function EventCells({ item }: { item: ActivityItem }) {
+  return (
+    <>
+      <span className="sb-live-event-seq">#{item.seq}</span>
+      <span className={`ph ${item.icon}`} aria-hidden="true" />
+      <span className="sb-live-event-label">{item.label}</span>
+      {item.detail !== null ? <span className="sb-live-event-detail">{item.detail}</span> : null}
+    </>
+  );
+}
+
+function EventRow({ item }: { item: ActivityItem }) {
+  return (
+    <li data-testid={`live-event-${item.seq}`}>
+      <EventCells item={item} />
+    </li>
+  );
+}
+
+function EffectRow({
+  seq,
+  items,
+  open,
+  onToggle,
+}: {
+  seq: number;
+  items: readonly ActivityItem[];
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const eventsId = useId();
+  const latest = items[items.length - 1]!;
+  return (
+    <li className="sb-live-effect" data-testid={`live-effect-${seq}`}>
+      <button
+        type="button"
+        className="sb-live-effect-toggle"
+        aria-expanded={open}
+        aria-controls={eventsId}
+        onClick={onToggle}
+      >
+        <span className={`ph ${open ? 'ph-caret-down' : 'ph-caret-right'}`} aria-hidden="true" />
+        <EventCells item={{ ...latest, seq }} />
+        <span className="sb-live-event-detail">
+          {items.length === 1 ? '1 event' : `${items.length} events`}
+        </span>
+      </button>
+      <ol id={eventsId} className="sb-live-effect-events" hidden={!open}>
+        {items.map((item) => (
+          <EventRow key={item.seq} item={item} />
+        ))}
+      </ol>
+    </li>
+  );
+}
 
 /**
  * Bounded event list that follows the latest entry until the reader scrolls up.
  * The follow state is view-local: remount it (`key`) to start at the latest again.
  */
-export function LiveEventList({ items }: { items: readonly ActivityItem[] }) {
+export function LiveEventList({ entries }: { entries: readonly LiveEntry[] }) {
   const listRef = useRef<HTMLOListElement>(null);
   const followRef = useRef(true);
   const lastTopRef = useRef(0);
   const [following, setFollowing] = useState(true);
+  // Expanded effect entries, by the sequence of their first event.
+  const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
+  const toggle = (seq: number) => {
+    const next = new Set(open);
+    if (!next.delete(seq)) {
+      next.add(seq);
+    }
+    setOpen(next);
+  };
 
   const follow = (next: boolean) => {
     followRef.current = next;
@@ -42,7 +107,17 @@ export function LiveEventList({ items }: { items: readonly ActivityItem[] }) {
     toEnd(list);
   };
 
-  useLayoutEffect(keepPinned, [items]);
+  useLayoutEffect(keepPinned, [entries]);
+
+  // Opening or closing an entry never scrolls; it only decides whether the list still
+  // follows. This runs before the resize observer, which would otherwise pin a grown list.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (list !== null) {
+      lastTopRef.current = list.scrollTop;
+      follow(atEnd(list));
+    }
+  }, [open]);
 
   // A resize rewraps rows without new events. The callback reads only refs.
   useLayoutEffect(() => {
@@ -74,16 +149,19 @@ export function LiveEventList({ items }: { items: readonly ActivityItem[] }) {
           }
         }}
       >
-        {items.map((item) => (
-          <li key={item.seq} data-testid={`live-event-${item.seq}`}>
-            <span className="sb-live-event-seq">#{item.seq}</span>
-            <span className={`ph ${item.icon}`} aria-hidden="true" />
-            <span className="sb-live-event-label">{item.label}</span>
-            {item.detail !== null ? (
-              <span className="sb-live-event-detail">{item.detail}</span>
-            ) : null}
-          </li>
-        ))}
+        {entries.map((entry) =>
+          entry.kind === 'event' ? (
+            <EventRow key={entry.item.seq} item={entry.item} />
+          ) : (
+            <EffectRow
+              key={entry.seq}
+              seq={entry.seq}
+              items={entry.items}
+              open={open.has(entry.seq)}
+              onToggle={() => toggle(entry.seq)}
+            />
+          ),
+        )}
       </ol>
       <div className="sb-live-actions">
         {/* aria-disabled, not disabled: a focused button must keep its focus. */}

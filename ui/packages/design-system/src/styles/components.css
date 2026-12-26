@@ -3259,6 +3259,38 @@ pre {
   background: var(--panel-2);
   font-size: 12.5px;
 }
+.sb-live-events li.sb-live-effect {
+  display: block;
+  padding: 0;
+}
+.sb-live-effect-toggle {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sb-live-effect-toggle:focus-visible {
+  outline-offset: -2px;
+}
+.sb-live-effect-events {
+  list-style: none;
+  margin: 0;
+  padding: 0 8px 8px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sb-live-effect-events[hidden] {
+  display: none;
+}
 .sb-live-event-seq {
   font-family: var(--font-mono, monospace);
   color: var(--muted);

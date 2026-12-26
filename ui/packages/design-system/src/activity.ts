@@ -98,6 +98,51 @@ export function activityItem(event: EventEnvelope): ActivityItem {
   };
 }
 
+/** One row of the live list: a single event, or the events of one effect. */
+export type LiveEntry =
+  { kind: 'event'; item: ActivityItem } | { kind: 'effect'; seq: number; items: ActivityItem[] };
+
+// Longer than any identifier the runner or conflict promotion derives.
+const EFFECT_ID_MAX_CHARS = 1024;
+
+/** An id usable for matching. A redacted id could make distinct effects look equal. */
+function isEffectId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= EFFECT_ID_MAX_CHARS &&
+    !/\p{Cc}/u.test(value) &&
+    !value.includes('[REDACTED]')
+  );
+}
+
+/**
+ * Collects the effect events of one task and effect into one entry, placed at its
+ * first event. The ids are only compared and are never part of the result.
+ */
+export function liveEntries(events: readonly EventEnvelope[]): LiveEntry[] {
+  const entries: LiveEntry[] = [];
+  const effects = new Map<string, ActivityItem[]>();
+  for (const event of [...events].sort((a, b) => a.seq - b.seq)) {
+    const item = activityItem(event);
+    const { idem_key: idemKey, effect_id: effectId } = event.payload;
+    if (!event.type.startsWith('effect_') || !isEffectId(idemKey) || !isEffectId(effectId)) {
+      entries.push({ kind: 'event', item });
+      continue;
+    }
+    const key = JSON.stringify([event.task_id, idemKey, effectId]);
+    const known = effects.get(key);
+    if (known) {
+      known.push(item);
+    } else {
+      const items = [item];
+      effects.set(key, items);
+      entries.push({ kind: 'effect', seq: event.seq, items });
+    }
+  }
+  return entries;
+}
+
 /**
  * Groups events per task in deterministic sequence order. No ordering or
  * content depends on wall-clock time, iteration order of object keys or
