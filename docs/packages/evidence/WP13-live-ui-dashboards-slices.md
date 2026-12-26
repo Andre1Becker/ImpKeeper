@@ -469,3 +469,13 @@ Under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on
 - Known limit: if widening shrinks the content until a reader near the end is at the end, following resumes.
 - From `ui/`, exit 0: `npm run format:check`, `lint`, `typecheck`, `test` (472 passed), `policy:check` (104 critical, 0 quarantined), `test:e2e` (builds, then 104 passed).
 - Independent re-review accepted the fix. In remote CI the desktop smoke exercises the fixture shell, not the live event list. The docs-link check passed locally (1 test); commit policy passed on both implementation commits. No paid services or provider calls; implementation and review fit the 45-minute budget. Token usage was not recorded.
+
+## Proposed slice — grouped effect activity in the live task stream
+
+**Status: proposed 2026-12-26, implementation authorized under the standing owner approval.** Part of [MVP task list](../../mvp-task-list.md) item 6; WP13 and the MVP demonstration gate remain open. Decision: [ADR 0167](../../adr/0167-wp13-live-grouped-effect-activity.md).
+
+- **Objective:** the `Recorded events` list of the connected live view shows the `effect_*` events of one effect (same task, `idem_key` and `effect_id`) as one entry with the latest state, expandable to the events in `seq` order. Interleaved effects, replay and reconnect do not duplicate entries. A missing or malformed id leaves the event an ordinary row. Payload content is never rendered.
+- **Non-goals:** no diffs or tool result content, no API, Rust, schema or contract version change, no fixture `Shell` redesign, no second-device, cancellation or packaging work.
+- **Allowed files:** `ui/packages/design-system/src/`, `ui/apps/web/tests/`, `ui/apps/web/e2e/`, `ui/flake-policy.json`, `ui/README.md` and documentation. Tools: local Node toolchain and Chromium.
+- **Acceptance:** jsdom and real Chromium: grouping, latest state and expansion; opening and closing does not move the reader; follow and `Jump to latest` stay intact; keyboard operable with an accessible name; incoming events move no focus; 390 px without horizontal overflow and axe clean; UI format, lint, typecheck, unit, policy and e2e gates and docs links pass.
+- **Budget:** maximum 90 minutes wall-clock, EUR 0, local only, mocked product API.
