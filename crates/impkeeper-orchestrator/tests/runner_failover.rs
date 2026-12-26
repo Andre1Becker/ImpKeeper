@@ -904,6 +904,65 @@ fn quota_error_switches_to_route_b_without_repeating_the_read() {
     assert_absent(&db_path, SECRET_B);
 }
 
+fn with_usage(turn: &[u8]) -> FixtureResponse {
+    let chunk = json!({"choices": [], "usage": {"prompt_tokens": 11, "completion_tokens": 7}});
+    let body = String::from_utf8_lossy(turn)
+        .replace("data: [DONE]", &format!("data: {chunk}\n\ndata: [DONE]"));
+    FixtureResponse::sse(body.into_bytes())
+}
+
+#[test]
+fn unrecorded_usage_is_summed_across_a_route_switch() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("runner-failover-usage.sqlite");
+    let root = project_root(dir.path());
+    let (fixed, clock) = fixed_clock();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    rusqlite::Connection::open(&db_path)
+        .expect("fault connection")
+        .execute_batch(
+            "CREATE TRIGGER reject_usage BEFORE INSERT ON events
+             WHEN NEW.type = 'cost_evidence_recorded'
+             BEGIN SELECT RAISE(ABORT, 'fixture usage failure'); END;",
+        )
+        .expect("inject usage write failure");
+    let server_a = FixtureServer::start(vec![with_usage(TOOL_TURN), quota_error_response()]);
+    let server_b = FixtureServer::start(vec![with_usage(CITATION_TURN)]);
+    let broker = broker_fixture(dir.path(), &fixed);
+    broker
+        .store_grant(grant("grant-a", CREDENTIAL_A, server_a.port()))
+        .expect("store grant A");
+    broker
+        .store_grant(grant("grant-b", CREDENTIAL_B, server_b.port()))
+        .expect("store grant B");
+    let registry = registry_fixture(dir.path(), &fixed);
+    let base_url_a = server_a.base_url();
+    let base_url_b = server_b.base_url();
+    let candidates = [candidate(ACCOUNT_B, MODEL_B, false)];
+    let requirements = RouteRequirements::default();
+    let routes = [route_entry(&base_url_b)];
+    let policy = BackoffPolicy::default();
+    let failover = failover_config(&candidates, &requirements, &routes, &policy);
+    let req = request(
+        &root,
+        &base_url_a,
+        broker_auth(&broker, dyn_gate(&registry)),
+        Some(failover),
+    );
+    let outcome = run_next_task(
+        &mut orch,
+        &req,
+        counting_job(&root, Arc::new(AtomicU32::new(0))),
+        clock.clone(),
+        &Redactor::empty(),
+    )
+    .expect("run task");
+    assert_eq!(outcome.outcome, "completed");
+    assert_eq!(server_b.request_count(), 1);
+    assert_eq!(outcome.usage_unrecorded, 2);
+    assert_eq!(outcome.usage_unrecorded_label, Some("storage_error"));
+}
+
 #[test]
 fn paid_fallback_denial_waits_without_spend() {
     let dir = tempfile::tempdir().expect("tempdir");

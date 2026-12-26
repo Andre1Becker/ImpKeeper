@@ -297,6 +297,9 @@ pub struct RunnerOutcome {
     /// `usage-report` is short by that many records.
     #[serde(skip_serializing_if = "is_zero")]
     pub usage_unrecorded: u32,
+    /// Fixed label of the first refused or failed usage write.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_unrecorded_label: Option<&'static str>,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -328,6 +331,7 @@ impl RunnerOutcome {
             injected_quota: false,
             injected_quota_request: None,
             usage_unrecorded: 0,
+            usage_unrecorded_label: None,
         }
     }
 }
@@ -1236,7 +1240,7 @@ fn record_usage(
     events: &[NormalizedEvent],
     clock: &dyn Clock,
     redactor: &dyn PayloadRedactor,
-) -> bool {
+) -> Result<(), &'static str> {
     let Some(tokens) = events.iter().find_map(|event| match *event {
         NormalizedEvent::Usage {
             input_tokens,
@@ -1256,7 +1260,7 @@ fn record_usage(
         }),
         _ => None,
     }) else {
-        return true;
+        return Ok(());
     };
     orch.record_cost_evidence(
         CostEvidenceDraft {
@@ -1272,7 +1276,8 @@ fn record_usage(
         clock,
         redactor,
     )
-    .is_ok()
+    .map(drop)
+    .map_err(|error| error.label())
 }
 
 fn provider_request(
@@ -1642,6 +1647,7 @@ fn run_invocation(
     let mut accumulated_checkpoints = 0u32;
     let mut accumulated_tool = false;
     let mut accumulated_unrecorded = 0u32;
+    let mut accumulated_label: Option<&'static str> = None;
     loop {
         let Some(mut claimed) = orch.claim_next_if_queued(
             request.project_id,
@@ -1660,6 +1666,7 @@ fn run_invocation(
                 out.journal_state = outcome_journal_state(orch, request, &task);
             }
             out.usage_unrecorded = accumulated_unrecorded;
+            out.usage_unrecorded_label = accumulated_label;
             out.provider_turns = accumulated_turns;
             out.checkpoints = accumulated_checkpoints;
             out.tool_dispatched = accumulated_tool;
@@ -1678,6 +1685,7 @@ fn run_invocation(
             out.reason = Some("queue_head_mismatch".to_string());
             out.status = outcome_status(orch, request.project_id, request.task_id);
             out.usage_unrecorded = accumulated_unrecorded;
+            out.usage_unrecorded_label = accumulated_label;
             out.provider_turns = accumulated_turns;
             out.checkpoints = accumulated_checkpoints;
             out.tool_dispatched = accumulated_tool;
@@ -1717,6 +1725,7 @@ fn run_invocation(
         if failover_scheduled.get() {
             accumulated_turns += out.provider_turns;
             accumulated_unrecorded += out.usage_unrecorded;
+            accumulated_label = accumulated_label.or(out.usage_unrecorded_label);
             accumulated_checkpoints += out.checkpoints;
             accumulated_tool |= out.tool_dispatched;
             let task = current_task(orch, request.project_id, request.task_id)?;
@@ -1725,6 +1734,8 @@ fn run_invocation(
                 ResumeCheck::Outcome(mut refused) => {
                     refused.provider_turns += accumulated_turns;
                     refused.usage_unrecorded += accumulated_unrecorded;
+                    refused.usage_unrecorded_label =
+                        accumulated_label.or(refused.usage_unrecorded_label);
                     refused.checkpoints += accumulated_checkpoints;
                     refused.tool_dispatched |= accumulated_tool;
                     return Ok(refused);
@@ -1734,6 +1745,7 @@ fn run_invocation(
         }
         out.provider_turns += accumulated_turns;
         out.usage_unrecorded += accumulated_unrecorded;
+        out.usage_unrecorded_label = accumulated_label.or(out.usage_unrecorded_label);
         out.checkpoints += accumulated_checkpoints;
         out.tool_dispatched |= accumulated_tool;
         if out.journal_state.is_none()
@@ -2000,6 +2012,7 @@ fn run_fresh(
     let provider_failure_label: Cell<Option<&'static str>> = Cell::new(None);
     let provider_turns = Cell::new(0u32);
     let usage_unrecorded = Cell::new(0u32);
+    let usage_unrecorded_label: Cell<Option<&'static str>> = Cell::new(None);
     let payload = json!({"project": request.project_id, "report": request.report});
     let deadline = request
         .tool_deadline_seconds
@@ -2027,13 +2040,14 @@ fn run_fresh(
             &provider_turns,
             &provider_failure_label,
         );
-        if !record_usage(
+        if let Err(label) = record_usage(
             &mut orch_cell.borrow_mut(),
             request,
             &events,
             gate_clock.as_ref(),
             redactor,
         ) {
+            usage_unrecorded_label.set(usage_unrecorded_label.get().or(Some(label)));
             usage_unrecorded.set(usage_unrecorded.get() + 1);
         }
         let released = orch_cell
@@ -2219,6 +2233,7 @@ fn run_fresh(
 
     out.provider_turns = provider_turns.get();
     out.usage_unrecorded = usage_unrecorded.get();
+    out.usage_unrecorded_label = usage_unrecorded_label.get();
     out.tool_dispatched = dispatched.get();
     out.checkpoints = saved_checkpoints.get();
     out.checkpoint_version = saved_checkpoint_version.get();
@@ -2447,6 +2462,7 @@ fn run_continue(
     let provider_failure_label: Cell<Option<&'static str>> = Cell::new(None);
     let provider_turns = Cell::new(0u32);
     let usage_unrecorded = Cell::new(0u32);
+    let usage_unrecorded_label: Cell<Option<&'static str>> = Cell::new(None);
     let provider = |provider_request: &ProviderRequest| {
         let events = provider_call(
             &client,
@@ -2455,7 +2471,8 @@ fn run_continue(
             &provider_turns,
             &provider_failure_label,
         );
-        if !record_usage(orch, request, &events, clock.as_ref(), redactor) {
+        if let Err(label) = record_usage(orch, request, &events, clock.as_ref(), redactor) {
+            usage_unrecorded_label.set(usage_unrecorded_label.get().or(Some(label)));
             usage_unrecorded.set(usage_unrecorded.get() + 1);
         }
         events
@@ -2468,6 +2485,7 @@ fn run_continue(
     let result = run_report_continuation(request_message, &citation, provider, || false);
     out.provider_turns = provider_turns.get();
     out.usage_unrecorded = usage_unrecorded.get();
+    out.usage_unrecorded_label = usage_unrecorded_label.get();
     out.tool_dispatched = false;
     finish_continuation(
         orch,

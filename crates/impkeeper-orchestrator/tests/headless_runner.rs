@@ -234,6 +234,7 @@ fn completes_claimed_task_with_confirmed_journal_checkpoints_and_evidence() {
             injected_quota: false,
             injected_quota_request: None,
             usage_unrecorded: 0,
+            usage_unrecorded_label: None,
         }
     );
 
@@ -2200,6 +2201,7 @@ fn refused_usage_write_is_reported_and_repeats_nothing() {
     );
     assert_eq!(outcome.outcome, "completed");
     assert_eq!(outcome.usage_unrecorded, 2);
+    assert_eq!(outcome.usage_unrecorded_label, Some("storage_error"));
     assert_eq!(
         serde_json::to_value(&outcome).expect("json")["usage_unrecorded"],
         2
@@ -2236,6 +2238,7 @@ fn inconsistent_provider_counts_are_reported_as_unrecorded() {
     );
     assert_eq!(outcome.outcome, "completed");
     assert_eq!(outcome.usage_unrecorded, 1);
+    assert_eq!(outcome.usage_unrecorded_label, Some("telemetry_tokens"));
     assert_eq!(recorded_usage(&orch), vec![(23, 5)]);
 }
 
@@ -2257,4 +2260,85 @@ fn usage_reported_before_a_broken_stream_is_kept() {
     assert_eq!(outcome.outcome, "failed");
     assert_eq!(requests, 1);
     assert_eq!(recorded_usage(&orch), vec![(11, 7)]);
+}
+
+/// The usage record is stamped on the same raw clock as the neighbouring
+/// runner events, so a durable watermark ahead of the wall clock neither makes
+/// the task unreportable nor moves.
+#[test]
+fn usage_under_an_ahead_clock_watermark_keeps_the_task_reportable() {
+    let (_dir, db_path, root, clock) = usage_fixture();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let connection = rusqlite::Connection::open(&db_path).expect("watermark connection");
+    connection
+        .execute(
+            "INSERT OR REPLACE INTO clock_watermark (name, high_water, updated_at)
+             VALUES ('wall_clock', 1005, 1005)",
+            [],
+        )
+        .expect("advance watermark");
+    let (outcome, _) = invoke(
+        &mut orch,
+        &root,
+        &clock,
+        true,
+        vec![
+            with_usage(TOOL_TURN, 11, 7),
+            with_usage(CITATION_TURN, 23, 5),
+        ],
+    );
+    assert_eq!(outcome.outcome, "completed");
+    assert_eq!(recorded_usage(&orch), vec![(11, 7), (23, 5)]);
+    orch.task_usage_report(PROJECT, TASK)
+        .expect("usage report stays readable");
+    assert_eq!(orch.clock_watermark().expect("watermark"), 1005);
+}
+
+/// A finalization from the completion checkpoint makes no provider request and
+/// adds no record.
+#[test]
+fn checkpoint_finalization_adds_no_usage_record() {
+    let (_dir, db_path, root, clock) = usage_fixture();
+    let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let fault = rusqlite::Connection::open(&db_path).expect("fault connection");
+    fault
+        .execute_batch(
+            "CREATE TRIGGER reject_completion BEFORE UPDATE OF status ON tasks
+             WHEN NEW.status = 'completed'
+             BEGIN SELECT RAISE(ABORT, 'fixture completion failure'); END;",
+        )
+        .expect("inject completion failure");
+    let server = FixtureServer::start(vec![
+        with_usage(TOOL_TURN, 11, 7),
+        with_usage(CITATION_TURN, 23, 5),
+    ]);
+    let base_url = server.base_url();
+    run_next_task(
+        &mut orch,
+        &request(&root, TASK, &base_url, true),
+        file_job(&root, None),
+        clock.clone(),
+        &Redactor::empty(),
+    )
+    .expect_err("completion write fails after the step-3 checkpoint");
+    assert_eq!(checkpoint_steps(&orch), vec![1, 2, 3]);
+    assert_eq!(recorded_usage(&orch), vec![(11, 7), (23, 5)]);
+
+    fault
+        .execute_batch("DROP TRIGGER reject_completion;")
+        .expect("drop trigger");
+    let task = orch.database().get_task(PROJECT, TASK).expect("task");
+    orch.resume(
+        PROJECT,
+        TASK,
+        task.version,
+        clock.as_ref(),
+        &Redactor::empty(),
+    )
+    .expect("resume");
+    let (done, requests) = invoke(&mut orch, &root, &clock, false, vec![]);
+    assert_eq!(done.outcome, "completed");
+    assert_eq!(done.provider_turns, 0);
+    assert_eq!(requests, 0);
+    assert_eq!(recorded_usage(&orch), vec![(11, 7), (23, 5)]);
 }

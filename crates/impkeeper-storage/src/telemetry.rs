@@ -380,7 +380,11 @@ impl Database {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let now = crate::health::observe_effective_now_if_schema(&tx, clock.now_unix_seconds())?;
+        // The raw clock, as for the neighbouring task events: a timestamp taken
+        // from an ahead watermark would make the event stream non-monotonic for
+        // the telemetry report. Evidence gates nothing, so it does not advance
+        // the watermark either.
+        let now = clock.now_unix_seconds();
         let task = load_task(&tx, draft.project_id, draft.task_id)?;
 
         validate_telemetry_label(draft.token_label)?;

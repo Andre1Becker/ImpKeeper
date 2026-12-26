@@ -83,14 +83,15 @@ Per-slice results are in the [slice evidence](evidence/WP10-telemetry-analytics-
 
 ## Current slice — provider-reported token usage evidence
 
-- Status: in progress. Implemented with local fixture evidence on 2026-12-26; no independent review, remote CI run or live evidence yet. Part of scope item 2 (token fields of model requests); [ADR 0163](../adr/0163-wp10-provider-token-usage-evidence.md).
+- Status: in progress. Implemented with local fixture evidence on 2026-12-26; one independent review (FAIL) with findings fixed and not re-reviewed; no remote CI run or live evidence yet. Part of scope item 2 (token fields of model requests); [ADR 0163](../adr/0163-wp10-provider-token-usage-evidence.md).
 - Objective: `impkeeper run` and `serve` persist the token usage each provider turn reports (including failover route B and resumed tasks) as `cost_evidence_recorded` evidence, so `usage-report` shows token totals. Non-goals: prices or cost, cache observations, latency and other Q190 fields, adapters other than the OpenAI-compatible runner route, UI.
 - Allowed scope: the orchestrator runner, the provider adapter's failed-turn usage, their tests and CLI loopback tests, version literals, the affected contracts and runbooks, ADR 0163 and this brief. Tools: local Rust, SQLite and Git with synthetic fixtures. Zero external spend; no live calls, credentials, new dependencies, migrations or remote writes.
 - Budget: within the scope-item cap of 8 agent-hours; token use and wall-clock time of the implementation were not measured.
 - Acceptance checks:
   - exactly one `provider_reported` record per turn with reported usage, none added by replay, approval resume, restart or checkpoint finalization;
   - `cost_label = unknown` with no cost or pricing; a turn without usage records nothing;
-  - usage of a failed, broken or released-claim turn is kept;
+  - usage of a released-claim turn, or of a failed turn whose response body was received, is kept (a transport read failure loses it);
+  - the usage record does not make the task's telemetry unreadable under an ahead clock watermark;
   - a refused write repeats no provider request or tool effect and is reported as `usage_unrecorded`;
   - `usage-report` shows the totals after real-process `run`, `serve` and route A to route B failover against the loopback provider.
 
@@ -98,9 +99,11 @@ Per-slice results are in the [slice evidence](evidence/WP10-telemetry-analytics-
 
 - Red first: with only the tests and the `usage_unrecorded` field, seven of the new `headless_runner` tests and the three new `provider_tool_loop` usage tests failed (`missing_usage_records_nothing` passed by design); the provider error-path test failed before the adapter change.
 - `cargo fmt --all --check` and `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`: exit 0.
-- `cargo test --workspace --all-targets --locked --no-fail-fast`: 1580 passed, 0 failed, 0 ignored in 120 targets (includes `docs_links`). `cargo test --workspace --doc --locked` and `cargo build --workspace --release --locked`: exit 0.
+- `cargo test --workspace --all-targets --locked --no-fail-fast`: 1583 passed, 0 failed, 0 ignored in 120 targets (includes `docs_links`). `cargo test --workspace --doc --locked` and `cargo build --workspace --release --locked`: exit 0.
 - New tests: nine in `impkeeper-orchestrator` (`headless_runner`: once per turn and replay after reopen, missing usage, failing turn, broken stream, approval resume, resumed continuation, refused write, inconsistent counts; `control_races`: released claim), one in `impkeeper-providers` and three real-process CLI tests (`run`, `serve`, route A to route B).
 - CI fixture commands from `ci.yml` (migration/replay, doctor, security, provider, runtime, orchestrator scenarios, live-call guard) and `cargo deny check`: passed locally.
 - `ui/` is unchanged (its event list already contains `cost_evidence_recorded`), so UI and desktop gates were not run.
+- Review fixes (2026-12-26): the regression test with a watermark 5 s ahead failed with `telemetry_payload` before the fix (the other 40 `headless_runner` tests passed); the usage record now uses the raw clock and leaves the watermark unchanged. Added the `usage_unrecorded_label` outcome key and tests for checkpoint finalization and for the unrecorded count across failover. After the fixes: fmt, clippy, 1583 workspace tests in 120 targets, doctests, release build, the 79 `ci.yml` fixture commands and `cargo deny check` passed locally.
+- Open from the review fixes: other effective-clock events can still make `usage-report` refuse a task under an ahead watermark (reproduced with a temporary probe on route A to route B failover); `usage_unrecorded` is lost when the invocation ends in an error; a transport read failure loses that turn's usage.
 - Versions: runner contract 31 to 32, provider contract 5 to 6; telemetry and quota/failover contract versions, schema and event types unchanged.
 - Open: a process that dies between the response and the append loses that record; `usage_unrecorded` is not durable; no price snapshot, so cost stays `unknown`. Fixture evidence only; no live call.
