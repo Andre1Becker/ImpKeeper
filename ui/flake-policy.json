@@ -55,6 +55,7 @@
     "scenario end states keep the goal blocked until the prerequisite and pass accessibility",
     "live workspace connects, replays with cursor reconnect, keeps drafts and shows resync",
     "live workspace passes accessibility, keyboard selection and reduced-motion checks",
+    "live task stream follows the latest event, holds a scrolled position and jumps back",
     "live writer submits a task after owner reauthentication and explicit confirmation",
     "live writer keeps refusals visible, never retries and passes accessibility",
     "live task controls stop, cancel and resume only after confirmation and pass accessibility",

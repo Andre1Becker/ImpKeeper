@@ -103,6 +103,7 @@ import {
   type LiveTaskList,
 } from '../live';
 import { groupActivity, groupAnnouncement } from '../activity';
+import { LiveEventList } from './LiveEventList';
 import { LiveTaskListSection } from './LiveTaskListSection';
 import {
   LIVE_APPROVAL_HEADING_ID,
@@ -2558,23 +2559,7 @@ export function LiveWorkspace({
                         No recorded events yet.
                       </p>
                     ) : (
-                      <ol
-                        className="sb-live-events"
-                        data-testid="live-events"
-                        aria-label="Recorded events"
-                        tabIndex={0}
-                      >
-                        {items.map((item) => (
-                          <li key={item.seq} data-testid={`live-event-${item.seq}`}>
-                            <span className="sb-live-event-seq">#{item.seq}</span>
-                            <span className={`ph ${item.icon}`} aria-hidden="true" />
-                            <span className="sb-live-event-label">{item.label}</span>
-                            {item.detail !== null ? (
-                              <span className="sb-live-event-detail">{item.detail}</span>
-                            ) : null}
-                          </li>
-                        ))}
-                      </ol>
+                      <LiveEventList key={selectedTask.task_id} items={items} />
                     )}
                     <div className="sb-live-draft">
                       <label className="sb-live-field" htmlFor="live-draft-input">

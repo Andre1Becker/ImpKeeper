@@ -3227,3 +3227,118 @@ test('live Workbench separators report the rendered pane width just above 860 px
   await expectReported('inspector', 'right');
   expect(await axeViolations(page)).toEqual([]);
 });
+
+// route.fulfill cannot hold a stream open, so only the events request is replaced in the page.
+async function installOpenStream(page: Page): Promise<(seqs: number[]) => Promise<void>> {
+  await installLiveRoutes(page);
+  await page.addInitScript(() => {
+    const realFetch = window.fetch.bind(window);
+    const target = window as unknown as { pushFrames?: (text: string) => void };
+    window.fetch = (input, init) => {
+      if (!String(input).includes('/events')) {
+        return realFetch(input, init);
+      }
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          target.pushFrames = (text) => controller.enqueue(new TextEncoder().encode(text));
+          init?.signal?.addEventListener('abort', () => controller.error(new Error('aborted')));
+        },
+      });
+      return Promise.resolve(
+        new Response(body, { headers: { 'content-type': 'text/event-stream' } }),
+      );
+    };
+  });
+  return async (seqs) => {
+    const task = await page.getByTestId('live-task-task-beta').getAttribute('aria-pressed');
+    const taskId = task === 'true' ? 'task-beta' : golden.task_id;
+    const text = seqs
+      .map(
+        (seq) =>
+          `id: ${seq}\nevent: task_event\ndata: ${JSON.stringify({
+            contract_version: 16,
+            cursor: `v1.anchor-${taskId}-${seq}`,
+            event: {
+              seq,
+              project_id: golden.project_id,
+              task_id: taskId,
+              type: 'task_created',
+              payload: { project_id: golden.project_id, task_id: taskId },
+              state_version: seq,
+              created_at: 1767225600,
+              schema_version: 1,
+            },
+          })}\n\n`,
+      )
+      .join('');
+    await page.evaluate(
+      (frames) => (window as unknown as { pushFrames: (text: string) => void }).pushFrames(frames),
+      text,
+    );
+    await expect(page.getByTestId(`live-event-${seqs.at(-1)}`)).toBeAttached();
+  };
+}
+
+test('live task stream follows the latest event, holds a scrolled position and jumps back', async ({
+  page,
+}) => {
+  const push = await installOpenStream(page);
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await connect(page);
+  const range = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, index) => from + index);
+  const list = page.getByTestId('live-events');
+  const jump = page.getByRole('button', { name: 'Jump to latest' });
+  const fromEnd = () =>
+    list.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop);
+  const top = () => list.evaluate((node) => node.scrollTop);
+
+  await push(range(1, 40));
+  await expect.poll(fromEnd).toBeLessThanOrEqual(2);
+  expect(await top()).toBeGreaterThan(0);
+  await push(range(41, 45));
+  await expect.poll(fromEnd).toBeLessThanOrEqual(2);
+  await expect(jump).toHaveAttribute('aria-disabled', 'true');
+
+  // Keyboard reader: leave the end, then receive more events.
+  await list.focus();
+  await page.keyboard.press('Home');
+  await expect(jump).toHaveAttribute('aria-disabled', 'false');
+  await expect.poll(top).toBe(0);
+  await push(range(46, 50));
+  expect(await top()).toBe(0);
+  await expect(list).toBeFocused();
+
+  await page.keyboard.press('Tab');
+  await expect(jump).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect.poll(fromEnd).toBeLessThanOrEqual(2);
+  await expect(jump).toBeFocused();
+  await push(range(51, 53));
+  await expect.poll(fromEnd).toBeLessThanOrEqual(2);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await list.evaluate((node) => (node.scrollTop = 0));
+  await expect(jump).toHaveAttribute('aria-disabled', 'false');
+  await push(range(54, 55));
+  expect(await top()).toBe(0);
+  await jump.click();
+  await expect.poll(fromEnd).toBeLessThanOrEqual(2);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    ),
+  ).toBeLessThanOrEqual(1);
+  const axe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(axe.violations).toEqual([]);
+
+  await list.evaluate((node) => (node.scrollTop = 0));
+  await page.getByTestId('live-task-task-beta').click();
+  await expect(page.getByTestId('live-task-task-beta')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('live-events-empty')).toBeVisible();
+  await push(range(1, 30));
+  await expect.poll(fromEnd).toBeLessThanOrEqual(2);
+  await expect(jump).toHaveAttribute('aria-disabled', 'true');
+});

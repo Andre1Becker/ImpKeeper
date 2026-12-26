@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import {
   defaultLayoutState,
@@ -4825,6 +4825,177 @@ describe('live cursor retention across reload', () => {
     );
     expect(storage.map.get(SECOND_KEY)).toBe(storedCursor('v1.beta-project-frame-1'));
     expect(storage.map.get(FIRST_KEY)).toBe(storedCursor(secondFrameCursor(blocks.first)));
+  });
+});
+
+describe('live stream anchoring', () => {
+  const ROW = 100;
+  const VIEW = 150;
+  const tops = new WeakMap<Element, number>();
+  const names = ['scrollHeight', 'clientHeight', 'scrollTop'] as const;
+
+  // jsdom has no layout: give ordered lists a fixed row height and viewport.
+  beforeEach(() => {
+    Object.defineProperties(HTMLOListElement.prototype, {
+      scrollHeight: {
+        configurable: true,
+        get(this: HTMLOListElement) {
+          return this.children.length * ROW;
+        },
+      },
+      clientHeight: { configurable: true, get: () => VIEW },
+      scrollTop: {
+        configurable: true,
+        get(this: HTMLOListElement) {
+          return tops.get(this) ?? 0;
+        },
+        set(this: HTMLOListElement, value: number) {
+          tops.set(this, Math.max(0, Math.min(value, this.children.length * ROW - VIEW)));
+        },
+      },
+    });
+  });
+  afterEach(() => {
+    for (const name of names) {
+      delete (HTMLOListElement.prototype as unknown as Record<string, unknown>)[name];
+    }
+  });
+
+  function frame(seq: number, taskId = golden.task_id): string {
+    return `id: ${seq}\nevent: task_event\ndata: ${JSON.stringify({
+      contract_version: 16,
+      cursor: `v1.anchor-${taskId}-${seq}`,
+      event: {
+        seq,
+        project_id: golden.project_id,
+        task_id: taskId,
+        type: 'task_created',
+        payload: { project_id: golden.project_id, task_id: taskId },
+        state_version: seq,
+        created_at: 1767225600,
+        schema_version: 1,
+      },
+    })}\n\n`;
+  }
+
+  function openStream() {
+    const queue: string[] = [];
+    let waiting: ((result: unknown) => void) | null = null;
+    const chunk = (text: string) => ({ done: false, value: new TextEncoder().encode(text) });
+    const response = {
+      ...streamResponse([]),
+      body: {
+        getReader: () => ({
+          read: () =>
+            queue.length > 0
+              ? Promise.resolve(chunk(queue.shift()!))
+              : new Promise((resolve) => {
+                  waiting = resolve;
+                }),
+        }),
+      },
+    };
+    const push = async (text: string) => {
+      if (waiting) {
+        waiting(chunk(text));
+        waiting = null;
+      } else {
+        queue.push(text);
+      }
+      await settle();
+    };
+    return { response, push };
+  }
+
+  async function renderStream() {
+    const streams: Array<ReturnType<typeof openStream>> = [];
+    const { fetchImpl } = apiHarness(() => {
+      const stream = openStream();
+      streams.push(stream);
+      return stream.response;
+    });
+    render(
+      <LiveWorkspace
+        storage={memoryStorage()}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    await streams[0]!.push(frame(1) + frame(2) + frame(3));
+    return streams;
+  }
+
+  const list = () => screen.getByTestId('live-events');
+  const jump = () => screen.getByRole('button', { name: 'Jump to latest' });
+  const readerScrollsTo = (top: number) => {
+    list().scrollTop = top;
+    fireEvent.scroll(list());
+  };
+
+  it('follows the latest event until the reader scrolls up, then holds position', async () => {
+    const streams = await renderStream();
+    expect(list().scrollTop).toBe(150);
+    expect(jump().getAttribute('aria-disabled')).toBe('true');
+
+    await streams[0]!.push(frame(4));
+    expect(list().scrollTop).toBe(250);
+
+    readerScrollsTo(40);
+    expect(jump().getAttribute('aria-disabled')).toBe('false');
+    await streams[0]!.push(frame(5));
+    expect(list().scrollTop).toBe(40);
+  });
+
+  it('holds position when an event lands before the scroll event is delivered', async () => {
+    const streams = await renderStream();
+    list().scrollTop = 40;
+    await streams[0]!.push(frame(4));
+    expect(list().scrollTop).toBe(40);
+    expect(jump().getAttribute('aria-disabled')).toBe('false');
+  });
+
+  it('restores following on Jump to latest and on scrolling back to the end', async () => {
+    const streams = await renderStream();
+    readerScrollsTo(0);
+    jump().focus();
+    fireEvent.click(jump());
+    expect(list().scrollTop).toBe(150);
+    expect(document.activeElement).toBe(jump());
+    await streams[0]!.push(frame(4));
+    expect(list().scrollTop).toBe(250);
+
+    readerScrollsTo(0);
+    readerScrollsTo(250);
+    await streams[0]!.push(frame(5));
+    expect(list().scrollTop).toBe(350);
+  });
+
+  it('does not take focus when events arrive', async () => {
+    const streams = await renderStream();
+    readerScrollsTo(0);
+    screen.getByTestId('live-draft').focus();
+    await streams[0]!.push(frame(4));
+    expect(document.activeElement).toBe(screen.getByTestId('live-draft'));
+  });
+
+  it('starts at the latest again after a task switch and a stream restart', async () => {
+    const streams = await renderStream();
+    readerScrollsTo(0);
+    fireEvent.click(screen.getByTestId('live-task-task-beta'));
+    await settle();
+    await streams[1]!.push([1, 2, 3].map((seq) => frame(seq, 'task-beta')).join(''));
+    expect(list().scrollTop).toBe(150);
+    expect(jump().getAttribute('aria-disabled')).toBe('true');
+
+    readerScrollsTo(0);
+    fireEvent.click(screen.getByTestId('live-restart-stream'));
+    await settle();
+    await streams[2]!.push([1, 2, 3].map((seq) => frame(seq, 'task-beta')).join(''));
+    expect(list().scrollTop).toBe(150);
+    expect(jump().getAttribute('aria-disabled')).toBe('true');
   });
 });
 
