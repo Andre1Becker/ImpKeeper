@@ -7748,6 +7748,9 @@ fn control_cancels_provider_call(slow: usize, control: &str) {
         assert_eq!(count(usage), 0);
     }
     if control == "emergency" {
+        // Authority created in the activation second counts as older than the
+        // stop, so the resume waits that second out.
+        thread::sleep(Duration::from_millis(1_100));
         let release = json!({
             "expected_version": 1,
             "selected": [{"project_id": "project-a", "task_id": "task-1"}],
