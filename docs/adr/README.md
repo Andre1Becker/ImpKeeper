@@ -169,3 +169,4 @@
 | [0165](0165-wp13-live-workbench-layout.md) | Lay out the live view in Workbench panes with its own frame over the shared resizer and layout state, mounted panes and load-on-request top-bar affordances | accepted |
 | [0166](0166-wp02-emergency-release-grant-check.md) | An emergency-stop release through the product API repeats the revocation of temporary broker grants issued up to the activation and releases nothing while that fails (accepted 2026-12-26) |
 | [0167](0167-wp13-live-grouped-effect-activity.md) | Group the effect events of one task and effect into one expandable live-stream entry at the position of its first event, with ids compared but never rendered | proposed |
+| [0168](0168-wp05-cancel-in-flight-provider-call.md) | Cancel an in-flight runner provider call from durable lease and emergency-stop state, polled inside the blocking transport reads, without provider failure handling or retry | proposed |

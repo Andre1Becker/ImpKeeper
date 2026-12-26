@@ -4,6 +4,8 @@ Accepted slice proposals, per-slice results and status history from the [WP05 br
 
 ## Status history
 
+- 2026-12-26: proposed [cancel an in-flight provider call](#accepted-slice--cancel-an-in-flight-provider-call) (ADR 0168, runner contract 33) under the standing owner approval.
+
 - 2026-12-26: proposed [emergency-stop watermark gate on pre-stop approvals](#accepted-slice--emergency-stop-watermark-gate-on-pre-stop-approvals) (ADR 0160, product API contract 16, interface contract 40) under the standing owner approval; fixes finding 7 of the [WP15 live-path review](WP15-integration-release-slices.md).
 
 - 2026-12-25: [per-task impact budget](#accepted-slice--per-task-impact-budget-fixture-backed) accepted fixture-backed under the standing owner approval; independent review round 1 (5 important + 8 minor findings) fixed in `b61ef8d` and focused re-review VERDICT approve with 3 minors applied in the acceptance commit; implementation CI [51750345470](https://github.com/Andre1Becker/SynapBench/actions/runs/51750345470) on `b61ef8d` passed all four jobs (desktop, checks, ui, commit-policy); acceptance-commit CI [51754869776](https://github.com/Andre1Becker/SynapBench/actions/runs/51754869776) on `64f85dd` passed all four jobs (desktop, commit-policy, checks, ui) (orchestrator contract 40, schema 37, ADR 0151).
@@ -1173,6 +1175,18 @@ The owner approved the [source-labelled ETA values slice](#accepted-slice--sourc
 - **Independent review:** one read-only independent review of the slice diff (deepseek-flash) found one documentation blocker (recorded after the diff snapshot and fixed in the same commit: ADR 0070, three contract updates, session-handover composition note, brief/roadmap/work-plan/index updates), one important defect (build mode omitted the `validate_context_identity`/`identity_redaction_unchecked` checks from `context_handover_task`, letting a canary-shaped identity reach the new rows) fixed with a canary-identity regression test, one important coverage gap fixed with boundary and precedence tests (partial-schema gate order, rotation-reason-before-resource and authority-before-floor precedence, exact protected-floor boundary, 16/17 canonical-entry boundary, `loop_stop` snapshot order, queued-status refusal, cross-project refusal, selective redactor failing at entry redaction, loss-note redaction expansion, restart single-effect after the failover build path) and one minor finding fixed (the build path's `HandoverDraft` no longer carries the raw note; the redacted note is used in the draft and both persisted columns/events).
 - **Budget/usage:** local fixtures and toolchain only; €0 external spend; no new third-party dependency; token usage is not exposed by this runtime and was not estimated.
 - **Risks/carry-forward:** fixture-only evidence; WP05 closure and Gate C (evidence-gated); live provider sessions/caches/adapters and live smoke evidence; WP02 verification of approval references; WP15 independent review; WP08–WP14 items; WP16/WP17 briefs. Local fixture evidence and green CI do not close WP05 or Gate C.
+
+## Accepted slice — cancel an in-flight provider call
+
+**Status: proposed 2026-12-26 under the standing owner approval ([ADR 0168](../../adr/0168-wp05-cancel-in-flight-provider-call.md)); no implementation evidence yet.**
+
+- **Objective:** when the owner pauses, stops or cancels a task, or activates the emergency stop, while a runner provider request of `impkeeper run`/`serve` is in flight, the request is cancelled instead of running to completion, including a stalled stream.
+- **Required behaviour:** no provider failure handling (no breaker, quota or failover effect), no retry, no paid fallback, the owner's task status is kept, the partial answer is never stored, confirmed and uncertain effects are untouched, usage of the cancelled call stays unknown; lease-fenced; redaction unchanged.
+- **Proposed contract:** runner contract 33, provider contract 7 (transport cancellation signal), interface contract 42 (pause confirmation text). Schema, event types, routes, response keys and dependencies unchanged.
+- **Touched paths:** `crates/impkeeper-providers/`, `crates/impkeeper-orchestrator/src/runner.rs`, `crates/impkeeper-cli/tests/`, the pause confirmation text and version constant in `ui/`, and the matching contract documents.
+- **Non-goals:** cancelling running tools or shell processes, delegation workers, steering invalidations mid-call, connection setup interruption, live provider calls, schema migration.
+- **Acceptance (fixture-backed, local, no live call):** test-first loopback tests for pause, stop, cancel and emergency stop during a slow provider stream; the same stream completes without a control action; a stalled response is cancelled before its request timeout on both transports; resume works without repeating a confirmed effect. All Rust, documentation and UI gates pass.
+- **Budget:** maximum three agent-hours, EUR 0.
 
 ## Runner contract verification and version record
 
