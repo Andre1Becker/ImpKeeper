@@ -501,7 +501,7 @@ Under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on
 - **Budget:** EUR 0, local fixtures only, no new dependency, no provider call.
 - **Finding:** the service run has no producer of diffs. Showing diffs needs a tool that records them first; it is out of this slice.
 
-**Local result (2026-12-26, not yet reviewed, no CI):**
+**Local result (2026-12-26, before review):**
 
 - Route, storage lookup, shared citation rules (`impkeeper_core::citation`) and the UI loading in `LiveEventList.tsx`. Product API contract 17, interface contract 43; no migration or schema change. `LIVE_PRODUCT_API_CONTRACT_VERSION` consumers and `scripts/mvp/` literals follow; the scripts were not run.
 - `cargo fmt --check` and clippy with `-D warnings`: exit 0. `cargo test --workspace --all-targets --locked --no-fail-fast`: 1603 passed, 1 failed, exit 101. The failure is `approval_requests_are_bounded_reused_and_always_expire` in `extension_command.rs`: an approval lifetime read 599 seconds instead of 600. This slice changes only the product contract version literal in that file, not the failing test. That test binary then passed three times (15 of 15). The failing assertion raced a second boundary and is fixed in a separate test-only commit.
@@ -511,6 +511,10 @@ Under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on
 - **Independent review:** no blocking finding, two important (untested project/task SQL scoping; stale versions in `ui/README.md`) and minor ones; fixed in `95aec9c`. A pre-existing approval-lifetime test race was fixed in `bac0600`. These results supersede the first-run counts above.
 - **Final local gates on `bac0600`:** fmt, clippy `-D warnings`, docs links and commit policy exit 0; `cargo test --workspace --all-targets --locked --no-fail-fast` 1604 passed, 0 failed; UI format, lint, typecheck exit 0, unit tests 484 passed, flake policy 107 critical and 0 quarantined, `test:e2e` 107 passed.
 - **Not run:** `scripts/mvp/` against real providers, a manual real-`serve` check, physical device and screen-reader checks. Diffs remain open: the service run has no producer.
+
+**Review and fixes (2026-12-26):** independent review found one blocking finding (late stream updates of the ended connection restored old events and could store a cursor), two important ones (a write with an unknown outcome was dropped silently; the interface contract bump was missing) and minor ones (write and load busy flags across connections). All are fixed, each code fix with a jsdom test that fails when the fix is removed.
+
+- Final tree, exit 0: `npm run format:check`, `lint`, `typecheck`, `test` (494 passed), `policy:check` (108 critical, 0 quarantined), `build`, `test:e2e` (108 passed), `desktop:build`, `desktop:smoke`; `cargo fmt --check`, clippy with `-D warnings`, `cargo test --workspace --all-targets --locked` (1604 passed, 0 failed); `node scripts/live-browser-check.mjs` (26 checks); `gitleaks` on the staged change.
 
 ## Proposed slice — second-device view: ended session in the live UI
 
@@ -531,4 +535,12 @@ Under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on
 - **Allowed files:** `ui/packages/design-system/src/`, `ui/apps/web/tests/`, `ui/apps/web/e2e/`, `ui/flake-policy.json`, `ui/README.md`, `scripts/live-browser-check.mjs`, interface contract documents and this package's documentation. Tools: local Rust and Node toolchains and Chromium.
 - **Acceptance:** jsdom: stream, read and write `401` answers end the session; drafts survive re-enrollment and replay is complete; a stale `401` from an earlier connection is ignored. Chromium at 390 px with a mocked API: ended state, focus, no horizontal overflow, axe clean. Real `impkeeper serve` over loopback at phone width: restart ends the session visibly, a reissued token reconnects and replays all events. UI format, lint, typecheck, unit, policy, build and e2e gates and docs links pass. New tests fail without the change.
 - **Budget:** maximum 4 agent-hours, EUR 0, local fixtures only, no provider call.
+
+**Local result (2026-12-26, not yet reviewed, no CI):**
+
+- `LiveWorkspace.tsx` sends every authorized request through one fetch wrapper that recognizes the two session refusals. Interface contract 44 and [ADR 0170](../../adr/0170-wp13-live-ended-session.md); no API or Rust change.
+- Against the unchanged component: 3 of the 70 live-workspace jsdom tests failed, the new Chromium test failed and `scripts/live-browser-check.mjs` failed after 18 checks. The stale-refusal test passes without the change; it guards the epoch check.
+- With the change, from `ui/`, exit 0: `npm run format:check`, `lint`, `typecheck`, `test` (487 passed), `policy:check` (108 critical, 0 quarantined), `build`, `test:e2e` (108 passed). Docs links: 1 passed.
+- Real process, loopback with the fixture provider: `node scripts/live-browser-check.mjs` passed 26 checks, including a restart that ends the session at 390 px and a reissued token that replays all 15 events. This is not live provider evidence.
+- Not run: LAN TLS, a physical phone, screen reader, desktop smoke and the Rust workspace gates apart from docs links. Real revocation and one-hour expiry were not exercised against `serve`; the restart covers the `401 authentication required` path and the mocked tests the revoked label.
 

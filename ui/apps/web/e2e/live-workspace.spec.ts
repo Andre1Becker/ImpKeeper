@@ -3127,6 +3127,44 @@ test('live Workbench is one column without horizontal scroll on a phone width', 
   await expectReachable(page, 390, 844);
 });
 
+test('live Workbench shows an ended session on a phone width and reconnects with a new token', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  expectedConsoleErrors = [
+    'Failed to load resource: the server responded with a status of 401 (Unauthorized)',
+  ];
+  await installLiveRoutes(page);
+  await page.goto(`/?live=1&project=${golden.project_id}`);
+  await connect(page);
+  await expect(page.getByTestId('live-resync')).toBeVisible();
+  await page.getByTestId('live-draft').fill('draft: kept across revocation');
+
+  // The owner revokes this session: the next request is refused.
+  const refusal = `**/api/v1/projects/${golden.project_id}/tasks`;
+  await page.route(refusal, (route) =>
+    route.fulfill({
+      status: 401,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'session expired or revoked' }),
+    }),
+  );
+  await page.getByTestId('live-reload-tasks').click();
+  const ended = page.getByTestId('live-session-ended');
+  await expect(ended).toContainText('Session expired or revoked');
+  await expect(ended).toContainText('new one-time enrollment token');
+  await expect(ended).toBeFocused();
+  await expect(ended).toBeInViewport();
+  await expect(page.getByTestId('live-task-list')).toHaveCount(0);
+  expect(await horizontalOverflow(page)).toEqual([]);
+  expect(await axeViolations(page)).toEqual([]);
+
+  await page.unroute(refusal);
+  await connect(page, RENEWED_TOKEN);
+  await expect(ended).toHaveCount(0);
+  await expect(page.getByTestId('live-draft')).toHaveValue('draft: kept across revocation');
+});
+
 // 640x360 is the CSS viewport of a 1280x720 window at 200 % zoom.
 test('live Workbench stays reachable at the 200 percent zoom equivalent', async ({ page }) => {
   await expectReachable(page, 640, 360);

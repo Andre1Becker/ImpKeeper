@@ -27,6 +27,14 @@ Topic file of the [interface contract](interface-contracts.md). The [field table
   - the only additional requests are explicit owner reauthentication, confirmation-gated task submission, confirmation-gated task controls, confirmation-gated steering (optional note plus optional invalidated steps and approvals), the explicit emergency-stop report read and confirmation-gated activation and release requests, the explicit approval inbox read and confirmation-gated approval decisions, the explicit route-scope listing read, the confirmation-gated route-scope set, clear and pin-approval requests and the explicit extensions read as described below and in the [approval, route-scope and emergency-stop topics](interface-live-governance-contracts.md).
   - The same-origin browser stream acceptance in the WP02 boundary is [ADR 0106](../adr/0106-wp02-same-origin-browser-streams.md).
 
+- **Ended session:** an authorized request of the connected view that answers `401 authentication required` or `401 session expired or revoked` (expiry, revocation or a service restart) ends the session in the client. A refusal belonging to an earlier connection is ignored.
+  - The view drops the CSRF token, the reauthentication secret and state, open confirmations and loaded data, clears the stored cursor of the followed task and returns to the connect form with the project kept and the enrollment token empty.
+  - A focused `role="alert"` banner (`data-testid="live-session-ended"`) names the refusal and says that a new one-time enrollment token is needed and nothing is sent again.
+  - If a write other than reauthentication was in flight, unanswered or failed with a `5xx` status during the ended connection, the banner also says that its outcome is unknown and must be checked after reconnecting before it is sent again.
+  - Late stream updates of the ended connection are ignored and store no cursor.
+  - Stored composer and goal drafts stay (`Disconnect` still empties the goal draft). Nothing is retried or resubmitted.
+  - There is no polling: an idle view with no followed stream notices on its next request ([ADR 0170](../adr/0170-wp13-live-ended-session.md)).
+
 ## Live Workbench layout
 
 The layout changes presentation only: it adds no request, route, stored data or write action ([ADR 0165](../adr/0165-wp13-live-workbench-layout.md)).

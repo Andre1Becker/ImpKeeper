@@ -15,7 +15,9 @@
  * summary's scope hash. The read-only Extensions section loads the project's
  * live extension metadata only on explicit request and never offers install,
  * review, activate, deactivate or revoke controls. Composer drafts are kept
- * in local storage per project and task and are never sent.
+ * in local storage per project and task and are never sent. When the service
+ * answers that the session is gone, the view drops everything it holds for that
+ * session, keeps the drafts and returns to the connect form.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
@@ -431,6 +433,74 @@ export function LiveWorkspace({
   retryDelayMs,
   storage = defaultStorage(),
 }: LiveWorkspaceProps) {
+  // Every authorized request goes through this, so a session the service no
+  // longer accepts ends the view whichever request notices it first.
+  const sessionEpochRef = useRef(0);
+  // Writes of the current connection whose outcome the view does not know.
+  const openWritesRef = useRef(0);
+  const unconfirmedWriteRef = useRef(false);
+  const endSessionRef = useRef<(label: string) => void>(() => {});
+  const sessionFetch = useCallback<typeof fetch>(
+    async (input, init) => {
+      const epoch = sessionEpochRef.current;
+      // Every write is a POST; a reauthentication changes nothing to check.
+      const write = init?.method === 'POST' && !String(input).endsWith('/api/v1/auth/reauth');
+      if (write) {
+        openWritesRef.current += 1;
+      }
+      // Unanswered, broken off or failed in the service: it may have applied.
+      const settle = (unconfirmed: boolean) => {
+        if (write && sessionEpochRef.current === epoch) {
+          openWritesRef.current -= 1;
+          unconfirmedWriteRef.current ||= unconfirmed;
+        }
+      };
+      let response: Response;
+      let text = '';
+      try {
+        response = await (fetchImpl ?? fetch)(input, init);
+        if (write || response.status === 401) {
+          text = await response.text();
+        }
+      } catch (failure) {
+        settle(true);
+        throw failure;
+      }
+      // A 401 refuses the request before it has any effect.
+      settle(response.status >= 500);
+      if (!write && response.status !== 401) {
+        return response;
+      }
+      if (response.status === 401) {
+        let label: unknown;
+        try {
+          label = (JSON.parse(text) as { error?: unknown } | null)?.error;
+        } catch {
+          label = undefined;
+        }
+        // A refusal of an earlier connection never ends the current one.
+        if (
+          (label === 'authentication required' || label === 'session expired or revoked') &&
+          sessionEpochRef.current === epoch
+        ) {
+          endSessionRef.current(label);
+        }
+      }
+      return {
+        ok: response.ok,
+        status: response.status,
+        headers: response.headers,
+        body: null,
+        text: async () => text,
+      } as unknown as Response;
+    },
+    [fetchImpl],
+  );
+  const [sessionEnded, setSessionEnded] = useState<{
+    label: string;
+    writeUnknown: boolean;
+  } | null>(null);
+  const sessionEndedRef = useRef<HTMLDivElement | null>(null);
   const baseResult = validateLiveApiBase(apiBase);
   const base = baseResult.ok ? baseResult.value : '';
   const [projectInput, setProjectInput] = useState(
@@ -577,7 +647,6 @@ export function LiveWorkspace({
   const emergencyFocusReturnRef = useRef<HTMLButtonElement | null>(null);
   const emergencyConfirmRef = useRef<HTMLButtonElement | null>(null);
   const emergencyFallbackRef = useRef<HTMLButtonElement | null>(null);
-  const sessionEpochRef = useRef(0);
   const taskListRef = useRef<LiveTaskList | null>(null);
 
   useEffect(() => {
@@ -585,6 +654,10 @@ export function LiveWorkspace({
   }, [taskList]);
 
   const resetWriteState = useCallback(() => {
+    openWritesRef.current = 0;
+    unconfirmedWriteRef.current = false;
+    writeBusyRef.current = false;
+    setWriteBusy(false);
     setReauthSecret('');
     setReauthActive(false);
     setTaskIdInput('');
@@ -700,7 +773,15 @@ export function LiveWorkspace({
   const loadTasks = useCallback(
     async (project: string): Promise<LiveTaskList | null> => {
       setBusy(true);
-      const result = await fetchLiveTaskList({ apiBase: base, projectId: project, fetchImpl });
+      const epoch = sessionEpochRef.current;
+      const result = await fetchLiveTaskList({
+        apiBase: base,
+        projectId: project,
+        fetchImpl: sessionFetch,
+      });
+      if (sessionEpochRef.current !== epoch) {
+        return null;
+      }
       setBusy(false);
       if (!result.ok) {
         setTaskList(null);
@@ -718,7 +799,7 @@ export function LiveWorkspace({
       });
       return result.value;
     },
-    [base, fetchImpl],
+    [base, sessionFetch],
   );
 
   const connect = async () => {
@@ -733,6 +814,7 @@ export function LiveWorkspace({
     sessionEpochRef.current += 1;
     setBusy(true);
     setError(null);
+    setSessionEnded(null);
     const enrolled = await enrollLiveDevice({
       apiBase: base,
       enrollmentToken: tokenInput,
@@ -775,7 +857,13 @@ export function LiveWorkspace({
         draftError = `Goal draft storage rejected: ${cleared.label}`;
       }
     }
+    dropSession(draftError);
+  };
+
+  // Forgets everything held for the current session; stored drafts stay.
+  const dropSession = (nextError: string | null) => {
     sessionEpochRef.current += 1;
+    setBusy(false);
     setCsrfToken(null);
     setConnectedProject(null);
     setTaskList(null);
@@ -787,9 +875,27 @@ export function LiveWorkspace({
     setCursorStored(false);
     setDraft('');
     setDraftLabel(null);
-    setError(draftError);
+    setError(nextError);
     resetWriteState();
   };
+
+  useEffect(() => {
+    endSessionRef.current = (label) => {
+      if (connectedProject !== null && selectedTaskId !== null) {
+        clearLiveCursor(storage, connectedProject, selectedTaskId);
+      }
+      // Read before the drop forgets it.
+      const writeUnknown = openWritesRef.current > 0 || unconfirmedWriteRef.current;
+      dropSession(null);
+      setSessionEnded({ label: liveErrorLabel(label), writeUnknown });
+    };
+  });
+
+  useEffect(() => {
+    if (sessionEnded !== null) {
+      sessionEndedRef.current?.focus();
+    }
+  }, [sessionEnded]);
 
   const reauthenticate = async () => {
     if (csrfToken === null || writeBusyRef.current) {
@@ -812,13 +918,13 @@ export function LiveWorkspace({
       apiBase: base,
       csrfToken,
       secret: reauthSecret,
-      fetchImpl,
+      fetchImpl: sessionFetch,
     });
-    writeBusyRef.current = false;
-    setWriteBusy(false);
     if (sessionEpochRef.current !== epoch) {
       return;
     }
+    writeBusyRef.current = false;
+    setWriteBusy(false);
     if (!result.ok) {
       setWriteError(writeErrorText(result.label));
       return;
@@ -879,13 +985,13 @@ export function LiveWorkspace({
       taskId,
       goal,
       csrfToken,
-      fetchImpl,
+      fetchImpl: sessionFetch,
     });
-    writeBusyRef.current = false;
-    setWriteBusy(false);
     if (sessionEpochRef.current !== epoch) {
       return;
     }
+    writeBusyRef.current = false;
+    setWriteBusy(false);
     setPendingSubmit(null);
     if (!result.ok) {
       if (result.label === LIVE_ERROR_FRESH_REAUTH) {
@@ -938,6 +1044,7 @@ export function LiveWorkspace({
     const taskId = selectedTaskId;
     const controller = new AbortController();
     let active = true;
+    const epoch = sessionEpochRef.current;
     const stored = readLiveCursor(storage, project, taskId);
     const restored = stored.ok ? stored.value : null;
     let persisted = restored;
@@ -980,12 +1087,13 @@ export function LiveWorkspace({
       taskId,
       csrfToken,
       cursor: restored,
-      fetchImpl,
+      fetchImpl: sessionFetch,
       sleepImpl,
       retryDelayMs,
       signal: controller.signal,
       onState: (next) => {
-        if (!active) {
+        // The session can end before this effect is cleaned up.
+        if (!active || sessionEpochRef.current !== epoch) {
           return;
         }
         setStreamTaskId(taskId);
@@ -1009,9 +1117,9 @@ export function LiveWorkspace({
     base,
     connectedProject,
     csrfToken,
-    fetchImpl,
     retryDelayMs,
     selectedTaskId,
+    sessionFetch,
     sleepImpl,
     storage,
     streamRun,
@@ -1243,7 +1351,7 @@ export function LiveWorkspace({
       action,
       expectedVersion,
       csrfToken,
-      fetchImpl,
+      fetchImpl: sessionFetch,
     });
     // Only the request of the current connection epoch clears the busy state:
     // disconnect/reconnect already reset it (resetWriteState), so a stale
@@ -1379,7 +1487,7 @@ export function LiveWorkspace({
       invalidatedSteps,
       invalidatedApprovals,
       csrfToken,
-      fetchImpl,
+      fetchImpl: sessionFetch,
     });
     // Only the request of the current connection epoch clears the busy state:
     // disconnect/reconnect already reset it (resetWriteState), so a stale
@@ -1440,7 +1548,7 @@ export function LiveWorkspace({
     const result = await listLiveApprovals({
       apiBase: base,
       projectId: project,
-      fetchImpl,
+      fetchImpl: sessionFetch,
     });
     if (sessionEpochRef.current !== epoch) {
       return;
@@ -1467,7 +1575,7 @@ export function LiveWorkspace({
     const result = await listLiveExtensions({
       apiBase: base,
       projectId: project,
-      fetchImpl,
+      fetchImpl: sessionFetch,
     });
     if (sessionEpochRef.current !== epoch) {
       return;
@@ -1529,7 +1637,7 @@ export function LiveWorkspace({
       decision,
       expectedScopeHash: scopeHash,
       csrfToken,
-      fetchImpl,
+      fetchImpl: sessionFetch,
     });
     // Only the request of the current connection epoch clears the busy state:
     // disconnect/reconnect already reset it (resetWriteState), so a stale
@@ -1584,7 +1692,7 @@ export function LiveWorkspace({
     const result = await listLiveRouteScope({
       apiBase: base,
       projectId: project,
-      fetchImpl,
+      fetchImpl: sessionFetch,
     });
     if (sessionEpochRef.current !== epoch) {
       return;
@@ -1877,7 +1985,7 @@ export function LiveWorkspace({
       paidFallbackAuthorized: pending.paidFallbackAuthorized,
       approvalId: pending.approvalId,
       csrfToken,
-      fetchImpl,
+      fetchImpl: sessionFetch,
     });
     if (sessionEpochRef.current !== epoch) {
       return;
@@ -1927,7 +2035,7 @@ export function LiveWorkspace({
       scopeRef: pending.scopeRef,
       approvalId: pending.approvalId,
       csrfToken,
-      fetchImpl,
+      fetchImpl: sessionFetch,
     });
     if (sessionEpochRef.current !== epoch) {
       return;
@@ -1991,7 +2099,7 @@ export function LiveWorkspace({
             pinnedProvider: pending.pinnedProvider,
             pinnedModel: pending.pinnedModel,
             csrfToken,
-            fetchImpl,
+            fetchImpl: sessionFetch,
           }
         : {
             apiBase: base,
@@ -2000,7 +2108,7 @@ export function LiveWorkspace({
             scope: pending.scope,
             scopeRef: pending.scopeRef,
             csrfToken,
-            fetchImpl,
+            fetchImpl: sessionFetch,
           },
     );
     // Only the request of the current connection epoch clears the busy state:
@@ -2055,7 +2163,7 @@ export function LiveWorkspace({
     setPendingEmergencyRelease(null);
     setEmergencyError(null);
     setEmergencyStatus(null);
-    const result = await fetchLiveEmergencyStopReport({ apiBase: base, fetchImpl });
+    const result = await fetchLiveEmergencyStopReport({ apiBase: base, fetchImpl: sessionFetch });
     // Only the request of the current connection epoch clears the busy state:
     // disconnect/reconnect already reset it (resetWriteState), so a stale
     // completion can never clear a newer in-flight load.
@@ -2129,7 +2237,7 @@ export function LiveWorkspace({
     const result = await activateLiveEmergencyStop({
       apiBase: base,
       csrfToken,
-      fetchImpl,
+      fetchImpl: sessionFetch,
     });
     // Only the request of the current connection epoch clears the busy state:
     // disconnect/reconnect already reset it (resetWriteState), so a stale
@@ -2178,7 +2286,7 @@ export function LiveWorkspace({
       expectedVersion,
       selected,
       csrfToken,
-      fetchImpl,
+      fetchImpl: sessionFetch,
     });
     if (sessionEpochRef.current !== epoch) {
       return;
@@ -2304,6 +2412,26 @@ export function LiveWorkspace({
           </header>
           <section className="sb-live-card" aria-label="Connect to the product API">
             <h2>Connect</h2>
+            {sessionEnded !== null ? (
+              <div
+                className="sb-live-banner"
+                role="alert"
+                tabIndex={-1}
+                ref={sessionEndedRef}
+                data-testid="live-session-ended"
+              >
+                <span className="ph ph-warning-circle" aria-hidden="true" />
+                <span>
+                  {sessionEnded.label}. This device is no longer connected and nothing is sent
+                  again.{' '}
+                  {sessionEnded.writeUnknown
+                    ? 'The outcome of a write sent before the session ended is unknown: after reconnecting, check whether it took effect before sending it again. '
+                    : ''}
+                  Enter a new one-time enrollment token to reconnect; drafts stored on this device
+                  are kept.
+                </span>
+              </div>
+            ) : null}
             <form
               className="sb-live-form"
               data-testid="live-connect-form"
@@ -2569,7 +2697,7 @@ export function LiveWorkspace({
                             projectId: connectedProject ?? '',
                             taskId: selectedTask.task_id,
                             seq,
-                            fetchImpl,
+                            fetchImpl: sessionFetch,
                           })
                         }
                       />

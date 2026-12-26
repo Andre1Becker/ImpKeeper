@@ -4558,7 +4558,6 @@ describe('live cursor retention across reload', () => {
       [400, 'invalid_cursor'],
       [403, 'cursor_binding_mismatch'],
       [403, 'fresh_reauth_required'],
-      [401, 'session expired or revoked'],
       [400, 'invalid_query'],
     ];
     for (const [status, error] of refusals) {
@@ -4597,6 +4596,24 @@ describe('live cursor retention across reload', () => {
       }
       cleanup();
     }
+
+    // An ended session clears it too and leaves the connected view.
+    const endedStorage = memoryStorage();
+    endedStorage.map.set(CURSOR_KEY, storedCursor('v1.rejected-cursor'));
+    const ended = apiHarness(() => jsonResponse(401, { error: 'session expired or revoked' }));
+    render(
+      <LiveWorkspace
+        storage={endedStorage}
+        fetchImpl={ended.fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    connectForm();
+    await settle();
+    expect(screen.getByTestId('live-session-ended')).toBeTruthy();
+    expect(endedStorage.map.has(CURSOR_KEY)).toBe(false);
+    cleanup();
 
     // A plain disconnect keeps the stored cursor for the next explicit connect.
     const keepStorage = memoryStorage();
@@ -5359,5 +5376,328 @@ describe('live Workbench layout', () => {
     fireEvent.click(toggle('tasks'));
     expect(left().hidden).toBe(true);
     expect(left().contains(screen.getByTestId('live-error'))).toBe(false);
+  });
+});
+
+describe('ended session on a second device', () => {
+  const REVOKED = { error: 'session expired or revoked' };
+
+  function mount(fetchImpl: typeof fetch, storage = memoryStorage()) {
+    render(
+      <LiveWorkspace
+        storage={storage}
+        fetchImpl={fetchImpl}
+        sleepImpl={async () => {}}
+        initialProject={golden.project_id}
+      />,
+    );
+    return storage;
+  }
+
+  function expectEnded(label: string) {
+    const banner = screen.getByTestId('live-session-ended');
+    expect(banner.getAttribute('role')).toBe('alert');
+    expect(banner.textContent).toContain(label);
+    expect(banner.textContent).toContain('new one-time enrollment token');
+    expect(document.activeElement).toBe(banner);
+    expect(screen.getByTestId('live-connect-form')).toBeTruthy();
+    expect(screen.queryByTestId('live-task-list')).toBeNull();
+    expect((screen.getByTestId('live-project-input') as HTMLInputElement).value).toBe(
+      golden.project_id,
+    );
+    expect((screen.getByTestId('live-token-input') as HTMLInputElement).value).toBe('');
+  }
+
+  it('leaves the view when the stream is refused and replays everything after re-enrollment', async () => {
+    const blocks = goldenFrameBlocks();
+    const { calls, fetchImpl } = apiHarness((_call, streamCalls) => {
+      if (streamCalls === 1) {
+        return streamResponse([blocks.first]);
+      }
+      return streamCalls === 2
+        ? jsonResponse(401, REVOKED)
+        : streamResponse([blocks.first, blocks.second], true);
+    });
+    const storage = mount(fetchImpl);
+    connectForm();
+    await settle(60);
+    expectEnded('Session expired or revoked');
+    expect([...storage.map.keys()].filter((key) => key.includes('.cursor.'))).toEqual([]);
+    // Nothing keeps asking once the session is gone.
+    const sent = calls.length;
+    await settle();
+    expect(calls).toHaveLength(sent);
+
+    connectForm();
+    await settle(60);
+    expect(screen.queryByTestId('live-session-ended')).toBeNull();
+    expect(screen.getByTestId('live-event-1')).toBeTruthy();
+    expect(screen.getByTestId('live-event-2')).toBeTruthy();
+    expect(calls.filter((call) => call.url.includes('/events')).at(-1)!.url).not.toContain(
+      'cursor=',
+    );
+  });
+
+  it('keeps both drafts and never resubmits when a write is refused', async () => {
+    const harness = apiHarness(() => streamResponse([], true));
+    const posts: string[] = [];
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith('/api/v1/auth/reauth')) {
+        return jsonResponse(200, golden.write.reauth!.body);
+      }
+      if (url.endsWith('/tasks') && init.method === 'POST') {
+        posts.push(url);
+        return jsonResponse(401, { error: 'authentication required' });
+      }
+      return harness.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    mount(fetchImpl);
+    connectForm();
+    await settle();
+    const type = (testId: string, value: string) =>
+      fireEvent.change(screen.getByTestId(testId), { target: { value } });
+    const click = async (testId: string) => {
+      fireEvent.click(screen.getByTestId(testId));
+      await settle();
+    };
+    type('live-draft', 'note for later');
+    type('live-reauth-secret-input', 'owner-secret');
+    await click('live-reauth-button');
+    type('live-task-id-input', 'task-new');
+    type('live-goal-input', 'Cite the failing test.');
+    await click('live-submit-review');
+    await click('live-submit-confirm');
+    expectEnded('Not signed in');
+
+    connectForm();
+    await settle();
+    expect((screen.getByTestId('live-goal-input') as HTMLInputElement).value).toBe(
+      'Cite the failing test.',
+    );
+    expect((screen.getByTestId('live-draft') as HTMLTextAreaElement).value).toBe('note for later');
+    expect((screen.getByTestId('live-reauth-secret-input') as HTMLInputElement).value).toBe('');
+    expect(screen.queryByTestId('live-submit-confirm')).toBeNull();
+    expect(posts).toHaveLength(1);
+  });
+
+  it('ignores a refusal that belongs to an earlier connection', async () => {
+    const harness = apiHarness(() => streamResponse([], true));
+    let answerOld: (value: unknown) => void = () => {};
+    let hold = false;
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (hold && url.endsWith('/approvals')) {
+        hold = false;
+        return new Promise((resolve) => {
+          answerOld = resolve;
+        });
+      }
+      return harness.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    mount(fetchImpl);
+    connectForm();
+    await settle();
+    hold = true;
+    fireEvent.click(screen.getByTestId('live-approval-load'));
+    await settle();
+    fireEvent.click(screen.getByTestId('live-disconnect'));
+    connectForm();
+    await settle();
+    await act(async () => {
+      answerOld(jsonResponse(401, REVOKED));
+    });
+    await settle();
+    expect(screen.queryByTestId('live-session-ended')).toBeNull();
+    expect(screen.getByTestId('live-task-list')).toBeTruthy();
+  });
+
+  const click = async (testId: string) => {
+    fireEvent.click(screen.getByTestId(testId));
+    await settle();
+  };
+
+  const type = (testId: string, value: string) =>
+    fireEvent.change(screen.getByTestId(testId), { target: { value } });
+
+  /** A response the test releases when it wants to. */
+  function held() {
+    let release: (value: unknown) => void = () => {};
+    let fail: (reason: unknown) => void = () => {};
+    const promise = new Promise((resolve, reject) => {
+      release = resolve;
+      fail = reject;
+    });
+    return { promise, release, fail };
+  }
+
+  /** A live stream that delivers further chunks when the test sends them. */
+  function openStream() {
+    const reads: ((value: unknown) => void)[] = [];
+    const response = {
+      ...streamResponse([]),
+      body: { getReader: () => ({ read: () => new Promise((resolve) => reads.push(resolve)) }) },
+    };
+    const send = (chunk: string) =>
+      reads.shift()!({ done: false, value: new TextEncoder().encode(chunk) });
+    return { response, send };
+  }
+
+  it('shows nothing of the ended stream after connecting to another project', async () => {
+    const harness = apiHarness((_call, streamCalls) => {
+      if (streamCalls === 1) {
+        return streamResponse([goldenFrameBlocks().first]);
+      }
+      return streamCalls === 2 ? jsonResponse(401, REVOKED) : streamResponse([], true);
+    });
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith('/projects/other/tasks')) {
+        return jsonResponse(200, { ...golden.task_list, project_id: 'other' });
+      }
+      return harness.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    mount(fetchImpl);
+    connectForm();
+    await settle(60);
+    expectEnded('Session expired or revoked');
+
+    // Stale rows would be on screen only until the new stream starts.
+    const touched: Node[] = [];
+    const collect = (records: MutationRecord[]) =>
+      touched.push(...records.flatMap((record) => [...record.addedNodes, ...record.removedNodes]));
+    const observer = new MutationObserver(collect);
+    observer.observe(document.body, { childList: true, subtree: true });
+    connectForm('other');
+    await settle(60);
+    collect(observer.takeRecords());
+    observer.disconnect();
+    expect(screen.getByTestId('live-task-list')).toBeTruthy();
+    const stale = '[data-testid="live-event-1"]';
+    expect(
+      touched.filter(
+        (node) => node instanceof Element && (node.matches(stale) || node.querySelector(stale)),
+      ),
+    ).toEqual([]);
+  });
+
+  it('stores no cursor from a frame that arrives after a read ended the session', async () => {
+    const stream = openStream();
+    const harness = apiHarness(() => stream.response);
+    const approvals = held();
+    const fetchImpl = (async (url: string, init: RequestInit = {}) =>
+      url.endsWith('/approvals')
+        ? approvals.promise
+        : harness.fetchImpl(url, init)) as unknown as typeof fetch;
+    const storage = mount(fetchImpl);
+    connectForm();
+    await settle();
+    await click('live-approval-load');
+    await act(async () => {
+      approvals.release(jsonResponse(401, REVOKED));
+      for (let index = 0; index < 10; index += 1) {
+        await Promise.resolve();
+      }
+      stream.send(goldenFrameBlocks().first);
+      for (let index = 0; index < 10; index += 1) {
+        await Promise.resolve();
+      }
+    });
+    await settle();
+    expectEnded('Session expired or revoked');
+    expect([...storage.map.keys()].filter((key) => key.includes('.cursor.'))).toEqual([]);
+  });
+
+  async function mountForSubmit(
+    post: () => unknown,
+    stream: ReturnType<typeof openStream> | null = null,
+  ) {
+    const harness = apiHarness(() => stream?.response ?? streamResponse([], true));
+    const approvals = held();
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (url.endsWith('/api/v1/auth/reauth')) {
+        return jsonResponse(200, golden.write.reauth!.body);
+      }
+      if (url.endsWith('/tasks') && init.method === 'POST') {
+        return post();
+      }
+      if (url.endsWith('/approvals')) {
+        return approvals.promise;
+      }
+      return harness.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    mount(fetchImpl);
+    connectForm();
+    await settle();
+    type('live-reauth-secret-input', 'owner-secret');
+    await click('live-reauth-button');
+    type('live-task-id-input', 'task-new');
+    type('live-goal-input', 'Cite the failing test.');
+    await click('live-submit-review');
+    await click('live-submit-confirm');
+    const endSession = async () => {
+      await click('live-approval-load');
+      await act(async () => {
+        approvals.release(jsonResponse(401, REVOKED));
+      });
+      await settle();
+    };
+    return { endSession };
+  }
+
+  const UNKNOWN = 'outcome of a write sent before the session ended is unknown';
+
+  it('reports an unknown outcome for a write still in flight', async () => {
+    const post = held();
+    const { endSession } = await mountForSubmit(() => post.promise);
+    await endSession();
+    expectEnded('Session expired or revoked');
+    expect(screen.getByTestId('live-session-ended').textContent).toContain(UNKNOWN);
+
+    // The new connection is not held busy by the request of the old one.
+    connectForm();
+    await settle();
+    expect((screen.getByTestId('live-reauth-button') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it.each([
+    ['broke off', () => Promise.reject(new TypeError('reset'))],
+    ['failed in the service', () => jsonResponse(500, { error: 'internal error' })],
+  ])('reports an unknown outcome after a write %s', async (_name, post) => {
+    const { endSession } = await mountForSubmit(post);
+    await endSession();
+    expect(screen.getByTestId('live-session-ended').textContent).toContain(UNKNOWN);
+  });
+
+  it('claims no unknown outcome when the write itself was refused', async () => {
+    await mountForSubmit(() => jsonResponse(401, REVOKED));
+    expectEnded('Session expired or revoked');
+    expect(screen.getByTestId('live-session-ended').textContent).not.toContain(UNKNOWN);
+  });
+
+  it('keeps the newer load busy when an earlier one answers late', async () => {
+    const harness = apiHarness(() => streamResponse([], true));
+    const lists: ReturnType<typeof held>[] = [];
+    let hold = false;
+    const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+      if (hold && url.endsWith('/tasks')) {
+        const list = held();
+        lists.push(list);
+        return list.promise;
+      }
+      return harness.fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    mount(fetchImpl);
+    connectForm();
+    await settle();
+    hold = true;
+    const refresh = () => screen.getByTestId('live-reload-tasks') as HTMLButtonElement;
+    await click('live-reload-tasks');
+    await click('live-disconnect');
+    connectForm();
+    await settle();
+    expect(lists).toHaveLength(2);
+    await act(async () => {
+      lists[0]!.release(jsonResponse(200, golden.task_list));
+    });
+    await settle();
+    expect(refresh().disabled).toBe(true);
   });
 });

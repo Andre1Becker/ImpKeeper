@@ -100,12 +100,14 @@ function start(command, args, output) {
 async function main() {
   const tokenFile = path.join(run, 'enroll.token');
   const reauthFile = path.join(run, 'owner.reauth');
+  const secrets = [];
   execFileSync(bin, ['enrollment', 'issue', '--token-file', tokenFile], { stdio: 'ignore' });
   const token = JSON.parse(
     execFileSync(bin, ['enrollment', 'show', '--token-file', tokenFile]).toString(),
   ).enrollment_token;
   const reauth = `reauth-${randomBytes(24).toString('hex')}`;
   writeFileSync(reauthFile, reauth, { mode: 0o600 });
+  secrets.push(token, reauth);
   cpSync(path.join(repo, 'fixtures/mvp', PROJECT), path.join(run, PROJECT), { recursive: true });
 
   const providerLog = [];
@@ -124,9 +126,7 @@ async function main() {
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   const serviceLog = [];
-  const ready = await start(
-    bin,
-    [
+  const serveArgs = [
       'serve',
       '--db',
       path.join(run, 'service.sqlite'),
@@ -157,9 +157,8 @@ async function main() {
       '--api-write',
       '--api-ui-dir',
       bundle,
-    ],
-    serviceLog,
-  );
+  ];
+  const ready = await start(bin, serveArgs, serviceLog);
   ok(ready.kind === 'product_api_ready', 'service ready with the web UI bundle');
 
   browser = await chromium.launch(
@@ -298,10 +297,44 @@ async function main() {
   await page.waitForFunction(() => window.cspViolations.length > 0);
   ok(true, 'violation listener positive control');
 
+  // A second device at phone width loses its session when the service restarts.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const recorded = await events();
+  const service = children.at(-1);
+  const exited = new Promise((resolve) => service.once('exit', resolve));
+  service.kill();
+  await exited;
+  // With the service stopped, replace the consumed token as the runbook does.
+  execFileSync(bin, ['enrollment', 'reissue', '--token-file', tokenFile], { stdio: 'ignore' });
+  const renewed = JSON.parse(
+    execFileSync(bin, ['enrollment', 'show', '--token-file', tokenFile]).toString(),
+  ).enrollment_token;
+  secrets.push(renewed);
+  await start(bin, serveArgs, serviceLog);
+  await byId('live-session-ended').waitFor();
+  ok(
+    /new one-time enrollment token/.test(await byId('live-session-ended').innerText()),
+    'restart ends the session visibly at phone width',
+  );
+  ok((await row.count()) === 0, 'ended session leaves no task data on screen');
+  await byId('live-token-input').fill(renewed);
+  await byId('live-connect').click();
+  await row.click();
+  await count.waitFor();
+  const replayDeadline = Date.now() + TIMEOUT;
+  while ((await events()) !== recorded && Date.now() < replayDeadline) {
+    await page.waitForTimeout(200);
+  }
+  ok((await events()) === recorded, `re-enrolled device replays all ${recorded} events`);
+  ok(
+    await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    'no horizontal overflow at phone width',
+  );
+
   const output = serviceLog.join('') + providerLog.join('');
   ok(output.includes('"tick"'), 'service output captured');
   ok(
-    !output.includes(token) && !output.includes(reauth),
+    !secrets.some((secret) => output.includes(secret)),
     'no secret in service or provider output',
   );
   // readFileSync throws when the database is missing; recent rows may be in the WAL.
@@ -311,7 +344,7 @@ async function main() {
     existsSync(wal) ? readFileSync(wal) : Buffer.alloc(0),
   ]);
   ok(audit.includes('/api/v1/auth/enroll'), 'audit database holds the enrollment row');
-  ok(!audit.includes(token) && !audit.includes(reauth), 'no secret in audit database');
+  ok(!secrets.some((secret) => audit.includes(secret)), 'no secret in audit database');
 }
 
 try {

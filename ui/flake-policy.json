@@ -1,6 +1,7 @@
 {
   "version": 1,
   "critical": [
+    "live Workbench shows an ended session on a phone width and reconnects with a new token",
     "keyboard-only walkthrough reaches every shell action with visible focus",
     "screen-reader announcements are grouped per change and never per event or token",
     "200 percent zoom keeps the shell usable without horizontal overflow",

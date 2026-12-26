@@ -83,3 +83,4 @@ Version 23 also regenerated `ui/packages/design-system/tests/fixtures/live-api-r
 | 41 | 2026-12-26 | [0165](../../adr/0165-wp13-live-workbench-layout.md) | Lay out the connected live view in the Workbench shell panes with collapsible, resizable side panes | `a10d222`, `1f7b666` |
 | 42 | 2026-12-26 | [0168](../../adr/0168-wp05-cancel-in-flight-provider-call.md) | Pause confirmation states that an in-flight provider call is cancelled | — |
 | 43 | 2026-12-26 | [0169](../../adr/0169-wp13-live-confirmed-tool-result.md) | An opened effect entry in the live stream loads and shows its confirmed report citation; live product API mirror at version 17 | — |
+| 44 | 2026-12-26 | [0170](../../adr/0170-wp13-live-ended-session.md) | A refused session returns the live view to the connect form, drops loaded data and the CSRF token, keeps drafts and flags a write with an unknown outcome | pending |
