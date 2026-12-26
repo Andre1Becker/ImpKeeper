@@ -1,6 +1,6 @@
 # ADR 0166 — Emergency-stop release repeats the grant revocation
 
-- Status: proposed 2026-12-26 under the standing owner approval (independent review and CI pending).
+- Status: accepted 2026-12-26 under the standing owner approval with local fixture evidence, independent review and implementation CI run [51938820353](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51938820353) on `2bf55a4`.
 - Decision scope: the release path of the [product API](../contracts/product-api-contracts.md) (`StorageProductControl`). No migration, route, response key, error label, event type or dependency.
 
 ## Context

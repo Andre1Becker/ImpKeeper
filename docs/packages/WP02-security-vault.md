@@ -1,6 +1,6 @@
 # WP02 — Policy, vault, broker and remote boundary
 
-- Status: Complete. Open remainder: Independent security review (Gate E); passkey amendment for WP16; data classes and disclosure profiles (Q278, with WP03); emergency-stop follow-ups (revocation check on release, live evidence). Status history and per-slice evidence are in the [slice evidence](evidence/WP02-security-vault-slices.md#status-history).
+- Status: Complete. Open remainder: Independent security review (Gate E); passkey amendment for WP16; data classes and disclosure profiles (Q278, with WP03); emergency-stop follow-ups (live evidence, trusted-host release check). Status history and per-slice evidence are in the [slice evidence](evidence/WP02-security-vault-slices.md#status-history).
 - Dependencies: WP00 (complete, accepted 2026-12-16); WP01 (complete, accepted 2026-12-16; implementation relies on the reviewed [foundation contracts](../contracts/foundation-contracts.md))
 - Reviewer: owner (Andre1Becker) for gate B; independent review required for vault cryptography, sandbox enforcement and the remote boundary before any control is claimed as release-ready (Round 4 Q40/Q46, ADR 0010, WP15)
 
@@ -94,7 +94,7 @@ Proposed 2026-12-16, accepted by the owner 2026-12-16 before execution:
 
 Accepted slice proposals and their results are recorded verbatim in the [WP02 slice evidence](evidence/WP02-security-vault-slices.md). New accepted slices add one line here and their detail there.
 
-- [Proposed slice — emergency-stop release repeats the grant revocation](evidence/WP02-security-vault-slices.md#proposed-slice--emergency-stop-release-repeats-the-grant-revocation)
+- [Accepted slice — emergency-stop release repeats the grant revocation](evidence/WP02-security-vault-slices.md#accepted-slice--emergency-stop-release-repeats-the-grant-revocation)
 - [Accepted slice — operator vault and provider-consent seeding commands (fixture-backed)](evidence/WP02-security-vault-slices.md#accepted-slice--operator-vault-and-provider-consent-seeding-commands-fixture-backed)
 
 ## Result

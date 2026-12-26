@@ -10,7 +10,7 @@ Last reviewed: 2026-12-26. Accepted slices are fixture-backed unless a package r
 |---|---|---|
 | [WP00 Discovery](packages/WP00-discovery.md) | Complete | — |
 | [WP01 Foundation](packages/WP01-foundation.md) | Complete | Remaining installation doctor checks (Round 23); first-run and `project new`/`profile new` wizards (Round 25) |
-| [WP02 Security and vault](packages/WP02-security-vault.md) | Complete | Independent security review (Gate E); passkey amendment for WP16; data classes and disclosure profiles (Q278, with WP03); emergency-stop follow-ups (revocation check on release, live evidence) |
+| [WP02 Security and vault](packages/WP02-security-vault.md) | Complete | Independent security review (Gate E); passkey amendment for WP16; data classes and disclosure profiles (Q278, with WP03); emergency-stop follow-ups (live evidence, trusted-host release check) |
 | [WP03 Provider adapters](packages/WP03-provider-adapters.md) | Complete (fixture scope; live smoke runs recorded) | DeepSeek price snapshot confirmation; live evidence for changed routes; live plan-quota usage probe (Round 29); data classes (Q278, with WP02) |
 | [WP04 Runtime and tools](packages/WP04-runtime-tools.md) | Complete (fixture scope) | Real toolchain execution; steering invalidation on dispatch paths other than runner and service loop; live smoke evidence |
 | [WP05 Orchestrator](packages/WP05-orchestrator.md) | In progress | Checkpoint fork (Q275); agent arbitration (second Q277 sentence); automatic impact-budget admission in runner and tool loop; cancelling an in-flight provider call; ETA (Q252/Q253) and activity-office inspector; closure and Gate C |
