@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use impkeeper_core::clock::Clock;
+use impkeeper_core::redaction::Redactor;
 use rusqlite::{Connection, OpenFlags, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -222,7 +223,17 @@ impl AuditLog {
         input: AuditInput,
         excluded: &[&str],
     ) -> Result<AuditEntry, AuditError> {
-        self.append_checked(input, excluded, false, false)
+        self.append_checked(input, excluded, false, false, None)
+    }
+
+    /// Check the decrypted credential and its encodings without retaining them
+    /// in this log. The broker target, unlike the outcome label, is caller data.
+    pub(crate) fn append_with_credential_denylist(
+        &self,
+        input: AuditInput,
+        credential: &Redactor,
+    ) -> Result<AuditEntry, AuditError> {
+        self.append_checked(input, &[], false, true, Some(credential))
     }
 
     /// Like [`Self::append_excluding`], but verifies the whole hash chain inside
@@ -242,7 +253,7 @@ impl AuditLog {
         input: AuditInput,
         excluded: &[&str],
     ) -> Result<AuditEntry, AuditError> {
-        self.append_checked(input, excluded, true, false)
+        self.append_checked(input, excluded, true, false, None)
     }
 
     /// Like [`Self::append_verified_excluding`], but also checks the `target`
@@ -253,7 +264,7 @@ impl AuditLog {
         input: AuditInput,
         excluded: &[&str],
     ) -> Result<AuditEntry, AuditError> {
-        self.append_checked(input, excluded, true, true)
+        self.append_checked(input, excluded, true, true, None)
     }
 
     fn append_checked(
@@ -262,14 +273,15 @@ impl AuditLog {
         excluded: &[&str],
         verify_chain: bool,
         caller_target: bool,
+        credential: Option<&Redactor>,
     ) -> Result<AuditEntry, AuditError> {
-        fn contains(value: &serde_json::Value, secret: &str) -> bool {
+        fn contains(value: &Value, matches: &impl Fn(&str) -> bool) -> bool {
             match value {
-                serde_json::Value::String(text) => text.contains(secret),
-                serde_json::Value::Array(items) => items.iter().any(|item| contains(item, secret)),
-                serde_json::Value::Object(fields) => fields
+                Value::String(text) => matches(text),
+                Value::Array(items) => items.iter().any(|item| contains(item, matches)),
+                Value::Object(fields) => fields
                     .iter()
-                    .any(|(key, item)| key.contains(secret) || contains(item, secret)),
+                    .any(|(key, item)| matches(key) || contains(item, matches)),
                 _ => false,
             }
         }
@@ -289,30 +301,29 @@ impl AuditLog {
                 ]
                 .iter()
                 .any(|field| field.contains(secret.as_str()))
-                    || contains(&input.detail, secret.as_str())
+                    || contains(&input.detail, &|text| text.contains(secret.as_str()))
             });
-        let excluded_hit = excluded
-            .iter()
-            .copied()
-            .filter(|secret| !secret.is_empty())
-            .any(|secret| {
-                (caller_target && input.target.contains(secret))
-                    || project_id.contains(secret)
-                    || input.actor.contains(secret)
-                    || contains(&input.detail, secret)
-            });
+        let matches_excluded = |text: &str| {
+            credential.is_some_and(|redactor| redactor.contains_secret(text))
+                || excluded
+                    .iter()
+                    .any(|secret| !secret.is_empty() && text.contains(secret))
+        };
+        let excluded_hit = (caller_target && matches_excluded(&input.target))
+            || matches_excluded(project_id)
+            || matches_excluded(&input.actor)
+            || contains(&input.detail, &matches_excluded);
         if contains_forbidden_key(&input.detail) || forbidden_hit || excluded_hit {
             return Err(AuditError::SecretInEntry);
         }
         let detail_json =
             serde_json::to_string(&input.detail).map_err(|_| AuditError::Serialization)?;
-        let mut detail_secrets = self
-            .forbidden_values
-            .iter()
-            .map(String::as_str)
-            .chain(excluded.iter().copied())
-            .filter(|secret| !secret.is_empty());
-        if detail_secrets.any(|secret| detail_json.contains(secret)) {
+        if matches_excluded(&detail_json)
+            || self
+                .forbidden_values
+                .iter()
+                .any(|secret| !secret.is_empty() && detail_json.contains(secret))
+        {
             return Err(AuditError::SecretInEntry);
         }
         // Appends run inside callers that hold their own locks, so a poisoned

@@ -263,7 +263,8 @@ struct TlsFixtureServer {
     handle: Option<thread::JoinHandle<Vec<Value>>>,
 }
 
-fn start_tls_server(responses: Vec<&'static [u8]>) -> (TlsFixtureServer, String) {
+fn start_tls_server(responses: Vec<&[u8]>) -> (TlsFixtureServer, String) {
+    let responses: Vec<_> = responses.into_iter().map(<[u8]>::to_vec).collect();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind TLS fixture");
     let port = listener.local_addr().expect("fixture addr").port();
     listener
@@ -526,7 +527,15 @@ fn run_provider_route_completes_with_broker_credentials_over_tls() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("cli.sqlite");
     let root = project_root(dir.path());
-    let (server, cert_pem) = start_tls_server(vec![TOOL_TURN, CITATION_TURN]);
+    let echoing_citation = std::str::from_utf8(CITATION_TURN).unwrap().replace(
+        "wp04-citation-turn",
+        &format!("wp04-citation-turn-{SECRET}"),
+    );
+    assert!(
+        echoing_citation.contains(SECRET),
+        "TLS fixture must echo the key"
+    );
+    let (server, cert_pem) = start_tls_server(vec![TOOL_TURN, echoing_citation.as_bytes()]);
     let fixture = prepare_route_fixture(
         dir.path(),
         server.port,
@@ -537,6 +546,8 @@ fn run_provider_route_completes_with_broker_credentials_over_tls() {
     let out = cli(&run_route_args(&db, &root, &fixture.route_file));
     let requests = server.finish();
 
+    assert_secret_absent("stdout", out.stdout.as_bytes());
+    assert_secret_absent("stderr", out.stderr.as_bytes());
     assert!(
         out.success,
         "run failed: stdout={} stderr={}",
@@ -558,10 +569,24 @@ fn run_provider_route_completes_with_broker_credentials_over_tls() {
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0]["stream"], true);
     assert_eq!(requests[1]["stream"], true);
-    assert_secret_absent("stdout", out.stdout.as_bytes());
-    assert_secret_absent("stderr", out.stderr.as_bytes());
     assert_file_and_wal_clean("orchestrator db", &db);
     assert_file_and_wal_clean("broker audit", &fixture.broker_audit_db);
+    let audit = AuditLog::open_existing(&fixture.broker_audit_db, Arc::new(SystemClock)).unwrap();
+    assert_secret_absent(
+        "verified broker audit export",
+        &audit.export_verified().unwrap(),
+    );
+    assert_eq!(
+        audit
+            .verify_chain()
+            .unwrap()
+            .iter()
+            .filter(|row| row.action == "credential_use"
+                && row.outcome == "allowed"
+                && row.target == "localhost")
+            .count(),
+        2
+    );
     assert_file_and_wal_clean("grant store", &fixture.grant_store_file);
     assert_file_and_wal_clean("vault", &fixture.vault_file);
     assert_file_and_wal_clean("capability db", &fixture.capability_db);

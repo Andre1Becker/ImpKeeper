@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -6,6 +7,7 @@ use impkeeper_core::redaction::Redactor;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 use crate::approvals::{ApprovalError, ApprovalOutcome, ApprovalScope, ApprovalStore};
 use crate::audit::{AuditAction, AuditInput, AuditLog};
@@ -312,6 +314,86 @@ pub struct Broker {
     audit: Arc<AuditLog>,
     clock: Arc<dyn Clock>,
     redactor: Redactor,
+}
+
+fn with_lossy_text<T>(bytes: &[u8], use_text: impl FnOnce(&str) -> T) -> T {
+    match String::from_utf8_lossy(bytes) {
+        Cow::Borrowed(text) => use_text(text),
+        Cow::Owned(text) => use_text(&Zeroizing::new(text)),
+    }
+}
+
+// Probe a possible JSON-escaped spelling without changing what the worker
+// returned or serializing the credential to build a match pattern. This is
+// deliberately only a refusal check, not a JSON parser or an output decoder.
+fn unescape_json_layer(input: &str) -> Option<Zeroizing<String>> {
+    if !input.contains('\\') {
+        return None;
+    }
+    let mut decoded = Zeroizing::new(String::with_capacity(input.len()));
+    let mut remaining = input;
+    let mut changed = false;
+    while let Some((prefix, tail)) = remaining.split_once('\\') {
+        decoded.push_str(prefix);
+        let escape = match tail.as_bytes().first() {
+            Some(b'u') => unicode_escape(tail),
+            Some(b'"' | b'\\' | b'/') => Some((char::from(tail.as_bytes()[0]), 1)),
+            Some(b'b') => Some(('\u{8}', 1)),
+            Some(b'f') => Some(('\u{c}', 1)),
+            Some(b'n') => Some(('\n', 1)),
+            Some(b'r') => Some(('\r', 1)),
+            Some(b't') => Some(('\t', 1)),
+            _ => None,
+        };
+        if let Some((ch, len)) = escape {
+            decoded.push(ch);
+            remaining = &tail[len..];
+            changed = true;
+        } else {
+            decoded.push('\\');
+            remaining = tail;
+        }
+    }
+    decoded.push_str(remaining);
+    changed.then_some(decoded)
+}
+
+fn unicode_escape(tail: &str) -> Option<(char, usize)> {
+    fn unit(hex: &str) -> Option<u16> {
+        if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        u16::from_str_radix(hex, 16).ok()
+    }
+    let first = unit(tail.get(1..5)?)?;
+    if (0xd800..=0xdbff).contains(&first) {
+        let second = unit(tail.get(5..11)?.strip_prefix("\\u")?)?;
+        Some((char::decode_utf16([first, second]).next()?.ok()?, 11))
+    } else {
+        Some((char::from_u32(u32::from(first))?, 5))
+    }
+}
+
+fn contains_credential_echo(scoped: &Redactor, input: &str) -> bool {
+    // The provider path can have an HTTP response envelope, provider JSON,
+    // and JSON inside a provider field. Never forward a decoded probe value.
+    const JSON_ESCAPE_LAYERS: usize = 3;
+    let mut decoded;
+    let mut text = input;
+    for layer in 0..=JSON_ESCAPE_LAYERS {
+        if scoped.contains_secret(text) {
+            return true;
+        }
+        if layer == JSON_ESCAPE_LAYERS {
+            break;
+        }
+        let Some(next) = unescape_json_layer(text) else {
+            break;
+        };
+        decoded = next;
+        text = &decoded;
+    }
+    false
 }
 
 fn audit_fail(err: impl std::fmt::Debug) -> BrokerError {
@@ -706,55 +788,64 @@ impl Broker {
             }
         };
 
+        // Match only the credential already decrypted for this call. Do not
+        // register it with the shared broker redactor or retain it in the audit log.
+        let scoped = with_lossy_text(secret.expose(), |text| Redactor::new([text]))
+            .map_err(|_| BrokerError::RedactionFailed)?;
+        let append_audit = |action, outcome: &str, detail| {
+            self.audit.append_with_credential_denylist(
+                AuditInput {
+                    project_id: Some(req.project_id.clone()),
+                    actor: req.agent.clone(),
+                    action,
+                    target: req.target.host.clone(),
+                    outcome: outcome.into(),
+                    detail,
+                },
+                &scoped,
+            )
+        };
+
         // 7. Inject into the authorized worker call only. The worker receives
         //    a temporary slice; its output is sanitized before returning.
-        let output = worker(secret.expose()).map_err(|_| {
-            let _ = self.audit.append(AuditInput {
-                project_id: Some(req.project_id.clone()),
-                actor: req.agent.clone(),
-                action: AuditAction::CredentialUse,
-                target: req.target.host.clone(),
-                outcome: "worker_failed".into(),
-                detail: serde_json::json!({
+        let output = Zeroizing::new(worker(secret.expose()).map_err(|error| {
+            drop(Zeroizing::new(error));
+            let _ = append_audit(
+                AuditAction::CredentialUse,
+                "worker_failed",
+                serde_json::json!({
                     "credential_ref": req.credential_ref, "tool": req.tool, "operation": req.operation
                 }),
-            });
+            );
             BrokerError::WorkerFailed
-        })?;
-        let raw_output = String::from_utf8_lossy(&output).to_string();
-        let sanitized = self.redactor.redact_str(&raw_output);
-        let secret_text = String::from_utf8_lossy(secret.expose()).to_string();
-        if !secret_text.is_empty() && sanitized.contains(&secret_text) {
-            let _ = self.audit.append(AuditInput {
-                project_id: Some(req.project_id.clone()),
-                actor: req.agent.clone(),
-                action: AuditAction::CredentialDenied,
-                target: req.target.host.clone(),
-                outcome: "redaction_failed".into(),
-                detail: serde_json::json!({"reason": "redaction_failed", "credential_ref": req.credential_ref}),
-            });
+        })?);
+        let mut sanitized = Zeroizing::new(with_lossy_text(&output, |text| {
+            self.redactor.redact_str_with(&scoped, text)
+        }));
+        if contains_credential_echo(&scoped, &sanitized) {
+            let _ = append_audit(
+                AuditAction::CredentialDenied,
+                "redaction_failed",
+                serde_json::json!({"reason": "redaction_failed", "credential_ref": req.credential_ref}),
+            );
             return Err(BrokerError::RedactionFailed);
         }
 
-        self.audit
-            .append(AuditInput {
-                project_id: Some(req.project_id.clone()),
-                actor: req.agent.clone(),
-                action: AuditAction::CredentialUse,
-                target: req.target.host.clone(),
-                outcome: "allowed".into(),
-                detail: serde_json::json!({
-                    "credential_ref": req.credential_ref,
-                    "credential_version": credential_version,
-                    "tool": req.tool,
-                    "operation": req.operation,
-                    "task_id": req.task_id,
-                    "domain": req.target.host,
-                }),
-            })
-            .map_err(audit_fail)?;
+        append_audit(
+            AuditAction::CredentialUse,
+            "allowed",
+            serde_json::json!({
+                "credential_ref": req.credential_ref,
+                "credential_version": credential_version,
+                "tool": req.tool,
+                "operation": req.operation,
+                "task_id": req.task_id,
+                "domain": req.target.host,
+            }),
+        )
+        .map_err(audit_fail)?;
         Ok(BrokerResponse {
-            sanitized_output: sanitized,
+            sanitized_output: std::mem::take(&mut *sanitized),
             credential_version,
             target_host: req.target.host.clone(),
         })
@@ -855,6 +946,10 @@ mod tests {
     }
 
     fn fixture() -> Fixture {
+        fixture_with_redactor(Redactor::new([CANARY_A, CANARY_B]).unwrap())
+    }
+
+    fn fixture_with_redactor(redactor: Redactor) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let vault_path = dir.path().join("vault.syn");
         let audit_path = dir.path().join("audit.db");
@@ -892,13 +987,7 @@ mod tests {
         vault.lock();
         let audit = Arc::new(AuditLog::open(&audit_path, clock_dyn.clone()).unwrap());
         let approvals = Arc::new(ApprovalStore::new(Box::new(SharedClock(clock.clone()))));
-        let broker = Broker::new(
-            vault,
-            approvals.clone(),
-            audit,
-            clock_dyn,
-            Redactor::new([CANARY_A, CANARY_B]).unwrap(),
-        );
+        let broker = Broker::new(vault, approvals.clone(), audit, clock_dyn, redactor);
         Fixture {
             _dir: dir,
             vault_path,
@@ -1018,6 +1107,117 @@ mod tests {
         unsafe {
             std::env::remove_var("IMPKEEPER_TEST_PROVIDER_KEY");
         }
+    }
+
+    #[test]
+    fn decrypted_key_redacts_raw_and_encoded_output_without_startup_registration() {
+        let configured = "WP02_CONFIGURED_REDACTION_CONTROL";
+        let f = fixture_with_redactor(Redactor::new([configured]).unwrap());
+        f.broker.unlock_vault(b"owner-pass").unwrap();
+        f.broker
+            .store_grant(grant("provider-key", "project-a", "grant-a"))
+            .unwrap();
+        let encoded = CANARY_A
+            .bytes()
+            .map(|byte| format!("%{byte:02X}"))
+            .collect::<String>();
+        let response = f
+            .broker
+            .request_credential(&request("project-a", "provider-key"), &mut |secret| {
+                assert!(secret == CANARY_A.as_bytes(), "fixture key not injected");
+                Ok(
+                    format!("raw={CANARY_A}, encoded={encoded}, configured={configured}, keep=42")
+                        .into_bytes(),
+                )
+            })
+            .unwrap();
+        assert!(
+            !response.sanitized_output.contains(CANARY_A),
+            "raw key leaked"
+        );
+        assert!(
+            !response.sanitized_output.contains(&encoded),
+            "encoded key leaked"
+        );
+        assert_eq!(
+            response.sanitized_output,
+            "raw=[REDACTED], encoded=[REDACTED], configured=[REDACTED], keep=42"
+        );
+        let export = f.broker.audit.export_verified().unwrap();
+        let export = std::str::from_utf8(&export).unwrap();
+        assert!(!export.contains(CANARY_A) && !export.contains(&encoded));
+        assert!(export.contains("credential_use") && export.contains("api.allowed.test"));
+    }
+
+    #[test]
+    fn decrypted_key_blocks_credential_audit_with_secret_metadata() {
+        for worker_fails in [false, true] {
+            let f = fixture_with_redactor(Redactor::empty());
+            f.broker.unlock_vault(b"owner-pass").unwrap();
+            let mut req = request("project-a", "provider-key");
+            // The grant is allowed to specify an exact host. Grant creation
+            // itself audits only the grant id and reference, not this host.
+            let forbidden = if worker_fails {
+                // Hex is a valid host label and should also be denied by audit.
+                CANARY_A.bytes().map(|byte| format!("{byte:02x}")).collect()
+            } else {
+                CANARY_A.to_owned()
+            };
+            req.target.host = format!("{forbidden}.allowed.test");
+            req.target.host_header = req.target.host.clone();
+            let mut g = grant("provider-key", "project-a", "grant-a");
+            g.target.allowed_hosts = vec![req.target.host.clone()];
+            f.broker.store_grant(g).unwrap();
+            let before = f.broker.audit.export_verified().unwrap();
+            let result = f.broker.request_credential(&req, &mut |_| {
+                if worker_fails {
+                    Err(CANARY_A.into())
+                } else {
+                    Ok(b"ordinary output".to_vec())
+                }
+            });
+            let after = f.broker.audit.export_verified().unwrap();
+            assert!(
+                !std::str::from_utf8(&after).unwrap().contains(&forbidden),
+                "audit export leaked the key"
+            );
+            let db = std::fs::read(&f.audit_path).unwrap();
+            assert!(
+                !db.windows(forbidden.len())
+                    .any(|window| window == forbidden.as_bytes()),
+                "audit database leaked the key"
+            );
+            assert_eq!(before, after, "unsafe row must not be written");
+            assert!(matches!(
+                (worker_fails, result),
+                (false, Err(BrokerError::AuditFailed)) | (true, Err(BrokerError::WorkerFailed))
+            ));
+        }
+    }
+
+    #[test]
+    fn decrypted_key_worker_error_keeps_safe_audit_metadata_only() {
+        let f = fixture_with_redactor(Redactor::empty());
+        f.broker.unlock_vault(b"owner-pass").unwrap();
+        f.broker
+            .store_grant(grant("provider-key", "project-a", "grant-a"))
+            .unwrap();
+        let err = f
+            .broker
+            .request_credential(&request("project-a", "provider-key"), &mut |_| {
+                Err(format!("worker detail: {CANARY_A}"))
+            })
+            .unwrap_err();
+        assert!(matches!(err, BrokerError::WorkerFailed));
+        assert!(!format!("{err:?}: {err}").contains(CANARY_A));
+        let export = f.broker.audit.export_verified().unwrap();
+        let export = std::str::from_utf8(&export).unwrap();
+        assert!(!export.contains(CANARY_A) && !export.contains("worker detail"));
+        let audit = f.broker.audit.verify_chain().unwrap();
+        let row = audit.last().unwrap();
+        assert_eq!(row.action, "credential_use");
+        assert_eq!(row.outcome, "worker_failed");
+        assert_eq!(row.target, "api.allowed.test");
     }
 
     #[test]

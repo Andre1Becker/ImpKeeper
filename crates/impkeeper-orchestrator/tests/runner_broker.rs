@@ -639,9 +639,17 @@ fn broker_route_completes_and_never_exposes_the_vault_secret() {
     let (_fixed, clock) = fixed_clock();
     let redactor = Redactor::empty();
     let mut orch = open_orchestrator(&db_path, clock.as_ref());
+    let echoed_citation = std::str::from_utf8(CITATION_TURN).unwrap().replace(
+        "wp04-citation-turn",
+        &format!("wp04-citation-turn-{SECRET}"),
+    );
+    assert!(
+        echoed_citation.contains(SECRET),
+        "fixture must echo the vault key"
+    );
     let server = FixtureServer::start(vec![
         FixtureResponse::sse(TOOL_TURN.to_vec()),
-        FixtureResponse::sse(CITATION_TURN.to_vec()),
+        FixtureResponse::sse(echoed_citation.into_bytes()),
     ]);
     let fixture = broker_fixture(dir.path(), &_fixed, Some(SECRET), Redactor::empty());
     fixture
@@ -676,7 +684,7 @@ fn broker_route_completes_and_never_exposes_the_vault_secret() {
         let authorization = captured.header("authorization").unwrap_or("");
         assert!(
             authorization.contains(SECRET),
-            "provider request must carry the vault secret: {authorization}"
+            "provider request must carry the fixture vault key"
         );
     }
     let outcome_json = serde_json::to_string(&outcome).expect("serialize outcome");
@@ -965,15 +973,37 @@ fn missing_vault_credential_fails_with_credential_unavailable() {
 }
 
 #[test]
-fn broker_response_with_unredacted_secret_echo_fails_closed() {
+fn broker_response_with_json_escaped_key_fails_closed() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("runner.sqlite");
     let root = project_root(dir.path());
     let (fixed, clock) = fixed_clock();
     let redactor = Redactor::empty();
     let mut orch = open_orchestrator(&db_path, clock.as_ref());
-    let echoing = format!("data: {{\"echo\":\"{SECRET}\"}}\n\n").into_bytes();
-    let server = FixtureServer::start(vec![FixtureResponse::sse(echoing)]);
+    // The provider JSON parser would see the original key, but it does not
+    // occur verbatim on the wire or in the broker's HTTP response envelope.
+    let escaped = SECRET
+        .bytes()
+        .map(|byte| format!("\\u{byte:04x}"))
+        .collect::<String>();
+    let echoing = format!(
+        "data: {{\"id\":\"{escaped}\",\"choices\":[{{\"delta\":{{\"content\":\"{escaped}\"}}}}]}}\n\ndata: [DONE]\n\n"
+    );
+    assert!(
+        !echoing.contains(SECRET),
+        "fixture must exercise JSON decoding"
+    );
+    let decoded: Value = serde_json::from_str(
+        echoing
+            .lines()
+            .next()
+            .unwrap()
+            .strip_prefix("data: ")
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(decoded["choices"][0]["delta"]["content"] == SECRET);
+    let server = FixtureServer::start(vec![FixtureResponse::sse(echoing.into_bytes())]);
     let fixture = broker_fixture(dir.path(), &fixed, Some(SECRET), Redactor::empty());
     fixture
         .broker

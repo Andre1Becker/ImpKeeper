@@ -2,6 +2,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use serde_json::Value;
 use thiserror::Error;
+use zeroize::{Zeroize as _, Zeroizing};
 
 pub const REDACTED: &str = "[REDACTED]";
 
@@ -16,9 +17,15 @@ pub enum RedactionError {
 /// Redacts registered secret values before persistence, streaming, export and
 /// telemetry. Fail-closed: construction rejects empty secrets and any error
 /// aborts the caller's write transaction.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Redactor {
-    secrets: Vec<String>,
+    secrets: Zeroizing<Vec<String>>,
+}
+
+impl std::fmt::Debug for Redactor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Redactor").finish_non_exhaustive()
+    }
 }
 
 impl Redactor {
@@ -27,18 +34,20 @@ impl Redactor {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        let mut secrets: Vec<String> = Vec::new();
+        let mut secrets = Zeroizing::new(Vec::new());
         for secret in inputs {
-            let secret: String = secret.into();
+            let secret = Zeroizing::new(secret.into());
             if secret.is_empty() {
                 return Err(RedactionError::EmptySecret);
             }
             // Register the raw secret plus common encodings so encoded echoes
             // are redacted too. Encoded variants shorter than 6 bytes are
             // skipped to avoid over-redacting very short secrets.
-            for variant in encoded_variants(&secret) {
+            for mut variant in encoded_variants(&secret) {
                 if !secrets.contains(&variant) {
                     secrets.push(variant);
+                } else {
+                    variant.zeroize();
                 }
             }
         }
@@ -50,18 +59,38 @@ impl Redactor {
 
     pub fn empty() -> Self {
         Self {
-            secrets: Vec::new(),
+            secrets: Zeroizing::new(Vec::new()),
         }
     }
 
     pub fn redact_str(&self, input: &str) -> String {
-        let mut out = input.to_string();
-        for secret in &self.secrets {
+        Self::redact_with(input, self.secrets.iter().map(String::as_str))
+    }
+
+    /// Apply both sets longest-first without cloning either set of secrets.
+    pub fn redact_str_with(&self, scoped: &Self, input: &str) -> String {
+        let mut secrets: Vec<&str> = self
+            .secrets
+            .iter()
+            .chain(scoped.secrets.iter())
+            .map(String::as_str)
+            .collect();
+        secrets.sort_unstable_by_key(|secret| std::cmp::Reverse(secret.len()));
+        Self::redact_with(input, secrets)
+    }
+
+    pub fn contains_secret(&self, input: &str) -> bool {
+        self.secrets.iter().any(|secret| input.contains(secret))
+    }
+
+    fn redact_with<'a>(input: &str, secrets: impl IntoIterator<Item = &'a str>) -> String {
+        let mut out = Zeroizing::new(input.to_string());
+        for secret in secrets {
             if out.contains(secret) {
-                out = out.replace(secret, REDACTED);
+                out = Zeroizing::new(out.replace(secret, REDACTED));
             }
         }
-        out
+        std::mem::take(&mut *out)
     }
 
     pub fn redact_json(&self, value: &Value) -> Result<Value, RedactionError> {
@@ -150,6 +179,19 @@ mod tests {
             Redactor::new([""]),
             Err(RedactionError::EmptySecret)
         ));
+    }
+
+    #[test]
+    fn scoped_and_configured_redactions_apply_longest_first_and_hide_debug_values() {
+        let canary = "SYNTHETIC_CORE_REDACTOR_V3";
+        let around = format!("prefix:{canary}:suffix");
+        let configured = Redactor::new([around.as_str(), "SYNTHETIC_CORE"]).unwrap();
+        let scoped = Redactor::new([canary]).unwrap();
+        assert_eq!(
+            configured.redact_str_with(&scoped, &format!("{around}/{canary}/keep")),
+            "[REDACTED]/[REDACTED]/keep"
+        );
+        assert!(!format!("{scoped:?}").contains(canary));
     }
 
     #[test]
