@@ -490,9 +490,9 @@ Under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on
 - With the follow update on toggle removed, the short-list Chromium test failed; with it restored, the full run passed.
 - Not run locally: desktop smoke and Rust workspace gates apart from the docs-link test. Browser evidence is against a mocked API, not a real `serve` process, physical phone, screen reader or touch device.
 
-## Proposed slice — confirmed tool result in the live task stream
+## Accepted slice — confirmed tool result in the live task stream
 
-**Status: proposed 2026-12-26 under the standing owner approval.** Part of [MVP task list](../../mvp-task-list.md) item 6; WP13 and the MVP demonstration gate remain open. Decision: [ADR 0169](../../adr/0169-wp13-live-confirmed-tool-result.md).
+**Status: accepted 2026-12-26 under the standing owner approval with local fixture/gate evidence and passing implementation CI run [51971529922](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51971529922) on `bac0600` (commit-policy, checks, ui, desktop); WP13 closure remains proposed.** Part of [MVP task list](../../mvp-task-list.md) item 6; WP13 and the MVP demonstration gate remain open. Decision: [ADR 0169](../../adr/0169-wp13-live-confirmed-tool-result.md).
 
 - **Objective:** an opened grouped effect entry with a confirmed event shows the report citation of that tool result, with loading, error and no-result states.
 - **Non-goals:** no diffs, no other receipt shapes, no reconciled results, no event payload or schema change, no migration.
@@ -508,4 +508,6 @@ Under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on
 - From `ui/`: format check, lint, typecheck, unit tests (480 passed), flake policy (107 critical, 0 quarantined) and `test:e2e` (build, then 107 passed) exit 0.
 - Review follow-up: route tests for foreign task and project results and for the 4096-byte bound (each fails under a matching mutant), a 15-second abort for a result request without an answer, fixed texts for client-side load failures and retry on reopening after a failure while closed.
 - The browser check mocks the product API. No real `serve` process, physical device, screen reader or desktop smoke was run.
-
+- **Independent review:** no blocking finding, two important (untested project/task SQL scoping; stale versions in `ui/README.md`) and minor ones; fixed in `95aec9c`. A pre-existing approval-lifetime test race was fixed in `bac0600`. These results supersede the first-run counts above.
+- **Final local gates on `bac0600`:** fmt, clippy `-D warnings`, docs links and commit policy exit 0; `cargo test --workspace --all-targets --locked --no-fail-fast` 1604 passed, 0 failed; UI format, lint, typecheck exit 0, unit tests 484 passed, flake policy 107 critical and 0 quarantined, `test:e2e` 107 passed.
+- **Not run:** `scripts/mvp/` against real providers, a manual real-`serve` check, physical device and screen-reader checks. Diffs remain open: the service run has no producer.

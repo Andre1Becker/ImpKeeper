@@ -1,6 +1,6 @@
 # WP12 — Interface concepts and shared shell
 
-- Status: In progress. Open remainder: Live Workbench binding remainder (activity stream with grouped tool results, diffs and anchored scrolling in the live view); second-device view; live management-view binding and controls; live vault unlock/lock; manual accessibility, keyboard and zoom checks; packaged installers; interface levels and contextual surfacing (Round 28); closure and Gate D. Status history and per-slice evidence are in the [slice evidence](evidence/WP12-interface-slices.md#status-history).
+- Status: In progress. Open remainder: Live Workbench binding remainder (diffs in the live view); second-device view; live management-view binding and controls; live vault unlock/lock; manual accessibility, keyboard and zoom checks; packaged installers; interface levels and contextual surfacing (Round 28); closure and Gate D. Status history and per-slice evidence are in the [slice evidence](evidence/WP12-interface-slices.md#status-history).
 - Dependencies: WP00 accepted for concepts; WP01 contracts for the shell. The [work plan](../work-plan.md#delivery-sequence) allows design alongside WP05.
 - Reviewer: project owner for scope and visual choice; independent accessibility and authorization review before shell acceptance.
 

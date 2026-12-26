@@ -1,6 +1,6 @@
 # ADR 0169: Confirmed tool result in the live task view
 
-**Status: proposed** (2026-12-26, standing owner approval).
+**Status: accepted** (2026-12-26, standing owner approval; independently reviewed, implementation CI passed on `bac0600`).
 
 ## Context
 
