@@ -46,8 +46,8 @@ pub struct UsageReportArgs {
     /// Write the redacted single-line TelemetryExport JSON to this new file.
     #[arg(long)]
     pub export: Option<PathBuf>,
-    /// Canary secret registered with the redactor and scanner; repeatable, never echoed.
-    #[arg(long = "canary", value_name = "VALUE")]
+    /// Guard stdout and any export with a canary secret; repeatable, never echoed.
+    #[arg(long = "canary", value_name = "VALUE", allow_hyphen_values = true)]
     pub canary: Vec<String>,
 }
 
@@ -338,69 +338,91 @@ pub fn usage_report_command(args: &UsageReportArgs) -> ExitCode {
     if let Err(error) = db.require_telemetry_schema() {
         return fail(storage_label(&error));
     }
-    if args.trace {
+    let result = if args.trace {
         let trace = match db.task_trace(&args.project, task, args.limit) {
             Ok(trace) => trace,
             Err(error) => return fail(storage_label(&error)),
         };
-        let (redactor, scanner) = match canary_gates(&args.canary) {
-            Ok(gates) => gates,
-            Err(label) => return fail(label),
-        };
-        if args.export.is_some()
-            && let Err(label) = export_telemetry(
-                &db,
-                &args.project,
-                task,
-                args.limit,
-                &args.export,
-                &redactor,
-                &scanner,
-            )
-        {
-            return fail(label);
-        }
-        if args.json {
-            match serde_json::to_string(&trace) {
-                Ok(text) => println!("{text}"),
-                Err(_) => return fail("telemetry_payload"),
-            }
-        } else {
-            print!("{}", render_trace(&trace));
-        }
-        ExitCode::SUCCESS
+        emit_report(args, &db, task, &trace, render_trace)
     } else {
         let report = match db.task_usage_report(&args.project, task) {
             Ok(report) => report,
             Err(error) => return fail(storage_label(&error)),
         };
-        let (redactor, scanner) = match canary_gates(&args.canary) {
-            Ok(gates) => gates,
-            Err(label) => return fail(label),
-        };
-        if args.export.is_some()
-            && let Err(label) = export_telemetry(
-                &db,
-                &args.project,
-                task,
-                args.limit,
-                &args.export,
-                &redactor,
-                &scanner,
-            )
-        {
-            return fail(label);
-        }
-        if args.json {
-            match serde_json::to_string(&report) {
-                Ok(text) => println!("{text}"),
-                Err(_) => return fail("telemetry_payload"),
-            }
-        } else {
-            print!("{}", render_usage_report(&report));
-        }
-        ExitCode::SUCCESS
+        emit_report(args, &db, task, &report, render_usage_report)
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(label) => fail(label),
     }
+}
+
+fn emit_report<T: serde::Serialize>(
+    args: &UsageReportArgs,
+    db: &Database,
+    task: &str,
+    record: &T,
+    render_human: fn(&T) -> String,
+) -> Result<(), &'static str> {
+    let (redactor, scanner) = canary_gates(&args.canary)?;
+    let render = || -> Result<String, &'static str> {
+        if args.json {
+            let mut text = serde_json::to_string(record).map_err(|_| "telemetry_payload")?;
+            text.push('\n');
+            Ok(text)
+        } else {
+            Ok(render_human(record))
+        }
+    };
+
+    let guarded_stdout = if args.canary.is_empty() {
+        None
+    } else {
+        let text = render()?;
+        guard_stdout(&text, args.json, &redactor, &scanner)?;
+        Some(text)
+    };
+    if args.export.is_some() {
+        export_telemetry(
+            db,
+            &args.project,
+            task,
+            args.limit,
+            &args.export,
+            &redactor,
+            &scanner,
+        )?;
+    }
+    let text = match guarded_stdout {
+        Some(text) => text,
+        None => render()?,
+    };
+    print!("{text}");
+    Ok(())
+}
+
+fn guard_stdout(
+    text: &str,
+    json: bool,
+    redactor: &Redactor,
+    scanner: &SecretScanner,
+) -> Result<(), &'static str> {
+    if redactor.contains_secret(text) || scanner.scan_bytes(text.as_bytes()) {
+        return Err("telemetry_redaction");
+    }
+    if json {
+        // Check decoded keys and values too: JSON escaping can hide a match
+        // from the byte scan. Like export, refuse rather than alter the record.
+        let value = serde_json::from_str(text).map_err(|_| "telemetry_redaction")?;
+        if redactor
+            .redact_json(&value)
+            .map_err(|_| "telemetry_redaction")?
+            != value
+        {
+            return Err("telemetry_redaction");
+        }
+    }
+    Ok(())
 }
 
 fn export_telemetry(
@@ -433,4 +455,22 @@ fn export_telemetry(
         return Err("telemetry_export_exists");
     }
     write_export(export_path, expected_bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stdout_guard_checks_decoded_json_as_well_as_rendered_bytes() {
+        let canary = r#"synthetic"marker"#.to_string();
+        let text = serde_json::json!({"value": &canary}).to_string();
+        let (redactor, scanner) = canary_gates(&[canary]).expect("valid canary");
+        assert!(!redactor.contains_secret(&text));
+        assert!(!scanner.scan_bytes(text.as_bytes()));
+        assert_eq!(
+            guard_stdout(&text, true, &redactor, &scanner),
+            Err("telemetry_redaction")
+        );
+    }
 }

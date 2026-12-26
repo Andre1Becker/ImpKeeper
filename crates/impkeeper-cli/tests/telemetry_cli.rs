@@ -558,6 +558,112 @@ fn build_sparse_fixture(dir: &tempfile::TempDir) -> PathBuf {
 }
 
 #[test]
+fn explicit_canary_guards_usage_report_and_trace_stdout_in_both_formats() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = build_fixture(&dir);
+    let db_arg = db_path.to_str().expect("path");
+    let encoded = CANARY
+        .bytes()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let mut db = Database::open_migrated(
+        &db_path,
+        &StepClock::new(T),
+        &mut DeterministicRandom::new(9),
+    )
+    .expect("open fixture");
+    db.create_task(PROJECT, &encoded, &StepClock::new(T), &Redactor::empty())
+        .expect("store synthetic encoded task identity");
+    drop(db);
+
+    for mode in [&[][..], &["--json"], &["--trace"], &["--trace", "--json"]] {
+        for (task, canary) in [(TASK, TASK), (TASK, "-task"), (encoded.as_str(), CANARY)] {
+            let mut args = vec![
+                "usage-report",
+                "--db",
+                db_arg,
+                "--project",
+                PROJECT,
+                "--task",
+                task,
+            ];
+            args.extend_from_slice(mode);
+            let ordinary = run(&args);
+            assert!(ordinary.status.success(), "{}", stderr_text(&ordinary));
+            assert!(
+                stdout_text(&ordinary).contains(task),
+                "missing positive control: {mode:?}"
+            );
+
+            let mut safe = args.clone();
+            safe.extend(["--canary", "absent-synthetic-control"]);
+            let clean = run(&safe);
+            assert!(clean.status.success(), "{}", stderr_text(&clean));
+            assert_eq!(clean.stdout, ordinary.stdout);
+            assert!(clean.stderr.is_empty());
+
+            safe.extend(["--canary", canary]);
+            let refused = run(&safe);
+            assert_failure(&refused, "telemetry_redaction");
+            assert!(refused.stdout.is_empty(), "partial stdout for {mode:?}");
+            assert!(!stderr_text(&refused).contains(canary));
+        }
+    }
+}
+
+#[test]
+fn usage_report_canary_checks_rendered_stdout_before_creating_export() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = build_fixture(&dir);
+    let db_arg = db_path.to_str().expect("path");
+    let args = [
+        "usage-report",
+        "--db",
+        db_arg,
+        "--project",
+        PROJECT,
+        "--task",
+        TASK,
+    ];
+    let plain_path = dir.path().join("plain.json");
+    let safe_path = dir.path().join("safe.json");
+    let refused_path = dir.path().join("refused.json");
+    let plain = run(&[&args[..], &["--export", plain_path.to_str().unwrap()]].concat());
+    assert!(plain.status.success(), "{}", stderr_text(&plain));
+    let safe = run(&[
+        &args[..],
+        &["--export", safe_path.to_str().unwrap(), "--canary", CANARY],
+    ]
+    .concat());
+    assert!(safe.status.success(), "{}", stderr_text(&safe));
+    assert_eq!(safe.stdout, plain.stdout);
+    let plain_export = std::fs::read(plain_path).expect("ordinary export");
+    assert_eq!(
+        std::fs::read(safe_path).expect("guarded export"),
+        plain_export
+    );
+
+    // This canary crosses human presentation syntax and is absent from export bytes.
+    let canary = "task: trace-task";
+    assert!(stdout_text(&plain).contains(canary));
+    assert!(!String::from_utf8_lossy(&plain_export).contains(canary));
+    let refused = run(&[
+        &args[..],
+        &[
+            "--export",
+            refused_path.to_str().unwrap(),
+            "--canary",
+            canary,
+        ],
+    ]
+    .concat());
+    assert_failure(&refused, "telemetry_redaction");
+    assert!(refused.stdout.is_empty());
+    assert!(!stderr_text(&refused).contains(canary));
+    assert!(!refused_path.exists());
+}
+
+#[test]
 fn usage_report_json_and_human_render_labels_costs_and_unknowns_read_only() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = build_fixture(&dir);
