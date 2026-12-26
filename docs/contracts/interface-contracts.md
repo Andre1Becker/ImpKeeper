@@ -3,10 +3,10 @@
 | Field | Value |
 |---|---|
 | Event schema | `EVENT_SCHEMA_VERSION = 1` |
-| Interface contract | `UI_CONTRACT_VERSION = 42` |
-| Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 16` |
+| Interface contract | `UI_CONTRACT_VERSION = 43` |
+| Live product API mirror | `LIVE_PRODUCT_API_CONTRACT_VERSION = 17` |
 | Owner | [WP12 Interface](../packages/WP12-interface.md) |
-| Latest change | Version 42, 2026-12-26, [ADR 0168](../adr/0168-wp05-cancel-in-flight-provider-call.md): the pause confirmation states that an in-flight provider call is cancelled |
+| Latest change | Version 43, 2026-12-26, [ADR 0169](../adr/0169-wp13-live-confirmed-tool-result.md): an opened effect entry shows its confirmed report citation |
 | History and evidence | [Version changelog](changelog/interface-contracts.md), [WP12 slice evidence](../packages/evidence/WP12-interface-slices.md), [WP13 brief](../packages/WP13-live-ui-dashboards.md) |
 | Document format | [ADR 0116](../adr/0116-contract-document-format.md) |
 
@@ -30,7 +30,7 @@ The shared web and desktop interface extends the [foundation contracts](foundati
 
 ## Versions and boundary
 
-- `UI_CONTRACT_VERSION = 42` lives in `@impkeeper/design-system` and is verified against the Rust constants `EVENT_SCHEMA_VERSION`, `API_SCHEMA_VERSION` and `CURSOR_VERSION` in `crates/impkeeper-core/src/lib.rs` by `events.test.ts`;
+- `UI_CONTRACT_VERSION = 43` lives in `@impkeeper/design-system` and is verified against the Rust constants `EVENT_SCHEMA_VERSION`, `API_SCHEMA_VERSION` and `CURSOR_VERSION` in `crates/impkeeper-core/src/lib.rs` by `events.test.ts`;
   - the pure quota-usage formatter, Q30 threshold constants/stages, percent scale, window-label charset and storage validation rules, snapshot key set and wrapper shape in `src/quota-usage.ts` are verified against the WP06/WP13 Rust source (`crates/impkeeper-core/src/quota.rs`, `crates/impkeeper-storage/src/quota.rs`, `crates/impkeeper-security/src/product_api.rs`, `crates/impkeeper-security/src/remote.rs` and `crates/impkeeper-providers/src/quota_usage.rs`) by `quota-usage.test.ts`;
   - the pure scenario-simulation tokens, chunk split, transitions and fixed labels in `src/scenario.ts` are verified by `scenario.test.ts`;
   - the cursor crypto format and claims order are verified against `crates/impkeeper-core/src/cursor.rs` and a Rust-produced cursor vector by `replay.test.ts`.
@@ -47,7 +47,7 @@ The shared web and desktop interface extends the [foundation contracts](foundati
   - The WP17 achievement catalogue (order, ids, names, kinds, slots, bounded progress targets), parser constants and shell owner-interaction labels are verified against `crates/impkeeper-core/src/activity_achievements.rs` by `achievements.test.ts`, and the Rust-generated golden achievement pages in `ui/packages/design-system/tests/fixtures/achievements-rust-golden.json` (written and compared by `crates/impkeeper-orchestrator/tests/achievements_ui_golden.rs`, five cases: `empty-masked`, `progress`, `hidden-unlocked`, `hidden-seen` and `fully-unlocked`) must all parse through `parseAchievementPage` with equal masking, bounded progress and timestamps.
   - The UI-only recorded-point replay slicing (`officeReplayPoints`, `officeReplayInput`, `officeReplayProjection`), motion state vocabulary and shared inspector labels are covered by `office.test.ts` and emit the fixed `interface_office_payload` label on malformed facts.
   - The live extensions parser constants, row shape and bounds in `src/live.ts` are verified against `crates/impkeeper-security/src/product_api.rs` (`PRODUCT_EXTENSION_*`) and `remote.rs` by `live.test.ts`.
-  - The live product API constants (`LIVE_PRODUCT_API_CONTRACT_VERSION = 16`, `LIVE_TASK_LIST_LIMIT = 256`, the nine-key task summary, three-key frame, three-key resync frame and eight-key event envelope key sets and the fixed error labels) are verified by `live.test.ts` against `crates/impkeeper-security/src/product_api.rs` (`PRODUCT_ERROR_*` constants and key sets),
+  - The live product API constants (`LIVE_PRODUCT_API_CONTRACT_VERSION = 17`, `LIVE_TASK_LIST_LIMIT = 256`, the nine-key task summary, three-key frame, three-key resync frame and eight-key event envelope key sets and the fixed error labels) are verified by `live.test.ts` against `crates/impkeeper-security/src/product_api.rs` (`PRODUCT_ERROR_*` constants and key sets),
     - `remote.rs` (non-constant error strings and the resync `RESYNC_KEYS` set) and the Rust-generated golden responses in `ui/packages/design-system/tests/fixtures/live-api-rust-golden.json` (written and compared by `crates/impkeeper-security/tests/product_api_ui_golden.rs` against the real WP02 loopback product server over a browser-shaped stream request without `Origin` and with `Sec-Fetch-Site: same-origin`: task list, task detail, two SSE event frames, an in-stream `event: resync` frame and every error/resync body) must all parse and apply through the fail-closed live parsers and stream state machine.
   - The live task control mirror (`LIVE_CONTROL_ACTIONS = ['pause', 'stop', 'cancel', 'resume']`, `LIVE_EXPECTED_VERSION_MAX = 1_000_000` bound to `PRODUCT_MAX_EXPECTED_VERSION`, the four control refusal labels bound to the `PRODUCT_ERROR_*` constants and the exact-key `{action, expected_version}` request shape) is verified by `live.test.ts`,
     - which parses every golden control response (`write.control_pause`, `write.control_stop`, `write.control_resume`, `write.control_cancel`, `write.control_version_conflict`, `write.control_invalid_transition`, `write.control_missing_checkpoint`, `write.control_invalid_body`, `write.control_not_found`, `write.control_before_reauth` and `write.control_blocked`).

@@ -489,3 +489,14 @@ Under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on
 - Chromium keeps the reader in place there through native scroll anchoring; browsers without it may shift the rows. No `scrollTop` compensation was added. Collapsing near the end can also shift the toggle, because the browser clamps `scrollTop`.
 - With the follow update on toggle removed, the short-list Chromium test failed; with it restored, the full run passed.
 - Not run locally: desktop smoke and Rust workspace gates apart from the docs-link test. Browser evidence is against a mocked API, not a real `serve` process, physical phone, screen reader or touch device.
+
+## Proposed slice — confirmed tool result in the live task stream
+
+**Status: proposed 2026-12-26 under the standing owner approval.** Part of [MVP task list](../../mvp-task-list.md) item 6; WP13 and the MVP demonstration gate remain open. Decision: [ADR 0169](../../adr/0169-wp13-live-confirmed-tool-result.md).
+
+- **Objective:** an opened grouped effect entry with a confirmed event shows the report citation of that tool result, with loading, error and no-result states.
+- **Non-goals:** no diffs, no other receipt shapes, no reconciled results, no event payload or schema change, no migration.
+- **Allowed files:** `crates/impkeeper-storage/`, `crates/impkeeper-security/`, contract version literals in tests and `scripts/mvp/`, `ui/` sources and tests, and documentation. Tools: local Rust and Node toolchains and Chromium.
+- **Acceptance:** authorized read; anonymous, revoked and foreign-project denial; unknown and unconfirmed effect; unsupported and oversized receipt; redaction failure; read-only instance; UI unit and mocked-API Chromium checks with anchored scrolling intact.
+- **Budget:** EUR 0, local fixtures only, no new dependency, no provider call.
+- **Finding:** the service run has no producer of diffs. Showing diffs needs a tool that records them first; it is out of this slice.
