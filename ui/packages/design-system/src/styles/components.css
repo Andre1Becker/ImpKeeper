@@ -3245,6 +3245,9 @@ pre {
   flex-direction: column;
   gap: 4px;
 }
+.sb-live-events[data-following='true'] {
+  overflow-anchor: none;
+}
 .sb-live-events li {
   display: flex;
   align-items: baseline;

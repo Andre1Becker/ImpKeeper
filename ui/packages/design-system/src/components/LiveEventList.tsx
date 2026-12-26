@@ -25,18 +25,34 @@ export function LiveEventList({ items }: { items: readonly ActivityItem[] }) {
     lastTopRef.current = list.scrollTop;
   };
 
-  useLayoutEffect(() => {
+  // Native anchoring is off while following (see the stylesheet), so layout changes
+  // never move the list up; only the reader does.
+  const movedUp = (list: HTMLOListElement) =>
+    list.scrollTop < lastTopRef.current - END_SLACK_PX && !atEnd(list);
+  const keepPinned = () => {
     const list = listRef.current;
     if (list === null || !followRef.current) {
       return;
     }
     // The reader may have moved up before the scroll event was delivered.
-    if (list.scrollTop < lastTopRef.current - END_SLACK_PX && !atEnd(list)) {
+    if (movedUp(list)) {
       follow(false);
       return;
     }
     toEnd(list);
-  }, [items]);
+  };
+
+  useLayoutEffect(keepPinned, [items]);
+
+  // A resize rewraps rows without new events. The callback reads only refs.
+  useLayoutEffect(() => {
+    if (listRef.current === null || typeof ResizeObserver === 'undefined') {
+      return;
+    }
+    const observer = new ResizeObserver(keepPinned);
+    observer.observe(listRef.current);
+    return () => observer.disconnect();
+  }, []);
 
   return (
     <>
@@ -46,9 +62,16 @@ export function LiveEventList({ items }: { items: readonly ActivityItem[] }) {
         data-testid="live-events"
         aria-label="Recorded events"
         tabIndex={0}
+        data-following={following}
         onScroll={(event) => {
-          lastTopRef.current = event.currentTarget.scrollTop;
-          follow(atEnd(event.currentTarget));
+          const list = event.currentTarget;
+          if (atEnd(list)) {
+            lastTopRef.current = list.scrollTop;
+            follow(true);
+          } else if (movedUp(list)) {
+            // A late scroll event after a rewrap is not at the end either, but did not move up.
+            follow(false);
+          }
         }}
       >
         {items.map((item) => (

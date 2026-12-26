@@ -68,6 +68,14 @@ Every row is exercised on recorded fixtures unless labelled build or live; fixtu
 - From `ui/`, exit 0: `npm run format:check`, `lint`, `typecheck`, `test` (472 passed), `policy:check` (104 critical, 0 quarantined), `test:e2e` (builds, then 104 passed). The new Chromium test appends to an in-page open stream with the other routes mocked.
 - Not run: desktop smoke (fixture shell unchanged), Rust workspace gates (no Rust change), a real `serve` process, a physical phone, screen readers, touch input.
 
+**Resize regression fix (2026-12-26; independent re-review and remote CI pending):**
+
+- Review finding: narrowing the list from about 700 to 300 px rewrapped rows, native scroll anchoring moved the list, and following switched off for good.
+- Fix: native anchoring is off while following and stays on for a reader away from the end; a `ResizeObserver` re-pins a following list; only a move up from the last followed position ends following, so a late scroll event after a layout change does not.
+- The existing Chromium test now uses mixed row heights and resizes between 700 and 300 px viewport widths, following and reading away from the end, with appends. It failed on the previous component (107 px from the end after a resize) and passes with the fix. Test title unchanged.
+- Known limit: if widening shrinks the content until a reader near the end is at the end, following resumes.
+- From `ui/`, exit 0: `npm run format:check`, `lint`, `typecheck`, `test` (472 passed), `policy:check` (104 critical, 0 quarantined), `test:e2e` (builds, then 104 passed).
+
 ## Slice history
 
 Accepted slice proposals and their results are recorded verbatim in the [WP13 slice evidence](evidence/WP13-live-ui-dashboards-slices.md). New accepted slices add one line here and their detail there.

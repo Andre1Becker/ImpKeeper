@@ -3262,8 +3262,16 @@ async function installOpenStream(page: Page): Promise<(seqs: number[]) => Promis
               seq,
               project_id: golden.project_id,
               task_id: taskId,
-              type: 'task_created',
-              payload: { project_id: golden.project_id, task_id: taskId },
+              // Long details wrap in a narrow pane, so row heights are mixed.
+              ...(seq % 3 === 0
+                ? {
+                    type: 'task_status_changed',
+                    payload: { from: 'running', to: 'waiting', reason: 'approval' },
+                  }
+                : {
+                    type: 'task_created',
+                    payload: { project_id: golden.project_id, task_id: taskId },
+                  }),
               state_version: seq,
               created_at: 1767225600,
               schema_version: 1,
@@ -3317,10 +3325,58 @@ test('live task stream follows the latest event, holds a scrolled position and j
   await push(range(51, 53));
   await expect.poll(fromEnd).toBeLessThanOrEqual(2);
 
+  // Narrowing rewraps the rows and native scroll anchoring moves the list without the reader.
+  const settle = () =>
+    page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+  const resize = async (width: number) => {
+    await page.setViewportSize({ width, height: 720 });
+    await settle();
+    await settle();
+  };
+  let seq = 53;
+  for (const width of [700, 300, 700, 300]) {
+    await resize(width);
+    await expect.poll(fromEnd).toBeLessThanOrEqual(2);
+    await expect(jump).toHaveAttribute('aria-disabled', 'true');
+    await push([++seq]);
+    await expect.poll(fromEnd).toBeLessThanOrEqual(2);
+    await expect(jump).toHaveAttribute('aria-disabled', 'true');
+  }
+
+  // A reader away from the end stays there through the same resizes and appends.
+  await resize(700);
+  await list.evaluate((node) => (node.scrollTop = node.scrollHeight / 2));
+  await expect(jump).toHaveAttribute('aria-disabled', 'false');
+  // The first row in view is the one the reader is on.
+  const readingRow = await list.evaluate((node) => {
+    const top = node.getBoundingClientRect().top;
+    return [...node.children]
+      .find((row) => row.getBoundingClientRect().bottom > top + 1)!
+      .getAttribute('data-testid')!;
+  });
+  const rowInView = () =>
+    page.getByTestId(readingRow).evaluate((row) => {
+      const box = row.getBoundingClientRect();
+      const view = row.parentElement!.getBoundingClientRect();
+      return box.bottom > view.top && box.top < view.bottom;
+    });
+  for (const width of [300, 700, 300]) {
+    await resize(width);
+    await push([++seq]);
+    await settle();
+    expect(await rowInView()).toBe(true);
+    expect(await fromEnd()).toBeGreaterThan(2);
+    await expect(jump).toHaveAttribute('aria-disabled', 'false');
+  }
+  await jump.click();
+  await expect.poll(fromEnd).toBeLessThanOrEqual(2);
+
   await page.setViewportSize({ width: 390, height: 844 });
   await list.evaluate((node) => (node.scrollTop = 0));
   await expect(jump).toHaveAttribute('aria-disabled', 'false');
-  await push(range(54, 55));
+  await push(range(seq + 1, seq + 2));
   expect(await top()).toBe(0);
   await jump.click();
   await expect.poll(fromEnd).toBeLessThanOrEqual(2);
