@@ -4,7 +4,7 @@ Accepted slice proposals, per-slice results and status history from the [WP05 br
 
 ## Status history
 
-- 2026-12-26: proposed [cancel an in-flight provider call](#accepted-slice--cancel-an-in-flight-provider-call) (ADR 0168, runner contract 33) under the standing owner approval.
+- 2026-12-26: [cancel an in-flight provider call](#accepted-slice--cancel-an-in-flight-provider-call) accepted fixture-backed under the standing owner approval (ADR 0168, runner contract 33); independent review verdict approve with minor findings, all addressed; implementation [CI 51962523333](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51962523333) on `5db30ef` passed all four jobs.
 
 - 2026-12-26: proposed [emergency-stop watermark gate on pre-stop approvals](#accepted-slice--emergency-stop-watermark-gate-on-pre-stop-approvals) (ADR 0160, product API contract 16, interface contract 40) under the standing owner approval; fixes finding 7 of the [WP15 live-path review](WP15-integration-release-slices.md).
 
@@ -1178,7 +1178,7 @@ The owner approved the [source-labelled ETA values slice](#accepted-slice--sourc
 
 ## Accepted slice — cancel an in-flight provider call
 
-**Status: proposed 2026-12-26 under the standing owner approval ([ADR 0168](../../adr/0168-wp05-cancel-in-flight-provider-call.md)); no implementation evidence yet.**
+**Status: accepted 2026-12-26 under the standing owner approval ([ADR 0168](../../adr/0168-wp05-cancel-in-flight-provider-call.md))**, fixture-backed, with independent review and passing [CI 51962523333](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51962523333) on `5db30ef` (checks, UI, commit policy and desktop). WP05 and Gate C remain open.
 
 - **Objective:** when the owner pauses, stops or cancels a task, or activates the emergency stop, while a runner provider request of `impkeeper run`/`serve` is in flight, the request is cancelled instead of running to completion, including a stalled stream.
 - **Required behaviour:** no provider failure handling (no breaker, quota or failover effect), no retry, no paid fallback, the owner's task status is kept, the partial answer is never stored, confirmed and uncertain effects are untouched, usage of the cancelled call stays unknown; lease-fenced; redaction unchanged.
