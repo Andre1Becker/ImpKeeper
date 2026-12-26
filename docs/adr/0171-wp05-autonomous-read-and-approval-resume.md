@@ -1,6 +1,6 @@
 # ADR 0171: Autonomous routine read and resume on a granted approval
 
-**Status: proposed** (2026-12-26, standing owner approval).
+**Status: accepted** (2026-12-26, standing owner approval; independently reviewed, implementation CI passed).
 
 ## Context
 
