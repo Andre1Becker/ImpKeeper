@@ -55,7 +55,10 @@ cargo run --locked -p impkeeper-cli -- doctor --db target/demo.sqlite
 cargo run --locked -p impkeeper-cli -- --help
 
 # Build and preview the fixture-backed web UI
-cd ui && npm ci && npm run build && npm run preview
+(cd ui && npm ci && npm run build && npm run preview)
+
+# Or pack the built UI for a service host (target/package/)
+(cd ui && npm ci) && python3 scripts/package-ui.py
 ```
 
 The [CI workflow](.github/workflows/ci.yml) is the complete list of reproducible checks. UI commands, the desktop build and smoke tests are described in [`ui/README.md`](ui/README.md); live provider smoke runs need owner authorization and follow the [live-smoke runbook](docs/runbooks/live-smoke.md).

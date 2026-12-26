@@ -78,6 +78,15 @@ To use the live web UI from the second device (a [headless browser over LAN TLS]
 
 Refused before startup: only one of `--api-tls-cert`/`--api-tls-key`, a certificate/key path that is unreadable, missing, a directory, a symlink, not a regular file, empty, control-character-bearing or over 1024 bytes (`invalid service input: api_tls`), the wildcard addresses `0.0.0.0`, `::` and the IPv4-mapped IPv6 form `::ffff:0.0.0.0` as well as multicast/broadcast addresses (`invalid service input: api_addr`) and an unparseable certificate, a mismatched certificate/key pair or an expired certificate (`product API startup failed`). A missing or unreadable path is already refused as `api_tls`. The PEM paths must be regular files: symlinked certificate layouts (for example certbot `live/` links or container secret mounts) are refused as `api_tls`, so copy the real files into place (mode 600 for the key).
 
+A host without Node uses the packaged bundle instead. Build it with `(cd ui && npm ci) && python3 scripts/package-ui.py` on a build machine, copy the archive and its `.sha256` file from `target/package/` to the service host, then run:
+
+```sh
+sha256sum -c impkeeper-web-ui-0.1.0.tar.gz.sha256
+tar -xzf impkeeper-web-ui-0.1.0.tar.gz -C ~/.local/share/impkeeper
+```
+
+Pass `--api-ui-dir ~/.local/share/impkeeper/impkeeper-web-ui-0.1.0/web`. The checksum detects a damaged copy; the archive is not signed.
+
 ## 5. Enroll the second device (one time)
 
 ```bash

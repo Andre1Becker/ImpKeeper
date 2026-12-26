@@ -553,3 +553,13 @@ Under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on
 - Real process, loopback with the fixture provider: `node scripts/live-browser-check.mjs` passed 26 checks, including a restart that ends the session at 390 px and a reissued token that replays all 15 events. This is not live provider evidence.
 - Not run: LAN TLS, a physical phone, screen reader, desktop smoke and the Rust workspace gates apart from docs links. Real revocation and one-hour expiry were not exercised against `serve`; the restart covers the `401 authentication required` path and the mocked tests the revoked label.
 
+## Accepted slice — packaged web UI bundle
+
+**Status: in progress — implementation under review and awaiting remote CI.** [MVP task list](../../mvp-task-list.md) item 6, "packaging the bundle"; decision [ADR 0174](../../adr/0174-wp13-web-ui-bundle-package.md).
+
+- **Objective:** one archive with the built web bundle that a service host can unpack and serve without Node or a checkout.
+- **Allowed paths:** `scripts/package-ui.py`, `scripts/check-ui-package.py`, `.github/workflows/ci.yml`, `ui/THIRD_PARTY_NOTICES.md` and documentation. No crate, contract, schema or dependency change.
+- **Budget:** 2 agent-hours, €0 external spend, local loopback only.
+- **Acceptance:** two builds give equal archives; checksums match the unpacked files; licence texts are included; a real `impkeeper serve --api-ui-dir` serves every unpacked file unchanged; missing index, symlink and missing notice are refused.
+- **Result (local, fixture-backed):** `python3 scripts/check-ui-package.py` passed all nine checks with 26 bundle files; archive about 1.86 MB. Independent review found the unlisted Vite/Rolldown helpers, packaging with missing licence texts, a possible hang of the check and packaging of files the service refuses; all are fixed. The refusal cases are manual runs, not CI. Manual negative runs exited 1 for a symlink in the bundle, a removed `index.html` and a changed dependency version. The first lockfile check found `scheduler` 0.28.0 shipped without a notice; the row is added.
+- **Not covered:** signing, SBOM, binaries, systemd unit, distribution packages (WP15); cross-host byte equality; no browser run from the unpacked archive (the served bytes equal the build).

@@ -113,6 +113,16 @@ jobs:
         run: cargo test --workspace --all-targets --locked
       - name: Build (release)
         run: cargo build --workspace --release --locked
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: ui/.nvmrc
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Package the web UI bundle and serve it
+        run: |
+          (cd ui && npm ci)
+          cargo build --locked -p impkeeper-cli --bins
+          python3 scripts/check-ui-package.py
       - name: Reproduce migration and event replay
         run: |
           cargo run --locked -p impkeeper-cli -- migrate --db target/ci-foundation.sqlite

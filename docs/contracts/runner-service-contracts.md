@@ -102,5 +102,6 @@ Product API exposure of `impkeeper serve` under the [runner contract](runner-con
 
 - **Flags.** The flag needs the product API group over TCP: loopback, LAN TLS or reverse proxy. Alone or with an incomplete group it is `invalid service input: api_flags`; with `--api-unix-socket` it is `api_mode`. It works with and without `--api-write`.
 - **Loading.** The directory is read once before any database is opened. Any violation of the [security contract](security-contracts.md#remote-boundary-contract) bundle rules refuses startup with `invalid service input: api_ui_dir`, without a path. A changed bundle needs a restart.
+- **Package.** `python3 scripts/package-ui.py` packs this bundle as a `tar.gz` whose `web/` directory is the value for `--api-ui-dir` ([ADR 0174](../adr/0174-wp13-web-ui-bundle-package.md)).
 - **Serving.** `GET` on a bundle path returns that file and `/` returns `index.html`. All other requests are handled as before.
 - **Compatibility.** Every accepted TCP socket, with or without the flag, now has a 30 second read and write timeout.

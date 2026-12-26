@@ -62,7 +62,7 @@ Not executed. The scenario is the [remote second-device recovery](work-plan.md#m
 Open items in the [MVP task list](mvp-task-list.md):
 
 - **4:** canary absence in model input is only observable with the loopback fixture.
-- **6:** diffs in the live view and packaging the UI bundle.
+- **6:** diffs in the live view.
 - **7:** owner manual run of local extension management on the real service.
 - **9:** demonstration run with fresh smoke runs for both providers, comparison with an uninterrupted run, redacted trace and usage report.
 - **11:** fresh independent agent review, owner manual checks, documented acceptance.
