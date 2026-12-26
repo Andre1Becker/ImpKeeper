@@ -19,6 +19,7 @@ use impkeeper_core::ids::DeterministicRandom;
 use impkeeper_core::quota::{
     LimitScope, ProjectPolicy, QuotaLabel, QuotaWindow, RouteMode, RouteScopeKind,
 };
+use impkeeper_core::task::TaskStatus;
 use impkeeper_orchestrator::{CheckpointDraft, HandoverKind, Orchestrator};
 use impkeeper_providers::capability::{
     CapabilityRegistry, ConsentDecision, ModelCapabilities, ModelDescriptor,
@@ -954,18 +955,36 @@ fn serve_v2_target_quota_wake_keeps_the_handover_binding_and_rechecks_billing() 
         assert_eq!(fixture.server_a.count(), 2);
         assert_eq!(fixture.journal_rows(), journal);
         assert_eq!(fixture.event_count(TASK, "effect_confirmed"), 1);
+        drop(orch);
+        let orch = fixture.orchestrator();
+        let resumed_task = orch.database().get_task(PROJECT, TASK).expect("task");
+        assert_eq!(
+            resumed_task.status,
+            if keep_paid_authority {
+                TaskStatus::Completed
+            } else {
+                TaskStatus::Blocked
+            }
+        );
+        let resumed_handovers = orch.list_handovers(PROJECT, TASK).expect("handovers");
+        assert_eq!(resumed_handovers, handovers);
         let attempts = orch
             .database()
             .list_attempts(PROJECT, TASK)
             .expect("attempts");
         assert_eq!(attempts.len(), 2);
-        assert_eq!(attempts[1].handover_seq, Some(handovers[0].handover_seq));
+        assert_eq!(
+            attempts[1].handover_seq,
+            Some(resumed_handovers[0].handover_seq)
+        );
         assert_eq!(
             orch.list_failover_decisions(PROJECT, TASK)
                 .expect("decisions")
                 .len(),
             1
         );
+        fixture.server_a.finish();
+        fixture.server_b.finish();
     }
 }
 
