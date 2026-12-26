@@ -1,6 +1,6 @@
 # ADR 0167 — WP13 grouped effect activity in the live task stream
 
-- Status: proposed 2026-12-26 under the standing owner approval ([slice](../packages/evidence/WP13-live-ui-dashboards-slices.md#proposed-slice--grouped-effect-activity-in-the-live-task-stream)).
+- Status: accepted 2026-12-26 under the standing owner approval; independently reviewed, implementation CI passed ([slice](../packages/evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--grouped-effect-activity-in-the-live-task-stream)).
 - Decision scope: presentation of the `Recorded events` list of the live view. No route, data, contract version or dependency change.
 
 ## Context

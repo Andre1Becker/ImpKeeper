@@ -56,6 +56,7 @@ Every row is exercised on recorded fixtures unless labelled build or live; fixtu
 Accepted slice proposals and their results are recorded verbatim in the [WP13 slice evidence](evidence/WP13-live-ui-dashboards-slices.md). New accepted slices add one line here and their detail there.
 
 - [Anchored scrolling in the live task stream](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--anchored-scrolling-in-the-live-task-stream): accepted with mocked API and Chromium evidence.
+- [Grouped effect activity in the live task stream](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--grouped-effect-activity-in-the-live-task-stream): accepted with mocked API and Chromium evidence.
 
 - [Accepted slice — live Workbench shell layout](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--live-workbench-shell-layout)
 - [Accepted slice — pause in the live UI](evidence/WP13-live-ui-dashboards-slices.md#accepted-slice--pause-in-the-live-ui)

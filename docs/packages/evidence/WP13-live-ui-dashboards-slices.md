@@ -470,9 +470,9 @@ Under the standing owner approval recorded in [AGENTS.md](../../../AGENTS.md) on
 - From `ui/`, exit 0: `npm run format:check`, `lint`, `typecheck`, `test` (472 passed), `policy:check` (104 critical, 0 quarantined), `test:e2e` (builds, then 104 passed).
 - Independent re-review accepted the fix. In remote CI the desktop smoke exercises the fixture shell, not the live event list. The docs-link check passed locally (1 test); commit policy passed on both implementation commits. No paid services or provider calls; implementation and review fit the 45-minute budget. Token usage was not recorded.
 
-## Proposed slice — grouped effect activity in the live task stream
+## Accepted slice — grouped effect activity in the live task stream
 
-**Status: proposed 2026-12-26, implementation authorized under the standing owner approval.** Part of [MVP task list](../../mvp-task-list.md) item 6; WP13 and the MVP demonstration gate remain open. Decision: [ADR 0167](../../adr/0167-wp13-live-grouped-effect-activity.md).
+**Status: accepted 2026-12-26 under the standing owner approval**, with independent review and passing [CI 51949847391](https://github.com/Andre1Becker/ImpKeeper/actions/runs/51949847391) (`6948bcb5b7c3481a72d5877f9e4d803c3a8c8142`; checks, UI, commit policy and desktop passed). Part of [MVP task list](../../mvp-task-list.md) item 6; WP13 and the MVP demonstration gate remain open. Decision: [ADR 0167](../../adr/0167-wp13-live-grouped-effect-activity.md).
 
 - **Objective:** the `Recorded events` list of the connected live view shows the `effect_*` events of one effect (same task, `idem_key` and `effect_id`) as one entry with the latest state, expandable to the events in `seq` order. Interleaved effects, replay and reconnect do not duplicate entries. A missing or malformed id leaves the event an ordinary row. Payload content is never rendered.
 - **Non-goals:** no diffs or tool result content, no API, Rust, schema or contract version change, no fixture `Shell` redesign, no second-device, cancellation or packaging work.
